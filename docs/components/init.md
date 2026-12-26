@@ -3038,7 +3038,7 @@ an ordinary phase 3 service to the init
 proposed). The group write bit on the directory is for the helper; the
 service's own Landlock ruleset lists the directory as read-only.
 
-**Trust bundles.** The four roots live in `$DATA/trust/`, one file per
+**Trust bundles.** The roots live in `$DATA/trust/`, one file per
 root, written once by the join and writable by no service or helper
 afterwards, as [0008](../decisions/0008-ca-keys-and-machine-certificates.md)
 step 5 lays out. Each service's Landlock ruleset reads only the roots it

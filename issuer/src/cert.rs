@@ -123,8 +123,8 @@ pub fn names(
     member: Option<&Member<'_>>,
     address: Option<IpAddr>,
 ) -> Vec<Name> {
-    let principal = |service| {
-        let sub = subject(node, incarnation, service);
+    let principal = || {
+        let sub = subject(node, incarnation, Service::of(kind));
         Name::Uri(format!(
             "{PRINCIPAL_URI_PREFIX}{}",
             principal_id(&start.issuer, &sub)
@@ -132,15 +132,18 @@ pub fn names(
     };
     let dns = |s: &str| Name::Dns(s.to_owned());
     match kind {
-        Kind::FelixdClient => vec![principal(Service::Felixd)],
-        Kind::BrokerControlPlaneClient => vec![principal(Service::Broker)],
+        Kind::FelixdClient
+        | Kind::BrokerControlPlaneClient
+        | Kind::CredentialsClient
+        | Kind::FiguresClient
+        | Kind::TunnelClient => vec![principal()],
         // A core broker is internal-only and never carries the cluster's
         // broker name, nor the address clients would dial.
         Kind::BrokerTls if role == Role::Storage => {
             [vec![dns(node), dns(&start.broker)], ip(address)].concat()
         }
         Kind::BrokerInternal => [vec![dns(node)], ip(address)].concat(),
-        Kind::BrokerTls | Kind::StoragePeer => vec![dns(node)],
+        Kind::BrokerTls | Kind::StoragePeer | Kind::Credentials => vec![dns(node)],
         Kind::ControlPlaneRaft => match member {
             Some(m) => vec![
                 dns(node),
@@ -435,7 +438,7 @@ fn unhex(text: &[u8]) -> Result<Id, DerError> {
     Ok(out)
 }
 
-/// The four CAs' intermediates: the active one of each, which signs, and
+/// The five CAs' intermediates: the active one of each, which signs, and
 /// any a rotation keeps beside it (issuer.md, "Replacing an
 /// intermediate").
 #[derive(Debug)]
@@ -448,11 +451,13 @@ pub struct Cas {
     pub raft: CaKey,
     /// The storage CA (0029).
     pub storage: CaKey,
+    /// The credentials CA (0034).
+    pub credentials: CaKey,
     /// Each CA's superseded intermediate, until it is retired: its leaves
     /// stay current until they expire.
-    superseded: [Option<CaKey>; 4],
+    superseded: [Option<CaKey>; 5],
     /// Each CA's prepared intermediate, unused until it is activated.
-    prepared: [Option<CaKey>; 4],
+    prepared: [Option<CaKey>; 5],
     /// The People root (sign-in.md), which Issued carries to joining
     /// machines. The issuer holds no key under it, signs nothing with it,
     /// and never trusts it for a client.
@@ -465,20 +470,28 @@ fn slot(ca: AdminCa) -> usize {
         AdminCa::Internal => 1,
         AdminCa::Raft => 2,
         AdminCa::Storage => 3,
+        AdminCa::Credentials => 4,
     }
 }
 
 impl Cas {
-    /// The four active intermediates, with nothing kept beside them.
+    /// The five active intermediates, with nothing kept beside them.
     #[must_use]
-    pub fn new(cluster: CaKey, internal: CaKey, raft: CaKey, storage: CaKey) -> Self {
+    pub fn new(
+        cluster: CaKey,
+        internal: CaKey,
+        raft: CaKey,
+        storage: CaKey,
+        credentials: CaKey,
+    ) -> Self {
         Self {
             cluster,
             internal,
             raft,
             storage,
-            superseded: [None, None, None, None],
-            prepared: [None, None, None, None],
+            credentials,
+            superseded: [None, None, None, None, None],
+            prepared: [None, None, None, None, None],
             people_root: None,
         }
     }
@@ -504,6 +517,7 @@ impl Cas {
             Ca::Internal => &self.internal,
             Ca::Raft => &self.raft,
             Ca::Storage => &self.storage,
+            Ca::Credentials => &self.credentials,
         }
     }
 
@@ -515,6 +529,7 @@ impl Cas {
             AdminCa::Internal => &self.internal,
             AdminCa::Raft => &self.raft,
             AdminCa::Storage => &self.storage,
+            AdminCa::Credentials => &self.credentials,
         }
     }
 
@@ -524,6 +539,7 @@ impl Cas {
             AdminCa::Internal => &mut self.internal,
             AdminCa::Raft => &mut self.raft,
             AdminCa::Storage => &mut self.storage,
+            AdminCa::Credentials => &mut self.credentials,
         }
     }
 
@@ -969,10 +985,7 @@ fn check_extensions(extensions: &[Extension<'_>], plan: &Plan, ca: &CaKey) -> Re
         .collect::<Result<_, _>>()?;
     // A principal's certificate is its URI alone: Felix reads the
     // principal from the one URI SAN.
-    let principal = matches!(
-        plan.kind,
-        Kind::FelixdClient | Kind::BrokerControlPlaneClient
-    );
+    let principal = Service::principal(plan.kind).is_some();
     let only_uri = matches!(read.as_slice(), [Name::Uri(_)]);
     if read.is_empty() || read != plan.names || principal != only_uri {
         return Err(DerError);

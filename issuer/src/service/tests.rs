@@ -22,10 +22,19 @@ fn each_services_kinds_are_in_wire_order() {
 #[test]
 fn the_service_names_are_the_credential_directories() {
     // join.md, "Certificates per role": credentials/felixd/, credentials/broker/,
-    // credentials/control-plane/ and credentials/storage-replicated/.
+    // credentials/control-plane/, credentials/storage-replicated/ and one for
+    // each of the machine's other services.
     let names: Vec<&str> = Service::ALL.iter().map(|s| s.name()).collect();
     assert_eq!(
         names,
-        ["felixd", "broker", "control-plane", "storage-replicated"]
+        [
+            "felixd",
+            "broker",
+            "control-plane",
+            "storage-replicated",
+            "credentials",
+            "figures",
+            "tunnel"
+        ]
     );
 }

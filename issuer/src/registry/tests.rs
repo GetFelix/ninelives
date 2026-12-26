@@ -70,7 +70,7 @@ fn start() -> crate::entry::Start {
     let Entry::Start(s) = testutil::start() else {
         panic!()
     };
-    s
+    *s
 }
 
 fn created() -> (Registry<MemDisk>, MemDisk) {

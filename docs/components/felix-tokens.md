@@ -30,6 +30,7 @@ tenant this exchanges into, is [formation.md](formation.md).
 |---|---|---|---|---|---|---|
 | broker | `renew-broker` | Broker control-plane client (`cp-client.pem`) | `felix-controlplane` | `credentials/broker/node.jwt` (`FELIX_NODE_TOKEN_FILE`) | `credentials/broker/node-refresh.jwt` (`FELIX_NODE_REFRESH_TOKEN_FILE`) | The broker |
 | felixd | `renew-felixd` | felixd client (`client.pem`) | `felix-broker` | `credentials/felixd/token.jwt` (`FELIX_AUTH_TOKEN_FILE`) | `credentials/felixd/refresh.jwt` (`FELIXD_REFRESH_TOKEN_FILE`) | felixd ([felixd#276](https://github.com/GetFelix/felixd/issues/276), released) |
+| credentials, figures, tunnel | `renew-<service>` | The service's Felix client (`client.pem`) | `felix-broker` | `credentials/<service>/token.jwt` (`FELIX_AUTH_TOKEN_FILE`) | `credentials/<service>/refresh.jwt` | The helper |
 
 The control plane holds no Felix principal and gets no token. The
 renewal design already says the broker's helper connects to the issuer
@@ -45,8 +46,8 @@ A helper exchanges only when its service has no working chain. The
 service owns its tokens after the first exchange: Felix spends a refresh
 token when it is used, and a second user of the same file would present a
 spent one, which Felix treats as a replay and answers by revoking the
-whole chain. So the helper never refreshes, and it writes the files only
-when the service plainly cannot.
+whole chain. So for the broker and felixd the helper never refreshes, and it
+writes the files only when the service plainly cannot.
 
 The helper checks every 60 seconds, alongside its certificate schedule.
 The chain is dead when any of these holds:
@@ -60,6 +61,32 @@ signature: it is used only to time the helper's own action, never to trust
 anything. A broker and felixd refresh well before `exp`, so a token 10
 minutes past `exp` with an unchanged refresh file means the service tried
 and failed (the chain ended, was revoked, or the files were lost).
+
+## The services that don't refresh
+
+`nl-credentials`, `nl-figures` and `nl-tunnel` read their token file each time
+Felix asks them for a token, and do no more. Their helper is the only one that
+spends the refresh token. At its check each minute it:
+
+- **exchanges** when a file is missing, or the refresh file holds no token;
+- **refreshes** once the token has 5 minutes or less left, a third of the 900
+  seconds that Felix gives one: `POST {control plane}/v1/tenants/{t}/token/refresh`
+  with the refresh token and the audience, over TLS with the service's
+  certificate, and the answer written as an exchange's is. Right after an
+  exchange as well, because that first token lives only as long as the
+  assertion did, a minute;
+- **exchanges after a refresh that Felix refused** with 400, 401 or 403: the
+  token was spent, ran out or was revoked. If the chain was never refreshed yet,
+  the principal itself is the likelier cause, and it waits as after any other
+  failure, so that a revoked machine doesn't use up its assertions;
+- **tries again in a minute** when nobody answered. That costs the issuer nothing.
+
+An answer that was lost on the way does no harm: Felix 0.8.1 takes the same
+refresh token again for a moment, and after that the helper exchanges.
+
+One more process with its own certificate and key per service would be the
+other way, and each service doing it itself a third. This one adds no code to
+them, and the helper already has all it needs.
 
 ## One exchange
 

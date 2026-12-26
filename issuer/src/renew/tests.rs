@@ -78,6 +78,9 @@ impl Machine {
             Service::Broker => Kind::BrokerInternal,
             Service::ControlPlane => Kind::ControlPlaneRaft,
             Service::StorageReplicated => Kind::StoragePeer,
+            Service::Credentials => Kind::CredentialsClient,
+            Service::Figures => Kind::FiguresClient,
+            Service::Tunnel => Kind::TunnelClient,
         })
     }
 

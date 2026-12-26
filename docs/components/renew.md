@@ -27,6 +27,9 @@ a long-running service at that service's uid and gid
 | broker | `renew-broker` | broker client listener, broker internal, broker control-plane client | broker internal (`internal.pem`) |
 | control plane | `renew-controlplane` | control-plane API, control-plane Raft | control-plane Raft (`raft.pem`) |
 | storage-replicated | `renew-storage-replicated` | storage peer | storage peer (`peer.pem`), [0029](../decisions/0029-storage-peer-certificates.md) |
+| credentials | `renew-credentials` | credentials, credentials client | credentials client (`client.pem`), [0034](../decisions/0034-credentials-are-sealed-to-the-core-machines.md) |
+| figures | `renew-figures` | figures client | figures client (`client.pem`) |
+| tunnel | `renew-tunnel` | tunnel client | tunnel client (`client.pem`) |
 
 `nl-renew <service> --data PATH`. The service name picks the row; nothing
 else on the command line or in the environment changes what it renews.
@@ -37,9 +40,10 @@ It holds nothing its service does not already hold: the same uid, the same
 credential directory. What it adds is the connection to the issuer and,
 on an attested core machine, `nl-tpm`'s socket.
 
-The broker's and felixd's helpers also keep their service's Felix token
-chain alive: once a minute they check it and, only when it is dead,
-exchange an issuer assertion for a new one
+The helper of a service that reaches Felix also keeps its token chain alive:
+once a minute it checks it and, only when it is dead, exchanges an issuer
+assertion for a new one. The broker and felixd refresh their own tokens; for
+the others the helper does that too
 ([Felix tokens for machine services](felix-tokens.md)). That needs
 `FELIX_CONTROLPLANE_URL` and `FELIX_AUTH_TENANT` from the join; without
 them the helper says so once and renews certificates only. The token

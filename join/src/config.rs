@@ -52,7 +52,9 @@ const TAG_STORAGE_ROOT: u16 = 9;
 /// Optional: the People root (sign-in.md), from an issuer provisioned with
 /// it (join.md, "The config partition").
 const TAG_PEOPLE_ROOT: u16 = 10;
-const LAST_TAG: u16 = TAG_PEOPLE_ROOT;
+/// The credentials root (0034), after the People root.
+const TAG_CREDENTIALS_ROOT: u16 = 11;
+const LAST_TAG: u16 = TAG_CREDENTIALS_ROOT;
 
 /// The only tag that may repeat, in consecutive records, at most this often.
 const MAX_ISSUER_ADDRESSES: usize = 4;
@@ -81,6 +83,7 @@ pub struct JoinConfig {
     internal_root: [u8; 32],
     raft_root: [u8; 32],
     storage_root: [u8; 32],
+    credentials_root: [u8; 32],
     people_root: Option<[u8; 32]>,
 }
 
@@ -141,6 +144,12 @@ impl JoinConfig {
         &self.storage_root
     }
 
+    /// SHA-256 of the credentials CA's SubjectPublicKeyInfo (0034).
+    #[must_use]
+    pub fn credentials_root(&self) -> &[u8; 32] {
+        &self.credentials_root
+    }
+
     /// SHA-256 of the People CA's SubjectPublicKeyInfo, when the issuer
     /// that made the token was provisioned with it (sign-in.md).
     #[must_use]
@@ -162,6 +171,7 @@ impl fmt::Debug for JoinConfig {
             .field("internal_root", &Hex(&self.internal_root))
             .field("raft_root", &Hex(&self.raft_root))
             .field("storage_root", &Hex(&self.storage_root))
+            .field("credentials_root", &Hex(&self.credentials_root))
             .field(
                 "people_root",
                 &self.people_root.as_ref().map(|r| Hex(r.as_slice())),
@@ -383,6 +393,7 @@ struct Fields {
     internal_root: Option<[u8; 32]>,
     raft_root: Option<[u8; 32]>,
     storage_root: Option<[u8; 32]>,
+    credentials_root: Option<[u8; 32]>,
     people_root: Option<[u8; 32]>,
 }
 
@@ -407,6 +418,9 @@ fn parse_body(body: &[u8]) -> Result<Box<JoinConfig>, ConfigError> {
         internal_root: fields.internal_root.ok_or(missing(TAG_INTERNAL_ROOT))?,
         raft_root: fields.raft_root.ok_or(missing(TAG_RAFT_ROOT))?,
         storage_root: fields.storage_root.ok_or(missing(TAG_STORAGE_ROOT))?,
+        credentials_root: fields
+            .credentials_root
+            .ok_or(missing(TAG_CREDENTIALS_ROOT))?,
         people_root: fields.people_root,
     }))
 }
@@ -451,6 +465,9 @@ fn read_record(fields: &mut Fields, tag: u16, content: &[u8]) -> Result<(), Conf
         TAG_INTERNAL_ROOT => fields.internal_root = Some(content.try_into().map_err(|_| wrong())?),
         TAG_RAFT_ROOT => fields.raft_root = Some(content.try_into().map_err(|_| wrong())?),
         TAG_STORAGE_ROOT => fields.storage_root = Some(content.try_into().map_err(|_| wrong())?),
+        TAG_CREDENTIALS_ROOT => {
+            fields.credentials_root = Some(content.try_into().map_err(|_| wrong())?)
+        }
         TAG_PEOPLE_ROOT => fields.people_root = Some(content.try_into().map_err(|_| wrong())?),
         _ => return Err(ConfigError::UnknownTag(tag)),
     }
@@ -515,7 +532,7 @@ fn parse_name(content: &[u8]) -> Option<String> {
     (labels_ok && last_not_numeric).then(|| text.to_owned())
 }
 
-/// The four root fingerprints a config pins: SHA-256 of each root's
+/// The root fingerprints a config pins: SHA-256 of each root's
 /// SubjectPublicKeyInfo.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Roots {
@@ -529,6 +546,8 @@ pub struct Roots {
     pub raft: [u8; 32],
     /// The storage CA (0029).
     pub storage: [u8; 32],
+    /// The credentials CA (0034).
+    pub credentials: [u8; 32],
     /// The People CA (sign-in.md): none from an issuer provisioned before
     /// it, whose machines' client listeners then trust the cluster root
     /// alone.
@@ -562,6 +581,7 @@ impl JoinConfig {
             internal_root: roots.internal,
             raft_root: roots.raft,
             storage_root: roots.storage,
+            credentials_root: roots.credentials,
             people_root: roots.people,
         };
         // One set of rules: encode without checks, then read it back.
@@ -583,7 +603,7 @@ impl JoinConfig {
         }
     }
 
-    /// The root fingerprints: five, and the People root's when pinned.
+    /// The root fingerprints: six, and the People root's when pinned.
     #[must_use]
     pub fn roots(&self) -> Roots {
         Roots {
@@ -592,6 +612,7 @@ impl JoinConfig {
             internal: self.internal_root,
             raft: self.raft_root,
             storage: self.storage_root,
+            credentials: self.credentials_root,
             people: self.people_root,
         }
     }
@@ -650,6 +671,7 @@ fn unpadded(config: &JoinConfig) -> Result<Zeroizing<Vec<u8>>, ConfigError> {
     if let Some(people) = &config.people_root {
         record(TAG_PEOPLE_ROOT, people)?;
     }
+    record(TAG_CREDENTIALS_ROOT, &config.credentials_root)?;
 
     let length = u32::try_from(body.len()).map_err(|_| ConfigError::BadBodyLength(u32::MAX))?;
     if body.len() > MAX_BODY {

@@ -162,6 +162,7 @@ There is no "ignore unknown": a new field is a new version.
 | 8 | Raft root | 32 | 1 | as above, Raft CA |
 | 9 | storage root | 32 | 1 | as above, storage CA ([0029](../decisions/0029-storage-peer-certificates.md)) |
 | 10 | People root | 32 | 0..=1 | as above, People CA ([sign-in.md](sign-in.md#nl-people)); absent from an issuer provisioned before it ([The People root](#the-people-root)) |
+| 11 | credentials root | 32 | 1 | as above, credentials CA ([0034](../decisions/0034-credentials-are-sealed-to-the-core-machines.md)) |
 
 Two rules go past the table, so that one value has one spelling. An issuer
 address is written the one way the join writes it back: no leading zeros,
@@ -326,6 +327,10 @@ from its registry, never taken from the request.
 | Control-plane API | cluster | DNS: the control plane's name, the node id's name; for a Raft member also IP = its address | server | control plane (core) | `api.pem`, `api.key` |
 | Control-plane Raft | Raft | DNS = member id (the node id); for a Raft member also URI `felix:principal:raft-member:<cluster id>:<member number>` and IP = its address | server, client | control plane | `raft.pem`, `raft.key` |
 | Storage peer | storage | DNS = node id | server, client | storage-replicated (worker) | `peer.pem`, `peer.key` |
+| Credentials | credentials | DNS = node id | client | credentials (core) | `core.pem`, `core.key` |
+| Credentials client | cluster | URI `felix:principal:<credentials principal>` | client | credentials (core) | `client.pem`, `client.key` |
+| Figures client | cluster | URI `felix:principal:<figures principal>` | client | figures (every role) | `client.pem`, `client.key` |
+| Tunnel client | cluster | URI `felix:principal:<tunnel principal>` | client | tunnel (worker) | `client.pem`, `client.key` |
 
 A worker holds a storage peer certificate because the VMs, and so their
 disks' copies, run on workers, and every worker image carries the
@@ -333,6 +338,18 @@ storage-replicated plugin; core and storage machines hold none
 ([0029](../decisions/0029-storage-peer-certificates.md)). The image gives
 the plugin's service the `credentials/storage-replicated/` directory the
 join writes into.
+
+`nl-credentials`, `nl-figures` and `nl-tunnel` each reach Felix as a principal
+of their own, as 0009 has it, so each has a client certificate. What
+`nl-credentials` signs with is a second one, under a root that signs nothing
+else, so that whether a statement comes from a core machine is a question of
+which key signed ([credentials.md](credentials.md#the-core-machines-keys)).
+
+An image may be without one of these four services, storage-replicated's
+included. Then there is no directory for it, the join writes nothing there, and
+the key made for it is gone with the rest of `join/pending`. The issuer still
+signs by role alone, since it doesn't know the image. A machine whose image
+comes to have such a service joins again.
 
 A Raft member is a core node of a formed cluster
 ([formation](formation.md#what-a-core-machine-is-given)). When the answer
@@ -357,14 +374,15 @@ document, which is what Felix reads. The roots in `trust/` are one
 
 **Trust.** As 0008 step 5 says, the roots go into one trust directory that
 every service can read and none can write: `$DATA/trust/issuer.pem`,
-`cluster.pem`, `internal.pem`, `raft.pem` and `storage.pem`, one root per
-file, mode 0644,
+`cluster.pem`, `internal.pem`, `raft.pem`, `storage.pem` and `credentials.pem`,
+one root per file, mode 0644,
 in a directory owned by `nl-join`, a uid that never runs again. Felix takes
 one file per CA setting, so the image config points each setting at its
 file, and each service's Landlock ruleset reads only the roots it verifies
 peers with: felixd the cluster root, the broker the cluster and internal
 roots, the control plane the cluster and Raft roots, storage-replicated the
-storage root, the renewal helpers the
+storage root, whoever asks for a credential the credentials root, the renewal
+helpers the
 issuer root.
 
 Nothing on the machine can change these files after the join, renewal
@@ -664,13 +682,13 @@ epoch in 8 bytes.
 |---|---|---|---|---|
 | Hello | 1 | version, 2 bytes (`1`) | issuer time, 8 | |
 | Join | 2 | version, 2 bytes (`1`) | token id, 16 | token secret, 32 |
-| Challenge | 3 | nonce, 32 | issuer time, 8 | kinds, 1 to 7 bytes, one per kind, strictly increasing |
-| Proof | 4 | 1 to 7 entries of 156 bytes, kinds strictly increasing: kind, 1; public key as a P-256 SubjectPublicKeyInfo, 91; signature `r ‖ s`, 64 | | |
+| Challenge | 3 | nonce, 32 | issuer time, 8 | kinds, 1 to 11 bytes, one per kind, strictly increasing |
+| Proof | 4 | 1 to 11 entries of 156 bytes, kinds strictly increasing: kind, 1; public key as a P-256 SubjectPublicKeyInfo, 91; signature `r ‖ s`, 64 | | |
 | Issued | 5 | node id, 1 to 63 bytes | role, 1: `1` core, `2` storage, `3` worker | incarnation id, 16 |
 | AwaitingApproval | 6 | fingerprint, 32 | | |
 | Refused | 7 | code, 1: `1` retry, `2` token_refused, `3` bad_request | delay in seconds, 4 bytes, `1..=3600`, for `retry` only | |
 
-Issued has nine more fields. Tag 5 is the issuer's time, 8 bytes. Tags 6,
+Issued has ten more fields. Tag 5 is the issuer's time, 8 bytes. Tags 6,
 7 and 8 are the cluster, internal and Raft roots, and tag 11, after the env
 lines, is the storage root
 ([0029](../decisions/0029-storage-peer-certificates.md)), each one DER
@@ -685,9 +703,11 @@ Tag 12, optional, after the storage root, is a founding core member's
 bootstrap seed, 1 to 16384 bytes of printable ASCII JSON, installed as
 `credentials/form/seed.json`, where only `nl-form` reads it
 ([formation](formation.md#the-cluster-tenant)).
-Tag 13, optional, last, is the People root, one DER certificate of 1 to
+Tag 13, optional, is the People root, one DER certificate of 1 to
 4096 bytes, from an issuer provisioned with it
-([The People root](#the-people-root)).
+([The People root](#the-people-root)). Tag 14, last, is the credentials root
+([0034](../decisions/0034-credentials-are-sealed-to-the-core-machines.md)),
+one DER certificate like the others.
 
 Following [formation](formation.md#what-a-core-machine-is-given), the join also checks, beside
 `FELIXD_NODE_ID`: `FELIX_NODE_ID`, when sent, is the node id and the role
@@ -713,7 +733,8 @@ failure that section asks for.
 Kinds on the wire, in the order of [Certificates per role](#certificates-per-role):
 `1` felixd client, `2` broker client listener, `3` broker internal, `4`
 broker control-plane client, `5` control-plane API, `6` control-plane Raft,
-`7` storage peer.
+`7` storage peer, `8` credentials, `9` credentials client, `10` figures client,
+`11` tunnel client.
 Every message has one encoding, so a frame that reads as a message encodes
 back to the same bytes.
 
@@ -838,8 +859,8 @@ and the machine a new incarnation.
 
 - the three roots' fingerprints equal config tags 6 to 8, and each is a
   self-signed CA certificate on a P-256 key, signed with ECDSA and SHA-256,
-  and valid now; the storage root likewise against tag 9; the People root
-  likewise against tag 10, present exactly when tag 10 is
+  and valid now; the storage root likewise against tag 9 and the credentials
+  root against tag 11; the People root likewise against tag 10, present exactly when tag 10 is
   ([The People root](#the-people-root));
 - the certificates are exactly the kinds the Proof proved, and those are
   exactly the role's kinds;
@@ -980,7 +1001,7 @@ their Landlock rules let them open their own directories and not `$DATA`.
 | `join/failed` | 0640 | The reason for a permanent failure, one line, no secrets | On a permanent failure |
 | `credentials/<service>/*.key`, `*.pem` | 0640, group service (setgid directory) | As in the table above | After `issued` is saved |
 | `credentials/form/seed.json` | 0640, group form | A founding core member's bootstrap seed, the answer's tag 12, verbatim ([formation](formation.md#the-cluster-tenant)) | After the certificates |
-| `trust/issuer.pem`, `cluster.pem`, `internal.pem`, `raft.pem`, `storage.pem` | 0644 | One root each; the issuer root is the one the join pinned | With the credentials |
+| `trust/issuer.pem`, `cluster.pem`, `internal.pem`, `raft.pem`, `storage.pem`, `credentials.pem` | 0644 | One root each; the issuer root is the one the join pinned | With the credentials |
 | `trust/client-ca.pem` | 0644 | The client CA bundle of brokers' client listeners and the control-plane API: the cluster root, then the People root when the answer carries one ([The People root](#the-people-root)) | After the root files |
 | `join/env` | 0640, group init | `NAME=value` lines from the answer, then those in `join/pending/issuers`. An answer that sets either of the join's own names is refused | After the credentials |
 | `join/role` | 0640, group init | The role name | Last |
@@ -1039,10 +1060,12 @@ Decided, for step 9:
   are kept, each must hold the key in its certificate, and a missing or
   different one is permanent ("an installed key does not match its
   certificate").
-- Then the four roots, then `join/env`. A saved answer, issuer root or keys
+- Then the roots, then `join/env`. A saved answer, issuer root or keys
   file that does not read is permanent ("the saved answer from the issuer
-  does not read"). A missing service directory, which the init makes from
-  the image, is a filesystem failure and permanent.
+  does not read"). A missing directory of felixd, the broker or the control
+  plane, which the init makes from the image, is a filesystem failure and
+  permanent. A missing one of the services an image may be without is not
+  ([Certificates per role](#certificates-per-role)).
 
 Decided, for the binary:
 

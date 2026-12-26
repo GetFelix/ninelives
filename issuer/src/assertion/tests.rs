@@ -2,6 +2,8 @@
 
 use ring::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
 
+use ninelives_join::wire::Kind;
+
 use super::*;
 use crate::entry::Entry;
 use crate::renew::tests::{HOUR_MS, Lab, Machine, NOW};
@@ -186,6 +188,26 @@ fn a_broker_is_in_its_node_group() {
     assert!(claims.contains(r#""groups":["broker","node-core-1"]"#));
 }
 
+/// The machine's own services are each a principal and a group of their own.
+#[test]
+fn a_machine_s_services_are_in_their_own_groups() {
+    let mut lab = Lab::new();
+    let core = lab.join(1, "core-1", NOW);
+    let mut a = assertions(&lab);
+    for (kind, name) in [
+        (Kind::CredentialsClient, "credentials"),
+        (Kind::FiguresClient, "figures"),
+    ] {
+        let token = jwt(assert_as(&mut lab, &mut a, core.leaf(kind), NOW));
+        let (_, claims, signed) = open(&token, a.active());
+        assert!(signed);
+        let sub = subject(&core, kind);
+        assert!(sub.ends_with(&format!("/{name}")));
+        assert!(claims.contains(&format!(r#""sub":"{sub}""#)));
+        assert!(claims.contains(&format!(r#""groups":["{name}"]"#)));
+    }
+}
+
 #[test]
 fn only_felix_principals_get_one() {
     let mut lab = Lab::new();
@@ -196,6 +218,7 @@ fn only_felix_principals_get_one() {
         Kind::BrokerInternal,
         Kind::ControlPlaneApi,
         Kind::ControlPlaneRaft,
+        Kind::Credentials,
     ] {
         let answer = assert_as(&mut lab, &mut a, m.leaf(kind), NOW);
         assert_eq!(refused(answer), (Refusal::TokenRefused, Why::Kind));

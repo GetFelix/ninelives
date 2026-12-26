@@ -15,7 +15,7 @@ use std::fmt;
 use std::time::Duration;
 
 use ninelives_join::keys::{SPKI_LEN, SPKI_PREFIX};
-use ninelives_join::wire::{Kind, MAX_JWT, MAX_RETRY_DELAY, Message, Refusal};
+use ninelives_join::wire::{MAX_JWT, MAX_RETRY_DELAY, Message, Refusal};
 use ring::rand::SecureRandom;
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
 use sha2::{Digest, Sha256};
@@ -396,19 +396,17 @@ impl Assertions {
             )?;
             return Err(Why::Superseded.into());
         }
-        let groups = match who.kind {
-            Kind::FelixdClient => vec!["felixd".to_owned()],
-            Kind::BrokerControlPlaneClient => {
-                vec!["broker".to_owned(), format!("node-{}", who.node)]
-            }
-            _ => return Err(Why::Kind.into()),
-        };
         // The service comes from the certificate's kind, never the request.
+        let service = Service::principal(who.kind).ok_or(Why::Kind)?;
+        let mut groups = vec![service.name().to_owned()];
+        if service == Service::Broker {
+            groups.push(format!("node-{}", who.node));
+        }
         let subject = format!(
             "nl/{}/{}/{}",
             who.node,
             hex(&presented.incarnation),
-            Service::of(who.kind).name()
+            service.name()
         );
         Ok((subject, groups))
     }

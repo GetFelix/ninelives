@@ -241,6 +241,10 @@ struct VmEntry {
     spec: SpecWire,
     #[serde(default)]
     stop: Option<StopWire>,
+    /// How many restarts were asked for: a QEMU started from an entry with
+    /// fewer is stopped by `stop` and started again.
+    #[serde(default)]
+    restarts: u64,
 }
 
 fn mac(s: &str) -> Result<Mac> {
@@ -384,6 +388,7 @@ pub fn vm_desired(id: &VmId, version: u64, bytes: &[u8]) -> Result<Desired> {
         },
         spec,
         stop,
+        restarts: e.restarts,
     })
 }
 

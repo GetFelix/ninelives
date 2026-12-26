@@ -9,6 +9,7 @@ use crate::{IMAGE_READ, NETWORK_ATTACH, VOLUME_ATTACH, VOLUME_CREATE, invalid, k
 pub(crate) const CREATE: &str = "ninelives:vm/create@1";
 pub(crate) const START: &str = "ninelives:vm/start@1";
 pub(crate) const STOP: &str = "ninelives:vm/stop@1";
+pub(crate) const RESTART: &str = "ninelives:vm/restart@1";
 
 /// The grants on what a VM's description names. Without them anybody who may
 /// make a VM could read any volume and join any network by naming it, or make
@@ -62,6 +63,14 @@ pub(crate) fn start(asked: &Asked) -> Result<Allowed, Refusal> {
 pub(crate) fn stop(asked: &Asked) -> Result<Allowed, Refusal> {
     named(asked)?;
     body::stop(&asked.request.body).map_err(invalid)?;
+    known()
+}
+
+/// `vm.stop` by its rule, and `vm.start` on the same VM here: it ends on.
+pub(crate) fn restart(asked: &Asked) -> Result<Allowed, Refusal> {
+    named(asked)?;
+    body::stop(&asked.request.body).map_err(invalid)?;
+    asked.holds("vm.start", &asked.request.key)?;
     known()
 }
 

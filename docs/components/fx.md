@@ -1097,8 +1097,8 @@ Decided:
     date: with a copier that outlives a machine (felixd, `copiers` by role)
     this list is only for the first copy.
   - *The programs.* `--programs` is a directory with `admission.wasm` and one
-    module for each program in fx's table (`cluster/programs.rs`): `ipam` and
-    `vm-placement`. fx asks for each with `felixd run`, with the inputs,
+    module for each program in fx's table (`cluster/programs.rs`): `ipam`,
+    `vm-placement` and `images`. fx asks for each with `felixd run`, with the inputs,
     settings and views in that table, and waits for admission's answer. A run
     that failed part way is repeated as it was.
 - **Removing an operator.** Issuer first, so no new assertion is signed, then

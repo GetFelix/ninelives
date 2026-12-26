@@ -448,7 +448,8 @@ fn a_write_is_previewed_with_where_and_as_whom() {
         preview(&form, &conn),
         "would ask the issuer issuer.example (10.0.0.9:7443) to form the cluster's Raft group \
          from 3 core nodes, once and for good: member 1 core-b, member 2 core-a, member 3 \
-         core-c. Their joins then finish once approved, as the operator in /home/ana/op.pem.\n\
+         core-c. Their joins then finish once approved, and each keeps the addresses of the \
+         storage machines that have a token by then: make the first one's before, as the operator in /home/ana/op.pem.\n\
          Nothing was sent. Run it again with --yes to send it.\n"
     );
 }

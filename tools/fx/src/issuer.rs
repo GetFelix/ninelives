@@ -169,7 +169,8 @@ impl Ask {
             }
             Ask::Form(nodes) => format!(
                 "form the cluster's Raft group from {}, once and for good: {}. \
-                 Their joins then finish once approved",
+                 Their joins then finish once approved, and each keeps the addresses of the \
+                 storage machines that have a token by then: make the first one's before",
                 if nodes.len() == 1 {
                     "1 core node".to_owned()
                 } else {

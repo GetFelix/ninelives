@@ -586,9 +586,14 @@ tokens in any order; the rule is applied once, at redemption (check 10). A
 redemption is refused with `retry` if the `FELIX_BROKERS` it would return is
 empty, counting active storage brokers plus the redeeming machine itself
 when it is a storage machine, so the first storage machine is never refused.
-Core joins never wait on storage: a core machine's join takes an empty
-broker list, and its felixd simply cannot connect, and is restarted with
-backoff, until a storage broker exists.
+Core joins never wait on storage. A core machine that joins before any
+storage machine gets the addresses of the storage machines to come, from
+their tokens that are neither used nor revoked, an expired one's too, since
+its machine gets another for the same address. Its felixd can't connect, and
+is restarted with backoff, until the first of them is there. So **a storage
+machine's token is made before the first core machine joins**: with none, the
+list is empty, it isn't written again, and that machine's felixd never
+connects, until the machine is replaced or joins again.
 
 `FELIX_BROKERS` is written once, into `$DATA/join/env`, and is only a seed
 list. felixd passes it to Felix's client as seeds

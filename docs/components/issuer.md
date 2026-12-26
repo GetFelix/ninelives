@@ -194,8 +194,10 @@ Decided, for the issuer's side:
   node is active while it is not revoked and holds a certificate that has
   not run out. The list is a seed list, so when it would pass the 1023 bytes
   an env value may hold, it stops at the last broker that fits. A core join
-  before any storage machine gets it empty, never not at all: felixd lists
-  it on every role, and the init refuses a machine's whole join env when a
+  before any storage machine gets the storage machines to come, at the
+  addresses in their tokens that are neither used nor revoked
+  ([join.md](join.md#core-machines-are-internal-only)). With no such token it
+  gets the list empty, never not at all: felixd lists it on every role, and the init refuses a machine's whole join env when a
   value its role's services list is missing. `FELIXD_NODE_ID` is the node id, and so
   is `FELIX_NODE_ID` on every role that runs a broker (core and storage).
   On those roles `FELIX_NODE_ADVERTISE_ADDR` is the machine's fixed address

@@ -451,6 +451,44 @@ fn a_worker_waits_for_a_storage_broker_and_a_core_never_does() {
 }
 
 #[test]
+fn a_core_that_joins_first_lists_the_storage_machines_to_come() {
+    let mut lab = Lab::new(false);
+    lab.token(5, Role::Storage, "store-2");
+    lab.token(6, Role::Storage, "store-1");
+    // Made again after the first expired unused: the same machine, once.
+    lab.token(7, Role::Storage, "store-1");
+    // A revoked token's machine isn't to come, and a worker has no broker.
+    lab.token(8, Role::Storage, "store-3");
+    lab.reg
+        .commit(&Entry::TokenRevoked {
+            token: token_id(8),
+            operator: "ana".into(),
+            time: NOW,
+        })
+        .unwrap();
+    lab.token(3, Role::Worker, "work-1");
+    let list = |i: &Issued| env(i, "FELIX_BROKERS").map(ToOwned::to_owned);
+    let at = |node| socket_address(machine_address(node), 7000);
+    lab.token(2, Role::Core, "core-1");
+    let i = issued(lab.redeem(2, &keys(Role::Core)));
+    assert_eq!(
+        list(&i),
+        Some(format!("{},{}", at("store-1"), at("store-2")))
+    );
+    // A worker still waits: it can join later, a core machine can't.
+    assert_eq!(
+        lab.redeem(3, &keys(Role::Worker)).1,
+        Note::Refused(Why::NoBrokers)
+    );
+
+    // Once one is there, it alone: those to come are learned from it.
+    issued(lab.redeem(5, &keys(Role::Storage)));
+    lab.token(4, Role::Core, "core-2");
+    let i = issued(lab.redeem(4, &keys(Role::Core)));
+    assert_eq!(list(&i), Some(at("store-2")));
+}
+
+#[test]
 fn a_core_join_waits_for_approval_of_exactly_its_keys() {
     let mut lab = Lab::new(true);
     lab.token(1, Role::Core, "core-1");

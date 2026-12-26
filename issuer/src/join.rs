@@ -907,7 +907,9 @@ impl<D: Disk> Joins<'_, D> {
     /// machine, at `own`, when it is one. A storage broker with no address,
     /// from a token made before storage tokens carried one, can't be reached
     /// and is left out. A storage or worker join with no broker to list
-    /// waits; a core join never does.
+    /// waits; a core join never does. It lists the storage machines to come
+    /// instead, at the addresses their open tokens give them: the list is
+    /// written once, and the first core machine joins before any of them.
     fn env(
         &self,
         node: &str,
@@ -926,7 +928,16 @@ impl<D: Disk> Joins<'_, D> {
         {
             brokers.push((node, at));
         }
-        brokers.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        if role == Role::Core && brokers.is_empty() {
+            // One whose token expired gets another for the same address.
+            brokers = state
+                .tokens_after(None)
+                .filter(|(_, t)| t.role == Role::Storage && t.open())
+                .filter_map(|(_, t)| t.address.map(|a| (t.node.as_str(), a)))
+                .collect();
+        }
+        brokers.sort_unstable();
+        brokers.dedup();
         let mut list = String::new();
         for (_, at) in brokers {
             let item = socket_address(at, self.policy.broker_port);
@@ -945,7 +956,7 @@ impl<D: Disk> Joins<'_, D> {
         let mut env = self.policy.env.clone();
         env.push((NODE_ID_ENV.to_owned(), node.to_owned()));
         // Always, empty on a core machine that joins before any storage
-        // machine: felixd lists it in its `join_env` on every role, and the
+        // machine has a token: felixd lists it in its `join_env` on every role, and the
         // init refuses a machine's whole join env when a value a service on
         // its role lists is missing, the control plane's included.
         env.push((BROKERS_ENV.to_owned(), list));

@@ -48,7 +48,7 @@ fn an_entry_checks_its_name_and_length() {
     assert_eq!(entry("debian-13.1", Kind::Disk, 512).check(), Ok(()));
     assert_eq!(entry("installer", Kind::Iso, 2048 * 3).check(), Ok(()));
     assert_eq!(entry("x", Kind::Disk, MAX_LENGTH).check(), Ok(()));
-    for name in ["", "Debian", "a b", "a_b", &"a".repeat(65)] {
+    for name in ["", "Debian", "a b", "a_b", &"a".repeat(65), HELLO] {
         assert_eq!(
             entry(name, Kind::Disk, 512).check(),
             Err(EntryError::Name),

@@ -120,7 +120,7 @@ impl Log {
 fn an_image_from_its_upload_to_its_end() {
     let mut l = Log::new("1");
     let debian = entry("debian-13.1", 1, 700);
-    let key = "public.debian-13.1";
+    let key = "public_debian-13.1";
     assert_eq!(l.create("ann", key, &debian)["outcome"], "written");
     let at = &l.view["image/public/debian-13.1"];
     assert_eq!(
@@ -135,7 +135,7 @@ fn an_image_from_its_upload_to_its_end() {
     assert_eq!(l.create("ann", key, &debian)["word"], "exists");
     assert_eq!(l.finish("ben", key, &debian)["word"], "not_theirs");
     assert_eq!(l.finish("ann", key, &entry("x", 2, 1))["word"], "changed");
-    assert_eq!(l.finish("ann", "public.other", &debian)["word"], "no_image");
+    assert_eq!(l.finish("ann", "public_other", &debian)["word"], "no_image");
     let done = l.finish("ann", key, &debian);
     assert_eq!(
         done,
@@ -145,24 +145,24 @@ fn an_image_from_its_upload_to_its_end() {
     assert_eq!(l.finish("ann", key, &debian)["word"], "state");
 
     // The same bytes have one name in a namespace, and one in each.
-    let again = l.create("ann", "public.trixie", &entry("trixie", 1, 700));
+    let again = l.create("ann", "public_trixie", &entry("trixie", 1, 700));
     assert_eq!(
         again["reason"],
         "the image is there, and its name is debian-13.1"
     );
     assert_eq!(
-        l.create("ann", "ben.trixie", &entry("trixie", 1, 700))["outcome"],
+        l.create("ann", "ben_trixie", &entry("trixie", 1, 700))["outcome"],
         "written"
     );
     // A namespace has its quota, by what is in the bucket.
     let large = entry("large", 3, 1500);
-    assert_eq!(l.create("ann", "public.large", &large)["word"], "quota");
-    assert_eq!(l.create("ann", "cy.large", &large)["outcome"], "written");
+    assert_eq!(l.create("ann", "public_large", &large)["word"], "quota");
+    assert_eq!(l.create("ann", "cy_large", &large)["outcome"], "written");
 
     assert_eq!(l.ask("ann", "delete", key, json!({}))["outcome"], "deleted");
     assert_eq!(l.ask("ann", "delete", key, json!({}))["word"], "no_image");
     assert_eq!(
-        l.create("ann", "public.large", &large)["outcome"],
+        l.create("ann", "public_large", &large)["outcome"],
         "written"
     );
 }
@@ -170,10 +170,10 @@ fn an_image_from_its_upload_to_its_end() {
 #[test]
 fn an_upload_that_takes_a_day_is_refused_and_gives_way() {
     let mut l = Log::new("1024");
-    l.create("ann", "public.a", &entry("a", 1, 9));
+    l.create("ann", "public_a", &entry("a", 1, 9));
     l.at_ms += 1;
-    l.create("ann", "public.b", &entry("b", 2, 9));
-    l.finish("ann", "public.b", &entry("b", 2, 9));
+    l.create("ann", "public_b", &entry("b", 2, 9));
+    l.finish("ann", "public_b", &entry("b", 2, 9));
     l.at_ms += UPLOAD_MS - 2;
     // Any decision tells the time.
     l.ask("ann", "nothing", "x", json!({}));
@@ -184,12 +184,12 @@ fn an_upload_that_takes_a_day_is_refused_and_gives_way() {
     assert_eq!(l.view["image/public/a"]["refused"], "incomplete");
     assert_eq!(l.state("public/b"), "uploaded");
     assert_eq!(
-        l.finish("ann", "public.a", &entry("a", 1, 9))["word"],
+        l.finish("ann", "public_a", &entry("a", 1, 9))["word"],
         "state"
     );
     // Another person's, of other bytes.
     assert_eq!(
-        l.create("ben", "public.a", &entry("a", 3, 9))["outcome"],
+        l.create("ben", "public_a", &entry("a", 3, 9))["outcome"],
         "written"
     );
     assert_eq!(l.state("public/a"), "uploading");
@@ -229,7 +229,7 @@ fn a_body_says_what_is_wrong_with_it() {
     );
     let mut l = Log::new("1");
     assert_eq!(
-        l.ask("ann", "create", "public.a", json!({}))["word"],
+        l.ask("ann", "create", "public_a", json!({}))["word"],
         "body"
     );
 }
@@ -252,19 +252,19 @@ fn a_request_for_links_reads_back() {
     };
     for what in [What::Create, upload(0), upload(2000), abort] {
         let body = body::write_links(&of(what.clone())).unwrap();
-        assert_eq!(body::upload_links("public.a", &body).unwrap(), of(what));
-        assert!(body::delete_link("public.a", &body).is_err());
+        assert_eq!(body::upload_links("public_a", &body).unwrap(), of(what));
+        assert!(body::delete_link("public_a", &body).is_err());
         assert!(body::upload_links("a", &body).is_err());
     }
     let body = body::write_links(&of(What::Delete)).unwrap();
     assert_eq!(
-        body::delete_link("public.a", &body).unwrap(),
+        body::delete_link("public_a", &body).unwrap(),
         of(What::Delete)
     );
-    assert!(body::upload_links("public.a", &body).is_err());
+    assert!(body::upload_links("public_a", &body).is_err());
     assert_eq!(body::write_links(&of(What::Read)), None);
     let odd = body::write_links(&of(upload(7))).unwrap();
-    assert!(body::upload_links("public.a", &odd).is_err());
+    assert!(body::upload_links("public_a", &odd).is_err());
 }
 
 #[test]
@@ -289,11 +289,11 @@ fn what_is_no_decision_is_passed_over() {
 #[test]
 fn a_request_of_an_odd_key_ends_no_upload() {
     let mut l = Log::new("1");
-    l.create("ann", "public.a", &entry("a", 1, 9));
+    l.create("ann", "public_a", &entry("a", 1, 9));
     l.at_ms += UPLOAD_MS;
     let id = entry("a", 1, 9).id;
     // A name that reads as an id would stand for the image that has it.
-    for key in ["public".to_owned(), format!("public.{id}")] {
+    for key in ["public".to_owned(), format!("public_{id}")] {
         let decision = json!({"format": 1, "request": 1, "requester": "ben", "outcome": "granted",
             "type": "ninelives:image/delete@1", "key": key, "body": {}});
         let payload = decision.to_string();
@@ -308,4 +308,31 @@ fn a_request_of_an_odd_key_ends_no_upload() {
     }
     l.ask("ann", "nothing", "x", json!({}));
     assert_eq!(l.state("public/a"), "refused");
+}
+
+/// The same bytes under another name, once nobody waits for the first upload.
+#[test]
+fn an_upload_that_was_given_up_leaves_its_bytes_to_another_name() {
+    let mut l = Log::new("1");
+    l.create("ann", "public_a", &entry("a", 1, 9));
+    let b = entry("b", 1, 9);
+    assert_eq!(l.create("ben", "public_b", &b)["word"], "has_name");
+    l.at_ms += UPLOAD_MS;
+    assert_eq!(l.create("ben", "public_b", &b)["outcome"], "written");
+    assert!(!l.view.contains_key("image/public/a"));
+    let kept = &l.view[&format!("entry/public/{}", b.id)];
+    assert_eq!(read_entry(kept.to_string().as_bytes()).unwrap(), b);
+    assert_eq!(l.finish("ben", "public_b", &b)["outcome"], "uploaded");
+}
+
+#[test]
+fn a_key_is_one_images_and_no_other_namespaces() {
+    use super::{key, key_of};
+    assert_eq!(key_of("team/debian-13.1"), "team_debian-13.1");
+    assert_eq!(key("team_debian-13.1"), Some(("team", "debian-13.1")));
+    let id = entry("x", 1, 1).id;
+    for bad in ["team.debian", "team", "_x", "team_", "te.am_x", "team_a_b"] {
+        assert_eq!(key(bad), None, "{bad}");
+    }
+    assert_eq!(key(&key_of(&format!("team/{id}"))), None);
 }

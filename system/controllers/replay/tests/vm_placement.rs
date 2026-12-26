@@ -382,7 +382,7 @@ fn a_network_and_a_vm_by_request() {
         1,
         "p:ann",
         "image/create",
-        "public.debian-13",
+        "public_debian-13",
         debian,
     ));
     let finish = json!({"id": id});
@@ -390,7 +390,7 @@ fn a_network_and_a_vm_by_request() {
         1,
         "p:ann",
         "image/finish",
-        "public.debian-13",
+        "public_debian-13",
         finish,
     ));
     let disk = json!({"size_gib": 5});
@@ -477,7 +477,7 @@ fn a_network_and_a_vm_by_request() {
         7,
         "p:ann",
         "image/delete",
-        "public.debian-13",
+        "public_debian-13",
         json!({}),
     ));
     let left: Vec<_> = system

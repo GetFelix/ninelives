@@ -87,7 +87,7 @@ fn records() -> Vec<Record> {
         let at = n * UPLOAD_MS / 33;
         let by = ["ann", "ben"][usize::try_from(roll(2)).unwrap()];
         let key = format!(
-            "{}.image-{}",
+            "{}_image-{}",
             ["public", "team"][usize::try_from(roll(2)).unwrap()],
             roll(4)
         );
@@ -176,14 +176,14 @@ fn as_many_images_as_there_can_be_stay_far_below_the_limits() {
             n,
             "ann",
             "create",
-            &format!("public.image-{n}"),
+            &format!("public_image-{n}"),
             image(n, gib),
         );
         let out = run(&mut workload, n, &record).unwrap();
         assert!(out.len() == 3 && out[2].2.contains("written"), "{out:?}");
         most = most.max(workload.step_fuel());
     }
-    let one = |n| asked(n, "ann", "create", "team.one-more", image(n, 3));
+    let one = |n| asked(n, "ann", "create", "team_one-more", image(n, 3));
     let out = run(&mut workload, max, &one(max)).unwrap();
     assert!(out[0].2.contains("too_many_images"), "{out:?}");
     let mut workload = module().restarted_within(limits, &mut workload, set);
@@ -205,7 +205,7 @@ fn another_stream_stops_it_and_settings_are_checked() {
     let mut workload = module().load(&[]).unwrap();
     let record = Record {
         stream: "readings",
-        ..asked(0, "ann", "delete", "public.x", json!({}))
+        ..asked(0, "ann", "delete", "public_x", json!({}))
     };
     let stopped = step(&mut workload, 0, &record).unwrap_err();
     assert!(

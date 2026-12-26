@@ -149,7 +149,7 @@ pub enum EntryError {
 impl fmt::Display for EntryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            EntryError::Name => "the name is not 1 to 64 of a-z, 0-9, - and .",
+            EntryError::Name => "the name is not 1 to 64 of a-z, 0-9, - and ., or it is an id",
             EntryError::Length => "the length is zero, over 2 TiB, or not whole blocks",
             EntryError::Parts => "the parts do not fit the length",
         })

@@ -351,9 +351,13 @@ impl Controller {
             let of_ns = of_ns.map_while(|(k, i)| Some((k.strip_prefix(&within)?, i)));
             of_ns.filter(|(name, _)| *name != entry.name)
         };
-        if let Some((name, _)) = others().find(|(_, i)| i.id == id) {
-            return Err(Refusal::HasName(name.to_owned()));
-        }
+        let same = others().find(|(_, i)| i.id == id);
+        let given_up = match same {
+            Some((name, i)) if i.state != State::Incomplete => {
+                return Err(Refusal::HasName(name.to_owned()));
+            }
+            same => same.map(|(name, _)| format!("{ns}/{name}")),
+        };
         if had.is_none() && self.images.len() >= MAX_IMAGES {
             return Err(Refusal::TooMany);
         }
@@ -363,7 +367,11 @@ impl Controller {
         if bytes > free {
             return Err(Refusal::Quota { need: bytes, free });
         }
-        // One that wasn't finished gives way.
+        // One that wasn't finished gives way, under this name or another.
+        if let Some(other) = given_up {
+            self.images.remove(&other);
+            out.push(state_of(&other, None));
+        }
         if let Some(had) = self.images.remove(path)
             && had.id != id
         {

@@ -31,10 +31,17 @@ pub fn namespace_ok(ns: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// The namespace and the name in a request's key, `<namespace>.<name>`. A
-/// namespace has no dot, and a name may have some.
+/// The key that a request about `image`, `<namespace>/<name>`, has, and that a
+/// grant on it is held on. An id may stand for the name.
+pub fn key_of(image: &str) -> String {
+    image.replacen('/', "_", 1)
+}
+
+/// The namespace and the name in a request's key, `<namespace>_<name>`, neither
+/// of which has a `_`. A dot between them would be any character in the pattern
+/// of a grant, so that one on all of `team` would reach `team-2` too.
 pub fn key(key: &str) -> Option<(&str, &str)> {
-    let (ns, name) = key.split_once('.')?;
+    let (ns, name) = key.split_once('_')?;
     (namespace_ok(ns) && crate::name_ok(name)).then_some((ns, name))
 }
 

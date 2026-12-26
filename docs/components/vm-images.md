@@ -39,9 +39,9 @@ the machine that starts a VM that names it.
 
 An image has a **name** in a namespace, `public/debian-13`, and an **id**, the SHA-256 of
 its bytes as the VM gets them, in lower-case hex. The name is 1 to 64 of `a-z`, `0-9`, `-`
-and `.`, and never one that reads as an id; a namespace has each name once, and the same bytes once. The workload `images`, in
-`system`, keeps two records of each on `wl.images.out`, which is its view `out` too. The
-first says how it stands, under `image/<namespace>/<name>`:
+and `.`, and never one that reads as an id; a namespace has each name once, and the same bytes once. The
+workload `images`, in `system`, keeps two records of each on `wl.images.out`, which is its
+view `out` too. The first says how it stands, under `image/<namespace>/<name>`:
 
 ```json
 {"format": 1, "id": "9f3a…", "kind": "disk", "length": 3221225472, "bytes": 431826704,
@@ -88,8 +88,9 @@ two keys.
 
 What people ask for goes through admission in `system`, as for VMs and volumes
 ([0036](../decisions/0036-one-admission-for-every-namespace.md)). The key is
-`<namespace>.<name>`, and the grant is held on it: `image.upload=public.*` lets somebody
-upload any image to `public`.
+`<namespace>_<name>`, and the grant is held on it: `image.upload=public_.*` lets somebody
+upload any image to `public`. A grant is a pattern in which a `.` is any character, so a dot
+between the two would let that one reach `public-2` as well.
 
 | Type | Body | Grant | Who acts |
 |---|---|---|---|
@@ -210,7 +211,7 @@ A disk gains one of two sources beside `volume` (storage-local.md):
   a CD-ROM. It is shared by every VM on the machine that names it.
 
 A person names an image as `namespace/name`, or by its id as `namespace/id`, and needs
-`image.read` on it, `image.read=public.*` for all of `public`. `vm-placement` looks the name up
+`image.read` on it, `image.read=public_.*` for all of `public`. `vm-placement` looks the name up
 when it acts on the request, and the volume keeps the **id** it found: a name that another
 image has later changes nothing for a VM that is there. It refuses `no_image`,
 `image_not_ready` while the image isn't uploaded, `image_not_a_disk` for an ISO, and
@@ -281,7 +282,7 @@ less the cache's limit.
 - **Unfinished uploads.** The bucket gets a lifecycle rule that aborts a
   multipart upload a day after it started (`nl-links check` reports a
   bucket without one). `images` refuses a record still `uploading` after a day
-  (`incomplete`), and the next upload under that name takes its place.
+  (`incomplete`), and the next upload under that name or of the same bytes takes its place.
 - **Deleted images.** `fx image delete` refuses while a VM entry names the
   image as an ISO; a cloud image's copies are the VMs' own and do not hold
   it. Once the record is gone, fx deletes the object by a `delete` link,

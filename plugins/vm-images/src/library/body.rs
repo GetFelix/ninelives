@@ -117,7 +117,7 @@ pub fn delete_link(image_key: &str, body: &Value) -> Result<Request, String> {
 }
 
 fn request(image_key: &str, mut body: Map<String, Value>, what: What) -> Result<Request, String> {
-    let (namespace, _) = key(image_key).ok_or("the key is not namespace.name")?;
+    let (namespace, _) = key(image_key).ok_or("the key is not namespace_name")?;
     let image = id(&mut body)?;
     let request = unbase64(&text(&mut body, "request")?).and_then(|b| b.try_into().ok());
     let public = unbase64(&text(&mut body, "key")?).and_then(|b| b.try_into().ok());

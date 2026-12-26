@@ -70,14 +70,14 @@ cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "3
 # port and each VM's taps, on its socket in /run/ninelives/net-bridge,
 # whose group lets in the VM driver and the responder; it drops any other
 # uid. The only one with CAP_NET_ADMIN, and /dev/net/tun is its gid's
-# alone. No --uplink yet: the NIC a VLAN goes out on is the machine's, so
-# a VLAN is refused `no uplink` and private networks go through the tunnel.
+# alone. VLANs go out on the machine's one network card; a machine with
+# more needs an image that names it.
 [[service]]
 name = "net-bridge"
 roles = ["worker"]
 phase = 4
 kind = "long-running"
-exec = ["/usr/lib/ninelives/nl-net-bridge", "--taps", "/run/ninelives/net-bridge/taps", "--epochs", "/run/ninelives/net-bridge/epochs", "--driver", "1304", "--responder", "1303"]
+exec = ["/usr/lib/ninelives/nl-net-bridge", "--taps", "/run/ninelives/net-bridge/taps", "--epochs", "/run/ninelives/net-bridge/epochs", "--driver", "1304", "--responder", "1303", "--uplink", "only"]
 uid = 1301
 gid = 1301
 ambient = ["CAP_NET_ADMIN"]

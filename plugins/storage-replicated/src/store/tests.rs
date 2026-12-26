@@ -160,6 +160,8 @@ fn a_copy_found_at_start_is_adopted_at_its_records_length() {
     let store = Store::open(&root, &BTreeMap::new(), holder_at(1)).unwrap();
     assert!(store.volumes().is_empty());
     assert_eq!(store.on_disk().unwrap(), ["v1", "v2"]);
+    // Counted before any is kept.
+    assert_eq!(store.promised().unwrap(), 3 * REGION);
     assert_eq!(store.copy_id("v1").unwrap(), Some(id));
     assert!(store.adopt("v1", REGION).is_err());
     store.adopt("v1", 2 * REGION).unwrap();
@@ -169,6 +171,7 @@ fn a_copy_found_at_start_is_adopted_at_its_records_length() {
     assert!(store.adopt("../v1", REGION).is_err());
     store.delete("v2").unwrap();
     assert_eq!(store.on_disk().unwrap(), ["v1"]);
+    assert_eq!(store.promised().unwrap(), 2 * REGION);
 }
 
 /// The holder's own copy is taken at the record's epoch, kept across a

@@ -204,9 +204,12 @@ the compute image.
 is a driver of felixd-driver's reconcile loop on the host loop the other
 drivers share. It follows volume-copies' `desired` view: the machine's list,
 `storage-replicated.host.<host>`, and each listed volume's entry,
-`storage-replicated.volume.<volume>`, which holds the record. Its host claim
-says what volume-copies places by: `room_bytes` (the plugin's quota, from
-`--room-bytes`), the machine's `labels` (`--label`) and `plugins`. Its
+`storage-replicated.volume.<volume>`, which holds the record. A machine's copy
+is a resource of its own, `storage-replicated.volume.<volume>.<host>`, with a
+claim and an `observed` entry of its own: two machines follow one entry at
+once, and a claim on the volume alone would shut one of them out. Its host claim
+says what volume-copies places by: `room_bytes` ([Room](#room)), the
+machine's `labels` (`--label`) and `plugins`. Its
 requests are events on the plugin's stream in `system`,
 `storage-replicated.ask.<volume>` with the request as the status, published
 as its own principal.
@@ -221,7 +224,7 @@ as its own principal.
 | neither places nor names it | there | deletes it |
 
 A copy the record counts is never deleted, and every step holds the
-volume's claim.
+copy's claim.
 
 The keeper listens on `--listen` (every address, port 7439 unless said),
 with the storage peer certificate under `$DATA/credentials/storage-replicated/`
@@ -229,9 +232,11 @@ and the storage roots under `$DATA/trust/`, read again for each session. A
 session is taken only from the machine the volume's record names as holder,
 at the epoch it names, as the volume's loop last read the record; any other
 ends unanswered after the handshake. `--advertise` says where the other
-machines reach the keeper; the service reports it as the machine's `peer`,
-and volume-copies hands it to each volume's holder. The machine's packet filter has to let
-the machines' own networks reach the port, and nothing else.
+machines reach the keeper: in the image it is `own`, the address by which the
+machine reaches the brokers. The service reports it as the machine's `peer`,
+and volume-copies hands it to each volume's holder. The machine's packet
+filter opens the port and Landlock leaves the service no other; who calls is
+settled by the certificate and the record, as above.
 
 On a machine that runs VMs (`--vm-driver UID`), the VM driver asks on
 `/run/ninelives/storage-replicated/attach`, one line of JSON:
@@ -276,9 +281,27 @@ Not built yet: a copy left on disk for a volume no longer listed here, and
 the VM driver's side (how QEMU in its jail reaches the disk is open, see
 "Open questions").
 
+### Room
+
+Copies are on the volumes partition, where storage-local's volumes and its
+image cache are too, and each of the two services promises full lengths. How
+much of the partition is whose isn't fixed: a machine that never has a copy
+gives volumes all of it. Each says in a file in its directory in `/run` how
+much it has promised in all, storage-local with its images' limit, and has
+what the other leaves of 99% of the partition. Before one promises more it
+writes what it would have promised, and only then reads the other's file. Of
+two that promise at once, at least one sees the other, so together they never
+promise more than there is. After a boot nothing new is promised until both
+have said what they have on disk.
+
+The controllers learn what is left from the machine's next report
+(`pool_bytes`, `room_bytes`), at most two minutes later. A volume or a copy
+that they place in between, and that no longer fits, is refused by the
+machine and is tried again.
+
 ### Files
 
-Under the plugin's own state directory and quota on the data partition, kept
+Under the plugin's own directory on the volumes partition, kept
 by the same volume store as `storage-local`
 ([#327](https://github.com/GetFelix/ninelives/issues/327)): `volumes/<id>.raw`,
 and `state/<id>` with the copy's id and the highest epoch it has seen, synced

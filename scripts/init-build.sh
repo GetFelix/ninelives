@@ -39,8 +39,9 @@
 #                                      nl-credentials and nl-links, for every
 #                                      profile's production image, and a profile's
 #                                      nl-net-bridge, nl-guest-dhcp,
-#                                      nl-vm-driver and nl-storage-local, each
-#                                      from its own crate with the same
+#                                      nl-vm-driver, nl-storage-local,
+#                                      nl-storage-replicated, nl-disk-relay and
+#                                      nl-tunnel, each from its own crate with the same
 #                                      toolchain and the crates prepare
 #                                      --plugins vendored, leaving each in
 #                                      DIR/out; it builds from a copy of

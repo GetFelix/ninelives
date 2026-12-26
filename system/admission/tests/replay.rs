@@ -17,12 +17,12 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::OnceLock;
 
-use felixd_core::admission::{Decision, FUEL_PER_CALL, Outcome, Owners, TypedRequest, step};
+use felixd_core::admission::{Decision, FUEL_PER_CALL, Outcome, Owners, TypedRequest};
 use felixd_core::guest_settings::GuestSettings;
 use felixd_core::revocations::Grant;
 use felixd_core::rules::Rules;
 use felixd_runtime::{Compiled, Emit, Input, Limits, Runtime, Stepped, Workload};
-use nl_admission::{TYPES, policy};
+use nl_admission::{TYPES, step};
 use serde_json::{Value, json};
 
 const ANA: &str = "p:ana";
@@ -107,15 +107,7 @@ fn run(module: &mut Workload, offset: u64, (who, payload): &Record) -> Vec<Decis
 
 fn native(owners: &mut Owners, offset: u64, (who, payload): &Record) -> Vec<Decision> {
     let copiers = [COPIER.to_owned()];
-    step(
-        &policy(),
-        owners,
-        offset,
-        at(offset),
-        Some(who),
-        payload,
-        &copiers,
-    )
+    step(owners, offset, at(offset), Some(who), payload, &copiers)
 }
 
 fn at(offset: u64) -> u64 {
@@ -194,7 +186,7 @@ fn day() -> Vec<Record> {
         ask("app/start", "shop", app("shop", 3)),
         ask("node/reboot", "core-1", stop.clone()),
         ask("node/reboot", "core-2", stop),
-        ask("library/offer", "acme_importer", offer),
+        ask("library/offer", "acme.importer", offer),
         ask("alert/set", "busy", alert),
         ask("app/stop", "shop", json!({})),
         ask("app/start", "shop", app("shop", 3)),

@@ -128,40 +128,33 @@ fn a_version_means_one_manifest() {
     };
     let other = HASH.replace('0', "f");
     assert_eq!(
-        ask("ours_desk", HASH, false, None)
+        ask("ours.desk", HASH, false, None)
             .unwrap()
             .entry
             .to_string(),
         "ours/desk"
     );
-    assert!(ask("ours_desk", HASH, false, Some(HASH)).is_ok());
-    assert!(ask("ours_desk", HASH, true, Some(HASH)).is_ok());
+    assert!(ask("ours.desk", HASH, false, Some(HASH)).is_ok());
+    assert!(ask("ours.desk", HASH, true, Some(HASH)).is_ok());
     let reason = |asked: Result<Offer, Refused>| asked.unwrap_err().reason;
     assert_eq!(
-        reason(ask("ours_desk", HASH, false, Some(&other))),
+        reason(ask("ours.desk", HASH, false, Some(&other))),
         "another_manifest"
     );
     assert_eq!(
-        reason(ask("ours_desk", HASH, true, Some(&other))),
+        reason(ask("ours.desk", HASH, true, Some(&other))),
         "another_manifest"
     );
-    assert_eq!(reason(ask("ours_desk", HASH, true, None)), "no_such");
+    assert_eq!(reason(ask("ours.desk", HASH, true, None)), "no_such");
     // A name whose entries are signed is nobody else's to use.
     assert_eq!(
-        reason(ask("getfelix_desk", HASH, false, None)),
+        reason(ask("getfelix.desk", HASH, false, None)),
         "signed_publisher"
     );
-    for key in [
-        "ours",
-        "ours/desk",
-        "index_desk",
-        "ours_desk_x",
-        "_desk",
-        "ours.desk",
-    ] {
+    for key in ["ours", "ours/desk", "index.desk", "ours.desk.x", ".desk"] {
         assert_eq!(reason(ask(key, HASH, false, None)), "invalid_key", "{key}");
     }
-    assert_eq!(reason(ask("ours_desk", "00", false, None)), "invalid_body");
+    assert_eq!(reason(ask("ours.desk", "00", false, None)), "invalid_body");
 }
 
 /// What a refusal repeats of a request is on the log and on a screen.
@@ -183,7 +176,7 @@ fn a_refusal_repeats_nothing_that_hides() {
 fn a_kept_entry_has_a_key() {
     let bytes = std::fs::read("entries/getfelix/threshold-alert.toml").unwrap();
     let entry: Entry = nl_library::read(&bytes).unwrap();
-    let key = format!("{}_{}", entry.id.publisher, entry.id.name);
+    let key = format!("{}.{}", entry.id.publisher, entry.id.name);
     let body = json!({"version": entry.version.to_string(), "manifest": format!("sha256:{HASH}")});
     let asked = offer(&key, &body, false, &BTreeSet::new(), |_| None).unwrap();
     assert_eq!((asked.entry, asked.version), (entry.id, entry.version));

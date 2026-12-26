@@ -323,6 +323,9 @@ pub(crate) fn init_args(c: &Cluster, init: &Init, tokens: &Tokens) -> Vec<OsStri
     if let Some(n) = init.replication {
         pair("--replication-factor", n.to_string().into());
     }
+    for plugin in crate::controlplane::DRIVERS {
+        pair("--grant-driver", plugin.into());
+    }
     let mut out: Vec<OsString> = vec!["init".into()];
     out.append(&mut args);
     out.push(init.admission.clone().into());
@@ -356,11 +359,13 @@ pub(crate) fn preview(c: &Cluster, init: &Init) -> Result<String, String> {
     let _ = writeln!(
         text,
         "then run {} init for namespace {}, with admission {}, which creates the namespace and \
-         its system namespace, felixd's caches and system streams, its roles' policies and \
-         admission's spec. No grant flag is passed: never --grant-trim.",
+         its system namespace, felixd's caches and system streams, its roles' policies, \
+         those of the drivers {} included, and admission's spec. No other grant flag is passed: \
+         never --grant-trim.",
         shown(&init.felixd),
         escape(init.namespace.as_bytes()),
         shown(&init.admission),
+        crate::controlplane::DRIVERS.join(" and "),
     );
     let _ = writeln!(
         text,

@@ -134,7 +134,7 @@ admission already accepted.
 
 | Request | Key | Body | Refused, beside a body that does not read |
 |---|---|---|---|
-| `ninelives:library/offer@1` | `publisher_entry`, so that a grant on `acme_.*` reaches no other publisher (a dot is any character there) | `version`, `manifest` (its sha256) | `signed_publisher`: the publisher's entries come from an index it signs. `another_manifest`: the version already stands for another one |
+| `ninelives:library/offer@1` | `publisher.entry` | `version`, `manifest` (its sha256) | `signed_publisher`: the publisher's entries come from an index it signs. `another_manifest`: the version already stands for another one |
 | `ninelives:library/withdraw@1` | `publisher.entry` | the same | `no_such`: it was never offered |
 | `ninelives:app/start@1` | the app's name | `entry`, `version`, `manifest`, and 1 to 32 `items`, each a felixd workload or a VM to create | `unknown_type`: an item that starts nothing. `not_its_own`: an item whose name does not begin with the app's name and a `-` |
 | `ninelives:app/update@1` | the app's name | as a start, whole | What an update may not change: [apps.md](apps.md) |

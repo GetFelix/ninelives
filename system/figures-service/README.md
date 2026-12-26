@@ -22,8 +22,8 @@ On any Linux, without a cluster:
 FELIXD_NODE_ID=$(hostname) cargo run -- --print --data /
 ```
 
-It prints a report every 10 seconds. Without `--print` it needs `--incarnation`, by which
-the workloads know the machine. What it is started with is in `config::USAGE`.
+It prints a report every 10 seconds. Without `--print` it needs
+`NINELIVES_INCARNATION` from the join, by which the workloads know the machine. What it is started with is in `config::USAGE`.
 
 ## Build and test
 

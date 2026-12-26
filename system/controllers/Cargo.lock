@@ -686,9 +686,18 @@ dependencies = [
  "nl-ipam",
  "nl-library",
  "nl-tunnel-list",
+ "nl-vm-images",
  "nl-vm-placement",
  "serde_json",
  "wit-component 0.262.0",
+]
+
+[[package]]
+name = "nl-images-workload"
+version = "0.1.0"
+dependencies = [
+ "nl-controller-shell",
+ "nl-vm-images",
 ]
 
 [[package]]
@@ -731,6 +740,14 @@ version = "0.1.0"
 dependencies = [
  "nl-controller-shell",
  "nl-tunnel-list",
+]
+
+[[package]]
+name = "nl-vm-images"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

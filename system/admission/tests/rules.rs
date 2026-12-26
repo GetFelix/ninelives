@@ -9,11 +9,14 @@
     clippy::arithmetic_side_effects
 )]
 
+use felixd_core::admission::overlapping_grants;
 use felixd_core::admission::{Decision, Outcome, Owners, Reason, Request, TypedRequest};
-use felixd_core::admission::{overlapping_grants, step};
-use felixd_core::revocations::Grant;
+use felixd_core::revocations::{Grant, Revocation};
 use felixd_core::rules::Rules;
-use nl_admission::{TYPES, policy};
+use nl_admission::{PROGRAMS, TYPES, step};
+use nl_vm_images::library::body as images;
+use nl_vm_images::present::Present;
+use nl_vm_images::{Entry, ImageId, Kind};
 use nl_vm_placement::placement;
 use serde_json::{Value, json};
 
@@ -66,7 +69,6 @@ impl Admission {
     fn step(&mut self, who: &str, payload: &[u8]) -> Vec<Decision> {
         self.offset += 1;
         step(
-            &policy(),
             &mut self.owners,
             self.offset,
             self.now * 1_000_000,
@@ -123,6 +125,31 @@ fn network() -> Value {
     json!({"kind": "private", "subnet": "10.20.0.0/24", "pool": ["10.20.0.10", "10.20.0.250"]})
 }
 
+/// An image of a MiB, with a block at its start.
+fn image() -> Value {
+    let length = 1 << 20;
+    let present = Present::from_bits(vec![1], length).unwrap();
+    let entry = Entry {
+        id: ImageId::from_digest([0xab; 32]),
+        name: "debian-13".to_owned(),
+        kind: Kind::Disk,
+        length,
+        present,
+        key: vec![0; 60],
+        parts: vec![[0; 32]],
+        source: None,
+    };
+    images::write_create(&entry, "an-upload")
+}
+
+/// A request for links to that image, sealed to a key of its own.
+fn links(mut body: Value) -> Value {
+    body["id"] = json!("ab".repeat(32));
+    body["request"] = json!("AAAAAAAAAAAAAAAAAAAAAA==");
+    body["key"] = json!("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+    body
+}
+
 #[test]
 fn no_grant_reaches_another() {
     assert_eq!(overlapping_grants(TYPES), Ok(()));
@@ -148,6 +175,19 @@ fn every_type_needs_its_own_grant() {
         ("volume/create", "pgdata", json!({"size_gib": 20})),
         ("volume/grow", "pgdata", json!({"size_gib": 40})),
         ("volume/delete", "pgdata", json!({})),
+        ("image/create", "public_debian-13", image()),
+        (
+            "image/finish",
+            "public_debian-13",
+            json!({"id": "ab".repeat(32)}),
+        ),
+        (
+            "image/upload-links",
+            "public_debian-13",
+            links(json!({"what": "create"})),
+        ),
+        ("image/delete", "public_debian-13", json!({})),
+        ("image/delete-link", "public_debian-13", links(json!({}))),
         ("network/create", "office", network()),
         ("network/change", "office", {
             let mut whole = network();
@@ -157,8 +197,8 @@ fn every_type_needs_its_own_grant() {
         ("network/delete", "office", json!({})),
         ("node/reboot", "core-2", stop(120)),
         ("node/poweroff", "core-2", stop(120)),
-        ("library/offer", "acme_importer", offer("1.0.0", 'a')),
-        ("library/withdraw", "acme_importer", offer("1.0.0", 'a')),
+        ("library/offer", "acme.importer", offer("1.0.0", 'a')),
+        ("library/withdraw", "acme.importer", offer("1.0.0", 'a')),
         (
             "app/start",
             "shop",
@@ -215,7 +255,7 @@ fn a_vm_needs_a_grant_on_each_thing_it_names() {
                 "vm.reconfigure=web-.*",
                 "network.attach=office",
                 "volume.attach=pgdata",
-                "image.read=public.debian-13",
+                "image.read=public_debian-13",
             ],
         ),
         (
@@ -257,7 +297,7 @@ fn a_vm_needs_a_grant_on_each_thing_it_names() {
         ANA,
         "/disks/0/image",
         "ben/secret",
-        "image.read on ben.secret",
+        "image.read on ben_secret",
     );
     // A name for a new disk is a volume of that name, as made by itself.
     let mut body = vm();
@@ -269,6 +309,46 @@ fn a_vm_needs_a_grant_on_each_thing_it_names() {
     assert_eq!(all.ask(ANA, "vm/create", "web-1", body), "ok");
     // Ben may make VMs, but not from that image.
     assert_eq!(admission.ask(BEN, "vm/create", "web-1", vm()), "no_grant");
+}
+
+/// Who may upload to one namespace may not to another, and what `images` or
+/// `nl-links` would not read is refused here.
+#[test]
+fn an_image_is_uploaded_to_a_namespace_that_is_ones_own() {
+    let grants: &[&str] = &["image.upload=team_.*", "image.read=.*"];
+    let mut admission = Admission::new(&[(ANA, grants)]);
+    let create = json!({"what": "create"});
+    for (key, word) in [
+        ("team_debian-13", "ok"),
+        ("team_debian-13.1", "ok"),
+        ("public_debian-13", "no_grant"),
+        ("teams_debian-13", "no_grant"),
+        ("team-_debian-13", "no_grant"),
+        ("team.debian-13", "no_grant"),
+        ("team_debian_13", "invalid_key"),
+        // Not a name: a grant to read the image with this id would reach it.
+        (&format!("team_{}", "ab".repeat(32)), "invalid_key"),
+    ] {
+        assert_eq!(admission.ask(ANA, "image/create", key, image()), word);
+        let links = links(create.clone());
+        let asked = admission.ask(ANA, "image/upload-links", key, links);
+        assert_eq!(asked, word, "{key}");
+    }
+    let mut other = image();
+    other["parts"] = json!([]);
+    let asked = admission.ask(ANA, "image/create", "team_a", other);
+    assert_eq!(asked, "invalid_body");
+    let read = links(json!({"what": "read"}));
+    let asked = admission.ask(ANA, "image/upload-links", "team_a", read);
+    assert_eq!(asked, "invalid_body");
+    assert_eq!(
+        admission.ask(ANA, "image/delete", "team_debian-13", json!({})),
+        "no_grant"
+    );
+    // Links leave nothing behind, and an image only that there is one.
+    let kept = &admission.owners.resources["image"];
+    assert_eq!(kept.len(), 2);
+    assert!(kept.values().all(|held| held.body == Value::Null));
 }
 
 /// What admission accepts, `vm-placement` reads, and what it would ignore is
@@ -461,23 +541,23 @@ fn a_version_of_an_entry_is_one_manifest_for_good() {
         admission.ask(ANA, kind, key, offer(version, hash))
     };
     assert_eq!(
-        ask("library/withdraw", "acme_importer", "1.0.0", 'a'),
+        ask("library/withdraw", "acme.importer", "1.0.0", 'a'),
         "no_such"
     );
-    assert_eq!(ask("library/offer", "acme_importer", "1.0.0", 'a'), "ok");
+    assert_eq!(ask("library/offer", "acme.importer", "1.0.0", 'a'), "ok");
     assert_eq!(
-        ask("library/offer", "acme_importer", "1.0.0", 'b'),
+        ask("library/offer", "acme.importer", "1.0.0", 'b'),
         "another_manifest"
     );
-    assert_eq!(ask("library/offer", "acme_importer", "1.1.0", 'b'), "ok");
-    assert_eq!(ask("library/withdraw", "acme_importer", "1.0.0", 'a'), "ok");
+    assert_eq!(ask("library/offer", "acme.importer", "1.1.0", 'b'), "ok");
+    assert_eq!(ask("library/withdraw", "acme.importer", "1.0.0", 'a'), "ok");
     assert_eq!(
-        ask("library/offer", "acme_importer", "1.0.0", 'b'),
+        ask("library/offer", "acme.importer", "1.0.0", 'b'),
         "another_manifest"
     );
-    assert_eq!(ask("library/offer", "acme_importer", "1.0.0", 'a'), "ok");
+    assert_eq!(ask("library/offer", "acme.importer", "1.0.0", 'a'), "ok");
     assert_eq!(
-        ask("library/offer", "getfelix_map", "1.0.0", 'a'),
+        ask("library/offer", "getfelix.map", "1.0.0", 'a'),
         "signed_publisher"
     );
 }
@@ -598,8 +678,11 @@ fn an_app_starts_and_stops_whole_and_starts_again() {
 #[test]
 fn an_app_needs_the_grants_of_all_that_is_in_it() {
     let mut admission = Admission::new(&[
-        (ANA, &["app.start=.*", "app.stop=.*", "vm.create=shop-.*"]),
-        (BEN, &["app.start=.*"]),
+        (
+            ANA,
+            &["app.start=.*", "vm.create=shop-.*", "workload.run=system.*"],
+        ),
+        (BEN, &["app.start=.*", "workload.run=system.*"]),
     ]);
     let before = admission.owners.clone();
     for (who, missing) in [
@@ -613,15 +696,51 @@ fn an_app_needs_the_grants_of_all_that_is_in_it() {
         assert!(detail.contains("vm/create@1 shop-db: "), "{detail}");
         // The image comes first in the VM, so it is what Ana lacks first.
         assert!(
-            detail.contains(missing) || detail.contains("image.read on public.debian-13"),
+            detail.contains(missing) || detail.contains("image.read on public_debian-13"),
             "{detail}"
         );
         assert_eq!(admission.owners, before);
     }
 }
 
-/// An app doesn't take what somebody started by itself, and gives up nothing
-/// that is its own.
+/// A program of an app would run on core machines, beside the controllers, so
+/// it takes a grant that only operators hold. An app of VMs takes none.
+#[test]
+fn a_program_in_an_app_needs_a_grant_to_run_there() {
+    let all: Vec<String> = TYPES
+        .iter()
+        .flat_map(|t| std::iter::once(&t.grant).chain(t.also))
+        .filter(|grant| **grant != "workload.run")
+        .map(|grant| format!("{grant}=.*"))
+        .collect();
+    let bens: Vec<&str> = all.iter().map(String::as_str).collect();
+    let mut anas = bens.clone();
+    anas.push("workload.run=system.shop-desk");
+    let mut admission = Admission::new(&[(ANA, &anas), (BEN, &bens)]);
+    let lacks = |decided: &[Decision], id: &str| {
+        assert_eq!(decided.len(), 1);
+        assert_eq!(word(&decided[0]), "no_grant");
+        let detail = detail(&decided[0]);
+        assert!(
+            detail.contains(&format!("workload.run on system.{id}")),
+            "{detail}"
+        );
+    };
+    lacks(
+        &admission.all(BEN, "app/start", "shop", shop()),
+        "shop-desk",
+    );
+    let vms = app(&shop()["items"].as_array().unwrap()[1..]);
+    let mut bens = Admission::new(&[(BEN, &bens)]);
+    assert_eq!(bens.ask(BEN, "app/start", "shop", vms), "ok");
+    assert_eq!(admission.ask(ANA, "app/start", "shop", shop()), "ok");
+    // An update brings a program that Ana may not run.
+    lacks(
+        &admission.all(ANA, "app/update", "shop", next()),
+        "shop-search",
+    );
+}
+
 /// In `system` those are what the machines say of everybody's VMs, volumes and
 /// networks.
 #[test]
@@ -639,6 +758,94 @@ fn a_program_reads_no_stream_but_its_own() {
     }
 }
 
+/// What `who` hears that asks for a workload `id` that reads `inputs`.
+fn reads(admission: &mut Admission, who: &str, id: &str, inputs: &[&str]) -> Outcome {
+    let asked = workload(id, "running")["workload"].take();
+    let mut asked: Request = serde_json::from_value(asked).unwrap();
+    asked.spec.inputs = inputs.iter().map(|i| (*i).to_owned()).collect();
+    admission.step(who, &asked.encode())[0].outcome.clone()
+}
+
+fn refused(outcome: &Outcome, why: Reason) -> bool {
+    matches!(outcome, Outcome::Rejected { reason, .. } if *reason == why)
+}
+
+/// They read each other's streams, so neither could be first if a stream had
+/// to be its owner's already.
+#[test]
+fn an_operator_starts_the_clusters_own_programs_in_any_order() {
+    for programs in [
+        PROGRAMS.iter().collect::<Vec<_>>(),
+        PROGRAMS.iter().rev().collect(),
+    ] {
+        let mut admission = Admission::new(&[]);
+        for program in &programs {
+            let outcome = reads(&mut admission, ANA, program.id, program.reads);
+            assert!(
+                matches!(outcome, Outcome::Accepted { .. }),
+                "{}: {outcome:?}",
+                program.id
+            );
+        }
+        for program in &programs {
+            let taken = reads(&mut admission, BEN, program.id, program.reads);
+            assert!(refused(&taken, Reason::NotOwner), "{taken:?}");
+        }
+    }
+}
+
+#[test]
+fn a_program_of_the_clusters_reads_its_own_list_and_no_more() {
+    for program in PROGRAMS {
+        let own = format!("wl.{}.", program.id);
+        for other in PROGRAMS {
+            let more = other.reads.iter().filter(|s| !program.reads.contains(s));
+            for stream in more.filter(|s| !s.starts_with(&own)) {
+                let mut admission = Admission::new(&[]);
+                let outcome = reads(&mut admission, ANA, program.id, &[stream]);
+                assert!(
+                    refused(&outcome, Reason::NotReader),
+                    "{} reads {stream}: {outcome:?}",
+                    program.id
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn only_alerts_may_ask_for_the_alarm() {
+    const ALARM: &str = "felixd:time/alarm@0.1.0";
+    for (id, may) in [("alerts", true), ("ipam", false), ("nosy", false)] {
+        let mut admission = Admission::new(&[]);
+        let asked = workload(id, "running")["workload"].take();
+        let mut asked: Request = serde_json::from_value(asked).unwrap();
+        asked.spec.effects.kinds.insert(ALARM.to_owned());
+        let outcome = admission.step(ANA, &asked.encode())[0].outcome.clone();
+        let accepted = matches!(outcome, Outcome::Accepted { .. });
+        assert_eq!(accepted, may, "{id}: {outcome:?}");
+        if !may {
+            assert!(refused(&outcome, Reason::EffectNotAllowed), "{outcome:?}");
+        }
+    }
+}
+
+/// The cluster keeps its own programs when the operator who set it up goes;
+/// what else that operator ran and may read no more stops.
+#[test]
+fn an_operator_who_goes_leaves_the_clusters_programs_running() {
+    let mut admission = Admission::new(&[]);
+    for program in PROGRAMS {
+        let outcome = reads(&mut admission, ANA, program.id, program.reads);
+        assert!(matches!(outcome, Outcome::Accepted { .. }), "{outcome:?}");
+    }
+    let now = i64::try_from(admission.now).unwrap();
+    let gone = Revocation::of(1, ANA, now, &[], &[]);
+    assert_eq!(admission.step(COPIER, &gone.encode()), []);
+}
+
+/// An app doesn't take what somebody started by itself, and gives up nothing
+/// that is its own.
 #[test]
 fn an_app_does_not_take_what_is_there() {
     let mut admission = Admission::anas();

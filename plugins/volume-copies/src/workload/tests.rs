@@ -434,3 +434,35 @@ fn what_no_longer_holds_is_taken_out() {
         None
     );
 }
+
+/// Each volume's entry says where the keepers of its copies take sessions,
+/// and is written again when one of them moves.
+#[test]
+fn a_volumes_entry_names_its_keepers_addresses() {
+    let mut log = Log::new();
+    let report = |log: &mut Log, at: u64, name: &str, peer: &str| {
+        let status = json!({"incarnation": INC, "room_bytes": 100 * GIB, "labels": [],
+            "plugins": [PLUGIN], "peer": peer});
+        log.event(at, name, &format!("{HOST}{name}"), status, &service(name))
+    };
+    report(&mut log, T0, "a", "10.0.0.1:7439").unwrap();
+    report(&mut log, T0, "b", "10.0.0.2:7439").unwrap();
+    let out = log.placement(T0, "copies/db", Some(json!({"format": 1, "length": GIB})));
+    let entry = json_of(find(&out, To::Desired, "storage-replicated.volume.db").unwrap());
+    assert_eq!(
+        entry["peers"],
+        json!({"a": "10.0.0.1:7439", "b": "10.0.0.2:7439"})
+    );
+    // The same address again writes nothing; a new one, the entry again.
+    let out = report(&mut log, T0 + 1000, "a", "10.0.0.1:7439").unwrap();
+    assert!(find(&out, To::Desired, "storage-replicated.volume.db").is_none());
+    let out = report(&mut log, T0 + 2000, "a", "[fd00::1]:7439").unwrap();
+    let entry = json_of(find(&out, To::Desired, "storage-replicated.volume.db").unwrap());
+    assert_eq!(entry["peers"]["a"], "[fd00::1]:7439");
+    assert_eq!(json_of(find(&out, To::Out, "volume/db").unwrap()), entry);
+    // An address that isn't one is no machine's report.
+    assert!(matches!(
+        report(&mut log, T0 + 3000, "a", "keeper.example"),
+        Err(NotTaken::Unreadable(_))
+    ));
+}

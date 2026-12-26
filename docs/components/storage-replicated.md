@@ -155,7 +155,7 @@ and `plugins/volume-copies`' `workload` is what it reads and writes.
 | `wl.vm-placement.out` | `copies/<volume>` | A volume of two copies to make, `{"format": 1, "length", "labels"}`; no value once deleted |
 | `wl.vm-placement.out`, `wl.vm-ha.out` | `start/<volume>` | `{"format": 1, "number", "machine"}`: a new start |
 | `wl.admission.out` | | Granted `ninelives:volume/use-copy@1`, keyed by the volume: `{"machine", "confirmed_off"}`, grant `volume.force` |
-| `obs.storage-replicated` | `storage-replicated.host.<host>` | `incarnation`, `room_bytes`, `labels`, `plugins` |
+| `obs.storage-replicated` | `storage-replicated.host.<host>` | `incarnation`, `room_bytes`, `labels`, `plugins`, and `peer`: `ADDR:PORT`, where its keeper takes sessions (a report whose `peer` is no socket address isn't taken) |
 | `obs.storage-replicated` | `storage-replicated.ask.<volume>` | A request as above: `{"ask": "open", "start", "copy"}`, `drop`, `add`, `close`, `made` |
 
 A machine's events count only from the principal its claim gives (0009),
@@ -164,7 +164,7 @@ its lease while its service is heard from, as vm-ha.md says.
 
 | Writes | Key | Value |
 |---|---|---|
-| `desired` | `storage-replicated.volume.<volume>`, and `out` `volume/<volume>` | `{"format": 1, "hosts", "record"}` |
+| `desired` | `storage-replicated.volume.<volume>`, and `out` `volume/<volume>` | `{"format": 1, "hosts", "peers", "record"}`: `peers` maps each machine with a copy (or placed for one) to its keeper's address; an entry is written again when one of those addresses changes. The certificate, not the address, says which machine answers (0029), so a wrong address only fails |
 | `desired` | `storage-replicated.host.<host>` | `{"format": 1, "volumes": [...]}`: every volume with a copy placed or kept there |
 | `out` | `unplaced/<volume>`, `rebuild/<volume>`, `stale-start/<volume>` | Why it has no machines (each machine's reason when it was asked for), a copy being made again, a start passed over. Each goes once the volume is placed, the copy made again counts, or the volume is deleted |
 | `answers` | The request's offset | `{"format": 1, "volume", "from", "outcome"}`, with `word` when refused |

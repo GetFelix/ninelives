@@ -8,7 +8,7 @@
 //! | [`DECISIONS`] | | Granted [`USE_COPY`] orders, keyed by the volume |
 //! | [`PLACEMENT`] | `copies/<volume>` | A volume of two copies to make (`{"format": 1, "length", "labels"}`), or deleted (no value) |
 //! | [`PLACEMENT`], [`HA`] | `start/<volume>` | A new start of the VM that uses it: `{"format": 1, "number", "machine"}` |
-//! | [`OBSERVED`] | `storage-replicated.host.<host>` | What a machine's service says of its machine: `incarnation`, `room_bytes`, `labels`, `plugins` |
+//! | [`OBSERVED`] | `storage-replicated.host.<host>` | What a machine's service says of its machine: `incarnation`, `room_bytes`, `labels`, `plugins`, and `peer`, the address its keeper takes sessions on |
 //! | [`OBSERVED`] | `storage-replicated.ask.<volume>` | A machine's request: `open`, `drop`, `add`, `close`, `made` |
 //!
 //! A request counts only from the machine's own service, by the principal
@@ -24,7 +24,7 @@
 //!
 //! | Writes | Key | |
 //! |---|---|---|
-//! | `desired` | `storage-replicated.volume.<volume>` | `{"format": 1, "hosts", "record"}`: the machines of the current copies, and the record |
+//! | `desired` | `storage-replicated.volume.<volume>` | `{"format": 1, "hosts", "peers", "record"}`: the machines of the current copies, the keepers' addresses of the machines with a copy, and the record |
 //! | `out` | `volume/<volume>` | The same, for vm-ha and vm-placement |
 //! | `desired` | `storage-replicated.host.<host>` | `{"format": 1, "volumes": [...]}`: the volumes with a copy placed or kept there |
 //! | `out` | `unplaced/<volume>`, `rebuild/<volume>`, `stale-start/<volume>` | Why a volume has no machines yet (it is tried again whenever a machine's facts change, a machine is back or a volume goes), a copy being made again, a start passed over. Each is taken out once the volume is placed, the copy is made or the volume is deleted |
@@ -171,6 +171,12 @@ pub struct Workload {
     on: BTreeMap<String, BTreeSet<String>>,
     /// Each machine's list.
     listed: BTreeMap<String, BTreeSet<String>>,
+    /// Where each machine's keeper takes sessions, as its service says.
+    peers: BTreeMap<String, String>,
+    /// Machines whose address changed in this step: their volumes' entries
+    /// are written again.
+    #[serde(skip)]
+    readdressed: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -234,6 +240,13 @@ struct HostWire {
     labels: BTreeSet<String>,
     #[serde(default)]
     plugins: BTreeSet<String>,
+    #[serde(default)]
+    peer: Option<String>,
+}
+
+/// An address a keeper takes sessions on: `ADDR:PORT`.
+fn peer_ok(peer: &str) -> bool {
+    peer.len() <= 64 && peer.parse::<std::net::SocketAddr>().is_ok()
 }
 
 /// The most labels or plugins a machine has.
@@ -287,7 +300,56 @@ impl Workload {
             self.output(o, read.offset, &mut touched, &mut written);
         }
         self.list(&touched, &mut written);
+        self.readdress(&mut written);
         Ok(written)
+    }
+
+    /// Writes again the entry of each volume on a machine whose keeper's
+    /// address changed, so its holder finds it there.
+    fn readdress(&mut self, written: &mut Vec<Written>) {
+        for machine in std::mem::take(&mut self.readdressed) {
+            let volumes = self.listed.get(&machine).cloned().unwrap_or_default();
+            for volume in volumes {
+                let Some(record) = self.controller.volumes.get(&volume) else {
+                    continue;
+                };
+                let value = self.volume_value(record);
+                written.push(Written {
+                    to: To::Desired,
+                    key: format!("{VOLUME}{volume}"),
+                    value: Some(value.clone()),
+                });
+                written.push(Written {
+                    to: To::Out,
+                    key: format!("volume/{volume}"),
+                    value: Some(value),
+                });
+            }
+        }
+    }
+
+    /// A volume's entry: the machines of its current copies, the keepers'
+    /// addresses of the machines with a copy, and its record. Written straight
+    /// to bytes, which costs a large step far less fuel than a `Value` first.
+    fn volume_value(&self, record: &Record) -> Vec<u8> {
+        let hosts = record
+            .current
+            .iter()
+            .filter_map(|c| record.copies.get(c))
+            .collect();
+        let peers = record
+            .copies
+            .values()
+            .chain(&record.placed)
+            .filter_map(|m| Some((m, self.peers.get(m)?)))
+            .collect();
+        serde_json::to_vec(&VolumeOut {
+            format: 1,
+            hosts,
+            peers,
+            record,
+        })
+        .unwrap_or_default()
     }
 
     /// A machine heard from again gets its lease back; one unheard for
@@ -332,7 +394,7 @@ impl Workload {
                 if record.replacing.is_empty() {
                     self.unnote(format!("rebuild/{volume}"), written);
                 }
-                let value = volume_value(&record);
+                let value = self.volume_value(&record);
                 written.push(Written {
                     to: To::Desired,
                     key: format!("{VOLUME}{volume}"),
@@ -497,12 +559,20 @@ impl Workload {
             let said = HostWire::deserialize(&event.observed.status)
                 .ok()
                 .filter(|h| h.labels.len() <= MAX_LABELS && h.plugins.len() <= MAX_LABELS)
+                .filter(|h| h.peer.as_deref().is_none_or(peer_ok))
                 .ok_or(NotTaken::Unreadable("it doesn't say what the machine is"))?;
             let who = principal(&settings.issuer, of, &said.incarnation);
             if who.as_deref() != Some(publisher) {
                 return Err(NotTaken::Unreadable(ANOTHER));
             }
             self.services.insert(machine.clone(), publisher.to_owned());
+            if self.peers.get(&machine) != said.peer.as_ref() {
+                match &said.peer {
+                    Some(peer) => self.peers.insert(machine.clone(), peer.clone()),
+                    None => self.peers.remove(&machine),
+                };
+                self.readdressed.push(machine.clone());
+            }
             let mut inputs = vec![Input::Machine {
                 name: machine.clone(),
                 facts: Machine {
@@ -600,6 +670,7 @@ fn placement(read: Read, makes: bool) -> Result<Vec<Input>, NotTaken> {
 struct VolumeOut<'a> {
     format: u32,
     hosts: BTreeSet<&'a String>,
+    peers: BTreeMap<&'a String, &'a String>,
     record: &'a Record,
 }
 
@@ -607,23 +678,6 @@ struct VolumeOut<'a> {
 struct ListOut<'a> {
     format: u32,
     volumes: &'a BTreeSet<String>,
-}
-
-/// A volume's entry: the machines of its current copies, and its record.
-/// Written straight to bytes, which costs a large step far less fuel than a
-/// `Value` first.
-fn volume_value(record: &Record) -> Vec<u8> {
-    let hosts = record
-        .current
-        .iter()
-        .filter_map(|c| record.copies.get(c))
-        .collect();
-    serde_json::to_vec(&VolumeOut {
-        format: 1,
-        hosts,
-        record,
-    })
-    .unwrap_or_default()
 }
 
 fn bytes(v: &Value) -> Vec<u8> {

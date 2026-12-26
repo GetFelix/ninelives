@@ -415,6 +415,58 @@ fn write_record(dir: &Path, text: &str) -> std::io::Result<()> {
     write_whole(dir, "record", text.as_bytes())
 }
 
+/// One VM's figures for the metrics port.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Figures {
+    pub vm: String,
+    pub slot: u16,
+    /// None for a VM an earlier driver started and this one adopted, whose
+    /// spec it hasn't read.
+    pub vcpus: Option<u16>,
+    /// Read and written, in bytes.
+    pub disks: Option<(u64, u64)>,
+    /// In (to the guest) and out (from it), in bytes, over its taps.
+    pub network: Option<(u64, u64)>,
+}
+
+/// A tap's name, as the kernel tells it for the descriptor
+/// (`/proc/self/fdinfo`'s `iff:` line), which needs no ioctl.
+fn tap_name(fd: &OwnedFd) -> Option<String> {
+    use std::os::fd::AsRawFd as _;
+    let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", fd.as_raw_fd())).ok()?;
+    let name = info.lines().find_map(|l| l.strip_prefix("iff:"))?.trim();
+    is_tap_name(name).then(|| name.to_owned())
+}
+
+/// A name net-bridge gives a guest port (`nlt` and hex), which is all a
+/// path under `/sys/class/net` is built from.
+fn is_tap_name(name: &str) -> bool {
+    name.len() <= 15
+        && name
+            .strip_prefix("nlt")
+            .is_some_and(|hex| !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// The bytes into and out of the guest over the taps named in `names`, one
+/// to a line: a tap sends what the guest receives. None when a counter of
+/// one of them can't be read, so a sum is never short.
+fn tap_bytes(net: &Path, names: &str) -> Option<(u64, u64)> {
+    let counter = |name: &str, which: &str| -> Option<u64> {
+        let path = net.join(name).join("statistics").join(which);
+        std::fs::read_to_string(path).ok()?.trim().parse().ok()
+    };
+    let mut into = 0u64;
+    let mut out = 0u64;
+    for name in names.lines().filter(|n| !n.is_empty()) {
+        if !is_tap_name(name) {
+            return None;
+        }
+        into = into.checked_add(counter(name, "tx_bytes")?)?;
+        out = out.checked_add(counter(name, "rx_bytes")?)?;
+    }
+    Some((into, out))
+}
+
 /// Writes `dir/name` whole or not at all.
 fn write_whole(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
     let temp = dir.join(format!(".{name}.tmp"));
@@ -692,6 +744,40 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
 
     fn now(&self) -> u64 {
         u64::try_from(self.clock.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// Each running VM's figures for the metrics port (figures.md): its
+    /// slot and vCPUs from what the driver started, its disks' bytes from
+    /// QMP, its taps' from their counters under `net` (`/sys/class/net`).
+    /// A VM whose QMP doesn't answer in time has no disk figures this time.
+    pub async fn figures(&self, net: &Path) -> Vec<Figures> {
+        let running: Vec<(String, u16, Option<u16>)> = Self::lock(&self.vms)
+            .iter()
+            .filter(|(_, vm)| vm.stopping.is_none())
+            .filter(|(_, vm)| matches!(vm.exit, ExitState::Waiting(_) | ExitState::Orphaned))
+            .map(|(name, vm)| (name.clone(), vm.slot, vm.spec.as_ref().map(|s| s.vcpus)))
+            .collect();
+        let mut out = Vec::with_capacity(running.len());
+        for (name, slot, vcpus) in running {
+            let dir = self.run.join(&name);
+            let disks = qmp_session(dir.join("qmp.sock"), |s| {
+                s.execute(Command::QueryBlockstats)
+            })
+            .await
+            .ok()
+            .and_then(|reply| qmp::disk_bytes(&reply));
+            let network = std::fs::read_to_string(dir.join("taps"))
+                .ok()
+                .and_then(|names| tap_bytes(net, &names));
+            out.push(Figures {
+                vm: name,
+                slot,
+                vcpus,
+                disks,
+                network,
+            });
+        }
+        out
     }
 
     fn dir(&self, vm: &VmId) -> PathBuf {
@@ -1261,6 +1347,11 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
         }
         let dir = self.dir(id);
         std::fs::create_dir_all(&dir).with_context(|| format!("{}", dir.display()))?;
+        // The taps' names, for the VM's network figures; a driver that
+        // restarts reads them back. A name that can't be read leaves the
+        // figures without that tap, never the start without the VM.
+        let names: Vec<String> = taps.iter().filter_map(tap_name).collect();
+        write_whole(&dir, "taps", names.join("\n").as_bytes())?;
         let control = listen(&dir.join("qmp.sock"))?;
         let console = listen(&dir.join("console.sock"))?;
         // The app's channel only for a VM with an app; a stale socket of an

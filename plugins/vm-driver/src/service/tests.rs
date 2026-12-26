@@ -21,14 +21,16 @@ fn the_needed_and_the_defaults() {
     assert_eq!(a.keep, Keep::default());
     assert!(a.labels.is_empty());
     assert_eq!(a.namespace, "default");
+    assert_eq!(a.metrics, None);
 }
 
 #[test]
 fn the_rest() {
     let a = Args::parse(&args(&format!(
-        "{BASE} --console-proxy 931 --app-peer 932 --keep-vcpus 2 --keep-memory-mib 2048 --label ssd --label gpu"
+        "{BASE} --console-proxy 931 --app-peer 932 --keep-vcpus 2 --keep-memory-mib 2048 --label ssd --label gpu --metrics 127.0.0.1:9105"
     )))
     .unwrap();
+    assert_eq!(a.metrics, Some("127.0.0.1:9105".parse().unwrap()));
     assert_eq!((a.console_proxy, a.app_peer), (Some(931), Some(932)));
     assert_eq!(
         a.keep,
@@ -56,6 +58,9 @@ fn refused() {
         "--state /s --state /t --slots 4 --children /c",
         "--state /s --slots 4 --children /c --namespace a/b",
         "--state /s --slots 4 --children /c --other 1",
+        "--state /s --slots 4 --children /c --metrics 0.0.0.0:9105",
+        "--state /s --slots 4 --children /c --metrics 10.0.0.1:9105",
+        "--state /s --slots 4 --children /c --metrics 127.0.0.1",
         "--state /s --slots 4 --children",
     ] {
         assert!(Args::parse(&args(bad)).is_err(), "{bad}");

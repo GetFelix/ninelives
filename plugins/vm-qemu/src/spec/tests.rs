@@ -297,3 +297,39 @@ fn an_app_s_description_disk_and_shared_images() {
     .image();
     assert_eq!(full.len(), MAX_DESCRIPTION);
 }
+
+/// What can be added to a running guest: volumes on virtio after its disks,
+/// none of them the boot disk, and nothing else changed.
+#[test]
+fn disks_a_running_guest_can_be_given() {
+    let running = good();
+    let disk = |v: &str, bus, boot| Disk {
+        bus,
+        source: Source::Volume(v.into()),
+        serial: v.to_owned(),
+        read_only: false,
+        boot,
+    };
+    let mut more = running.clone();
+    more.disks.push(disk("data", Bus::Virtio, false));
+    more.disks.push(disk("logs", Bus::Virtio, false));
+    let kept = running.disks.len();
+    assert_eq!(added_disks(&running, &more), Some(vec![kept, kept + 1]));
+    // Nothing added, or one taken away: not this.
+    assert_eq!(added_disks(&running, &running), None);
+    assert_eq!(added_disks(&more, &running), None);
+    // Another bus, a boot disk, or something else changed too.
+    let mut scsi = running.clone();
+    scsi.disks.push(disk("data", Bus::Scsi, false));
+    assert_eq!(added_disks(&running, &scsi), None);
+    let mut boot = running.clone();
+    boot.disks.push(disk("data", Bus::Virtio, true));
+    assert_eq!(added_disks(&running, &boot), None);
+    let mut bigger = more.clone();
+    bigger.memory_mib *= 2;
+    assert_eq!(added_disks(&running, &bigger), None);
+    // An existing disk changed beside the new one.
+    let mut moved = more.clone();
+    moved.disks[0].read_only = !moved.disks[0].read_only;
+    assert_eq!(added_disks(&running, &moved), None);
+}

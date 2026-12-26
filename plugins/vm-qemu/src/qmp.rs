@@ -56,6 +56,21 @@ pub enum Command {
     QueryBlockstats,
 }
 
+/// A disk added to a running guest, at its place in the VM's spec: its node
+/// names are the start's own (`disk<index>`), its fd set is
+/// [`HOT_FDSETS`] plus that place, and its port is `hp<index>`
+/// ([`crate::HOT_PORTS`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HotDisk {
+    pub index: usize,
+    pub serial: String,
+    pub read_only: bool,
+}
+
+/// Where the fd sets of disks added while the guest runs start: above every
+/// fd the start passes, whose numbers are its sets'.
+pub const HOT_FDSETS: usize = 100;
+
 /// The name the screen's descriptor goes by between `getfd` and
 /// `add_client`, which takes it.
 pub const SCREEN_FD: &str = "nl-screen";
@@ -364,6 +379,114 @@ impl<S: Read + Write> Session<S> {
                 Message::Greeting { .. } => return Err(QmpError::Message("a second greeting")),
             }
         }
+    }
+
+    /// Adds a volume's disk to the running guest (volumes-and-networks.md,
+    /// "Attaching while a VM runs"): `add-fd` with `file` as `SCM_RIGHTS`,
+    /// `blockdev-add` over that fd set as the start's command line opens a
+    /// disk, then `device_add` of a virtio disk on its own hot-plug port.
+    /// QEMU keeps its own copy of `file`; the caller's can be closed.
+    pub fn attach_disk(&mut self, file: BorrowedFd<'_>, disk: &HotDisk) -> Result<(), QmpError>
+    where
+        S: AsFd,
+    {
+        let i = disk.index;
+        let set = HOT_FDSETS.saturating_add(i);
+        let ro = disk.read_only;
+        // A step tried again after it got part of the way: what QEMU has
+        // already is not added twice, which it would refuse.
+        let peripherals = self.send_with_fd(
+            "qom-list",
+            serde_json::json!({"path": "/machine/peripheral"}),
+            None,
+        )?;
+        let device = format!("disk{i}-dev");
+        let named = |v: &Value, key: &str, name: &str| {
+            v.as_array().is_some_and(|all| {
+                all.iter()
+                    .any(|e| e.get(key).and_then(Value::as_str) == Some(name))
+            })
+        };
+        if named(&peripherals, "name", &device) {
+            return Ok(());
+        }
+        let nodes = self.send_with_fd(
+            "query-named-block-nodes",
+            serde_json::json!({"flat": true}),
+            None,
+        )?;
+        if named(&nodes, "node-name", &format!("disk{i}")) {
+            return self.add_device(disk);
+        }
+        self.send_with_fd("add-fd", serde_json::json!({"fdset-id": set}), Some(file))?;
+        self.send_with_fd(
+            "blockdev-add",
+            serde_json::json!({
+                "driver": "raw", "node-name": format!("disk{i}"), "read-only": ro,
+                "discard": "unmap",
+                "file": {"driver": "file", "node-name": format!("disk{i}-file"),
+                    "filename": format!("/dev/fdset/{set}"), "cache": {"direct": true},
+                    "aio": "native", "read-only": ro, "discard": "unmap"}
+            }),
+            None,
+        )?;
+        self.add_device(disk)
+    }
+
+    /// The virtio disk on its port, over the node `disk<index>`.
+    fn add_device(&mut self, disk: &HotDisk) -> Result<(), QmpError>
+    where
+        S: AsFd,
+    {
+        let i = disk.index;
+        self.send_with_fd(
+            "device_add",
+            serde_json::json!({
+                "driver": "virtio-blk-pci", "id": format!("disk{i}-dev"),
+                "drive": format!("disk{i}"), "serial": disk.serial, "bus": format!("hp{i}")
+            }),
+            None,
+        )?;
+        Ok(())
+    }
+
+    /// One command with its arguments, and a descriptor with its first byte
+    /// when there is one.
+    fn send_with_fd(
+        &mut self,
+        name: &str,
+        arguments: Value,
+        fd: Option<BorrowedFd<'_>>,
+    ) -> Result<Value, QmpError>
+    where
+        S: AsFd,
+    {
+        let id = self.take_id();
+        let mut line =
+            serde_json::json!({"execute": name, "arguments": arguments, "id": id}).to_string();
+        line.push('\n');
+        let mut sent = 0;
+        if let Some(fd) = fd {
+            let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+            let mut control = SendAncillaryBuffer::new(&mut space);
+            let fds = [fd];
+            if !control.push(SendAncillaryMessage::ScmRights(&fds)) {
+                return Err(QmpError::Message("no room for the descriptor"));
+            }
+            sent = sendmsg(
+                self.stream.as_fd(),
+                &[IoSlice::new(line.as_bytes())],
+                &mut control,
+                SendFlags::NOSIGNAL,
+            )
+            .map_err(|e| QmpError::Io(e.into()))?;
+        }
+        let rest = line.as_bytes().get(sent..).unwrap_or_default();
+        self.stream
+            .write_all(rest)
+            .and_then(|()| self.stream.flush())
+            .map_err(QmpError::Io)?;
+        self.reply(id)
     }
 
     /// Opens a client of the VM's screen: `getfd` with `client` as

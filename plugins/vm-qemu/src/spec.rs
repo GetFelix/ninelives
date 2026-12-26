@@ -371,5 +371,27 @@ impl VmSpec {
     }
 }
 
+/// The disks a running VM started from `running` can be given to have
+/// `wanted`, by their places in `wanted`: volumes on virtio added after its
+/// disks, none of them the boot disk, with everything else the same. `None`
+/// when that isn't how they differ, or when nothing was added: the rest waits
+/// for its next start (volumes-and-networks.md, "Attaching while a VM runs").
+#[must_use]
+pub fn added_disks(running: &VmSpec, wanted: &VmSpec) -> Option<Vec<usize>> {
+    let kept = running.disks.len();
+    let same = VmSpec {
+        disks: wanted.disks.get(..kept)?.to_vec(),
+        ..wanted.clone()
+    };
+    if &same != running || wanted.disks.len() == kept {
+        return None;
+    }
+    let added = wanted.disks.get(kept..)?;
+    let fits = added
+        .iter()
+        .all(|d| d.bus == Bus::Virtio && !d.boot && matches!(d.source, Source::Volume(_)));
+    fits.then(|| (kept..wanted.disks.len()).collect())
+}
+
 #[cfg(test)]
 mod tests;

@@ -277,6 +277,7 @@ impl Placement {
                 copy: Some(of_copy),
                 refused: None,
                 guest_off: false,
+                stop: None,
                 says: None,
             };
             let disks: Vec<Resolved> = volumes.iter().map(resolved).collect();

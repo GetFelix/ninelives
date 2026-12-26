@@ -14,9 +14,9 @@ use serde::de::DeserializeOwned;
 
 use sys::exports::felixd::workload::{settings, state, step};
 
-pub use sys::exports::felixd::workload::step::{Input, InputBody, Output, StepError};
+pub use sys::exports::felixd::workload::step::{Input, InputBody, Outcome, Output, StepError};
 
-use sys::exports::felixd::workload::step::{Addressed, ErrorCode};
+use sys::exports::felixd::workload::step::{Addressed, EffectRequest, ErrorCode};
 
 /// wit-bindgen's bindings, which are its own `unsafe`.
 #[allow(unsafe_code)]
@@ -143,6 +143,17 @@ pub fn record(name: &str, key: String, value: Option<Vec<u8>>) -> Output {
         name: name.to_owned(),
         key: Some(key.into_bytes()),
         payload: value.unwrap_or_default(),
+    })
+}
+
+/// A request for the effect `kind`, which its executor knows the target of.
+pub fn effect(kind: &str, body: Vec<u8>) -> Output {
+    Output::Request(EffectRequest {
+        kind: kind.to_owned(),
+        credential: None,
+        target: None,
+        key: None,
+        body,
     })
 }
 

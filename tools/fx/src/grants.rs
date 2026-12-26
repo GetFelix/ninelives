@@ -75,6 +75,9 @@ pub(crate) const ACTIONS: &[Action] = &[
     action("vm.start", "VM", "VMs"),
     action("vm.stop", "VM", "VMs"),
     action("vm.delete", "VM", "VMs"),
+    // Both backup types' grant (backup/rules: `backup/schedule@1` and
+    // `backup/now@1`, keyed by the VM).
+    action("vm.backup", "VM", "VMs"),
     action("volume.create", "volume", "volumes"),
     action("volume.grow", "volume", "volumes"),
     action("volume.delete", "volume", "volumes"),

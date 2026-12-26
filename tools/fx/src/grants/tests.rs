@@ -262,6 +262,7 @@ fn every_grant_is_named_as_admission_asks_for_it() {
         "vm.start",
         "vm.stop",
         "vm.delete",
+        "vm.backup",
         "volume.create",
         "volume.grow",
         "volume.delete",
@@ -288,7 +289,7 @@ fn every_grant_is_named_as_admission_asks_for_it() {
     ] {
         assert!(names.contains(&grant), "{grant}");
     }
-    assert_eq!(names.len(), 28);
+    assert_eq!(names.len(), 29);
     // A7: no grant's rule on every key reaches another grant's.
     for a in ACTIONS {
         for b in ACTIONS.iter().filter(|b| b.name != a.name) {

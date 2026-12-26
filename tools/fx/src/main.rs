@@ -621,6 +621,7 @@ fn run(command: Command) -> ExitCode {
         Command::Credential(given) => credential_command(&given),
         Command::RecoveryKey(given) => recovery_key(&given),
         Command::QuotaList(ask) => quota_list(&ask),
+        Command::VolumeSnapshots(ask) => volume_snapshots(&ask),
         Command::Undo(given) => undo_dry_run(&given),
         Command::Run {
             module,
@@ -1368,6 +1369,39 @@ fn quota_list(ask: &quota::List) -> ExitCode {
                 let why = format!("read in {}: {error:#}", typed::CONTROL);
                 stopped("quota ls", &why, ask.json)
             }
+        }
+    })
+}
+
+/// `fx volume snapshots`: a volume's snapshots, from `vm-placement`'s record
+/// of it in the namespace it runs in.
+fn volume_snapshots(ask: &typed::Snapshots) -> ExitCode {
+    if let Err(error) = conn::check_files(&ask.conn) {
+        return fail(&error);
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(&format!("start: {error}")),
+    };
+    runtime.block_on(async {
+        let felix = match felix::Felix::connect(&ask.conn).await {
+            Ok(felix) => felix,
+            Err(error) => return fail(&format!("{error:#}")),
+        };
+        let control = typed::control(&felix);
+        match typed::snapshots(&control, &ask.volume).await {
+            Ok((volume, at)) => {
+                let text = if ask.json {
+                    typed::snapshots_json(&ask.volume, &volume, at) + "\n"
+                } else {
+                    typed::snapshots_text(&ask.volume, &volume, at)
+                };
+                out(&text, ExitCode::SUCCESS)
+            }
+            Err(error) => stopped("volume snapshots", &error, ask.json),
         }
     })
 }

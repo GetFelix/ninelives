@@ -111,6 +111,111 @@ fn volume_requests_carry_the_bodies_vm_placement_reads() {
 }
 
 #[test]
+fn snapshot_requests_carry_the_bodies_vm_placement_reads() {
+    // volumes-and-networks.md's table, as vm-placement's body::snapshot and
+    // admission's rules read them: the volume is the key, the snapshot the
+    // body's name.
+    for (word, kind) in [
+        ("snapshot", "ninelives:volume/snapshot@1"),
+        ("rollback", "ninelives:volume/rollback@1"),
+        ("delete-snapshot", "ninelives:volume/delete-snapshot@1"),
+    ] {
+        let request = ask("volume", &[word, "pgdata", "monday"])
+            .request()
+            .unwrap();
+        assert_eq!(request.kind, kind);
+        assert_eq!((request.key.as_str(), request.seen), ("pgdata", None));
+        assert_eq!(request.body, json!({"name": "monday"}));
+    }
+    assert_eq!(
+        ask("volume", &["rollback", "pgdata", "monday"]).command(),
+        "volume rollback"
+    );
+    // A volume from a snapshot names it in place of an image.
+    assert_eq!(
+        body(
+            "volume",
+            &[
+                "create",
+                "pg-copy",
+                "--size",
+                "100",
+                "--from",
+                "pgdata/monday"
+            ]
+        ),
+        json!({"size_gib": 100, "from": "pgdata/monday"})
+    );
+    for words in [
+        vec!["create", "c", "--size", "1", "--from", "pgdata"],
+        vec!["create", "c", "--size", "1", "--from", "pgdata/Monday"],
+        vec![
+            "create",
+            "c",
+            "--size",
+            "1",
+            "--from",
+            "a/b",
+            "--image",
+            "lib/debian",
+        ],
+        vec!["grow", "c", "--size", "2", "--from", "a/b"],
+        vec!["snapshot", "pgdata"],
+        vec!["snapshot", "pgdata", "Monday"],
+        vec!["rollback", "pgdata", "monday", "--size", "1"],
+        vec!["snapshots", "pgdata", "--wait-secs", "5"],
+        vec!["snapshots", "pgdata", "monday"],
+        vec!["snapshots"],
+    ] {
+        assert!(parsed("volume", &words).is_err(), "{words:?}");
+    }
+}
+
+#[test]
+fn snapshots_reads_and_sends_nothing() {
+    let mut args: Vec<String> = ["snapshots", "pgdata", "--json"]
+        .map(str::to_owned)
+        .to_vec();
+    args.extend(settings());
+    let Command::VolumeSnapshots(asked) = parse("volume", &args, &env).unwrap() else {
+        panic!("a read")
+    };
+    assert_eq!((asked.volume.as_str(), asked.json), ("pgdata", true));
+}
+
+/// pgdata's record as `VolumeOut::write` writes it, with two snapshots, the
+/// second still being taken, and a roll back to the first under way.
+const SNAPPED: &str = r#"{"format":1,"host":"pve-2","id":"v5","length":107374182400,"made":5,"owner":"ann","restoring":"monday","snapshots":[{"length":107374182400,"made":40,"name":"monday"},{"length":107374182400,"made":52,"name":"tuesday","state":"taking"}],"vm":"db"}"#;
+
+#[test]
+fn a_volumes_snapshots_are_read_from_its_record() {
+    let mut log = MemLog::default();
+    let value: Value = serde_json::from_str(SNAPPED).unwrap();
+    log.put(PLACEMENT, 0, out("out", "volume/pgdata", &value));
+    let (volume, at) = run(snapshots(&log, "pgdata")).unwrap();
+    assert_eq!(at, 0);
+    assert_eq!(
+        snapshots_text("pgdata", &volume, at),
+        "pgdata: 2 snapshots, the oldest first, by wl.vm-placement.out:0 in system\n\
+         monday  100 GiB  made by decision 40\n\
+         tuesday  100 GiB  made by decision 52  taking\n\
+         being put back to monday\n"
+    );
+    let shown: Value = serde_json::from_str(&snapshots_json("pgdata", &volume, at)).unwrap();
+    assert_eq!(shown["snapshots"][1]["state"], "taking");
+    assert_eq!(shown["restoring"], "monday");
+    assert_eq!(
+        (shown["offset"].clone(), shown["complete"].clone()),
+        (json!(0), json!(true))
+    );
+    assert!(
+        run(snapshots(&log, "nothing"))
+            .unwrap_err()
+            .contains("no record")
+    );
+}
+
+#[test]
 fn network_requests_carry_the_bodies_the_address_controller_reads() {
     let request = ask(
         "network",
@@ -1010,6 +1115,64 @@ fn a_reconfigure_names_the_latest_grant_unless_given_one() {
         seen: None,
     };
     assert!(run(send(&system, &system, &other, Duration::from_secs(5))).is_err());
+}
+
+#[test]
+fn a_snapshot_and_a_roll_back_say_what_comes_next() {
+    let taking = json!({"format": 1, "volume": "pgdata", "outcome": "taking"});
+    let snapshot = Ask::VolumeSnapshot {
+        volume: "pgdata".to_owned(),
+        name: "monday".to_owned(),
+    };
+    let (done, sent) = send_with(taking, &snapshot);
+    assert_eq!(
+        sent[1],
+        json!({"format": 2, "type": "ninelives:volume/snapshot@1", "key": "pgdata",
+            "body": {"name": "monday"}})
+    );
+    assert_eq!(done.code(), 0);
+    assert!(
+        text(&done).ends_with(
+            "vm-placement (wl.vm-placement.out:2): taking, its machine takes it while no VM has \
+             pgdata open; fx volume snapshots pgdata says once it is taken\n"
+        ),
+        "{}",
+        text(&done)
+    );
+    let restoring = json!({"format": 1, "volume": "pgdata", "outcome": "restoring"});
+    let back = Ask::VolumeRollback {
+        volume: "pgdata".to_owned(),
+        name: "monday".to_owned(),
+    };
+    let (done, _) = send_with(restoring, &back);
+    assert!(text(&done).contains("restoring, its machine puts pgdata back to it"));
+    // The VM has to be off: vm-placement's refusal is shown with its word.
+    let running = json!({"format": 1, "volume": "pgdata", "outcome": "refused",
+        "word": "running", "reason": "its VM db is running; stop it first"});
+    let (done, _) = send_with(running, &back);
+    assert_eq!(done.code(), 1);
+    assert!(text(&done).contains("refused by vm-placement (wl.vm-placement.out:2): running: "));
+}
+
+#[test]
+fn pinning_a_vm_sends_its_description_whole_with_its_machine() {
+    let changed = json!({"format": 1, "vm": "db", "outcome": "changed"});
+    let pin = Ask::Vm {
+        vm: "db".to_owned(),
+        change: Change::Place {
+            machine: Some("pve-1".to_owned()),
+            spread: Some("db".to_owned()),
+        },
+    };
+    let (done, sent) = send_with(changed, &pin);
+    assert_eq!(done.command, "vm reconfigure");
+    assert_eq!(
+        sent[1],
+        json!({"format": 2, "type": "ninelives:vm/reconfigure@1", "key": "db", "if": 0,
+            "body": {"vcpus": 2, "memory_mib": 2048, "disks": [
+                {"volume": "db-disk0", "boot": true}, {"volume": "pgdata"}],
+                "machine": "pve-1", "spread": "db"}})
+    );
 }
 
 #[test]

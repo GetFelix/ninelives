@@ -40,8 +40,8 @@ on any compute machine, which is the path back when a machine is lost.
   overwritten ("Open questions").
 - Replicate disks or keep a VM running through a machine's loss: that is the
   two-machine disk design (0022).
-- Other targets. The interface below lets NFS or another NineLives machine
-  follow without changing the format.
+- Other targets than a bucket and an NFS share. The interface below lets
+  another NineLives machine follow without changing the format.
 
 ## Interfaces
 
@@ -321,6 +321,42 @@ volume reads the error or the backup's manifest.
 It needs `volume.create` on each new volume and `vm.backup` on the backed-up
 VM (vm-placement.md, "A volume's life").
 
+### As built: a repository on an NFS share
+
+In place of a bucket, a machine's config can name an NFS share (#586),
+for a home lab or a small company whose backups go to a NAS:
+
+```text
+nfs-address 10.0.0.5
+nfs-path /volume1/backups
+nfs-user 1109
+prefix cluster-a
+repository-key-file /var/lib/ninelives/credentials/nl-backup/repository-key
+```
+
+`nfs-user` and `nfs-group` are the numbers the box is told it is (0 when left
+out); NFS believes them, so the share should be open to the machines alone.
+The bucket's lines stay for an image's fetch; the two S3 key files may be left
+out. nl-backup speaks NFS version 3 itself, with storage-box's client (no
+mount, no kernel client, no root), and is built with the feature `share` for
+it.
+
+The format, the keys and the steps are the bucket's. A key's parts before its
+last are folders. An object is written whole under a name of its own in
+`<prefix>/tmp`, flushed with the box, and then given its key: by a hard link,
+which the box refuses if something has the key, where the bucket has a put
+with `If-None-Match`; or by a rename over it, where the bucket has a put. A
+reader never sees half an object. A first name left by a step that died is
+deleted when nl-backup opens the share a day later. A listing's times and its
+clock are the box's: the clock is a file in `tmp` that nl-backup has the box
+mark as changed now. A box that restarts during a write, or drops the
+connection, is asked again once on a new connection.
+
+Tests: the objects and a back up, restore and collection on nfs-ganesha
+(`share::tests`, in CI as root); the share holds sealed chunks only. Not yet:
+the config's lines from the cluster (who writes the machine's config), and a
+second target beside the first.
+
 ## Invariants
 
 - **B1.** Nothing reaches the bucket unencrypted except `config`.
@@ -394,4 +430,5 @@ which restores from here when a volume's `hosts` leave it nowhere to start.
 - A shorter pause for a running VM: QEMU copying blocks before they are
   overwritten into the snapshot's file, and its dirty bitmaps to read only
   what changed.
-- Object lock and a second target (NFS or another NineLives machine).
+- Object lock, and a second target beside the first (a bucket and a share, or
+  another NineLives machine).

@@ -173,7 +173,11 @@ there (`mountd-port` or "mountd bind port" on many).
 3. `vm-placement` and admission: the requests, and where a VM may run. Built.
 4. The password from `nl-credentials`. Built.
 5. The VM driver's part and the place in the compute image. Built.
-6. Backups to a share (row 25), with the same NFS client.
+6. Backups to a share, with the same NFS client. Its folders and whole files
+   (`nfs::Share::folder`, `new_file`, `write_all`, `link`, `entries`, `clock`) are built:
+   a backup repository's object is written under a name of its own, then given its real
+   name by a hard link, which the box refuses if something has it, or by a rename over
+   it; a folder's entries come with their times by the box's clock.
 
 ## Open questions
 

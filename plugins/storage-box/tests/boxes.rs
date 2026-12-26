@@ -540,3 +540,76 @@ fn files_on_a_share() {
     v.flush().unwrap();
     assert_eq!(&std::fs::read(path.join("v3")).unwrap()[5..10], b"hello");
 }
+
+/// Folders and whole files, as a backup repository on a share uses them.
+#[test]
+fn folders_and_whole_files_on_a_share() {
+    if !wanted() {
+        return;
+    }
+    let _one = mapper();
+    let g = Ganesha::new("folders");
+    let path = g.share();
+    let mut share = g.open().unwrap();
+    let _server = Killed(Arc::new(Mutex::new(g)));
+    let root = share.root();
+    let repo = share.folder(&root, "repo").unwrap();
+    // Made again: the same folder.
+    assert_eq!(share.folder(&root, "repo").unwrap(), repo);
+    let chunks = share.folder(&repo, "chunks").unwrap();
+    assert!(path.join("repo/chunks").is_dir());
+
+    // A file written whole under a name of its own, then given its real one.
+    let body: Vec<u8> = (0..5 * MIB as u32).map(|i| (i % 251) as u8).collect();
+    let tmp = share.new_file(&repo, "t-1").unwrap();
+    share.write_all(&tmp, &body).unwrap();
+    assert_eq!(share.link(&tmp, &chunks, "ab"), Ok(true));
+    assert_eq!(share.link(&tmp, &chunks, "ab"), Ok(false));
+    share.remove_from(&repo, "t-1").unwrap();
+    assert_eq!(std::fs::read(path.join("repo/chunks/ab")).unwrap(), body);
+    let found = share.look(&chunks, "ab").unwrap().unwrap();
+    assert!(!found.folder);
+    assert_eq!(found.length, body.len() as u64);
+    assert_eq!(share.read_all(&found.handle, found.length).unwrap(), body);
+    assert!(matches!(
+        share.new_file(&chunks, "ab"),
+        Err(Fail::Refused(_))
+    ));
+
+    // Moved over what has the name.
+    let other = share.new_file(&repo, "t-2").unwrap();
+    share.write_all(&other, b"new").unwrap();
+    share.move_to(&repo, "t-2", &chunks, "ab").unwrap();
+    assert_eq!(std::fs::read(path.join("repo/chunks/ab")).unwrap(), b"new");
+    assert_eq!(share.look(&repo, "t-2"), Ok(None));
+
+    // A folder's entries, more than one answer holds.
+    for i in 0..3000 {
+        std::fs::write(path.join(format!("repo/chunks/f{i:05}")), b"x").unwrap();
+    }
+    let mut names: Vec<String> = share
+        .entries(&chunks)
+        .unwrap()
+        .into_iter()
+        .map(|(name, found)| {
+            assert!(!found.folder && found.modified > 1_700_000_000);
+            name
+        })
+        .collect();
+    names.sort();
+    assert_eq!(names.len(), 3001);
+    assert_eq!(names[0], "ab");
+    let all = share.entries(&root).unwrap();
+    assert_eq!(all.len(), 1);
+    assert!(all[0].1.folder);
+
+    // The box's clock, by a file it marks as changed.
+    let clock = share.new_file(&repo, "clock").unwrap();
+    let now = share.clock(&clock).unwrap();
+    let ours = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    assert!((now - ours).abs() < 5, "{now} {ours}");
+    assert!(matches!(share.look(&root, "a/b"), Err(Fail::Refused(_))));
+}

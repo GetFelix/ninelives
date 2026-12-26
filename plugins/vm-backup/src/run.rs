@@ -89,11 +89,18 @@ pub fn step(
         return Err(UsageError::Args("no --config".into()).into());
     };
     let config = read_config(path)?;
+    let key = || service::repository_key(&read_path(&config.repository_key_file, MAX_SECRET_FILE)?);
+    if let Some(target) = &config.share {
+        return on_share(target, &config.prefix, &key()?, command, taken);
+    }
+    let (Some(access), Some(secret)) = (&config.access_key_file, &config.secret_key_file) else {
+        return Err(UsageError::Missing("access-key-file and secret-key-file").into());
+    };
     let credentials = Config::credentials(
-        &read_path(&config.access_key_file, MAX_SECRET_FILE)?,
-        &read_path(&config.secret_key_file, MAX_SECRET_FILE)?,
+        &read_path(access, MAX_SECRET_FILE)?,
+        &read_path(secret, MAX_SECRET_FILE)?,
     )?;
-    let key = service::repository_key(&read_path(&config.repository_key_file, MAX_SECRET_FILE)?)?;
+    let key = key()?;
     let tls = read_tls(&config.ca, Tls::from_pem)?;
     let store = S3Store {
         endpoint: config.endpoint.clone(),
@@ -172,4 +179,32 @@ fn image_fetch(
         format!("written={}", done.written),
         format!("again={}", done.again),
     ])
+}
+
+/// A step on the repository on a share.
+#[cfg(feature = "share")]
+fn on_share(
+    target: &service::ShareTarget,
+    prefix: &str,
+    key: &crate::format::RepoKey,
+    command: &Command,
+    taken: Taken<OwnedFd>,
+) -> Result<Vec<String>, StepError> {
+    let store = crate::share::ShareStore::open(target.clone(), prefix)
+        .map_err(|e| StepError::Repo(crate::repo::RepoError::Store(e)))?;
+    service::run(&store, prefix, key, command, taken)
+}
+
+#[cfg(not(feature = "share"))]
+fn on_share(
+    _: &service::ShareTarget,
+    _: &str,
+    _: &crate::format::RepoKey,
+    _: &Command,
+    _: Taken<OwnedFd>,
+) -> Result<Vec<String>, StepError> {
+    Err(
+        UsageError::Args("this nl-backup was built without NFS shares (feature share)".into())
+            .into(),
+    )
 }

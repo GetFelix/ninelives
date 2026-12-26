@@ -786,8 +786,18 @@ jobs:
           cargo clippy --locked --features upload -- -D warnings
           cargo clippy --locked --features host -- -D warnings
           cargo clippy --locked --all-targets --features standin -- -D warnings
+          cargo clippy --locked --all-targets --features standin,share -- -D warnings
+      - name: An NFS server for the share's tests
+        working-directory: .
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nfs-ganesha nfs-ganesha-vfs rpcbind
+          sudo systemctl stop nfs-ganesha
       - name: test
         run: cargo test --locked --features standin
+      - name: test, with a repository on an NFS share
+        # ganesha needs root, so the share's tests run as root.
+        run: sudo -E env "PATH=$PATH" NL_STORAGE_BOX_SERVERS=1 cargo test --locked --features standin,share share
       - name: Install cargo-deny
         # Pinned by hash so a changed release asset fails the job instead of running (S21).
         env:

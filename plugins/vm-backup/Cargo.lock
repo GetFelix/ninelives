@@ -137,10 +137,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "nl-storage-box"
+version = "0.1.0"
+dependencies = [
+ "nl-storage-replicated",
+ "rustix",
+]
+
+[[package]]
+name = "nl-storage-replicated"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "rustls",
+ "rustls-pki-types",
+ "rustls-webpki",
+ "sha2",
+]
+
+[[package]]
 name = "nl-vm-backup"
 version = "0.1.0"
 dependencies = [
  "getrandom",
+ "nl-storage-box",
  "nl-vm-images",
  "ring",
  "rustix",

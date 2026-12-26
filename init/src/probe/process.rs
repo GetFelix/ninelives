@@ -21,6 +21,9 @@ pub(crate) enum Kind {
 pub(crate) struct Expected {
     pub(crate) uid: u32,
     pub(crate) gid: u32,
+    /// Its supplementary groups (`groups`, as `launcher::ids` has them):
+    /// none for PID 1 and a pool's slots.
+    pub(crate) groups: crate::privilege::GroupIds,
     pub(crate) caps: u64,
     pub(crate) oom: Option<i16>,
     pub(crate) kind: Kind,
@@ -34,6 +37,7 @@ pub(crate) struct Service {
     pub(crate) group: String,
     pub(crate) uid: u32,
     pub(crate) gid: u32,
+    pub(crate) groups: crate::privilege::GroupIds,
     pub(crate) caps: u64,
     pub(crate) oom: i16,
 }
@@ -57,6 +61,7 @@ pub(crate) fn expected(
         return Some(Expected {
             uid,
             gid,
+            groups: [0; crate::privilege::MAX_GROUPS],
             caps,
             oom: None,
             kind: Kind::Pid1,
@@ -71,6 +76,7 @@ pub(crate) fn expected(
         Some(Expected {
             uid: s.uid,
             gid: s.gid,
+            groups: s.groups,
             caps: s.caps,
             oom,
             kind,
@@ -88,7 +94,7 @@ enum Rule {
 
 /// What `/proc/<pid>/status` shows that is not what `e` says the process
 /// should be, one line for each, empty when all holds. Every uid and gid,
-/// no supplementary groups, `no_new_privs` and a seccomp filter, for every
+/// the service's supplementary groups and no other, `no_new_privs` and a seccomp filter, for every
 /// kind. The capabilities by kind: PID 1 holds its kept ones permitted and
 /// bounding, effective only while it uses one, nothing inheritable or
 /// ambient (I17). A launcher holds its service's permitted, inheritable and
@@ -111,8 +117,17 @@ pub(crate) fn process_problems(status: &str, e: Expected) -> Vec<String> {
             out.push(format!("{key} {v:?}, not {want} throughout"));
         }
     }
-    if field("Groups") != Some("") {
-        out.push(format!("Groups {:?}, not none", field("Groups")));
+    // The kernel lists them sorted; compared as a set all the same.
+    let groups = field("Groups").and_then(|v| {
+        let ids: Option<Vec<u32>> = v.split_whitespace().map(|g| g.parse().ok()).collect();
+        ids.filter(|ids| ids.len() <= crate::privilege::MAX_GROUPS)
+    });
+    if groups.map(crate::privilege::group_ids) != Some(e.groups) {
+        out.push(format!(
+            "Groups {:?}, not {:?}",
+            field("Groups"),
+            e.groups.iter().filter(|g| **g != 0).collect::<Vec<_>>()
+        ));
     }
     for (key, want) in [("NoNewPrivs", "1"), ("Seccomp", "2")] {
         if field(key) != Some(want) {

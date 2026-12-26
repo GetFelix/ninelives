@@ -222,6 +222,25 @@ What each part is for:
   service's state ([Serving the provisioned state](#serving-the-provisioned-state)),
   and a role variant, which is another service on other roles
   ([Role variants](#role-variants)).
+- `run_dir = { mode = 0o750, gid = N }` asks for `/run/ninelives/<name>`, the
+  service's own directory for its sockets, made at step 5 with the others in
+  `/run`: owned by the service's uid, with group `gid` and mode `mode`. The
+  group is who besides the service may enter it, such as the one peer a
+  socket serves, whose uid the service checks again with `SO_PEERCRED`.
+  `mode` is `0o700`, `0o750` or `0o755`; `gid` is not 0, `init_gid`,
+  `nl-stop`'s or `nl-inspect`'s; and `tpm` and `network`, whose directories
+  the init makes by name, may not ask for one.
+- `groups = [N, ...]` gives the service up to four supplementary groups, each
+  another service's own gid, so it can enter that service's `run_dir`: the
+  VM driver and the guest DHCP responder in net-bridge's group, for its
+  taps socket. The launcher sets them in step 6 and refuses to go on unless
+  the kernel reads back exactly those; `init check` refuses 0, `init_gid`,
+  `nl-stop`'s, `nl-inspect`'s, the service's own gid, one listed twice,
+  more than four, and a gid no service has. A pool's slots get none.
+- `volumes_dir = true` asks for `/var/lib/ninelives-volumes/<name>`, the
+  service's own directory on the volumes partition, 0700 and the service's,
+  made at step 5 once the partition is mounted and grown. An image with no
+  volumes partition makes none, and the service finds its directory missing.
 - `env` names files, not secrets. felixd presents the client certificate that
   `FELIX_CLIENT_CERT_FILE` and `FELIX_CLIENT_KEY_FILE` name
   ([contract](../felixd-contract.md#running-it)).
@@ -379,7 +398,8 @@ variant as the service's it varies, with the config's uid and gid, and its gid i
 it or one of the two fixed groups. An account that no service runs as is
 refused, so the image names exactly the users its config needs. The files
 must be in the form the build writes: seven fields in `passwd`, four in
-`group` with no members (the init sets no supplementary groups), plain
+`group` with no members (a service's `groups` are the init's to set, not
+the files'), plain
 names, decimal numbers, and no name or number twice.
 
 Decided: the comparison reads the sealed root's files, not
@@ -572,6 +592,26 @@ and reads only the kernel, the read-only root and directory entries on
    each is recorded (`tpm device`, `event log`) and neither stops boot or
    makes it `degraded`
    ([attested-join.md](attested-join.md#how-the-join-reaches-the-tpm)).
+   Then the volumes partition, on an image whose profile has one (the
+   compute image): the partition named `ninelives-volumes` on the root's
+   disk, opened with `O_EXCL`. Its first block and `$DATA/init/volumes-made`
+   decide ([volumes-partition.md](volumes-partition.md#on-the-machine)):
+   the marker with no `made` is written over from the largest template in
+   `/usr/lib/ninelives/volumes` that fits, in V2's order, then `made` is
+   written and synced; a good XFS superblock gets `made` if it lacks it.
+   Then it is mounted at `/var/lib/ninelives-volumes` (`xfs`, `nosuid`,
+   `nodev`, `noexec`) and grown to the partition with
+   `XFS_IOC_FSGROWFSDATA`. The record says `made`, `mounted`, and whether
+   it grew. Anything else (the marker after `made`, the marker with
+   `$DATA` unreadable, any other first block, a partition under 512 MiB, a
+   bad template, a failed write, mount or grow) leaves the disk as it is,
+   is recorded with its step (`volumes: ...`) and makes the machine
+   `degraded`. A disk with no such partition records nothing. Once it is
+   mounted and grown, each `volumes_dir` service gets its directory there,
+   made if missing beneath the mount without following a link, then given
+   to the service, 0700 (`volumes: directory`, `degraded` if it fails). Each
+   `run_dir` service's directory in `/run` is made with the init's own
+   there, as they are.
    With a `time` service in the config, and with or without the data
    partition, `/dev/ptp0` goes to the time service's group, `root` owner,
    0440, when sysfs names it the KVM clock (`KVM virtual PTP`) and its
@@ -677,7 +717,8 @@ against that service:
    nothing it starts gains capabilities from uid 0, and the uid change below
    leaves the capability sets for step 6 to narrow;
 5. limits its bounding set to the service's `ambient` list;
-6. `setgroups([])`, `setresgid` and `setresuid` to the service's ids, then
+6. `setgroups` to the service's `groups` (none for most), `setresgid` and
+   `setresuid` to the service's ids, then
    `capset` with permitted and inheritable equal to the `ambient` list and
    effective empty;
 7. sets `PR_SET_DUMPABLE` to 0 and `PR_SET_NO_NEW_PRIVS`;
@@ -2331,8 +2372,9 @@ program but the pool's.
   `waitpid` until no exited child is left, and no zombie child of PID 1 lives
   longer than 100 ms on a machine that is not overloaded.
 - **I3.** Every service process runs, from its first instruction, in its
-  service's `run` cgroup, with its configured uid and gid and no
-  supplementary groups, and from `execve` on with permitted, effective and
+  service's `run` cgroup, with its configured uid and gid and exactly its
+  `groups` as supplementary groups (none unless its config lists some), and
+  from `execve` on with permitted, effective and
   ambient sets equal to its `ambient` list, `no_new_privs`, its Landlock
   ruleset with signal and socket scoping, and its seccomp filter. A child
   whose setup fails at any step never reaches `execve`.
@@ -3019,7 +3061,7 @@ lands at a random point of the shutdown.
 | A static check that `std::process::exit` and a returning `main` appear only in the `init check` and local paths | CI | I1 |
 | A `SIGCHLD` event always yields `waitpid` until empty in the same step | unit | I2 |
 | A test service makes 1000 children that exit; the inspector polls `/proc` every 10 ms and sees no zombie of PID 1 older than 100 ms | qemu. *Built so far:* the test image's inspector (`nl-inspect`, `init probe inspect`, `boot-test`) watches PID 1's children for 2 s and fails on any zombie that lasts 100 ms, and the test image's `probe-orphans` (`init probe orphans 1000`, `boot-test`) leaves PID 1 1000 orphans, one at a time, and watches them itself every 10 ms: `hidepid` shows it its own uid's processes, which the orphans are, so it needs no `nl-inspect` and its watch covers the whole burst. It fails if an orphan stays PID 1's zombie for 100 ms or any is left 10 s after the last; the final `reboot` record must count at least 1000 `orphans_reaped` | I2 |
-| Every process's `/proc/<pid>/status` (Uid, Gid with all four ids, Groups, CapPrm, CapEff, CapInh, CapAmb, NoNewPrivs, and `Seccomp: 2`, which shows only that a filter is loaded) and `/proc/<pid>/cgroup` match the config and the capability tables, PID 1 and launchers included | qemu. *Built so far:* PID 1's own read-back in its `drop root` record, checked by every boot; the test image's `probe-creds` service reading its own after `execve` (`init probe creds`, `boot-test`); and the inspector (`init probe inspect`, `boot-test`), which reads every process's `status` and `cgroup` once its zombie watch ends. It reads the image's `init.toml` and takes what each process should be from its cgroup: `ninelives/init` is PID 1 (uid and gid 900, `CAP_KILL` and `CAP_SYS_BOOT` permitted and bounding, effective only while it uses one, nothing inheritable or ambient), a service's `launcher/` its launcher (the service's ids and `ambient` permitted, inheritable and bounding, nothing effective or ambient), and its `run/` the service and everything it forked (the service's ids, `ambient` as the bounding set and at most that in the others, since a service may drop what it holds). Every one must have no supplementary groups, `NoNewPrivs: 1` and `Seccomp: 2`, and any process in no group the init made fails the test. Kernel threads, pid 2 and its children, are left out; PID 1 must be among those checked | I3, I17, S6, S24 |
+| Every process's `/proc/<pid>/status` (Uid, Gid with all four ids, Groups, CapPrm, CapEff, CapInh, CapAmb, NoNewPrivs, and `Seccomp: 2`, which shows only that a filter is loaded) and `/proc/<pid>/cgroup` match the config and the capability tables, PID 1 and launchers included | qemu. *Built so far:* PID 1's own read-back in its `drop root` record, checked by every boot; the test image's `probe-creds` service reading its own after `execve` (`init probe creds`, `boot-test`); and the inspector (`init probe inspect`, `boot-test`), which reads every process's `status` and `cgroup` once its zombie watch ends. It reads the image's `init.toml` and takes what each process should be from its cgroup: `ninelives/init` is PID 1 (uid and gid 900, `CAP_KILL` and `CAP_SYS_BOOT` permitted and bounding, effective only while it uses one, nothing inheritable or ambient), a service's `launcher/` its launcher (the service's ids and `ambient` permitted, inheritable and bounding, nothing effective or ambient), and its `run/` the service and everything it forked (the service's ids, `ambient` as the bounding set and at most that in the others, since a service may drop what it holds). Every one must have exactly its service's `groups` as supplementary groups (none for PID 1, a pool's slots and every service but `probe-deaf`, which is in `probe-fs`'s group to test them), `NoNewPrivs: 1` and `Seccomp: 2`, and any process in no group the init made fails the test. Kernel threads, pid 2 and its children, are left out; PID 1 must be among those checked | I3, I17, S6, S24 |
 | `/proc/<pid>/status` has no securebits field, so a test-build fault hook makes PID 1 and every launcher call `prctl(PR_GET_SECUREBITS)` and write the result to the console, and each test service does the same: all show `NOROOT`, `NO_SETUID_FIXUP` and both locks; `kernel.yama.ptrace_scope` reads 3 | qemu (test image). *Built so far:* PID 1's `drop root` record, each launcher's `launcher drop` record in the test image (its read-back after the drop, sent to PID 1 in `faults`; `boot_image.py --services` checks the service's ids, no groups, empty capability sets, the launcher's four securebits, `no_new_privs` and not dumpable), `probe-creds`, which also finds `/proc/1` invisible and `setuid(0)` refused, and the inspector, which reads `ptrace_scope` 3 | I17, S24 |
 | The inspector dumps `/proc/<launcher>/fd` for every launcher: only its socket, its service's pipe write ends, `/dev/null`, its `run/` directory and its `oom_score_adj` | qemu (test image). Each launcher, from its own sandbox before it reports `up`, walks its fd numbers up to its `RLIMIT_NOFILE` with `fstat` and sends in its `faults` message how many are open, how many are past fd 2 and not its socket, `run/` directory, `oom_score_adj` or Landlock ruleset, whether fd 0 is `/dev/null` (a character device 1:3) and whether fds 1 and 2 are one pipe; PID 1 writes these as three `launcher fds` records and `boot_image.py --services` fails unless every test service's launcher has no extra fd, `/dev/null` on fd 0 and one pipe on fds 1 and 2. Decided: the launcher counts its own fds rather than the inspector reading `/proc/<launcher>/fd`, because a launcher is not dumpable, so its `/proc/<pid>/fd` is root's and the inspector, which holds no `CAP_SYS_PTRACE`, cannot read it; giving it that would widen the inspector further than the check is worth. A launcher also holds its Landlock ruleset fd, which this row's list left out, so I20 now names it; an fd that `fstat` fails on with anything but `EBADF` counts as open and extra | I20 |
 | A test-build fault hook makes each launcher, between starts, call what its filter denies (`ptrace`, `mount`, `setuid`, `socket` outside its service's families, `prlimit64` and `sched_setaffinity` on another pid): each fails; each test service does the same against its own filter | qemu (test image). *Built so far:* each launcher, from its own sandbox before it reports `up` (the state it serves every start from), tries `ptrace(PTRACE_SEIZE)`, `prlimit64` and `sched_setaffinity` on PID 1, a bind `mount`, `setresuid(0, 0, 0)` and an `AF_PACKET` raw socket, and sends what each got in a `faults` message that only the test build's PID 1 reads; `boot_image.py --services` fails unless every test service's launcher had all six refused with `EPERM`. The test services' filters allow every call, so this shows the drop holding on its own. `probe-refused`'s launcher runs under felixd's real filter, which must refuse five of the six with `EKEYREJECTED`; `prlimit64`, which the profile allows, is still refused with `EPERM` | I20, I3 |

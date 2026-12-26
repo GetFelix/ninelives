@@ -4,8 +4,12 @@ Status: **Proposed.** Partly built: the templates' build (`scripts/volumes_templ
 PID 1's side as decisions tested on a file (`init/src/volumes.rs`): what the first
 block is, what to do, which template, and the writes in order; and the compute image
 (`NL_PROFILE=compute`, [image.md](image.md#partition-layout)) with both partitions, the
-templates in its root and the image check. PID 1 doing it at boot (with `made`, the
-mount and the grow) comes next. It answers what
+templates in its root and the image check; and PID 1 doing it at boot, in step 5
+([init.md](init.md)), with `made`, the mount at `/var/lib/ninelives-volumes` and the
+grow. A service whose config says `volumes_dir = true` gets
+`/var/lib/ninelives-volumes/<name>` there, its own, 0700, made by PID 1 right after the
+grow: storage-local's store and its cache of images, which come with the VM services in
+the compute image. It answers what
 [0033](../decisions/0033-vm-volumes-on-xfs.md) left to the image's design, for
 [#584](https://github.com/GetFelix/ninelives/issues/584). The probe is
 [empty-xfs](../experiments/empty-xfs/README.md).

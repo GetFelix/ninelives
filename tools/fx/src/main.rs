@@ -1248,28 +1248,50 @@ fn cluster_command(c: &cluster::Cluster) -> ExitCode {
             }
         }
         cluster::Ask::Init(init) => {
-            match cluster::init(
+            let mut open = |token: &std::path::Path| {
+                let conn = controlplane::CpConn {
+                    token_file: Some(token.to_owned()),
+                    ..c.control_plane.clone()
+                };
+                let cp = controlplane::Https::new(&conn)?;
+                Ok(Box::new(cp) as Box<dyn controlplane::Features>)
+            };
+            let ended = cluster::init(
                 c,
                 init,
-                &store,
+                &cluster::Kept {
+                    store: &store,
+                    now: &tokens::now,
+                },
                 &mut link,
                 &mut felix,
+                &mut open,
                 &mut cluster::Process,
-                tokens::now(),
-            ) {
-                Ok(cluster::Exit::Code(0)) => out(
+            );
+            let ended = match ended {
+                Ok(ended) => ended,
+                Err(error) => return fail(&error),
+            };
+            match ended.exit {
+                cluster::Exit::Code(0) if init.programs.is_some() => out(
+                    "the namespace, its caches and grants and admission are in place, and \
+                     admission accepted the programs\n",
+                    ExitCode::SUCCESS,
+                ),
+                cluster::Exit::Code(0) => out(
                     "felixd init finished: the namespace, its caches and grants and admission's spec are in place\n",
                     ExitCode::SUCCESS,
                 ),
-                Ok(cluster::Exit::Code(n)) => stopped(
+                cluster::Exit::Code(n) => stopped(
                     "cluster init",
-                    &format!("felixd init exited with {n}"),
+                    &format!("{} exited with {n}", ended.last),
                     c.json,
                 ),
-                Ok(cluster::Exit::Signal) => {
-                    stopped("cluster init", "felixd init was killed by a signal", c.json)
-                }
-                Err(error) => fail(&error),
+                cluster::Exit::Signal => stopped(
+                    "cluster init",
+                    &format!("{} was killed by a signal", ended.last),
+                    c.json,
+                ),
             }
         }
     }

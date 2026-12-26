@@ -44,6 +44,7 @@ pub(crate) fn vms(found: &Listed) -> Vec<Thing> {
         id: String::new(),
         says: String::new(),
         dot: "",
+        host: None,
     };
     named
         .chain(std::iter::repeat_n(unnamed, found.unnamed))
@@ -52,6 +53,7 @@ pub(crate) fn vms(found: &Listed) -> Vec<Thing> {
 
 fn vm(id: &str, found: &Resource) -> Thing {
     let wants = power(&found.desired);
+    let mut host = None;
     let (says, dot) = match (&found.observed, &wants) {
         (None, Some(power)) => (format!("wanted {}, not seen yet", clean(power)), "warn"),
         (None, None) => ("not seen yet".to_string(), "warn"),
@@ -65,7 +67,10 @@ fn vm(id: &str, found: &Resource) -> Thing {
                     ("stopped", Some("off")) => "dim",
                     _ => "warn",
                 };
-                (format!("{state} on {}", clean(&seen.host)), dot)
+                let on = clean(&seen.host);
+                let says = format!("{state} on {on}");
+                host = Some(on);
+                (says, dot)
             }
         },
     };
@@ -73,6 +78,7 @@ fn vm(id: &str, found: &Resource) -> Thing {
         id: id.to_string(),
         says,
         dot,
+        host,
     }
 }
 

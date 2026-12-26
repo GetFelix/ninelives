@@ -103,6 +103,7 @@ pub(crate) fn things_of_machines(hosts: &[Host], stale: bool) -> Vec<Thing> {
             id: h.id.clone(),
             says: h.word.clone(),
             dot: if stale { "dim" } else { "ok" },
+            host: None,
         })
         .collect()
 }
@@ -123,6 +124,7 @@ pub(crate) fn things_of_workloads(all: &[data::Workload], stale: bool) -> Vec<Th
                 id: w.name.clone(),
                 says: says.to_string(),
                 dot,
+                host: None,
             }
         })
         .collect();

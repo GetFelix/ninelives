@@ -22,7 +22,7 @@ use serde_json::json;
 
 use super::{
     Answer, Cause, File, Lists, Of, Outcome, Output, Phase, Placement, Refusal, Resolved, Step, Vm,
-    Vol, Whereabouts, Whose, nics_out, refused, serial,
+    Vol, Whose, nics_out, refused, serial,
 };
 use crate::body::{self, CopiedAsk, CopyAsk, DiskAsk, Need, Volumes};
 
@@ -275,6 +275,8 @@ impl Placement {
                 phase: Phase::Cloning,
                 written: None,
                 copy: Some(of_copy),
+                refused: None,
+                says: None,
             };
             let disks: Vec<Resolved> = volumes.iter().map(resolved).collect();
             self.spec_with(new, &vm, &disks).map_err(Refusal::Spec)?;
@@ -451,11 +453,7 @@ impl Placement {
             step.out.push(nics_out(vm, now));
             step.out.push(Output::Where {
                 vm: vm.clone(),
-                at: Some(Whereabouts {
-                    host: now.host.clone(),
-                    owner: now.owner.clone(),
-                    made: now.made,
-                }),
+                at: now.at(),
             });
         }
         step.out.push(Output::Answer(Answer {
@@ -554,7 +552,10 @@ impl Placement {
             }
             // Somebody has kept it, and one machine's word takes nothing of
             // theirs away: it is a volume that isn't there.
-            Some(Stage::Kept) => self.reported(step, host, id, Some((0, None))),
+            Some(Stage::Kept) => {
+                let why = "its machine ended it before it was kept".to_owned();
+                self.reported(step, host, id, Some((0, None)), Some(why));
+            }
             _ => {}
         }
     }

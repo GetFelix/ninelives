@@ -15,7 +15,7 @@ use nl_driver_host::{Config, HostPlugin, SYSTEM, list_key, machine_event, placed
 use nl_storage_local::{Part, StepError, Store, VolumeId};
 use nl_storage_local_driver::plugin::{StoreVolumes, VolumePlugin};
 use nl_vm_placement::controller::{
-    Controller, DECISIONS, NETWORKS, NotTaken, Read, Settings, To, principal,
+    Controller, DECISIONS, IMAGES, NETWORKS, NotTaken, Read, Settings, To, principal,
 };
 use nl_vm_placement::pick::{MOST_MS, QUIET_MS};
 use serde_json::{Value, json};
@@ -33,6 +33,8 @@ struct Vms {
     open: Mutex<BTreeMap<String, u64>>,
     copies: Mutex<BTreeMap<String, copy::Seen>>,
     store: Option<Arc<Mutex<Store>>>,
+    /// Why no VM starts.
+    refuses: Mutex<Option<&'static str>>,
 }
 
 impl Vms {
@@ -86,6 +88,9 @@ impl Hypervisor for Vms {
         Ok(Verdict::Done)
     }
     async fn start(&self, spec: &VmSpec, v: u64, _: u64, _: &ActionKey) -> Result<Verdict> {
+        if self.refuses.lock().unwrap().is_some() {
+            return Ok(Verdict::Failed);
+        }
         let mut runs = self.runs.lock().unwrap();
         runs.insert(spec.id.as_str().to_owned(), (spec.clone(), v));
         Ok(Verdict::Done)
@@ -103,6 +108,9 @@ impl Hypervisor for Vms {
     }
     async fn probe(&self, _: &VmId, _: &Intent, _: &ActionKey) -> Result<Verdict> {
         Ok(Verdict::Unknown)
+    }
+    fn why(&self, _: &VmId) -> Option<String> {
+        self.refuses.lock().unwrap().map(str::to_owned)
     }
     fn see_copy(&self, key: &str) -> copy::Seen {
         let copies = self.copies.lock().unwrap();
@@ -148,6 +156,7 @@ struct Cluster {
     offset: u64,
     desired: BTreeMap<String, Desired>,
     answers: Vec<Value>,
+    out: BTreeMap<String, Value>,
     /// The keys each driver has had to do with.
     known: BTreeSet<String>,
 }
@@ -183,6 +192,10 @@ impl Cluster {
                 (To::Answers, Some(value)) => {
                     self.answers.push(serde_json::from_slice(&value).unwrap());
                 }
+                (To::Out, Some(value)) => {
+                    let value = serde_json::from_slice(&value).unwrap();
+                    self.out.insert(w.key, value);
+                }
                 _ => {}
             }
         }
@@ -215,8 +228,13 @@ impl Cluster {
         self.said(plugin.name(), &event).unwrap();
     }
 
-    /// What the driver of `plugin` does until it has nothing more to do, and
-    /// says of each resource.
+    /// What the record `key` says that a machine refuses.
+    fn refused(&self, key: &str) -> Option<&str> {
+        self.out[key].get("refused")?.as_str()
+    }
+
+    /// What the driver of `plugin` does until it has nothing more to do or a step
+    /// is refused, and says of each resource.
     async fn driver<P: HostPlugin>(&mut self, plugin: &P) {
         let list = self.desired.get(&list_key("a", plugin.name()));
         let placed = list.map_or_else(BTreeSet::new, |l| placed_keys(plugin, l).unwrap());
@@ -244,7 +262,9 @@ impl Cluster {
                             intent: self.offset + steps,
                         };
                         let act = plugin.act(key, &step, desired.as_ref(), version, 2, &k);
-                        assert_eq!(act.await.unwrap(), Verdict::Done, "{key} {step}");
+                        if act.await.unwrap() != Verdict::Done {
+                            break seen;
+                        }
                     }
                     // A deleted volume's driver waits: its status says so.
                     _ => break seen,
@@ -322,6 +342,58 @@ async fn a_vm_by_request_runs_and_goes() {
         volumes.volumes.0.lock().unwrap().facts().unwrap().volumes,
         0
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Whose VM doesn't start learns why, and where it is told no longer once it does.
+#[tokio::test]
+async fn what_a_machine_refuses_is_in_the_vms_record() {
+    let dir = std::env::temp_dir().join(format!("nl-vm-refused-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = Arc::new(Mutex::new(Store::open(&dir, 8 << 30).unwrap()));
+    let volumes = VolumePlugin::new(StoreVolumes(store), "a".to_owned());
+    let vms = VmPlugin::new(Vms::default(), machine());
+    let mut c = Cluster::default();
+    c.has(&vms).await;
+    c.has(&volumes).await;
+
+    // A disk from an image that the machine can't fetch.
+    let image = json!({"format": 1, "id": "ab".repeat(32), "kind": "disk", "length": 1 << 20,
+        "state": "uploaded"});
+    let image = image.to_string();
+    c.read(IMAGES, "image/lib/debian", image.as_bytes(), None)
+        .unwrap();
+    let from = json!([{"size_gib": 1, "boot": true, "image": "lib/debian"}]);
+    let ask = |disks: &Value| json!({"vcpus": 1, "memory_mib": 512, "disks": disks});
+    c.asked("vm/create", "db", ask(&from));
+    c.driver(&volumes).await;
+    let why = "its image: this machine fetches no images";
+    assert_eq!(c.refused("volume/db-disk0"), Some(why));
+    let of_disk = format!("its disk db-disk0: {why}");
+    assert_eq!(c.refused("vm/db"), Some(&*of_disk));
+
+    // Its disk is there, and the pool has no place for it.
+    *vms.host.refuses.lock().unwrap() = Some("no free slot in the pool");
+    c.asked(
+        "vm/create",
+        "web",
+        ask(&json!([{"size_gib": 1, "boot": true}])),
+    );
+    c.driver(&volumes).await;
+    assert_eq!(c.refused("vm/web"), None);
+    c.driver(&vms).await;
+    assert_eq!(c.refused("vm/web"), Some("no free slot in the pool"));
+    // One starts later, and the other one doesn't.
+    *vms.host.refuses.lock().unwrap() = None;
+    c.driver(&vms).await;
+    assert!(vms.host.spec("web").is_some());
+    assert_eq!(c.refused("vm/web"), None);
+    assert_eq!(c.refused("vm/db"), Some(&*of_disk));
+    // The disk is taken away: nothing is refused for the VM any more.
+    let empty = ask(&json!([{"size_gib": 1, "boot": true, "name": "empty"}]));
+    c.asked("vm/reconfigure", "db", empty);
+    assert_eq!(c.refused("vm/db"), None);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -73,6 +73,8 @@ the other side takes.
 | `vm/create`, `vm/reconfigure` | `vm.create`, `vm.reconfigure` | `network.attach` on each network, `volume.attach` on each volume that exists, `volume.create` on each new one that is given a name, `image.read` on each image | `nl-vm-placement` |
 | `vm/start`, `vm/stop`, `vm/delete` | `vm.start`, `vm.stop`, `vm.delete` | | `nl-vm-placement` |
 | `volume/create`, `volume/grow`, `volume/delete` | `volume.create`, `volume.grow`, `volume.delete` | `image.read` on the image it is filled from | `nl-vm-placement` |
+| `image/create`, `image/finish`, `image/upload-links` | `image.upload` | | `nl-vm-images` |
+| `image/delete`, `image/delete-link` | `image.delete` | | `nl-vm-images` |
 | `network/create`, `network/change`, `network/delete` | `network.create`, `network.change`, `network.delete` | `network.lan` for one on the machines' own wire, `network.vlan` to name a VLAN | `nl-ipam` |
 | `node/reboot`, `node/poweroff` | `node.reboot`, `node.poweroff` | | `nl-ops`' checks |
 | `library/offer`, `library/withdraw` | `library.offer` | | `nl-library` |
@@ -82,7 +84,10 @@ the other side takes.
 
 A grant is a Felix rule of `stream.publish` on `<namespace>.sys/ask.<grant>=<key>`.
 `ask.vm.create=.*` is every VM, and `ask.vm.create=web-.*` each whose name begins
-with `web-`. An image is written `<namespace>.<id>`. A grant on all machines is
+with `web-`. An image is written `<namespace>_<name>`, or
+`<namespace>_<id>` where it is asked for by its id, so `ask.image.read=public_.*` is all of
+`public`. A `.` in a pattern is any character: with one between the two, that grant would
+reach `public-2` too. A grant on all machines is
 one that reaches the key `_every`, which no machine can be called.
 
 `workload.run` is on `<namespace>.<id>`. A program that this admission accepts runs in

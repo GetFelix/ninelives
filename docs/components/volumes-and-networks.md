@@ -128,7 +128,7 @@ place that says which disks a VM has, and one lock against two people editing it
 A disk in `vm/create@1` and `vm/reconfigure@1` is one of two things and never both:
 
 ```json
-"disks": [{"size_gib": 20, "image": "debian/13", "boot": true},
+"disks": [{"size_gib": 20, "image": "public/debian-13", "boot": true},
           {"volume": "pgdata", "serial": "pgdata"}]
 ```
 

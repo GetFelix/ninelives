@@ -1,0 +1,15 @@
+# The compute profile's addition to every variant's init config: its
+# guests' rules (guest-network.md, "The rules"), which the packet filter
+# is compiled with. The services that run VMs are a joined machine's, so
+# they are the production variant's only: production/init.toml.
+
+# The guests' rules (guest-network.md, "The rules"): where guests get their
+# addresses, the machines' own networks no guest reaches, and the lease,
+# which the responder is given too (--lease-seconds). These are the
+# design's ranges; a deployment with other networks builds its images with
+# its own.
+[guest]
+subnets = ["10.20.0.0/16"]
+machines = ["10.77.0.0/20"]
+lease_s = 600
+

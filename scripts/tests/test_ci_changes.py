@@ -57,6 +57,11 @@ CRATES = [
 CRATE_ARM = ["init-aarch64"]
 
 
+def required(workflow: str) -> list[str]:
+    """The jobs that ci-ok, which main requires, waits for."""
+    return re.search(r"(?s)name: CI ok\n.*?\n    needs:\n((?:      - [^\n]+\n)+)", workflow).group(1).replace("- ", "").split()
+
+
 def ran(event: str, *files: str) -> set[str]:
     out = cc.outputs(event, list(files))
     return {k for k, v in out.items() if v == "true"}
@@ -227,7 +232,7 @@ class Workflow(unittest.TestCase):
         job = self.job("mission-control-pages")
         self.assertIn("needs: kernel-changes", job)
         self.assertIn("if: needs.kernel-changes.outputs.mission_control == 'true'", job)
-        self.assertIn("mission-control-pages", re.search(r"needs: \[(.*)\]", self.job("ci-ok")).group(1))
+        self.assertIn("mission-control-pages", required(self.job("ci-ok")))
 
     def test_aarch64_and_the_second_build_wait_for_full(self):
         jobs = re.findall(r"^  ([a-z0-9-]+):\n", self.ci, re.M)
@@ -266,7 +271,7 @@ class Sources(unittest.TestCase):
     def test_the_job_is_one_main_requires(self):
         ci = (SCRIPTS.parent / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
         self.assertIn("if: needs.kernel-changes.outputs.sources == 'true'", ci)
-        self.assertRegex(ci, r"(?s)\n  ci-ok:\n.*?needs: \[[^\]]*\bimage-sources\b")
+        self.assertIn("image-sources", required(ci))
 
 
 class Compute(unittest.TestCase):
@@ -293,7 +298,7 @@ class Compute(unittest.TestCase):
             self.assertIsNotNone(m, job)
             self.assertIn("if: needs.kernel-changes.outputs.compute == 'true'", m.group(1), job)
         for job in ("kernel-compute", "programs-compute", "image-compute", "boot-compute"):
-            self.assertRegex(ci, rf"(?s)\n  ci-ok:\n.*?needs: \[[^\]]*\b{job}\b")
+            self.assertIn(job, required(ci))
 
 
 class GuestBoot(unittest.TestCase):

@@ -572,6 +572,21 @@ and reads only the kernel, the read-only root and directory entries on
    each is recorded (`tpm device`, `event log`) and neither stops boot or
    makes it `degraded`
    ([attested-join.md](attested-join.md#how-the-join-reaches-the-tpm)).
+   Then the volumes partition, on an image whose profile has one (the
+   compute image): the partition named `ninelives-volumes` on the root's
+   disk, opened with `O_EXCL`. Its first block and `$DATA/init/volumes-made`
+   decide ([volumes-partition.md](volumes-partition.md#on-the-machine)):
+   the marker with no `made` is written over from the largest template in
+   `/usr/lib/ninelives/volumes` that fits, in V2's order, then `made` is
+   written and synced; a good XFS superblock gets `made` if it lacks it.
+   Then it is mounted at `/var/lib/ninelives-volumes` (`xfs`, `nosuid`,
+   `nodev`, `noexec`) and grown to the partition with
+   `XFS_IOC_FSGROWFSDATA`. The record says `made`, `mounted`, and whether
+   it grew. Anything else (the marker after `made`, the marker with
+   `$DATA` unreadable, any other first block, a partition under 512 MiB, a
+   bad template, a failed write, mount or grow) leaves the disk as it is,
+   is recorded with its step (`volumes: ...`) and makes the machine
+   `degraded`. A disk with no such partition records nothing.
    With a `time` service in the config, and with or without the data
    partition, `/dev/ptp0` goes to the time service's group, `root` owner,
    0440, when sysfs names it the KVM clock (`KVM virtual PTP`) and its

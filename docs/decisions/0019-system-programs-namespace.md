@@ -175,7 +175,8 @@ later with no change to the namespaces.
   on: their drivers act on what was decided and hold their claims elsewhere.
   - *What ends it:* every record names its publisher, so it is known which
     machine it is, and it stops when its grant is taken away.
-  - *What would prevent it:* a rate for each publisher at the broker. Felix has
+  - *What would prevent it:* a rate for each publisher at the broker
+    ([felix#4184](https://github.com/GetFelix/felix/issues/4184)). Felix has
     one for a whole tenant, which would hold back all machines together. Fifty
     records a second, with a burst of 10,000, is enough for a driver with 4,096
     volumes.

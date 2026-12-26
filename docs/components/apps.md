@@ -4,13 +4,15 @@ What runs from one library entry, as one directory: started whole, updated in
 steps that are on the log, and gone back from where that loses nothing.
 Decision: [0025](../decisions/0025-apps-are-directories.md).
 
-**Status:** design. What an app is, what an update changes (`app.rs`) and how one
-is carried out (`drive.rs`) are functions in `library/`. The program around them
-isn't built. The paths need the tree of names
-([#505](https://github.com/GetFelix/ninelives/issues/505)), the requests need
-admission's typed requests
-([#504](https://github.com/GetFelix/ninelives/issues/504)), and an update needs
-felixd to change an admitted workload, which it can't yet.
+**Status:** built, and not deployed. Starting, stopping and the steps of an update
+are decided by [admission](admission.md#an-app). `apps` is a felixd workload in
+[`system/controllers/apps`](../../system/controllers/). What an app is, what an update
+changes (`app.rs`) and how one is carried out (`drive.rs`, `carry.rs`) are functions in
+`library/`, which both use. An update can start new programs and stop those that are
+gone. One that changes a program that runs is refused as `not_supported`: felixd takes
+no request for that yet, and nothing makes the backup that a VM's change needs. The
+[service](#what-apps-asks-for) that `apps` asks isn't built, so no update moves on a
+cluster yet. `fx` reads the [paths](#paths).
 
 ## What it does
 
@@ -19,8 +21,8 @@ Admission accepts an app whole, in one decision with every program's spec
 anyone can say what each app is: its entry, its version, its programs, and the
 version it ran before.
 
-A system program, `apps`, carries out updates. It reads admission's decisions
-and what became of each step, and asks for the next one.
+A system program, `apps`, carries out updates. It reads admission's decisions, looks at
+how the changed programs do, and asks for the next step.
 
 ## What it does not do
 
@@ -62,6 +64,11 @@ the update ends without having started it.
 | `another_entry` | The app is another entry. Its programs could not read these streams |
 | `other_streams`, `another_kind` | A program would read or write other streams, keep another number of copies of them, or be a VM where it was a workload |
 | `update_running` | An update is under way |
+| `not_supported` | An update would change a program that runs. Not built yet |
+
+An update needs the grant `app.update`, and for each program that comes or goes the grants
+to start or stop it alone. Admission tries all of that when it accepts the update, so a
+step isn't refused later for a grant that was missing from the start.
 
 ### What an update changes
 
@@ -92,7 +99,9 @@ the table before anything is sent, from the same function admission uses.
    is changed, so nothing is written to it that the backup lacks. The page says
    beforehand that it is away for as long as its backup takes.
 2. **Wait** until each of them runs and is healthy by the entry's own rule, for
-   at most 10 minutes.
+   at most 10 minutes. `apps` looks every 10 seconds, and goes on when it found all of
+   them healthy twice in a row. A program that starts and dies over and over can be up
+   at any one look.
 3. **Stop** the ones that are gone. Last, so that going back finds them running.
 
 A step is a request on `sys.intake`:
@@ -103,14 +112,51 @@ A step is a request on `sys.intake`:
 ```
 
 `do` is `back-up`, `change`, `stop`, `back` or `end`, and `update` is the offset
-of the accepted update. Admission holds that update, so it checks that the
-request comes from `apps`, that this is the update under way, and that this is
+of the accepted update. Admission holds that update, so it checks that whoever asks has
+the grant `app.step`, that this is the update under way, and that this is
 its next step. It then decides the program's own item, with the person who asked
 for the update as the requester. What acts on it, the projector or
 `vm-placement`, sees the decision it always sees.
 
 So an update's steps, who asked for it, and why it stopped are all on
 `wl.admission.out`, and `fx why` reads them like anything else.
+
+### What `apps` asks for
+
+A felixd workload publishes on no stream but its own, and reads no cache. So a small
+service on the same machine does two things for `apps`, as felixd's
+[executor services](https://github.com/GetFelix/felixd/blob/main/crates/service/README.md)
+do:
+
+| Effect | Holds | Answer |
+|---|---|---|
+| `ninelives:app/ask@0.1.0` | `{"key", "body"}` of one step | The offset the request got on `sys.intake`, 8 bytes |
+| `ninelives:app/look@0.1.0` | `{"app", "entry", "manifest", "programs": {"shop-search": 9121}}`: each changed program and the request under which it is to run | `{"shop-search": null}` for a healthy one, or else why it isn't |
+
+The service writes the request's type itself, so that it can be made to ask for nothing
+but a step. An answer is a record on the log, so `apps` does the same in a replay.
+
+**When one is lost.** `apps` asks again after 30 seconds if the service failed or nobody
+knows what came of it, and after 5 minutes if no decision came. Admission takes each step
+once. If the first ask did arrive, the second is refused, and `apps` passes over that,
+since it knows which request was the one it waits for. The same goes for refusals of
+requests that others made about the app.
+
+**The time** is that of the records it reads, and felixd's alarm. An alarm that can't be
+set stops `apps`, since nobody would then notice that a program is ill.
+
+### How far an update is
+
+`apps` keeps the view `update`, with a key for each app that was ever updated:
+
+```json
+{"format": 1, "update": 9120, "state": "waiting", "ill": {"shop-search": "it restarts"}}
+```
+
+`state` is `changing`, `waiting`, `ending` or `going-back`, and at the end `done`,
+`went-back`, `halfway` or `stopped`. `why` says what made it go back. Nothing is decided
+by it: a client that can't read it can still tell what the app is from admission's
+decisions (A1).
 
 ### Going back
 
@@ -143,6 +189,9 @@ for by a person. The page shows what it would lose first.
 - **A6.** No step that goes back by itself loses what a person or a program
   wrote.
 - **A7.** No update ends with a VM stopped that ran before it and is not gone.
+- **A8.** An update goes back for want of health only after a look, made when the 10
+  minutes were over, found a program ill. That nobody could look says nothing about the
+  programs.
 
 ## Failure modes
 
@@ -150,6 +199,8 @@ for by a person. The page shows what it would lose first.
 |---|---|
 | The machine `apps` runs on | It resumes elsewhere, as any workload does, at the step it was on |
 | A step's request is sent twice | The second is refused: the step was already decided |
+| The service beside it is down | Updates wait where they are, and go on when it is back. Nothing goes back for it (A8) |
+| Admission is down | The same. The ask is on the log, and is made again every 5 minutes |
 | A program never turns healthy | It goes back after 10 minutes, and the update's end says which one it was |
 | A backup fails | The VM starts again as it was, what was changed before it goes back, and the update ends |
 | Admission refuses a step | The update goes back. A program it doesn't let go back stays as it is, and the update ends halfway |
@@ -157,11 +208,12 @@ for by a person. The page shows what it would lose first.
 
 ## Security
 
-`apps` is a system program with one grant beyond reading: publish on
-`sys.intake`. Admission takes `app/step` from its principal alone, and only for
-a program of an update that a person, with a grant for each item, had accepted.
-If `apps` is taken over, it can hold up or go back on updates people asked for. It
-can't start, reach or read anything else.
+`apps` is a system program with no grant beyond reading admission's decisions. The service
+beside it may publish on `sys.intake` and holds `app.step`, and nobody else should hold
+that. Admission takes a step only for an update that a person, with a grant for each item,
+had accepted, and decides the program's item as that person. So if `apps` or the service
+is taken over, it can hold up or go back on updates people asked for, or say that a
+program is healthy that isn't. It can't start or reach anything else.
 
 ## Test plan
 
@@ -170,8 +222,9 @@ can't start, reach or read anything else.
 | What an update changes, one field at a time, and what it refuses | `library/tests/app.rs` |
 | A6 and A7: somebody who writes to the VM whenever it runs and works, under every failure | `library/tests/drive.rs` |
 | A1: the apps folded from recorded decisions, in one read and in two | `library/tests/app.rs` |
-| Steps: a backup that fails, a program that never turns healthy or turns ill, a step refused, a stop at any step | `library/tests/drive.rs`, against an admission and a cluster of its own |
-| A restart between any two inputs | With `apps`, over recorded inputs |
+| Steps: a backup that fails, a program that never turns healthy or turns ill, a step refused, a stop at any step, asks and answers lost in every order, nobody to look (A8) | `library/tests/drive.rs`, against an admission and a cluster of its own |
+| Who may ask for an update and a step, as whom it is done, and A3 | `system/admission/tests/rules.rs`, with `apps` over admission's own records |
+| A restart between any two inputs, and felixd's limits with 200 apps and 1,000 programs | `system/controllers/replay/tests/apps.rs`, in felixd's runtime |
 | An update that is well and one that isn't, on a real cluster | felixd's three-node test cluster, once felixd can change an admitted workload |
 
 ## Open questions

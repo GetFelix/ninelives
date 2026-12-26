@@ -1,0 +1,252 @@
+#![allow(clippy::arithmetic_side_effects)]
+
+use felixd_core::output::{self, Addressed, OutputHeader};
+use serde_json::json;
+
+use super::*;
+use crate::testing::{MemLog, claim, run};
+
+const DECIDED: &str = "wl.admission.out";
+const PLACEMENT: &str = "wl.vm-placement.out";
+
+fn out(name: &str, key: &str, value: &Value) -> Vec<u8> {
+    let payload = value.to_string().into_bytes();
+    let header = OutputHeader {
+        input_offset: 1,
+        index: 0,
+    };
+    let addressed = Addressed {
+        name,
+        key: Some(key.as_bytes()),
+        payload: &payload,
+    };
+    output::encode_addressed(header, 2, addressed).unwrap()
+}
+
+fn granted(request: u64, kind: &str, key: &str, body: Value) -> Vec<u8> {
+    let resource = kind
+        .trim_start_matches("ninelives:")
+        .split('/')
+        .next()
+        .unwrap();
+    let decision = json!({"format": 1, "request": request, "id": format!("{resource}/{key}"),
+        "outcome": "granted", "type": kind, "key": key, "body": body});
+    out("out", &format!("{resource}/{key}"), &decision)
+}
+
+fn description() -> Value {
+    json!({"vcpus": 2, "memory_mib": 2048, "disks": [
+        {"size_gib": 20, "image": "lib/debian-13", "boot": true},
+        {"volume": "pgdata", "serial": "pg"},
+        {"size_gib": 5, "name": "scratch", "read_only": true},
+    ], "nics": [{"network": "office"}]})
+}
+
+/// Admission's decisions: db made at 1, another VM's in between, db started,
+/// a refusal, and db stopped.
+fn decisions() -> MemLog {
+    let mut log = MemLog::default();
+    log.put(DECIDED, 0, claim(1, None, "node-a"));
+    log.put(DECIDED, 1, granted(10, CREATE, "db", description()));
+    log.put(DECIDED, 2, granted(11, CREATE, "web", json!({"vcpus": 1})));
+    log.put(
+        DECIDED,
+        3,
+        granted(12, "ninelives:vm/start@1", "db", json!({})),
+    );
+    let refused = json!({"format": 1, "request": 13, "id": "vm/db", "outcome": "rejected",
+        "reason": "no_grant", "detail": ""});
+    log.put(DECIDED, 4, out("out", "vm/db", &refused));
+    // A volume's decision of the same name is not the VM's.
+    log.put(
+        DECIDED,
+        5,
+        granted(14, "ninelives:volume/grow@1", "db", json!({})),
+    );
+    log.put(
+        DECIDED,
+        6,
+        granted(15, "ninelives:vm/stop@1", "db", json!({"how": "clean"})),
+    );
+    log
+}
+
+#[test]
+fn the_description_is_the_latest_create_and_seen_the_latest_grant() {
+    let log = decisions();
+    let Found::There(made) = run(described(&log, "db")).unwrap() else {
+        panic!()
+    };
+    assert_eq!(made.body, description());
+    assert_eq!((made.decision, made.seen), (1, 15));
+    // A reconfigure after it takes its place.
+    let mut log = decisions();
+    let changed = json!({"vcpus": 4});
+    log.put(DECIDED, 7, granted(16, RECONFIGURE, "db", changed.clone()));
+    let Found::There(now) = run(described(&log, "db")).unwrap() else {
+        panic!()
+    };
+    assert_eq!((now.body, now.decision, now.seen), (changed, 7, 16));
+}
+
+#[test]
+fn a_deleted_vm_and_one_never_made_say_so() {
+    let mut log = decisions();
+    log.put(
+        DECIDED,
+        7,
+        granted(16, DELETE, "db", json!({"volumes": "keep"})),
+    );
+    assert_eq!(
+        run(described(&log, "db")).unwrap(),
+        Found::Deleted { decision: 7 }
+    );
+    assert_eq!(run(described(&log, "nope")).unwrap(), Found::Never);
+    assert_eq!(
+        run(described(&MemLog::default(), "db")).unwrap(),
+        Found::Never
+    );
+}
+
+#[test]
+fn what_vm_placement_refused_is_passed_over() {
+    let refusal = json!({"format": 1, "request": 16, "vm": "db", "outcome": "refused",
+        "word": "unplaced", "reason": "no such volume"});
+    let done = json!({"format": 1, "request": 10, "vm": "db", "outcome": "placed"});
+    let get = |log: &MemLog| run(described(log, "db")).unwrap();
+    let mut log = decisions();
+    log.put(PLACEMENT, 0, out("answers", "1", &done));
+    let changed = json!({"vcpus": 4});
+    log.put(DECIDED, 7, granted(16, RECONFIGURE, "db", changed.clone()));
+    // Not answered yet, it is what was asked last.
+    let Found::There(asked) = get(&log) else {
+        panic!()
+    };
+    assert_eq!((asked.decision, asked.seen), (7, 16));
+    // Refused, the one before it stands, and a change still names the latest
+    // grant, as admission compares.
+    log.put(PLACEMENT, 1, out("answers", "7", &refusal));
+    let Found::There(stands) = get(&log) else {
+        panic!()
+    };
+    assert_eq!(stands.body, description());
+    assert_eq!((stands.decision, stands.seen), (1, 16));
+    // So does a delete that was refused, also further back than a page.
+    log.put(DECIDED, 8, granted(17, DELETE, "db", json!({})));
+    log.put(PLACEMENT, 2, out("answers", "8", &refusal));
+    let last = PAGE * 3;
+    log.put(PLACEMENT, last, out("answers", "9", &done));
+    let Found::There(stands) = get(&log) else {
+        panic!()
+    };
+    assert_eq!((stands.decision, stands.seen), (1, 17));
+    // With the answer trimmed, the delete stands.
+    log.floors.insert(PLACEMENT.to_owned(), last);
+    assert_eq!(get(&log), Found::Deleted { decision: 8 });
+    // A create that was refused made nothing.
+    let mut log = MemLog::default();
+    log.put(DECIDED, 0, granted(10, CREATE, "db", description()));
+    log.put(PLACEMENT, 0, out("answers", "0", &refusal));
+    assert_eq!(get(&log), Found::Never);
+}
+
+#[test]
+fn what_is_trimmed_or_too_far_back_is_unread() {
+    let mut log = decisions();
+    log.floors.insert(DECIDED.to_owned(), 2);
+    assert_eq!(
+        run(described(&log, "db")).unwrap(),
+        Found::Unread { from: 2 }
+    );
+    let mut log = decisions();
+    let at = SCAN + 10;
+    log.put(
+        DECIDED,
+        at,
+        granted(99, "ninelives:vm/start@1", "other", json!({})),
+    );
+    assert_eq!(
+        run(described(&log, "db")).unwrap(),
+        Found::Unread {
+            from: at + 1 - SCAN
+        }
+    );
+}
+
+#[test]
+fn seen_is_the_latest_grant_about_the_key_of_that_resource() {
+    let mut log = decisions();
+    log.put(
+        DECIDED,
+        7,
+        granted(16, "ninelives:network/create@1", "office", json!({})),
+    );
+    log.put(
+        DECIDED,
+        8,
+        granted(17, "ninelives:network/change@1", "office", json!({})),
+    );
+    // A VM of the same name is another resource.
+    log.put(DECIDED, 9, granted(18, CREATE, "office", description()));
+    assert_eq!(run(seen(&log, "network", "office")).unwrap(), Some(17));
+    assert_eq!(run(seen(&log, "volume", "db")).unwrap(), Some(14));
+    assert_eq!(run(seen(&log, "vm", "db")).unwrap(), Some(15));
+    assert_eq!(run(seen(&log, "network", "lab")).unwrap(), None);
+    // A resource whose name only starts the same is not it.
+    assert_eq!(run(seen(&log, "net", "office")).unwrap(), None);
+}
+
+fn placement(volumes: &[(&str, &str)]) -> Volumes {
+    let mut log = MemLog::default();
+    for (at, (name, id)) in volumes.iter().enumerate() {
+        let record = json!({"format": 1, "id": id, "length": 1, "owner": "ann", "made": 1});
+        log.put(
+            PLACEMENT,
+            at as u64,
+            out("out", &format!("volume/{name}"), &record),
+        );
+    }
+    run(Volumes::read(&log)).unwrap()
+}
+
+#[test]
+fn each_disk_is_named_by_its_volume() {
+    let described = Described {
+        body: description(),
+        decision: 26,
+        seen: 30,
+    };
+    let volumes = placement(&[
+        ("db-disk0", "v1a-d0"),
+        ("scratch", "v1a-d2"),
+        ("x", "v1a-d1"),
+    ]);
+    let disks = disks(&described, &volumes).unwrap();
+    let names: Vec<&str> = disks.iter().map(|d| d.volume.as_str()).collect();
+    assert_eq!(names, ["db-disk0", "pgdata", "scratch"]);
+    assert_eq!(disks[0].json(), json!({"volume": "db-disk0", "boot": true}));
+    assert_eq!(disks[1].json(), json!({"volume": "pgdata", "serial": "pg"}));
+    assert_eq!(
+        disks[2].json(),
+        json!({"volume": "scratch", "read_only": true})
+    );
+}
+
+#[test]
+fn a_disk_with_no_volume_is_said() {
+    let described = Described {
+        body: description(),
+        decision: 26,
+        seen: 30,
+    };
+    // Another decision's disk 0, and not this one's.
+    let volumes = placement(&[("db-disk0", "v1b-d0"), ("scratch", "v1a-d2")]);
+    let why = disks(&described, &volumes).unwrap_err();
+    assert!(why.contains("disk 0") && why.contains("v1a-d0"), "{why}");
+    let described = Described {
+        body: json!({"vcpus": 1}),
+        decision: 1,
+        seen: 1,
+    };
+    assert!(disks(&described, &volumes).is_err());
+}

@@ -122,6 +122,26 @@ pub(crate) struct Replayed {
 
 /// Rebuilds workload `id` as `options` say.
 pub(crate) async fn at<L: Log>(log: &L, id: &str, options: Options) -> Result<Replayed> {
+    replayed(log, id, options)
+        .await
+        .map(|(replayed, _)| replayed)
+}
+
+/// [`at`], and the state the workload holds there, whole: the bytes of the
+/// snapshot it would write, as its module lays them out.
+pub(crate) async fn held<L: Log>(
+    log: &L,
+    id: &str,
+    options: Options,
+) -> Result<(Replayed, Vec<u8>)> {
+    let (replayed, mut workload) = replayed(log, id, options).await?;
+    let state = workload
+        .snapshot()
+        .with_context(|| format!("take {id}'s state"))?;
+    Ok((replayed, state))
+}
+
+async fn replayed<L: Log>(log: &L, id: &str, options: Options) -> Result<(Replayed, Instance)> {
     let spec = open(log, id).await?;
     let mut feed = Feed::new(id, &spec);
     let input_tail = tail(log, &feed.stream).await?;
@@ -164,7 +184,7 @@ pub(crate) async fn at<L: Log>(log: &L, id: &str, options: Options) -> Result<Re
     .await
     .map_err(|e| older_than_snapshots(e, &start, &kept, end.saturating_sub(1)))?;
     let state = workload.inspect()?;
-    Ok(Replayed {
+    let replayed = Replayed {
         id: id.to_owned(),
         feed: feed.stream.name.clone(),
         end,
@@ -176,7 +196,8 @@ pub(crate) async fn at<L: Log>(log: &L, id: &str, options: Options) -> Result<Re
         provisional: upgrades.provisional,
         other_abis,
         state,
-    })
+    };
+    Ok((replayed, workload))
 }
 
 /// A module, and what it was given, that inputs ran under.

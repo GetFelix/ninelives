@@ -1,9 +1,10 @@
 //! The only code in this crate that writes to Felix (I13).
 //!
-//! It has two write methods: a cache put on `modules`, under a key the module
-//! store names by the content's hash, and a conditional publish on
-//! `sys.intake`. Tests fail if this file calls anything else that writes, or
-//! if another file names the client.
+//! It has three write methods: a cache put on `modules`, under a key the
+//! module store names by the content's hash, a conditional publish on
+//! `sys.intake`, and a conditional publish on `sys.intake` of the namespace
+//! the controllers run in, for a typed request. Tests fail if this file calls
+//! anything else that writes, or if another file names the client.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -46,6 +47,15 @@ pub trait Intake {
     ) -> Result<Published, WriteError>;
 }
 
+/// What a typed request writes, and nothing else.
+#[allow(async_fn_in_trait)] // As the reader's `Log`.
+pub trait Requests {
+    /// Publishes `payload` on `sys.intake` of the namespace the controllers
+    /// run in ([`crate::typed::CONTROL`]) if its next offset is `expected`.
+    async fn publish_typed(&self, payload: Vec<u8>, expected: u64)
+    -> Result<Published, WriteError>;
+}
+
 /// Connects as the user, to read and to ask.
 pub async fn connect(conn: &Conn) -> anyhow::Result<(Felix, Submitter)> {
     let client = felix::client(conn).await?;
@@ -54,6 +64,7 @@ pub async fn connect(conn: &Conn) -> anyhow::Result<(Felix, Submitter)> {
         tenant: conn.tenant.clone(),
         namespace: conn.namespace.clone(),
         system: format!("{}.sys", conn.namespace),
+        control: format!("{}.sys", crate::typed::CONTROL),
         timeout: conn.timeout,
     };
     Ok((Felix::over(client, conn), submitter))
@@ -65,6 +76,8 @@ pub struct Submitter {
     tenant: String,
     namespace: String,
     system: String,
+    /// The system namespace of the controllers' namespace.
+    control: String,
     timeout: Duration,
 }
 
@@ -89,6 +102,24 @@ impl Intake for Submitter {
         let publish = self.client.publish_if(
             &self.tenant,
             &self.system,
+            names::INTAKE,
+            None,
+            vec![payload],
+            expected,
+        );
+        within(self.timeout, publish).await.map(Published::from)
+    }
+}
+
+impl Requests for Submitter {
+    async fn publish_typed(
+        &self,
+        payload: Vec<u8>,
+        expected: u64,
+    ) -> Result<Published, WriteError> {
+        let publish = self.client.publish_if(
+            &self.tenant,
+            &self.control,
             names::INTAKE,
             None,
             vec![payload],
@@ -140,9 +171,9 @@ mod tests {
     }
 
     #[test]
-    fn i13_it_writes_only_modules_and_an_intake_request() {
+    fn i13_it_writes_only_modules_and_two_intake_requests() {
         let code = code(include_str!("writes.rs"));
-        // The only calls on the client are these two, each to its one place.
+        // The only calls on the client are these three, each to its one place.
         let calls: Vec<&str> = code
             .match_indices("self.client.")
             .map(|(i, _)| {
@@ -150,7 +181,7 @@ mod tests {
                 &rest[..rest.find('(').unwrap()]
             })
             .collect();
-        assert_eq!(calls, ["cache_put", "publish_if"]);
+        assert_eq!(calls, ["cache_put", "publish_if", "publish_if"]);
         // Nor does it go round `self.client`: `connect` makes the client and
         // hands it on without calling it.
         assert_eq!(code.matches("client.").count(), calls.len() + 1);
@@ -158,6 +189,9 @@ mod tests {
         assert!(code.contains("letclient=felix::client(conn).await?;"));
         assert!(code.contains("&self.namespace,names::MODULES,key,"));
         assert!(code.contains("&self.system,names::INTAKE,None,vec![payload],expected,"));
+        assert!(code.contains("&self.control,names::INTAKE,None,vec![payload],expected,"));
+        assert!(code.contains("control:format!(\"{}.sys\",crate::typed::CONTROL),"));
+        assert_eq!(crate::typed::CONTROL, "system");
         // A conditional publish of one record, never an append.
         for other in [
             "publish(",
@@ -192,13 +226,18 @@ mod tests {
             for name in ["felix_client", "felix::", "Submitter"] {
                 assert!(!code.contains(name), "{file} names {name}");
             }
-            // One file asks, and the check before a start cannot.
+            // One file asks for a workload and one sends a typed request,
+            // and the check before a start can do neither.
             for write in [".put_module(", ".publish_request("] {
                 assert!(
                     file == "ask.rs" || !code.contains(write),
                     "{file} calls {write}"
                 );
             }
+            assert!(
+                file == "typed.rs" || !code.contains(".publish_typed("),
+                "{file} calls .publish_typed("
+            );
             if file == "ready.rs" {
                 for name in ["Intake", "crate::writes", "ask("] {
                     assert!(!code.contains(name), "{file} names {name}");
@@ -217,7 +256,9 @@ mod tests {
                 "ready.rs",
                 "run.rs",
                 "start.rs",
-                "stop.rs"
+                "stop.rs",
+                "typed.rs",
+                "vm.rs"
             ]
         );
     }

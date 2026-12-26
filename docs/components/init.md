@@ -178,6 +178,9 @@ metadata = []                       # cloud metadata addresses; firewall.md
 # machines = ["10.77.0.0/20"]       # the machines' own networks, which no guest reaches
 # lease_s = 600                     # the guests' DHCP lease
 
+# [lan]                             # in every image, if VMs may be on the machines' network
+# guests = ["10.77.12.0/22"]        # the range set aside there for them
+
 [[mount]]                           # anything beyond the fixed early mounts
 target = "/tmp"
 fstype = "tmpfs"
@@ -307,7 +310,7 @@ What each part is for:
 - `connect`, `listen` and `metadata` (true only on the join) are the
   service's lines in the packet filter, and `machine.metadata` the cloud
   metadata addresses only the join may reach. The firewall service builds
-  its ruleset from them ([firewall.md](firewall.md)), and from `[guest]` what
+  its ruleset from them ([firewall.md](firewall.md)), and from `[guest]` and `[lan]` what
   a VM's network card may send
   ([guest-network.md](guest-network.md#the-rules)). `listen_local` lists
   ports a service binds for this machine alone, such as a metrics

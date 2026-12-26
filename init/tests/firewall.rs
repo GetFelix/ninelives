@@ -601,6 +601,10 @@ send("a sends to metadata", A, data(GUEST, "169.254.169.254"))
 send("a answers as a DHCP server", A, reply(5, to=b, frm=a, src=GUEST))
 send("a sends IPv6", A, eth(n, a, 0x86dd, b"\x60" + bytes(39)))
 send("a MAC that is no guest's sends from its address", C, data("10.77.12.7", LAPTOP, frm=stranger))
+lease(a, "10.77.4.4")
+send("a sends from an address it was given outside the guests' range", A, data("10.77.4.4", LAPTOP))
+lease(a, "10.77.8.8")
+send("a sends from one in the other range", A, data("10.77.8.8", LAPTOP))
 laptop = bytes.fromhex("3c0000000001")
 send("a laptop sends to a", N, data(LAPTOP, GUEST, to=a, frm=laptop))
 send("a laptop asks for a's MAC", N, who_has(laptop, LAPTOP, GUEST))
@@ -650,6 +654,8 @@ fn a_guest_on_the_lan_reaches_it_and_no_machine() {
          a answers as a DHCP server: nobody\n\
          a sends IPv6: nobody\n\
          a MAC that is no guest's sends from its address: nobody\n\
+         a sends from an address it was given outside the guests' range: nobody\n\
+         a sends from one in the other range: responder, network\n\
          a laptop sends to a: a\n\
          a laptop asks for a's MAC: a, b, c\n\
          a laptop sends to the machine: the host's service\n\

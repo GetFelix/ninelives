@@ -296,6 +296,9 @@ What it checks, beyond the shape (unknown keys at every level, types, a
 - `[guest]`, on a machine that runs VMs, lists IPv4 networks as `10.20.0.0/16`,
   the guests' apart from the machines', and a lease of 60 to 86,400 seconds
   ([guest-network.md](../docs/components/guest-network.md#the-rules)).
+- `[lan]` lists IPv4 networks too. On a machine with `[guest]`, each is a part of
+  one of the machines' networks and not all of it
+  ([guest-network.md](../docs/components/guest-network.md#on-the-machines-own-network)).
 
 With the image's `/etc/passwd` and `/etc/group` after the config, `init
 check <init.toml> <passwd> <group>` also compares the config with them

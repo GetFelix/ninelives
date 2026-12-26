@@ -111,7 +111,8 @@ const ON_THE_LAN: &str = "\
 \t\tiifname \"nla*\" ether type arp arp htype 1 arp ptype ip arp hlen 6 arp plen 4 iifname . arp saddr ether . arp saddr ip @pins accept
 \t\tiifname \"nla*\" ether type ip ip daddr 169.254.0.0/16 drop
 \t\tiifname \"nla*\" ether type ip ip daddr 192.0.2.7 drop
-\t\tiifname \"nla*\" ether type ip meta l4proto != 255 iifname . ether saddr . ip saddr @pins accept
+\t\tiifname \"nla*\" ether type ip ip saddr 10.77.12.0/22 meta l4proto != 255 iifname . ether saddr . ip saddr @pins accept
+\t\tiifname \"nla*\" ether type ip ip saddr 10.77.8.8 meta l4proto != 255 iifname . ether saddr . ip saddr @pins accept
 \t\tiifname \"nla*\" drop
 \t\tiifname \"nld*\" oifname \"nla*\" ether type ip udp sport 67 udp dport 68 ether daddr != ff:ff:ff:ff:ff:ff @th,1984,24 0x350105 update @pins { oifname . ether daddr . @th,192,32 } accept
 \t\tiifname \"nld*\" oifname \"nla*\" ether type ip udp sport 67 udp dport 68 accept

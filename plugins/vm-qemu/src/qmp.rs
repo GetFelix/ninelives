@@ -223,6 +223,11 @@ pub enum RunState {
     Running,
     Paused,
     Shutdown,
+    /// A disk's write failed with no room on the host (`werror=enospc`,
+    /// virtio-blk's default): QEMU stopped the guest and keeps the request.
+    /// `cont` tries it again, and stops the guest again if there is still
+    /// no room.
+    IoError,
     /// The guest crashed (with a pvpanic device) or QEMU hit an internal
     /// error.
     Failed,
@@ -240,7 +245,8 @@ impl RunState {
             "running" => Self::Running,
             "paused" | "suspended" => Self::Paused,
             "shutdown" => Self::Shutdown,
-            "guest-panicked" | "internal-error" | "io-error" => Self::Failed,
+            "io-error" => Self::IoError,
+            "guest-panicked" | "internal-error" => Self::Failed,
             other => Self::Other(short(other)),
         })
     }

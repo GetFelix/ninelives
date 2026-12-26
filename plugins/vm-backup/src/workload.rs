@@ -16,15 +16,14 @@
 //! | Writes | Key | |
 //! |---|---|---|
 //! | `desired` | `vm-backup.host.<host>` | `{"format": 1, "steps": [...]}`, the steps that machine's driver runs |
-//! | `desired` | `vm-backup.step.<step>` | `{"format": 1, "host", "what", "deadline_s"}` |
-//! | `out` | `step/<step>` | `{"format": 1, "state": "go" \| "refused"}`, taken out once the step is forgotten |
+//! | `desired` | `vm-backup.step.<step>` | `{"format": 1, "host", "what", "deadline_s"}`, and `go` and `started_s` once its start report is taken |
 //! | `out` | `backup/<vm>/<backup>` | `{"format": 1, "vm", "backup", "time"}`; gone once pruned |
 //! | `out` | `schedule/<vm>` | `{"format": 1, "every_s", "keep"}`; gone once taken away |
 //! | `answers` | the request's offset | `{"format": 1, "request", "vm", "outcome"}`: `scheduled`, `unscheduled`, `asked`, `no_vm`, `too_many` or `invalid` |
 //!
-//! A step's driver reports `started` and waits for `step/<step>` to say
-//! `go` before it sends anything to the bucket. No `go`, a `refused`, or the
-//! step off its machine's list means that it does not begin
+//! A step's driver reports `started` and waits for its entry to say `go`
+//! before it sends anything to the bucket; `started_s` is the backup's time.
+//! No `go`, or the step off its machine's list, means that it does not begin
 //! (vm-backup.md, "Retention and collection").
 //!
 //! [`controller`]: crate::controller
@@ -131,8 +130,9 @@ pub struct Read<'a> {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Workload {
     controller: Controller,
-    /// The machine of each step whose outcome still counts.
-    steps: BTreeMap<String, String>,
+    /// Each step whose outcome still counts: its machine, and its entry in
+    /// `desired` as first written.
+    steps: BTreeMap<String, Placed>,
     /// The highest claim epoch heard of per step: an event under a lower
     /// one is from a driver that has lost it.
     epochs: BTreeMap<String, u64>,
@@ -140,8 +140,14 @@ pub struct Workload {
     listed: BTreeMap<String, BTreeSet<String>>,
     /// Each machine's driver, by the principal it said its machine with.
     drivers: BTreeMap<String, String>,
-    /// The steps with a `step/<step>` record.
-    stated: BTreeSet<String>,
+}
+
+/// A step on a machine.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Placed {
+    host: String,
+    /// JSON text: a snapshot is postcard's, which reads no free-form value.
+    entry: String,
 }
 
 #[derive(Deserialize)]
@@ -264,9 +270,23 @@ impl Workload {
                 });
             }
             Also::Started(step) => {
-                if !refused.contains(step.as_str()) && self.controller.is_live(&step) {
-                    written.push(step_state(&step, "go"));
-                    self.stated.insert(step);
+                // The go is the step's entry again, with the time of the
+                // report, which the backup carries as its own.
+                let placed = self.steps.get(&step);
+                if let Some(placed) = placed
+                    .filter(|_| !refused.contains(step.as_str()) && self.controller.is_live(&step))
+                {
+                    let mut entry: Value =
+                        serde_json::from_str(&placed.entry).unwrap_or(Value::Null);
+                    if let Some(map) = entry.as_object_mut() {
+                        map.insert("go".to_owned(), json!(true));
+                        map.insert("started_s".to_owned(), json!(at_s));
+                    }
+                    written.push(Written {
+                        to: To::Desired,
+                        key: format!("{STEP}{step}"),
+                        value: Some(bytes(&entry)),
+                    });
                 }
             }
         }
@@ -285,19 +305,24 @@ impl Workload {
                 what,
                 deadline_s,
             } => {
-                let value = json!({"format": 1, "host": host, "what": what_wire(&what),
+                let entry = json!({"format": 1, "host": host, "what": what_wire(&what),
                     "deadline_s": deadline_s});
                 written.push(Written {
                     to: To::Desired,
                     key: format!("{STEP}{step}"),
-                    value: Some(bytes(&value)),
+                    value: Some(bytes(&entry)),
                 });
-                self.steps.insert(step, host);
+                self.steps.insert(
+                    step,
+                    Placed {
+                        host,
+                        entry: entry.to_string(),
+                    },
+                );
             }
-            Output::Refuse { step } => {
-                written.push(step_state(&step, "refused"));
-                self.stated.insert(step);
-            }
+            // A step that may not begin is on no machine's list, which says
+            // enough.
+            Output::Refuse { .. } => {}
             // It leaves its machine's list in this step, which says enough.
             Output::GaveUp { .. } => {}
             Output::Recorded { vm, backup, time } => written.push(Written {
@@ -323,32 +348,15 @@ impl Workload {
     /// forgotten.
     fn list(&mut self, written: &mut Vec<Written>) {
         let controller = &self.controller;
-        let mut forgotten = Vec::new();
-        self.steps.retain(|step, _| {
-            let keep = controller.knows(step);
-            if !keep {
-                forgotten.push(step.clone());
-            }
-            keep
-        });
-        // Nothing of a forgotten step stays in the view that every restart
-        // reads.
-        for step in forgotten {
-            if !self.stated.remove(&step) {
-                continue;
-            }
-            written.push(Written {
-                to: To::Out,
-                key: format!("step/{step}"),
-                value: None,
-            });
-        }
+        self.steps.retain(|step, _| controller.knows(step));
         let steps = &self.steps;
         self.epochs.retain(|step, _| steps.contains_key(step));
         let mut now: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        for (step, host) in &self.steps {
+        for (step, placed) in &self.steps {
             if self.controller.is_live(step) {
-                now.entry(host.clone()).or_default().insert(step.clone());
+                now.entry(placed.host.clone())
+                    .or_default()
+                    .insert(step.clone());
             }
         }
         let hosts: BTreeSet<String> = self.listed.keys().chain(now.keys()).cloned().collect();
@@ -412,7 +420,7 @@ impl Workload {
             return Err(NotTaken::Unreadable("it is about another plugin's"));
         };
         // Only the machine it was asked of speaks for a step.
-        if self.steps.get(step) != Some(host) {
+        if self.steps.get(step).map(|p| &p.host) != Some(host) {
             return Ok((Input::Tick, Also::Nothing));
         }
         let epoch = self.epochs.entry(step.to_owned()).or_default();
@@ -532,14 +540,6 @@ fn placed(read: Read) -> Result<Input, NotTaken> {
 fn event(bytes: &[u8]) -> Option<EventWire> {
     let e: Envelope = serde_json::from_slice(bytes).ok()?;
     (e.format == EVENT_FORMAT).then_some(e.value)
-}
-
-fn step_state(step: &str, state: &str) -> Written {
-    Written {
-        to: To::Out,
-        key: format!("step/{step}"),
-        value: Some(bytes(&json!({"format": 1, "state": state}))),
-    }
 }
 
 fn what_wire(what: &What) -> Value {

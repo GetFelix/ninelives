@@ -165,15 +165,14 @@ machine it was asked of, under the newest claim epoch heard. It writes:
 | Output | Key | Value |
 |---|---|---|
 | `desired` | `vm-backup.host.<host>` | `{"format": 1, "steps": [...]}`, the steps that machine's driver runs |
-| `desired` | `vm-backup.step.<step>` | `{"format": 1, "host", "what", "deadline_s"}`; `what` is `{"kind": "back_up", "vm", "backup"}`, `{"kind": "prune", "vm", "backups"}` or `{"kind": "collect"}` |
-| `out` | `step/<step>` | `{"format": 1, "state"}`: `go` or `refused`, taken out once the step is forgotten |
+| `desired` | `vm-backup.step.<step>` | `{"format": 1, "host", "what", "deadline_s"}`; `what` is `{"kind": "back_up", "vm", "backup"}`, `{"kind": "prune", "vm", "backups"}` or `{"kind": "collect"}`. Once its start report is taken it is written again with `"go": true` and `started_s`, the report's time on the log |
 | `out` | `backup/<vm>/<backup>` | `{"format": 1, "vm", "backup", "time"}`, taken out once pruned |
 | `out` | `schedule/<vm>` | The schedule, taken out with it |
 | `answers` | The request's offset | `{"format": 1, "request", "vm", "outcome"}`: `scheduled`, `unscheduled`, `asked`, `no_vm` (a backup now of a VM on no machine), `too_many` (past 8,192 schedules) or `invalid` |
 
 A step's driver reports its status `started`, and sends nothing to the
-bucket until `step/<step>` says `go`: no `go`, a `refused`, or the step off
-its machine's list means that it does not begin. It ends with `backed_up`, `pruned`, `collected`, `failed`
+bucket until its entry says `go`: no `go`, or the step off its machine's
+list, means that it does not begin. A backup's time is `started_s`. It ends with `backed_up`, `pruned`, `collected`, `failed`
 (with a `reason`) or `unknown`. A step leaves its machine's list once it
 ended, or once nothing of it can still be running. One record asks for at
 most 100 steps and lets go of at most 100, and a prune names at most 500

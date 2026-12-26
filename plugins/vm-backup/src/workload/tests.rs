@@ -140,6 +140,13 @@ fn find<'a>(out: &'a [Written], to: To, key: &str) -> Option<&'a Written> {
     out.iter().find(|w| w.to == to && w.key == key)
 }
 
+/// The step's entry in `desired`, if `out` writes it with the go.
+fn go_of(out: &[Written], step: &str) -> Option<Value> {
+    let entry = find(out, To::Desired, &format!("vm-backup.step.{step}"))?;
+    let entry = json_of(entry);
+    (entry["go"] == true).then_some(entry)
+}
+
 fn json_of(w: &Written) -> Value {
     serde_json::from_slice(w.value.as_ref().unwrap()).unwrap()
 }
@@ -184,15 +191,11 @@ fn a_scheduled_vm_is_backed_up_on_its_machine_and_recorded() {
 
     // The driver waits for the go before it touches the bucket.
     let out = log.report(T0 + 2000, "h1", &step, 1, "started");
-    let go = json_of(find(&out, To::Out, &format!("step/{step}")).unwrap());
-    assert_eq!(go["state"], "go");
+    let go = go_of(&out, &step).unwrap();
+    assert_eq!(go["started_s"], (T0 + 2000) / 1000);
+    assert_eq!(go["what"]["backup"], step.as_str());
 
     let out = log.report(T0 + 60_000, "h1", &step, 1, "backed_up");
-    // The step is forgotten, and so is its go.
-    assert_eq!(
-        find(&out, To::Out, &format!("step/{step}")).unwrap().value,
-        None
-    );
     let rec = json_of(find(&out, To::Out, &format!("backup/web/{step}")).unwrap());
     assert_eq!(rec["time"], (T0 + 2000) / 1000);
     let gone = find(&out, To::Desired, &format!("vm-backup.step.{step}")).unwrap();
@@ -264,7 +267,7 @@ fn only_the_machines_own_driver_speaks_for_it_and_its_steps() {
     let step = asked(&out);
     // h2's driver can't report h1's step, and its event says nothing.
     let out = log.report(T0 + 1000, "h2", &step, 1, "started");
-    assert!(find(&out, To::Out, &format!("step/{step}")).is_none());
+    assert!(go_of(&out, &step).is_none());
     // Nor can h1's be reported by h2's principal.
     let e = log.event(
         T0,
@@ -296,14 +299,13 @@ fn a_start_after_the_step_was_given_up_is_refused() {
     let step = asked(&out);
     // Never started within the 24 hours: given up, and off the machine's list.
     let out = log.driver(T0 + 25 * HOUR, "h1");
-    assert!(find(&out, To::Out, &format!("step/{step}")).is_none());
     assert_eq!(
         find(&out, To::Desired, "vm-backup.host.h1").unwrap().value,
         None
     );
     // Its driver comes back to it late, and it may not start.
     let out = log.report(T0 + 25 * HOUR + 1000, "h1", &step, 1, "started");
-    assert!(out.is_empty() || find(&out, To::Out, &format!("step/{step}")).is_none());
+    assert!(go_of(&out, &step).is_none());
 }
 
 #[test]
@@ -357,10 +359,7 @@ fn the_state_survives_a_snapshot() {
     let kept = serde_json::to_vec(&log.w).unwrap();
     log.w = serde_json::from_slice(&kept).unwrap();
     let out = log.report(T0 + 1000, "h1", &step, 1, "started");
-    assert_eq!(
-        json_of(find(&out, To::Out, &format!("step/{step}")).unwrap())["state"],
-        "go"
-    );
+    assert!(go_of(&out, &step).is_some());
 }
 
 #[test]

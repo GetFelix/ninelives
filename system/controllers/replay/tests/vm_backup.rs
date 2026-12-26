@@ -193,7 +193,8 @@ fn the_module_writes_what_the_controller_gives_and_goes_on_from_any_snapshot() {
                                 collected += 1;
                             }
                             let host = v["host"].as_str().unwrap().to_owned();
-                            steps.insert(step.to_owned(), (host, 0));
+                            // The go writes the entry again; the step goes on.
+                            steps.entry(step.to_owned()).or_insert((host, 0));
                         }
                         Err(_) => {
                             steps.remove(step);

@@ -581,3 +581,46 @@ fn a_card_with_an_address_of_its_own() {
         {"nic": 1, "mac": "02:4e:00:00:00:01", "network": "prod"}]});
     assert!(on(&out, To::Out).contains(&("nics/web", &cards)));
 }
+
+/// A machine forgotten as gone for good: its answer says what went with it,
+/// and nothing its drivers say counts again. One that joins again under the
+/// name has another incarnation, and so other drivers, and is a new machine.
+#[test]
+fn a_forgotten_machines_drivers_are_not_heard_again() {
+    let mut run = cluster();
+    assert_eq!(answer(&mut run, "vm/create", "old", web())["host"], "b");
+    let refused = answer(&mut run, "node/forget", "b", json!({}));
+    assert_eq!(refused["word"], "not_quiet");
+    for ms in [120_000, 120_000, 60_001] {
+        run.at_ms += ms;
+        PLUGINS.iter().for_each(|p| report(&mut run, "a", p));
+    }
+    let gone = answer(&mut run, "node/forget", "b", json!({}));
+    assert_eq!(
+        gone,
+        json!({"format": 1, "request": gone["request"], "machine": "b", "outcome": "forgotten",
+            "vms": ["old"], "volumes": ["old-disk0"]})
+    );
+    // Its drivers, as they were, count for nothing; their reports aren't taken.
+    let has = json!({"incarnation": INC, "vcpus": 8, "memory_mib": 8192, "labels": ["ssd"],
+        "pool_bytes": 1u64 << 40});
+    let who = principal(ISSUER, "b", INC, "vm-qemu").unwrap();
+    let old = event("b", "vm-qemu.host.b", 3, has.clone());
+    assert_eq!(
+        run.take(VMS, "vm-qemu.host.b", &old, Some(&who)),
+        Err(NotTaken::Unreadable("its machine is gone for good"))
+    );
+    assert_eq!(answer(&mut run, "vm/create", "old", web())["host"], "a");
+    // Joined again: another incarnation is heard as a new machine.
+    let again = "fedcba9876543210fedcba9876543210";
+    let mut has = has;
+    has["incarnation"] = json!(again);
+    for plugin in PLUGINS {
+        let who = principal(ISSUER, "b", again, plugin).unwrap();
+        let resource = format!("{plugin}.host.b");
+        let new = event("b", &resource, 1, has.clone());
+        run.take(&format!("obs.{plugin}"), &resource, &new, Some(&who))
+            .unwrap();
+    }
+    assert_eq!(answer(&mut run, "vm/create", "new", web())["host"], "b");
+}

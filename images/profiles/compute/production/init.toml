@@ -4,15 +4,15 @@
 # program is the profile's own (compute.toml, `programs`). The guest DHCP
 # responder's --lease-seconds is ../init.toml's lease_s.
 #
-# Order: net-bridge first, which makes the taps; storage-local and the
-# guest DHCP responder next; the VM driver last, which uses all three.
-# The three that reach Felix take the machine's name and Felix's settings
+# Order: net-bridge first, which makes the taps; storage-local, the guest
+# DHCP responder and the tunnel's list next; the VM driver last, which uses
+# the first three. The four that reach Felix take the machine's name and Felix's settings
 # from the join and their certificate and token from their own credential
 # directory, which the join and their renewal helper write; until the
 # join has run and a broker answers they exit and are started again.
 
 # The renewal helpers (renew.md), as every machine has for its own services:
-# one for each of the three that reach Felix, at that service's uid, writing
+# one for each of the four that reach Felix, at that service's uid, writing
 # only its credential directory. These services only read their token, so the
 # helper refreshes it as well.
 [[service]]
@@ -66,18 +66,35 @@ connect = ["tcp/7443", "tcp/8443"]
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
 
+[[service]]
+name = "renew-tunnel"
+roles = ["worker"]
+phase = 3
+kind = "long-running"
+renews = "tunnel"
+on_launcher_loss = "reboot"
+exec = ["/usr/lib/ninelives/nl-renew", "tunnel", "--data", "/var/lib/ninelives"]
+uid = 1308
+gid = 1308
+join_env = ["FELIX_AUTH_TENANT", "FELIX_CONTROLPLANE_URL", "NINELIVES_ATTESTED", "NINELIVES_ISSUERS", "NINELIVES_ISSUER_NAME"]
+seccomp = "/usr/lib/ninelives/seccomp/renew.bpf"
+landlock = { read = ["/var/lib/ninelives/trust"], execute = ["/usr"], write = ["/var/lib/ninelives/credentials/tunnel"] }
+connect = ["tcp/7443", "tcp/8443"]
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
+
 # net-bridge's helper (net-bridge.md): the bridges, the VLANs, the tunnel's
 # port and each VM's taps, on its socket in /run/ninelives/net-bridge,
-# whose group lets in the VM driver and the responder; it drops any other
-# uid. The only one with CAP_NET_ADMIN, and /dev/net/tun is its gid's
-# alone. VLANs go out on the machine's one network card; a machine with
-# more needs an image that names it.
+# whose group lets in the VM driver, the responder and the tunnel's list; it
+# drops any other uid. The only one with CAP_NET_ADMIN, and /dev/net/tun is
+# its gid's alone. VLANs go out on the machine's one network card; a machine
+# with more needs an image that names it.
 [[service]]
 name = "net-bridge"
 roles = ["worker"]
 phase = 4
 kind = "long-running"
-exec = ["/usr/lib/ninelives/nl-net-bridge", "--taps", "/run/ninelives/net-bridge/taps", "--epochs", "/run/ninelives/net-bridge/epochs", "--driver", "1304", "--responder", "1303", "--uplink", "only"]
+exec = ["/usr/lib/ninelives/nl-net-bridge", "--taps", "/run/ninelives/net-bridge/taps", "--epochs", "/run/ninelives/net-bridge/epochs", "--driver", "1304", "--responder", "1303", "--tunnel", "1308", "--uplink", "only"]
 uid = 1301
 gid = 1301
 ambient = ["CAP_NET_ADMIN"]
@@ -133,6 +150,28 @@ connect = ["udp/5000"]
 stop_timeout_s = 10
 rlimits = { nofile = 4096 }
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "32M", memory_max = "256M", io_weight = 100, pids_max = 64 }
+
+# Who is in the machines' tunnel (tunnel.md): says this machine's key and
+# address, and hands net-bridge the list of the others. net-bridge takes one
+# from no other uid.
+[[service]]
+name = "tunnel"
+roles = ["worker"]
+phase = 5
+kind = "long-running"
+exec = ["/usr/lib/ninelives/nl-tunnel", "--net-bridge", "/run/ninelives/net-bridge/taps"]
+uid = 1308
+gid = 1308
+groups = [1302]
+env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CA_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_AUTH_TOKEN_FILE = "/var/lib/ninelives/credentials/tunnel/token.jwt", FELIX_CLIENT_CERT_FILE = "/var/lib/ninelives/credentials/tunnel/client.pem", FELIX_CLIENT_KEY_FILE = "/var/lib/ninelives/credentials/tunnel/client.key" }
+join_env = ["FELIXD_NODE_ID", "FELIX_AUTH_TENANT", "FELIX_BROKERS", "FELIX_SERVER_NAME", "NINELIVES_INCARNATION"]
+brokers_file = "/var/lib/ninelives/credentials/tunnel/brokers"
+seccomp = "/usr/lib/ninelives/seccomp/tunnel.bpf"
+landlock = { execute = ["/usr/lib"], read = ["/etc/ld.so.cache", "/var/lib/ninelives/trust", "/var/lib/ninelives/credentials/tunnel"] }
+connect = ["udp/5000"]
+stop_timeout_s = 5
+rlimits = { nofile = 1024 }
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "16M", memory_max = "128M", io_weight = 100, pids_max = 32 }
 
 # The VM driver (vm-driver's README, "The service"): VMs from vm-placement's
 # desired state, each QEMU a child in one of its pool's 64 slots, at the

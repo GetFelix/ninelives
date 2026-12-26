@@ -494,7 +494,7 @@ node what only it may do (its broker its node, a worker's drivers their claim
 on it and its console service its VMs' consoles), for fx issuer remove-operator
 --yes, which then revokes the operator's Felix principal, for fx node replace
 --yes, and for fx grant and fx revoke: --control-plane <host:port>
-(FX_CONTROL_PLANE), whose host is the name on its certificate, with
+(FX_CONTROL_PLANE), whose host is a name or an address on its certificate, with
 --tenant, --token-file and --ca-file above, and --cert-file and --key-file
 when it asks for a certificate.
 

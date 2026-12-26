@@ -20,12 +20,12 @@ says it is older.
     calls to it (`fx grant`), which are made over TLS 1.3 only: a
     certificate made for the run, and a relay to the plain listener;
   - `felixd init` in namespace `system` with NineLives' admission (WASM DIR
-    holds admission.wasm, ipam.wasm, vm-placement.wasm and images.wasm,
-    each a component), and the drivers of vm-qemu and storage-local
+    holds admission.wasm, ipam.wasm, vm-placement.wasm, images.wasm
+    and tunnel.wasm, each a component), and the drivers of vm-qemu and storage-local
     following vm-placement's view;
   - one felixd agent, which holds admission and copies the tenant's rules to
     it;
-  - `ipam`, `vm-placement` and `images`, submitted through admission with
+  - `ipam`, `vm-placement`, `images` and `tunnel`, submitted through admission with
     `felixd run`, with the inputs, settings and views that `fx cluster init
     --programs` starts them with (tools/fx/src/cluster/programs.rs).
 
@@ -207,6 +207,8 @@ def specs(wasm: pathlib.Path) -> list[list[str]]:
          "--input", "wl.images.out", "--input", "obs.vm-qemu", "--input", "obs.storage-local",
          "--set", f"issuer={ISSUER}", "--view", "desired", str(wasm / "vm-placement.wasm")],
         ["--id", "images", "--input", "wl.admission.out", "--view", "out", str(wasm / "images.wasm")],
+        ["--id", "tunnel", "--input", "inputs.tunnel", "--set", f"issuer={ISSUER}", "--view", "out",
+         str(wasm / "tunnel.wasm")],
     ]
 
 
@@ -496,10 +498,26 @@ class Cluster:
         self.start("agent", [str(self.args.felixd), "agent", "--node-id", "e2e-node-1",
                              "--admission-token-file", env["FELIX_AUTH_TOKEN_FILE"], "--claim-delay-ms", "0",
                              "--metrics-bind", f"127.0.0.1:{self.agent_metrics}"], env)
+        self.make_stream("inputs.tunnel", "obs.vm-qemu")
         for spec in specs(self.args.wasm):
             self.felixd(f"run-{spec[1]}", "run", "--replication-factor", "1", "--wait-secs", str(RUN_WAIT_S), *spec)
         log(f"up: broker 127.0.0.1:{self.quic}, control plane 127.0.0.1:{self.api} ({CP_NAME}:{self.api_tls} "
-            "with TLS), admission, ipam, vm-placement and images submitted")
+            "with TLS), admission, ipam, vm-placement, images and tunnel submitted")
+
+    def make_stream(self, stream: str, like: str) -> None:
+        """Makes `stream` as `like` is, which `felixd init` made: what `fx
+        cluster init` does for the streams that the machines' services write."""
+        streams = f"http://127.0.0.1:{self.api}/v1/tenants/{TENANT}/namespaces/{NAMESPACE}/streams"
+        token = {"Authorization": f"Bearer {(self.tokens / 'controlplane.jwt').read_text().strip()}"}
+        status, body = http("GET", f"{streams}/{like}", headers=token)
+        if status != 200:
+            raise SystemExit(f"fx-e2e: the control plane didn't say how {like} is ({status}): {body}")
+        made = json.loads(body)
+        for field in ("tenant_id", "namespace", "routing", "incarnation"):
+            made.pop(field, None)
+        status, body = http("POST", streams, {**made, "stream": stream}, token)
+        if status is None or not 200 <= status < 300:
+            raise SystemExit(f"fx-e2e: the control plane didn't make {stream} ({status}): {body}")
 
     def test_env(self) -> dict[str, str]:
         env = dict(os.environ)
@@ -558,7 +576,7 @@ def main() -> int:
     r.add_argument("--felix", type=pathlib.Path, required=True, help="holds felix-broker and felix-controlplane")
     r.add_argument("--felixd", type=pathlib.Path, required=True)
     r.add_argument("--wasm", type=pathlib.Path, required=True,
-                   help="admission.wasm, ipam.wasm, vm-placement.wasm, images.wasm")
+                   help="admission.wasm, ipam.wasm, vm-placement.wasm, images.wasm, tunnel.wasm")
     r.add_argument("--out", type=pathlib.Path, required=True)
     r.add_argument("command", nargs=argparse.REMAINDER)
     args = ap.parse_args()

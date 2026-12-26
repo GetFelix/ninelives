@@ -1,5 +1,5 @@
 # The compute profile's users and groups in the production image, after the
-# variant's: the four services that run VMs on a worker (init.toml here),
+# variant's: the five services that run VMs on a worker (init.toml here),
 # each under a uid of its own, the groups two of them give the socket
 # directories their peers enter, and the VM driver's pool of QEMU slots.
 
@@ -17,7 +17,7 @@ name = "net-bridge"
 gid = 1301
 
 # The group of /run/ninelives/net-bridge, where the taps socket is: the VM
-# driver and the guest DHCP responder are in it (their `groups`), and
+# driver, the guest DHCP responder and the tunnel's list are in it (their `groups`), and
 # net-bridge's own gid, which /dev/net/tun is given, stays its alone.
 [[group]]
 name = "net-bridge-taps"
@@ -80,3 +80,17 @@ gid = 1306
 [[group]]
 name = "storage-local-attach"
 gid = 1307
+
+# Who is in the machines' tunnel (tunnel.md): the one uid net-bridge takes
+# the list of other machines from.
+[[user]]
+name = "tunnel"
+uid = 1308
+gid = 1308
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "S24, T100: says who is in the machines' tunnel, under a uid of its own"
+
+[[group]]
+name = "tunnel"
+gid = 1308

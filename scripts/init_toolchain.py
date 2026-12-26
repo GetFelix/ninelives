@@ -23,7 +23,8 @@ out as one cargo directory source, so each build runs with `--locked
 --offline` (docs/components/image.md, "Inputs"). Standard library only: this runs in the
 bootstrap container before anything else is trusted.
 
-The plugins' programs (PLUGINS, for a profile's `programs`) take felixd's
+The production image's own program and the plugins' (PLUGINS, for a profile's
+`programs`) take felixd's
 driver crates from git, which a directory of .crate files cannot hold, so
 `vendor` has the pinned cargo lay out their crates (`cargo vendor --locked`),
 once the toolchain is installed and checked. Before it runs, every package of
@@ -52,9 +53,10 @@ DIST = "https://static.rust-lang.org/dist"
 # The crates built with these pins, each with its own Cargo.lock and
 # rust-toolchain.toml.
 CRATES = ("init", "issuer", "join", "network")
-# The plugins' crates with a program a profile may install, by directory
+# The crates of the programs that aren't in every image, by directory
 # (image_common.PROGRAMS), vendored by `vendor`.
-PLUGINS = ("plugins/net-bridge", "plugins/guest-dhcp", "plugins/vm-driver", "plugins/storage-local-driver")
+PLUGINS = ("system/credentials-service", "system/links", "plugins/net-bridge", "plugins/guest-dhcp", "plugins/vm-driver",
+           "plugins/storage-local-driver", "system/tunnel")
 VENDOR_PLUGINS = "vendor-plugins"
 
 

@@ -10,9 +10,56 @@ SCRIPTS = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 import ci_changes as cc  # noqa: E402
 
-CRATES = ["init", "fx", "mission_control", "storage_local", "ops", "vm_backup", "ipam", "vm_images", "vm_import", "vm_runner", "vm_console", "net_bridge", "guest_dhcp", "network", "library", "web", "vm_qemu", "security_relay", "vm_driver", "vm_placement", "admission", "names", "library_workload", "credentials", "credentials_service", "figures", "figures_service", "links", "figures_workloads", "controllers", "tunnel", "models", "volume_copies", "vm_ha", "storage_replicated", "driver_host", "storage_local_driver", "join", "fuzz", "issuer"]
+CRATES = [
+    "init",
+    "fx",
+    "mission_control",
+    "storage_local",
+    "ops",
+    "vm_backup",
+    "ipam",
+    "vm_images",
+    "vm_import",
+    "vm_runner",
+    "vm_console",
+    "net_bridge",
+    "guest_dhcp",
+    "network",
+    "library",
+    "web",
+    "vm_qemu",
+    "security_relay",
+    "vm_driver",
+    "vm_placement",
+    "admission",
+    "names",
+    "library_workload",
+    "credentials",
+    "credentials_service",
+    "figures",
+    "figures_service",
+    "links",
+    "figures_workloads",
+    "controllers",
+    "tunnel",
+    "models",
+    "volume_copies",
+    "vm_ha",
+    "storage_replicated",
+    "driver_host",
+    "storage_local_driver",
+    "storage_replicated_driver",
+    "join",
+    "fuzz",
+    "issuer",
+]
 # Crate jobs that run on an arm runner, with their crate's own output.
 CRATE_ARM = ["init-aarch64"]
+
+
+def required(workflow: str) -> list[str]:
+    """The jobs that ci-ok, which main requires, waits for."""
+    return re.search(r"(?s)name: CI ok\n.*?\n    needs:\n((?:      - [^\n]+\n)+)", workflow).group(1).replace("- ", "").split()
 
 
 def ran(event: str, *files: str) -> set[str]:
@@ -53,7 +100,7 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "plugins/quota/src/lib.rs"),
                          {"ipam", "vm_placement", "vm_driver", "controllers", "admission", "fx", "fx_cluster", "mission_control"})
         self.assertEqual(ran("pull_request", "system/controllers/ipam/src/lib.rs"), {"controllers", "fx_cluster"})
-        self.assertEqual(ran("pull_request", "system/tunnel/list/src/list.rs"), {"controllers", "tunnel"})
+        self.assertEqual(ran("pull_request", "system/tunnel/list/src/list.rs"), {"controllers", "tunnel", "fx_cluster"})
         self.assertEqual(ran("pull_request", "system/tunnel/service/src/list.rs"), {"tunnel"})
         self.assertEqual(ran("pull_request", "system/machine-felix/src/lib.rs"), {"credentials_service", "figures_service", "links", "tunnel", "fx"})
         self.assertEqual(ran("pull_request", "plugins/guest-dhcp/src/lib.rs"), {"guest_dhcp"})
@@ -80,18 +127,21 @@ class Outputs(unittest.TestCase):
         # fx's test holds the programs it starts to their specs there.
         self.assertIn("fx", ran("pull_request", "system/controllers/README.md"))
         self.assertEqual(ran("pull_request", "system/admission/src/vms.rs"), {"admission", "fx_cluster"})
+        self.assertEqual(ran("pull_request", "system/credentials-service/Cargo.lock"), {"credentials_service", "run"})
         self.assertEqual(ran("pull_request", "system/figures-service/src/port.rs"), {"figures_service"})
         self.assertEqual(ran("pull_request", "system/links/src/ask.rs"), {"links", "fx"})
         self.assertEqual(ran("pull_request", "system/views/src/lib.rs"), {"links", "storage_local_driver", "vm_driver", "fx"})
         self.assertEqual(ran("pull_request", "system/figures-workloads/alerts/src/lib.rs"), {"figures_workloads"})
-        self.assertEqual(ran("pull_request", "plugins/volume-copies/src/record.rs"), {"volume_copies", "controllers"})
+        self.assertEqual(ran("pull_request", "plugins/volume-copies/src/record.rs"), {"volume_copies", "controllers", "storage_replicated_driver"})
         self.assertEqual(ran("pull_request", "plugins/vm-ha/src/step.rs"), {"vm_ha", "controllers"})
-        self.assertEqual(ran("pull_request", "plugins/storage-replicated/src/gate.rs"), {"storage_replicated"})
+        self.assertEqual(ran("pull_request", "plugins/storage-replicated/src/gate.rs"), {"storage_replicated", "storage_replicated_driver"})
         self.assertEqual(ran("pull_request", "security-relay/src/relay.rs"), {"security_relay"})
         self.assertEqual(ran("pull_request", "plugins/vm-driver/src/act.rs"), {"vm_driver"})
         # The VM driver runs on the shared host loop.
-        self.assertEqual(ran("pull_request", "plugins/driver-host/src/lib.rs"), {"driver_host", "vm_driver", "storage_local_driver", "guest_dhcp"})
+        self.assertEqual(ran("pull_request", "plugins/driver-host/src/lib.rs"), {"driver_host", "vm_driver", "storage_local_driver", "guest_dhcp", "storage_replicated_driver"})
         self.assertEqual(ran("pull_request", "plugins/storage-local-driver/src/plugin.rs"), {"storage_local_driver", "vm_driver"})
+        self.assertEqual(ran("pull_request", "plugins/storage-replicated-driver/src/plugin.rs"), {"storage_replicated_driver"})
+        self.assertEqual(ran("pull_request", "scripts/replicated_kill_test.py"), {"storage_replicated_driver"})
         # The driver links storage-local's attach socket messages.
         self.assertEqual(ran("pull_request", "plugins/storage-local/src/attach/wire.rs"), {"storage_local", "vm_driver", "storage_local_driver"})
         # nl-issuer is in the issuer image, which the formation test boots.
@@ -120,7 +170,7 @@ class Outputs(unittest.TestCase):
     def test_an_image_change_runs_x86_64_and_waits_for_main_for_aarch64(self):
         for f in ("init/src/main.rs", "images/init.toml", "scripts/image_stage.py", "scripts/fault_image.py",
                   "tools/boot.sh", "rootfs/x", "join/src/renewd.rs", "network/src/client.rs",
-                  "issuer/src/serve.rs", "scripts/formation_test.py", "scripts/dhcp_server.py", "scripts/join_test.py"):
+                  "system/credentials-service/Cargo.lock", "system/links/Cargo.lock", "issuer/src/serve.rs", "scripts/formation_test.py", "scripts/dhcp_server.py", "scripts/join_test.py"):
             self.assertIn("run", ran("pull_request", f), f)
             self.assertNotIn("full", ran("pull_request", f), f)
             self.assertEqual(arches("pull_request", f), ["x86_64"], f)
@@ -140,9 +190,12 @@ class Outputs(unittest.TestCase):
         # The regex the kernel-changes job ran inline before #276, kept whole.
         # join/ was added with #5, when the images started holding its programs,
         # and network/ with the network service's; issuer/ and the formation
-        # test's scripts with the formation test (#6), and the volumes
-        # partition's templates with the compute image (#584).
-        before = (r"^(kernel/|images/|rootfs/|init/|join/|network/|issuer/|boot/|tools/(image|boot)\.sh$|scripts/(arch\.sh|base_image\.py|"
+        # test's scripts with the formation test (#6), the volumes partition's
+        # templates with the compute image (#584), and the credential service's
+        # lock with the service (#613).
+        before = (r"^(kernel/|images/|rootfs/|init/|join/|network/|"
+                  r"system/(credentials-service|links)/(Cargo\.lock|rust-toolchain\.toml)$|"
+                  r"issuer/|boot/|tools/(image|boot)\.sh$|scripts/(arch\.sh|base_image\.py|"
                   r"bootstrap\.sh|check_kernel_config\.py|fetch_kernel\.py|kernel_build\.sh|image[-_a-z]*\.(py|sh)|"
                   r"init[-_a-z]*\.(py|sh)|pin_toolchain\.py|boot[-_a-z]*\.(py|sh)|fault_image\.py|fetch_image\.py|"
                   r"sigstore_verify\.py|check_image\.py|faketime(_lib\.py|\.sh)|"
@@ -179,7 +232,7 @@ class Workflow(unittest.TestCase):
         job = self.job("mission-control-pages")
         self.assertIn("needs: kernel-changes", job)
         self.assertIn("if: needs.kernel-changes.outputs.mission_control == 'true'", job)
-        self.assertIn("mission-control-pages", re.search(r"needs: \[(.*)\]", self.job("ci-ok")).group(1))
+        self.assertIn("mission-control-pages", required(self.job("ci-ok")))
 
     def test_aarch64_and_the_second_build_wait_for_full(self):
         jobs = re.findall(r"^  ([a-z0-9-]+):\n", self.ci, re.M)
@@ -218,7 +271,7 @@ class Sources(unittest.TestCase):
     def test_the_job_is_one_main_requires(self):
         ci = (SCRIPTS.parent / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
         self.assertIn("if: needs.kernel-changes.outputs.sources == 'true'", ci)
-        self.assertRegex(ci, r"(?s)\n  ci-ok:\n.*?needs: \[[^\]]*\bimage-sources\b")
+        self.assertIn("image-sources", required(ci))
 
 
 class Compute(unittest.TestCase):
@@ -227,7 +280,7 @@ class Compute(unittest.TestCase):
                   "kernel/resolved/qemu-compute-x86_64.config", "scripts/volumes_templates.py", "init/src/volumes.rs",
                   "init/src/volumes/tests.rs", "scripts/image-build.sh", "scripts/check_image.py", "tools/image.sh",
                   "images/tools.toml", "images/budget.toml", "images/debian.lock", "images/profiles/compute/packages.toml",
-                  "plugins/vm-driver/Cargo.lock", "plugins/net-bridge/rust-toolchain.toml", "scripts/init_toolchain.py",
+                  "plugins/vm-driver/Cargo.lock", "plugins/net-bridge/rust-toolchain.toml", "system/tunnel/Cargo.lock", "scripts/init_toolchain.py",
                   "scripts/init-build.sh", "scripts/image_inventory.py", "images/seccomp/qemu.toml",
                   "images/seccomp/vm-qemu.toml", "images/profiles/compute/production/init.toml", ".github/workflows/ci.yml"):
             self.assertTrue({"run", "compute"} <= ran("pull_request", f), f)
@@ -235,7 +288,7 @@ class Compute(unittest.TestCase):
     def test_others_do_not(self):
         # Anything under kernel/ moves a pin and runs everything (`full`).
         for f in ("init/src/main.rs", "images/init.toml", "images/test/init.toml", "rootfs/prune.toml",
-                  "plugins/vm-driver/src/lib.rs", "docs/components/volumes-partition.md"):
+                  "plugins/vm-driver/src/lib.rs", "system/tunnel/service/src/main.rs", "docs/components/volumes-partition.md"):
             self.assertNotIn("compute", ran("pull_request", f), f)
 
     def test_the_jobs_wait_for_it(self):
@@ -245,7 +298,7 @@ class Compute(unittest.TestCase):
             self.assertIsNotNone(m, job)
             self.assertIn("if: needs.kernel-changes.outputs.compute == 'true'", m.group(1), job)
         for job in ("kernel-compute", "programs-compute", "image-compute", "boot-compute"):
-            self.assertRegex(ci, rf"(?s)\n  ci-ok:\n.*?needs: \[[^\]]*\b{job}\b")
+            self.assertIn(job, required(ci))
 
 
 class GuestBoot(unittest.TestCase):
@@ -281,7 +334,7 @@ class FxCluster(unittest.TestCase):
         self.assertIsNotNone(m)
         self.assertIn("if: needs.kernel-changes.outputs.fx_cluster == 'true'", m.group(1))
         self.assertIn("fx_cluster: ${{ steps.diff.outputs.fx_cluster }}", ci)
-        self.assertRegex(ci, r"(?s)\n  ci-ok:\n.*?needs: \[[^\]]*\bfx-cluster\b")
+        self.assertIn("fx-cluster", required(ci))
         # A run that skips, on a pin older than the test needs or with no input
         # changed, counts as passed.
         ok = re.search(r"^  ci-ok:\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)", ci, re.M | re.S).group(1)

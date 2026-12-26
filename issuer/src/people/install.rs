@@ -28,7 +28,7 @@ use zeroize::Zeroizing;
 use super::provision::{ANSWER_MAGIC, Answer, Block, MAX_REQUEST, Made, REQUEST_MAGIC, Request};
 use super::roster::{Roster, RosterError};
 use crate::cert::CaKey;
-use crate::provision::{ProvisionError, unframe};
+use crate::provision::{self as issuer_provision, ProvisionError, unframe};
 
 /// `nl-people`'s directory, beneath `$DATA`.
 pub const PEOPLE: &str = "people";
@@ -49,6 +49,11 @@ const KEY_LABEL: &str = "PRIVATE KEY";
 const CERT_LABEL: &str = "CERTIFICATE";
 const DIR_MODE: u32 = 0o700;
 const FILE_MODE: u32 = 0o600;
+/// [`BLOCK`]'s mode: the init reads it after its privilege drop, through
+/// group init, which owns the setgid `people/` directory it made for this
+/// service (init.md, "The provisioning block on the console"), as it reads
+/// the issuer's. Everything else here stays `nl-people`'s alone.
+const BLOCK_MODE: u32 = 0o640;
 const MAX_FILE: usize = 64 * 1024;
 
 /// Why provisioning or loading failed.
@@ -60,6 +65,9 @@ pub enum InstallError {
     OtherRequest,
     /// An answer, with no request under way here.
     NoPending,
+    /// The partition holds the issuer's request or answer: the ceremony
+    /// wrote the two provisioning partitions the wrong way round.
+    Swapped,
     /// The request or answer was refused.
     Provision(ProvisionError),
     /// A file of `nl-people`'s does not read.
@@ -78,6 +86,10 @@ impl fmt::Display for InstallError {
                 f.write_str("the partition holds another request than the one under way")
             }
             Self::NoPending => f.write_str("a provisioning answer, but no request under way here"),
+            Self::Swapped => f.write_str(
+                "the partition holds the issuer's provisioning, not nl-people's: \
+                 nl-people's is on ninelives-people, the issuer's on ninelives-config",
+            ),
             Self::Provision(e) => write!(f, "{e}"),
             Self::File => f.write_str("an nl-people file does not read"),
             Self::Partition(e) => write!(f, "the partition: {e}"),
@@ -146,6 +158,14 @@ pub fn step(
         data.remove(BLOCK)?;
         return Ok(Step::Provisioned);
     }
+    // The issuer's partition handed here would be refused below as no
+    // request; named, so the console's crash loop has its reason, and
+    // never read or zeroed.
+    if magic == Some(issuer_provision::REQUEST_MAGIC.as_slice())
+        || magic == Some(issuer_provision::ANSWER_MAGIC.as_slice())
+    {
+        return Err(InstallError::Swapped);
+    }
     let pending = pending(data)?;
     if magic == Some(REQUEST_MAGIC.as_slice()) {
         let request = Request::read(&part)?;
@@ -153,9 +173,7 @@ pub fn step(
             Some(p) => p,
             None => {
                 let made = Made::generate(rng)?;
-                for dir in [PEOPLE, KEYS] {
-                    data.make_dir(dir, DIR_MODE)?;
-                }
+                make_dirs(data)?;
                 write_key(data, SERVER_KEY, &made.server)?;
                 write_key(data, INTERMEDIATE_KEY, &made.intermediate)?;
                 data.sync()?;
@@ -202,8 +220,19 @@ pub fn step(
 
 fn waiting(data: &impl Data, made: &Made, request: &Request) -> Result<Step, InstallError> {
     let block = made.block(&request.code)?;
-    data.write(BLOCK, block.text().as_bytes(), FILE_MODE)?;
+    data.write(BLOCK, block.text().as_bytes(), BLOCK_MODE)?;
     Ok(Step::Waiting(Box::new(block)))
+}
+
+/// Makes `people/` only where it is not there. Under the init it is the
+/// provisioning service's state directory, made 2750 with group init so PID
+/// 1 can read `block`, and making it here would set its mode to 0700 (the
+/// real `make_dir` sets the mode of one already there).
+fn make_dirs(data: &impl Data) -> io::Result<()> {
+    if !data.exists(PEOPLE)? {
+        data.make_dir(PEOPLE, DIR_MODE)?;
+    }
+    data.make_dir(KEYS, DIR_MODE)
 }
 
 fn write_key(data: &impl Data, path: &str, der: &[u8]) -> io::Result<()> {

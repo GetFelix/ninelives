@@ -132,7 +132,7 @@ pub fn share(part: u64, whole: u64) -> Option<u64> {
 }
 
 /// A name of a machine, a VM, a rule or a target.
-fn is_name(name: &str) -> bool {
+pub fn is_name(name: &str) -> bool {
     (1..=64).contains(&name.len())
         && !name.starts_with('-')
         && name

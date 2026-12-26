@@ -1,0 +1,923 @@
+//! What each rule accepts, asks for and refuses, through felixd's own
+//! `admission::step`, as the module runs it.
+
+#![deny(unsafe_code)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
+use felixd_core::admission::{Decision, Outcome, Owners, Reason, Request, TypedRequest};
+use felixd_core::admission::{overlapping_grants, step};
+use felixd_core::revocations::Grant;
+use felixd_core::rules::Rules;
+use nl_admission::{TYPES, policy};
+use nl_vm_placement::placement;
+use serde_json::{Value, json};
+
+const ANA: &str = "p:ana";
+const BEN: &str = "p:ben";
+const COPIER: &str = "p:copier";
+/// 2026-12-26 00:00 UTC, in seconds.
+const NOW: u64 = 1_798_243_200;
+
+/// Admission with a copy of the rules in which `who` holds each of `grants`,
+/// `grant=pattern`.
+struct Admission {
+    owners: Owners,
+    offset: u64,
+    now: u64,
+}
+
+impl Admission {
+    fn new(grants: &[(&str, &[&str])]) -> Admission {
+        let grants: Vec<Grant> = grants
+            .iter()
+            .flat_map(|(who, grants)| {
+                grants.iter().map(|grant| Grant {
+                    subject: (*who).to_owned(),
+                    object: format!("stream:t/ns.sys/ask.{grant}"),
+                    action: "stream.publish".to_owned(),
+                })
+            })
+            .collect();
+        let mut admission = Admission {
+            owners: Owners::default(),
+            offset: 0,
+            now: NOW,
+        };
+        let copy = Rules::of("t", "ns", &grants, &[]);
+        assert_eq!(admission.step(COPIER, &copy.encode()), []);
+        admission
+    }
+
+    /// One where Ana holds every grant on everything.
+    fn anas() -> Admission {
+        let all = TYPES
+            .iter()
+            .flat_map(|t| std::iter::once(&t.grant).chain(t.also));
+        let all: Vec<String> = all.map(|grant| format!("{grant}=.*")).collect();
+        let all: Vec<&str> = all.iter().map(String::as_str).collect();
+        Admission::new(&[(ANA, &all)])
+    }
+
+    fn step(&mut self, who: &str, payload: &[u8]) -> Vec<Decision> {
+        self.offset += 1;
+        step(
+            &policy(),
+            &mut self.owners,
+            self.offset,
+            self.now * 1_000_000,
+            Some(who),
+            payload,
+            &[COPIER.to_owned()],
+        )
+    }
+
+    fn all(&mut self, who: &str, kind: &str, key: &str, body: Value) -> Vec<Decision> {
+        let kind = format!("ninelives:{kind}@1");
+        self.step(who, &TypedRequest::new(&kind, key, body).encode())
+    }
+
+    /// The word of the refusal, or `ok`.
+    fn ask(&mut self, who: &str, kind: &str, key: &str, body: Value) -> String {
+        word(&self.all(who, kind, key, body)[0])
+    }
+}
+
+fn word(decision: &Decision) -> String {
+    match &decision.outcome {
+        Outcome::Granted { .. } | Outcome::Accepted { .. } => "ok".to_owned(),
+        Outcome::Rejected {
+            reason: Reason::Refused,
+            word,
+            ..
+        } => word.clone().unwrap(),
+        Outcome::Rejected { reason, .. } => reason.to_string(),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn detail(decision: &Decision) -> &str {
+    match &decision.outcome {
+        Outcome::Rejected { detail, .. } => detail,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn vm() -> Value {
+    json!({
+        "vcpus": 2,
+        "memory_mib": 2048,
+        "disks": [
+            {"size_gib": 20, "image": "public/debian-13", "boot": true},
+            {"volume": "pgdata"},
+        ],
+        "nics": [{"network": "office"}],
+    })
+}
+
+fn network() -> Value {
+    json!({"kind": "private", "subnet": "10.20.0.0/24", "pool": ["10.20.0.10", "10.20.0.250"]})
+}
+
+#[test]
+fn no_grant_reaches_another() {
+    assert_eq!(overlapping_grants(TYPES), Ok(()));
+    for (i, rule) in TYPES.iter().enumerate() {
+        assert!(
+            TYPES[..i].iter().all(|r| r.kind != rule.kind),
+            "{}",
+            rule.kind
+        );
+    }
+}
+
+/// Each type with a body it takes. Its own grant is enough or not, and nobody
+/// has anything without one.
+#[test]
+fn every_type_needs_its_own_grant() {
+    let bodies = [
+        ("vm/create", "db", vm()),
+        ("vm/reconfigure", "db", vm()),
+        ("vm/start", "db", json!({})),
+        ("vm/stop", "db", json!({"how": "clean"})),
+        ("vm/delete", "db", json!({"volumes": "keep"})),
+        ("volume/create", "pgdata", json!({"size_gib": 20})),
+        ("volume/grow", "pgdata", json!({"size_gib": 40})),
+        ("volume/delete", "pgdata", json!({})),
+        ("network/create", "office", network()),
+        ("network/change", "office", {
+            let mut whole = network();
+            whole.as_object_mut().unwrap().remove("kind");
+            whole
+        }),
+        ("network/delete", "office", json!({})),
+        ("node/reboot", "core-2", stop(120)),
+        ("node/poweroff", "core-2", stop(120)),
+        ("library/offer", "acme.importer", offer("1.0.0", 'a')),
+        ("library/withdraw", "acme.importer", offer("1.0.0", 'a')),
+        (
+            "app/start",
+            "shop",
+            app(&[workload("shop-desk", "running")]),
+        ),
+        (
+            "app/update",
+            "shop",
+            app(&[workload("shop-search", "running")]),
+        ),
+        (
+            "app/step",
+            "shop",
+            json!({"update": 0, "do": "change", "program": "shop-search"}),
+        ),
+        ("app/stop", "shop", json!({})),
+        ("alert/set", "busy", alert("node/*")),
+        ("alert/delete", "busy", json!({})),
+    ];
+    assert_eq!(bodies.len(), TYPES.len());
+    let mut admission = Admission::anas();
+    let mut nobody = Admission::new(&[(ANA, &["vm.create=.*"])]);
+    let mut updated = 0;
+    for (kind, key, mut body) in bodies {
+        if kind == "app/step" {
+            body["update"] = json!(updated);
+        }
+        assert_eq!(
+            nobody.ask(BEN, kind, key, body.clone()),
+            "no_grant",
+            "{kind}"
+        );
+        assert_eq!(admission.ask(ANA, kind, key, body), "ok", "{kind}");
+        if kind == "app/update" {
+            updated = admission.offset;
+        }
+        // A body with a field that nothing here knows means more than was
+        // understood.
+        if !["app/start", "app/update"].contains(&kind) {
+            let body = json!({"surprise": 1});
+            let refused = admission.ask(ANA, kind, key, body);
+            assert!(refused == "invalid_body", "{kind}: {refused}");
+        }
+    }
+}
+
+#[test]
+fn a_vm_needs_a_grant_on_each_thing_it_names() {
+    let mut admission = Admission::new(&[
+        (
+            ANA,
+            &[
+                "vm.create=web-.*",
+                "vm.reconfigure=web-.*",
+                "network.attach=office",
+                "volume.attach=pgdata",
+                "image.read=public.debian-13",
+            ],
+        ),
+        (
+            BEN,
+            &[
+                "vm.create=.*",
+                "network.attach=office",
+                "volume.attach=pgdata",
+            ],
+        ),
+    ]);
+    assert_eq!(admission.ask(ANA, "vm/create", "web-1", vm()), "ok");
+    assert_eq!(admission.ask(ANA, "vm/create", "db", vm()), "no_grant");
+    let without = |admission: &mut Admission, who, at: &str, other: &str, grant: &str| {
+        let mut body = vm();
+        *body.pointer_mut(at).unwrap() = json!(other);
+        for kind in ["vm/create", "vm/reconfigure"] {
+            let decided = admission.all(who, kind, "web-1", body.clone()).remove(0);
+            assert_eq!(word(&decided), "no_grant", "{at}");
+            assert!(detail(&decided).contains(grant), "{decided:?}");
+        }
+    };
+    without(
+        &mut admission,
+        ANA,
+        "/nics/0/network",
+        "lab",
+        "network.attach on lab",
+    );
+    without(
+        &mut admission,
+        ANA,
+        "/disks/1/volume",
+        "other",
+        "volume.attach on other",
+    );
+    without(
+        &mut admission,
+        ANA,
+        "/disks/0/image",
+        "ben/secret",
+        "image.read on ben.secret",
+    );
+    // A name for a new disk is a volume of that name, as made by itself.
+    let mut body = vm();
+    body["disks"][0]["name"] = json!("db-data");
+    let decided = admission.all(ANA, "vm/create", "web-1", body.clone());
+    assert_eq!(word(&decided[0]), "no_grant");
+    assert!(detail(&decided[0]).contains("volume.create on db-data"));
+    let mut all = Admission::anas();
+    assert_eq!(all.ask(ANA, "vm/create", "web-1", body), "ok");
+    // Ben may make VMs, but not from that image.
+    assert_eq!(admission.ask(BEN, "vm/create", "web-1", vm()), "no_grant");
+}
+
+/// What admission accepts, `vm-placement` reads, and what it would ignore is
+/// refused.
+#[test]
+fn a_vm_request_that_could_not_be_carried_out_is_refused() {
+    let mut admission = Admission::anas();
+    let mut small = vm();
+    small["memory_mib"] = json!(64);
+    assert_eq!(admission.ask(ANA, "vm/create", "db", small), "invalid_body");
+    assert_eq!(admission.ask(ANA, "vm/create", "d.b", vm()), "invalid_key");
+    let forced = json!({"how": "forced"});
+    assert_eq!(admission.ask(ANA, "vm/stop", "db", forced), "not_supported");
+    let within = json!({"how": "clean", "within_s": 30});
+    assert_eq!(admission.ask(ANA, "vm/stop", "db", within), "not_supported");
+    let from = json!({"size_gib": 20, "from": "pgdata@monday"});
+    assert_eq!(
+        admission.ask(ANA, "volume/create", "v", from),
+        "not_supported"
+    );
+    let copies = json!({"size_gib": 20, "copies": 2});
+    assert_eq!(
+        admission.ask(ANA, "volume/create", "v", copies),
+        "not_supported"
+    );
+    for rule in TYPES {
+        let its =
+            rule.kind.starts_with("ninelives:vm/") || rule.kind.starts_with("ninelives:volume/");
+        assert_eq!(its, placement::TYPES.contains(&rule.kind), "{}", rule.kind);
+    }
+}
+
+/// Whether a VM is there is `vm-placement`'s to say: the one accepted before
+/// may have found no room. Two people who edit one are told apart.
+#[test]
+fn a_vm_is_edited_by_one_person_at_a_time() {
+    let mut admission = Admission::anas();
+    let made = admission.all(ANA, "vm/create", "db", vm()).remove(0);
+    assert_eq!(admission.ask(ANA, "vm/create", "db", vm()), "ok");
+    let edit = TypedRequest::new("ninelives:vm/reconfigure@1", "db", vm());
+    let seen = edit.clone().unless_changed_since(made.request).encode();
+    assert_eq!(word(&admission.step(ANA, &seen)[0]), "changed_since");
+    let newest = admission.offset - 1;
+    let seen = edit.unless_changed_since(newest).encode();
+    assert_eq!(word(&admission.step(ANA, &seen)[0]), "ok");
+    // Admission keeps no description, so its state stays small.
+    let kept = &admission.owners.resources["vm"]["db"];
+    assert_eq!((kept.at, &kept.body), (admission.offset, &Value::Null));
+    admission.ask(ANA, "vm/delete", "db", json!({"volumes": "keep"}));
+    assert!(admission.owners.resources.is_empty());
+}
+
+#[test]
+fn a_network_on_the_wire_or_on_a_named_vlan_needs_more() {
+    let mut admission = Admission::new(&[
+        (ANA, &["network.create=.*", "network.change=.*"]),
+        (
+            BEN,
+            &[
+                "network.create=.*",
+                "network.lan=home",
+                "network.vlan=cam-.*",
+            ],
+        ),
+    ]);
+    assert_eq!(
+        admission.ask(ANA, "network/create", "office", network()),
+        "ok"
+    );
+    let mut lan = network();
+    lan["kind"] = json!("lan");
+    assert_eq!(
+        admission.ask(ANA, "network/create", "home", lan.clone()),
+        "no_grant"
+    );
+    assert_eq!(
+        admission.ask(BEN, "network/create", "home", lan.clone()),
+        "ok"
+    );
+    assert_eq!(
+        admission.ask(BEN, "network/create", "other", lan),
+        "no_grant"
+    );
+    let mut vlan = network();
+    vlan["vlan"] = json!(30);
+    assert_eq!(
+        admission.ask(ANA, "network/create", "cam-1", vlan.clone()),
+        "no_grant"
+    );
+    assert_eq!(
+        admission.ask(BEN, "network/create", "cam-1", vlan.clone()),
+        "ok"
+    );
+    vlan.as_object_mut().unwrap().remove("kind");
+    assert_eq!(
+        admission.ask(ANA, "network/change", "cam-1", vlan),
+        "no_grant"
+    );
+    assert_eq!(
+        admission.ask(ANA, "network/create", "cam-", network()),
+        "invalid_key"
+    );
+}
+
+fn stop(in_s: u64) -> Value {
+    json!({"boot": "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0", "deadline": NOW + in_s})
+}
+
+#[test]
+fn one_machine_goes_at_a_time() {
+    let mut admission = Admission::anas();
+    assert_eq!(admission.ask(ANA, "node/reboot", "core-1", stop(300)), "ok");
+    // Again, or off for good: it is away already.
+    assert_eq!(
+        admission.ask(ANA, "node/poweroff", "core-1", stop(300)),
+        "ok"
+    );
+    assert_eq!(
+        admission.ask(ANA, "node/reboot", "core-2", stop(300)),
+        "one_at_a_time"
+    );
+    admission.now = NOW + 300 + 599;
+    assert_eq!(
+        admission.ask(ANA, "node/reboot", "core-2", stop(1000)),
+        "one_at_a_time"
+    );
+    admission.now += 1;
+    assert_eq!(
+        admission.ask(ANA, "node/reboot", "core-2", stop(1000)),
+        "ok"
+    );
+    assert_eq!(
+        admission.ask(ANA, "node/reboot", "core-1", stop(1000)),
+        "one_at_a_time"
+    );
+
+    // A second request with an earlier deadline doesn't end the first's wait.
+    let mut admission = Admission::anas();
+    assert_eq!(admission.ask(ANA, "node/reboot", "core-1", stop(900)), "ok");
+    assert_eq!(admission.ask(ANA, "node/reboot", "core-1", stop(1)), "ok");
+    admission.now = NOW + 900 + 599;
+    assert_eq!(
+        admission.ask(ANA, "node/reboot", "core-2", stop(1600)),
+        "one_at_a_time"
+    );
+    admission.now += 1;
+    assert_eq!(
+        admission.ask(ANA, "node/reboot", "core-2", stop(1600)),
+        "ok"
+    );
+
+    let mut admission = Admission::anas();
+    assert_eq!(
+        admission.ask(ANA, "node/reboot", "core-1", stop(901)),
+        "invalid_body"
+    );
+    let mut boot = stop(300);
+    boot["boot"] = json!("0F1E");
+    assert_eq!(
+        admission.ask(ANA, "node/reboot", "core-1", boot),
+        "invalid_body"
+    );
+    let mut why = stop(300);
+    why["why"] = json!("updates");
+    assert_eq!(
+        admission.ask(ANA, "node/reboot", "core-1", why),
+        "invalid_body"
+    );
+    assert_eq!(
+        admission.ask(ANA, "node/reboot", "core.1", stop(300)),
+        "invalid_key"
+    );
+    admission.now = NOW + 301;
+    assert_eq!(
+        admission.ask(ANA, "node/reboot", "core-1", stop(300)),
+        "past"
+    );
+    // None of those holds up another.
+    assert!(admission.owners.resources.is_empty());
+}
+
+fn offer(version: &str, hash: char) -> Value {
+    json!({"version": version, "manifest": format!("sha256:{}", hash.to_string().repeat(64))})
+}
+
+#[test]
+fn a_version_of_an_entry_is_one_manifest_for_good() {
+    let mut admission = Admission::anas();
+    let mut ask = |kind: &str, key: &str, version: &str, hash: char| {
+        admission.ask(ANA, kind, key, offer(version, hash))
+    };
+    assert_eq!(
+        ask("library/withdraw", "acme.importer", "1.0.0", 'a'),
+        "no_such"
+    );
+    assert_eq!(ask("library/offer", "acme.importer", "1.0.0", 'a'), "ok");
+    assert_eq!(
+        ask("library/offer", "acme.importer", "1.0.0", 'b'),
+        "another_manifest"
+    );
+    assert_eq!(ask("library/offer", "acme.importer", "1.1.0", 'b'), "ok");
+    assert_eq!(ask("library/withdraw", "acme.importer", "1.0.0", 'a'), "ok");
+    assert_eq!(
+        ask("library/offer", "acme.importer", "1.0.0", 'b'),
+        "another_manifest"
+    );
+    assert_eq!(ask("library/offer", "acme.importer", "1.0.0", 'a'), "ok");
+    assert_eq!(
+        ask("library/offer", "getfelix.map", "1.0.0", 'a'),
+        "signed_publisher"
+    );
+}
+
+fn alert(of: &str) -> Value {
+    json!({"of": of, "figure": "cpu", "above": 900, "for_s": 300, "tell": "oncall"})
+}
+
+#[test]
+fn a_rule_about_machines_needs_a_view_of_them() {
+    let mut admission = Admission::new(&[
+        (ANA, &["alert.set=.*", "alert.delete=.*"]),
+        (BEN, &["alert.set=.*", "node.view=rack-.*"]),
+        ("p:op", &["alert.set=.*", "node.view=.*"]),
+    ]);
+    let mut set = |who: &str, of: &str| admission.ask(who, "alert/set", "busy", alert(of));
+    assert_eq!(set(ANA, "vm/*"), "ok");
+    assert_eq!(set(ANA, "node/rack-1"), "no_grant");
+    assert_eq!(set(BEN, "node/rack-1"), "ok");
+    assert_eq!(set(BEN, "node/core-1"), "no_grant");
+    assert_eq!(set(BEN, "node/*"), "no_grant");
+    assert_eq!(set("p:op", "node/*"), "ok");
+    assert_eq!(set(ANA, "disk/*"), "invalid_body");
+    let mut delete = |name: &str| admission.ask(ANA, "alert/delete", name, json!({}));
+    assert_eq!(delete("none"), "no_such");
+    assert_eq!(delete("busy"), "ok");
+    assert_eq!(delete("busy"), "no_such");
+}
+
+fn workload(id: &str, state: &str) -> Value {
+    let spec = json!({
+        "module": "ab".repeat(32),
+        "input": format!("wl.{id}.in"),
+        "output": format!("wl.{id}.out"),
+        "snapshot_every": 100,
+        "limits": {"fuel_per_call": 50_000_000, "max_memory_bytes": 1 << 26, "snapshot_fuel": 500_000_000},
+        "state": state,
+    });
+    json!({"workload": {
+        "format": 1, "id": id, "spec": spec, "module_bytes": 1000, "replication_factor": 1,
+    }})
+}
+
+fn app(items: &[Value]) -> Value {
+    json!({
+        "entry": "getfelix/shop",
+        "version": "1.0.0",
+        "manifest": format!("sha256:{}", "a".repeat(64)),
+        "items": items,
+    })
+}
+
+fn shop() -> Value {
+    let db = json!({"type": "ninelives:vm/create@1", "key": "shop-db", "body": vm()});
+    app(&[workload("shop-desk", "running"), db])
+}
+
+fn ids(decided: &[Decision]) -> Vec<(&str, String)> {
+    decided
+        .iter()
+        .map(|decision| {
+            let what = match &decision.outcome {
+                Outcome::Granted { kind, .. } => kind.clone(),
+                Outcome::Accepted { spec, .. } => format!("{:?}", spec.state).to_lowercase(),
+                other => panic!("{other:?}"),
+            };
+            (decision.id.as_str(), what)
+        })
+        .collect()
+}
+
+#[test]
+fn an_app_starts_and_stops_whole_and_starts_again() {
+    let mut admission = Admission::anas();
+    let own = |s: &str| s.to_owned();
+    let started = admission.all(ANA, "app/start", "shop", shop());
+    assert_eq!(
+        ids(&started),
+        [
+            ("app/shop", own("ninelives:app/start@1")),
+            ("shop-desk", own("running")),
+            ("vm/shop-db", own("ninelives:vm/create@1")),
+        ]
+    );
+    assert_eq!(admission.ask(ANA, "app/start", "shop", shop()), "exists");
+    let stopped = admission.all(ANA, "app/stop", "shop", json!({}));
+    assert_eq!(
+        ids(&stopped),
+        [
+            ("app/shop", own("ninelives:app/stop@1")),
+            ("shop-desk", own("stopped")),
+            ("vm/shop-db", own("ninelives:vm/stop@1")),
+        ]
+    );
+    assert_eq!(
+        admission.ask(ANA, "app/stop", "shop", json!({})),
+        "not_running"
+    );
+    // Made if there was no room for it before, and started either way.
+    let again = admission.all(ANA, "app/start", "shop", shop());
+    assert_eq!(
+        ids(&again)[1..],
+        [
+            ("shop-desk", own("running")),
+            ("vm/shop-db", own("ninelives:vm/create@1")),
+            ("vm/shop-db", own("ninelives:vm/start@1")),
+        ]
+    );
+    admission.all(ANA, "app/stop", "shop", json!({}));
+    let mut bigger = shop();
+    bigger["items"][1]["body"]["vcpus"] = json!(4);
+    assert_eq!(
+        admission.ask(ANA, "app/start", "shop", bigger),
+        "not_supported"
+    );
+}
+
+#[test]
+fn an_app_needs_the_grants_of_all_that_is_in_it() {
+    let mut admission = Admission::new(&[
+        (ANA, &["app.start=.*", "app.stop=.*", "vm.create=shop-.*"]),
+        (BEN, &["app.start=.*"]),
+    ]);
+    let before = admission.owners.clone();
+    for (who, missing) in [
+        (ANA, "volume.attach on pgdata"),
+        (BEN, "vm.create on shop-db"),
+    ] {
+        let refused = admission.all(who, "app/start", "shop", shop());
+        assert_eq!(refused.len(), 1);
+        assert_eq!(word(&refused[0]), "no_grant");
+        let detail = detail(&refused[0]);
+        assert!(detail.contains("vm/create@1 shop-db: "), "{detail}");
+        // The image comes first in the VM, so it is what Ana lacks first.
+        assert!(
+            detail.contains(missing) || detail.contains("image.read on public.debian-13"),
+            "{detail}"
+        );
+        assert_eq!(admission.owners, before);
+    }
+}
+
+/// An app doesn't take what somebody started by itself, and gives up nothing
+/// that is its own.
+/// In `system` those are what the machines say of everybody's VMs, volumes and
+/// networks.
+#[test]
+fn a_program_reads_no_stream_but_its_own() {
+    let mut admission = Admission::anas();
+    for stream in ["obs.vm-qemu", "obs.storage-local", "wl.ipam.out"] {
+        let mut asked = workload("nosy", "running")["workload"].take();
+        asked["spec"]["input"] = json!(stream);
+        let decided = admission.step(ANA, &serde_json::to_vec(&asked).unwrap());
+        let outcome = &decided[0].outcome;
+        assert!(
+            matches!(outcome, Outcome::Rejected { reason, .. } if *reason == Reason::NotReader),
+            "{stream}: {outcome:?}"
+        );
+    }
+}
+
+#[test]
+fn an_app_does_not_take_what_is_there() {
+    let mut admission = Admission::anas();
+    let desk = workload("shop-desk", "running");
+    let desk: Request = serde_json::from_value(desk["workload"].clone()).unwrap();
+    assert_eq!(word(&admission.step(ANA, &desk.encode())[0]), "ok");
+    assert_eq!(admission.ask(ANA, "app/start", "shop", shop()), "exists");
+    assert_eq!(admission.ask(ANA, "vm/create", "web-db", vm()), "ok");
+    let db = json!({"type": "ninelives:vm/create@1", "key": "web-db", "body": vm()});
+    assert_eq!(admission.ask(ANA, "app/start", "web", app(&[db])), "exists");
+
+    let one = |name: &str| app(&[workload(name, "running")]);
+    assert_eq!(admission.ask(ANA, "app/start", "a", one("a-b-c")), "ok");
+    assert_eq!(admission.ask(ANA, "app/stop", "a", json!({})), "ok");
+    assert_eq!(
+        admission.ask(ANA, "app/start", "a-b", one("a-b-c")),
+        "exists"
+    );
+    assert_eq!(
+        admission.ask(ANA, "app/start", "a", one("b-c")),
+        "not_its_own"
+    );
+}
+
+/// The service that asks for `apps`.
+const ASKER: &str = "p:asks";
+
+/// Admission with a shop that Ana runs, and whose steps only the service asks
+/// for. Ben may do all that Ana may.
+fn with_a_shop() -> Admission {
+    let all = TYPES
+        .iter()
+        .flat_map(|t| std::iter::once(&t.grant).chain(t.also));
+    let all: Vec<String> = all
+        .filter(|grant| **grant != "app.step")
+        .map(|grant| format!("{grant}=.*"))
+        .collect();
+    let all: Vec<&str> = all.iter().map(String::as_str).collect();
+    let mut admission = Admission::new(&[(ANA, &all), (BEN, &all), (ASKER, &["app.step=.*"])]);
+    assert_eq!(admission.ask(ANA, "app/start", "shop", shop()), "ok");
+    admission
+}
+
+/// The desk goes, a search and a VM for it come.
+fn next() -> Value {
+    let vm = |key: &str| json!({"type": "ninelives:vm/create@1", "key": key, "body": vm()});
+    let mut next = app(&[
+        vm("shop-db"),
+        workload("shop-search", "running"),
+        vm("shop-index"),
+    ]);
+    next["version"] = json!("2.0.0");
+    next
+}
+
+fn body(step: &str, program: &str) -> Value {
+    json!({"update": 3, "do": step, "program": program})
+}
+
+#[test]
+fn an_update_is_accepted_whole_and_done_step_by_step() {
+    let mut admission = with_a_shop();
+    let updated = admission.all(ANA, "app/update", "shop", next());
+    let only = [("app/shop", "ninelives:app/update@1".to_owned())];
+    assert_eq!(ids(&updated), only);
+    assert_eq!(updated[0].request, 3);
+
+    // Nobody but the service, and nothing but the next step.
+    let mut ask = |who: &str, body: Value| admission.all(who, "app/step", "shop", body);
+    let search = body("change", "shop-search");
+    assert_eq!(word(&ask(ANA, search.clone())[0]), "no_grant");
+    assert_eq!(word(&ask(ASKER, body("stop", "shop-desk"))[0]), "not_next");
+    let mut other = search.clone();
+    other["update"] = json!(2);
+    assert_eq!(word(&ask(ASKER, other)[0]), "no_such_update");
+
+    // Each is done as Ana, who asked for the update.
+    let done = ask(ASKER, search.clone());
+    assert_eq!(done[0].requester.as_deref(), Some(ASKER));
+    assert_eq!(ids(&done)[1..], [("shop-search", "running".to_owned())]);
+    assert_eq!(done[1].requester.as_deref(), Some(ANA));
+    assert_eq!(done[1].accepted().unwrap().owner.as_deref(), Some(ANA));
+    assert_eq!(word(&ask(ASKER, search)[0]), "not_next");
+    let done = ask(ASKER, body("change", "shop-index"));
+    let made = ("vm/shop-index", "ninelives:vm/create@1".to_owned());
+    assert_eq!(ids(&done)[1..], [made]);
+    assert_eq!(done[1].requester.as_deref(), Some(ANA));
+    let done = ask(ASKER, body("stop", "shop-desk"));
+    assert_eq!(ids(&done)[1..], [("shop-desk", "stopped".to_owned())]);
+    let done = ask(ASKER, json!({"update": 3, "do": "end"}));
+    assert_eq!(done.len(), 1);
+    assert_eq!(word(&done[0]), "ok");
+
+    // Back to what it was: the VM that is gone is started again, not made.
+    let mut back = shop();
+    back["version"] = json!("1.0.0");
+    let at = admission.all(BEN, "app/update", "shop", back.clone());
+    assert_eq!(word(&at[0]), "not_owner", "{at:?}");
+    let at = admission.all(ANA, "app/update", "shop", back)[0].request;
+    let mut step = |mut asks: Value| {
+        asks["update"] = json!(at);
+        admission.all(ASKER, "app/step", "shop", asks)
+    };
+    let again = step(body("change", "shop-desk"));
+    assert_eq!(ids(&again)[1..], [("shop-desk", "running".to_owned())]);
+    step(body("stop", "shop-search"));
+    step(body("stop", "shop-index"));
+    let back = step(body("back", "shop-index"));
+    assert_eq!(
+        ids(&back)[1..],
+        [
+            ("vm/shop-index", "ninelives:vm/create@1".to_owned()),
+            ("vm/shop-index", "ninelives:vm/start@1".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn an_update_is_refused_before_anything_is_done() {
+    let mut admission = with_a_shop();
+    let before = admission.owners.clone();
+    let mut ask = |who: &str, body: Value| {
+        let refused = admission.all(who, "app/update", "shop", body);
+        assert_eq!(refused.len(), 1);
+        assert_eq!(admission.owners, before);
+        (word(&refused[0]), detail(&refused[0]).to_owned())
+    };
+    // What nothing carries out yet: a program that changes while it runs.
+    let mut desk = shop();
+    desk["items"][0]["workload"]["spec"]["module"] = json!("cd".repeat(32));
+    let (word, detail) = ask(ANA, desk);
+    assert_eq!(word, "not_supported");
+    assert!(detail.contains("module of shop-desk"), "{detail}");
+    let mut db = shop();
+    db["items"][1]["body"]["vcpus"] = json!(4);
+    assert_eq!(ask(ANA, db).0, "not_supported");
+    // What its person may not do, and what a step would be refused for.
+    assert_eq!(ask("p:eve", next()).0, "no_grant");
+    assert_eq!(ask(BEN, next()).0, "not_owner");
+    let mut wrong = next();
+    wrong["items"][1]["workload"]["spec"]["output"] = json!("wl.other.out");
+    assert_eq!(ask(ANA, wrong).0, "invalid_spec");
+    let mut none = next();
+    none["entry"] = json!("getfelix/other");
+    assert_eq!(ask(ANA, none).0, "another_entry");
+
+    // A name that somebody took by themselves, also after the update was.
+    let mut admission = with_a_shop();
+    assert_eq!(admission.ask(BEN, "vm/create", "shop-index", vm()), "ok");
+    assert_eq!(admission.ask(ANA, "app/update", "shop", next()), "exists");
+    let mut admission = with_a_shop();
+    assert_eq!(admission.ask(ANA, "app/update", "shop", next()), "ok");
+    assert_eq!(
+        admission.ask(ANA, "app/update", "shop", next()),
+        "update_running"
+    );
+    assert_eq!(admission.ask(BEN, "vm/create", "shop-index", vm()), "ok");
+    let mut step = |step, name| admission.ask(ASKER, "app/step", "shop", body(step, name));
+    assert_eq!(step("change", "shop-search"), "ok");
+    assert_eq!(step("change", "shop-index"), "exists");
+    assert_eq!(step("back", "shop-search"), "ok");
+    assert_eq!(step("end", ""), "invalid_body");
+}
+
+/// `apps` and admission over each other's records: the program asks, admission
+/// decides, and both have the same apps.
+#[test]
+fn apps_carries_an_update_out() {
+    use nl_library::app::State;
+    use nl_library::carry::{Carry, Out, Watched, write_found};
+    use nl_library::drive::Ask;
+
+    // The last is refused a step: Ben has a VM of that name by then.
+    for (ill, taken, version, last) in [
+        ("", false, 2, "done"),
+        ("shop-index", false, 1, "went-back"),
+        ("", true, 1, "went-back"),
+    ] {
+        let mut admission = with_a_shop();
+        let mut apps = Carry::default();
+        let mut offset = 0;
+        let mut waiting: Vec<(u64, u32, Out)> = Vec::new();
+        let mut states = Vec::new();
+        let mut refusals = 0;
+        let mut hear = |apps: &mut Carry, decided: &[Decision], now: u64| {
+            let mut out = Vec::new();
+            for decision in decided {
+                offset += 1;
+                let more = apps.decided(offset, now, &decision.encode()).unwrap();
+                out.extend((0..).zip(more).map(|(i, o)| (offset, i, o)));
+            }
+            out
+        };
+        let mut now = NOW * 1000;
+        let start = Admission::anas().all(ANA, "app/start", "shop", shop());
+        waiting.extend(hear(&mut apps, &start, now));
+        let update = admission.all(ANA, "app/update", "shop", next());
+        waiting.extend(hear(&mut apps, &update, now));
+        if taken {
+            assert_eq!(admission.ask(BEN, "vm/create", "shop-index", vm()), "ok");
+        }
+        while !waiting.is_empty() {
+            let alarm = |(_, _, out): &(u64, u32, Out)| matches!(out, Out::Alarm(_));
+            // The alarm goes off when nothing else is left.
+            let next = waiting.iter().position(|w| !alarm(w));
+            let (at, index, out) = waiting.remove(next.unwrap_or(0));
+            now += 1;
+            let say = |apps: &mut Carry, body: &[u8], now| {
+                let at_answer = 1_000_000 + now;
+                let more = apps.answered(at_answer, now, (at, index), Some(body));
+                let more = more.unwrap();
+                (0..)
+                    .zip(more)
+                    .map(|(i, o)| (at_answer, i, o))
+                    .collect::<Vec<_>>()
+            };
+            match out {
+                Out::Ask(ask) => {
+                    let (key, body) = Ask::read(&ask).unwrap();
+                    let decided = admission.all(ASKER, "app/step", &key, body);
+                    refusals += usize::from(word(&decided[0]) == "exists");
+                    let request = decided[0].request.to_be_bytes();
+                    waiting.extend(say(&mut apps, &request, now));
+                    waiting.extend(hear(&mut apps, &decided, now));
+                }
+                Out::Look(look) => {
+                    let look = Watched::read(&look).unwrap();
+                    let found = look
+                        .programs
+                        .keys()
+                        .map(|name| (name.clone(), (name == ill).then(|| "it is off".to_owned())));
+                    let found = write_found(&found.collect());
+                    waiting.extend(say(&mut apps, &found, now));
+                }
+                Out::Alarm(due) => {
+                    // Each new one takes the place of the last.
+                    if waiting.iter().any(alarm) {
+                        continue;
+                    }
+                    now = now.max(due);
+                    waiting.extend(say(&mut apps, &(due * 1000).to_be_bytes(), now));
+                }
+                Out::Told { app, value } => {
+                    assert_eq!(app, "shop");
+                    let value: Value = serde_json::from_slice(&value).unwrap();
+                    states.push(value["state"].as_str().unwrap().to_owned());
+                }
+            }
+        }
+        assert_eq!(states.last().unwrap(), last);
+        assert_eq!(refusals, usize::from(taken));
+        let held = &admission.owners.resources["app"]["shop"].body;
+        let decided = nl_library::app::Apps::from_kept([("shop", held)]).unwrap();
+        assert_eq!(apps.drive().apps(), &decided);
+        let shop = decided.get("shop").unwrap();
+        assert_eq!(shop.state, State::Running);
+        assert_eq!(shop.app.entry.version.0, version);
+    }
+}
+
+/// An entry of the library as a client starts it: felixd's own checks of the
+/// spec pass, with the stream made for it and the settings filled in.
+#[test]
+fn an_entry_that_ships_is_started() {
+    use nl_library::start::{Given, Stream, body};
+    let entry = include_bytes!("../../../library/entries/getfelix/threshold-alert.toml");
+    let entry = nl_library::read(entry).unwrap();
+    let given = Given {
+        settings: [("above", "80"), ("for", "3m")]
+            .map(|(id, value)| (id.to_owned(), value.to_owned()))
+            .into(),
+        streams: [("in".to_owned(), Stream::New)].into(),
+        module_bytes: 90_112,
+    };
+    let given = [("alert".to_owned(), given)].into();
+    let body = body(&entry, &"a".repeat(64), "boiler", &given, 3).unwrap();
+    let mut admission = Admission::anas();
+    let started = admission.all(ANA, "app/start", "boiler", body);
+    assert_eq!(ids(&started)[1], ("boiler-alert", "running".to_owned()));
+    let spec = started[1].accepted().unwrap();
+    assert_eq!(spec.owner.as_deref(), Some(ANA));
+}

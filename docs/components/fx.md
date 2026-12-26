@@ -441,11 +441,16 @@ fx links, by the same steps:
    or on the archive `wl.<id>.arch` of a workload that has one, that Felix
    still holds whole, and restore it into a fresh instance of the
    module that took it. With none, or with `--from-start`, start from the
-   initial state. A snapshot is written by whichever node held the lease, so
+   initial state. The chunks of an archived snapshot can be in the `chunks`
+   cache (0.2.0-preview.6), and each is checked against the hash its manifest
+   names. A snapshot is written by whichever node held the lease, so
    `--from-start` is for a person who does not want to trust one; it needs
    every input still on Felix.
 4. Run each input from there to the stopping point, switching modules where
-   the spec's upgrades say, then call `inspect`.
+   the spec's upgrades say, then call `inspect`. An alarm's firing is an input
+   only while that alarm is the one in force, as on a node: fx keeps the alarm
+   the steps set, or the snapshot says, and passes over the firing of one
+   replaced since.
 
 **What runs.** fx loads each module from the `modules` cache and checks it
 against its hash before compiling it. The chunks of a module over 8 MiB are
@@ -499,7 +504,7 @@ brings felixd's command line and control plane client. fx carries its own
 port of the agent's replay steps above, about 800 lines, kept next to
 felixd's tests (below).
 
-fx links felixd 0.2.0-preview.5. Earlier releases pin a wasmtime or
+fx links felixd 0.2.0-preview.6. Earlier releases pin a wasmtime or
 serde_json with advisories that fx's dependency check refuses (0.1.1
 excepted), and fx runs modules read from the log on a person's computer.
 `fx version` names the linked release. A test fails when
@@ -554,7 +559,7 @@ user's computer, read before fx connects and at most 64 MiB, or the sha256 of
 a module in the `modules` cache. A file needs no upload, so trying a change
 writes nothing anywhere.
 
-It is `felixd replay --what-if` at the release fx links (0.2.0-preview.5,
+It is `felixd replay --what-if` at the release fx links (0.2.0-preview.6,
 [felixd#370](https://github.com/GetFelix/felixd/pull/370)), by the same
 steps:
 
@@ -571,7 +576,8 @@ steps:
    a recorded decision is an error, not an empty comparison.
 3. Restore the nearest snapshot of an input below the first one, found as
    `fx at` finds it, into a fresh
-   instance of `<module>`, with its outstanding effect requests, when the
+   instance of `<module>`, with its outstanding effect requests and its
+   alarm, when the
    module declares it can read the recorded module's snapshot layout
    (`module::can_restore`). Otherwise start from the initial state and say
    why. The spec's upgrades to other modules do not apply: `<module>` runs
@@ -1069,7 +1075,7 @@ value, where other users and logs can see it.
 ### Felix calls
 
 fx uses `felix-client` at the version the newest felixd it reads uses
-(0.8.1, for felixd 0.2.0-preview.5), with TLS 1.3 and the CA file
+(0.8.1, for felixd 0.2.0-preview.6), with TLS 1.3 and the CA file
 as the only trust root. A 0.8 broker refuses a 0.7 client, so fx moves
 just before the Felix the images pin. The connection, the records and the
 `why` walk are in [`tools/reader`](../../tools/reader/), a crate mission control will read
@@ -1088,9 +1094,9 @@ both start the same thing.
 
 fx reads records with felixd-core's own decoders, at the release it links
 ([0011](../decisions/0011-fx-is-a-client.md#amended-2026-12-24)). It reads
-what felixd 0.1.0, 0.1.1 and 0.2.0-preview.1 to preview.5 write
+what felixd 0.1.0, 0.1.1 and 0.2.0-preview.1 to preview.6 write
 ([records.md at 0.1.0](https://github.com/GetFelix/felixd/blob/v0.1.0/docs/records.md),
-[at 0.2.0-preview.5](https://github.com/GetFelix/felixd/blob/v0.2.0-preview.5/docs/records.md)).
+[at 0.2.0-preview.6](https://github.com/GetFelix/felixd/blob/v0.2.0-preview.6/docs/records.md)).
 0.1.1 writes what 0.1.0 does, and each 0.2.0 preview adds kinds or fields
 without changing any, so a cluster upgraded in place holds records fx reads
 either way:
@@ -1105,7 +1111,8 @@ either way:
 - Merge log records, version 1: entries and claims.
 - Response stream records (`wl.<id>.resp`), version 1: a response's request
   id, outcome and its result or error, an executor's claim, and a start, with
-  the service it was sent to when it names one.
+  the service it was sent to when it names one. An alarm's firing
+  (0.2.0-preview.6) reads as `ok` with the time, as the workload reads it.
 - Spec records (JSON, format 1) and `workloads` values (format 1): `id`,
   `module`, `input` or `inputs`, `output`, `upgrades`, `admitted`, and
   whether `effects` binds a kind or credential. A spec that binds effects
@@ -1123,7 +1130,7 @@ either way:
 
 An unknown version or kind is refused, never guessed. A spec can also be newer
 without looking it: it says the felixd record level it needs, and the decoder
-drops fields it does not know. fx reads up to level 14. `fx at` and
+drops fields it does not know. fx reads up to level 16. `fx at` and
 `fx what-if` refuse a spec above that before they run anything, name both
 levels and ask for a newer fx, because a dropped field may change how an input
 runs. That goes for the spec in the `workloads` cache and for each spec record
@@ -1295,7 +1302,7 @@ A user with fewer gets a walk that ends at the first record they cannot read.
 the workload's inputs, merge log, response stream, output stream,
 `wl.<id>.snap` and `wl.<id>.arch`, and `cache.read` on `cache:t/n/modules`, and on
 `cache:t/n/chunks` for a module over 8 MiB that felixd 0.2.0-preview.4 or
-later stored. Unlike `felixd replay`, they need no publish grant.
+later stored and for an archive that 0.2.0-preview.6 or later wrote. Unlike `felixd replay`, they need no publish grant.
 `fx run` needs felixd's submitter role: publish on `sys.intake`, read on
 `sys.specs` and `wl.admission.out`, write on `cache:t/n/modules`, read on
 `workloads`. No control plane right: fx never creates a stream.
@@ -1334,10 +1341,10 @@ answered by I2.
 | I7 | Configuration with each required setting missing; token and key files with group or other read bits | unit |
 | I8 | The path grammar, its refusals, and `/proc/<id>` against felixd's name | unit |
 | `fx ls` | Against an in-memory log of snapshot, rendering and `entry` records felixd-core's encoders write: resolution order and shadowing; a rendering plus the outputs after it, with an unbind of a name the snapshot holds; no snapshot, a snapshot with no rendering, a rendering of another writer; trimmed snapshots and outputs; no `names` workload; built-ins with no read; `/` and nested directories; text and JSON, escaped | unit |
-| I9 | Decoding the records felixd-core wrote at v0.1.0 and v0.2.0-preview.1 to preview.5, the records they share being byte for byte the same; the pinned felixd against fx's list, which a version it does not list fails, and against the release fx links, which is the same one or the next | unit, CI |
-| I10 | Components built from felixd's example workloads by felixd's testkit (kept, with the program that builds them, in `tools/fx/tests/fixtures`) run against an in-memory log whose records felixd-core's own encoders write: one input, a merge, another workload's output, effects, upgrades alone and due together, settings from the start, changed at an upgrade and at a snapshot after one, whole, chunked and archived snapshots, trimmed input, snapshot and output streams, short and empty reads. At every target, fx's state must equal the state felixd-runtime reaches stepping every input from the initial state, which is the state any correct replay reaches. For a merge and for effects, a component whose state is everything each step was given must hold the timestamps, keys, publishers and answers a node gives | unit |
+| I9 | Decoding the records felixd-core wrote at v0.1.0 and v0.2.0-preview.1 to preview.6, the records they share being byte for byte the same; the pinned felixd against fx's list, which a version it does not list fails, and against the release fx links, which is the same one or the next | unit, CI |
+| I10 | Components built from felixd's example workloads by felixd's testkit (kept, with the program that builds them, in `tools/fx/tests/fixtures`) run against an in-memory log whose records felixd-core's own encoders write: one input, a merge, another workload's output, effects, upgrades alone and due together, settings from the start, changed at an upgrade and at a snapshot after one, whole, chunked and archived snapshots, an archive in the `chunks` cache, trimmed input, snapshot and output streams, short and empty reads. At every target, fx's state must equal the state felixd-runtime reaches stepping every input from the initial state, which is the state any correct replay reaches. For a merge and for effects, a component whose state is everything each step was given must hold the timestamps, keys, publishers and answers a node gives | unit |
 | I11 | A module whose bytes, or one chunk's, do not match their hash is refused before compiling; chunks under keyed addresses are read without the secret, and a cache the person may not read is named as that. A spec above the record level fx reads is refused, in the cache and in a record; a replay over the input cap runs nothing. A module with imports is refused by felixd-runtime's own load check, which felixd tests | unit |
-| I12 | Recorded decisions written with felixd-core's encoders from what the recorded module stepped: the same module changes nothing, also where the settings changed on the way; another changes exactly the inputs it decides otherwise; `--from`, `--to` and times bound the comparison, which stops at the last recorded decision; a snapshot the module can read is restored with its outstanding requests, one it cannot is not; effects: the recorded module steps its answer, one that never asks has it withheld; escaped and cut output | unit |
+| I12 | Recorded decisions written with felixd-core's encoders from what the recorded module stepped: the same module changes nothing, also where the settings changed on the way; another changes exactly the inputs it decides otherwise; `--from`, `--to` and times bound the comparison, which stops at the last recorded decision; a snapshot the module can read is restored with its outstanding requests and its alarm, one it cannot is not; effects: the recorded module steps its answer and an alarm's firing, but not one that crossed the alarm's replacement, one that never asks has it withheld; escaped and cut output | unit |
 | `fx cat` | Against an in-memory log: a name for a stream, a workload and a cache entry, each showing what it holds; `--last`; the own view shadowing the root's; fx's own paths with no name service; a missing stream, cache key, name and service; directories and computed paths refused; trimmed records; text and JSON, escaped | unit |
 | Computed paths, `/vol` | vm-placement's records of volumes on `wl.vm-placement.out` in `system`, with storage-local's entries and events: every volume's latest record, the same as the reader's `volumes` folds; attached, detached, on no machine, deleting, gone and made again by name; a record that does not read listed with why and still shown by `cat`; fields this build doesn't know passed over; answers passed over; each name's `state`, `spec` and `log` by the record's id; `at` of the record and of the spec as of a point; `why` from the record and from the spec; a trimmed stream said; read in `system` only; text and JSON, escaped. The reader decodes the bytes vm-placement's own `VolumeOut::write` writes | unit |
 | Computed paths, `/lib` and `/app` | The library's view and output stream, and admission's decisions about apps, in memory: publishers and entries, a withdrawn entry, one too large for the cache read from its record, `at` and `why` from the view's record; apps started, updated and stopped, a program read as the path it links to, `at` before an update and before a start, a trimmed stream said | unit |

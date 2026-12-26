@@ -107,6 +107,15 @@ class Document(unittest.TestCase):
             self.assertIn({"spdxElementId": "SPDXRef-Image", "relationshipType": "CONTAINS", "relatedSpdxElement": ref},
                           doc["relationships"])
 
+    def test_the_issuer_images_nl_people_is_listed(self):
+        self.assertNotIn("SPDXRef-people", self.by_id)
+        doc = sb.sbom({**INV, "issuer": {"sha256": "5" * 64}, "people": {"sha256": "6" * 64}}, "ninelives-dev-x", "9" * 64)
+        people = {p["SPDXID"]: p for p in doc["packages"]}["SPDXRef-people"]
+        self.assertEqual(people["name"], "nl-people")
+        self.assertEqual(people["checksums"], [{"algorithm": "SHA256", "checksumValue": "6" * 64}])
+        self.assertIn({"spdxElementId": "SPDXRef-Image", "relationshipType": "CONTAINS", "relatedSpdxElement": "SPDXRef-people"},
+                      doc["relationships"])
+
     def test_the_issuer_images_nl_issuer_is_listed(self):
         self.assertNotIn("SPDXRef-issuer", self.by_id)
         doc = sb.sbom({**INV, "issuer": {"sha256": "5" * 64}}, "ninelives-dev-x", "9" * 64)

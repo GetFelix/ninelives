@@ -539,6 +539,10 @@ and reads only the kernel, the read-only root and directory entries on
    that fd for the life of the machine, for the shutdown `syncfs`
    ([Ordered shutdown](#ordered-shutdown)). Nothing on the data partition is executed: workload modules
    live in Felix.
+   Where it is the disk's last partition and there is room behind it, the
+   init then grows it and its filesystem to the disk
+   ([Growing](data.md#growing)): `data partition: grow` `grown`. A failure is
+   recorded and boot goes on.
    On a first boot, when the config has a `first_boot` service, the data
    partition is mounted and `$DATA/join/role` is absent, the init also opens
    the config partition for the join ([join design](join.md#reading-it-without-root)),

@@ -1,7 +1,7 @@
 //! The taps socket (net-bridge.md, "The taps socket"): one
 //! `SOCK_SEQPACKET` listener, each connection kept only if `SO_PEERCRED`
-//! gives the VM driver's uid or the guest DHCP responder's, and each
-//! request answered on the [`Netlink`] in this thread's namespace, one at
+//! gives the VM driver's uid, the guest DHCP responder's or the tunnel
+//! service's, and each request answered on the [`Netlink`] in this thread's namespace, one at
 //! a time. A tap goes out with its `opened` reply and is closed here once
 //! sent (N6).
 
@@ -26,8 +26,8 @@ use rustix::net::{
 };
 
 use crate::devices::{Error, Netlink};
-use crate::names::{Mac, Vlan};
-use wire::{MAX_MESSAGE, Reason, Reply, Request, VmId};
+use crate::names::{Mac, Network};
+use wire::{MAX_MACHINES_MESSAGE, MAX_MESSAGE, Reason, Reply, Request, VmId};
 
 /// The most connections held at once.
 pub const MAX_CONNECTIONS: usize = 8;
@@ -37,6 +37,8 @@ pub const MAX_CONNECTIONS: usize = 8;
 pub enum Peer {
     Driver,
     Responder,
+    /// What reads the other machines' keys and hands them over.
+    Tunnel,
 }
 
 /// The highest epoch a `tap` or `close` carried for each VM, one file per
@@ -134,6 +136,7 @@ pub struct Service {
     listener: OwnedFd,
     driver: u32,
     responder: u32,
+    tunnel: Option<u32>,
     conns: Vec<(OwnedFd, Peer)>,
 }
 
@@ -144,8 +147,16 @@ impl Service {
             listener,
             driver,
             responder,
+            tunnel: None,
             conns: Vec::new(),
         }
+    }
+
+    /// Takes the list of machines too, from the service with this uid.
+    #[must_use]
+    pub fn with_tunnel(mut self, uid: u32) -> Self {
+        self.tunnel = Some(uid);
+        self
     }
 
     pub fn connections(&self) -> usize {
@@ -207,10 +218,11 @@ impl Service {
                     Err(Errno::CONNABORTED | Errno::INTR) => continue,
                     Err(e) => return Err(e.into()),
                 };
-            // N4: taps go to these two uids and nobody else.
+            // N4: taps go to the first two uids and nobody else.
             let peer = match socket_peercred(&conn).map(|c| c.uid.as_raw()) {
                 Ok(uid) if uid == self.driver => Peer::Driver,
                 Ok(uid) if uid == self.responder => Peer::Responder,
+                Ok(uid) if Some(uid) == self.tunnel => Peer::Tunnel,
                 _ => continue,
             };
             if self.conns.len() < MAX_CONNECTIONS {
@@ -221,7 +233,11 @@ impl Service {
 }
 
 fn serve(nl: &mut Netlink, epochs: &mut Epochs, conn: BorrowedFd<'_>, peer: Peer) -> bool {
-    let mut buf = [0u8; MAX_MESSAGE];
+    let mut buf = match peer {
+        Peer::Tunnel => vec![0u8; MAX_MACHINES_MESSAGE],
+        Peer::Driver | Peer::Responder => vec![0u8; MAX_MESSAGE],
+    };
+    let room = buf.len();
     let mut control = RecvAncillaryBuffer::new(&mut []);
     let msg = match recvmsg(
         conn,
@@ -238,7 +254,7 @@ fn serve(nl: &mut Netlink, epochs: &mut Epochs, conn: BorrowedFd<'_>, peer: Peer
     }
     let malformed = msg.flags.contains(ReturnFlags::TRUNC)
         || msg.flags.contains(ReturnFlags::CTRUNC)
-        || msg.bytes > MAX_MESSAGE;
+        || msg.bytes > room;
     let (reply, tap) = match buf.get(..msg.bytes).map(Request::decode) {
         Some(Ok(request)) if !malformed => answer(nl, epochs, peer, &request),
         _ => (Reply::Refused(Reason::Layout), None),
@@ -286,7 +302,7 @@ pub fn answer(
                 ..
             },
         ) => {
-            let Some(vlan) = Vlan::new(*vlan) else {
+            let Some(vlan) = Network::new(*vlan) else {
                 return refused(Reason::Vlan);
             };
             let Some(mac) = Mac::new(*mac) else {
@@ -310,7 +326,7 @@ pub fn answer(
             Err(_) => refused(Reason::Failed),
         },
         (Peer::Responder, Request::Responder { vlan }) => {
-            let Some(vlan) = Vlan::new(*vlan) else {
+            let Some(vlan) = Network::new(*vlan) else {
                 return refused(Reason::Vlan);
             };
             match nl.responder_port(vlan) {
@@ -323,6 +339,14 @@ pub fn answer(
                 Err(e) => refused(reason(&e)),
             }
         }
+        (Peer::Tunnel, Request::Key) => match nl.tunnel_key() {
+            Ok(key) => (Reply::Public(key), None),
+            Err(e) => refused(reason(&e)),
+        },
+        (Peer::Tunnel, Request::Machines(others)) => match nl.machines(others) {
+            Ok(()) => (Reply::Reached, None),
+            Err(e) => refused(reason(&e)),
+        },
         _ => refused(Reason::NotYours),
     }
 }
@@ -332,6 +356,7 @@ pub fn reason(e: &Error) -> Reason {
     match e {
         Error::MacInUse => Reason::MacInUse,
         Error::NoUplink(_) => Reason::NoUplink,
+        Error::Machines(_) => Reason::Machines,
         Error::Kernel { .. } | Error::Reply(_) | Error::Io(_) => Reason::Failed,
     }
 }

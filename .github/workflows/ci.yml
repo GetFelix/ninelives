@@ -420,10 +420,11 @@ jobs:
       - name: device and taps tests, in network namespaces of their own
         # The runner's user may not make a network namespace, so these
         # passed above without checking. Built as the user, run as root,
-        # with the kernel's bridge, 802.1Q and tun loaded; NL_NETNS_REQUIRED
-        # makes a test that cannot make one fail rather than pass.
+        # with the kernel's bridge, 802.1Q and tun loaded, and WireGuard,
+        # VXLAN and veth for the tunnel; NL_NETNS_REQUIRED makes a test that
+        # cannot make one fail rather than pass.
         run: |
-          sudo modprobe -a bridge 8021q tun
+          sudo modprobe -a bridge 8021q tun veth vxlan wireguard
           bin=$(cargo test --locked --lib --no-run --message-format=json \
             | jq -r 'select(.profile.test == true and .target.kind == ["lib"]) | .executable')
           sudo NL_NETNS_REQUIRED=1 "$bin"

@@ -267,7 +267,7 @@ fn Records(timeline: Timeline) -> Element {
                 p { class: "note", style: "margin-top:0",
                     "Built here from what you read; nothing is sent anywhere. The manifest at the top lists each source's range, any gap and the sources not read, and the digest lets an auditor check the records against the cluster later."
                 }
-                div { class: "actions", style: "margin-bottom:var(--space-3)",
+                div { class: "actions", style: "margin:var(--space-3) 0",
                     button {
                         class: "btn primary",
                         onclick: {
@@ -283,14 +283,14 @@ fn Records(timeline: Timeline) -> Element {
                     }
                     button { class: "btn", onclick: move |_| open(None), "Close" }
                 }
-                p { class: "note", role: "status",
+                p { class: "note", style: "margin:0", role: "status",
                     match saved() {
                         Some(Ok(Some(path))) => rsx! { "Saved to {path}" },
                         Some(Err(why)) => rsx! { "Not saved: {why}." },
                         Some(Ok(None)) | None => rsx! {},
                     }
                 }
-                pre { class: "code export", {body.lines().take(14).collect::<Vec<_>>().join("\n")} }
+                pre { class: "code export", style: "margin-top:var(--space-3)", {body.lines().take(14).collect::<Vec<_>>().join("\n")} }
             }
         }
         section { class: "panel flush",

@@ -26,7 +26,7 @@ pub(crate) async fn timeline(form: &Form, tenant: String) -> Result<Timeline, St
 
 fn why(error: ReadError) -> String {
     match error {
-        ReadError::Refused(_) => "Your token may not read the requests. It needs the grant stream.read on sys.intake and wl.admission.out.".to_string(),
+        ReadError::Refused(_) => "Your token may not read the requests. It needs the grant stream.subscribe on sys.intake and wl.admission.out.".to_string(),
         ReadError::NotReady(why) | ReadError::Failed(why) => {
             format!("Reading the requests failed: {}.", clean(&why))
         }

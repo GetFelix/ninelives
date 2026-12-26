@@ -81,6 +81,9 @@ fn a_record_from_vm_placement_decodes() {
             deleting: false,
             refused: None,
             copies: 1,
+            snapshots: Vec::new(),
+            restoring: None,
+            from: None,
         }
     );
     let disk = decode(DISK.as_bytes()).unwrap();
@@ -98,6 +101,45 @@ fn a_record_from_vm_placement_decodes() {
     assert_eq!(
         decode(waits.as_bytes()).unwrap().refused.as_deref(),
         Some("no room")
+    );
+}
+
+/// A volume made from another's snapshot, with two of its own, one being
+/// taken, and a roll back under way, as `VolumeOut::write` writes it: keys in
+/// order, `state` only while a snapshot isn't just there.
+const SNAPPED: &str = r#"{"format":1,"from":"pg/monday","host":"pve-2","id":"v20","length":2147483648,"made":20,"owner":"ann","restoring":"first","snapshots":[{"length":1073741824,"made":21,"name":"first"},{"length":2147483648,"made":22,"name":"second","state":"taking"}]}"#;
+
+#[test]
+fn a_volumes_snapshots_roll_back_and_source_are_read() {
+    let v = decode(SNAPPED.as_bytes()).unwrap();
+    assert_eq!(v.from.as_deref(), Some("pg/monday"));
+    assert_eq!(v.restoring.as_deref(), Some("first"));
+    assert_eq!(
+        v.snapshots,
+        [
+            Snapshot {
+                name: "first".to_owned(),
+                length: 1 << 30,
+                made: 21,
+                state: None,
+            },
+            Snapshot {
+                name: "second".to_owned(),
+                length: 2 << 30,
+                made: 22,
+                state: Some("taking".to_owned()),
+            },
+        ]
+    );
+    let bad = r#"{"format":1,"id":"v","length":1,"owner":"o","made":1,"snapshots":[{"name":"a"}]}"#;
+    assert_eq!(
+        decode(bad.as_bytes()).unwrap_err(),
+        "a snapshot's no length"
+    );
+    let bad = r#"{"format":1,"id":"v","length":1,"owner":"o","made":1,"snapshots":{}}"#;
+    assert_eq!(
+        decode(bad.as_bytes()).unwrap_err(),
+        "snapshots is not a list"
     );
 }
 

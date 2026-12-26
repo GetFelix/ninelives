@@ -197,6 +197,8 @@ jobs:
         run: cargo fmt --check
       - name: clippy
         run: cargo clippy --locked --all-targets -- -D warnings
+      - name: WireGuard and VXLAN, for the packet filter's test of the tunnel
+        run: sudo modprobe -a tun veth vxlan wireguard
       - name: test
         run: cargo test --locked
       # The test image's init (the test-image feature, image.md "Variants"):
@@ -420,10 +422,11 @@ jobs:
       - name: device and taps tests, in network namespaces of their own
         # The runner's user may not make a network namespace, so these
         # passed above without checking. Built as the user, run as root,
-        # with the kernel's bridge, 802.1Q and tun loaded; NL_NETNS_REQUIRED
-        # makes a test that cannot make one fail rather than pass.
+        # with the kernel's bridge, 802.1Q and tun loaded, and WireGuard,
+        # VXLAN and veth for the tunnel; NL_NETNS_REQUIRED makes a test that
+        # cannot make one fail rather than pass.
         run: |
-          sudo modprobe -a bridge 8021q tun
+          sudo modprobe -a bridge 8021q tun veth vxlan wireguard
           bin=$(cargo test --locked --lib --no-run --message-format=json \
             | jq -r 'select(.profile.test == true and .target.kind == ["lib"]) | .executable')
           sudo NL_NETNS_REQUIRED=1 "$bin"
@@ -1248,6 +1251,86 @@ jobs:
       - name: cargo deny
         run: cargo deny --locked check
 
+  controllers:
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.controllers == 'true'
+    runs-on: ubuntu-26.04
+    defaults:
+      run:
+        working-directory: system/controllers
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: unsafe only in mod sys (0005)
+        working-directory: .
+        run: python3 scripts/check_unsafe.py system/controllers
+      - name: Toolchain
+        # Installs the version rust-toolchain.toml pins, with wasm32-unknown-unknown.
+        run: rustup toolchain install
+      - name: rustfmt
+        run: cargo fmt --check
+      - name: clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: test, with the modules in felixd's runtime
+        run: cargo test --locked --workspace
+      - name: Install cargo-deny
+        # Pinned by hash so a changed release asset fails the job instead of running (S21).
+        env:
+          CARGO_DENY_VERSION: 0.20.2
+          CARGO_DENY_SHA256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
+        run: |
+          name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          curl -fsSLo "$RUNNER_TEMP/$name.tar.gz" "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/$name.tar.gz"
+          echo "$CARGO_DENY_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP" "$name/cargo-deny"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+      - name: cargo deny
+        run: cargo deny --locked check
+
+  tunnel:
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.tunnel == 'true'
+    runs-on: ubuntu-26.04
+    defaults:
+      run:
+        working-directory: system/tunnel
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: unsafe only in mod sys (0005)
+        working-directory: .
+        run: |
+          python3 scripts/check_unsafe.py system/tunnel
+          python3 scripts/check_unsafe.py system/machine-felix
+      - name: Toolchain
+        # Installs the version rust-toolchain.toml pins.
+        run: rustup toolchain install
+      - name: rustfmt
+        run: cargo fmt --check
+      - name: clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: test
+        run: cargo test --locked
+      - name: Install cargo-deny
+        # Pinned by hash so a changed release asset fails the job instead of running (S21).
+        env:
+          CARGO_DENY_VERSION: 0.20.2
+          CARGO_DENY_SHA256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
+        run: |
+          name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          curl -fsSLo "$RUNNER_TEMP/$name.tar.gz" "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/$name.tar.gz"
+          echo "$CARGO_DENY_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP" "$name/cargo-deny"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+      - name: cargo deny
+        run: cargo deny --locked check
+
   models:
     needs: kernel-changes
     if: needs.kernel-changes.outputs.models == 'true'
@@ -1842,6 +1925,8 @@ jobs:
       figures: ${{ steps.diff.outputs.figures }}
       figures_service: ${{ steps.diff.outputs.figures_service }}
       figures_workloads: ${{ steps.diff.outputs.figures_workloads }}
+      controllers: ${{ steps.diff.outputs.controllers }}
+      tunnel: ${{ steps.diff.outputs.tunnel }}
       models: ${{ steps.diff.outputs.models }}
       volume_copies: ${{ steps.diff.outputs.volume_copies }}
       vm_ha: ${{ steps.diff.outputs.vm_ha }}
@@ -1851,6 +1936,7 @@ jobs:
       issuer: ${{ steps.diff.outputs.issuer }}
       sources: ${{ steps.diff.outputs.sources }}
       guest_boot: ${{ steps.diff.outputs.guest_boot }}
+      compute: ${{ steps.diff.outputs.compute }}
       epoch: ${{ steps.diff.outputs.epoch }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -2430,6 +2516,161 @@ jobs:
           name: image-sizes-qemu-x86_64
           path: ${{ runner.temp }}/sizes/
           if-no-files-found: error
+
+  # The compute profile's kernel (images/profiles/compute.toml, kernel
+  # profile `compute`), built from the tree and pins the kernel job uses,
+  # for the compute image. x86_64 only, and only when the change touches the
+  # profile or a pull request moves a pin (ci_changes.py, `compute`).
+  kernel-compute:
+    permissions:
+      contents: read
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.compute == 'true'
+    runs-on: ubuntu-24.04
+    container:
+      image: debian@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 # trixie-20261104-slim
+    env:
+      DEBIAN_SNAPSHOT: 20261118T000000Z
+      WORK: /__w/_temp/kernel
+    steps:
+      - name: Toolchain from the pinned snapshot
+        run: |
+          keyring=$(sed -n 's/^Signed-By: //p' /etc/apt/sources.list.d/debian.sources | head -n1)
+          test -s "$keyring"
+          rm /etc/apt/sources.list.d/debian.sources
+          cat > /etc/apt/sources.list.d/snapshot.sources <<EOF
+          Types: deb
+          URIs: http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}
+          Suites: trixie trixie-updates
+          Components: main
+          Signed-By: ${keyring}
+
+          Types: deb
+          URIs: http://snapshot.debian.org/archive/debian-security/${DEBIAN_SNAPSHOT}
+          Suites: trixie-security
+          Components: main
+          Signed-By: ${keyring}
+          EOF
+          apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
+          apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+            bc bison ca-certificates clang flex git gpgv libc6-dev libelf-dev lld llvm make python3 xz-utils
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      # The kernel job holds this config to checks 1 to 4; here it must only be
+      # the one review read.
+      - name: Resolve the compute profile's config
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          scripts/kernel_build.sh resolve x86_64 "$WORK"
+          scripts/kernel_build.sh resolve x86_64 "$WORK" --profile compute
+          diff -u kernel/resolved/qemu-compute-x86_64.config "$WORK/out-compute/.config"
+      - name: Build
+        run: scripts/kernel_build.sh build x86_64 "$WORK" --profile compute
+      - name: Collect the kernel
+        run: |
+          mkdir -p "$WORK/artifact"
+          cp "$WORK/out-compute/arch/x86/boot/bzImage" "$WORK/out-compute/System.map" "$WORK/out-compute/.config" "$WORK/artifact/"
+          cd "$WORK/artifact"
+          sha256sum -- * .config
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: kernel-qemu-compute-x86_64
+          path: /__w/_temp/kernel/artifact/
+          include-hidden-files: true
+          if-no-files-found: error
+
+  # The compute image (NL_PROFILE=compute): the production variant with the
+  # compute kernel, the volumes partition holding its marker, the empty
+  # partition after it and the templates in the root, held to the same
+  # checks as the image job with the profile's (check_image.py).
+  image-compute:
+    permissions:
+      contents: read
+    needs: [kernel-changes, kernel-compute, init-binary]
+    if: needs.kernel-changes.outputs.compute == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: kernel-qemu-compute-x86_64
+          path: ${{ runner.temp }}/image/kernel
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: init-x86_64
+          path: ${{ runner.temp }}/image/init
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: join-x86_64
+          path: ${{ runner.temp }}/image/join
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Build and check the image
+        env:
+          COMMIT: ${{ github.sha }}
+          SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
+          NL_PROFILE: compute
+        run: |
+          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network"
+          tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
+            --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work" --base "$RUNNER_TEMP/base"
+      - name: Hand the build's files to the runner user
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/image"
+      - name: Kernel config of the image, kernel-hardening-checker
+        env:
+          NL_PROFILE: compute
+        run: python3 -I scripts/image_hardening.py --kernel "$RUNNER_TEMP"/image/kernel --store "$RUNNER_TEMP"/image/work/store --work "$RUNNER_TEMP"/image/hardening
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: success()
+        with:
+          name: image-qemu-compute-x86_64
+          path: ${{ runner.temp }}/image/out/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: failure()
+        with:
+          name: image-qemu-compute-x86_64-FAILED-checks
+          path: ${{ runner.temp }}/image/out/
+          if-no-files-found: ignore
+
+  # The compute image's boots: the clean boot, two corrupted copies, the
+  # power button and the splash, as the boot job does for the base image,
+  # with the compute profile's command line.
+  boot-compute:
+    permissions:
+      contents: read
+    needs: [kernel-changes, image-compute]
+    if: needs.kernel-changes.outputs.compute == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: image-qemu-compute-x86_64
+          path: ${{ runner.temp }}/boot/image
+      - name: Boot the compute image, two corrupted copies, the power button and the splash
+        env:
+          NL_PROFILE: compute
+        run: |
+          tools/boot.sh --out "$RUNNER_TEMP/boot/out" \
+            --image "$(ls "$RUNNER_TEMP"/boot/image/*-compute-production-x86_64.raw)"
+      - name: Summary
+        if: always()
+        run: grep -h '^boot-result' "$RUNNER_TEMP"/boot/out/boot-*.txt | tee -a "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: boot-compute-serial-logs
+          path: ${{ runner.temp }}/boot/out/
+          if-no-files-found: warn
 
   # Build B of the image (image.md, "Reproducibility"): the same commit and
   # pins as the image job, on another runner with no cache of any kind. It
@@ -4370,7 +4611,7 @@ jobs:
   ci-ok:
     name: CI ok
     if: always()
-    needs: [lint, python, rebuild, image-sources, init, init-aarch64, fx, mission-control, mission-control-pages, storage-local, ops, vm-backup, ipam, vm-images, vm-import, vm-import-fuzz, vm-runner, vm-console, net-bridge, guest-dhcp, network, library, web, vm-qemu, guest-boot, security-relay, vm-driver, vm-placement, names, library-workload, credentials, figures, figures-service, figures-workloads, models, volume-copies, vm-ha, storage-replicated, driver-host, storage-local-driver, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, formation, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
+    needs: [lint, python, rebuild, image-sources, init, init-aarch64, fx, mission-control, mission-control-pages, storage-local, ops, vm-backup, ipam, vm-images, vm-import, vm-import-fuzz, vm-runner, vm-console, net-bridge, guest-dhcp, network, library, web, vm-qemu, guest-boot, security-relay, vm-driver, vm-placement, names, library-workload, credentials, figures, figures-service, figures-workloads, controllers, tunnel, models, volume-copies, vm-ha, storage-replicated, driver-host, storage-local-driver, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-compute, image-compute, boot-compute, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, formation, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
     runs-on: ubuntu-26.04
     steps:
       - run: |

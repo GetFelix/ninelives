@@ -729,7 +729,7 @@ async fn list_dir<L: Caches, C: Log + Caches>(
     })
 }
 
-fn read_error(what: &str, error: ReadError) -> String {
+pub(crate) fn read_error(what: &str, error: ReadError) -> String {
     format!("read the {what} cache: {:#}", said(error))
 }
 

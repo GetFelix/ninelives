@@ -10,15 +10,15 @@ publish = false
 [dependencies]
 anyhow = "1.0.104"
 # felixd's driver runtime, at the commit the drivers pin.
-felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "96d471e0a8f15a7cee28f7779db93c304bfee5ad" }
-felixd-core = { git = "https://github.com/GetFelix/felixd", rev = "96d471e0a8f15a7cee28f7779db93c304bfee5ad" }
+felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "bfd2f0b88d09bc916353fa59e3db12afa5584ae1" }
+felixd-core = { git = "https://github.com/GetFelix/felixd", rev = "bfd2f0b88d09bc916353fa59e3db12afa5584ae1" }
 felix-client = "0.8.1"
+serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 tokio = { version = "1.54.1", features = ["macros", "rt", "sync", "time"] }
 tracing = "0.1.44"
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["test-util"] }
-serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 
 [lints]
 workspace = true

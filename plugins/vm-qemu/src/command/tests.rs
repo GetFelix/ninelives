@@ -262,6 +262,21 @@ fn nothing_opens_a_path_but_the_firmware() {
     assert_eq!(after(&a, "-global"), ["apic-common.vapic=off"]);
 }
 
+/// A guest that sent 1500 bytes into a tunnel would lose them.
+#[test]
+fn a_card_on_a_tunnel_says_how_much_fits() {
+    let mut s = spec(1, 2);
+    s.nics[1].vlan = 4096;
+    let a = args(&s).unwrap();
+    let nics: Vec<_> = after(&a, "-device")
+        .into_iter()
+        .filter(|d| d.starts_with("virtio-net-pci"))
+        .map(|d| d.contains("host_mtu"))
+        .collect();
+    assert_eq!(nics, [false, true]);
+    assert!(a.iter().any(|d| d.ends_with(",host_mtu=1370,romfile=")));
+}
+
 #[test]
 fn a_bad_spec_makes_no_command_line() {
     let mut s = spec(1, 0);

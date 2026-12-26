@@ -112,6 +112,20 @@ pub(crate) fn nodes(config: &Config) -> Vec<Node> {
             mode: 0o755,
         });
     }
+    // Each service's own directory that its config asks for (`run_dir`),
+    // the service's, with the group and mode the config gives: who may
+    // reach its sockets. Leaked: made once a boot, for PID 1's lifetime.
+    for s in &config.services {
+        if let Some(dir) = s.run_dir {
+            nodes.push(Node {
+                path: String::leak(format!("ninelives/{}", s.name)),
+                kind: Kind::Dir,
+                uid: s.uid,
+                gid: dir.gid,
+                mode: dir.mode,
+            });
+        }
+    }
     nodes
 }
 

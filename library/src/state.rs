@@ -28,7 +28,7 @@ use sha2::{Digest, Sha256};
 use crate::entry::{Entry, Id, Version};
 use crate::manifest;
 use crate::request::{self, Offer};
-use crate::text::{is_id, line_problem};
+use crate::text::{hex, is_id, line_problem};
 use crate::time;
 use crate::view;
 
@@ -681,10 +681,6 @@ fn end(fields: &Map<String, Value>, of: &str) -> Result<(), String> {
         None => Ok(()),
         Some(key) => Err(format!("{of} has a field {key:?} this build does not know")),
     }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn unhex<const N: usize>(digits: &[u8]) -> Option<[u8; N]> {

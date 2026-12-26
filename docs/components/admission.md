@@ -66,6 +66,7 @@ the other side takes.
 | `node/reboot`, `node/poweroff` | `node.reboot`, `node.poweroff` | | `nl-ops`' checks |
 | `library/offer`, `library/withdraw` | `library.offer` | | `nl-library` |
 | `app/start`, `app/stop` | `app.start`, `app.stop` | Those of each item, by its own type | `nl-library` |
+| `backup/schedule`, `backup/now` | `vm.backup`, both, on the VM | None | `nl-vm-backup` |
 | `alert/set`, `alert/delete` | `alert.set`, `alert.delete` | `node.view` on the machine for a rule about one, and on all of them for `node/*` | `nl-figures` |
 
 A grant is a Felix rule of `stream.publish` on `<namespace>.sys/ask.<grant>=<key>`.

@@ -165,6 +165,12 @@ fn every_type_needs_its_own_grant() {
             app(&[workload("shop-desk", "running")]),
         ),
         ("app/stop", "shop", json!({})),
+        (
+            "backup/schedule",
+            "db",
+            json!({"every_s": 86400, "keep": {"last": 7}}),
+        ),
+        ("backup/now", "db", json!({})),
         ("alert/set", "busy", alert("node/*")),
         ("alert/delete", "busy", json!({})),
     ];
@@ -659,4 +665,46 @@ fn an_entry_that_ships_is_started() {
     assert_eq!(ids(&started)[1], ("boiler-alert", "running".to_owned()));
     let spec = started[1].accepted().unwrap();
     assert_eq!(spec.owner.as_deref(), Some(ANA));
+}
+
+#[test]
+fn a_backup_needs_its_vms_grant_and_a_schedule_that_can_run() {
+    let mut admission = Admission::new(&[(ANA, &["vm.backup=web-.*"])]);
+    let daily = json!({"every_s": 86400, "keep": {"last": 7, "monthly": 6}});
+    assert_eq!(
+        admission.ask(ANA, "backup/schedule", "web-1", daily.clone()),
+        "ok"
+    );
+    assert_eq!(
+        admission.ask(ANA, "backup/schedule", "db", daily.clone()),
+        "no_grant"
+    );
+    assert_eq!(
+        admission.ask(BEN, "backup/now", "web-1", json!({})),
+        "no_grant"
+    );
+    assert_eq!(admission.ask(ANA, "backup/now", "web-1", json!({})), "ok");
+    assert_eq!(
+        admission.ask(ANA, "backup/schedule", "web-1", json!({"off": true})),
+        "ok"
+    );
+    for body in [
+        json!({"every_s": 600, "keep": {"last": 7}}),
+        json!({"every_s": 86400, "keep": {}}),
+        json!({"every_s": 86400}),
+        json!({"off": true, "every_s": 86400}),
+    ] {
+        assert_eq!(
+            admission.ask(ANA, "backup/schedule", "web-1", body.clone()),
+            "invalid_body",
+            "{body}"
+        );
+    }
+    // felixd takes the key; a VM's name is shorter than that.
+    let long = format!("web-{}", "a".repeat(61));
+    let mut admission = Admission::new(&[(ANA, &["vm.backup=.*"])]);
+    assert_eq!(
+        admission.ask(ANA, "backup/now", &long, json!({})),
+        "invalid_key"
+    );
 }

@@ -19,6 +19,7 @@
 
 mod alerts;
 mod apps;
+mod backups;
 mod library;
 mod machines;
 mod networks;
@@ -113,6 +114,8 @@ pub const TYPES: &[TypeRule] = &[
     ),
     rule("ninelives:app/start@1", "app.start", &[], apps::start),
     rule("ninelives:app/stop@1", "app.stop", &[], apps::stop),
+    rule(backups::SCHEDULE, "vm.backup", &[], backups::schedule),
+    rule(backups::NOW, "vm.backup", &[], backups::now),
     rule(
         "ninelives:alert/set@1",
         "alert.set",

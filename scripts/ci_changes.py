@@ -86,7 +86,7 @@ CRATES = {
     "vm_placement": re.compile(r"^plugins/(vm-placement|vm-qemu)/"),
     # NineLives' admission checks each request with the crate that acts on it.
     "admission": re.compile(
-        r"^(system/(admission|figures)|plugins/(ipam|vm-placement|vm-qemu)|library|ops)/"
+        r"^(system/(admission|figures)|plugins/(ipam|vm-backup|vm-placement|vm-qemu)|library|ops)/"
     ),
     "names": re.compile(r"^system/names/"),
     "credentials": re.compile(r"^system/credentials/"),

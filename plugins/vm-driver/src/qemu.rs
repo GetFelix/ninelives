@@ -310,6 +310,8 @@ struct Vm {
     stopping: Option<u64>,
     exit: ExitState,
     spec: Option<VmSpec>,
+    /// The restarts of the entry it was started from, if known.
+    restarted: Option<u64>,
     /// The desired version whose added disks it could not be given.
     attach_refused: Option<u64>,
 }
@@ -405,6 +407,16 @@ fn entry_text(version: u64, entry: &[u8]) -> Vec<u8> {
 
 /// The spec a VM's kept entry gives, if it is for `version`.
 fn kept_spec(dir: &Path, id: &VmId, version: u64) -> Option<VmSpec> {
+    kept(dir, id, version).map(|d| d.spec)
+}
+
+/// The restarts of a VM's kept entry, if it is for `version`.
+fn kept_restarts(dir: &Path, id: &VmId, version: u64) -> Option<u64> {
+    kept(dir, id, version).map(|d| d.restarts)
+}
+
+/// A VM's kept entry, if it is for `version`.
+fn kept(dir: &Path, id: &VmId, version: u64) -> Option<nl_vm_qemu::Desired> {
     let bytes = std::fs::read(dir.join("entry")).ok()?;
     let at = bytes.iter().position(|b| *b == b'\n')?;
     let (head, rest) = bytes.split_at(at);
@@ -416,9 +428,7 @@ fn kept_spec(dir: &Path, id: &VmId, version: u64) -> Option<VmSpec> {
     if kept != version {
         return None;
     }
-    crate::wire::vm_desired(id, version, rest.get(1..)?)
-        .ok()
-        .map(|d| d.spec)
+    crate::wire::vm_desired(id, version, rest.get(1..)?).ok()
 }
 
 /// Writes a VM's record whole or not at all.
@@ -733,6 +743,7 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
                     stopping: None,
                     exit: ExitState::Orphaned,
                     spec: Some(spec.clone()),
+                    restarted: kept_restarts(&self.dir(id), id, version),
                     attach_refused: None,
                 },
             );
@@ -967,6 +978,11 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
                     } else {
                         None
                     },
+                    restarted: if exit.runs() {
+                        kept_restarts(&entry.path(), &id, version)
+                    } else {
+                        None
+                    },
                     exit,
                     attach_refused: None,
                 },
@@ -1179,6 +1195,7 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
                 crashes: 0,
                 disks_open,
                 spec: None,
+                restarted: None,
                 stands: false,
                 by_guest: false,
                 full: false,
@@ -1215,8 +1232,8 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
         let by_guest = vms
             .get(id.as_str())
             .is_some_and(|vm| matches!(vm.exit, ExitState::Exited { by_guest: true, .. }));
-        let (qemu, spec, attach_refused) = match vms.get_mut(id.as_str()) {
-            None => (Qemu::Absent, None, None),
+        let (qemu, spec, restarted, attach_refused) = match vms.get_mut(id.as_str()) {
+            None => (Qemu::Absent, None, None, None),
             Some(vm) => {
                 if answers {
                     vm.answered = true;
@@ -1242,7 +1259,7 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
                         version: vm.version,
                     },
                 };
-                (qemu, vm.spec.clone(), vm.attach_refused)
+                (qemu, vm.spec.clone(), vm.restarted, vm.attach_refused)
             }
         };
         Ok(Seen {
@@ -1250,6 +1267,7 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
             crashes,
             disks_open,
             spec,
+            restarted,
             by_guest,
             full,
             attach_refused,
@@ -1486,6 +1504,7 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
                 stopping: None,
                 exit: ExitState::Waiting(exited),
                 spec: Some(spec.clone()),
+                restarted: kept_restarts(&dir, id, version),
                 attach_refused: None,
             },
         );
@@ -1568,6 +1587,11 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
             };
             vm.version = version;
             vm.spec = Some(spec.clone());
+            // Runs from this entry now, which asks for no more restarts than
+            // it had: a restart would have come before the attach.
+            vm.restarted = crate::wire::vm_desired(id, version, entry)
+                .ok()
+                .map(|d| d.restarts);
             vm.slot
         };
         write_record(&dir, &record_text(slot, version, epoch))?;

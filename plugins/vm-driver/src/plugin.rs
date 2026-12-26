@@ -34,6 +34,8 @@ pub struct Seen {
     pub disks_open: Option<u64>,
     /// The spec the QEMU there is was started with, if the host knows it.
     pub spec: Option<VmSpec>,
+    /// The restarts of the entry it was started from, if the host knows it.
+    pub restarted: Option<u64>,
     /// It is a copy's VM and stands still, since the machine has little room
     /// left (0035).
     pub stands: bool,
@@ -228,6 +230,7 @@ pub fn decide(
         // Off as its guest left it, until an entry newer than any acted on
         // (a start, after placement turned it off for this) asks again.
         guest_off: seen.by_guest && wanted.as_ref().is_some_and(|d| d.version <= acted_on),
+        restarted: seen.restarted,
         // Only disks added to the spec its QEMU runs: given to it as it runs.
         attach: match (&seen.spec, &wanted) {
             (Some(running), Some(d)) => {

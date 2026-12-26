@@ -242,6 +242,11 @@ impl Done {
             }
             // Running out of assertions is a wait, not a failure.
             Done::Assert(assertion::Note::Refused(why)) => *why != assertion::Why::Limit,
+            // Waiting for a broker isn't one either, nor an old client that
+            // asks for a peer token.
+            Done::Fetch(fetch::Note::Refused(why)) => {
+                matches!(why, fetch::Why::Certificate(_))
+            }
             // A disk that failed is a wait, not the operator's failure.
             Done::Admin(admin::Note::Refused(why)) => *why != admin::Why::Disk,
             Done::Turned(Turned::Unreadable | Turned::OutOfTurn) => true,
@@ -461,9 +466,12 @@ fn certified<D: Disk>(
                 Err(e) => Done::Dropped(e.kind()),
             }
         }
-        // Retired: an old client asking for a peer token is not failing.
-        (Some(_), Got::Message(Message::Fetch(_))) => {
-            let (message, note) = fetch::fetch();
+        (Some(now), Got::Message(Message::Fetch(what))) => {
+            let (message, note) = {
+                let mut registry = shared.registry()?;
+                let cas = shared.cas()?;
+                fetch::fetch(&mut registry, &cas, &shared.policy, client, what, now)?
+            };
             match link.send(&message) {
                 Ok(()) => Done::Fetch(note),
                 Err(e) => Done::Dropped(e.kind()),

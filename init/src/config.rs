@@ -344,6 +344,10 @@ pub(crate) struct Service {
     pub(crate) state_dir: Option<String>,
     pub(crate) env: BTreeMap<String, String>,
     pub(crate) join_env: Vec<String>,
+    /// `brokers_file = "<path>"`: where the service's renewal helper keeps
+    /// the storage brokers as they are now, read by the launcher at each
+    /// start in place of the join's `FELIX_BROKERS` ([`crate::brokers`]).
+    pub(crate) brokers_file: Option<String>,
     pub(crate) ambient: Vec<String>,
     pub(crate) seccomp: String,
     pub(crate) landlock: Landlock,
@@ -795,7 +799,7 @@ fn parse_mount(t: &Table, i: usize, p: &mut Problems) -> Option<MountEntry> {
     })
 }
 
-const SERVICE_KEYS: [&str; 37] = [
+const SERVICE_KEYS: [&str; 38] = [
     "name",
     "roles",
     "phase",
@@ -806,6 +810,7 @@ const SERVICE_KEYS: [&str; 37] = [
     "state_dir",
     "env",
     "join_env",
+    "brokers_file",
     "ambient",
     "seccomp",
     "landlock",
@@ -866,6 +871,7 @@ fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
     let state_dir = f.string("state_dir", false, p);
     let env = parse_env(&f, p);
     let join_env = f.strings("join_env", false, p).unwrap_or_default();
+    let brokers_file = f.string("brokers_file", false, p);
     let ambient = f.strings("ambient", false, p).unwrap_or_default();
     let seccomp = f.string("seccomp", true, p);
     let landlock = f
@@ -925,6 +931,7 @@ fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
         state_dir,
         env,
         join_env,
+        brokers_file,
         ambient,
         seccomp: seccomp?,
         landlock: landlock?,
@@ -1896,6 +1903,7 @@ fn check_env(s: &Service, at: &str, p: &mut Problems) {
     if !s.join_env.is_empty() && !s.ambient.is_empty() {
         p.add(at, "`join_env` is refused on a service with capabilities");
     }
+    check_brokers_file(s, at, p);
     // Every value goes to the launcher in one `start` datagram.
     if crate::launch::start_max_len(&s.join_env) > crate::launch::MAX_DATAGRAM {
         p.add(
@@ -1904,6 +1912,31 @@ fn check_env(s: &Service, at: &str, p: &mut Problems) {
                 "`join_env` is too long: at 1 KiB a value, a start would not fit in {} bytes",
                 crate::launch::MAX_DATAGRAM
             ),
+        );
+    }
+}
+
+/// `brokers_file` is `brokers` in a directory of credentials that the
+/// service itself reads, so the launcher, inside the service's Landlock
+/// rules, can read it too; and only a service that takes the join's list has
+/// one to replace.
+fn check_brokers_file(s: &Service, at: &str, p: &mut Problems) {
+    let Some(file) = &s.brokers_file else { return };
+    if !s.join_env.iter().any(|n| n == crate::brokers::NAME) {
+        p.add(
+            at,
+            "`brokers_file` replaces `FELIX_BROKERS`, which is not in `join_env`",
+        );
+    }
+    let mut rules = s.landlock.read.iter().chain(&s.landlock.write);
+    let own = file
+        .strip_suffix(crate::brokers::FILE)
+        .and_then(|dir| dir.strip_suffix('/'))
+        .is_some_and(|dir| dir.contains("/credentials/") && rules.any(|r| r == dir));
+    if !own {
+        p.add(
+            at,
+            "`brokers_file` must be `brokers` in a credentials directory that `landlock` lets it read",
         );
     }
 }
@@ -1963,6 +1996,16 @@ fn check_landlock(s: &Service, at: &str, p: &mut Problems) {
         for path in paths {
             check_path(path, &format!("{at}.landlock.{list}"), p);
         }
+    }
+    // Without one the launcher's `execve` is refused on the machine, and
+    // the service fails for good at its first start.
+    if let Some(program) = s.exec.first()
+        && !l.execute.iter().any(|dir| under(program, dir))
+    {
+        p.add(
+            at,
+            format!("no Landlock `execute` rule covers its program `{program}`"),
+        );
     }
     for path in &l.write {
         // A rule covers everything below it, so `/` would grant /proc too.

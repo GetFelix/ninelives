@@ -13,17 +13,17 @@ use crate::plan::{Bus, Options, Plan};
 use crate::tar::Archive;
 use crate::{vmdk, xml};
 
-const GRAIN: usize = 64 << 10;
+pub(crate) const GRAIN: usize = 64 << 10;
 
 /// Bytes that no other block has.
-fn block(n: usize) -> Vec<u8> {
+pub(crate) fn block(n: usize) -> Vec<u8> {
     (0..GRAIN)
         .map(|i| (n * 31 + i / 256 + i % 251) as u8)
         .collect()
 }
 
 /// The disk in the two files that qemu-img made: 5 MiB and one sector.
-fn disk() -> Vec<u8> {
+pub(crate) fn disk() -> Vec<u8> {
     let mut raw = vec![0; (5 << 20) + 512];
     for n in [0, 3, 4, 63] {
         raw[n * GRAIN..][..GRAIN].copy_from_slice(&block(n));
@@ -32,7 +32,7 @@ fn disk() -> Vec<u8> {
     raw
 }
 
-fn inflated(gz: &[u8]) -> Vec<u8> {
+pub(crate) fn inflated(gz: &[u8]) -> Vec<u8> {
     let mut raw = Vec::new();
     flate2::read::GzDecoder::new(gz)
         .read_to_end(&mut raw)
@@ -40,7 +40,7 @@ fn inflated(gz: &[u8]) -> Vec<u8> {
     raw
 }
 
-fn sparse() -> Vec<u8> {
+pub(crate) fn sparse() -> Vec<u8> {
     inflated(include_bytes!("../../tests/fixtures/sparse.vmdk.gz"))
 }
 
@@ -590,6 +590,17 @@ fn an_ova_becomes_a_plan() {
         long,
     ];
     plans.push(read(pax.concat()).unwrap());
+    // Only one had no manifest among those made with `files`, and says so.
+    let unchecked: Vec<bool> = plans.iter().map(|p| p.0.unchecked).collect();
+    assert_eq!(
+        unchecked,
+        [true, false, false, false, false, false, false, true, true]
+    );
+    let text = plans[0].0.text(80);
+    assert!(text.contains(", with no manifest to check it against\n"));
+    for plan in &mut plans {
+        plan.0.unchecked = false;
+    }
     for plan in &plans {
         assert_eq!(*plan, plans[0]);
     }

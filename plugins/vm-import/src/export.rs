@@ -14,7 +14,7 @@ use ring::digest;
 use crate::ovf::{self, Ovf, is_file_name};
 use crate::plan::Found;
 use crate::tar::{self, Archive};
-use crate::{printable, vmdk, xml};
+use crate::{disk, printable, vmdk, xml};
 
 /// The longest manifest read.
 const MAX_MANIFEST: u64 = 1 << 20;
@@ -39,7 +39,7 @@ pub enum Error {
     /// This file has another length than the description says.
     Length(String),
     /// The disk in this file can't be read.
-    Disk(String, vmdk::Error),
+    Disk(String, disk::Error),
 }
 
 impl fmt::Display for Error {
@@ -179,6 +179,7 @@ impl<F: Files> Export<F> {
             devices,
             taken: None,
             data: None,
+            unchecked: self.manifest.is_none(),
         })
     }
 }

@@ -96,6 +96,7 @@ impl Cluster {
                             id: id.to_owned(),
                             length: v.as_ref().map(|v| v["length"].as_u64().unwrap()),
                             owner: v.as_ref().map(|v| v["owner"].as_str().unwrap().to_owned()),
+                            why: None,
                         }));
                     }
                 } else if let (Some(name), None) = (key.strip_prefix("vm-qemu.vm."), &value) {
@@ -104,6 +105,7 @@ impl Cluster {
                             host,
                             name: name.to_owned(),
                             here: false,
+                            why: None,
                         }));
                     }
                 }

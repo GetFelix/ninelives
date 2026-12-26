@@ -165,7 +165,10 @@ image"). It is refused while the image is not cached for its namespace,
 which the driver answers by having it fetched. Each step
 fenced by its claim's epoch and keyed, its outcome on the action log. The
 observed entry of a volume adds `owner`, `attached` (the epoch it is
-attached at, or none) and `hosts: [<this machine>]`.
+attached at, or none) and `hosts: [<this machine>]`. If the last step was refused, or
+failed, it has `why`, the reason in at most 200 characters, until that step is taken or
+nothing is left to do. vm-placement writes it into the records of the volume and its VM
+([vm-placement.md](vm-placement.md#what-a-machine-refuses)), and the driver tries again.
 
 A volume of a try has `try`, the copy's name, in its desired entry. It is never created
 from that entry, because an empty disk would look like the real one. When the entry has

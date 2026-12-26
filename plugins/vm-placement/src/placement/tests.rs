@@ -107,6 +107,7 @@ fn volume(host: &str, id: &str, length: Option<u64>, owner: &str) -> Input {
         id: id.to_owned(),
         length,
         owner: length.map(|_| owner.to_owned()),
+        why: None,
     }
 }
 
@@ -257,6 +258,7 @@ fn a_vm_is_created_started_stopped_and_deleted() {
         host: "pve-2".to_owned(),
         name: "web-1".to_owned(),
         here,
+        why: None,
     };
     assert!(p.step(here(true)).is_empty());
     let out = p.step(here(false));
@@ -606,6 +608,7 @@ fn a_volume_made_alone_goes_from_one_vm_to_another() {
         host: "pve-2".to_owned(),
         name: "db".to_owned(),
         here: false,
+        why: None,
     });
     assert_eq!(
         desired(&out),

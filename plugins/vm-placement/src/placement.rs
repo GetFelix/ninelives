@@ -138,6 +138,8 @@ pub enum Input {
         id: String,
         length: Option<u64>,
         owner: Option<String>,
+        /// Why it isn't as it was asked to be, if the machine refused that.
+        why: Option<String>,
     },
     /// vm-qemu on `host` observed the VM `name`: whether anything of it is
     /// still there (a QEMU, a fence, open volumes).
@@ -145,6 +147,8 @@ pub enum Input {
         host: String,
         name: String,
         here: bool,
+        /// Why it isn't as it was asked to be, if the machine refused that.
+        why: Option<String>,
     },
     /// vm-qemu on `host` said how far it is with its part of the copy `id`.
     Copied {
@@ -350,14 +354,19 @@ pub struct Whereabouts {
     /// The offset of the decision that made it, which tells it from another VM
     /// of its name.
     pub made: u64,
+    /// What its machine refuses to do for it now, and why. It is tried again.
+    pub refused: Option<String>,
 }
 
 impl Whereabouts {
     /// The record's value.
     pub fn write(&self) -> Vec<u8> {
-        json!({"format": 1, "host": self.host, "owner": self.owner, "made": self.made})
-            .to_string()
-            .into_bytes()
+        let mut v = json!({"format": 1, "host": self.host, "owner": self.owner,
+            "made": self.made});
+        if let (Some(why), Some(map)) = (&self.refused, v.as_object_mut()) {
+            map.insert("refused".to_owned(), json!(why));
+        }
+        v.to_string().into_bytes()
     }
 }
 
@@ -382,6 +391,8 @@ pub struct VolumeOut {
     pub vm: Option<String>,
     /// It goes once its machine reports so.
     pub deleting: bool,
+    /// What its machine refuses to do for it now, and why. It is tried again.
+    pub refused: Option<String>,
 }
 
 impl VolumeOut {
@@ -394,6 +405,7 @@ impl VolumeOut {
                 ("image", &self.image),
                 ("host", &self.host),
                 ("vm", &self.vm),
+                ("refused", &self.refused),
             ] {
                 if let Some(value) = value {
                     map.insert(name.to_owned(), json!(value));
@@ -444,6 +456,8 @@ struct File {
     gone: bool,
     /// The highest claim epoch that a report carried.
     epoch: u64,
+    /// Why storage-local doesn't do what is asked for it.
+    refused: Option<String>,
 }
 
 impl File {
@@ -510,6 +524,7 @@ impl Vol {
             host: self.host.clone(),
             vm: self.attached.clone(),
             deleting: self.deleting.is_some(),
+            refused: self.file.refused.clone(),
         }
     }
 }
@@ -562,9 +577,24 @@ struct Vm {
     /// of bytes one by one, and thousands of these would use up its fuel.
     written: Option<String>,
     copy: Option<OfCopy>,
+    /// Why vm-qemu doesn't do what is asked for it.
+    refused: Option<String>,
+    /// What its record says is refused: that, or what is of one of its disks.
+    says: Option<String>,
 }
 
 impl Vm {
+    /// Its record. None once it is being deleted, or while it is a copy that
+    /// isn't made.
+    fn at(&self) -> Option<Whereabouts> {
+        (self.phase == Phase::Live).then(|| Whereabouts {
+            host: self.host.clone(),
+            owner: self.owner.clone(),
+            made: self.made,
+            refused: self.says.clone(),
+        })
+    }
+
     /// What it takes of its machine beside its volumes.
     fn need(&self) -> Need {
         let need = self.ask.base();
@@ -869,13 +899,21 @@ impl Placement {
                 id,
                 length,
                 owner,
-            } => self.reported(&mut step, &host, &id, length.map(|l| (l, owner))),
-            Input::Vm { host, name, here } => {
+                why,
+            } => self.reported(&mut step, &host, &id, length.map(|l| (l, owner)), why),
+            Input::Vm {
+                host,
+                name,
+                here,
+                why,
+            } => {
                 if let Some(vm) = self.vm_mut(&mut step, &name)
                     && vm.host == host
-                    && let Phase::Deleting { gone, .. } = &mut vm.phase
                 {
-                    *gone = !here;
+                    vm.refused = why;
+                    if let Phase::Deleting { gone, .. } = &mut vm.phase {
+                        *gone = !here;
+                    }
                 }
             }
             Input::Copied { host, id, said } => self.copied(&mut step, &host, &id, said),
@@ -893,6 +931,7 @@ impl Placement {
         host: &str,
         id: &str,
         there: Option<(u64, Option<String>)>,
+        why: Option<String>,
     ) {
         // Whose turn it may be now: the VM that waits for it, or its delete.
         let deleting = match self.files.get(id) {
@@ -922,6 +961,7 @@ impl Placement {
         if let Some(file) = self.file_mut(host, id) {
             file.gone = there.is_none() && deleting;
             file.there = there;
+            file.refused = why;
         }
     }
 
@@ -1239,6 +1279,8 @@ impl Placement {
             phase: Phase::Live,
             written: None,
             copy: None,
+            refused: None,
+            says: None,
             ask,
         };
         let next_mac = self.cards(&mut vm, &[], &vlans);
@@ -1250,11 +1292,7 @@ impl Placement {
         step.out.push(nics_out(&name, &vm));
         step.out.push(Output::Where {
             vm: name.clone(),
-            at: Some(Whereabouts {
-                host: vm.host.clone(),
-                owner: vm.owner.clone(),
-                made: vm.made,
-            }),
+            at: vm.at(),
         });
         self.touch_vm(step, &name);
         self.vms.insert(name.clone(), vm);
@@ -1710,7 +1748,9 @@ impl Placement {
                 step.out.push(Output::Volume { name, volume: now });
             }
         }
-        for (name, was) in mem::take(&mut step.vms) {
+        let vms = mem::take(&mut step.vms);
+        let touched: Vec<String> = vms.keys().cloned().collect();
+        for (name, was) in vms {
             let now = self.vms.get(&name).cloned();
             if now.is_none()
                 && let Some(copy) = was.as_ref().and_then(|was| was.copy.as_ref())
@@ -1740,9 +1780,37 @@ impl Placement {
                 self.files.insert(now.vars.clone(), Whose::Vars(name));
             }
         }
+        for name in touched {
+            self.tell_refused(name, step);
+        }
         self.keep_parts(&mut lists, step);
         self.promised.retain(|_, p| *p != Promised::default());
         self.write_lists(lists, &mut step.out);
+    }
+
+    /// Writes the record of the VM `name` again if its machine refuses something
+    /// else now, for itself or for one of its disks.
+    fn tell_refused(&mut self, name: String, step: &mut Step) {
+        let Some(vm) = self.vms.get(&name).filter(|vm| vm.phase == Phase::Live) else {
+            return;
+        };
+        let disks = vm.disks.iter().filter_map(|disk| {
+            let why = self.vols.get(disk)?.file.refused.as_ref()?;
+            Some(format!("its disk {disk}: {why}"))
+        });
+        let vars = vm.vars_file.refused.as_ref();
+        let vars = vars.map(|why| format!("its firmware settings: {why}"));
+        // A VM waits for its disks before it starts.
+        let says = disks.chain(vars).next().or_else(|| vm.refused.clone());
+        if let Some(vm) = self.vms.get_mut(&name)
+            && vm.says != says
+        {
+            vm.says = says;
+            step.out.push(Output::Where {
+                at: vm.at(),
+                vm: name,
+            });
+        }
     }
 
     fn promise(&mut self, host: Option<&String>, change: impl FnOnce(&mut Promised)) {

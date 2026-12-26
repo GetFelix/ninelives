@@ -258,6 +258,37 @@ pub async fn send_live<L: Log + Live, R: Requests, T>(
     send_with(control, intake, request, wait, found).await
 }
 
+/// Sends `request` and waits up to `wait` for admission's decision alone: for
+/// a request that nothing answers on a stream of its own. Returns the
+/// request's offset with it.
+pub async fn decide<L: Log, R: Requests>(
+    control: &L,
+    intake: &R,
+    request: &Request,
+    wait: Duration,
+) -> Result<(u64, Settled), Stopped> {
+    let nothing = async |_, _| Ok(None::<()>);
+    let found = send_with(control, intake, request, wait, nothing).await?;
+    let settled = match found.settled {
+        For::Refused {
+            decision,
+            reason,
+            word,
+            detail,
+        } => Settled::Refused {
+            decision,
+            reason,
+            word,
+            detail,
+        },
+        For::Granted { decision, .. } => Settled::Granted {
+            decision,
+            answer: None,
+        },
+    };
+    Ok((found.request, settled))
+}
+
 /// Publishes the request and waits for admission's decision, and once granted
 /// for what `find` gets, from the decision's offset and when to stop.
 async fn send_with<L: Log, R: Requests, T>(

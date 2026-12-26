@@ -223,7 +223,10 @@ mod tests {
         assert!(code.contains("&self.control,names::INTAKE,None,vec![payload],expected,"));
         assert!(code.contains("control:format!(\"{}.sys\",crate::typed::CONTROL),"));
         assert!(code.contains("&self.tenant,crate::typed::CONTROL,CACHE,key,"));
-        assert_eq!((crate::typed::CONTROL, CACHE), ("system", "credentials"));
+        assert_eq!(
+            (crate::typed::CONTROL, super::CACHE),
+            ("system", "credentials")
+        );
         // A conditional publish of one record, never an append.
         for other in [
             "publish(",

@@ -30,6 +30,8 @@ a volume and VMs through fx, with drivers that stand in for one machine and
 no QEMU: a VM from an image by its name, `fx grant` and `fx revoke` for a
 second person, a stop with a time of its own and a forced one, and a disk the
 machine refuses, with its reason in `fx ls /vol`.
+`fx credential` ([below](#fx-credential)) is built and was run against three
+`nl-credentials`.
 `fx what-if` and `fx run` are designed below ([`fx what-if`](#fx-what-if),
 [`fx run`](#fx-run)). `fx cluster token` and `fx cluster init`, an operator's
 own Felix tokens and `felixd init` after formation, are built
@@ -130,6 +132,10 @@ refused. A path names exactly one stream.
 | `fx quota set\|delete <principal\|everyone>` | `wl.admission.out` and `wl.vm-placement.out` in `system`, from the request on | One `ninelives:quota/*@1` on `sys.intake` in `system` | [`fx quota`](#fx-quota) |
 | `fx quota ls` | `wl.vm-placement.out` and `wl.ipam.out` in `system`, the last 1,048,576 records of each | Nothing | [`fx quota`](#fx-quota) |
 | `fx vm describe <name>` | Admission's last 65,536 records for the VM's description and `wl.vm-placement.out` for its volumes, in `system` | Nothing | [`fx vm`](#fx-vm) |
+| `fx credential set\|make\|end\|rm <name>` | The cache `credentials` in `system`: the core machines' sealing keys and what they tell of the credential; admission's decision, then the core machines' answers on `plg.credentials.out` | One `ninelives:credential/…@1` on `sys.intake` in `system`; for `set`, first the sealed value and its keys in `credentials` | [`fx credential`](#fx-credential) |
+| `fx credential ls` | The cache `credentials` in `system` | Nothing | [`fx credential`](#fx-credential) |
+| `fx credential recovery-key` | Nothing | With `--yes`, one rule at the control plane | [`fx credential`](#fx-credential) |
+| `fx credential` | Words and flags, those a word doesn't take and each target's form; no value as an argument and no default root; a value from standard input with and without its end of line, and typed with corrections and stopped; a list, and every way a request can end, with its exit status; the recovery key named in the rule that the core machines read, not used when it couldn't be shown. In `ninelives-start`, against three core machines' own code over a log and a cache in memory: a value set, changed, ended and deleted, and in the clear nowhere; one drawn; a key under another root, under another machine's name or a day old not sealed to; a refusal by admission and by the core machines; two people who set the same version; one and two of three machines away. By hand on 2026-12-26 with three `nl-credentials` and a Felix 0.8.1 broker and control plane | unit |
 | `fx undo /vm\|net\|vol/<name> --to <time\|request\|last> --dry-run` | `vm-placement`'s or `ipam`'s spec, merge log, snapshots, modules and inputs in `system`, as `fx at` reads them, twice; admission's last 65,536 records for the moment and the latest request | Nothing | [`fx undo`](#fx-undo) |
 | `fx what-if <module> <path> [--from <time\|offset>] [--to <time\|offset>] [--calls]` | What `fx at` reads, plus the workload's held output records | Nothing | 4 |
 | `fx issuer list\|alerts\|keys` | The issuer's registry, through Admin | Nothing; the issuer logs each command with the operator | below |
@@ -1128,6 +1134,59 @@ standard error where it was granted and the `--if` to send it back with;
 TOML for `-f` would need `toml` as fx's own dependency; JSON is what the
 request carries and what `describe` prints.
 
+### `fx credential`
+
+Stored passwords and keys ([credentials.md](credentials.md)). No command shows a value.
+
+```
+fx credential set nas-login --for iscsi=10.0.0.5:3260
+fx credential set backups --for bucket=https://s3.example/backups < key.txt
+fx credential make images --for cluster=images-key
+fx credential ls
+fx credential end nas-login --version 1
+fx credential rm nas-login
+fx credential recovery-key --yes
+```
+
+**Set** asks for the value on the terminal, twice, and shows nothing of it, or reads it from
+standard input to its end. One end of line at the end of a text is left off, as `echo` and
+editors add it; bytes that are no text are taken whole. `--value` is refused, since every
+program on the computer can see arguments. `--for` says where the value may go, up to 8
+times: `iscsi=<ip>:<port>`, `ceph=<ip>:<port>,…`, `web=https://…/` or
+`bucket=https://…`. It becomes the next version.
+
+The value is sealed on this computer, to each core machine whose key is signed under the
+**credentials root**. That is `trust/credentials.pem` of any machine of the cluster, given with
+`--credentials-root` or `FX_CREDENTIALS_ROOT`. There is no default and it is not read from
+the cluster: a storage machine that was taken over could show its own (C6).
+
+The request is signed with the person's own key, `--key-file`, whose certificate from
+`nl-people` is `--cert-file`. The root and the key are checked before the value is
+asked for.
+
+**Make** has a core machine draw a value of 32 bytes, or `--bytes`, that nobody sees. A key of
+the cluster's own, `cluster=<key>`, is only ever made. **End** stops one version, and **rm**
+all of them. **ls** shows each version's state, where it may go, who set it and which core
+machines have it.
+
+Each waits for admission's decision and then for the core machines, up to 60 seconds
+(`--wait-secs`) for each. A version is in use once more than half of them have it, and fx says
+so only when it is the one of this request: of two people who set the same version, one
+is told that it is somebody else's.
+
+| Exit | When |
+|---|---|
+| 0 | It is in use, or ended everywhere |
+| 1 | Admission or more than half of the core machines refused it, with each one's reason, or the version is somebody else's |
+| 2 | It was not sent, or it is not known yet, or a core machine that is away may still give out what has ended |
+
+**The recovery key** is made on this computer. Without `--yes`, fx says what it would do. With
+it, the private half is printed once, as 18 groups of four hexadecimal digits of which the
+last two find a mistake in copying, and then the public half is written as a rule at the
+control plane. If it can't be shown it is not used, and if the rule is refused fx says to
+throw it away. It takes the control plane settings with an operator's token, as
+`fx cluster token --audience controlplane` keeps one.
+
 ### `fx undo`
 
 What putting a VM, a network or a volume back as it was at a moment would
@@ -1494,7 +1553,8 @@ it directly, and `fx grant` says so.
 `volume.snapshot`, `volume.rollback`, `network.create`,
 `network.change`, `network.delete`, `network.attach`, `network.lan`,
 `network.vlan`, `image.read`, `image.upload`, `image.delete`,
-`node.reboot`, `node.poweroff`, `node.forget`, `node.view`, `library.offer`, `app.start`,
+`node.reboot`, `node.poweroff`, `node.forget`, `node.view`,
+`credential.set`, `credential.delete`, `credential.cluster`, `library.offer`, `app.start`,
 `app.stop`, `app.update`, `alert.set`, `alert.delete`, `quota.set` and
 `workload.run`. Any other name reaches nothing admission checks, so it is refused with the names of the same kind. No grant's rule on
 every name reaches another grant's (admission's A7), which a test checks

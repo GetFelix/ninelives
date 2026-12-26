@@ -55,6 +55,8 @@ pub enum Ask {
 /// Who asks, and what their device trusts.
 pub struct Person<'a> {
     pub tenant: &'a str,
+    /// The principal that the certificate names.
+    pub principal: &'a str,
     /// The key they sign in with, and its People certificate.
     pub signer: &'a Signer,
     /// The credentials root. Only a value that is given here is sealed, so
@@ -162,6 +164,11 @@ pub async fn send<L: Log + Caches, W: Requests + Values>(
             let watch = Watch {
                 full: signed.request().name.to_string(),
                 version,
+                sealed: match &signed.request().does {
+                    Does::Set { sealed, .. } => Some(hex(sealed)),
+                    _ => None,
+                },
+                by: person.principal,
                 ends: matches!(signed.request().does, Does::End | Does::Delete),
                 nodes,
                 request: offset,
@@ -276,6 +283,10 @@ struct Watch<'a> {
     /// The credential's full name.
     full: String,
     version: u32,
+    /// The hash of the value that was given, if one was.
+    sealed: Option<String>,
+    /// Who asks.
+    by: &'a str,
     /// Whether it ends the version, and does not begin it.
     ends: bool,
     /// The core machines that have a sealing key.
@@ -298,8 +309,11 @@ impl Watch<'_> {
                 (State::Ended, true) if version.missing().is_empty() => {
                     return Ok(Came::Done(version));
                 }
-                (State::InUse, false) => return Ok(Came::Done(version)),
-                (State::Another | State::Split | State::Burnt | State::Ended, false) => {
+                (State::InUse, false) if self.is_ours(&version) => return Ok(Came::Done(version)),
+                (
+                    State::InUse | State::Another | State::Split | State::Burnt | State::Ended,
+                    false,
+                ) => {
                     return Ok(Came::Lost(version));
                 }
                 _ => {}
@@ -319,6 +333,17 @@ impl Watch<'_> {
             }
             tokio::time::sleep(POLL).await;
         }
+    }
+
+    /// Whether the version in use is the one that was asked for, and not that of
+    /// somebody whose request came first. A value that a core machine drew has
+    /// a hash that nobody could know before, so there it goes by who asked.
+    fn is_ours(&self, version: &Version) -> bool {
+        let used = version.told();
+        used.is_some_and(|told| match &self.sealed {
+            Some(ours) => told.sealed.as_ref() == Some(ours),
+            None => told.set_by.as_deref() == Some(self.by),
+        })
     }
 
     /// What each core machine says of the version now.

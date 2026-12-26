@@ -30,7 +30,8 @@ tenant this exchanges into, is [formation.md](formation.md).
 |---|---|---|---|---|---|---|
 | broker | `renew-broker` | Broker control-plane client (`cp-client.pem`) | `felix-controlplane` | `credentials/broker/node.jwt` (`FELIX_NODE_TOKEN_FILE`) | `credentials/broker/node-refresh.jwt` (`FELIX_NODE_REFRESH_TOKEN_FILE`) | The broker |
 | felixd | `renew-felixd` | felixd client (`client.pem`) | `felix-broker` | `credentials/felixd/token.jwt` (`FELIX_AUTH_TOKEN_FILE`) | `credentials/felixd/refresh.jwt` (`FELIXD_REFRESH_TOKEN_FILE`) | felixd ([felixd#276](https://github.com/GetFelix/felixd/issues/276), released) |
-| credentials, figures, tunnel, vm-qemu, storage-local | `renew-<service>` | The service's Felix client (`client.pem`) | `felix-broker` | `credentials/<service>/token.jwt` (`FELIX_AUTH_TOKEN_FILE`) | `credentials/<service>/refresh.jwt` | The helper |
+| credentials, figures, tunnel, vm-qemu, storage-local, guest-dhcp | `renew-<service>` | The service's Felix client (`client.pem`) | `felix-broker` | `credentials/<service>/token.jwt` (`FELIX_AUTH_TOKEN_FILE`) | `credentials/<service>/refresh.jwt` | The helper |
+| credentials, a second pair | `renew-credentials` | The same | `felix-controlplane` | `credentials/credentials/control.jwt` | `credentials/credentials/control-refresh.jwt` | The helper |
 
 The control plane holds no Felix principal and gets no token. The
 renewal design already says the broker's helper connects to the issuer
@@ -62,9 +63,16 @@ anything. A broker and felixd refresh well before `exp`, so a token 10
 minutes past `exp` with an unchanged refresh file means the service tried
 and failed (the chain ended, was revoked, or the files were lost).
 
+## The service with two pairs
+
+`nl-credentials` reads the tenant's rules at the control plane on its own machine
+([credentials.md](credentials.md#which-machines-are-core)). Felix ties a refresh token to
+one audience and answers 400 to a refresh for another, so one chain can't serve both. Its
+helper keeps two, each by the rules below. An assertion buys either.
+
 ## The services that don't refresh
 
-`nl-credentials`, `nl-figures`, `nl-tunnel` and the two drivers read their token file each time
+`nl-credentials`, `nl-figures`, `nl-tunnel`, `nl-guest-dhcp` and the two drivers read their token file each time
 Felix asks them for a token, and do no more. Their helper is the only one that
 spends the refresh token. At its check each minute it:
 
@@ -138,7 +146,7 @@ Added to the renewal design's [Privileges](renew.md#privileges):
 
 | | |
 |---|---|
-| Landlock write | The two token files are in `$DATA/credentials/<service>`, which it already writes |
+| Landlock write | The token files are in `$DATA/credentials/<service>`, which it already writes |
 | Network | TCP to the control plane's API port (8443), beside the issuer's 7443 |
 | Seccomp | No new calls: the exchange is the same TLS client as Assert |
 

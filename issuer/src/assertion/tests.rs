@@ -249,6 +249,10 @@ fn a_machine_s_drivers_are_also_in_the_group_that_may_claim_it() {
             Kind::StorageReplicatedClient,
             r#"["storage-replicated","storage-replicated-node-w1"]"#,
         ),
+        (
+            Kind::StorageBoxClient,
+            r#"["storage-box","storage-box-node-w1"]"#,
+        ),
         (Kind::GuestDhcpClient, r#"["guest-dhcp"]"#),
         (
             Kind::VmConsoleClient,

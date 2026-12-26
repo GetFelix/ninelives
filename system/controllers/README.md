@@ -24,7 +24,7 @@ They aren't deployed yet. Their specs, in the namespace `system`, under the ids 
 
 | | `ipam` | `vm-placement` | `volume-copies` | `vm-ha` | `images` | `tunnel` | `apps` |
 |---|---|---|---|---|---|---|---|
-| Inputs | `wl.admission.out`, `wl.vm-placement.out`, `wl.vm-ha.out` | `wl.admission.out`, `wl.ipam.out`, `wl.images.out`, `obs.vm-qemu`, `obs.storage-local`, `wl.volume-copies.out`, `wl.vm-ha.out` | `wl.admission.out`, `wl.vm-placement.out`, `wl.vm-ha.out`, `obs.storage-replicated` | `wl.vm-placement.out`, `wl.volume-copies.out`, `wl.ipam.out`, `obs.vm-qemu` | `wl.admission.out` | `inputs.tunnel` | `wl.admission.out` |
+| Inputs | `wl.admission.out`, `wl.vm-placement.out`, `wl.vm-ha.out` | `wl.admission.out`, `wl.ipam.out`, `wl.images.out`, `obs.vm-qemu`, `obs.storage-local`, `obs.storage-box`, `wl.volume-copies.out`, `wl.vm-ha.out` | `wl.admission.out`, `wl.vm-placement.out`, `wl.vm-ha.out`, `obs.storage-replicated` | `wl.vm-placement.out`, `wl.volume-copies.out`, `wl.ipam.out`, `obs.vm-qemu` | `wl.admission.out` | `inputs.tunnel` | `wl.admission.out` |
 | Settings | `lease-seconds`, the responders' lease time; `lan-guests`, the ranges for VMs on the machines' own network, if there are any | `issuer`, as the issuer's assertions name it | `issuer`, too | `issuer`, too | `quota-gib`, the bucket space of each namespace's images, 1024 if it isn't given | `issuer`, as for `vm-placement` | none |
 | Effects | none | none | none | none | none | none | `ninelives:app/ask@0.1.0`, `ninelives:app/look@0.1.0`, `felixd:time/alarm@0.1.0` |
 | View | `out` | `desired` | `desired` | `out` | `out` | `out` | `update` |
@@ -47,9 +47,7 @@ driver's report only from the machine's own backup driver, so the brokers have t
 publishers for it too.
 
 A workload waits for each of its inputs, so `ipam` and `vm-placement` run only where
-`volume-copies` and `vm-ha` do too, and `fx cluster init` starts them all. It leaves out
-`obs.storage-box`, which `vm-placement` reads once machines run `nl-storage-box`: before
-that no machine takes a volume on a storage box.
+`volume-copies` and `vm-ha` do too, and `fx cluster init` starts them all.
 
 `tunnel`'s input is written by the machines and not by admission, so felixd's own admission
 takes it. `fx cluster init` makes that stream before it starts the program.

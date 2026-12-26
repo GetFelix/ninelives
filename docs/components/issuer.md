@@ -261,7 +261,11 @@ Decided, for the issuer's side:
   `role:ninelives.broker` (`node.view`) and `role:ninelives.operator`
   (`tenant.manage`, `node.view`, `node.manage`, and since 2026-12-25
   `rbac.policy.manage` and `rbac.assignment.manage`, for node grants after
-  formation: [formation](formation.md#a-storage-machine-joined-after-formation)).
+  formation: [formation](formation.md#a-storage-machine-joined-after-formation)),
+  and `role:ninelives.felixd-system` (`node.view`, so that felixd reads
+  Felix 0.8.1's feed of revoked principals and admission stops their
+  programs; it can go once a Felix with each tenant's own feed is in the
+  image).
   Each of the machine's own services has a role too, with all it does and
   nothing else ([formation](formation.md#the-cluster-tenant)).
 

@@ -46,6 +46,7 @@ const EXPECTED: &str = concat!(
     r#""initial_admin_principals":["group:issuer.lab.example#operators"],"#,
     r#""policies":["#,
     r#"{"subject":"role:ninelives.broker","object":"cluster:*","action":"node.view"},"#,
+    r#"{"subject":"role:ninelives.felixd-system","object":"cluster:*","action":"node.view"},"#,
     r#"{"subject":"role:ninelives.operator","object":"cluster:*","action":"tenant.manage"},"#,
     r#"{"subject":"role:ninelives.operator","object":"cluster:*","action":"node.view"},"#,
     r#"{"subject":"role:ninelives.operator","object":"cluster:*","action":"node.manage"},"#,
@@ -279,6 +280,18 @@ fn only_operators_may_write_rules_or_groupings() {
         ]
     );
     assert!(seed.contains(r#""initial_admin_principals":["group:issuer.lab.example#operators"]"#));
+
+    // felixd's system service reads the cluster's feed of revoked principals
+    // (L16), with node.view over cluster:* and no other cluster-scope rule.
+    let felixd_system = held(&rules, &groupings, &group("felixd-system"));
+    assert!(felixd_system.contains(&cluster("node.view")));
+    assert_eq!(
+        felixd_system
+            .iter()
+            .filter(|(_, object)| object == "cluster:*")
+            .count(),
+        1
+    );
 
     // A machine's groups: a broker reads the catalog, a founder's node
     // manages that node alone, felixd's role has no rule until `felixd init`.

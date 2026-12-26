@@ -48,12 +48,10 @@ fn facts(says: &Says) -> Vec<(&'static str, String)> {
     facts
 }
 
-/// The virtual machines last seen on `id`. What is said of one ends with its
-/// host (`names/read.rs`).
+/// The virtual machines last seen on `id`.
 fn vms_on(id: &str, vms: &[Thing]) -> Vec<Thing> {
-    let on = format!(" on {id}");
     vms.iter()
-        .filter(|vm| !vm.id.is_empty() && vm.says.ends_with(&on))
+        .filter(|vm| !vm.id.is_empty() && vm.host.as_deref() == Some(id))
         .cloned()
         .collect()
 }
@@ -231,16 +229,17 @@ mod tests {
 
     #[test]
     fn a_machine_lists_only_the_vms_seen_on_it() {
-        let vm = |id: &str, says: &str| Thing {
+        let vm = |id: &str, host: Option<&str>| Thing {
             id: id.to_string(),
-            says: says.to_string(),
+            says: "running on worker-1".to_string(),
             dot: "ok",
+            host: host.map(str::to_string),
         };
         let all = [
-            vm("a", "running on worker-1"),
-            vm("b", "running on worker-11"),
-            vm("c", "wanted on, not seen yet"),
-            vm("", ""),
+            vm("a", Some("worker-1")),
+            vm("b", Some("worker-11")),
+            vm("c", None),
+            vm("", None),
         ];
         let on: Vec<String> = vms_on("worker-1", &all).into_iter().map(|v| v.id).collect();
         assert_eq!(on, ["a"]);

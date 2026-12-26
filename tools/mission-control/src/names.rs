@@ -62,6 +62,8 @@ pub(crate) struct Thing {
     pub(crate) says: String,
     /// The class of its dot: `ok`, `warn`, `bad` or `dim`.
     pub(crate) dot: &'static str,
+    /// The machine it was last seen on, for a virtual machine.
+    pub(crate) host: Option<String>,
 }
 
 /// What is known now. `None` was not read.

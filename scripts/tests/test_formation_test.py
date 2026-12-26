@@ -142,6 +142,10 @@ class TheImages(unittest.TestCase):
         self.assertIn(f"udp/{ft.CLIENT_PORT}", self.services["broker-storage"]["listen"])
         self.assertTrue(self.services["control-plane"]["env"]["FELIX_CONTROLPLANE_BIND"].endswith(f":{ft.API_PORT}"))
 
+    def test_what_a_broker_answered_is_on_disk(self):
+        for name in ("broker", "broker-storage"):
+            self.assertEqual(self.services[name]["env"]["FELIX_DURABLE_FSYNC_MODE"], "on_commit", name)
+
     def test_the_join_takes_every_env_name_the_issuer_sends(self):
         join = self.services["join"]["exec"]
         names = join[join.index("--join-env") + 1].split(",")

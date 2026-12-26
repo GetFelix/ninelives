@@ -8,9 +8,10 @@
 //! also in felixd's `views` cache; it is folded from the stream here, as
 //! [`crate::volumes`] folds `vm-placement`'s, so a record can be named by
 //! its offset and `fx why` can start there. [`Networks`] folds the last
-//! [`SCAN`] records.
+//! [`SCAN`] records, and folds on from where it stopped when asked again, as
+//! [`crate::follow`] does at each look.
 //!
-//! fx's `/net` reads through here, and so can mission control.
+//! fx's `/net` and mission control read through here.
 
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
@@ -232,6 +233,8 @@ pub struct Networks {
     pub next: u64,
     /// Whether every record from the stream's first was folded.
     pub whole: bool,
+    /// Whether the stream has been read once.
+    begun: bool,
 }
 
 impl Networks {
@@ -239,32 +242,66 @@ impl Networks {
     /// records, read in `control`, the controller's namespace.
     pub async fn read<C: Log>(control: &C) -> Result<Networks, ReadError> {
         let stream = StreamRef::named(&stream());
+        let tail = walk::known_tail(control, &stream).await?;
         let mut networks = Networks::default();
-        let Some(tail) = walk::known_tail(control, &stream).await? else {
-            // The controller has written nothing yet.
-            networks.whole = true;
-            return Ok(networks);
+        networks.fold_to(control, &stream, tail).await?;
+        Ok(networks)
+    }
+
+    /// Folds the records written since the last read, as
+    /// [`crate::volumes::Volumes::more`] does: a stream that is shorter than
+    /// what was folded was made again and is folded anew, and one that Felix
+    /// does not serve is asked for once.
+    pub async fn more<C: Log>(&mut self, control: &C) -> Result<(), ReadError> {
+        let stream = StreamRef::named(&stream());
+        let tail = match control.tail(&stream).await {
+            Ok(tail) => Some(tail),
+            Err(ReadError::NoStream | ReadError::Unassigned) => None,
+            Err(e) => return Err(e),
         };
-        networks.from = tail.saturating_sub(SCAN);
-        networks.next = networks.from;
-        networks.whole = networks.from == 0;
-        while networks.next < tail {
-            let end = networks.next.saturating_add(PAGE).min(tail);
-            match walk::read(control, &stream, networks.next, end).await {
-                Ok(records) => records.iter().for_each(|r| networks.fold(r)),
-                Err(ReadError::Trimmed { oldest }) if oldest > networks.next => {
-                    if networks.next == networks.from {
-                        networks.from = oldest;
+        self.fold_to(control, &stream, tail).await
+    }
+
+    async fn fold_to<C: Log>(
+        &mut self,
+        control: &C,
+        stream: &StreamRef,
+        tail: Option<u64>,
+    ) -> Result<(), ReadError> {
+        let Some(tail) = tail else {
+            // The controller has written nothing yet, or no broker serves its
+            // stream for now: what was folded stays.
+            if !self.begun {
+                self.whole = true;
+            }
+            return Ok(());
+        };
+        if self.begun && tail < self.next {
+            *self = Networks::default();
+        }
+        if !self.begun {
+            self.from = tail.saturating_sub(SCAN);
+            self.next = self.from;
+            self.whole = self.from == 0;
+            self.begun = true;
+        }
+        while self.next < tail {
+            let end = self.next.saturating_add(PAGE).min(tail);
+            match walk::read(control, stream, self.next, end).await {
+                Ok(records) => records.iter().for_each(|r| self.fold(r)),
+                Err(ReadError::Trimmed { oldest }) if oldest > self.next => {
+                    if self.next == self.from {
+                        self.from = oldest;
                     }
-                    networks.whole = false;
-                    networks.next = oldest;
+                    self.whole = false;
+                    self.next = oldest;
                     continue;
                 }
                 Err(e) => return Err(e),
             }
-            networks.next = end;
+            self.next = end;
         }
-        Ok(networks)
+        Ok(())
     }
 
     fn fold(&mut self, record: &Rec) {

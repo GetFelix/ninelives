@@ -194,6 +194,31 @@ fn every_volume_is_its_latest_record() {
 }
 
 #[test]
+fn a_vms_latest_record_is_folded_beside_the_volumes() {
+    let vm =
+        |step, name: &str, value: &str| out(step, "out", &format!("vm/{name}"), value.as_bytes());
+    let mut log = placement();
+    let read = run(Volumes::read(&log)).unwrap();
+    // The one there has a record that says nothing.
+    assert_eq!(read.vms["db"].at, 4);
+    assert_eq!(read.vms["db"].value, Err("no host".to_owned()));
+    let web = r#"{"format":1,"host":"pve-2","made":9,"owner":"ann","refused":"its disk web-disk0: no room"}"#;
+    log.put(STREAM, 12, vm(15, "web", web));
+    log.put(STREAM, 13, vm(16, "db", ""));
+    log.put(STREAM, 14, out(16, "out", "nics/web", b"{}"));
+    let mut read = read;
+    run(read.more(&log)).unwrap();
+    assert_eq!(read.vms.keys().collect::<Vec<_>>(), ["web"]);
+    let placed = Placed {
+        host: "pve-2".to_owned(),
+        owner: "ann".to_owned(),
+        made: 9,
+        refused: Some("its disk web-disk0: no room".to_owned()),
+    };
+    assert_eq!(read.vms["web"].value, Ok(placed));
+}
+
+#[test]
 fn reading_again_folds_only_what_is_new() {
     let mut log = placement();
     let mut volumes = run(Volumes::read(&log)).unwrap();

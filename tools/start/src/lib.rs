@@ -5,6 +5,7 @@
 //! - [`reads()`]: the part of it that is about the age of the cluster's felixd,
 //!   for a workload that is no entry.
 //! - [`stop()`](stop::stop): stops a workload.
+//! - [`run`](mod@run): runs a module of one's own, as `fx run`.
 //! - [`library`]: the entries of the cluster's own library.
 //! - [`ask()`]: one request on `sys.intake`, and what admission answered.
 //! - [`writes`]: the two things this crate can write, and nothing else (I13
@@ -19,6 +20,7 @@
 mod ask;
 pub mod library;
 mod ready;
+pub mod run;
 mod start;
 pub mod stop;
 pub mod writes;

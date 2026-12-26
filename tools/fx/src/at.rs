@@ -30,7 +30,7 @@ use ninelives_reader::walk::{self, Log, ReadError, Rec};
 /// The felixd release whose felixd-core and felixd-runtime fx links, by its
 /// tag (Cargo.toml). A test checks it against Cargo.lock and against the
 /// releases fx decodes records of.
-pub(crate) const LINKED: &str = "0.2.0-preview.5";
+pub(crate) const LINKED: &str = ninelives_start::run::LINKED;
 
 /// Where a replay stops.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

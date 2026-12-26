@@ -1099,6 +1099,7 @@ dependencies = [
  "anyhow",
  "felix-client",
  "felixd-core",
+ "felixd-runtime",
  "ninelives-reader",
  "nl-library",
  "serde_json",

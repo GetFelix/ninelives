@@ -86,6 +86,16 @@ PAGES = [
     ("/why?:from", "/why", "why"),
     ("/why?:from", "/why?from=/proc/temp-stats@20511", "why-record"),
     ("/run", "/run", "run"),
+    # The form that runs one's own module, and what becomes of it (src/run.rs).
+    ("/run", "/run?state=run-looking", "run-looking-own"),
+    ("/run", "/run?state=run-ready", "run-checked-own"),
+    ("/run", "/run?state=run-missing", "run-missing-own"),
+    ("/run", "/run?state=run-failed", "run-failed-own"),
+    ("/run", "/run?state=run-asking", "run-asking-own"),
+    ("/run", "/run?state=run-refused", "run-refused-own"),
+    ("/run", "/run?state=run-maybe", "run-maybe-own"),
+    ("/run", "/run?state=run-denied", "run-denied-own"),
+    ("/run", "/run?state=run-accepted", "run-accepted-own"),
     ("/run/:noun", "/run/vm", "run-vm"),
     ("/activity", "/activity", "activity"),
     ("/stats", "/stats", "stats"),
@@ -461,6 +471,9 @@ def state_problems(address: str, text: str, moment: str) -> list[str]:
     _, asked, state = re.split(r"([?&]state=|$)", address, maxsplit=1)
     # The first screen is not a view of a cluster.
     if not asked or state == "connect":
+        return []
+    # The Run form's states are drawn over the whole sample (src/run.rs).
+    if state.startswith("run-"):
         return []
     # How a start stands, on a cluster that answers (src/start.rs).
     if state.startswith("start-"):

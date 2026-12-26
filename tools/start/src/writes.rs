@@ -214,6 +214,7 @@ mod tests {
                 "lib.rs",
                 "library.rs",
                 "ready.rs",
+                "run.rs",
                 "start.rs",
                 "stop.rs"
             ]

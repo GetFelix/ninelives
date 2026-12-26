@@ -3440,7 +3440,8 @@ jobs:
           cargo install wasm-tools --locked --version "$wasm_tools" --root "$RUNNER_TEMP/tools/wasm-tools"
           (cd system/admission && cargo build --release --locked --target wasm32-unknown-unknown)
           (cd system/controllers && cargo build --release --locked --target wasm32-unknown-unknown \
-            -p nl-ipam-workload -p nl-vm-placement-workload -p nl-images-workload -p nl-tunnel-workload)
+            -p nl-ipam-workload -p nl-vm-placement-workload -p nl-images-workload -p nl-tunnel-workload \
+            -p nl-volume-copies-workload -p nl-vm-ha-workload)
           mkdir -p "$RUNNER_TEMP/tools/out/programs"
           wrap() {
             "$RUNNER_TEMP/tools/wasm-tools/bin/wasm-tools" component new \
@@ -3451,6 +3452,8 @@ jobs:
           wrap controllers nl_vm_placement_workload vm-placement
           wrap controllers nl_images_workload images
           wrap controllers nl_tunnel_workload tunnel
+          wrap controllers nl_volume_copies_workload volume-copies
+          wrap controllers nl_vm_ha_workload vm-ha
       - name: Gather
         run: |
           cp tools/fx/target/release/fx "$RUNNER_TEMP/tools/out/fx"

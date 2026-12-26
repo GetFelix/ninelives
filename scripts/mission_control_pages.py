@@ -561,6 +561,20 @@ return [r.left + r.width / 2, r.top + r.height / 2];
 """
 
 
+# Scrolls down, and says whether anything did.
+DOWN = """
+document.querySelector('main').scrollTop = 300;
+window.scrollTo(0, 300);
+return document.querySelector('main').scrollTop > 0 || window.scrollY > 0;
+"""
+AT_TOP = "document.querySelector('main').scrollTop === 0 && window.scrollY === 0;"
+ENTRY = """
+const entry = [...document.querySelectorAll('.nav a')].find((a) => a.textContent.trim() === arguments[0]);
+if (entry) entry.click();
+return !!entry;
+"""
+
+
 def drawer(browser: Browser, base: str, out: pathlib.Path) -> dict:
     """Opens the drawer on a phone, where every entry has to be in view."""
     width, height = SIZES[-1]
@@ -644,6 +658,15 @@ def use(browser: Browser, base: str, out: pathlib.Path) -> dict:
     expect("/workloads goes to Programs, in the state it asks for",
            browser.until(READY) and browser.until(OPEN, "Programs", "/programs", "")
            and not browser.run("return document.querySelector('.console').textContent.includes('14:05:00');"))
+
+    # A wide window scrolls the page, and a phone the whole console.
+    for size in (SIZES[0], SIZES[-1]):
+        browser.size(*size)
+        browser.call("POST", "/url", {"url": base + "/programs"})
+        expect(f"Programs opens and scrolls at {size[0]}", browser.until(READY) and browser.until(DOWN, seconds=5))
+        expect(f"another page opens at its top at {size[0]}", browser.run(ENTRY, "Library")
+               and browser.until("return location.pathname === '/library' && " + AT_TOP, seconds=5))
+    browser.size(width, height)
 
     saved = out / "saved"
     shutil.rmtree(saved, ignore_errors=True)  # an earlier run's file would pass for this one's

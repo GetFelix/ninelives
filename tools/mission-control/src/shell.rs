@@ -263,6 +263,22 @@ pub(crate) fn Shell() -> Element {
     let opened = use_signal(String::new);
     use_context_provider(|| Opened(opened));
     let mut page = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    let mut console = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    // Another page opens at its top, not as far down as the last one was. Wide
+    // windows scroll the page, and a phone scrolls the whole console.
+    use_effect(use_reactive((&nav::path(&route),), move |_| {
+        spawn(async move {
+            let (page, console) = (page.peek().clone(), console.peek().clone());
+            // Failing to scroll leaves the page where it was.
+            if let Some(page) = page {
+                let top = dioxus::html::geometry::PixelsVector2D::zero();
+                let _ = page.scroll(top, ScrollBehavior::Instant).await;
+            }
+            if let Some(console) = console {
+                let _ = console.scroll_to(ScrollBehavior::Instant).await;
+            }
+        });
+    }));
 
     // Keys: [ and ] step the timeline, L goes back to live, Ctrl K jumps to
     // the search box. They work wherever focus is, except while typing.
@@ -483,6 +499,7 @@ pub(crate) fn Shell() -> Element {
     rsx! {
         div {
             class: "console",
+            onmounted: move |e| console.set(Some(e.data())),
             "data-tree": if tree_open() { "open" } else { "closed" },
             "data-strip": match strip() {
                 Strip::Auto => "auto",

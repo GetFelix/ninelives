@@ -251,13 +251,13 @@ Each kind names its control namespace (`Kind::control` in the reader's
 the same connection, as the same principal, reading only.
 
 *Why.* 0019 lets only core machines' `system` agents write in `system`, and
-gives a driver on any machine nothing there but `stream.subscribe` on the
-outputs it acts on. A driver therefore cannot hold claims or write
+gives a driver on any machine nothing there but to read the outputs it acts on
+and to report to its plugin's stream. A driver therefore cannot hold claims or write
 `observed` in `system`; it does both where its machine's felixd agent is a
-node, which is the namespace connected to, as `driver-host`'s single
-`namespace` setting does today. What is wanted is the other way round: only
+node, which is the namespace connected to (`driver-host`'s `namespace`
+setting; `control` is the other). What is wanted is the other way round: only
 `vm-placement` writes it, and 0019 places it in `system` because its inputs,
-`inputs.facts` and `inputs.<plugin>`, are only written there. Reading a
+admission's decisions and `obs.<plugin>`, are only written there. Reading a
 spec in the namespace connected to would show what any machine's felixd
 agent, a node there, can write as if `vm-placement` had decided it (0019's
 T84), so a `desired` entry put in that namespace has no path.
@@ -376,17 +376,16 @@ The rest of #505, and why each waits:
 - **Nothing writes `desired` yet.** `vm-placement`'s workload and the
   projector that puts its `desired` outputs in `desired` are not built
   (vm-placement.md, "Not yet"), so on a cluster today `/vm` and `/vol` are
-  empty. `driver-host` reads `desired` in its one `namespace` setting, the
-  namespace it claims in; 0019 has drivers read vm-placement's decisions in
-  `system`, so the driver service needs a second namespace for that read
-  when it is built.
+  empty. The drivers don't read that cache: they read `vm-placement`'s view
+  in `system`, where they write their events too, and these paths have to move
+  there with them.
 - **storage-replicated's volumes** (0022) join `/vol` through vm-placement's
   record of each volume, which would then name the plugin that holds its
   copies; `state`, `spec` and `log` would follow that plugin's keys.
 - **`/net`'s records** are written by the address controller's workload
-  ([#331](https://github.com/GetFelix/ninelives/issues/331)), which is in
-  review: `network/<name>` and `lease/<vm>/<card>` outputs on `wl.ipam.out`
-  in `system`. A network is not a driver resource: no `desired` key, no
+  ([#331](https://github.com/GetFelix/ninelives/issues/331)):
+  `network/<name>` and `lease/<vm>/<card>` outputs on `wl.ipam.out` in
+  `system`. A network is not a driver resource: no `desired` key, no
   driver. `fx at` is not built for `/net`.
 - **Nothing writes `/lib`'s or `/app`'s records yet.** The `library`
   program that keeps the view needs felixd's settings and typed requests

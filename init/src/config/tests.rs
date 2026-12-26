@@ -255,6 +255,85 @@ fn nl_tpm_signs_for_exactly_the_renewal_helpers() {
 
 /// The network service's two halves (network.md): the applier, and the
 /// parser answering it alone.
+/// Two services with directories of their own: one in `/run` that a
+/// group may enter, one on the volumes partition.
+pub(crate) const DIR_SERVICES: &str = r#"
+[[service]]
+name = "bridge"
+roles = ["worker"]
+phase = 3
+kind = "long-running"
+exec = ["/usr/lib/ninelives/nl-net-bridge"]
+uid = 950
+gid = 950
+seccomp = "/usr/lib/ninelives/seccomp/net-bridge.bpf"
+landlock = { write = ["/run/ninelives/bridge"] }
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
+run_dir = { mode = 0o750, gid = 951 }
+
+[[service]]
+name = "store"
+roles = ["worker"]
+phase = 3
+kind = "long-running"
+exec = ["/usr/lib/ninelives/nl-storage-local"]
+uid = 952
+gid = 952
+seccomp = "/usr/lib/ninelives/seccomp/storage-local.bpf"
+landlock = { write = ["/var/lib/ninelives-volumes/store"] }
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
+volumes_dir = true
+"#;
+
+fn plus(extra: &str) -> Result<Config, Problems> {
+    load(format!("{VALID}{extra}").as_bytes())
+}
+
+#[test]
+fn a_services_own_directories() {
+    let c = plus(DIR_SERVICES).unwrap_or_else(|p| panic!("{p:#?}"));
+    let bridge = c.services.iter().find(|s| s.name == "bridge").unwrap();
+    assert_eq!(
+        bridge.run_dir,
+        Some(RunDir {
+            mode: 0o750,
+            gid: 951
+        })
+    );
+    assert!(!bridge.volumes_dir);
+    let store = c.services.iter().find(|s| s.name == "store").unwrap();
+    assert_eq!(store.run_dir, None);
+    assert!(store.volumes_dir);
+}
+
+#[test]
+fn a_run_dir_is_held_to_its_modes_groups_and_names() {
+    for (from, to, why) in [
+        ("mode = 0o750", "mode = 0o777", "run_dir.mode"),
+        ("mode = 0o750", "mode = 0o2750", "run_dir.mode"),
+        ("gid = 951", "gid = 0", "run_dir.gid"),
+        ("gid = 951", "gid = 901", "run_dir.gid"),
+        (
+            "name = \"bridge\"",
+            "name = \"network\"",
+            "the init's own for this name",
+        ),
+    ] {
+        let text = DIR_SERVICES.replacen(from, to, 1);
+        let problems = plus(&text).expect_err(to);
+        assert!(
+            problems.0.iter().any(|p| p.contains(why)),
+            "{to}: {problems:#?}"
+        );
+    }
+    let text = DIR_SERVICES.replacen("mode = 0o750, ", "", 1);
+    assert!(plus(&text).is_err());
+    let text = DIR_SERVICES.replacen("gid = 951 }", "gid = 951, path = \"/x\" }", 1);
+    assert!(plus(&text).is_err());
+}
+
 pub(crate) const NETWORK_SERVICES: &str = r#"
 [[service]]
 name = "network"

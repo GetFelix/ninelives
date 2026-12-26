@@ -515,7 +515,9 @@ impl Grouping {
 /// A worker's two drivers need the same for what is their machine's alone:
 /// their claim on it, in felixd's caches for that. By that claim felixd takes
 /// a driver's word for a machine, so no machine may hold another's. A driver
-/// writes what it does to a stream of its own, too, which it may not make.
+/// writes what it does to a stream of its own, too, which it may not make. So
+/// does `nl-vm-console` need the streams of its own VMs' consoles: what people
+/// type there is for the machine that runs the VM.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NodeGrant {
     /// Over one node or one machine's claim, all for the grouping's role.
@@ -577,6 +579,32 @@ impl NodeGrant {
         })
     }
 
+    /// `nl-vm-console` on `node`, in the issuer's group for the two.
+    fn console(iss: &str, tenant: &str, node: &str) -> NodeGrant {
+        let role = format!("role:{CONSOLE}-node-{node}");
+        let own = format!("stream:{tenant}/{CONSOLES}/plg.vm.console.{node}");
+        let rule = |stream: &str, action: &str| Policy {
+            subject: role.clone(),
+            object: format!("{own}.{stream}"),
+            action: action.to_owned(),
+        };
+        NodeGrant {
+            rules: vec![
+                // A VM's name has no dot, and neither has a machine's.
+                rule("*.in", "stream.subscribe"),
+                rule("*.out", "stream.publish"),
+                rule("sessions", "stream.publish"),
+                rule("sessions", "stream.subscribe"),
+            ],
+            grouping: Grouping {
+                user: format!("group:{iss}#{CONSOLE}-node-{node}"),
+                role,
+            },
+            // It makes its VMs' streams itself, by the seed's rule.
+            log: None,
+        }
+    }
+
     /// What a machine of `role` needs before its token is made. `tenant` is
     /// `None` when no control plane was named, and stands as `<tenant>` in
     /// what is shown then.
@@ -588,10 +616,13 @@ impl NodeGrant {
     ) -> Result<Vec<NodeGrant>, String> {
         match role {
             Role::Core | Role::Storage => Ok(vec![NodeGrant::new(iss, node)]),
-            Role::Worker => DRIVERS
-                .iter()
-                .map(|plugin| NodeGrant::driver(iss, tenant.unwrap_or("<tenant>"), node, plugin))
-                .collect(),
+            Role::Worker => {
+                let tenant = tenant.unwrap_or("<tenant>");
+                let drivers = DRIVERS.iter();
+                let drivers = drivers.map(|plugin| NodeGrant::driver(iss, tenant, node, plugin));
+                let console = Ok(NodeGrant::console(iss, tenant, node));
+                drivers.chain([console]).collect()
+            }
         }
     }
 
@@ -618,6 +649,10 @@ impl NodeGrant {
 /// The plugins with a driver on every worker, each a service of its own
 /// (issuer.md, "Assertions").
 pub(crate) const DRIVERS: [&str; 2] = ["vm-qemu", "storage-local"];
+/// The service that carries the consoles of a worker's VMs, and the namespace
+/// that their streams are in (vm-console.md).
+const CONSOLE: &str = "vm-console";
+const CONSOLES: &str = "system-consoles";
 /// The namespace that a machine's felixd is a node of, which NineLives leaves
 /// at felixd's own (felixd-contract.md).
 const FELIXD_NAMESPACE: &str = "default";

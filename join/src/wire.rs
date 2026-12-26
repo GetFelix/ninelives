@@ -92,7 +92,7 @@ pub const MAX_CIPHERTEXT: usize = 4096;
 pub const MAX_FETCHED: usize = 4096;
 /// The longest bootstrap seed an Issued carries: JSON of a few names, two
 /// public keys and one grant per founding member.
-pub const MAX_SEED: usize = 16 * 1024;
+pub const MAX_SEED: usize = 24 * 1024;
 
 const TYPE_HELLO: u8 = 1;
 const TYPE_JOIN: u8 = 2;
@@ -159,11 +159,17 @@ pub enum Kind {
     /// How a core machine's felixd for the system programs reaches Felix
     /// (0019).
     FelixdSystemClient,
+    /// How the service that hands a VM's console over reaches Felix.
+    VmConsoleClient,
+    /// How the service that signs links to the images' bucket reaches Felix.
+    LinksClient,
+    /// How the service that does the steps of an app's update reaches Felix.
+    AppsClient,
 }
 
 impl Kind {
     /// Every kind, in wire order.
-    pub const ALL: [Kind; 15] = [
+    pub const ALL: [Kind; 18] = [
         Kind::FelixdClient,
         Kind::BrokerTls,
         Kind::BrokerInternal,
@@ -179,6 +185,9 @@ impl Kind {
         Kind::StorageLocalClient,
         Kind::GuestDhcpClient,
         Kind::FelixdSystemClient,
+        Kind::VmConsoleClient,
+        Kind::LinksClient,
+        Kind::AppsClient,
     ];
 
     /// The kind with this wire value.
@@ -206,6 +215,9 @@ impl Kind {
             Kind::StorageLocalClient => 13,
             Kind::GuestDhcpClient => 14,
             Kind::FelixdSystemClient => 15,
+            Kind::VmConsoleClient => 16,
+            Kind::LinksClient => 17,
+            Kind::AppsClient => 18,
         }
     }
 }

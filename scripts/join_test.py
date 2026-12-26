@@ -93,13 +93,19 @@ KIND_FILES = {
     "tunnel-client": ("tunnel", "client"),
     "vm-qemu-client": ("vm-qemu", "client"),
     "storage-local-client": ("storage-local", "client"),
+    "guest-dhcp-client": ("guest-dhcp", "client"),
+    "felixd-system-client": ("felixd-system", "client"),
+    "vm-console-client": ("vm-console", "client"),
+    "links-client": ("links", "client"),
+    "apps-client": ("apps", "client"),
 }
 ROLE_KINDS = {
     "core": tuple(k for k in KIND_FILES if k not in
-                  ("storage-peer", "tunnel-client", "vm-qemu-client", "storage-local-client")),
-    "storage": ("felixd-client", "broker-tls", "broker-internal", "broker-cp-client", "figures-client"),
+                  ("storage-peer", "tunnel-client", "vm-qemu-client", "storage-local-client", "guest-dhcp-client",
+                   "vm-console-client", "links-client")),
+    "storage": ("felixd-client", "broker-tls", "broker-internal", "broker-cp-client", "figures-client", "links-client"),
     "worker": ("felixd-client", "storage-peer", "figures-client", "tunnel-client", "vm-qemu-client",
-               "storage-local-client"),
+               "storage-local-client", "guest-dhcp-client", "vm-console-client"),
 }
 # nl-issuer provision's and nl-join's exits (issuer/src/main.rs, join.md).
 TEMPORARY, PERMANENT = 75, 78
@@ -433,7 +439,7 @@ class Host:
         # The directories the init makes at boot step 5 (init.md), here
         # root's, since nothing else runs.
         for d in ("join", "trust", "credentials/felixd", "credentials/broker", "credentials/control-plane",
-                  "credentials/figures"):
+                  "credentials/figures", "credentials/links"):
             (self.machine_data / d).mkdir(parents=True, mode=0o755)
         with loop(config_file) as dev, (self.out / "join.log").open("wb") as o:
             cmd = with_fd3(dev, str(self.a.join_bin), "--data", str(self.machine_data), "--join-env", ",".join(sorted(JOIN_ENV)))

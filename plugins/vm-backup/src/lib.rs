@@ -12,6 +12,8 @@ pub mod controller;
 mod retention;
 pub mod workload;
 
+#[cfg(all(feature = "call", target_os = "linux"))]
+pub mod call;
 #[cfg(all(feature = "host", target_os = "linux"))]
 mod chunks;
 #[cfg(all(feature = "host", target_os = "linux"))]
@@ -27,9 +29,15 @@ pub mod links;
 #[cfg(all(feature = "host", target_os = "linux"))]
 pub mod repo;
 #[cfg(all(feature = "host", target_os = "linux"))]
+pub mod run;
+#[cfg(all(feature = "host", target_os = "linux"))]
 pub mod s3;
 #[cfg(all(feature = "host", target_os = "linux"))]
+pub mod serve;
+#[cfg(all(feature = "host", target_os = "linux"))]
 pub mod service;
+#[cfg(all(feature = "standin", target_os = "linux"))]
+pub mod standin;
 #[allow(unsafe_code)]
 #[cfg(all(feature = "host", target_os = "linux"))]
 pub mod sys;

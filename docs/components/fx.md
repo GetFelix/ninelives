@@ -1294,7 +1294,10 @@ Decided:
   `role:<plugin>-node-<id>`, and that role's grouping for
   `group:<iss>#<plugin>-node-<id>`. felixd takes a driver's word for the machine
   whose claim it holds, so this is what keeps one machine from speaking for
-  another. Every worker's token has it, also where the image runs no VMs: the
+  another. And for `nl-vm-console`, in the same way, the streams of its own VMs'
+  consoles in `system-consoles`: `stream.subscribe` over `plg.vm.console.<id>.*.in`,
+  `stream.publish` over `plg.vm.console.<id>.*.out`, and both over
+  `plg.vm.console.<id>.sessions`. Every worker's token has it, also where the image runs no VMs: the
   issuer doesn't know the image, and there the grant gives nobody anything.
   Before the grant fx makes each driver's action log, the stream
   `drv.<id>.<plugin>.actions` in `default`, where the driver writes what it

@@ -51,6 +51,7 @@ pub(crate) const PROGRAMS: [Program; 6] = [
             "wl.images.out",
             "obs.vm-qemu",
             "obs.storage-local",
+            "obs.storage-box",
             "wl.volume-copies.out",
             "wl.vm-ha.out",
         ],

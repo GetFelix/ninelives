@@ -100,6 +100,23 @@ connect = ["tcp/7443", "tcp/8443"]
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
 
+[[service]]
+name = "renew-storage-box"
+roles = ["worker"]
+phase = 3
+kind = "long-running"
+renews = "storage-box"
+on_launcher_loss = "reboot"
+exec = ["/usr/lib/ninelives/nl-renew", "storage-box", "--data", "/var/lib/ninelives"]
+uid = 1317
+gid = 1317
+join_env = ["FELIX_AUTH_TENANT", "FELIX_CONTROLPLANE_URL", "NINELIVES_ATTESTED", "NINELIVES_ISSUERS", "NINELIVES_ISSUER_NAME"]
+seccomp = "/usr/lib/ninelives/seccomp/renew.bpf"
+landlock = { read = ["/var/lib/ninelives/trust"], execute = ["/usr"], write = ["/var/lib/ninelives/credentials/storage-box"] }
+connect = ["tcp/7443", "tcp/8443"]
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
+
 # net-bridge's helper (net-bridge.md): the bridges, the VLANs, the tunnel's
 # port and each VM's taps, on its socket in /run/ninelives/net-bridge,
 # whose group lets in the VM driver, the responder and the tunnel's list; it
@@ -220,6 +237,51 @@ stop_timeout_s = 10
 rlimits = { nofile = 8192 }
 cgroup = { cpu_weight = 200, memory_min = "0", memory_low = "16M", memory_max = "512M", io_weight = 100, pids_max = 2048 }
 
+# storage-box's service (storage-box.md): the volumes on NFS and iSCSI boxes
+# that this machine has a VM on. It keeps nothing of them here. It reaches
+# boxes on any address, but at a few ports alone: iSCSI's 3260, and for NFS
+# the port mapper's 111, NFS' own 2049 and the three that a box's mount
+# service commonly has. It asks the core machines for a box's password.
+[[service]]
+name = "storage-box"
+roles = ["worker"]
+phase = 5
+kind = "long-running"
+exec = ["/usr/lib/ninelives/nl-storage-box", "--state", "/var/lib/ninelives/storage-box", "--vm-driver", "1319", "--attach", "/run/ninelives/storage-box/attach", "--disks", "/run/ninelives/storage-box/disks", "--trust", "/var/lib/ninelives/trust"]
+uid = 1317
+gid = 1317
+state_dir = "storage-box"
+quota = "64M"
+run_dir = { mode = 0o750, gid = 1318 }
+env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CA_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_AUTH_TOKEN_FILE = "/var/lib/ninelives/credentials/storage-box/token.jwt", FELIX_CLIENT_CERT_FILE = "/var/lib/ninelives/credentials/storage-box/client.pem", FELIX_CLIENT_KEY_FILE = "/var/lib/ninelives/credentials/storage-box/client.key" }
+join_env = ["FELIXD_NODE_ID", "FELIX_AUTH_TENANT", "FELIX_BROKERS", "FELIX_SERVER_NAME", "NINELIVES_INCARNATION"]
+brokers_file = "/var/lib/ninelives/credentials/storage-box/brokers"
+seccomp = "/usr/lib/ninelives/seccomp/storage-box.bpf"
+landlock = { execute = ["/usr/lib"], read = ["/etc/ld.so.cache", "/var/lib/ninelives/trust", "/var/lib/ninelives/credentials/storage-box"], write = ["/var/lib/ninelives/storage-box", "/run/ninelives/storage-box"] }
+connect = ["udp/5000", "tcp/111", "tcp/635", "tcp/892", "tcp/2049", "tcp/3260", "tcp/20048"]
+stop_timeout_s = 30
+rlimits = { nofile = 8192 }
+cgroup = { cpu_weight = 200, memory_min = "0", memory_low = "64M", memory_max = "1G", io_weight = 100, pids_max = 2048 }
+
+# A disk relay for it, as the one above is for storage-replicated. Each is a
+# program of its own, so a disk of the one is never in reach of the other.
+[[service]]
+name = "box-relay"
+roles = ["worker"]
+phase = 5
+kind = "long-running"
+exec = ["/usr/lib/ninelives/nl-disk-relay", "--vm-driver", "1304", "--attach", "/run/ninelives/box-relay/attach", "--disks", "/run/ninelives/box-relay/disks", "--service", "/run/ninelives/storage-box/attach"]
+uid = 1319
+gid = 1319
+groups = [1318]
+run_dir = { mode = 0o750, gid = 1320 }
+env = { RUST_LOG = "info" }
+seccomp = "/usr/lib/ninelives/seccomp/disk-relay.bpf"
+landlock = { execute = ["/usr/lib"], read = ["/etc/ld.so.cache"], write = ["/run/ninelives/box-relay"] }
+stop_timeout_s = 10
+rlimits = { nofile = 8192 }
+cgroup = { cpu_weight = 200, memory_min = "0", memory_low = "16M", memory_max = "512M", io_weight = 100, pids_max = 2048 }
+
 # The guest DHCP responder (guest-network.md): leases from vm-placement's
 # and ipam's views, served on one tap per VLAN that net-bridge makes it.
 [[service]]
@@ -276,7 +338,7 @@ kind = "long-running"
 exec = ["/usr/lib/ninelives/nl-vm-driver", "--state", "/var/lib/ninelives/vm-qemu", "--slots", "64", "--children", "/sys/fs/cgroup/ninelives/system/vm-qemu/children", "--run", "/run/ninelives/vm-qemu", "--storage", "/run/ninelives/storage-local/attach", "--taps", "/run/ninelives/net-bridge/taps"]
 uid = 1304
 gid = 1304
-groups = [1302, 1307, 1314]
+groups = [1302, 1307, 1314, 1320]
 state_dir = "vm-qemu"
 quota = "256M"
 run_dir = { mode = 0o700, gid = 1304 }

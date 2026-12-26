@@ -1500,8 +1500,8 @@ Decided:
   `cache.read` and `cache.write` over the claim on that machine, `<id>.<plugin>`
   in felixd's `driver-hosts` and `driver-host-epochs`, for
   `role:<service>-node-<id>`, and that role's grouping for
-  `group:<iss>#<service>-node-<id>`. The services are `vm-qemu`, `storage-local` and
-  `storage-replicated`, each the driver of the plugin of its name, and `storage-local` of
+  `group:<iss>#<service>-node-<id>`. The services are `vm-qemu`, `storage-local`,
+  `storage-replicated` and `storage-box`, each the driver of the plugin of its name, and `storage-local` of
   `vm-backup` too. felixd takes a driver's word for the machine
   whose claim it holds, so this is what keeps one machine from speaking for
   another. And for `nl-vm-console`, in the same way, the streams of its own VMs'
@@ -1587,8 +1587,8 @@ Decided:
   and felixd starts with an empty environment, so no `FELIX_*` variable of
   the person's changes where it connects or what it trusts. Tokens go as
   files, never on the command line. Of the grant flags only
-  `--grant-driver` is passed, for vm-qemu, storage-local, vm-backup and
-  storage-replicated, whose drivers run on every worker with VMs: never `--grant-trim` (threat model T28), and not `--grant-wide-publish`, which
+  `--grant-driver` is passed, for vm-qemu, storage-local, vm-backup,
+  storage-replicated and storage-box, whose drivers run on every worker with VMs: never `--grant-trim` (threat model T28), and not `--grant-wide-publish`, which
   waits on the lease key (threat model, worker). Its exit is fx's: 0, or
   exit 1 naming felixd's status.
 - **Which felixd and admission.** The operator gives both files, whose whole

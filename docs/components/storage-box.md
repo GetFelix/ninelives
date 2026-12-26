@@ -7,7 +7,9 @@ for a box that is away; and in
 [`plugins/storage-box-driver/`](../../plugins/storage-box-driver/): the service on a machine.
 The requests are `vm-placement`'s ([vm-placement.md](vm-placement.md#a-volume-on-a-storage-box)).
 `fx storage`, and `--storage` on a volume or a new disk, are in [fx.md](fx.md#fx-volume-and-fx-network).
-Not yet: the password, the VM driver's part, and the service's place in the image.
+A target's password comes from the core machines ([credentials.md](credentials.md#the-first-user-a-storage-box)).
+The VM driver opens such a disk through `nl-disk-relay`, and the compute image has the
+service.
 
 Many homes have a storage box, and many companies a SAN. A volume can live there instead
 of on one of our machines. Every machine that reaches the box can use it, so its VM isn't
@@ -114,6 +116,34 @@ A box can't tell an old holder from a new one, so two machines must never both w
 - **Later, for iSCSI:** a persistent reservation under the start's number, which makes the
   box itself refuse an older holder.
 
+## Who it is
+
+The service has a certificate and a Felix token of its own on each machine that runs VMs
+([join.md](join.md#certificates-per-role)). It may read `vm-placement`'s entries for
+volumes on boxes, say what is there on `obs.storage-box`, and ask for a password. It may
+claim its own machine and no other, by the grant that `fx issuer make-token worker` writes.
+
+It listens nowhere, not even on a Unix socket: a program that may call `listen` could open a
+port of its own on a TCP socket. The relay makes both ends of a connection and sends it one
+(`nl_storage_replicated::socket`).
+
+## Ports
+
+A machine reaches a box at these ports and no others:
+
+| Port | For |
+|---|---|
+| 3260 | iSCSI |
+| 111 | The port mapper, which says where the other two are |
+| 2049 | NFS |
+| 635, 892, 20048 | NFS' mount service |
+
+Landlock and the packet filter hold the service to ports and not to addresses, so the list
+is short on purpose: any port at all would leave a service that reads what boxes send free
+to reach every machine near it. Some boxes give the mount service another port at each
+start. Then the volume waits, and says which port the box has. Set it to one of the three
+there (`mountd-port` or "mountd bind port" on many).
+
 ## What to know
 
 - Everything goes in the clear. A network of its own between machines and box is worth it,
@@ -131,6 +161,7 @@ A box can't tell an old holder from a new one, so two machines must never both w
 | A disk under random reads, writes and flushes on a real NFS and a real iSCSI server that is killed every 0.7 s: every read is right, and the box's own disk at the end | CI, `tests/boxes.rs` |
 | A box that restarts at every point of every call and loses what it hadn't flushed; short and reordered answers; garbage | Unit |
 | A wrong password, no password, a target, disk or share that isn't there, a file that is gone or short | CI |
+| A password set, changed on the box and here, ended; a volume that went to another machine, whose old one asks | By hand with three core machines on a real broker; which version is used, and who may have it, in unit tests |
 | A volume made, written, moved to a VM on another machine and read there; the service killed; the box killed under a write | By hand on a real broker with two services; then qemu |
 | Random requests with every word between controller and machines read late: no volume is ever open on two machines | Unit, vm-placement's `never_two_machines_at_once` |
 | Two machines ask for one volume, also when the first is only cut off from the log | qemu |
@@ -140,8 +171,9 @@ A box can't tell an old holder from a new one, so two machines must never both w
 1. The protocols and the waiting disk. Built.
 2. The service: a volume made, grown and deleted by its entry, and offered to its VM. Built.
 3. `vm-placement` and admission: the requests, and where a VM may run. Built.
-4. The password from `nl-credentials`, then the place in the image.
-5. Backups to a share , with the same NFS client. Its folders and whole files
+4. The password from `nl-credentials`. Built.
+5. The VM driver's part and the place in the compute image. Built.
+6. Backups to a share, with the same NFS client. Its folders and whole files
    (`nfs::Share::folder`, `new_file`, `write_all`, `link`, `entries`, `clock`) are built:
    a backup repository's object is written under a name of its own, then given its real
    name by a hard link, which the box refuses if something has it, or by a rename over

@@ -71,7 +71,8 @@ class Profiles(unittest.TestCase):
         p = ic.load_profile("compute")
         self.assertEqual(p, {"profile": "compute", "kernel": "compute", "volumes": True, "arch": ["x86_64"],
                              "programs": ["nl-net-bridge", "nl-guest-dhcp", "nl-vm-driver", "nl-storage-local",
-                                          "nl-storage-replicated", "nl-disk-relay", "nl-backup", "nl-tunnel"]})
+                                          "nl-storage-replicated", "nl-disk-relay", "nl-storage-box",
+                                          "nl-backup", "nl-tunnel"]})
         self.assertTrue(ic.kernel_resolved("x86_64", p).exists())
         self.assertEqual(ic.kernel_resolved("x86_64", ic.BASE_PROFILE).name, "qemu-x86_64.config")
 
@@ -236,10 +237,19 @@ class ProfileLists(unittest.TestCase):
         def flag(name, flag):
             command = services[name]["exec"]
             return command[command.index(flag) + 1]
-        for name, peer in (("storage-local", "vm-qemu"), ("disk-relay", "vm-qemu"), ("storage-replicated", "disk-relay")):
+        for name, peer in (("storage-local", "vm-qemu"), ("disk-relay", "vm-qemu"), ("storage-replicated", "disk-relay"),
+                           ("box-relay", "vm-qemu"), ("storage-box", "box-relay")):
             self.assertEqual(int(flag(name, "--vm-driver")), services[peer]["uid"], name)
             self.assertIn(services[name]["run_dir"]["gid"], services[peer]["groups"], name)
-        self.assertEqual(flag("disk-relay", "--service"), "/run/ninelives/storage-replicated/attach")
+        for relay, service in (("disk-relay", "storage-replicated"), ("box-relay", "storage-box")):
+            self.assertEqual(flag(relay, "--service"), f"/run/ninelives/{service}/attach")
+            # The VM driver has the relays' sockets at these paths built in.
+            self.assertEqual(flag(relay, "--attach"), f"/run/ninelives/{relay}/attach")
+
+    def test_only_storage_boxs_service_reaches_the_boxes_ports(self):
+        config = ic.tomllib.loads(ic.variant_init_config("production", profile=self.compute).decode())
+        for port in ("tcp/111", "tcp/635", "tcp/892", "tcp/2049", "tcp/3260", "tcp/20048"):
+            self.assertEqual([s["name"] for s in config["service"] if port in s.get("connect", [])], ["storage-box"])
 
     def test_storage_local_alone_has_images_fetched(self):
         config = ic.tomllib.loads(ic.variant_init_config("production", profile=self.compute).decode())

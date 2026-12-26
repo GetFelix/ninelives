@@ -297,7 +297,7 @@ const FULL_FEATURE: u8 = 3;
 impl Disk {
     /// Signs in and opens the disk.
     pub fn open(target: &Target, sign_in: Option<&SignIn>) -> Result<Self, Fail> {
-        let stream = TcpStream::connect_timeout(&target.address, CONNECT_WITHIN)?;
+        let stream = crate::connect(target.address, CONNECT_WITHIN)?;
         stream.set_nodelay(true)?;
         stream.set_read_timeout(Some(ANSWER_WITHIN))?;
         stream.set_write_timeout(Some(ANSWER_WITHIN))?;

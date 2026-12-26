@@ -22,9 +22,9 @@ says it is older.
   - `felixd init` in namespace `system` with NineLives' admission (WASM DIR
     holds admission.wasm, ipam.wasm, vm-placement.wasm, volume-copies.wasm,
     vm-ha.wasm, images.wasm and tunnel.wasm, each a component), and the drivers
-    of vm-qemu and storage-local following vm-placement's view. The one of
-    storage-replicated is named too, so that what it would report is a stream
-    there for volume-copies, but no machine here has one;
+    of vm-qemu and storage-local following vm-placement's view. Those of
+    storage-replicated and storage-box are named too, so that what they would
+    report is a stream there, but no machine here has one;
   - one felixd agent, which holds admission and copies the tenant's rules to
     it;
   - `ipam`, `vm-placement`, `volume-copies`, `vm-ha`, `images` and `tunnel`,
@@ -207,7 +207,7 @@ def specs(wasm: pathlib.Path) -> list[list[str]]:
          "--set", "lease-seconds=3600", "--view", "out", str(wasm / "ipam.wasm")],
         ["--id", "vm-placement", "--input", "wl.admission.out", "--input", "wl.ipam.out",
          "--input", "wl.images.out", "--input", "obs.vm-qemu", "--input", "obs.storage-local",
-         "--input", "wl.volume-copies.out", "--input", "wl.vm-ha.out",
+         "--input", "obs.storage-box", "--input", "wl.volume-copies.out", "--input", "wl.vm-ha.out",
          "--set", f"issuer={ISSUER}", "--view", "desired", str(wasm / "vm-placement.wasm")],
         ["--id", "volume-copies", "--input", "wl.admission.out", "--input", "wl.vm-placement.out",
          "--input", "wl.vm-ha.out", "--input", "obs.storage-replicated",
@@ -475,7 +475,7 @@ class Cluster:
         if not within(UP_TIMEOUT_S, lambda: http("GET", f"http://127.0.0.1:{self.broker_metrics}/ready")[0] == 200):
             raise SystemExit("fx-e2e: the broker was not ready")
         drivers = [f"--grant-driver={p}=vm-placement" for p in PLUGINS]
-        drivers.append("--grant-driver=storage-replicated=volume-copies")
+        drivers += ["--grant-driver=storage-box=vm-placement", "--grant-driver=storage-replicated=volume-copies"]
         self.felixd("init", "init", "--replication-factor", "1", "--copier", "p:dev", *drivers,
                     str(self.args.wasm / "admission.wasm"))
         drivers_file = []

@@ -1,0 +1,79 @@
+# storage-box's service's seccomp profile (docs/components/init.md,
+# "Service profiles"), for the compute profile's `storage-box` service
+# (images/profiles/compute/production/init.toml). scripts/image_seccomp.py
+# compiles it at image build into
+# /usr/lib/ninelives/seccomp/storage-box.bpf for each architecture; a
+# call not listed here is refused with EKEYREJECTED.
+#
+# Recorded under `strace -f` from the crate's own tests and
+# storage-box's, which run its real NFS and iSCSI clients, disks, NBD server
+# and sockets, then read against their source. What it shares with
+# every Felix client (QUIC through felix-client and quinn on tokio) is
+# felixd's profile's rules. Calls only aarch64 has are listed beside their
+# x86_64 forms; scripts/image_seccomp.py leaves out what an architecture
+# lacks.
+
+program = "/usr/lib/ninelives/nl-storage-box"
+
+[[allow]]
+why = "Its state: small files, written through a temporary, synced and renamed; its sockets' names and their directories; its token, certificates and roots, read again for each session. It has no volume's bytes in a file"
+calls = ["openat", "open", "close", "statx", "newfstatat", "fstat", "lseek", "pread64", "access", "faccessat",
+         "faccessat2", "getdents64", "mkdir", "mkdirat", "unlink", "unlinkat", "rename", "renameat", "renameat2",
+         "fsync", "fdatasync", "fchmod", "fchmodat", "chmod", "readlink", "readlinkat"]
+
+[[allow]]
+why = "Unix sockets: the relay's requests and each disk's NBD. They take datagrams, each with one end of a connection in it, whose maker's uid is read back (SO_PEERCRED), so there is no listen or accept here: with those, a TCP socket could open a port that Landlock doesn't see"
+calls = ["socket"]
+args = [{ arg = 0, in = [1] }]   # AF_UNIX
+
+[[allow]]
+why = "TCP to the boxes. The packet filter and Landlock leave it their few ports alone"
+calls = ["socket"]
+args = [{ arg = 0, in = [2, 10] }, { arg = 1, mask = 0xf, in = [1] }]   # AF_INET, AF_INET6; SOCK_STREAM
+
+[[allow]]
+why = "Felix: QUIC to the brokers (felix-client, quinn), tokio's epoll loop and futex wakeups, as felixd's"
+calls = ["futex", "epoll_wait", "epoll_pwait", "epoll_create1", "epoll_ctl", "eventfd2", "recvmmsg", "sendmmsg",
+         "sendmsg", "recvmsg", "read", "write", "writev", "recvfrom", "sendto", "poll", "ppoll", "connect", "bind",
+         "getsockname", "getpeername", "getsockopt", "setsockopt", "shutdown", "fcntl"]
+
+[[allow]]
+why = "IPv4 and IPv6 datagram sockets for QUIC"
+calls = ["socket"]
+args = [{ arg = 0, in = [2, 10] }, { arg = 1, mask = 0xf, in = [2] }]   # AF_INET, AF_INET6; SOCK_DGRAM
+
+[[allow]]
+why = "std's set_nonblocking"
+calls = ["ioctl"]
+args = [{ arg = 1, in = [0x5421] }]   # FIONBIO
+
+[[allow]]
+why = "Threads: tokio's workers and blocking pool, glibc's pthread_create (clone3 only; seccomp cannot read its flags, see init.md)"
+calls = ["clone3", "sched_getaffinity", "sched_yield"]
+
+[[allow]]
+why = "Thread names and glibc's named mappings"
+calls = ["prctl"]
+args = [{ arg = 0, in = [15, 0x53564d41] }]   # PR_SET_NAME, PR_SET_VMA
+
+[[allow]]
+why = "tokio's signal driver wakes its loop through a Unix socket pair"
+calls = ["socketpair"]
+args = [{ arg = 0, in = [1] }]   # AF_UNIX
+
+[[allow]]
+why = "Memory: glibc's allocator"
+calls = ["mmap", "munmap", "mprotect", "madvise", "mremap", "brk"]
+
+[[allow]]
+why = "Signals: std's and tokio's handlers, abort"
+calls = ["rt_sigaction", "rt_sigprocmask", "rt_sigreturn", "sigaltstack", "tgkill", "restart_syscall"]
+
+[[allow]]
+why = "Time and randomness: clock_gettime and gettimeofday only when the clock source has no vDSO"
+calls = ["clock_gettime", "gettimeofday", "clock_nanosleep", "nanosleep", "getrandom"]
+
+[[allow]]
+why = "Start and exit: the dynamic loader, std's runtime setup, the launcher's execve"
+calls = ["execve", "arch_prctl", "set_tid_address", "set_robust_list", "rseq", "prlimit64", "getpid", "gettid",
+         "uname", "exit", "exit_group"]

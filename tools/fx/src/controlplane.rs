@@ -712,10 +712,11 @@ impl NodeGrant {
 /// The services that are drivers on every worker (issuer.md, "Assertions"),
 /// each with the plugins it is the driver of. The backups' steps are in
 /// storage-local's program, since that is what opens a volume's snapshot.
-const DRIVERS: [(&str, &[&str]); 3] = [
+const DRIVERS: [(&str, &[&str]); 4] = [
     ("vm-qemu", &["vm-qemu"]),
     ("storage-local", &["storage-local", "vm-backup"]),
     ("storage-replicated", &["storage-replicated"]),
+    ("storage-box", &["storage-box"]),
 ];
 
 /// The plugins that have a driver on every worker.

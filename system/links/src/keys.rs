@@ -112,7 +112,7 @@ pub async fn follow(
             }
             Ok(wanted) if has.as_ref().is_none_or(|(had, _)| *had != wanted) => {
                 let value = async |name, (version, target): &(u32, Target)| {
-                    asks.ask(&client, felix, name, *version, target).await
+                    asks.ask(&client, felix, name, *version, target, None).await
                 };
                 let key = value(BUCKET, &wanted.bucket).await?;
                 let images = value(IMAGES_KEY, &wanted.images).await?;

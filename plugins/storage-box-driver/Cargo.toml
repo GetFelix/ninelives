@@ -20,6 +20,10 @@ nl-storage-box = { path = "../storage-box" }
 nl-storage-replicated = { path = "../storage-replicated" }
 # The host loop, shared with the VM driver.
 nl-driver-host = { path = "../driver-host" }
+# The boxes' passwords: which there are, and the ask for one.
+nl-machine-felix = { path = "../../system/machine-felix", features = ["credentials"] }
+nl-credentials = { path = "../../system/credentials" }
+felix-client = "0.8.1"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 # The service: the host loop's runtime and its connection, and its log lines.

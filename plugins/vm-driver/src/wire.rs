@@ -17,8 +17,8 @@ use std::net::Ipv4Addr;
 
 use anyhow::{Context as _, Result, bail};
 use nl_vm_qemu::{
-    Addressing, App, Bus, CloudInit, Desired, Disk, Firmware, Mac, Nic, Power, Qemu, Source, Stop,
-    VmId, VmSpec,
+    Addressing, App, Bus, CloudInit, Desired, Disk, Firmware, Mac, Nic, Power, Provider, Qemu,
+    Source, Stop, VmId, VmSpec,
 };
 use serde::Deserialize;
 
@@ -148,9 +148,6 @@ enum BusWire {
     Cd,
 }
 
-/// The provider of a volume of two copies.
-pub const REPLICATED: &str = "storage-replicated";
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DiskWire {
@@ -164,9 +161,9 @@ struct DiskWire {
     /// controller checked; only with `image`.
     #[serde(default)]
     namespace: Option<String>,
-    /// `storage-replicated` for a volume of two copies, with the start it is
-    /// opened for (vm-placement.md, "A volume of two copies"); none for
-    /// storage-local's.
+    /// The service that opens the volume, with the start it is opened for:
+    /// `storage-replicated` for one of two copies, `storage-box` for one on a
+    /// storage box (vm-placement.md). None for storage-local's.
     #[serde(default)]
     provider: Option<String>,
     #[serde(default)]
@@ -332,14 +329,17 @@ pub fn vm_desired(id: &VmId, version: u64, bytes: &[u8]) -> Result<Desired> {
             .into_iter()
             .map(|d| {
                 let source = match (d.volume, d.image, d.namespace) {
-                    (Some(v), None, None) => match (d.provider.as_deref(), d.start) {
-                        (None, None) => Source::Volume(v),
-                        (Some(REPLICATED), Some(start)) => Source::Replicated { volume: v, start },
-                        _ => bail!(
-                            "disk {:?}: a provider other than {REPLICATED}, or one without its start",
-                            d.serial
-                        ),
-                    },
+                    (Some(volume), None, None) => {
+                        let by = d.provider.as_deref().map(Provider::named);
+                        match (by, d.start) {
+                            (None, None) => Source::Volume(volume),
+                            (Some(Some(by)), Some(start)) => Source::Served { by, volume, start },
+                            _ => bail!(
+                                "disk {:?}: a provider this driver doesn't know, or one without its start",
+                                d.serial
+                            ),
+                        }
+                    }
                     (None, Some(id), Some(namespace)) if d.provider.is_none() && d.start.is_none() => {
                         Source::Image { id, namespace }
                     }

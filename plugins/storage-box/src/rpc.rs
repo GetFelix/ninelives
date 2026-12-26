@@ -45,7 +45,7 @@ impl Rpc {
         (program, version): (u32, u32),
         user: User,
     ) -> Result<Self, Fail> {
-        let stream = TcpStream::connect_timeout(&address, CONNECT_WITHIN)?;
+        let stream = crate::connect(address, CONNECT_WITHIN)?;
         stream.set_nodelay(true)?;
         stream.set_read_timeout(Some(ANSWER_WITHIN))?;
         stream.set_write_timeout(Some(ANSWER_WITHIN))?;

@@ -1596,6 +1596,11 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
             };
             vm.version = version;
             vm.spec = Some(spec.clone());
+            // Runs from this entry now, which asks for no more restarts than
+            // it had: a restart would have come before the attach.
+            vm.restarted = crate::wire::vm_desired(id, version, entry)
+                .ok()
+                .map(|d| d.restarts);
             vm.slot
         };
         write_record(&dir, &record_text(slot, version, epoch))?;

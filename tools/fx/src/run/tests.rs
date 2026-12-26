@@ -71,7 +71,7 @@ impl Cluster {
         // Admission runs, and has decided requests before.
         log.cache.insert(
             names::ADMISSION.to_owned(),
-            spec_of(names::ADMISSION, "a", vec![]).encode(),
+            spec_of(names::ADMISSION, "a", vec![names::INTAKE.to_owned()]).encode(),
         );
         let decisions = names::output_stream(names::ADMISSION);
         log.streams.insert(decisions.clone(), Vec::new());

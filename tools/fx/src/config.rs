@@ -1795,8 +1795,7 @@ mod tests {
         assert_eq!(got, [("above", "80"), ("by", "/a=b"), ("note", "")]);
         let long = format!("a={}", "x".repeat(4097));
         for (bad, said) in [
-            (&["--set"][..], "--set needs <name>=<value>"),
-            (&["--set", "above"], "name=value"),
+            (&["--set", "above"][..], "name=value"),
             (&["--set", "Above=1"], "a-z, 0-9"),
             (&["--set", "=1"], "a-z, 0-9"),
             (&["--set", long.as_str()], "at most 4096 bytes"),
@@ -1805,6 +1804,8 @@ mod tests {
             let why = run(bad).unwrap_err();
             assert!(why.contains(said), "{why}");
         }
+        let why = parse(&args(&["run", "t.wasm", "--set"]), &none).unwrap_err();
+        assert_eq!(why, "--set needs <name>=<value>");
         // Each is within its bound, and together they are not.
         let value = "x".repeat(4096);
         let many: Vec<String> = (0..9)

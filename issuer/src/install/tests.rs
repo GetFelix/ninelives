@@ -69,6 +69,11 @@ impl MemData {
     fn dirs(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, u32>> {
         self.1.lock().unwrap()
     }
+
+    /// The mode a directory was last made with.
+    pub(crate) fn mode(&self, path: &str) -> Option<u32> {
+        self.dirs().get(path).copied()
+    }
 }
 
 impl Data for MemData {
@@ -234,6 +239,82 @@ fn a_request_then_its_answer_provision_the_issuer() {
 }
 
 #[test]
+fn the_brokers_lease_key_is_made_once_and_a_lost_one_is_an_error() {
+    let c = Ceremony::new();
+    let issuer = Issuer::with(c.request.write().unwrap());
+    let block = issuer.block();
+    let made = pending(&issuer.data).unwrap().unwrap().1.lease;
+    issuer.device.put(c.answer(&block).write().unwrap());
+    assert!(matches!(issuer.step().unwrap(), Step::Provisioned));
+
+    let (registry, _) = Registry::open(issuer.disk.clone(), NOW * 1000).unwrap();
+    let keys = crate::rotation::DataKeys(issuer.data.clone());
+    let loaded = load(&issuer.data, &keys, registry.state()).unwrap();
+    assert_eq!(loaded.lease_keys, made);
+    assert_ne!(made.seeds(), [0; 32]);
+    issuer.data.remove(LEASE_KEYS).unwrap();
+    assert!(load(&issuer.data, &keys, registry.state()).is_err());
+}
+
+#[test]
+fn the_people_root_is_kept_alone_for_issued_and_never_trusted_for_a_client() {
+    let c = Ceremony::new();
+    let issuer = Issuer::with(c.request.write().unwrap());
+    let block = issuer.block();
+    let answer = c.answer(&block);
+    issuer.device.put(answer.write().unwrap());
+    assert!(matches!(issuer.step().unwrap(), Step::Provisioned));
+    let mut want = Vec::new();
+    ninelives_join::pem::push(&mut want, "CERTIFICATE", &answer.people_root);
+    assert_eq!(*issuer.data.read(PEOPLE_PEM, 4096).unwrap(), want);
+    // Not in ca.pem, which holds the four CAs' pairs.
+    let ca = issuer.data.read(CA_PEM, MAX_FILE).unwrap();
+    assert!(!ca.windows(want.len()).any(|w| w == want.as_slice()));
+
+    let (registry, _) = Registry::open(issuer.disk.clone(), NOW * 1000).unwrap();
+    let start = registry.state().start().unwrap().clone();
+    assert_eq!(start.people_root, Some(c.request.people_root));
+    let keys = crate::rotation::DataKeys(issuer.data.clone());
+    let loaded = load(&issuer.data, &keys, registry.state()).unwrap();
+    assert_eq!(
+        loaded.cas.people_root(),
+        Some(answer.people_root.as_slice())
+    );
+    // The issuer's own client roots, which Join, Renew, Assert, Fetch and
+    // Admin take certificates under, are the four CAs' and never it.
+    assert_eq!(
+        loaded.client_roots,
+        [
+            answer.cluster.1.clone(),
+            answer.internal.1.clone(),
+            answer.raft.1.clone(),
+            answer.storage.1.clone()
+        ]
+    );
+    assert!(!loaded.client_roots.contains(&answer.people_root));
+
+    // Another root in its file is refused, as is none at all.
+    let mut other = Vec::new();
+    ninelives_join::pem::push(&mut other, "CERTIFICATE", &answer.cluster.1);
+    issuer.data.write(PEOPLE_PEM, &other, 0o600).unwrap();
+    assert!(matches!(
+        load(&issuer.data, &keys, registry.state()),
+        Err(InstallError::Config)
+    ));
+    issuer.data.remove(PEOPLE_PEM).unwrap();
+    assert!(load(&issuer.data, &keys, registry.state()).is_err());
+
+    // A registry whose Start pins none, as one provisioned before it,
+    // loads with none and never reads the file.
+    let mut old = start;
+    old.people_root = None;
+    let older = Registry::create(MemDisk::default(), old).unwrap();
+    let loaded = load(&issuer.data, &keys, older.state()).unwrap();
+    assert_eq!(loaded.cas.people_root(), None);
+    assert_eq!(loaded.client_roots.len(), 4);
+}
+
+#[test]
 fn once_provisioned_a_left_answer_is_zeroed_and_nothing_else_happens() {
     let c = Ceremony::new();
     let issuer = Issuer::with(c.request.write().unwrap());
@@ -325,4 +406,55 @@ fn the_inits_state_directory_keeps_its_mode() {
     let alone = Issuer::with(c.request.write().unwrap());
     alone.block();
     assert_eq!(alone.data.dirs().get(ISSUER), Some(&DIR_MODE));
+}
+
+#[test]
+fn nl_people_s_partition_is_refused_by_name_and_left_alone() {
+    // The ceremony's two partitions the wrong way round: nl-people's
+    // request, or its answer, on the issuer's config partition.
+    for magic in [
+        crate::people::provision::REQUEST_MAGIC,
+        crate::people::provision::ANSWER_MAGIC,
+    ] {
+        let mut partition = vec![0u8; PARTITION];
+        partition[..8].copy_from_slice(&magic);
+        partition[8] = 0x5a;
+        let issuer = Issuer::with(partition.clone());
+        assert!(matches!(issuer.step(), Err(InstallError::Swapped)));
+        assert!(
+            issuer
+                .step()
+                .unwrap_err()
+                .to_string()
+                .contains("nl-people's provisioning")
+        );
+        // Nothing made, nothing zeroed.
+        assert!(issuer.data.files().is_empty());
+        let mut read = vec![0u8; PARTITION];
+        ninelives_join::partition::Device::read_at(&issuer.device, &mut read, 0).unwrap();
+        assert_eq!(read, partition);
+    }
+    // Under way, a swapped answer is refused too, not waited past.
+    let c = Ceremony::new();
+    let issuer = Issuer::with(c.request.write().unwrap());
+    issuer.block();
+    let mut partition = vec![0u8; PARTITION];
+    partition[..8].copy_from_slice(&crate::people::provision::ANSWER_MAGIC);
+    issuer.device.put(partition);
+    assert!(matches!(issuer.step(), Err(InstallError::Swapped)));
+}
+
+/// The request scripts/boot_image.py --issuer writes onto the issuer
+/// image's config partition, so `nl-issuer provision` shows its block in
+/// qemu: the test ceremony's, kept without its zero padding. It must stay a
+/// request this crate reads and waits on.
+#[test]
+fn the_boot_test_s_request_is_one_this_issuer_waits_on() {
+    let mut partition = include_bytes!("../vectors/boot-request.bin").to_vec();
+    partition.resize(PARTITION, 0);
+    let request = Request::read(&partition).unwrap();
+    assert_eq!(request.issuer, "issuer.boot.test");
+    let issuer = Issuer::with(partition);
+    let block = issuer.block();
+    assert_eq!(block.code, request.code);
 }

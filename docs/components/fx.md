@@ -88,7 +88,7 @@ names point, not how people write them.
 | `/proc/<id>` | Workload `<id>`. Where a stream is meant, its output stream `wl.<id>.out`. `<id>` follows felixd's id rule: 1 to 64 bytes of `a-z`, `0-9` and `-`. |
 | `/stream/<name>` | Stream `<name>` in the workload namespace. `<name>` is 1 to 255 bytes of `A-Z`, `a-z`, `0-9`, `.`, `_` and `-`, and does not start with `sys.`. |
 | `/sys/<name>` | System stream `sys.<name>`, in the system namespace (`<namespace>.sys`), such as `/sys/specs` or `/sys/intake`. |
-| `/vm/<name>`, `/vol/<name>`, `/node/<id>` and the names under them | Computed: a VM in vm-qemu's desired state, a volume in vm-placement's records, a machine in felixd's `nodes` cache, each a directory of `state`, `spec` (VMs and volumes only) and `log` ([Computed paths](#computed-paths)). |
+| `/vm/<name>`, `/vol/<name>`, `/node/<id>` and the names under them | Computed: a VM in vm-placement's view of what is wanted, a volume in vm-placement's records, a machine in felixd's `nodes` cache, each a directory of `state`, `spec` (VMs and volumes only) and `log` ([Computed paths](#computed-paths)). |
 | `/lib/<publisher>/<entry>`, `/app/<name>` and the names under them | Computed: a library entry from the library program's view, and an app from admission's accepted decisions ([Computed paths](#computed-paths)). |
 | `/net/<name>` and the names under it | Computed: a network in the address controller's records, and its `leases` ([Computed paths](#computed-paths)). |
 | Any other path, such as `/svc/orders` or `/u/<you>/today` | A name in the name service's tree, in your view and then the root view ([names.md](names.md#resolution)). `fx ls` and `fx cat` resolve names, and `fx bind` and `fx unbind` change them; `why`, `at`, `what-if` and `run` take fx's own paths. |
@@ -106,7 +106,7 @@ refused. A path names exactly one stream.
 | `fx ls <path>` | For a name: `workloads` (whether `names` runs), the `names` workload's latest snapshot and its rendering, and the `entry` outputs after it. Nothing for fx's own paths | Nothing | names.md, slice 2 |
 | `fx cat <path>` | What `fx ls` reads to resolve a name, then the target: a stream's or a workload's output stream's last records, or one cache key | Nothing | names.md, slice 3 |
 | `fx bind <path> <target>`, `fx unbind <path>` | `workloads` (whether `names` runs); the name service's decision on `wl.names.out` | One request on `sys.names.in` | names.md, slice 3 |
-| `fx ls`, `fx cat`, `fx at`, `fx why` on `/vm`, `/vol` and `/node` | `desired` and, for `/vol`, `wl.vm-placement.out` in `system`; `observed`, `nodes`, `drains` and `leases`; a resource's host stream or `sys.facts`; for `at` and `why`, `wl.vm-placement.out` in `system` or `sys.facts` back from a point | Nothing | #505 ([Computed paths](#computed-paths)) |
+| `fx ls`, `fx cat`, `fx at`, `fx why` on `/vm`, `/vol` and `/node` | `views` (vm-placement's view `desired`), the drivers' `obs.vm-qemu` and `obs.storage-local` and, for `/vol` and a spec too large for the cache, `wl.vm-placement.out`, all in `system`; `observed`, `nodes`, `drains` and `leases`; `sys.facts`; for `at` and `why`, `wl.vm-placement.out` in `system` or `sys.facts` back from a point | Nothing | #505 ([Computed paths](#computed-paths)) |
 | `fx ls`, `fx cat`, `fx why` on `/net` | `wl.ipam.out` in `system`, its last 1,048,576 records | Nothing | #582 ([Computed paths](#computed-paths)) |
 | The same on `/lib` and `/app` | `views` and `wl.library.out` in `system`; `wl.admission.out`, its last 65,536 records | Nothing | #505 |
 | `fx why <path>@<offset>` | The record, the claim of its epoch, the spec record that claim names, the merge log entry for a step with several inputs or bound effects, and the same for each upstream workload | Nothing | 1 |
@@ -248,11 +248,11 @@ caches and streams, need no name service, and no bind can shadow them.
 
 | Path | What it is |
 |---|---|
-| `/vm/` | Every VM: each key `vm-qemu.vm.<name>` of `desired`, with its `observed` entry. A line says what is wanted (power) and what vm-qemu's driver last saw, on which host |
-| `/vm/<name>/` | Its `state` (`observed`), `spec` (`desired`) and `log` (`obs.<host>.vm-qemu`, the events about it), each with what it points at |
-| `/vol/` | Every volume, by its name: vm-placement's latest `out` output keyed `volume/<name>` on `wl.vm-placement.out` in `system` ([vm-placement.md](vm-placement.md#outputs)). A line says whether it is attached, detached or being deleted, its size, whose it is, the VM that has it and its machine, the decision that made it, its image and its id |
+| `/vm/` | Every VM: each key `vm-placement/desired/vm-qemu.vm.<name>` of `views` in `system`, vm-placement's view of its `desired` outputs, with its `observed` entry. A line says what is wanted (power) and what vm-qemu's driver last saw, on which host |
+| `/vm/<name>/` | Its `state` (`observed`), `spec` (that `views` key) and `log` (`obs.vm-qemu` in `system`, the events about it of every machine's vm-qemu driver), each with what it points at |
+| `/vol/` | Every volume, by its name: vm-placement's latest `out` output keyed `volume/<name>` on `wl.vm-placement.out` in `system` ([vm-placement.md](vm-placement.md#outputs)). A line says whether it is attached, detached or being deleted, its size, whose it is, the VM that has it and its machine, the decision that made it, its image, its id and what its machine refuses to do for it |
 | `/vol/<name>` | That record: `fx cat` shows it, `fx at` its last record below a point, `fx why` walks back from it |
-| `/vol/<name>/` | Its file's `state`, `spec` and `log` (`obs.<host>.storage-local`), by the id the record names: key `storage-local.volume.<id>` |
+| `/vol/<name>/` | Its file's `state`, `spec` and `log` (`obs.storage-local` in `system`), by the id the record names: claim key `storage-local.volume.<id>`, `views` key `vm-placement/desired/storage-local.volume.<id>` |
 | `/net/` | Every network, by its name: the address controller's latest `out` output keyed `network/<name>` on `wl.ipam.out` in `system` ([guest-leases.md](guest-leases.md)). A line says its kind, VLAN or tunnel, range, pool and gateway, how many cards are on it, and the decision that made it |
 | `/net/<name>` | That record: `fx cat` shows it, `fx why` walks back from it to the request. `fx at` is not built for `/net` |
 | `/net/<name>/leases` | Each card on it, from the outputs keyed `lease/<vm>/<card>`: by its address, with the VM, the card, its MAC and the record of `vm-placement`'s that asked for it; or as `<vm>:<card>` with the word and reason it has none |
@@ -264,16 +264,23 @@ caches and streams, need no name service, and no bind can shadow them.
 | `/app/<name>/` | Its `spec`, the decision on `wl.admission.out` that set it (`fx cat`, `fx at`, `fx why`), and each program as a link to `/proc/<name>-<program>` or `/vm/<name>-<program>` |
 | `/app/<name>/<program>[/…]` | Read as the path it links to, by every command, with a line on stderr that says so |
 
-The VM and volume listings read `desired` and `observed` through
+The VM listing reads vm-placement's view and `observed` through
 `ninelives-reader`'s `resources::list`, which mission control's resource
 tree reads through too. `fx ls` does that listing; on one resource or
-machine it reads its keys only. `desired` and `wl.vm-placement.out` are read
-in the `system` namespace, everything else in the namespace fx connects to
-(names.md, [Where a kind's records are](names.md#where-a-kinds-records-are)):
-fx opens a second reader of `system` over the same connection, as the same
-principal, and reads only. A resource with no desired entry has no path:
-never made, or deleted. One with a desired entry and no observed one is
-listed, and has no `state` or `log` yet. A key or node id that is no path segment is left out and counted. A
+machine it reads its keys only. The view is where the drivers read what is
+wanted (felixd-driver's `Place::View`): felixd folds each `desired` output
+of vm-placement into `views`, under `vm-placement/desired/<key>`, with the
+offset of the output it came from, which is the desired version a driver
+acts on. An output too large for a cache value is kept on the stream, and
+the entry names it; fx reads it from `wl.vm-placement.out` then, and says so
+if Felix no longer holds it. The view, `wl.vm-placement.out` and the
+drivers' event streams are read in the `system` namespace, everything else
+in the namespace fx connects to (names.md, [Where a kind's records
+are](names.md#where-a-kinds-records-are)): fx opens a second reader of
+`system` over the same connection, as the same principal, and reads only.
+A resource whose view entry has no value has no path: never made, or
+deleted. One wanted and not observed is listed, and has no `state` yet; its
+`log` is there and shows nothing about it until its driver reports. A key or node id that is no path segment is left out and counted. A
 machine that stopped renewing its `nodes` entry is not listed; mission
 control keeps such a machine as lost for an hour, and fx keeps no state.
 
@@ -290,18 +297,23 @@ before is then not listed. The reader's `follow` folds the same records on
 from where its last look stopped, for mission control. One volume is read back
 from the end for its latest record, as far. A volume whose record is empty
 is gone and has no path; one whose record does not read is listed with why,
-and `fx cat` still shows the record. A name of 65 to 80 bytes, which
-vm-placement takes and a path segment doesn't, is left out and counted. As for
+and `fx cat` still shows the record. A name that is no
+path segment, which vm-placement doesn't take, is left out and counted. As for
 a VM, the machine is the one the record names, whether or not it still has a
 `nodes` entry. Its `state`, `spec` and `log` are its file's, read by the id
-its record names; one on no machine has no `spec`, and `state` and `log` only
-once storage-local's driver has reported it. fx reads none of vm-placement's
+its record names; one on no machine has no `spec`, no `state` and nothing in
+its `log` until storage-local's driver has reported it. fx reads none of vm-placement's
 `answers`: a refused request made no volume, so it changes no record.
 
-**`fx cat`** on `state` or `spec` shows the cache entry's value, as for a
-name bound to a cache entry; on `log`, the last `n` records about the VM or
+**`fx cat`** on `state` shows the cache entry's value, as for a name bound
+to a cache entry, and on `spec` the output the view holds, with the offset
+it was folded from; on `log`, the last `n` records about the VM, volume or
 machine among the stream's last 4,096 records (`--last`, as for a stream).
-A directory is refused.
+A driver's event is about the resource its `resource` field names, which is
+also the record's key on the stream (felixd-driver's `observed::Event`). fx
+shows each record's publisher and does not check it the way vm-placement
+does, which counts an event only from the principal of the driver on the
+machine it speaks for. A directory is refused.
 
 **`fx at <offset|time> <path>`** shows what the log held as of a point, by
 reading back from it, with no replay and no export (it takes no `inspect`):
@@ -327,15 +339,13 @@ fx reads back at most 65,536 records, and says so rather than guess, as it
 does when Felix has trimmed the records it would need.
 
 **`fx why /vm/<name>`** (or `/spec`, or `/vol/<name>/spec`) walks back from the
-`desired` output that set the spec now, on `wl.vm-placement.out`: through
-`vm-placement`'s step to the admission decision and the request, all read in
-`system`. It takes no `@<offset>`, since a computed path names what is there
+`desired` output that set the spec now, the one on `wl.vm-placement.out` the
+view's entry names: through `vm-placement`'s step to the admission decision
+and the request, all read in `system`. It takes no `@<offset>`, since a computed path names what is there
 now; `fx why /proc/vm-placement@<offset> --namespace system` walks from an
 older one, and `fx at` prints that command. A resource's `state` and `log`
 and a machine's paths are refused: a driver or the machine wrote them,
-not a workload, so there is no step to walk back through. A desired entry
-with no `desired` output behind it is said to have been written by
-something else. **`fx why /vol/<name>`** walks back from the volume's
+not a workload, so there is no step to walk back through. **`fx why /vol/<name>`** walks back from the volume's
 latest record, the `out` output keyed `volume/<name>`, the same way.
 
 **Output.** `fx ls --json` has `fx ls`'s shape: `path`, `directory`,
@@ -343,7 +353,8 @@ latest record, the `out` output keyed `volume/<name>`, the same way.
 volume `record`: `state`, `id`, `length`, `owner`, `made`, `image`, `host`,
 `vm`, `deleting`, `stream` and `offset`, or `error`, `stream` and `offset`
 for a record that does not read; `computed` with
-`points`: a `cache` and `key`, a `stream`, or a `stream` and `offset`;
+`points`: a `cache` and `key`, a `stream` and its `namespace` (`null` for
+the namespace connected to), or a `stream` and `offset`;
 `entry` with `says`, for a library entry; `link` with `to`, for an app's
 program), and `from`. `fx cat --json` is
 `fx cat`'s, with `through` of kind `computed`. `fx at --json` has `path`,
@@ -356,7 +367,7 @@ any other path.
 **Where the records are.** Settled in names.md, [Where a kind's records
 are](names.md#where-a-kinds-records-are): what is wanted in the namespace of
 the program that wants it, `system` for vm-placement; what is seen in the
-namespace fx connects to. Nothing writes `wl.vm-placement.out` or `desired`
+namespace fx connects to. Nothing writes `wl.vm-placement.out` or its view
 yet: its workload is built and not deployed (vm-placement.md, "Not yet"), so
 on a cluster today `/vm` and `/vol` list nothing; entries put by hand in the namespace fx connects to are not listed.
 Nothing writes the library's view or admission's app decisions yet either
@@ -1128,6 +1139,14 @@ Decided:
   `rbac.policy.manage` and `rbac.assignment.manage` over a scope holding
   the node, which the seed gives the operator role over `cluster:*`
   ([formation](formation.md#a-storage-machine-joined-after-formation)).
+- **A worker token's grant.** The same, for the two drivers a worker may run:
+  `cache.read` and `cache.write` over the claim on that machine, `<id>.<plugin>`
+  in felixd's `driver-hosts` and `driver-host-epochs`, for
+  `role:<plugin>-node-<id>`, and that role's grouping for
+  `group:<iss>#<plugin>-node-<id>`. felixd takes a driver's word for the machine
+  whose claim it holds, so this is what keeps one machine from speaking for
+  another. Every worker's token has it, also where the image runs no VMs: the
+  issuer doesn't know the image, and there the grant gives nobody anything.
 - **Approve** takes the fingerprint exactly as the held machine's console
   shows it, eight groups of four hex digits, as eight words or one quoted
   line, either case: the first 16 bytes of the key set's SHA-256, which the
@@ -1195,8 +1214,9 @@ Decided:
 - **`felixd init`'s arguments.** Every connection setting goes as a flag,
   and felixd starts with an empty environment, so no `FELIX_*` variable of
   the person's changes where it connects or what it trusts. Tokens go as
-  files, never on the command line. No grant flag is passed: never
-  `--grant-trim` (threat model T28), and not `--grant-wide-publish`, which
+  files, never on the command line. Of the grant flags only
+  `--grant-driver` is passed, for vm-qemu and storage-local, whose drivers run on
+  every worker with VMs: never `--grant-trim` (threat model T28), and not `--grant-wide-publish`, which
   waits on the lease key (threat model, worker). Its exit is fx's: 0, or
   exit 1 naming felixd's status.
 - **Which felixd and admission.** The operator gives both files, whose whole
@@ -1539,10 +1559,10 @@ answered by I2.
 | `fx cat` | Against an in-memory log: a name for a stream, a workload and a cache entry, each showing what it holds; `--last`; the own view shadowing the root's; fx's own paths with no name service; a missing stream, cache key, name and service; directories and computed paths refused; trimmed records; text and JSON, escaped | unit |
 | Computed paths, `/vol` | vm-placement's records of volumes on `wl.vm-placement.out` in `system`, with storage-local's entries and events: every volume's latest record, the same as the reader's `volumes` folds; attached, detached, on no machine, deleting, gone and made again by name; a record that does not read listed with why and still shown by `cat`; fields this build doesn't know passed over; answers passed over; each name's `state`, `spec` and `log` by the record's id; `at` of the record and of the spec as of a point; `why` from the record and from the spec; a trimmed stream said; read in `system` only; text and JSON, escaped. The reader decodes the bytes vm-placement's own `VolumeOut::write` writes | unit |
 | Computed paths, `/lib` and `/app` | The library's view and output stream, and admission's decisions about apps, in memory: publishers and entries, a withdrawn entry, one too large for the cache read from its record, `at` and `why` from the view's record; apps started, updated and stopped, a program read as the path it links to, `at` before an update and before a start, a trimmed stream said | unit |
-| Computed paths | Against two in-memory logs, the namespace connected to and `system`: `/vm` and `/node` listed from the records vm-placement, the drivers and felixd write, and the same resources from the reader's `resources::list`; what each name points at; `cat` of a value and of the records about one resource; `at` before and after a delete, by offset and time, and trimmed history; `why` from the output behind a spec; a desired entry in the namespace connected to, or no `system`, lists nothing; every kind in a reserved directory; text and JSON, escaped | unit |
+| Computed paths | Against two in-memory logs, the namespace connected to and `system`: `/vm` and `/node` listed from the records vm-placement, the drivers and felixd write, in the shapes the drivers on felixd's driver runtime write them (the reader's `testing::drivers`: vm-placement's view in `views`, events on `obs.<plugin>` in `system`), and the same resources from the reader's `resources::list`; what each name points at; `cat` of a value, of a spec too large for the cache and of the records about one resource, which leave out the machine's own word and other resources'; `at` before and after a delete, by offset and time, and trimmed history; `why` from the output the view names; a view entry in the namespace connected to, the old `desired` cache, or no `system`, lists nothing; every kind in a reserved directory; text and JSON, escaped | unit |
 | `fx bind`, `fx unbind` | Against an in-memory log whose name service is the program's own `decide`: the request bytes exact for each target and view; accepted, rejected (`not_operator`, `not_bound`) and not decided before the wait; a built-in path and the program's other caller-free rejections refused before publishing, with its reason; no name service; a refused write retried at the new tail; a lost answer not retried; target parsing; text and JSON, escaped. In the program's crate: every request the client check refuses, the program rejects with the same reason and words, from any requester | unit |
 | `fx library` | The entries fx carries are those in `library/entries/`; those of a cluster's view are listed and started instead, a withdrawn one is not, one of another format is said, and without a library, or without the grant, fx's own are used and it says why; flags; every problem at once by its flag; an entry and a module from files; text and JSON, escaped. In `ninelives-start`, against an in-memory cluster with an admission stand-in: each reason a cluster is not ready, with nothing written; the request is the library's own item; accepted, rejected, not decided and passed over; a lost answer not retried; a leader move waited out; settings dropped by an older admission and by an older machine | unit |
-| I13, `fx cluster` | No module but `cluster.rs` starts a process, and it starts one; `felixd init` gets files and flags only, an empty environment, no grant flag; a token run exchanges, then refreshes at once; a token with 10 minutes left is used as it is; a refused refresh starts a new chain; a refresh whose answer was lost is set aside and never sent again; one never sent is kept; a refused exchange writes nothing; token directories open to others and shared token files are refused; removing an operator removes them at `nl-people` and revokes `op/<name>` after the issuer, also when a list holds them no more, revokes when `nl-people` cannot be reached, and asks neither when the issuer refused; the client certificate is asked for, held while it has 10 minutes left, refused and not kept when it is for another key or too short, and `--cert-file` and `FX_CERT_FILE` are never used | unit |
+| I13, `fx cluster` | No module but `cluster.rs` starts a process, and it starts one; `felixd init` gets files and flags only, an empty environment, no grant flag but the drivers'; a token run exchanges, then refreshes at once; a token with 10 minutes left is used as it is; a refused refresh starts a new chain; a refresh whose answer was lost is set aside and never sent again; one never sent is kept; a refused exchange writes nothing; token directories open to others and shared token files are refused; removing an operator removes them at `nl-people` and revokes `op/<name>` after the issuer, also when a list holds them no more, revokes when `nl-people` cannot be reached, and asks neither when the issuer refused; the client certificate is asked for, held while it has 10 minutes left, refused and not kept when it is for another key or too short, and `--cert-file` and `FX_CERT_FILE` are never used | unit |
 | I13 | The two writing adapters' sources have only the four writes. In fx, only `run.rs` and `library.rs` reach `ninelives-start`'s asking, only `typed.rs` its typed requests and only `bind.rs` the names request; in `ninelives-start`, only `ask.rs` calls the first two writes and only `typed.rs` the typed request, and the check before a start cannot; a module that imports or is not a component is refused with nothing written; against an in-memory log with an admission stand-in: an accepted request records its spec, a rejected one prints the reason escaped, a decision that never comes ends at the wait, a lost publish answer is not retried, a refused conditional write is retried at the new tail, an accepted spec that differs is reported | unit |
 | `fx volume`, `fx network` | Each command's type, key and body; what nobody would take refused before connecting; against `system` in memory with admission and a controller stand-in: a granted request waits for the controller's answer keyed by its decision, past another's; a controller's refusal and admission's show their word and reason; a controller with no stream yet is waited for; one that never answers leaves the grant and exits 1; a decision that never comes is unsettled at its offset; a lost publish answer is not retried; attaching sends the description whole with the new disk named by its volume and `if`; what is attached already, isn't, or is the boot disk sends nothing. A network change sends the network whole from its record, the pool to its responder, a VLAN only when given, `if` the latest grant; a copy's, the LAN with a VLAN, a record with no responder and no change send nothing. `/net` from the address controller's records: networks and leases by key, gone ones left out, trimmed history said, text and JSON escaped | unit |
 | `fx vm` | Each command's type, key and body; a description by flags equal to the fixtures of admission's rule tests and `vm-placement`'s body tests, and one from `-f`; each body those tests refuse refused before connecting; flags a word doesn't take, a missing `--volumes`, sizes and names refused; against `system` in memory: create answered `placed` with its machine; start and stop; reconfigure by size with every disk by its volume and `if`, whole with the latest `if` or `--if`; describe | unit |

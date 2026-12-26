@@ -101,9 +101,10 @@ pub enum Reason {
     Fenced,
     /// A guest port of the VLAN's bridge has the MAC pinned (N3).
     MacInUse,
-    /// 0 or 4095, which are no network's number.
+    /// 4095, which is no network's number.
     Vlan,
-    /// A multicast or all-zero MAC.
+    /// A multicast or all-zero MAC, or one on the machines' own network that
+    /// isn't a guest's.
     Mac,
     /// The machine has no uplink NIC for guest VLANs.
     NoUplink,
@@ -115,12 +116,15 @@ pub enum Reason {
     /// The kernel refused a step, or the helper's state could not be read
     /// or written; tried again.
     Failed,
-    /// A list of machines with one key or address twice, or with this machine.
+    /// A list of machines with one key twice, this machine's, or an address
+    /// that no machine has.
     Machines,
+    /// This machine has no guests on its own network.
+    NoLan,
 }
 
 impl Reason {
-    const ALL: [Reason; 9] = [
+    const ALL: [Reason; 10] = [
         Reason::Fenced,
         Reason::MacInUse,
         Reason::Vlan,
@@ -130,6 +134,7 @@ impl Reason {
         Reason::NotYours,
         Reason::Failed,
         Reason::Machines,
+        Reason::NoLan,
     ];
 
     fn code(self) -> u8 {
@@ -147,12 +152,15 @@ impl fmt::Display for Reason {
             Reason::Fenced => "fenced by a newer holder",
             Reason::MacInUse => "the MAC is in use on the network",
             Reason::Vlan => "not a network's number",
-            Reason::Mac => "a multicast or all-zero MAC",
+            Reason::Mac => "not a MAC for a guest here",
             Reason::NoUplink => "no uplink for guest VLANs",
             Reason::Layout => "the request's layout",
             Reason::NotYours => "not this peer's to ask",
             Reason::Failed => "net-bridge could not make the port",
-            Reason::Machines => "a machine twice in the list, or this one",
+            Reason::Machines => {
+                "a machine twice in the list, this one, or an address no machine has"
+            }
+            Reason::NoLan => "no guests on this machine's own network",
         })
     }
 }

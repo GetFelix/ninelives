@@ -6,13 +6,13 @@
 //! | `/vol/` | every volume: `vm-placement`'s latest `out` output keyed `volume/<name>` on `wl.vm-placement.out`, for each name |
 //! | `/vol/<name>` | that record, which `fx cat` shows; as a directory, the three names below |
 //! | `/vol/<name>/state` | `observed`, key `storage-local.volume.<id>`: what storage-local's driver last saw of its file |
-//! | `/vol/<name>/spec` | `desired`, key `storage-local.volume.<id>`: what `vm-placement` asks storage-local for |
-//! | `/vol/<name>/log` | `obs.<host>.storage-local`, the events about that key |
+//! | `/vol/<name>/spec` | `views`, key `vm-placement/desired/storage-local.volume.<id>`: what `vm-placement` asks storage-local for |
+//! | `/vol/<name>/log` | `obs.storage-local`, the events about that key, which every machine's storage-local driver writes to |
 //!
 //! The record names the volume's id, its file's, and the `state`, `spec` and
-//! `log` are read by it. The record, `desired` and their history are read in
-//! `system`, where `vm-placement` runs (0019); `observed` and the drivers'
-//! streams in the namespace connected to. A volume made by itself and not
+//! `log` are read by it. The record, the view, their history and the
+//! drivers' event stream are read in `system`, where `vm-placement` runs
+//! (0019); `observed` in the namespace connected to. A volume made by itself and not
 //! used by a VM yet is on no machine, so it has a record and no `spec`.
 //! `fx at` and `fx why` read a volume's records, and its spec's `desired`
 //! outputs, on `wl.vm-placement.out`.
@@ -24,12 +24,13 @@ use felixd_core::names;
 use serde_json::{Value, json};
 
 use ninelives_reader::path::{At, StreamRef, valid_id};
+use ninelives_reader::resources::{Wanted, event_about, view_key};
 use ninelives_reader::volumes::{self as kept, NAMESPACE, OUTPUT, One, Volume, Volumes};
 use ninelives_reader::walk::{self, Bytes, Log, Meta, Rec};
 
 use super::{
-    DESIRED_OUTPUT, File, Found, Item, Listing, Points, Then, cached, event_about, keyed_output,
-    last_picked, matching, read_error, size, words,
+    DESIRED_OUTPUT, File, Found, Item, Listing, Points, Then, keyed_output, last_picked, matching,
+    read_error, size, too_large, words,
 };
 use crate::at::{self as replay, Target};
 use crate::cat::{self, Catted, Line, Through};
@@ -94,7 +95,7 @@ fn stream() -> StreamRef {
 
 /// What a volume's record says, in a few words: whether it is attached,
 /// detached or being deleted, its size, whose it is, where it is, the
-/// decision that made it, its image and its id.
+/// decision that made it, its image, its id, and what its machine refuses.
 fn says(found: &kept::Found) -> String {
     let volume = match &found.volume {
         Ok(volume) => volume,
@@ -120,8 +121,11 @@ fn says(found: &kept::Found) -> String {
     let image = volume.image.as_ref().map_or_else(String::new, |image| {
         format!(", from image {}", escape(image.as_bytes()))
     });
+    let refused = volume.refused.as_ref().map_or_else(String::new, |why| {
+        format!("; its machine refuses: {}", escape(why.as_bytes()))
+    });
     format!(
-        "{}: {}, of {}, {place}, made by decision {}{image}, id {}",
+        "{}: {}, of {}, {place}, made by decision {}{image}, id {}{refused}",
         state(volume),
         size(volume.length),
         escape(volume.owner.as_bytes()),
@@ -155,6 +159,7 @@ fn record(found: &kept::Found) -> Value {
             "host": v.host,
             "vm": v.vm,
             "deleting": v.deleting,
+            "refused": v.refused,
             "stream": kept::stream(),
             "offset": found.at,
         }),
@@ -203,24 +208,23 @@ fn readable(name: &str, found: &kept::Found) -> Result<Volume, String> {
     })
 }
 
-/// What each name in a volume's directory points at.
-async fn files<L: Log, C: Log>(log: &L, control: &C, volume: &Volume) -> Result<Vec<Item>, String> {
+/// What each name in a volume's directory points at, and what
+/// `vm-placement` wants of its file, if anything yet.
+async fn files<L: Log, C: Log>(
+    log: &L,
+    control: &C,
+    volume: &Volume,
+) -> Result<(Vec<Item>, Option<Wanted>), String> {
     let key = kept::file_key(&volume.id);
     let observed = log
         .cache_get(names::OBSERVED, &key)
         .await
         .map_err(|e| read_error(names::OBSERVED, e))?
         .filter(|v| !v.is_empty());
-    let desired = control
-        .cache_get(names::DESIRED, &key)
+    let wanted = kept::wanted(control, &volume.id)
         .await
-        .map_err(|e| read_error(names::DESIRED, e))?
-        .filter(|v| !v.is_empty());
-    let host = observed
-        .as_deref()
-        .and_then(|o| ninelives_reader::resources::observed(o).ok())
-        .map(|o| o.host);
-    Ok(FILES
+        .map_err(|e| read_error(names::VIEWS, e))?;
+    let items = FILES
         .iter()
         .map(|file| {
             let points = match file {
@@ -231,16 +235,17 @@ async fn files<L: Log, C: Log>(log: &L, control: &C, volume: &Volume) -> Result<
                     by: format!("what {}'s driver last saw", kept::PLUGIN),
                 },
                 File::Spec => Points::Cache {
-                    cache: names::DESIRED,
-                    key: key.clone(),
-                    there: desired.is_some(),
+                    cache: names::VIEWS,
+                    key: view_key(kept::WORKLOAD, &key),
+                    there: wanted.is_some(),
                     by: format!(
                         "what {} wants, from its {DESIRED_OUTPUT} outputs",
                         kept::WORKLOAD
                     ),
                 },
                 File::Log => Points::Stream {
-                    stream: host.as_deref().map(kept::events),
+                    stream: Some(kept::events()),
+                    namespace: Some(NAMESPACE),
                     about: key.clone(),
                 },
             };
@@ -249,7 +254,8 @@ async fn files<L: Log, C: Log>(log: &L, control: &C, volume: &Volume) -> Result<
                 points,
             }
         })
-        .collect())
+        .collect();
+    Ok((items, wanted))
 }
 
 /// `fx ls` on a `/vol` path: every volume, or one volume's directory, or
@@ -265,7 +271,7 @@ pub(crate) async fn ls<L: Log, C: Log>(
     };
     let found = found(control, name).await?;
     let volume = readable(name, &found)?;
-    let mut items = files(log, control, &volume).await?;
+    let (mut items, _) = files(log, control, &volume).await?;
     let directory = path.file.is_none();
     if let Some(file) = path.file {
         items.retain(|i| matches!(i, Item::File { file: f, .. } if *f == file));
@@ -281,11 +287,11 @@ pub(crate) async fn ls<L: Log, C: Log>(
         items,
         from: format!(
             "/{TOP}: computed from vm-placement's {OUTPUT} output {} at {}@{} in {NAMESPACE}, \
-             the {} cache in {NAMESPACE} and the {} cache here",
+             its view {DESIRED_OUTPUT} in the {} cache in {NAMESPACE} and the {} cache here",
             kept::key(name),
             kept::stream(),
             found.at,
-            names::DESIRED,
+            names::VIEWS,
             names::OBSERVED
         ),
     })
@@ -360,32 +366,45 @@ pub(crate) async fn cat<L: Log, C: Log>(
         return the_record(control, path, name, &found).await;
     };
     let volume = readable(name, &found)?;
-    let points = files(log, control, &volume)
-        .await?
+    let (items, wanted) = files(log, control, &volume).await?;
+    let points = items
         .into_iter()
         .find_map(|i| match i {
             Item::File { file: f, points } if f == file => Some(points),
             _ => None,
         })
         .ok_or_else(|| format!("/{TOP}/{name}/ has no {}", file.word()))?;
-    let through = Through::Computed {
+    let mut through = Through::Computed {
         points: points.about(),
     };
     let shown = match &points {
-        Points::Cache { cache, key, .. } => match cached(log, control, cache, key).await {
+        Points::Cache { cache, key, .. } if file == File::Spec => {
+            let Some(wanted) = wanted else {
+                return Err(format!(
+                    "volume {name} has no spec yet: {} writes its {DESIRED_OUTPUT} output once \
+                     the volume is on a machine, which it is with the first VM that uses it",
+                    kept::WORKLOAD
+                ));
+            };
+            let stream = kept::stream();
+            if wanted.value.is_empty() {
+                return Err(format!("volume {name}: {}", too_large(&stream, wanted.at)));
+            }
+            through = Through::Computed {
+                points: format!("{}, folded from {stream}@{}", points.about(), wanted.at),
+            };
+            cat::Shown::Value {
+                cache: (*cache).to_owned(),
+                key: key.clone(),
+                value: Bytes::of(&wanted.value),
+            }
+        }
+        Points::Cache { cache, key, .. } => match log.cache_get(cache, key).await {
             Ok(Some(value)) if !value.is_empty() => cat::Shown::Value {
                 cache: (*cache).to_owned(),
                 key: key.clone(),
                 value: Bytes::of(&value),
             },
-            Ok(_) if file == File::Spec => {
-                return Err(format!(
-                    "volume {name} has no spec yet: {} writes its {} entry once the volume is \
-                     on a machine, which it is with the first VM that uses it",
-                    kept::WORKLOAD,
-                    names::DESIRED
-                ));
-            }
             Ok(_) => {
                 return Err(format!(
                     "volume {name} has no {} yet: no driver has reported it",
@@ -395,16 +414,14 @@ pub(crate) async fn cat<L: Log, C: Log>(
             Err(e) => return Err(read_error(cache, e)),
         },
         Points::Stream { stream: None, .. } => {
-            return Err(format!(
-                "volume {name} has no log yet: no driver has reported it, so no host's stream \
-                 holds its events"
-            ));
+            return Err(format!("volume {name} has no log"));
         }
         Points::Stream {
             stream: Some(stream),
             about,
+            ..
         } => {
-            matching(log, StreamRef::named(stream), last, |rec| {
+            matching(control, StreamRef::named(stream), last, |rec| {
                 event_about(&rec.payload, about)
             })
             .await?
@@ -476,7 +493,7 @@ fn history_of<'a>(path: &'a Path, command: &str) -> Result<&'a str, String> {
         None | Some(File::Spec) => Ok(name),
         Some(File::State) => Err(format!(
             "/{TOP}/{name}/state is what {}'s driver last saw, kept in the {} cache, which keeps \
-             no history and is written by a driver, not replayed; its events are on the host's \
+             no history and is written by a driver, not replayed; its events are on its drivers' \
              stream: fx cat /{TOP}/{name}/log. What is on the log is the volume's record and its \
              spec: fx {command} /{TOP}/{name} or /{TOP}/{name}/spec",
             kept::PLUGIN,
@@ -564,32 +581,31 @@ pub(crate) async fn why_from<C: Log>(control: &C, path: &Path) -> Result<(String
     }
     let volume = readable(name, &found)?;
     let file = kept::file_key(&volume.id);
-    let tail = replay::tail(control, &stream)
+    let wanted = kept::wanted(control, &volume.id)
         .await
-        .map_err(|e| format!("{e:#}"))?;
-    let pick = |rec: &Rec| keyed_output(&rec.payload, DESIRED_OUTPUT, &file);
-    match last_picked(control, &stream, tail, &pick).await {
-        Ok(Found::Record { offset, .. }) => {
-            let at = At { stream, offset };
-            let lead = format!(
-                "{}  its spec, {} key {} in {NAMESPACE}, was last written by {}: {}",
-                escape(path.text.as_bytes()),
-                names::DESIRED,
-                escape(file.as_bytes()),
-                kept::WORKLOAD,
-                at.path()
-            );
-            Ok((lead, at))
-        }
-        Ok(Found::Never) => Err(format!(
-            "{} holds no {DESIRED_OUTPUT} output for {file}: volume {name} is on no machine yet, \
-             so {} has asked storage-local for nothing; fx why /{TOP}/{name} walks back from its \
-             record",
-            stream.name,
+        .map_err(|e| read_error(names::VIEWS, e))?;
+    let Some(wanted) = wanted else {
+        return Err(format!(
+            "{}'s view {DESIRED_OUTPUT} holds nothing for {file}: volume {name} is on no machine \
+             yet, so {} has asked storage-local for nothing; fx why /{TOP}/{name} walks back from \
+             its record",
+            kept::WORKLOAD,
             kept::WORKLOAD
-        )),
-        Err(e) => Err(format!("{e:#}")),
-    }
+        ));
+    };
+    let at = At {
+        stream,
+        offset: wanted.at,
+    };
+    let lead = format!(
+        "{}  its spec, {} key {} in {NAMESPACE}, was last written by {}: {}",
+        escape(path.text.as_bytes()),
+        names::VIEWS,
+        escape(view_key(kept::WORKLOAD, &file).as_bytes()),
+        kept::WORKLOAD,
+        at.path()
+    );
+    Ok((lead, at))
 }
 
 #[cfg(test)]

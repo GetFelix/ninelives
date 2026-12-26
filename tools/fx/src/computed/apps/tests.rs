@@ -16,7 +16,7 @@ const OUT: &str = "wl.admission.out";
 fn decision(request: u64, kind: &str, key: &str, body: Value) -> Vec<u8> {
     let payload = json!({
         "format": 1, "request": request, "type": kind, "key": key,
-        "requester": "alice", "outcome": "accepted", "body": body,
+        "requester": "alice", "outcome": "granted", "body": body,
     });
     let bytes = serde_json::to_vec(&payload).unwrap();
     let header = OutputHeader {

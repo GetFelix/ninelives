@@ -5,7 +5,7 @@
 use felixd_core::admission::{Allowed, Asked, Change, Refusal};
 use nl_vm_placement::body;
 
-use crate::{IMAGE_READ, invalid, known, not_supported, reads};
+use crate::{IMAGE_READ, invalid, known, reads};
 
 /// A grant to take and delete a volume's snapshots, and to make a volume from
 /// one.
@@ -16,11 +16,6 @@ pub(crate) const ALSO: &[&str] = &[IMAGE_READ, SNAPSHOT];
 pub(crate) fn create(asked: &Asked) -> Result<Allowed, Refusal> {
     named(asked)?;
     let ask = body::volume(&asked.request.body).map_err(invalid)?;
-    if ask.copies != 1 {
-        // vm-placement and volume-copies have it, and no machine yet has the
-        // service that keeps the copies.
-        return Err(not_supported("a volume with two copies"));
-    }
     if let Some(image) = &ask.image {
         reads(asked, image)?;
     }

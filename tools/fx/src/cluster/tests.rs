@@ -361,6 +361,8 @@ fn a_system_init(dir: &Path) -> Init {
     for file in [
         "admission.wasm",
         "ipam.wasm",
+        "volume-copies.wasm",
+        "vm-ha.wasm",
         "vm-placement.wasm",
         "images.wasm",
         "tunnel.wasm",
@@ -405,7 +407,7 @@ fn a_system_init_names_the_copiers_and_starts_the_programs() {
     assert_eq!(made, "inputs.tunnel in system as obs.vm-qemu");
     assert_eq!(finalized.len(), 2);
     let commands: Vec<_> = runner.ran.iter().map(|(_, args)| args[0].clone()).collect();
-    assert_eq!(commands, ["init", "run", "run", "run", "run"]);
+    assert_eq!(commands, ["init", "run", "run", "run", "run", "run", "run"]);
 
     // The live core machines' principals, as Felix has them: bare hashes.
     let of = |node: &str, incarnation: &str| {
@@ -423,7 +425,7 @@ fn a_system_init_names_the_copiers_and_starts_the_programs() {
     assert_eq!(values(ipam, "--id"), ["ipam"]);
     assert_eq!(
         values(ipam, "--input"),
-        ["wl.admission.out", "wl.vm-placement.out"]
+        ["wl.admission.out", "wl.vm-placement.out", "wl.vm-ha.out"]
     );
     assert_eq!(values(ipam, "--set"), ["lease-seconds=3600"]);
     assert_eq!(values(ipam, "--view"), ["out"]);
@@ -538,7 +540,14 @@ fn a_system_preview_names_each_program_and_its_hash() {
     assert!(text.contains("publisher_principal"), "{text}");
     assert!(text.contains("felixd-system"), "{text}");
     assert!(text.contains("write to for them: inputs.tunnel."), "{text}");
-    for program in ["ipam", "vm-placement", "images", "tunnel"] {
+    for program in [
+        "ipam",
+        "vm-placement",
+        "volume-copies",
+        "vm-ha",
+        "images",
+        "tunnel",
+    ] {
         let file = format!("{program}.wasm");
         let hash = crate::issuer::sha256_hex(file.as_bytes());
         let line = format!("{program} sha256 {hash}");

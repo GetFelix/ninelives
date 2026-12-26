@@ -421,12 +421,8 @@ fn a_vm_request_that_could_not_be_carried_out_is_refused() {
     let named = json!({"name": "Monday"});
     let asked = admission.ask(ANA, "volume/snapshot", "pgdata", named);
     assert_eq!(asked, "invalid_body");
-    // Until a machine has the service that keeps the copies.
-    let copies = json!({"size_gib": 20, "copies": 2});
-    assert_eq!(
-        admission.ask(ANA, "volume/create", "v", copies),
-        "not_supported"
-    );
+    let two = json!({"size_gib": 20, "copies": 2});
+    assert_eq!(admission.ask(ANA, "volume/create", "v", two), "ok");
     let three = json!({"size_gib": 20, "copies": 3});
     assert_eq!(
         admission.ask(ANA, "volume/create", "w", three),

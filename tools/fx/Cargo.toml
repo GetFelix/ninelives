@@ -31,9 +31,11 @@ ring = { version = "0.17.14", default-features = false }
 rustls = { version = "0.23.49", default-features = false }
 rustls-pki-types = { version = "1.16.0", default-features = false }
 zeroize = { version = "1.9.2", default-features = false }
-# Whose the token directory is, as ninelives-reader checks a key file's owner. The
-# version it uses.
-rustix = { version = "1.1.6", default-features = false, features = ["std", "process"] }
+# Whose the token directory is, as ninelives-reader checks a key file's owner, and a
+# terminal that doesn't show a password. The version it uses.
+rustix = { version = "1.1.6", default-features = false, features = ["std", "process", "termios"] }
+# Targets, sealed values and signatures, for `fx credential` (credentials.md).
+nl-credentials = { path = "../../system/credentials" }
 # The VM and address controllers' own state and their undo, for `fx undo`
 # (copies-and-undo.md, "Putting back"): their snapshots read as their crates
 # write them, with postcard as the controllers' shell does.
@@ -64,6 +66,8 @@ tokio = { version = "1.54.2", default-features = false, features = ["rt", "time"
 
 [dev-dependencies]
 ninelives-reader = { path = "../reader", features = ["testing"] }
+# How the core machines read the rule that names the recovery key.
+nl-credentials-service = { path = "../../system/credentials-service" }
 # Tests that wait for Felix run on a paused clock.
 tokio = { version = "1.54.2", default-features = false, features = ["test-util"] }
 

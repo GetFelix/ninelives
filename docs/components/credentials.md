@@ -211,7 +211,7 @@ stream. It is in the tenant's Felix rules, whose store only core machines have:
 |---|---|
 | `stream.publish` on `stream:<tenant>/system.sys/ask.machine.core=<node>` | The issuer's seed for each founder ([formation.md](formation.md#the-cluster-tenant)). For one that comes later, the step that adds it to the control plane's own members |
 | the same on `ask.machine.left=<node>` | `fx node replace`, in step 4 ([replace-compromised.md](replace-compromised.md)) |
-| the same on `ask.credential.recovery=<the recovery key's public half, in hex>` | An operator |
+| the same on `ask.credential.recovery=<the recovery key's public half, in hex>` | `fx credential recovery-key`, by an operator |
 
 The role has no members, so the rules allow nothing to anyone: they are a list that
 happens to be kept as rules. The core machines are those of the first kind without those
@@ -227,8 +227,10 @@ A core machine that is on the list and not there yet counts as one that is missi
 the rule for a later one is written when it becomes a member of the control plane, which
 needs more than half of its members in the same way.
 
-**The recovery key** is made on the operator's device by `fx cluster init`. The private
-half is shown once, to be kept off the cluster. Everything is sealed to it as well. It
+**The recovery key** is made on the operator's device by `fx credential recovery-key`, right
+after the cluster is formed. The private half is shown once, to be kept off the cluster.
+Everything is sealed to it as well, within minutes what is there already. More than one
+can be made, and a lost one stays named, since a rule isn't taken away. It
 is also how the backups' key survives the cluster, which [vm-backup.md](vm-backup.md)
 asks for.
 
@@ -293,7 +295,7 @@ In the namespace `system`:
 | stream `plg.credentials.says` | What the core machines state to each other, signed | 7 days |
 | stream `plg.credentials.out` | For people and pages, as JSON: `credential.version` when a version's state changes, `credential.refused` for a request that a core machine didn't take, `credential.given` | For good |
 | streams `plg.credentials.ask`, `plg.credentials.answer` | The asks and the answers | 1 hour |
-| cache `credentials` | `value/<hash>`: a sealed value. `entry/<hash>/<key id>`: its data key, sealed to one key. `key/<node>`: a core machine's sealing key, signed. `state/<full name>/<version>/<node>`: the newest `credential.version`, for a list | Until it is ended everywhere |
+| cache `credentials` | `value/<hash>`: a sealed value. `entry/<hash>/<key id>`: its data key, sealed to one key. `key/<node>`: a core machine's sealing key, signed. `state/<full name>/<version>/<node>`: the newest `credential.version`, for a list, with the hash of the sealed value | Until it is ended everywhere |
 
 A version's state is, on each core machine, `waits` (not in more than half of the books
 yet), `in_use`, `another` (this machine's hash isn't the one in use), `split` (no hash can
@@ -301,8 +303,9 @@ get more than half any more), `ended` with the machines whose books don't say so
 `burnt`.
 
 Whoever sets a value puts it and its entries into the cache for a day. Once it is in a
-book, a core machine puts them there for good. Every 10 minutes each core machine looks
-for entries that are missing, and takes out what is ended in every book.
+book, a core machine puts them there for good, and seals the value to the recovery key too.
+Every 10 minutes, and when there is a new recovery key, each core machine looks for entries
+that are missing, and takes out what is ended in every book.
 
 ## The first user: a storage box
 
@@ -346,9 +349,11 @@ waits, and its page says that the box refuses the sign-in.
 fx credential set nas-login --for iscsi=10.0.0.5:3260      # asks for the value, shows nothing
 fx credential ls                                           # names, targets, versions, who holds them
 fx credential rm nas-login
+fx credential recovery-key --yes                           # once, after the cluster is formed
 ```
 
-`fx` reads the value from the terminal or from standard input, never from an argument.
+`fx` reads the value from the terminal or from standard input, never from an argument
+([fx.md](fx.md#fx-credential)). Built. Mission Control's part isn't.
 In Mission Control the form for a box has the password in it, and sending it makes the
 credential first. The credential's page has its targets, its versions, which machines
 have which, and what uses it. `/credential/<name>` shows the same as a path.
@@ -442,7 +447,9 @@ For a core machine the list is every credential.
 3. `nl-credentials`. Built, and in the production image: the service `credentials` on core
    machines, with `renew-credentials`. Left: its streams on a new cluster, and the
    requests in admission (admission's typed requests).
-4. `fx credential`, with the recovery key.
+4. `fx credential`, with the recovery key. Built. Left: the command that uses the recovery
+   key, with the book that an operator signs. Until then, whoever keeps backups off the
+   cluster has to keep the sealed value and its entry for the recovery key with them.
 5. `nl-links` takes its keys from here, which lets backups leave a test cluster. Built
    ([vm-images.md](vm-images.md#signed-links-nl-links)).
 6. The storage service and iSCSI (#586).

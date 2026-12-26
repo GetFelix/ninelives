@@ -112,6 +112,11 @@ pub(crate) enum Command {
     /// `fx undo --dry-run`: what putting a VM, a network or a volume back
     /// would do. It reads only.
     Undo(Box<crate::undo::Given>),
+    /// `fx credential ...`: a stored password or key set, made, ended,
+    /// deleted or listed.
+    Credential(Box<crate::credential::Given>),
+    /// `fx credential recovery-key`.
+    RecoveryKey(Box<crate::credential::RecoveryKey>),
     Run {
         /// The component file's path, as given.
         module: String,
@@ -205,6 +210,15 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx vm describe <name> [--json] [settings]
        fx undo /vm/<name>|/net/<name>|/vol/<name> --to <time|request|last>
              --dry-run [--max-inputs <n>] [--json] [settings]
+       fx credential set <name> --for <target>... [--note <text>]
+             [--credentials-root <file>] [--wait-secs <n>] [--json] [settings]
+       fx credential make <name> --for cluster=<key> [--bytes <n>]
+             [--wait-secs <n>] [--json] [settings]
+       fx credential ls [--json] [settings]
+       fx credential end <name> --version <n> [--wait-secs <n>] [--json]
+             [settings]
+       fx credential rm <name> [--wait-secs <n>] [--json] [settings]
+       fx credential recovery-key [--yes] control plane settings
        fx issuer list tokens|nodes|intermediates|images [--json] [issuer settings]
        fx issuer alerts [--after <hash>] [--json] [issuer settings]
        fx issuer keys [--jwks] [--json] [issuer settings]
@@ -367,6 +381,23 @@ request that would take them over it is refused, and what they have stays,
 also where that is more. set replaces the whole quota, so what it doesn't
 name is not limited. A person's own quota stands in place of everyone's. ls
 says what each person has, and may have.
+
+credential keeps passwords and keys for the cluster
+(docs/components/credentials.md), and shows none again. set asks for the value
+on the terminal, twice, or reads it from standard input, seals it here to the
+core machines' keys and sends that; --for says where it may go:
+iscsi=<ip>:<port>, ceph=<ip>:<port>,..., web=https://.../ or bucket=https://...,
+up to 8 of them. It becomes the next version. --credentials-root, or
+FX_CREDENTIALS_ROOT, is trust/credentials.pem of any machine of the cluster,
+which says whose keys to seal to. make has a core machine draw a key of the
+cluster's own. end stops one version and rm all of them. Each is signed with
+the key you sign in with, sent in system, and waits up to 60 seconds (or
+--wait-secs) for admission's decision and as long again for the core machines;
+more than half of them have to take it. It exits 1 when it was refused or
+somebody else set the version first, and 2 when it is not known yet or a
+machine that is away may still give the value out. recovery-key makes the key
+that opens every value without the cluster, prints it once and, with --yes,
+names it at the control plane, with an operator's token.
 
 vm create makes a VM and starts it once vm-placement has put it on a
 machine and made its new volumes there. --disk is new:<size>, a new volume,
@@ -541,6 +572,7 @@ pub(crate) fn parse(
         Some("library") => return crate::library::parse(args.as_slice(), env),
         Some("undo") => return crate::undo::parse(args.as_slice(), env),
         Some("quota") => return crate::quota::parse(args.as_slice(), env),
+        Some("credential") => return crate::credential::parse(args.as_slice(), env),
         Some(of @ ("volume" | "network")) => return crate::typed::parse(of, args.as_slice(), env),
         Some("vm") => {
             if args.as_slice().iter().any(|a| a == "-h" || a == "--help") {

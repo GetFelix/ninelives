@@ -147,7 +147,7 @@ policy drop. In order, with names matched as prefixes:
 | A guest port | UDP source port 67 | drop |
 | A guest port | ARP whose sender MAC and sender address are pinned for the port | accept |
 | A guest port | IPv4 to 169.254.0.0/16, or to one of the deployment's machine networks | drop |
-| A guest port | IPv4 whose source MAC and source address are pinned for the port | accept |
+| A guest port | IPv4 that the kernel can read, whose source MAC and source address are pinned for the port | accept |
 | A guest port | Anything else | drop |
 | A responder port | UDP 67 to 68, option 53 = 5 (ACK), unicast, to a guest port | add a pin, accept |
 | A responder port | UDP 67 to 68, or ARP, to a guest port | accept |
@@ -160,7 +160,11 @@ machines with guests on one VLAN each answer their own.
 ARP and IPv4 are matched by the EtherType in the frame, not by the kernel's
 idea of the packet's protocol, so a frame a guest tagged with a VLAN of its
 own is neither and is dropped. An ARP packet must also say that it maps IPv4
-to Ethernet, with addresses of 4 and 6 bytes, before its sender is read.
+to Ethernet, with addresses of 4 and 6 bytes, before its sender is read. IPv4
+with another version, or longer than its frame, has no protocol or ports to the
+kernel, so the rule about port 67 would miss it, while a DHCP client that reads
+whole frames may still take it. `meta l4proto != 255` matches only what the
+kernel could read.
 
 The pin set is `ifname . ether_addr . ipv4_addr`, dynamic, with timeouts.
 The rule that adds a pin takes the port from `oifname`, the MAC from the

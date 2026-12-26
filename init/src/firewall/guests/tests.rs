@@ -39,7 +39,7 @@ table bridge nl-guests {
 \t\tiifname \"nlt*\" ether type ip ip daddr 169.254.0.0/16 drop
 \t\tiifname \"nlt*\" ether type ip ip daddr 10.77.0.0/20 drop
 \t\tiifname \"nlt*\" ether type ip ip daddr 192.0.2.7 drop
-\t\tiifname \"nlt*\" ether type ip iifname . ether saddr . ip saddr @pins accept
+\t\tiifname \"nlt*\" ether type ip meta l4proto != 255 iifname . ether saddr . ip saddr @pins accept
 \t\tiifname \"nlt*\" drop
 \t\tiifname \"nld*\" oifname \"nlt*\" ether type ip udp sport 67 udp dport 68 ether daddr != ff:ff:ff:ff:ff:ff @th,1984,24 0x350105 update @pins { oifname . ether daddr . @th,192,32 } accept
 \t\tiifname \"nld*\" oifname \"nlt*\" ether type ip udp sport 67 udp dport 68 accept

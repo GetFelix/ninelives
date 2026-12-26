@@ -428,6 +428,13 @@ send("a sends to a machine", A, data("10.20.0.5", "10.77.15.200"))
 send("a sends to a machine listed alone", A, data("10.20.0.5", "192.0.2.7"))
 send("a sends beside the machines", A, data("10.20.0.5", "10.77.16.1"))
 send("a answers as a DHCP server", A, reply(5, to=b, frm=a, src="10.20.0.5"))
+# A DHCP client reads whole frames, and not every one looks at the IP version or
+# length, by which the kernel says that it doesn't know the protocol.
+odd = bytearray(reply(5, to=b, frm=a, src="10.20.0.5"))
+odd[14] = 0x55
+send("a answers so in IP of no known version", A, bytes(odd))
+odd[14], odd[16] = 0x45, 0x7f
+send("a answers so in IP longer than its frame", A, bytes(odd))
 tag = struct.pack("!HH", 0x8100, 7)
 send("a sends in a VLAN of its own", A, data("10.20.0.5", "10.20.0.6")[:12] + tag + data("10.20.0.5", "10.20.0.6")[12:])
 send("a sends IPv6", A, eth(n, a, 0x86dd, b"\x60" + bytes(39)))
@@ -487,6 +494,8 @@ fn a_guest_sends_from_its_own_address_and_to_no_machine() {
          a sends to a machine listed alone: nobody\n\
          a sends beside the machines: network, responder\n\
          a answers as a DHCP server: nobody\n\
+         a answers so in IP of no known version: nobody\n\
+         a answers so in IP longer than its frame: nobody\n\
          a sends in a VLAN of its own: nobody\n\
          a sends IPv6: nobody\n\
          the network sends to a: a\n\

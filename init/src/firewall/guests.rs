@@ -46,6 +46,8 @@ const ETH_IP: u16 = 0x0800;
 const ETH_ARP: u16 = 0x0806;
 const DHCP_SERVER: u16 = 67;
 const DHCP_CLIENT: u16 = 68;
+/// Reserved: no packet has it.
+const NO_PROTOCOL: u8 = 255;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Match {
@@ -56,6 +58,10 @@ enum Match {
     /// The EtherType in the frame itself. The kernel's own idea of the protocol
     /// looks past a VLAN tag, and a guest could so send what no rule meant.
     Ether(u16),
+    /// The kernel could read the IPv4 header: its version and both lengths fit
+    /// the frame. It knows no protocol of any other, so no rule about ports
+    /// matches one, yet a DHCP client that reads whole frames may take it.
+    Whole,
     UdpFrom(u16),
     Udp(u16, u16),
     /// The IPv4 source is this one address.
@@ -103,7 +109,7 @@ fn rule(matches: &[Match], verdict: Verdict) -> Rule {
 pub(super) fn compile(guest: &Guest) -> Table {
     use Match::{
         Ack, ArpOfIpv4, ArpPinned, Daddr, Ether, From, NotBroadcast, Pinned, Source, To, Udp,
-        UdpFrom,
+        UdpFrom, Whole,
     };
     use Verdict::{Accept, Drop};
 
@@ -135,7 +141,7 @@ pub(super) fn compile(guest: &Guest) -> Table {
         forward.push(rule(&[From(PORT), Ether(ETH_IP), Daddr(net)], Drop));
     }
     forward.extend([
-        rule(&[From(PORT), Ether(ETH_IP), Pinned], Accept),
+        rule(&[From(PORT), Ether(ETH_IP), Whole, Pinned], Accept),
         rule(&[From(PORT)], Drop),
     ]);
 
@@ -216,6 +222,7 @@ fn show(rule: &Rule) -> String {
             Match::To(name) => format!("oifname \"{name}*\""),
             Match::Ether(ETH_ARP) => "ether type arp".to_owned(),
             Match::Ether(_) => "ether type ip".to_owned(),
+            Match::Whole => format!("meta l4proto != {NO_PROTOCOL}"),
             Match::UdpFrom(port) => format!("udp sport {port}"),
             Match::Udp(from, to) => format!("udp sport {from} udp dport {to}"),
             Match::Source(addr) => format!("ip saddr {addr}"),
@@ -315,6 +322,10 @@ fn expressions(rule: &Rule) -> Result<Vec<u8>, TooLarge> {
             Match::Ether(kind) => {
                 list.extend(payload(NFT_PAYLOAD_LL_HEADER, 12, 2)?);
                 list.extend(cmp(NFT_CMP_EQ, &kind.to_be_bytes())?);
+            }
+            Match::Whole => {
+                list.extend(meta(NFT_META_L4PROTO)?);
+                list.extend(cmp(NFT_CMP_NEQ, &[NO_PROTOCOL])?);
             }
             Match::UdpFrom(port) => list.extend(udp(&port.to_be_bytes())?),
             Match::Udp(from, to) => {

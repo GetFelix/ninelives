@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustls_pki_types::pem::PemObject;
-use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName};
+use rustls_pki_types::{CertificateDer, IpAddr, Ipv4Addr, Ipv6Addr, PrivateKeyDer, ServerName};
 
 use crate::render::escape;
 
@@ -28,7 +28,8 @@ const MAX_ANSWER: usize = 1024 * 1024;
 /// How to reach the control plane, and as whom.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CpConn {
-    /// `host:port`; the host is the name on the control plane's certificate.
+    /// `host:port`; the host is a name on the control plane's certificate,
+    /// or an address on it (IPv6 in brackets), see [`server_name`].
     pub(crate) address: String,
     pub(crate) tenant: String,
     /// The person's Felix token, the bearer of every call but the two that
@@ -125,13 +126,12 @@ fn read_settings(
         return Ok(None);
     };
     match address.rsplit_once(':') {
-        Some((host, port))
-            if !host.is_empty()
-                && host.parse::<std::net::IpAddr>().is_err()
-                && port.parse::<u16>().is_ok() => {}
+        Some((host, port)) if host_ok(host) && port.parse::<u16>().is_ok() => {}
         _ => {
             return Err(
-                "--control-plane is host:port, the host the name on its certificate".to_owned(),
+                "--control-plane is host:port, the host a name or an address on its certificate \
+                 (an IPv6 address in brackets)"
+                    .to_owned(),
             );
         }
     }
@@ -163,6 +163,44 @@ fn read_settings(
         identity,
         timeout: std::time::Duration::from_secs(30),
     }))
+}
+
+/// A host `--control-plane` takes: an IPv4 address, an IPv6 address in
+/// brackets, or a name, which is anything else that is not an address
+/// (so an IPv6 address without brackets, whose port can't be told apart,
+/// is refused).
+fn host_ok(host: &str) -> bool {
+    if let Some(inner) = host.strip_prefix('[') {
+        return inner
+            .strip_suffix(']')
+            .is_some_and(|ip| ip.parse::<std::net::Ipv6Addr>().is_ok());
+    }
+    !host.is_empty()
+        && (host.parse::<std::net::Ipv4Addr>().is_ok() || host.parse::<std::net::IpAddr>().is_err())
+}
+
+/// What the control plane's certificate must name, from `--control-plane`'s
+/// host: an address is checked against the certificate's IP addresses, a
+/// name against its DNS names. Either way the certificate is verified.
+pub(crate) fn server_name(host: &str) -> Result<ServerName<'static>, String> {
+    if let Some(ip) = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .and_then(|h| h.parse::<std::net::Ipv6Addr>().ok())
+    {
+        return Ok(ServerName::IpAddress(IpAddr::V6(Ipv6Addr::from(
+            ip.segments(),
+        ))));
+    }
+    if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
+        return Ok(ServerName::IpAddress(IpAddr::V4(Ipv4Addr::from(
+            ip.octets(),
+        ))));
+    }
+    ServerName::try_from(host.to_owned())
+        .ok()
+        .filter(|n| matches!(n, ServerName::DnsName(_)))
+        .ok_or_else(|| "the control plane's host is not a DNS name or an address".to_owned())
 }
 
 /// How a revocation went.
@@ -261,8 +299,7 @@ impl Https {
             sent: false,
             message,
         };
-        let name = ServerName::try_from(self.host.clone())
-            .map_err(|_| before("the control plane's host is not a DNS name".to_owned()))?;
+        let name = server_name(&self.host).map_err(before)?;
         let addresses = self
             .conn
             .address

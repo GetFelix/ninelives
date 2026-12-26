@@ -69,7 +69,8 @@ pub struct Route {
 pub struct Address {
     pub host: String,
     pub calls: Vec<Route>,
-    /// Headers passed on beside [`PASSED`].
+    /// Headers passed on beside those every call has (`accept`,
+    /// `accept-language`, `content-type`, `if-none-match`, `if-match`).
     pub headers: Vec<String>,
     /// Seconds a call may wait, at most [`BY_S`].
     pub by_s: u64,

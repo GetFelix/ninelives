@@ -629,3 +629,101 @@ async fn a_volume_from_an_image_the_cache_lacks_fetches_it_first() {
         assert_eq!(steps.len(), if ok { 2 } else { 1 });
     }
 }
+
+/// A store that restores as told.
+struct Restoring {
+    restored: StdMutex<Vec<(VolumeId, u64, BackupSource)>>,
+    steps: StdMutex<Vec<Action>>,
+    ok: bool,
+}
+
+impl Volumes for Restoring {
+    async fn capacity(&self) -> Result<u64> {
+        Ok(0)
+    }
+
+    async fn see(&self, volume: &VolumeId) -> Result<Observed> {
+        Ok(Observed {
+            volume: volume.clone(),
+            record: None,
+            file_length: None,
+        })
+    }
+    async fn step(&self, step: Step) -> Result<Result<(), StepError>> {
+        self.steps.lock().unwrap().push(step.action);
+        Ok(Ok(()))
+    }
+    async fn restore(
+        &self,
+        volume: &VolumeId,
+        length: u64,
+        from: &BackupSource,
+    ) -> Result<(), String> {
+        self.restored
+            .lock()
+            .unwrap()
+            .push((volume.clone(), length, from.clone()));
+        if self.ok {
+            Ok(())
+        } else {
+            Err("no such backup".to_owned())
+        }
+    }
+}
+
+/// A volume from a backup: the disk restored first, then the create that
+/// makes that file the volume; a restore that fails takes no step, and
+/// says why.
+#[tokio::test]
+async fn a_volume_from_a_backup_is_restored_before_its_create() {
+    let want = Desired::Set {
+        version: 3,
+        value: br#"{"format":1,"host":"pve-2","owner":"web-1","length":8192,"backup":{"vm":"db","id":"b-1","disk":1}}"#
+            .to_vec(),
+    };
+    assert_eq!(d(Some(&want), &seen(None)), step("create"));
+    for ok in [true, false] {
+        let plugin = VolumePlugin::new(
+            Restoring {
+                restored: StdMutex::new(Vec::new()),
+                steps: StdMutex::new(Vec::new()),
+                ok,
+            },
+            "pve-2".to_owned(),
+        );
+        let verdict = plugin
+            .act(RES, "create", Some(&want), 3, 5, &key("create", 3, 1))
+            .await
+            .unwrap();
+        assert_eq!(verdict, if ok { Verdict::Done } else { Verdict::Failed });
+        let restored = plugin.volumes.restored.lock().unwrap().clone();
+        assert_eq!(restored.len(), 1);
+        assert_eq!((restored[0].0.as_str(), restored[0].1), ("v1a-d0", 8192));
+        assert_eq!(
+            restored[0].2,
+            BackupSource {
+                vm: "db".into(),
+                id: "b-1".into(),
+                disk: 1
+            }
+        );
+        let steps = plugin.volumes.steps.lock().unwrap().clone();
+        if ok {
+            assert!(matches!(
+                steps[..],
+                [Action::CreateRestored { length: 8192, .. }]
+            ));
+        } else {
+            assert!(steps.is_empty());
+            let status = plugin.status(&seen(None));
+            assert!(status.to_string().contains("no such backup"), "{status}");
+        }
+    }
+    // A backup and an image both: no entry, so nothing is made.
+    let both = Desired::Set {
+        version: 4,
+        value: br#"{"format":1,"host":"pve-2","owner":"web-1","length":8192,"image":"acme/x","backup":{"vm":"db","id":"b-1","disk":0}}"#
+            .to_vec(),
+    };
+    assert_eq!(d(Some(&both), &seen(None)), Next::Wait);
+}

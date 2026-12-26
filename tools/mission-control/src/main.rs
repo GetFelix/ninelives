@@ -25,6 +25,7 @@ mod page;
 mod pages;
 mod plan;
 mod plugins;
+mod rows;
 mod run;
 #[cfg(all(feature = "desktop", unix))]
 mod running;

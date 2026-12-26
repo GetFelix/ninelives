@@ -1,0 +1,199 @@
+name: Mission control packages
+
+# Builds the desktop app as a Debian package and as a macOS disk image,
+# installs each as a person would, starts it, and keeps both with their
+# checksums as artifacts. It publishes nothing. Neither package says who made
+# it: there is no signing account (docs/threat-model.md, T116).
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - tools/mission-control/Cargo.lock
+      - tools/mission-control/Dioxus.toml
+      - tools/mission-control/package/**
+      - .github/workflows/mission-control-packages.yml
+  # The app's own changes, once they are in: only this compiles it for macOS.
+  push:
+    branches: [main]
+    paths:
+      - tools/mission-control/**
+      - tools/reader/**
+      - tools/start/**
+      - .github/workflows/mission-control-packages.yml
+
+permissions: {}
+
+concurrency:
+  group: mission-control-packages-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  NO_DOWNLOADS: "1"
+  DX_TELEMETRY_ENABLED: "false"
+
+jobs:
+  deb:
+    permissions:
+      contents: read
+    # The oldest Ubuntu it is for: a program runs with the C library it was
+    # built with or a newer one.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: dx
+        # The one mission-control.yml builds with.
+        env:
+          DX_SHA256: 4363e4ed2a3f1eb7f4d38d2d59aed59ce43271c44c16b425e92c89a64761fbe7
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLo dx.tar.gz https://github.com/DioxusLabs/dioxus/releases/download/v0.7.10/dx-x86_64-unknown-linux-gnu.tar.gz
+          echo "$DX_SHA256  dx.tar.gz" | sha256sum -c -
+          mkdir -p bin && tar -xzf dx.tar.gz -C bin
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: WebKitGTK
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends libwebkit2gtk-4.1-dev libxdo-dev
+      - name: Build
+        working-directory: tools/mission-control
+        run: |
+          rustup toolchain install
+          dx bundle --platform desktop --release --locked --package-types deb --out-dir "$RUNNER_TEMP/package"
+          cd "$RUNNER_TEMP/package"
+          dpkg-deb --info ./*.deb && dpkg-deb --contents ./*.deb
+          sha256sum -- *.deb | tee SHA256SUMS-deb
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mission-control-deb
+          path: |
+            ${{ runner.temp }}/package/*.deb
+            ${{ runner.temp }}/package/SHA256SUMS-deb
+          if-no-files-found: error
+          retention-days: 14
+
+  # On a newer Ubuntu that has none of the build's packages.
+  deb-starts:
+    needs: deb
+    permissions: {}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: mission-control-deb
+          path: package
+      - name: Install
+        run: |
+          (cd package && sha256sum -c SHA256SUMS-deb)
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends ./package/*.deb
+          if ldd /usr/bin/mission-control | grep 'not found'; then exit 1; fi
+          sudo apt-get install -qy --no-install-recommends xvfb xdotool imagemagick desktop-file-utils
+          desktop-file-validate /usr/share/applications/mission-control.desktop
+          test -f /usr/share/icons/hicolor/512x512/apps/mission-control.png
+      - name: Start it
+        env:
+          DISPLAY: ":95"
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          WEBKIT_DISABLE_COMPOSITING_MODE: "1"
+        run: |
+          mkdir out
+          Xvfb "$DISPLAY" -screen 0 1440x900x24 & sleep 2
+          (cd / && exec mission-control > "$OLDPWD/out/app.txt" 2>&1) & sleep 20
+          # The page names the window once it is drawn.
+          xdotool search --name '^Connect to a cluster '
+          import -window root out/deb.png
+          # Without its styles the page is white.
+          light=$(convert out/deb.png -colorspace Gray -format '%[fx:int(100*mean)]' info:)
+          echo "brightness: $light"
+          test "$light" -lt 40
+          pkill -x mission-control
+          sudo apt-get remove -qy mission-control
+          test ! -e /usr/bin/mission-control
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: mission-control-deb-starts
+          path: out
+          retention-days: 14
+
+  dmg:
+    permissions:
+      contents: read
+    # Apple silicon.
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+      APP: NineLives mission control
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: dx
+        env:
+          DX_SHA256: 342c92bc33dca60dadd725ed5e249923f049ae2e1e50b7477f4968d56695b425
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLo dx.tar.gz https://github.com/DioxusLabs/dioxus/releases/download/v0.7.10/dx-aarch64-apple-darwin.tar.gz
+          echo "$DX_SHA256  dx.tar.gz" | shasum -a 256 -c -
+          mkdir -p bin && tar -xzf dx.tar.gz -C bin
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Build
+        working-directory: tools/mission-control
+        run: |
+          rustup toolchain install
+          dx bundle --platform desktop --release --locked --package-types dmg --out-dir "$RUNNER_TEMP/package"
+          cd "$RUNNER_TEMP/package"
+          ls -l
+          shasum -a 256 -- *.dmg | tee SHA256SUMS-dmg
+      - name: Install
+        run: |
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/disk" "$RUNNER_TEMP"/package/*.dmg
+          ls -la "$RUNNER_TEMP/disk"
+          cp -R "$RUNNER_TEMP"/disk/*.app /Applications/
+          hdiutil detach "$RUNNER_TEMP/disk"
+          app=$(ls -d /Applications/*ission*ontrol.app)
+          echo "INSTALLED=$app" >> "$GITHUB_ENV"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign --display --verbose=2 "$app"
+          plutil -p "$app/Contents/Info.plist"
+          # What a person who downloads it is told: nobody known made it.
+          spctl --assess --type execute --verbose "$app" || true
+      - name: Start it
+        run: |
+          mkdir -p out
+          open -n "$INSTALLED"
+          sleep 20
+          pgrep -x mission-control
+          screencapture -x out/dmg.png
+          # A window of the size the app asks for, as the window server has it.
+          cat > "$RUNNER_TEMP/windows.swift" <<'S'
+          import CoreGraphics
+          import Foundation
+          let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+          let ours = all.filter { ($0["kCGWindowOwnerName"] as? String ?? "").lowercased().contains("mission control") }
+          for w in ours { print(w["kCGWindowOwnerName"] ?? "", w["kCGWindowName"] ?? "(no name)", w["kCGWindowBounds"] ?? "") }
+          exit(ours.isEmpty ? 1 : 0)
+          S
+          swift "$RUNNER_TEMP/windows.swift"
+          pkill -x mission-control
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: mission-control-dmg-starts
+          path: out
+          retention-days: 14
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mission-control-dmg
+          path: |
+            ${{ runner.temp }}/package/*.dmg
+            ${{ runner.temp }}/package/SHA256SUMS-dmg
+          if-no-files-found: error
+          retention-days: 14

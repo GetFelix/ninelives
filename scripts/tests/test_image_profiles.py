@@ -68,19 +68,32 @@ class Profiles(unittest.TestCase):
 
     def test_the_compute_profile(self):
         p = ic.load_profile("compute")
-        self.assertEqual(p, {"profile": "compute", "kernel": "compute", "volumes": True, "arch": ["x86_64"]})
+        self.assertEqual(p, {"profile": "compute", "kernel": "compute", "volumes": True, "arch": ["x86_64"],
+                             "programs": ["nl-net-bridge", "nl-guest-dhcp", "nl-vm-driver", "nl-storage-local"]})
         self.assertTrue(ic.kernel_resolved("x86_64", p).exists())
         self.assertEqual(ic.kernel_resolved("x86_64", ic.BASE_PROFILE).name, "qemu-x86_64.config")
 
     def test_a_profile_file_is_held_to_its_keys(self):
         for text in ('profile = "other"\n', 'profile = "p"\nplugins = []\n', 'profile = "p"\nkernel = "nosuch"\n',
-                     'profile = "p"\nvolumes = "yes"\n'):
+                     'profile = "p"\nvolumes = "yes"\n', 'profile = "p"\nprograms = ["nl-sh"]\n',
+                     'profile = "p"\nprograms = "nl-vm-driver"\n', 'profile = "p"\nprograms = ["nl-vm-driver", "nl-vm-driver"]\n'):
             (self.dir / "p.toml").write_text(text)
             with self.assertRaises(ValueError, msg=text):
                 ic.load_profile("p", self.dir)
         for name in ("Compute", "../compute", "", "nosuch"):
             with self.assertRaises(ValueError, msg=name):
                 ic.load_profile(name, self.dir)
+
+    def test_its_programs_are_pinned_executables_of_its_own(self):
+        # Each program the profile installs is in its executables.toml, with
+        # its libraries pinned, and only there: the base image has none.
+        compute = ic.load_profile("compute")
+        own = ic.load_toml(ic.IMAGES / "profiles" / "compute" / "executables.toml")["executable"]
+        paths = {e["path"] for e in own}
+        for name in compute["programs"]:
+            self.assertIn(f"{ic.JOIN_DIR}/{name}", paths, name)
+        base = {e["path"] for e in ic.load_toml(ic.IMAGES / "executables.toml")["executable"]}
+        self.assertFalse({f"{ic.JOIN_DIR}/{n}" for n in ic.PROGRAMS} & base)
 
     def test_nl_profile_picks_it(self):
         old = os.environ.get("NL_PROFILE")

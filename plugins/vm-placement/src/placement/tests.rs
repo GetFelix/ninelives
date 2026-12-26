@@ -25,9 +25,18 @@ fn machine(memory_mib: u64) -> Machine {
 fn decision(offset: u64, name: &str, kind: &str, body: serde_json::Value) -> Input {
     Input::Decision {
         cause: cause(offset),
+        by: "ann".to_owned(),
         name: name.to_owned(),
         action: action(kind, &body).unwrap(),
     }
+}
+
+fn wheres(out: &[Output]) -> Vec<(String, Option<Whereabouts>)> {
+    let at = out.iter().filter_map(|o| match o {
+        Output::Where { vm, at } => Some((vm.clone(), at.clone())),
+        _ => None,
+    });
+    at.collect()
 }
 
 fn create(offset: u64, name: &str, memory_mib: u32, size_gib: u32) -> Input {
@@ -154,6 +163,13 @@ fn a_vm_is_created_started_stopped_and_deleted() {
             network: "prod".to_owned()
         }])
     }));
+    let at = wheres(&out);
+    assert_eq!(at[0].0, "web-1");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&at[0].1.clone().unwrap().write()).unwrap(),
+        json!({"format": 1, "host": "pve-2", "owner": "ann", "made": 0x1a})
+    );
+    assert_eq!((at.len(), where_key("web-1").as_str()), (1, "vm/web-1"));
     let v = p.volume("web-1-disk0").unwrap();
     assert_eq!(
         (v.id, v.host, v.attached, v.made_for),
@@ -218,6 +234,7 @@ fn a_vm_is_created_started_stopped_and_deleted() {
         json!({"volumes": "delete"}),
     ));
     assert_eq!(answers(&out)[0].outcome, Outcome::Deleting);
+    assert_eq!(wheres(&out), [("web-1".to_owned(), None)]);
     assert_eq!(
         desired(&out),
         [
@@ -315,6 +332,7 @@ fn requests_that_cannot_be_acted_on_are_refused() {
         Outcome::Refused(Refusal::NoNetwork("dev".to_owned()))
     );
     let bad = Input::Decision {
+        by: "ann".to_owned(),
         cause: cause(5),
         name: "db".to_owned(),
         action: action("ninelives:vm/create@1", &json!({"vcpus": 0})).unwrap(),

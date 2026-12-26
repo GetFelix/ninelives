@@ -80,6 +80,8 @@ pub enum Input {
     /// reason, as no other input could make it read later.
     Decision {
         cause: Cause,
+        /// Who asked, as admission recorded it. A VM is whose request made it.
+        by: String,
         name: String,
         action: Result<Action, BodyError>,
     },
@@ -215,6 +217,31 @@ pub struct NicOut {
     pub network: String,
 }
 
+/// Where a VM is and whose, for the programs that follow VMs and not their
+/// descriptions: figures and alerts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Whereabouts {
+    pub host: String,
+    pub owner: String,
+    /// The offset of the decision that made it, which tells it from another VM
+    /// of its name.
+    pub made: u64,
+}
+
+impl Whereabouts {
+    /// The record's value.
+    pub fn write(&self) -> Vec<u8> {
+        json!({"format": 1, "host": self.host, "owner": self.owner, "made": self.made})
+            .to_string()
+            .into_bytes()
+    }
+}
+
+/// The key of a VM's whereabouts in the output that other workloads read.
+pub fn where_key(vm: &str) -> String {
+    format!("vm/{vm}")
+}
+
 /// What a step writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Output {
@@ -228,6 +255,11 @@ pub enum Output {
     Nics {
         vm: String,
         nics: Option<Vec<NicOut>>,
+    },
+    /// Where a VM is, or the VM gone (`None`).
+    Where {
+        vm: String,
+        at: Option<Whereabouts>,
     },
 }
 
@@ -276,6 +308,9 @@ enum Phase {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Vm {
     host: String,
+    /// Who asked for it, and the offset of the decision that made it.
+    owner: String,
+    made: u64,
     ask: VmAsk,
     on: bool,
     /// Its disks' volumes, by name, in the order of `ask.disks`.
@@ -413,12 +448,13 @@ impl Placement {
         match input {
             Input::Decision {
                 cause,
+                by,
                 name,
                 action,
             } => {
                 let answer = match action {
                     Err(e) => refused(cause, name, Refusal::Body(e), Vec::new()),
-                    Ok(action) => self.decide(cause, name, action, &mut out),
+                    Ok(action) => self.decide(cause, by, name, action, &mut out),
                 };
                 out.push(Output::Answer(answer));
             }
@@ -487,6 +523,7 @@ impl Placement {
     fn decide(
         &mut self,
         cause: Cause,
+        by: String,
         name: String,
         action: Action,
         out: &mut Vec<Output>,
@@ -508,7 +545,7 @@ impl Placement {
                 if self.vms.contains_key(&name) {
                     return refused(cause, name, Refusal::Exists, Vec::new());
                 }
-                return self.create(cause, name, ask, out);
+                return self.create(cause, by, name, ask, out);
             }
             Action::VolumeCreate(ask) => return self.volume_create(cause, name, ask),
             Action::VolumeGrow(gib) => self.volume_grow(&name, gib),
@@ -542,6 +579,10 @@ impl Placement {
                 out.push(Output::Nics {
                     vm: name.clone(),
                     nics: None,
+                });
+                out.push(Output::Where {
+                    vm: name.clone(),
+                    at: None,
                 });
                 Ok(Outcome::Deleting)
             }
@@ -674,7 +715,14 @@ impl Placement {
         }
     }
 
-    fn create(&mut self, cause: Cause, name: String, ask: VmAsk, out: &mut Vec<Output>) -> Answer {
+    fn create(
+        &mut self,
+        cause: Cause,
+        by: String,
+        name: String,
+        ask: VmAsk,
+        out: &mut Vec<Output>,
+    ) -> Answer {
         let checked = self
             .vlans(&ask)
             .and_then(|vlans| Ok((vlans, self.resolve(&name, &ask, cause.offset)?)));
@@ -698,6 +746,8 @@ impl Placement {
         };
         let mut vm = Vm {
             host: host.clone(),
+            owner: by,
+            made: cause.offset,
             on: true,
             disks: disks.iter().map(|d| d.name().to_owned()).collect(),
             vars: format!("v{:x}-vars", cause.offset),
@@ -716,6 +766,14 @@ impl Placement {
             .wrapping_add(u32::try_from(vm.nics.len()).unwrap_or(0));
         self.attach(&name, &host, disks);
         out.push(nics_out(&name, &vm));
+        out.push(Output::Where {
+            vm: name.clone(),
+            at: Some(Whereabouts {
+                host: vm.host.clone(),
+                owner: vm.owner.clone(),
+                made: vm.made,
+            }),
+        });
         self.vms.insert(name.clone(), vm);
         Answer {
             cause,

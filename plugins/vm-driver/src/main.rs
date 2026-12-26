@@ -31,7 +31,7 @@ use nl_vm_driver::pool::Pool;
 use nl_vm_driver::qemu::{AppHost, PoolLauncher, QemuHost, TEND};
 use nl_vm_driver::service::{self, Args, USAGE};
 use nl_vm_driver::taps::NetBridge;
-use nl_vm_driver::volumes::StorageLocal;
+use nl_vm_driver::volumes::{SERVED, StorageLocal};
 
 /// How long after the host loop failed it starts again.
 const AGAIN: Duration = Duration::from_secs(5);
@@ -89,6 +89,10 @@ async fn run(args: Args, machine: Node, felix: Felix) -> ExitCode {
         slots: args.slots,
     };
     let volumes = StorageLocal::with_template(&args.storage, &args.vars_template);
+    let volumes = match volumes.keeping(args.run.join(SERVED)) {
+        Ok(v) => v,
+        Err(e) => return fail("the disks an earlier driver left open", &format!("{e:#}")),
+    };
     let taps = NetBridge::new(&args.taps);
     // Nothing is started before the driver knows what an earlier one left
     // running (#474).

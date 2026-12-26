@@ -438,7 +438,8 @@ fn an_image_disk_is_opened_read_only_like_a_volume() {
 #[test]
 fn a_disk_of_two_copies_is_an_nbd_connection_handed_in() {
     let mut s = spec(2, 0);
-    s.disks[1].source = Source::Replicated {
+    s.disks[1].source = Source::Served {
+        by: crate::Provider::Replicated,
         volume: "v1f-d1".to_owned(),
         start: 3,
     };
@@ -467,6 +468,12 @@ fn a_disk_of_two_copies_is_an_nbd_connection_handed_in() {
             .any(|d| d.starts_with("virtio-blk-pci,drive=disk0,") && !d.contains("error"))
     );
     assert_eq!(fd_order(&s).len(), fd_order(&spec(2, 0)).len());
+    // One on a storage box is the same connection.
+    let mut boxed = s.clone();
+    if let Source::Served { by, .. } = &mut boxed.disks[1].source {
+        *by = crate::Provider::Box;
+    }
+    assert_eq!(args(&boxed).unwrap(), a);
     // Its volume is one of the VM's: no other disk may name it.
     s.disks[0].source = Source::Volume("v1f-d1".to_owned());
     assert!(args(&s).is_err());

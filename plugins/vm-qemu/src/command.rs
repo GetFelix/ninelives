@@ -202,10 +202,9 @@ pub fn args(spec: &VmSpec) -> Result<Vec<String>, SpecError> {
     for (i, disk) in spec.disks.iter().enumerate() {
         let fd = n(Fd::Disk(i));
         let ro = on_off(disk.read_only);
-        if let Source::Replicated { volume, .. } = &disk.source {
-            // An NBD connection the driver opened to nl-storage-replicated:
-            // the service writes both copies before it answers, and QEMU
-            // makes no socket of its own (#345).
+        if let Source::Served { volume, .. } = &disk.source {
+            // An NBD connection the driver opened to the volume's service,
+            // since QEMU makes no socket of its own (#345).
             push(&[
                 "-blockdev",
                 &format!(
@@ -228,11 +227,12 @@ pub fn args(spec: &VmSpec) -> Result<Vec<String>, SpecError> {
             &format!("driver=raw,node-name=disk{i},file=disk{i}-file,read-only={ro},discard=unmap"),
         ]);
         let boot = if disk.boot { ",bootindex=0" } else { "" };
-        // A disk of two copies whose connection is lost for good (the disk
-        // relay gave up: the volume is held elsewhere now) stops the guest
+        // A served disk whose connection is lost for good (the disk relay
+        // gave up: the volume is held elsewhere now), or whose storage box
+        // says no, stops the guest
         // rather than failing its reads and writes, so nothing it was told
         // was written is missing, and nothing it wrote is half there.
-        let errors = if matches!(disk.source, Source::Replicated { .. }) {
+        let errors = if matches!(disk.source, Source::Served { .. }) {
             ",werror=stop,rerror=stop"
         } else {
             ""

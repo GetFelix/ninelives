@@ -26,6 +26,6 @@ pub use reconcile::{
 };
 pub use seed::{Addressing, CloudInit, MAX_DNS, MAX_KEY_LEN, MAX_KEYS, MAX_KEYS_LEN, SeedError};
 pub use spec::{
-    App, Bus, Disk, Firmware, MAX_DESCRIPTION, MAX_DISKS, MAX_NICS, MAX_SATA, Mac, Nic, Source,
-    SpecError, VmId, VmSpec,
+    App, Bus, Disk, Firmware, MAX_DESCRIPTION, MAX_DISKS, MAX_NICS, MAX_SATA, Mac, Nic, Provider,
+    Source, SpecError, VmId, VmSpec,
 };

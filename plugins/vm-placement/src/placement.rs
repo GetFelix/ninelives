@@ -3068,8 +3068,8 @@ fn vm_entry(
                     "image": id, "namespace": namespace, "serial": d.serial,
                     "read_only": d.read_only, "boot": d.boot
                 }),
-                Source::Replicated { volume, start } => json!({
-                    "volume": volume, "provider": "storage-replicated", "start": start,
+                Source::Served { by, volume, start } => json!({
+                    "volume": volume, "provider": by.name(), "start": start,
                     "serial": d.serial, "read_only": d.read_only, "boot": d.boot
                 }),
             };

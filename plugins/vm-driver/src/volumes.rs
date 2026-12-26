@@ -6,7 +6,7 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
 use std::mem::MaybeUninit;
 use std::os::fd::OwnedFd;
@@ -20,7 +20,7 @@ use felixd_driver::actions::{ActionKey, Verdict};
 use nl_storage_local::attach::wire::{MAX_MESSAGE, Open, Reason, Reply, Request};
 use nl_storage_local::{Part as Clones, VolumeId};
 use nl_vm_images::ImageId;
-use nl_vm_qemu::{Source, VmId, VmSpec};
+use nl_vm_qemu::{Provider, Source, VmId, VmSpec};
 use rustix::fs::{fdatasync, fstat};
 use rustix::io::{Errno, pread, pwrite};
 use rustix::net::sockopt::{Timeout, set_socket_timeout};
@@ -29,6 +29,7 @@ use rustix::net::{
     SendAncillaryBuffer, SendFlags, SocketAddrUnix, SocketFlags, SocketType, connect, recvmsg,
     sendmsg, socket_with,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::qemu::{Fenced, Volumes};
 
@@ -38,8 +39,14 @@ pub const SOCKET: &str = "/run/ninelives/storage-local/attach";
 /// takes nl-storage-replicated's requests and holds QEMU's connection
 /// across the service's restarts (storage-replicated.md, "The disk relay").
 pub const REPLICATED: &str = "/run/ninelives/disk-relay/attach";
-/// The longest reply read from it.
-const MAX_REPLICATED_REPLY: u64 = 4096;
+/// Where it asks for a disk on a storage box: a disk relay of its own, in
+/// front of nl-storage-box, which answers in the same words (storage-box.md).
+pub const BOXES: &str = "/run/ninelives/box-relay/attach";
+/// The file under the driver's run directory that says which served disks are
+/// open. No VM's directory has a dot in its name.
+pub const SERVED: &str = "served.json";
+/// The longest reply read from a service.
+const MAX_SERVED_REPLY: u64 = 4096;
 /// OVMF's empty variable store, from the same package as its code
 /// (`nl_vm_qemu::FIRMWARE_CODE`), copied into a VM's vars volume before its
 /// first start.
@@ -54,22 +61,56 @@ const MAX_TEMPLATE: u64 = 4 << 20;
 /// one that takes longer is stuck, and the step fails and is tried again.
 const REPLY_WITHIN: Duration = Duration::from_secs(30);
 
-/// The VM's volumes in storage-local on this machine, and its disks of two
-/// copies from nl-storage-replicated.
+/// The VM's volumes in storage-local on this machine, and its disks that other
+/// services open: of two copies, and on a storage box.
 #[derive(Debug, Clone)]
 pub struct StorageLocal {
     socket: PathBuf,
     template: PathBuf,
-    replicated: PathBuf,
-    /// Each VM's disks of two copies opened here, by this run of the driver:
-    /// the version they were opened for, and each volume and start, which a
-    /// close names. nl-storage-replicated keeps no list a driver can read.
-    opened: Arc<Mutex<Replicas>>,
+    services: BTreeMap<Provider, PathBuf>,
+    /// The served disks opened here, by VM, which a close names: the services
+    /// keep no list that a driver can read. Written to `file` before an open is
+    /// asked, so the next run of the driver closes what this one opened.
+    served: Arc<Mutex<BTreeMap<String, Served>>>,
+    file: Option<PathBuf>,
 }
 
-/// By VM: the version its disks of two copies were opened for, and each
-/// volume and start.
-type Replicas = BTreeMap<String, (u64, Vec<(String, u64)>)>;
+/// A VM's served disks that may be open.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Served {
+    /// The version and epoch they are open for, none while an open is on its
+    /// way or after one that failed part way.
+    whole: Option<(u64, u64)>,
+    disks: BTreeSet<ServedDisk>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+struct ServedDisk {
+    by: String,
+    volume: String,
+    start: u64,
+}
+
+impl ServedDisk {
+    fn of(source: &Source) -> Option<(Provider, Self)> {
+        let Source::Served { by, volume, start } = source else {
+            return None;
+        };
+        let disk = Self {
+            by: by.name().to_owned(),
+            volume: volume.clone(),
+            start: *start,
+        };
+        Some((*by, disk))
+    }
+}
+
+/// The served disks of `spec`.
+fn served_of(spec: &VmSpec) -> BTreeSet<ServedDisk> {
+    let of = spec.disks.iter();
+    of.filter_map(|d| ServedDisk::of(&d.source).map(|(_, d)| d))
+        .collect()
+}
 
 impl StorageLocal {
     /// On `socket`, filling new vars stores from [`VARS_TEMPLATE`].
@@ -78,40 +119,89 @@ impl StorageLocal {
     }
 
     pub fn with_template(socket: impl Into<PathBuf>, template: impl Into<PathBuf>) -> Self {
+        let services = [
+            (Provider::Replicated, REPLICATED.into()),
+            (Provider::Box, BOXES.into()),
+        ];
         Self {
             socket: socket.into(),
             template: template.into(),
-            replicated: REPLICATED.into(),
-            opened: Arc::default(),
+            services: services.into(),
+            served: Arc::default(),
+            file: None,
         }
     }
 
-    /// With nl-storage-replicated's socket at `socket`.
+    /// With the service `by` at `socket`.
     #[must_use]
-    pub fn with_replicated(mut self, socket: impl Into<PathBuf>) -> Self {
-        self.replicated = socket.into();
+    pub fn with_service(mut self, by: Provider, socket: impl Into<PathBuf>) -> Self {
+        self.services.insert(by, socket.into());
         self
     }
 
-    fn replicas(&self) -> std::sync::MutexGuard<'_, Replicas> {
-        self.opened.lock().unwrap_or_else(PoisonError::into_inner)
+    /// Keeping which served disks are open in `file`, and starting with what an
+    /// earlier run of the driver left there. The file goes with the machine's
+    /// start, as every QEMU does.
+    pub fn keeping(mut self, file: PathBuf) -> Result<Self> {
+        let left = match std::fs::read(&file) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .with_context(|| format!("{}: which disks are open", file.display()))?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => BTreeMap::new(),
+            Err(e) => return Err(e).with_context(|| format!("{}", file.display())),
+        };
+        self.served = Arc::new(Mutex::new(left));
+        self.file = Some(file);
+        Ok(self)
     }
 
-    /// A disk of two copies for `start`, once the record has opened it on
-    /// this machine: a connection to its NBD socket, which QEMU takes as
-    /// its own. The connection comes from this driver, so the uid the
-    /// service checks is ours.
-    async fn open_replicated(&self, volume: &str, start: u64) -> Result<OwnedFd> {
-        let socket = self.replicated.clone();
+    fn served(&self, vm: &str) -> Option<Served> {
+        self.lock().get(vm).cloned()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Served>> {
+        self.served.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Changes what is said of `vm`'s served disks, in the file first.
+    fn say_served(&self, vm: &str, now: Option<Served>) -> Result<()> {
+        let mut served = self.lock();
+        let mut all = served.clone();
+        match now {
+            Some(now) => all.insert(vm.to_owned(), now),
+            None => all.remove(vm),
+        };
+        if all == *served {
+            return Ok(());
+        }
+        if let Some(file) = &self.file {
+            let new = file.with_extension("json.new");
+            std::fs::write(&new, serde_json::to_vec(&all)?)
+                .and_then(|()| std::fs::rename(&new, file))
+                .with_context(|| format!("{}", file.display()))?;
+        }
+        *served = all;
+        Ok(())
+    }
+
+    fn service(&self, by: Provider) -> Result<PathBuf> {
+        let socket = self.services.get(&by).cloned();
+        socket.with_context(|| format!("no socket for {}", by.name()))
+    }
+
+    /// A served disk for its start, once its service has opened it on this
+    /// machine: a connection to its NBD socket, which QEMU takes as its own. The
+    /// connection comes from this driver, so the uid the service checks is ours.
+    async fn open_served(&self, by: Provider, volume: &str, start: u64) -> Result<OwnedFd> {
+        let socket = self.service(by)?;
         let uid = rustix::process::getuid().as_raw();
         let ask = serde_json::json!({"open": {"volume": volume, "start": start, "uid": uid}});
-        let volume = volume.to_owned();
+        let (volume, name) = (volume.to_owned(), by.name());
         tokio::task::spawn_blocking(move || {
-            let reply = ask_replicated(&socket, &ask)?;
+            let reply = ask_service(name, &socket, &ask)?;
             let Some(opened) = reply.get("opened") else {
                 let reason = reply.pointer("/refused/reason").and_then(|r| r.as_str());
                 bail!(
-                    "volume {volume}: nl-storage-replicated refused it: {}",
+                    "volume {volume}: {name} refused it: {}",
                     reason.unwrap_or("?")
                 );
             };
@@ -124,32 +214,36 @@ impl StorageLocal {
             Ok(OwnedFd::from(nbd))
         })
         .await
-        .map_err(|e| anyhow!("storage-replicated request: {e}"))?
+        .map_err(|e| anyhow!("{} request: {e}", by.name()))?
     }
 
-    /// Tells nl-storage-replicated that the VM's QEMU for each start has
-    /// stopped, so it flushes both copies and closes the volume.
-    async fn close_replicated(&self, vm: &VmId) -> Result<()> {
-        let Some((_, disks)) = self.replicas().get(vm.as_str()).cloned() else {
+    /// Tells each service that the VM's QEMU for each start has stopped, so it
+    /// flushes and closes the volume. A volume on a storage box can go to
+    /// another machine only after that.
+    async fn close_served(&self, vm: &VmId) -> Result<()> {
+        let Some(served) = self.served(vm.as_str()) else {
             return Ok(());
         };
-        let socket = self.replicated.clone();
+        let mut asks = Vec::with_capacity(served.disks.len());
+        for d in served.disks {
+            let by = Provider::named(&d.by).with_context(|| format!("no service {}", d.by))?;
+            asks.push((self.service(by)?, by.name(), d));
+        }
         tokio::task::spawn_blocking(move || {
-            for (volume, start) in &disks {
-                let ask = serde_json::json!({"close": {"volume": volume, "start": start}});
-                let reply = ask_replicated(&socket, &ask)?;
+            for (socket, name, d) in &asks {
+                let ask = serde_json::json!({"close": {"volume": d.volume, "start": d.start}});
+                let reply = ask_service(name, socket, &ask)?;
                 if reply.get("refused").is_some()
                     && reply.pointer("/refused/reason") != Some(&serde_json::json!("not-opened"))
                 {
-                    bail!("volume {volume}: close answered {reply}");
+                    bail!("volume {}: {name}'s close answered {reply}", d.volume);
                 }
             }
             Ok(())
         })
         .await
-        .map_err(|e| anyhow!("storage-replicated request: {e}"))??;
-        self.replicas().remove(vm.as_str());
-        Ok(())
+        .map_err(|e| anyhow!("closing served disks: {e}"))??;
+        self.say_served(vm.as_str(), None)
     }
 
     async fn ask(&self, request: Request) -> Result<(Reply, Option<OwnedFd>)> {
@@ -165,7 +259,18 @@ impl StorageLocal {
     /// retry or a newer holder wants anyway.
     async fn open_all(&self, spec: &VmSpec, version: u64, epoch: u64) -> Result<Vec<OwnedFd>> {
         let mut fds = Vec::with_capacity(spec.disks.len().saturating_add(1));
-        let mut replicated = Vec::new();
+        let disks = served_of(spec);
+        let vm = spec.id.as_str();
+        if !disks.is_empty() {
+            let mut asked = Served {
+                whole: None,
+                disks: disks.clone(),
+            };
+            asked
+                .disks
+                .extend(self.served(vm).into_iter().flat_map(|s| s.disks));
+            self.say_served(vm, Some(asked))?;
+        }
         for part in plan(spec) {
             let (volume, read_only, direct) = match part {
                 Part::Volume(v, read_only, direct) => (v, read_only, direct),
@@ -173,9 +278,8 @@ impl StorageLocal {
                     fds.push(self.open_image(&spec.id, id, namespace).await?);
                     continue;
                 }
-                Part::Replicated(volume, start) => {
-                    fds.push(self.open_replicated(volume, start).await?);
-                    replicated.push((volume.to_owned(), start));
+                Part::Served(by, volume, start) => {
+                    fds.push(self.open_served(by, volume, start).await?);
                     continue;
                 }
             };
@@ -201,9 +305,9 @@ impl StorageLocal {
                 (other, _) => bail!("volume {volume}: open answered {other:?}"),
             }
         }
-        if !replicated.is_empty() {
-            self.replicas()
-                .insert(spec.id.as_str().to_owned(), (version, replicated));
+        if let Some(mut served) = self.served(vm).filter(|_| !disks.is_empty()) {
+            served.whole = Some((version, epoch));
+            self.say_served(vm, Some(served))?;
         }
         Ok(fds)
     }
@@ -271,8 +375,8 @@ enum Part<'a> {
     Volume(&'a str, bool, bool),
     /// An image and its namespace, read-only and shared.
     Image(&'a str, &'a str),
-    /// A volume of two copies, and the start it is opened for.
-    Replicated(&'a str, u64),
+    /// A volume that another service opens, and the start it is opened for.
+    Served(Provider, &'a str, u64),
 }
 
 /// The vars store, but for a VM with BIOS (read-write, through the page cache, as QEMU opens it),
@@ -284,7 +388,7 @@ fn plan(spec: &VmSpec) -> Vec<Part<'_>> {
         .chain(spec.disks.iter().map(|d| match &d.source {
             Source::Volume(v) => Part::Volume(v.as_str(), d.read_only, true),
             Source::Image { id, namespace } => Part::Image(id.as_str(), namespace.as_str()),
-            Source::Replicated { volume, start } => Part::Replicated(volume.as_str(), *start),
+            Source::Served { by, volume, start } => Part::Served(*by, volume.as_str(), *start),
         }))
         .collect()
 }
@@ -318,15 +422,18 @@ impl Volumes for StorageLocal {
             .into_iter()
             .filter_map(|p| match p {
                 Part::Volume(v, _, _) => Some(v),
-                Part::Image(..) | Part::Replicated(..) => None,
+                Part::Image(..) | Part::Served(..) => None,
             })
             .collect();
         let id = spec.id.as_str();
-        if self
-            .attached()
-            .await?
-            .iter()
-            .any(|e| e.vm.as_str() == id && !named.contains(&e.volume.as_str()))
+        let wants = served_of(spec);
+        let gone = |s: Served| s.disks.iter().any(|d| !wants.contains(d));
+        if self.served(id).is_some_and(gone)
+            || self
+                .attached()
+                .await?
+                .iter()
+                .any(|e| e.vm.as_str() == id && !named.contains(&e.volume.as_str()))
         {
             self.close(&spec.id, epoch, key).await?;
         }
@@ -340,14 +447,15 @@ impl Volumes for StorageLocal {
         // Volumes open for two versions, after an open that failed part way,
         // count as open for the older: not for the entry's, so they are
         // opened again, and still open here, so a VM let go closes them.
-        let replicated = self.replicas().get(vm.as_str()).map(|(v, _)| *v);
+        let served = self.served(vm.as_str());
+        let served = served.map(|s| s.whole.map_or(0, |(version, _)| version));
         Ok(self
             .attached()
             .await?
             .iter()
             .filter(|e| e.vm.as_str() == vm.as_str())
             .map(|e| e.version)
-            .chain(replicated)
+            .chain(served)
             .min())
     }
 
@@ -374,7 +482,7 @@ impl Volumes for StorageLocal {
     }
 
     async fn close(&self, vm: &VmId, epoch: u64, _key: &ActionKey) -> Result<Verdict> {
-        self.close_replicated(vm).await?;
+        self.close_served(vm).await?;
         let request = Request::Close {
             vm: as_volume(vm.as_str())?,
             epoch,
@@ -389,7 +497,9 @@ impl Volumes for StorageLocal {
     async fn epoch(&self, vm: &VmId) -> Result<u64> {
         let all = self.attached().await?;
         let its = all.iter().filter(|e| e.vm.as_str() == vm.as_str());
-        Ok(its.map(|e| e.epoch).max().unwrap_or(0))
+        let served = self.served(vm.as_str()).and_then(|s| s.whole);
+        let served = served.map(|(_, epoch)| epoch);
+        Ok(its.map(|e| e.epoch).chain(served).max().unwrap_or(0))
     }
 
     async fn ready(&self, part: &Clones) -> Result<Option<Reason>> {
@@ -417,6 +527,7 @@ impl Volumes for StorageLocal {
             .await?
             .into_iter()
             .map(|e| e.vm.as_str().to_owned())
+            .chain(self.lock().keys().cloned())
             .collect();
         vms.sort();
         vms.dedup();
@@ -548,15 +659,15 @@ fn ask(socket: &Path, request: &Request) -> Result<(Reply, Option<OwnedFd>)> {
     }
 }
 
-/// One request to nl-storage-replicated, a line of JSON each way.
-fn ask_replicated(socket: &Path, ask: &serde_json::Value) -> Result<serde_json::Value> {
-    let mut conn = UnixStream::connect(socket)
-        .with_context(|| format!("nl-storage-replicated at {}", socket.display()))?;
+/// One request to the service `name`, a line of JSON each way.
+fn ask_service(name: &str, socket: &Path, ask: &serde_json::Value) -> Result<serde_json::Value> {
+    let mut conn =
+        UnixStream::connect(socket).with_context(|| format!("{name} at {}", socket.display()))?;
     conn.set_read_timeout(Some(REPLY_WITHIN))?;
     let mut line = serde_json::to_vec(ask)?;
     line.push(b'\n');
     conn.write_all(&line)?;
     let mut reply = String::new();
-    BufReader::new((&conn).take(MAX_REPLICATED_REPLY)).read_line(&mut reply)?;
-    serde_json::from_str(&reply).context("nl-storage-replicated's reply")
+    BufReader::new((&conn).take(MAX_SERVED_REPLY)).read_line(&mut reply)?;
+    serde_json::from_str(&reply).with_context(|| format!("{name}'s reply"))
 }

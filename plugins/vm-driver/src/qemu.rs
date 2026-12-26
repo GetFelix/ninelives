@@ -415,6 +415,10 @@ fn write_record(dir: &Path, text: &str) -> std::io::Result<()> {
     write_whole(dir, "record", text.as_bytes())
 }
 
+/// How long a VM's QMP may take to give its counters: well within the time
+/// that a reader has for the whole answer ([`crate::metrics`]).
+const FIGURES_WITHIN: Duration = Duration::from_secs(2);
+
 /// One VM's figures for the metrics port.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Figures {
@@ -749,7 +753,8 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
     /// Each running VM's figures for the metrics port (figures.md): its
     /// slot and vCPUs from what the driver started, its disks' bytes from
     /// QMP, its taps' from their counters under `net` (`/sys/class/net`).
-    /// A VM whose QMP doesn't answer in time has no disk figures this time.
+    /// A VM whose QMP doesn't answer in time has no disk figures this time,
+    /// and the others have theirs.
     pub async fn figures(&self, net: &Path) -> Vec<Figures> {
         let running: Vec<(String, u16, Option<u16>)> = Self::lock(&self.vms)
             .iter()
@@ -757,27 +762,25 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
             .filter(|(_, vm)| matches!(vm.exit, ExitState::Waiting(_) | ExitState::Orphaned))
             .map(|(name, vm)| (name.clone(), vm.slot, vm.spec.as_ref().map(|s| s.vcpus)))
             .collect();
-        let mut out = Vec::with_capacity(running.len());
-        for (name, slot, vcpus) in running {
-            let dir = self.run.join(&name);
-            let disks = qmp_session(dir.join("qmp.sock"), |s| {
+        futures_util::future::join_all(running.into_iter().map(|(vm, slot, vcpus)| async move {
+            let dir = self.run.join(&vm);
+            let asked = qmp_session(dir.join("qmp.sock"), |s| {
                 s.execute(Command::QueryBlockstats)
-            })
-            .await
-            .ok()
-            .and_then(|reply| qmp::disk_bytes(&reply));
+            });
+            let disks = tokio::time::timeout(FIGURES_WITHIN, asked).await;
+            let disks = disks.ok().and_then(Result::ok);
             let network = std::fs::read_to_string(dir.join("taps"))
                 .ok()
                 .and_then(|names| tap_bytes(net, &names));
-            out.push(Figures {
-                vm: name,
+            Figures {
+                vm,
                 slot,
                 vcpus,
-                disks,
+                disks: disks.and_then(|reply| qmp::disk_bytes(&reply)),
                 network,
-            });
-        }
-        out
+            }
+        }))
+        .await
     }
 
     fn dir(&self, vm: &VmId) -> PathBuf {
@@ -1348,10 +1351,13 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
         let dir = self.dir(id);
         std::fs::create_dir_all(&dir).with_context(|| format!("{}", dir.display()))?;
         // The taps' names, for the VM's network figures; a driver that
-        // restarts reads them back. A name that can't be read leaves the
-        // figures without that tap, never the start without the VM.
-        let names: Vec<String> = taps.iter().filter_map(tap_name).collect();
-        write_whole(&dir, "taps", names.join("\n").as_bytes())?;
+        // restarts reads them back. When one can't be read, the VM starts
+        // and has no network figures, rather than a sum without that tap.
+        let names: Option<Vec<String>> = taps.iter().map(tap_name).collect();
+        match names {
+            Some(names) => write_whole(&dir, "taps", names.join("\n").as_bytes())?,
+            None => drop(std::fs::remove_file(dir.join("taps"))),
+        }
         let control = listen(&dir.join("qmp.sock"))?;
         let console = listen(&dir.join("console.sock"))?;
         // The app's channel only for a VM with an app; a stale socket of an

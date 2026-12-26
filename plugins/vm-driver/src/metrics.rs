@@ -106,6 +106,8 @@ where
     let room = Arc::new(Semaphore::new(AT_ONCE));
     loop {
         let Ok((mut stream, _)) = listener.accept().await else {
+            // Out of descriptors, say, which lasts longer than a moment.
+            tokio::time::sleep(Duration::from_millis(100)).await;
             continue;
         };
         // Past the room, a connection is closed unanswered: the reader

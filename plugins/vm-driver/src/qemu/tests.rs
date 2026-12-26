@@ -1287,12 +1287,10 @@ async fn a_running_vms_figures() {
         std::fs::write(net.join(tap).join("statistics/tx_bytes"), tx).unwrap();
         std::fs::write(net.join(tap).join("statistics/rx_bytes"), rx).unwrap();
     }
-    // The fake's taps are no tun devices, so the file the start wrote names
-    // none; one names two.
-    assert_eq!(
-        std::fs::read_to_string(h.dir(&id).join("taps")).unwrap(),
-        ""
-    );
+    // The fake's taps are no tun devices, so the start knows no names and
+    // the VM has no network figures; the file here names two.
+    assert!(!h.dir(&id).join("taps").exists());
+    assert_eq!(h.figures(&net).await[0].network, None);
     std::fs::write(h.dir(&id).join("taps"), "nlt1a2b\nnlt3c").unwrap();
     let figures = h.figures(&net).await;
     let slot = figures[0].slot;

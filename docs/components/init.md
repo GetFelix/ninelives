@@ -173,6 +173,11 @@ shutdown_budget_s = 0               # 0 = no platform limit; set per target
 metadata = []                       # cloud metadata addresses; firewall.md
 # role = "issuer"                   # only on an issuer image: a fixed role, no join
 
+# [guest]                           # only on a machine that runs VMs; guest-network.md
+# subnets = ["10.20.0.0/16"]        # where guests get their addresses
+# machines = ["10.77.0.0/20"]       # the machines' own networks, which no guest reaches
+# lease_s = 600                     # the guests' DHCP lease
+
 [[mount]]                           # anything beyond the fixed early mounts
 target = "/tmp"
 fstype = "tmpfs"
@@ -302,7 +307,9 @@ What each part is for:
 - `connect`, `listen` and `metadata` (true only on the join) are the
   service's lines in the packet filter, and `machine.metadata` the cloud
   metadata addresses only the join may reach. The firewall service builds
-  its ruleset from them ([firewall.md](firewall.md)). `listen_local` lists
+  its ruleset from them ([firewall.md](firewall.md)), and from `[guest]` what
+  a VM's network card may send
+  ([guest-network.md](guest-network.md#the-rules)). `listen_local` lists
   ports a service binds for this machine alone, such as a metrics
   listener on `127.0.0.1`: the packet filter opens nothing for them, since
   it accepts loopback already. `connect_local` lists TCP ports a service
@@ -568,6 +575,21 @@ and reads only the kernel, the read-only root and directory entries on
    each is recorded (`tpm device`, `event log`) and neither stops boot or
    makes it `degraded`
    ([attested-join.md](attested-join.md#how-the-join-reaches-the-tpm)).
+   Then the volumes partition, on an image whose profile has one (the
+   compute image): the partition named `ninelives-volumes` on the root's
+   disk, opened with `O_EXCL`. Its first block and `$DATA/init/volumes-made`
+   decide ([volumes-partition.md](volumes-partition.md#on-the-machine)):
+   the marker with no `made` is written over from the largest template in
+   `/usr/lib/ninelives/volumes` that fits, in V2's order, then `made` is
+   written and synced; a good XFS superblock gets `made` if it lacks it.
+   Then it is mounted at `/var/lib/ninelives-volumes` (`xfs`, `nosuid`,
+   `nodev`, `noexec`) and grown to the partition with
+   `XFS_IOC_FSGROWFSDATA`. The record says `made`, `mounted`, and whether
+   it grew. Anything else (the marker after `made`, the marker with
+   `$DATA` unreadable, any other first block, a partition under 512 MiB, a
+   bad template, a failed write, mount or grow) leaves the disk as it is,
+   is recorded with its step (`volumes: ...`) and makes the machine
+   `degraded`. A disk with no such partition records nothing.
    With a `time` service in the config, and with or without the data
    partition, `/dev/ptp0` goes to the time service's group, `root` owner,
    0440, when sysfs names it the KVM clock (`KVM virtual PTP`) and its
@@ -1920,8 +1942,10 @@ is the firewall's; not the join itself; no `ambient`, `join_env` or
 it. `partition_label` is allowed only on a `config_partition` service and
 only with one of the provisioning partitions the init knows,
 `ninelives-config` and `ninelives-people`, so no config can have boot open
-the data partition, a root slot or the ESP read and write and hand it to a
-service.
+the data partition, a root slot, the ESP or a compute image's
+`ninelives-volumes` and `ninelives-volumes-sums` read and write and hand it
+to a service. The volumes partition is found by its own name in boot step 5
+and only ever written and mounted by PID 1 itself.
 
 What the init cannot see is what a partition holds: PID 1 never reads one.
 A ceremony that wrote the two partitions the wrong way round hands each
@@ -3103,7 +3127,7 @@ lands at a random point of the shutdown.
 | A writeback error injected on the data disk (dm-flakey) before shutdown: `syncfs` reports it, no `synced` record, next boot `forced` | fault | I10, errseq |
 | A test service dumps its environment and `/proc/self/fd` | qemu (test image). *Built so far:* the test image's `probe-env` (`init probe env NAME=VALUE ...`, `boot-test`), uid 1908 with an `env` table of two variables, one with a space in its value, reads its own environment and `/proc/self/fd` after its `execve` and fails if a variable is there that its config does not give, one it gives is missing or has another value, any fd above 2 is open, fd 0 is not `/dev/null` (a character device 1:3), or fds 1 and 2 are not one pipe. Its arguments repeat its `env` table, so it compares against what the config says, and a unit test keeps the two the same. Decided: the `join_env` half waits for the join's image entry, since the test image has no join and so no values to pass; the probe takes the expected pairs as arguments rather than reading the config, so it does not lean on the same parser whose result it checks | I11 |
 | The config partition reaches the join as fd 3 on a first boot only, after its checks, and no other service or launcher holds it | Unit, built: `config_partition` picks the one `ninelives-config` on the root's disk and fails each check (none, two, a root on two disks, a refused open, another device behind the fd, the wrong size on the fd or in sysfs, before LBA 34, into the last 33 sectors, an overlap) with the fd closed; `boot_plan` opens it after the data partition and before the launchers only with a join and no `join/role`, and records a failure without degrading; `launcher::gaps` keeps a third fd; `phases` releases the join's launcher once, when the join is done after exit 0, and never another's. qemu waits for an image that runs the join: the test image has none, and adding one would need `nl-join` and a first-boot probe in it | I11, I20 |
-| On an issuer each provisioning partition reaches the one `config_partition` service that names its label as fd 3 while that service's file is absent, and nothing else holds it | Unit, built: `config_partition` opens only a label on its list, each by its own name, and a missing, duplicated or overlapping `ninelives-people` fails for it alone with the fd closed; `keep` and `take` hand each launcher only its own label's fd, once; `boot_plan` opens each absent service's partition by its label and records each under its service, a failure for one leaving the other opened; `select` gives each service its own block's directory and header, and `provisioning` shows a block only under its own partition's header; `phases` releases each holder's launcher once; `init check` (unit and `tests/check.rs`) refuses two services on one label, by default or by name, a label off the list (the data partition, a root slot, the ESP), and `partition_label` without `config_partition`, and passes the issuer image's config with both. qemu: `boot_image.py --issuer` writes a request on each partition of a copy of the issuer image and asks for each partition opened for its own service and, with the hypervisor's clock, each block on the console. Before that row: `init check` refuses a second such service on one label, one beside a join, a long-running one, one in phase 0, one that is the join, one with `ambient`, `join_env` or `console`, one without a `state_dir`, and a file that is absolute, has an empty, `.` or `..` component, or lies outside `<state_dir>/`; the config names the file as the gate and that service, alone, as the holder; `boot_plan` looks the file up after the data partition and opens the partition before the launchers only when it is absent, and opens nothing when it is there; the lookup on a real directory counts only "no such file" as absent, not a link, a path out of `$DATA`, a directory or a socket; `phases` releases that service's launcher once, when it is done after exit 0. The launcher's side is the join's (the fd rows above). qemu waits for an issuer image | I11, I20 |
+| On an issuer each provisioning partition reaches the one `config_partition` service that names its label as fd 3 while that service's file is absent, and nothing else holds it | Unit, built: `config_partition` opens only a label on its list, each by its own name, and a missing, duplicated or overlapping `ninelives-people` fails for it alone with the fd closed; `keep` and `take` hand each launcher only its own label's fd, once; `boot_plan` opens each absent service's partition by its label and records each under its service, a failure for one leaving the other opened; `select` gives each service its own block's directory and header, and `provisioning` shows a block only under its own partition's header; `phases` releases each holder's launcher once; `init check` (unit and `tests/check.rs`) refuses two services on one label, by default or by name, a label off the list (the data partition, a root slot, the ESP, the volumes partitions), and `partition_label` without `config_partition`, and passes the issuer image's config with both. qemu: `boot_image.py --issuer` writes a request on each partition of a copy of the issuer image and asks for each partition opened for its own service and, with the hypervisor's clock, each block on the console. Before that row: `init check` refuses a second such service on one label, one beside a join, a long-running one, one in phase 0, one that is the join, one with `ambient`, `join_env` or `console`, one without a `state_dir`, and a file that is absolute, has an empty, `.` or `..` component, or lies outside `<state_dir>/`; the config names the file as the gate and that service, alone, as the holder; `boot_plan` looks the file up after the data partition and opens the partition before the launchers only when it is absent, and opens nothing when it is there; the lookup on a real directory counts only "no such file" as absent, not a link, a path out of `$DATA`, a directory or a socket; `phases` releases that service's launcher once, when it is done after exit 0. The launcher's side is the join's (the fd rows above). qemu waits for an issuer image | I11, I20 |
 | `state_of`: the issuer's serving service runs at the provisioning service's uid and gid with no `state_dir` of its own; `init check` refuses it naming another service, no service, or itself, at another uid or gid, in the same or an earlier phase, `once`, with its own `state_dir`, with `ambient`, and a second service naming the same one; without it the shared uid is refused. *Built:* unit tests and `tests/check.rs` | unit | issuer.md, the files table |
 | `role_variant_of`: a service's role variant runs its `exec` under its `seccomp`, kind and phase, at its uid and gid, on roles none of its other forms runs on, as the service's user, with the service's credential directory and renewal helper, and may share its `listen` ports; `init check` refuses one naming no service, itself, another variant, a renewal helper or the join, at another uid, program, filter or phase, on a role the service runs on, or with `ambient`, and a helper that renews a variant or runs on fewer roles than all of them; without it the shared uid and ports are refused. *Built:* unit tests, and the production config in `tests/check.rs` | unit | formation.md, "A broker's own address" |
 | The `config_partition` service exits 75: `<state_dir>/block` is read and shown as `provisioning` records, a line each with its `line` and `block`; a block not in `nl-issuer`'s form, over 1 KiB, not a regular file or behind a link is recorded and not shown, no file records nothing, and its other exits and the join's 75 read nothing. *Built:* unit tests of the form check (the issuer's 755-byte layout, every short last line, each malformed variant), the read on a real directory, the record, the machine and the loop. qemu waits for an issuer image | issuer.md, provisioning |

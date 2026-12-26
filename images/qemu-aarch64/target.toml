@@ -25,3 +25,7 @@ erofs_uuid_seed = "98bf25e7-2d49-45e1-895c-656bc8a499be"
 esp_mib = 256
 config_mib = 1
 data_mib = 128
+# The volumes partition of a profile that has one (images/profiles/), the
+# smallest a template fits. The empty partition after it is 1% of it,
+# rounded up to a MiB (docs/components/volumes-partition.md).
+volumes_mib = 512

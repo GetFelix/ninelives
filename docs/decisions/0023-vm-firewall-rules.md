@@ -23,8 +23,11 @@ the rules from BPF maps. The maps are the only thing that changes at run
 time. A rules service with no capability holds their descriptors, passed
 from phase 0, and writes each VM's compiled rules into them when admission
 accepts a change; it cannot load a program, attach one, or reach netfilter.
-The program allows by default only what the floor already allows, so a
-missing map entry fails closed for the guest, not open. Rules are stateful
+The program only narrows: what it passes still meets the floor. Each port
+has an entry, and a VM with no rules of its own has one that says so and
+may do what the floor allows. A port with no entry passes nothing, so
+rules that aren't written yet, or were lost, close the port and never open
+it. Rules are stateful
 through the kernel's conntrack (`bpf_skb_ct_lookup`), so return traffic of
 an allowed connection passes as a security group's does.
 

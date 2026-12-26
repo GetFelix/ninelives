@@ -201,6 +201,19 @@ fn request(at: u64, roll: &mut impl FnMut(u64) -> u64) -> Record {
         let body = json!({"boot": "x", "deadline": T / 1000 + at * 10 + 60});
         return asked(at, by, "node/reboot", "b", body);
     }
+    if roll(20) == 0 {
+        let what = ["vms", "volumes_gib"][usize::try_from(roll(2)).unwrap()];
+        return match roll(3) {
+            0 => asked(
+                at,
+                by,
+                "quota/set",
+                "everyone",
+                json!({ what: 2 + roll(6) }),
+            ),
+            _ => asked(at, by, "quota/delete", "everyone", json!({})),
+        };
+    }
     // Late, since a machine that is gone for good isn't heard again.
     if at > 900 && at.is_multiple_of(20) {
         let host = ["a", "b", "c"][at as usize / 20 % 3];
@@ -293,7 +306,7 @@ fn the_module_writes_what_the_controller_gives_and_goes_on_from_any_snapshot() {
     }
     let (mut answers, mut running, mut rejected) = (0, 0, 0);
     let (mut quiet, mut stops, mut copied, mut taken) = (0, 0, 0, 0);
-    let (mut fixed, mut gone) = (0, 0);
+    let (mut over, mut fixed, mut gone) = (0, 0, 0);
     for n in 0..1_200 {
         let mut record = match first.pop_front() {
             Some(first) => first,
@@ -323,6 +336,7 @@ fn the_module_writes_what_the_controller_gives_and_goes_on_from_any_snapshot() {
                 running += out.iter().filter(|(.., v)| v.contains("\"spec\":")).count();
                 quiet += out.iter().filter(|(.., v)| v.contains("not heard")).count();
                 copied += out.iter().filter(|(.., v)| v.contains("copied")).count();
+                over += out.iter().filter(|(.., v)| v.contains("quota of")).count();
                 taken += out.iter().filter(|(.., v)| v.contains("\"taken\"")).count();
                 stops += out.iter().filter(|(.., v)| v.contains("about to")).count();
                 gone += out
@@ -343,8 +357,9 @@ fn the_module_writes_what_the_controller_gives_and_goes_on_from_any_snapshot() {
             && quiet > 5
             && stops > 3
             && copied > 2
-            && taken > 3,
-        "{answers} {running} {rejected} {quiet} {stops} {copied} {taken}"
+            && taken > 3
+            && over > 9,
+        "{answers} {running} {rejected} {quiet} {stops} {copied} {taken} {over}"
     );
     assert!(fixed > 10 && gone > 0, "{fixed} {gone}");
     assert_eq!(workload.snapshot().unwrap(), other.snapshot().unwrap());

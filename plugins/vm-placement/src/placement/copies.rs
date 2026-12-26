@@ -17,12 +17,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 
+use nl_quota::Used;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::{
     Answer, Cause, File, Has, Lists, Of, Outcome, Output, Phase, Placement, RareVm, RareVol,
-    Refusal, Resolved, Step, Vm, Vol, Whose, nics_out, refused, serial,
+    Refusal, Resolved, Step, Vm, Vol, Whose, nics_out, quota, refused, serial,
 };
 use crate::body::{self, CopiedAsk, CopyAsk, DiskAsk, Need, Volumes};
 
@@ -316,6 +317,9 @@ impl Placement {
                 volumes,
             });
         }
+        let used = news.iter().map(|new| new.vm.used());
+        let used = used.fold(Used::default(), |all, vm| all.plus(&vm));
+        self.within(by, &Used::default(), &used)?;
         for (host, need) in need {
             self.fits_on(host, Need::default(), need, &BTreeSet::new())?;
         }
@@ -630,6 +634,19 @@ impl Placement {
         }
         for (host, more) in more {
             self.fits_on(host, Need::default(), more, &BTreeSet::new())?;
+        }
+        // Its volumes count from here on.
+        let mut by = None;
+        let mut used = Used::default();
+        for vm in vms.iter().filter_map(|vm| self.vms.get(vm)) {
+            let disks = vm.disks.iter().filter_map(|d| self.vols.get(d));
+            for v in disks.filter(|v| v.rare.of_try.as_ref() == Some(&id)) {
+                by = Some(&v.by);
+                used = used.plus(&quota::volume(v.bytes));
+            }
+        }
+        if let Some(by) = by {
+            self.within(by, &Used::default(), &used)?;
         }
         for vm in &vms {
             let Some(now) = self.vm_mut(step, vm) else {

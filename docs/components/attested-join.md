@@ -332,8 +332,9 @@ to the join's on a first boot ([How the join reaches the TPM](#how-the-join-reac
   renewal helpers (`renews`) are answered, since each helper runs at its own
   service's uid and no group can hold them all (the init sets no
   supplementary groups). The list is `nl-tpm`'s `--callers` argument in its
-  service entry, which `init check` holds to exactly the renewal helpers'
-  uids, so the init's config stays the one place it is written.
+  service entry, which `init check` holds to exactly the uids of the renewal
+  helpers that run on core machines, so the init's config stays the one place
+  it is written.
 - **Its one request.** The caller sends the 32 bytes of exporter output and
   nothing else; `nl-tpm` builds the digest itself and answers with a 2-byte
   length and the `TPMT_SIGNATURE`, or a single zero byte for a refusal. It

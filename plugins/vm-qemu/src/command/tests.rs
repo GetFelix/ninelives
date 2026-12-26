@@ -18,7 +18,7 @@ fn spec(disks: usize, nics: usize) -> VmSpec {
         nics: (0..nics)
             .map(|i| Nic {
                 mac: Mac::new([0x52, 0x54, 0, 0, 0, (i as u8).wrapping_add(1)]).unwrap(),
-                vlan: 120,
+                vlan: Some(120),
             })
             .collect(),
         firmware: crate::Firmware::Uefi {
@@ -137,6 +137,19 @@ fn the_whole_command_line() {
         "rng-builtin,id=rng",
         "-device",
         "virtio-rng-pci,rng=rng",
+        // The hot-plug ports for the places after its two disks, last.
+        "-device",
+        "pcie-root-port,id=hp2,chassis=3",
+        "-device",
+        "pcie-root-port,id=hp3,chassis=4",
+        "-device",
+        "pcie-root-port,id=hp4,chassis=5",
+        "-device",
+        "pcie-root-port,id=hp5,chassis=6",
+        "-device",
+        "pcie-root-port,id=hp6,chassis=7",
+        "-device",
+        "pcie-root-port,id=hp7,chassis=8",
     ];
     assert_eq!(a, want);
 }
@@ -266,7 +279,7 @@ fn nothing_opens_a_path_but_the_firmware() {
 #[test]
 fn a_card_on_a_tunnel_says_how_much_fits() {
     let mut s = spec(1, 2);
-    s.nics[1].vlan = 4096;
+    s.nics[1].vlan = Some(4096);
     let a = args(&s).unwrap();
     let nics: Vec<_> = after(&a, "-device")
         .into_iter()
@@ -290,9 +303,31 @@ fn seeded(disks: usize, nics: usize) -> VmSpec {
         user: "ops".to_owned(),
         ssh_keys: Vec::new(),
         host_name: "web-1".to_owned(),
+        instance: None,
         networks: vec![crate::Addressing::Dhcp; nics],
     });
     s
+}
+
+/// A card with its cable out is there, in its place, with nothing behind it.
+#[test]
+fn a_card_with_its_cable_out_has_no_tap() {
+    let mut s = seeded(1, 2);
+    let all = args(&s).unwrap();
+    s.nics[0].vlan = None;
+    assert_eq!(fd_order(&s).last(), Some(&Fd::Nic(1)));
+    assert!(!fd_order(&s).contains(&Fd::Nic(0)));
+    let a = args(&s).unwrap();
+    assert_eq!(after(&a, "-netdev"), ["tap,id=nic1,fd=7"]);
+    let cards = |a: &[String]| -> Vec<String> {
+        let cards = after(a, "-device").into_iter();
+        let cards = cards.filter(|d| d.starts_with("virtio-net-pci,"));
+        cards.map(str::to_owned).collect()
+    };
+    let (had, has) = (cards(&all), cards(&a));
+    assert_eq!(has.len(), 2);
+    assert_eq!(has[0], had[0].replace("netdev=nic0,", ""));
+    assert_eq!(has[1], had[1]);
 }
 
 #[test]
@@ -409,4 +444,42 @@ fn an_image_disk_is_opened_read_only_like_a_volume() {
     );
     // Nothing of the image's id reaches the command line: it is an fd.
     assert!(!a.iter().any(|x| x.contains(&"ab".repeat(32))));
+}
+
+/// An ISO on a CD drive (vm-images.md): on the SATA controller's next port,
+/// whatever came before it, booted from when it is the boot disk, read-only
+/// and opened by fd like any image.
+#[test]
+fn an_iso_is_a_cd_drive_on_the_sata_ports() {
+    let mut s = spec(3, 0);
+    s.disks[0].bus = Bus::Sata;
+    s.disks[0].boot = false;
+    s.disks[2] = Disk {
+        bus: Bus::Cd,
+        source: Source::Image {
+            id: "cd".repeat(32),
+            namespace: "acme".into(),
+        },
+        serial: "cd0".to_owned(),
+        read_only: true,
+        boot: true,
+    };
+    let a = args(&s).unwrap();
+    let devices: Vec<_> = after(&a, "-device")
+        .into_iter()
+        .filter(|d| d.contains("drive=disk"))
+        .collect();
+    assert_eq!(
+        devices,
+        [
+            "ide-hd,bus=ide.0,drive=disk0,serial=d0",
+            "virtio-blk-pci,drive=disk1,serial=d1",
+            "ide-cd,bus=ide.1,drive=disk2,serial=cd0,bootindex=0",
+        ]
+    );
+    let blocks = after(&a, "-blockdev");
+    assert!(
+        blocks.contains(&"driver=raw,node-name=disk2,file=disk2-file,read-only=on,discard=unmap")
+    );
+    assert!(!a.iter().any(|x| x.contains(&"cd".repeat(32))));
 }

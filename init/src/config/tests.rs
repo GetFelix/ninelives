@@ -72,6 +72,7 @@ gid = 1003
 connect = ["tcp/443"]
 metadata = true
 seccomp = "/usr/lib/ninelives/seccomp/join.bpf"
+landlock.execute = ["/usr"]
 landlock.write = ["/var/lib/ninelives/join", "/var/lib/ninelives/credentials", "/var/lib/ninelives/trust"]
 stop_timeout_s = 5
 run_timeout_s = 300
@@ -88,6 +89,7 @@ exec = ["/usr/lib/ninelives/nl-renew", "felixd"]
 uid = 1105
 gid = 1105
 seccomp = "/usr/lib/ninelives/seccomp/renew.bpf"
+landlock.execute = ["/usr"]
 landlock.write = ["/var/lib/ninelives/credentials/felixd"]
 connect = ["tcp/8443"]
 stop_timeout_s = 5
@@ -104,6 +106,7 @@ gid = 1101
 state_dir = "felix-controlplane"
 on_launcher_loss = "reboot"
 seccomp = "/usr/lib/ninelives/seccomp/felix-controlplane.bpf"
+landlock.execute = ["/usr"]
 landlock.write = ["/var/lib/ninelives/felix-controlplane"]
 listen = ["tcp/8443"]
 stop_timeout_s = 30
@@ -121,6 +124,7 @@ gid = 1102
 state_dir = "felix-broker"
 on_launcher_loss = "reboot"
 seccomp = "/usr/lib/ninelives/seccomp/felix-broker.bpf"
+landlock.execute = ["/usr"]
 landlock.write = ["/var/lib/ninelives/felix-broker"]
 listen = ["tcp/7000", "udp/7000"]
 connect = ["tcp/8443"]
@@ -161,6 +165,14 @@ pub(crate) fn guest_config() -> String {
         "[guest]\nsubnets = [\"10.20.0.0/16\", \"172.16.0.0/12\"]\n\
          machines = [\"10.77.0.0/20\", \"192.0.2.7/32\"]\nlease_s = 600\n\n[[mount]]",
     )
+}
+
+/// The table that every machine of a cluster with guests on the LAN has.
+pub(crate) const LAN: &str = "[lan]\nguests = [\"10.77.12.0/22\", \"10.77.8.8/32\"]\n\n[[mount]]";
+
+/// [`guest_config`] with guests on the machines' own network too.
+pub(crate) fn lan_config() -> String {
+    guest_config().replacen("[[mount]]", LAN, 1)
 }
 
 /// `VALID` with one exact substring replaced. Fails if it is not there
@@ -222,7 +234,7 @@ exec = ["/usr/lib/ninelives/nl-tpm", "--data", "/var/lib/ninelives", "--callers"
 uid = 1200
 gid = 1200
 seccomp = "/usr/lib/ninelives/seccomp/tpm.bpf"
-landlock = {}
+landlock = { execute = ["/usr"] }
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 16 }
 "#;
@@ -250,11 +262,137 @@ fn nl_tpm_signs_for_exactly_the_renewal_helpers() {
     refused(&worker, "core machines only");
     // With no renewal helper there is nothing to sign for.
     let alone = text.replacen("renews = \"felixd\"", "", 1);
-    refused(&alone, "renewal helpers' uids");
+    refused(&alone, "renewal helpers, ``");
+    // Nor for one that runs on no core machine.
+    let elsewhere = text.replacen(
+        "name = \"renew-felixd\"\nroles = [\"core\", \"storage\", \"worker\"]",
+        "name = \"renew-felixd\"\nroles = [\"worker\"]",
+        1,
+    );
+    refused(&elsewhere, "renewal helpers, ``");
 }
 
 /// The network service's two halves (network.md): the applier, and the
 /// parser answering it alone.
+/// Two services with directories of their own: one in `/run` that a
+/// group may enter, one on the volumes partition. Not net-bridge itself,
+/// which needs `[guest]` beside it.
+pub(crate) const DIR_SERVICES: &str = r#"
+[[service]]
+name = "bridge"
+roles = ["worker"]
+phase = 3
+kind = "long-running"
+exec = ["/usr/lib/ninelives/nl-bridge"]
+uid = 950
+gid = 950
+seccomp = "/usr/lib/ninelives/seccomp/net-bridge.bpf"
+landlock = { execute = ["/usr"], write = ["/run/ninelives/bridge"] }
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
+run_dir = { mode = 0o750, gid = 951 }
+
+[[service]]
+name = "store"
+roles = ["worker"]
+phase = 3
+kind = "long-running"
+exec = ["/usr/lib/ninelives/nl-storage-local"]
+uid = 952
+gid = 952
+seccomp = "/usr/lib/ninelives/seccomp/storage-local.bpf"
+landlock = { execute = ["/usr"], write = ["/var/lib/ninelives-volumes/store"] }
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
+volumes_dir = true
+"#;
+
+fn plus(extra: &str) -> Result<Config, Problems> {
+    load(format!("{VALID}{extra}").as_bytes())
+}
+
+#[test]
+fn a_services_own_directories() {
+    let c = plus(DIR_SERVICES).unwrap_or_else(|p| panic!("{p:#?}"));
+    let bridge = c.services.iter().find(|s| s.name == "bridge").unwrap();
+    assert_eq!(
+        bridge.run_dir,
+        Some(RunDir {
+            mode: 0o750,
+            gid: 951
+        })
+    );
+    assert!(!bridge.volumes_dir);
+    let store = c.services.iter().find(|s| s.name == "store").unwrap();
+    assert_eq!(store.run_dir, None);
+    assert!(store.volumes_dir);
+}
+
+#[test]
+fn a_run_dir_is_held_to_its_modes_groups_and_names() {
+    for (from, to, why) in [
+        ("mode = 0o750", "mode = 0o777", "run_dir.mode"),
+        ("mode = 0o750", "mode = 0o2750", "run_dir.mode"),
+        ("gid = 951", "gid = 0", "run_dir.gid"),
+        ("gid = 951", "gid = 901", "run_dir.gid"),
+        (
+            "name = \"bridge\"",
+            "name = \"network\"",
+            "the init's own for this name",
+        ),
+    ] {
+        let text = DIR_SERVICES.replacen(from, to, 1);
+        let problems = plus(&text).expect_err(to);
+        assert!(
+            problems.0.iter().any(|p| p.contains(why)),
+            "{to}: {problems:#?}"
+        );
+    }
+    let text = DIR_SERVICES.replacen("mode = 0o750, ", "", 1);
+    assert!(plus(&text).is_err());
+    let text = DIR_SERVICES.replacen("gid = 951 }", "gid = 951, path = \"/x\" }", 1);
+    assert!(plus(&text).is_err());
+}
+
+#[test]
+fn supplementary_groups() {
+    let text = DIR_SERVICES.replacen(
+        "volumes_dir = true",
+        "volumes_dir = true\ngroups = [951]",
+        1,
+    );
+    let c = plus(&text).unwrap_or_else(|p| panic!("{p:#?}"));
+    let store = c.services.iter().find(|s| s.name == "store").unwrap();
+    assert_eq!(store.groups, [951]);
+    let bridge = c.services.iter().find(|s| s.name == "bridge").unwrap();
+    assert!(bridge.groups.is_empty());
+    for (groups, why) in [
+        ("[0]", "root's"),
+        ("[900]", "the init's"),
+        ("[901]", "the init's"),
+        ("[951, 951]", "twice"),
+        // bridge's own gid, not its run_dir's group
+        ("[950]", "no other service's `run_dir`"),
+        ("[953]", "no other service's `run_dir`"),
+        ("[952]", "own gid"),
+        ("[951, 953, 954, 955, 956]", "more than 4"),
+        ("[-1]", "list of gids"),
+        ("\"951\"", "list of gids"),
+        ("[\"951\"]", "list of gids"),
+    ] {
+        let text = DIR_SERVICES.replacen(
+            "volumes_dir = true",
+            &format!("volumes_dir = true\ngroups = {groups}"),
+            1,
+        );
+        let problems = plus(&text).expect_err(groups);
+        assert!(
+            problems.0.iter().any(|p| p.contains(why)),
+            "{groups}: {problems:#?}"
+        );
+    }
+}
+
 pub(crate) const NETWORK_SERVICES: &str = r#"
 [[service]]
 name = "network"
@@ -266,7 +404,7 @@ uid = 911
 gid = 911
 ambient = ["CAP_NET_ADMIN", "CAP_NET_RAW"]
 seccomp = "/usr/lib/ninelives/seccomp/network.bpf"
-landlock = { write = ["/run/resolv"] }
+landlock = { execute = ["/usr"], write = ["/run/resolv"] }
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
 
@@ -279,7 +417,7 @@ exec = ["/usr/lib/ninelives/nl-network", "parse", "--listen", "/run/ninelives/ne
 uid = 912
 gid = 912
 seccomp = "/usr/lib/ninelives/seccomp/network-parse.bpf"
-landlock = { write = ["/run/ninelives/network"] }
+landlock = { execute = ["/usr"], write = ["/run/ninelives/network"] }
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
 "#;
@@ -330,7 +468,10 @@ fn the_network_services_hold_only_their_capabilities() {
         "uid = 912\ngid = 912\nambient = [\"CAP_NET_RAW\"]\n",
         1,
     );
-    refused(&parser, "only the firewall, time and network services");
+    refused(
+        &parser,
+        "only the firewall, time, network and net-bridge services",
+    );
 }
 
 /// The example in init.md is the design's own. It shows felixd alone, whose
@@ -346,7 +487,7 @@ exec = ["/usr/lib/ninelives/nl-join", "--data", "/var/lib/ninelives", "--join-en
 uid = 1003
 gid = 1003
 seccomp = "/usr/lib/ninelives/seccomp/join.bpf"
-landlock = {}
+landlock = { execute = ["/usr"] }
 stop_timeout_s = 5
 run_timeout_s = 300
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "128M", io_weight = 100, pids_max = 16 }
@@ -597,6 +738,36 @@ fn the_guests_networks_are_plain_and_apart_from_the_machines() {
     );
 }
 
+/// The guests' range on the LAN is a part of it, and a machine that runs none
+/// names it too.
+#[test]
+fn the_lans_guests_have_a_part_of_the_machines_network() {
+    let text = lan_config();
+    let lan = load(text.as_bytes()).unwrap().lan.unwrap();
+    assert_eq!(lan.guests.len(), 2);
+    for (range, why) in [
+        ("10.78.0.0/22", "is no part of"),
+        // All of it, or more: no machine would hear another.
+        ("10.77.0.0/20", "is no part of"),
+        ("10.77.0.0/16", "is no part of"),
+        ("192.0.2.7/32", "is no part of"),
+        ("10.20.4.0/24", "is no part of"),
+        ("10.77.12.1/22", "is not an IPv4 network"),
+        ("10.77.8.8/32", "listed twice"),
+    ] {
+        refused(&text.replacen("10.77.12.0/22", range, 1), why);
+    }
+    refused(
+        &text.replacen("guests = [\"10.77.12.0/22\", \"10.77.8.8/32\"]", "", 1),
+        "guests",
+    );
+    // Without guests of its own, on a worker and on an issuer.
+    for text in [VALID.to_owned(), fixed_issuer()] {
+        let config = load(text.replacen("[[mount]]", LAN, 1).as_bytes()).unwrap();
+        assert!(config.guest.is_none() && config.lan.is_some());
+    }
+}
+
 #[test]
 fn mounts_may_not_target_what_the_init_mounts() {
     refused(
@@ -791,6 +962,32 @@ fn env_and_join_env_are_disjoint() {
 }
 
 #[test]
+fn a_brokers_file_is_beside_the_credentials_the_service_reads() {
+    let line = "join_env = [\"FELIX_BROKERS\", ";
+    let file = |path: &str| with(line, &format!("brokers_file = \"{path}\"\n{line}"));
+    let c = load(file("/var/lib/ninelives/credentials/felixd/brokers").as_bytes()).unwrap();
+    let felixd = c.services.iter().find(|s| s.name == "felixd").unwrap();
+    assert!(felixd.brokers_file.is_some());
+    for path in [
+        "/var/lib/ninelives/credentials/felixd/token.jwt",
+        "/var/lib/ninelives/credentials/broker/brokers",
+        "/var/lib/ninelives/credentials/felixd/../broker/brokers",
+        "/etc/brokers",
+        "brokers",
+        "",
+    ] {
+        refused(&file(path), "`brokers_file` must be `brokers` in");
+    }
+    // A service that takes no list from the join.
+    refused(
+        &file("/var/lib/ninelives/credentials/felixd/brokers")
+            .replace("\"FELIX_BROKERS\", ", "")
+            .replace("FELIX_BROKERS,", ""),
+        "which is not in `join_env`",
+    );
+}
+
+#[test]
 fn loader_variables_are_refused_in_either_list() {
     refused(&with("FELIX_CA_FILE = ", "LD_PRELOAD = "), "LD_PRELOAD");
     refused(
@@ -864,7 +1061,7 @@ fn capabilities_only_for_firewall_time_and_network_and_only_theirs() {
     );
     refused(
         &VALID.replacen(felixd_block(), &felixd_with_cap, 1),
-        "only the firewall, time and network",
+        "only the firewall, time, network and net-bridge",
     );
 }
 
@@ -1730,7 +1927,7 @@ cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "6
 fn a_production_init_refuses_the_sysctl_probe() {
     refused(
         &format!("{VALID}{SYSCTL_PROBE_SERVICE}"),
-        "only the firewall, time and network services may hold capabilities",
+        "only the firewall, time, network and net-bridge services may hold capabilities",
     );
 }
 
@@ -1763,7 +1960,7 @@ fn a_test_image_init_takes_exactly_the_sysctl_probe() {
         let service = SYSCTL_PROBE_SERVICE.replacen(from, to, 1);
         refused(
             &format!("{VALID}{service}"),
-            "only the firewall, time and network services may hold capabilities",
+            "only the firewall, time, network and net-bridge services may hold capabilities",
         );
     }
 }
@@ -1790,6 +1987,7 @@ gid = 1010
 state_dir = "issuer"
 quota = "64M"
 seccomp = "/usr/lib/ninelives/seccomp/issuer.bpf"
+landlock.execute = ["/usr"]
 landlock.write = ["/var/lib/ninelives/issuer"]
 stop_timeout_s = 5
 run_timeout_s = 300
@@ -1802,6 +2000,35 @@ fn provision_with(from: &str, to: &str) -> String {
     issuer(&PROVISION.replacen(from, to, 1))
 }
 
+/// A second provisioning service, `nl-people`'s, on its own partition
+/// label, uid and `state_dir`.
+pub(crate) const PEOPLE: &str = r#"[[service]]
+name = "people-provision"
+roles = ["core", "storage", "worker"]
+phase = 2
+kind = "once"
+config_partition = "people/config"
+partition_label = "ninelives-people"
+exec = ["/usr/lib/ninelives/nl-people", "provision", "--data", "/var/lib/ninelives"]
+uid = 1011
+gid = 1011
+state_dir = "people"
+quota = "16M"
+seccomp = "/usr/lib/ninelives/seccomp/issuer.bpf"
+landlock.execute = ["/usr"]
+landlock.write = ["/var/lib/ninelives/people"]
+stop_timeout_s = 5
+run_timeout_s = 300
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "128M", io_weight = 100, pids_max = 16 }
+"#;
+
+fn gates(c: &Config) -> Vec<(&str, &str, &str)> {
+    c.config_partition_gates()
+        .into_iter()
+        .map(|g| (g.service, g.label, g.file))
+        .collect()
+}
+
 #[test]
 fn a_provisioning_service_holds_the_config_partition_until_its_file() {
     let c = load(issuer(PROVISION).as_bytes()).unwrap_or_else(|p| panic!("{p:#?}"));
@@ -1810,32 +2037,62 @@ fn a_provisioning_service_holds_the_config_partition_until_its_file() {
         provision.config_partition.as_deref(),
         Some("issuer/registry")
     );
-    assert!(provision.holds_config_partition());
+    assert_eq!(
+        provision.config_label(),
+        Some(crate::config_partition::LABEL)
+    );
     assert!(
         c.services
             .iter()
-            .filter(|s| s.holds_config_partition())
+            .filter(|s| s.config_label().is_some())
             .count()
             == 1
     );
-    assert_eq!(c.config_partition_gate(), Some("issuer/registry"));
+    assert_eq!(
+        gates(&c),
+        [("issuer-provision", "ninelives-config", "issuer/registry")]
+    );
+    assert!(!c.config_partition_gates()[0].first_boot);
     // On a cluster machine, the join holds it until its role.
     let c = load(VALID.as_bytes()).unwrap();
-    assert_eq!(c.config_partition_gate(), Some(ROLE_FILE));
+    assert_eq!(gates(&c), [("join", "ninelives-config", ROLE_FILE)]);
+    assert!(c.config_partition_gates()[0].first_boot);
     let holders: Vec<&str> = c
         .services
         .iter()
-        .filter(|s| s.holds_config_partition())
+        .filter(|s| s.config_label().is_some())
         .map(|s| s.name.as_str())
         .collect();
     assert_eq!(holders, ["join"]);
     // Without either, nothing opens it.
     let c = load(issuer("").as_bytes()).unwrap();
-    assert_eq!(c.config_partition_gate(), None);
+    assert!(c.config_partition_gates().is_empty());
 }
 
 #[test]
-fn one_config_partition_service_and_never_beside_the_join() {
+fn two_provisioning_services_each_hold_their_own_partition() {
+    let c = load(issuer(&format!("{PROVISION}\n{PEOPLE}")).as_bytes())
+        .unwrap_or_else(|p| panic!("{p:#?}"));
+    assert_eq!(
+        gates(&c),
+        [
+            ("issuer-provision", "ninelives-config", "issuer/registry"),
+            ("people-provision", "ninelives-people", "people/config"),
+        ]
+    );
+    // Naming the default label is the same as leaving it out.
+    let explicit = PROVISION.replace(
+        "config_partition = \"issuer/registry\"\n",
+        "config_partition = \"issuer/registry\"\npartition_label = \"ninelives-config\"\n",
+    );
+    let c = load(issuer(&format!("{explicit}\n{PEOPLE}")).as_bytes())
+        .unwrap_or_else(|p| panic!("{p:#?}"));
+    assert_eq!(gates(&c).len(), 2);
+}
+
+#[test]
+fn one_holder_a_partition_and_never_beside_the_join() {
+    // Two services on one label, by default or by name.
     let second = PROVISION
         .replace("issuer-provision", "issuer-provision-2")
         .replace("1010", "1011")
@@ -1844,11 +2101,56 @@ fn one_config_partition_service_and_never_beside_the_join() {
         .replace("ninelives/issuer\"", "ninelives/issuer2\"");
     refused(
         &issuer(&format!("{PROVISION}\n{second}")),
-        "more than one `config_partition` service",
+        "two `config_partition` services would hold one partition label",
     );
+    let people_on_config = PEOPLE.replace("\"ninelives-people\"", "\"ninelives-config\"");
+    refused(
+        &issuer(&format!("{PROVISION}\n{people_on_config}")),
+        "two `config_partition` services would hold one partition label",
+    );
+    let two_people = PEOPLE
+        .replace("people-provision", "people-provision-2")
+        .replace("1011", "1012")
+        .replace("people/config", "people2/config")
+        .replace("state_dir = \"people\"", "state_dir = \"people2\"")
+        .replace("ninelives/people\"", "ninelives/people2\"");
+    refused(
+        &issuer(&format!("{PROVISION}\n{PEOPLE}\n{two_people}")),
+        "two `config_partition` services would hold one partition label",
+    );
+    // The join holds the config partition, so no provisioning service
+    // runs beside it, whatever its label.
     refused(
         &format!("{VALID}\n{PROVISION}"),
         "a `config_partition` service and a `first_boot` service would share one partition",
+    );
+    refused(
+        &format!("{VALID}\n{PEOPLE}"),
+        "a `config_partition` service and a `first_boot` service would share one partition",
+    );
+}
+
+#[test]
+fn a_partition_label_is_a_provisioning_partition_s_and_only_with_one() {
+    for label in [
+        "ninelives-data",
+        "ninelives-root-a",
+        "ninelives-verity-b",
+        "esp",
+        "ninelives-volumes",
+        "ninelives-volumes-sums",
+        "",
+        "ninelives-people2",
+        "NINELIVES-PEOPLE",
+    ] {
+        refused(
+            &issuer(&PEOPLE.replace("\"ninelives-people\"", &format!("\"{label}\""))),
+            &format!("`partition_label` `{label}` is not a provisioning partition"),
+        );
+    }
+    refused(
+        &issuer(&PEOPLE.replace("config_partition = \"people/config\"\n", "")),
+        "`partition_label` is only for a `config_partition` service",
     );
 }
 
@@ -1931,6 +2233,7 @@ gid = 1010
 state_of = "issuer-provision"
 listen = ["tcp/7443"]
 seccomp = "/usr/lib/ninelives/seccomp/issuer.bpf"
+landlock.execute = ["/usr"]
 landlock.write = ["/var/lib/ninelives/issuer"]
 stop_timeout_s = 10
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "256M", io_weight = 100, pids_max = 64 }
@@ -1957,7 +2260,13 @@ fn an_issuer_machine_fixes_its_role_and_needs_no_join() {
     assert!(c.services.iter().all(|s| s.roles == [Role::Issuer]));
     assert!(c.services.iter().all(|s| !s.first_boot));
     // Its provisioning still gets the partition until the registry exists.
-    assert_eq!(c.config_partition_gate(), Some("issuer/registry"));
+    assert_eq!(
+        c.config_partition_gates()
+            .iter()
+            .map(|g| g.file)
+            .collect::<Vec<_>>(),
+        ["issuer/registry"]
+    );
     // A machine the join gives its role has none fixed.
     assert_eq!(load(VALID.as_bytes()).unwrap().machine.role, None);
 }
@@ -2155,6 +2464,7 @@ gid = 1102
 state_dir = "felix-broker-storage"
 on_launcher_loss = "reboot"
 seccomp = "/usr/lib/ninelives/seccomp/felix-broker.bpf"
+landlock.execute = ["/usr"]
 landlock.write = ["/var/lib/ninelives/felix-broker-storage", "/var/lib/ninelives/credentials/felix-broker"]
 listen = ["tcp/7000", "udp/7000", "udp/7001"]
 connect = ["tcp/8443"]
@@ -2172,6 +2482,7 @@ exec = ["/usr/lib/ninelives/nl-renew", "broker"]
 uid = 1102
 gid = 1102
 seccomp = "/usr/lib/ninelives/seccomp/renew.bpf"
+landlock.execute = ["/usr"]
 landlock.write = ["/var/lib/ninelives/credentials/felix-broker"]
 connect = ["tcp/8443"]
 stop_timeout_s = 5
@@ -2225,6 +2536,31 @@ fn a_role_variant_shares_its_services_account_and_credentials_on_other_roles() {
     assert!(dirs.iter().any(|d| d == "felix-broker-storage"));
 }
 
+/// Without the rule the program never starts on a machine, and only a joined
+/// one would show it.
+#[test]
+fn a_program_no_execute_rule_covers_is_refused() {
+    let program = "/usr/lib/felix/felix-controlplane";
+    let exec = format!("exec = [\"{program}\"]");
+    refused(
+        &with(&exec, "exec = [\"/srv/felix-controlplane\"]"),
+        "no Landlock `execute` rule covers its program `/srv/felix-controlplane`",
+    );
+    let end = "landlock.write = [\"/var/lib/ninelives/felix-controlplane\"]";
+    for (rule, passes) in [
+        ("/usr/lib/felix", true),
+        (program, true),
+        ("/usr/lib/fel", false),
+        ("/usr/lib/ninelives", false),
+    ] {
+        let toml = with(
+            &format!("landlock.execute = [\"/usr\"]\n{end}"),
+            &format!("landlock.execute = [\"{rule}\"]\n{end}"),
+        );
+        assert_eq!(load(toml.as_bytes()).is_ok(), passes, "{rule}");
+    }
+}
+
 #[test]
 fn a_role_variant_is_its_service_on_roles_no_other_form_runs_on() {
     for (from, to, want) in [
@@ -2266,8 +2602,8 @@ fn a_role_variant_is_its_service_on_roles_no_other_form_runs_on() {
             "runs felix-broker's `exec` under its `seccomp`",
         ),
         (
-            "seccomp = \"/usr/lib/ninelives/seccomp/felix-broker.bpf\"\nlandlock.write = [\"/var/lib/ninelives/felix-broker-storage\"",
-            "seccomp = \"/usr/lib/ninelives/seccomp/felixd.bpf\"\nlandlock.write = [\"/var/lib/ninelives/felix-broker-storage\"",
+            "seccomp = \"/usr/lib/ninelives/seccomp/felix-broker.bpf\"\nlandlock.execute = [\"/usr\"]\nlandlock.write = [\"/var/lib/ninelives/felix-broker-storage\"",
+            "seccomp = \"/usr/lib/ninelives/seccomp/felixd.bpf\"\nlandlock.execute = [\"/usr\"]\nlandlock.write = [\"/var/lib/ninelives/felix-broker-storage\"",
             "runs felix-broker's `exec` under its `seccomp`",
         ),
         (
@@ -2311,4 +2647,41 @@ fn a_role_variant_is_its_service_on_roles_no_other_form_runs_on() {
         ),
         "in both `listen` and `listen_local`",
     );
+}
+
+/// N8: net-bridge makes the devices guests' frames cross, which only the
+/// `[guest]` rules hold; an image with it and without them is refused, by
+/// its name or by the program it runs.
+#[test]
+fn net_bridge_needs_the_guest_rules() {
+    let service = |name: &str| {
+        format!(
+            "\n[[service]]\n\
+             name = \"{name}\"\n\
+             roles = [\"worker\"]\n\
+             phase = 4\n\
+             kind = \"long-running\"\n\
+             exec = [\"/usr/lib/ninelives/nl-net-bridge\"]\n\
+             uid = 1301\n\
+             gid = 1301\n\
+             seccomp = \"/usr/lib/ninelives/seccomp/net-bridge.bpf\"\n\
+             landlock.execute = [\"/usr/lib/ninelives/nl-net-bridge\"]\n\
+             stop_timeout_s = 10\n\
+             cgroup = {{ cpu_weight = 100, memory_min = \"0\", memory_low = \"0\", \
+             memory_max = \"64M\", io_weight = 100, pids_max = 16 }}\n"
+        )
+    };
+    for name in ["net-bridge", "bridges"] {
+        refused(
+            &format!("{VALID}{}", service(name)),
+            "net-bridge makes guests' devices",
+        );
+        let with_rules = format!("{}{}", guest_config(), service(name));
+        if let Err(Problems(found)) = load(with_rules.as_bytes()) {
+            assert!(
+                !found.iter().any(|f| f.contains("net-bridge makes")),
+                "{found:#?}"
+            );
+        }
+    }
 }

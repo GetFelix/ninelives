@@ -78,6 +78,13 @@ impl Machine {
             Service::Broker => Kind::BrokerInternal,
             Service::ControlPlane => Kind::ControlPlaneRaft,
             Service::StorageReplicated => Kind::StoragePeer,
+            Service::Credentials => Kind::CredentialsClient,
+            Service::Figures => Kind::FiguresClient,
+            Service::Tunnel => Kind::TunnelClient,
+            Service::VmQemu => Kind::VmQemuClient,
+            Service::StorageLocal => Kind::StorageLocalClient,
+            Service::GuestDhcp => Kind::GuestDhcpClient,
+            Service::FelixdSystem => Kind::FelixdSystemClient,
         })
     }
 
@@ -138,22 +145,28 @@ impl Lab {
     /// Joins `node` as a core machine, which holds all three services,
     /// with token `n` at `now`.
     pub(crate) fn join(&mut self, n: u8, node: &str, now: u64) -> Machine {
+        self.join_as(Role::Core, n, node, now)
+    }
+
+    pub(crate) fn join_as(&mut self, role: Role, n: u8, node: &str, now: u64) -> Machine {
         self.reg
             .commit(&Entry::TokenMade(TokenMade {
                 token: [n; 16],
                 secret_hash: Sha256::digest([n; 32]).into(),
-                role: Role::Core,
+                role,
                 node: node.into(),
                 expiry: now + HOUR_MS,
                 source: None,
                 operator: "ana".into(),
                 time: now,
                 ek: None,
-                address: Some(machine_address(node)),
+                address: (role != Role::Worker).then(|| machine_address(node)),
             }))
             .unwrap();
-        form_alone(&mut self.reg, Role::Core, node);
-        let policy = Policy::new(false, 7000, cluster_env()).unwrap();
+        form_alone(&mut self.reg, role, node);
+        let policy = Policy::new(false, 7000, cluster_env())
+            .unwrap()
+            .with_lease_keys(crate::testutil::lease_keys());
         let req = join::Request {
             now,
             peer: IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)),
@@ -172,7 +185,7 @@ impl Lab {
         else {
             panic!("no challenge")
         };
-        let keys = Rc::new(KeySet::generate(kinds_for(Role::Core)).unwrap());
+        let keys = Rc::new(KeySet::generate(kinds_for(role)).unwrap());
         let entries: Vec<ProofEntry> = keys
             .keys()
             .iter()

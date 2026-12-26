@@ -215,6 +215,100 @@ fn a_garbled_token_counts_as_long_expired() {
     assert!(dead(&disk, service, &mut watch, at(NOW + 601)).unwrap());
 }
 
+const HELPED: [TokenService; 4] = [
+    TokenService::Credentials,
+    TokenService::CredentialsControl,
+    TokenService::Figures,
+    TokenService::Tunnel,
+];
+
+/// A service that only reads its token has it refreshed before it runs out.
+#[test]
+fn a_token_its_service_does_not_refresh_is_refreshed_in_time() {
+    for service in HELPED {
+        let token = jwt(&format!(r#"{{"exp":{}}}"#, NOW + 900));
+        let disk = disk_with(service, Some(&token), Some(b"id.secret\n"));
+        let mut watch = Watch::default();
+        let mut at = |secs| need(&disk, service, &mut watch, at(secs)).unwrap();
+        assert_eq!(at(NOW), Need::Nothing);
+        assert_eq!(at(NOW + 599), Need::Nothing);
+        for late in [600, 899, 900, 90_000] {
+            assert_eq!(at(NOW + late), Need::Refresh(b"id.secret".to_vec()));
+        }
+        // One whose `exp` doesn't read is refreshed at once.
+        let disk = disk_with(service, Some(b"x"), Some(b"id.secret"));
+        let read = need(&disk, service, &mut Watch::default(), Duration::ZERO);
+        assert_eq!(read, Ok(Need::Refresh(b"id.secret".to_vec())));
+    }
+}
+
+#[test]
+fn a_new_chain_is_needed_without_a_pair() {
+    let token = jwt(&format!(r#"{{"exp":{}}}"#, NOW));
+    for (t, r) in [
+        (None, None),
+        (Some(&token[..]), None),
+        (None, Some(&b"id.secret"[..])),
+        (Some(&token[..]), Some(&b"nosecret"[..])),
+        (Some(&token[..]), Some(&b""[..])),
+    ] {
+        let disk = disk_with(TokenService::Tunnel, t, r);
+        let needs = need(
+            &disk,
+            TokenService::Tunnel,
+            &mut Watch::default(),
+            at(NOW + 1),
+        );
+        assert_eq!(needs, Ok(Need::Exchange));
+    }
+}
+
+/// The helper never spends the refresh token of a service that does.
+#[test]
+fn a_service_that_refreshes_its_own_gets_a_new_chain_or_nothing() {
+    for service in [TokenService::Broker, TokenService::Felixd] {
+        let token = jwt(&format!(r#"{{"exp":{NOW}}}"#));
+        let disk = disk_with(service, Some(&token), Some(b"id.secret"));
+        let mut watch = Watch::default();
+        for (secs, needs) in [
+            (NOW - 1, Need::Nothing),
+            (NOW + 599, Need::Nothing),
+            (NOW + 601, Need::Exchange),
+        ] {
+            assert_eq!(need(&disk, service, &mut watch, at(secs)), Ok(needs));
+        }
+    }
+}
+
+#[test]
+fn a_refresh_carries_the_token_and_the_audience_only() {
+    let request = refresh_request("cp:8443", "cluster", b"id.se-_", TokenService::Figures);
+    let body = r#"{"refresh_token":"id.se-_","audience":"felix-broker"}"#;
+    assert_eq!(
+        String::from_utf8(request.unwrap()).unwrap(),
+        format!(
+            "POST /v1/tenants/cluster/token/refresh HTTP/1.1\r\nHost: cp:8443\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    );
+    for bad in [&b"id"[..], b"i.d\"", b"a.b.c", b""] {
+        assert!(refresh_request("cp", "t", bad, TokenService::Figures).is_err());
+    }
+}
+
+#[test]
+fn only_a_refusal_ends_a_chain() {
+    let status = |s| Error::Status(s, String::new());
+    // Felix 0.8.1 answers 403 for a refresh token that was spent.
+    for ended in [400, 401, 403] {
+        assert!(status(ended).ends_the_chain());
+    }
+    for other in [408, 429, 500, 503] {
+        assert!(!status(other).ends_the_chain());
+    }
+    assert!(!Error::BadAnswer("no length").ends_the_chain());
+}
+
 #[test]
 fn the_requests_are_exact() {
     assert_eq!(
@@ -444,17 +538,66 @@ fn a_failed_refresh_write_writes_no_access_token() {
 
 #[test]
 fn the_services_and_their_files() {
-    assert_eq!(
-        TokenService::from_name("broker"),
-        Some(TokenService::Broker)
-    );
-    assert_eq!(
-        TokenService::from_name("felixd"),
-        Some(TokenService::Felixd)
-    );
-    assert_eq!(TokenService::from_name("control-plane"), None);
+    let named = |name| TokenService::from_name(name).collect::<Vec<_>>();
+    assert_eq!(named("broker"), [TokenService::Broker]);
+    assert_eq!(named("felixd"), [TokenService::Felixd]);
+    assert_eq!(named("control-plane"), []);
+    // A refresh token is for one audience, so this one has two chains, each
+    // with files of its own.
+    let two = [TokenService::Credentials, TokenService::CredentialsControl];
+    assert_eq!(named("credentials"), two);
+    assert_ne!(two[0].token_file(), two[1].token_file());
+    assert_ne!(two[0].refresh_file(), two[1].refresh_file());
+    for service in HELPED {
+        assert!(named(service.dir()).contains(&service));
+        let audience = match service {
+            TokenService::CredentialsControl => "felix-controlplane",
+            _ => "felix-broker",
+        };
+        assert_eq!(service.audience(), audience);
+        // Its kind is one that its renewal service holds.
+        let renewed = crate::renewal::Service::from_name(service.dir()).unwrap();
+        assert!(renewed.kinds().contains(&service.presents()));
+    }
     assert_eq!(TokenService::Broker.audience(), "felix-controlplane");
     assert_eq!(TokenService::Felixd.audience(), "felix-broker");
+}
+
+#[test]
+fn a_helper_keeps_every_token_of_its_service_each_in_files_of_its_own() {
+    let mut files = Vec::new();
+    for service in TokenService::ALL {
+        // By the name its helper is started with, which is its directory's.
+        assert!(
+            TokenService::from_name(service.dir()).any(|s| s == service),
+            "{service:?}"
+        );
+        for file in [service.token_file(), service.refresh_file()] {
+            files.push(service.path(file));
+        }
+    }
+    let count = files.len();
+    files.sort();
+    files.dedup();
+    assert_eq!(files.len(), count);
+
+    let system: Vec<_> = TokenService::from_name("felixd-system").collect();
+    assert_eq!(
+        system,
+        [
+            TokenService::FelixdSystem,
+            TokenService::FelixdSystemControlPlane
+        ]
+    );
+    let audiences: Vec<_> = system.iter().map(|s| s.audience()).collect();
+    assert_eq!(audiences, ["felix-broker", "felix-controlplane"]);
+    for service in system {
+        assert_eq!(service.presents(), Kind::FelixdSystemClient);
+        assert!(!service.refreshes_itself());
+        assert!(kinds_for(Role::Core).contains(&service.presents()));
+        assert!(!kinds_for(Role::Storage).contains(&service.presents()));
+        assert!(!kinds_for(Role::Worker).contains(&service.presents()));
+    }
 }
 
 /// A connection that answers Assert with one message, or fails.

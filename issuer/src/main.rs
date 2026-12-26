@@ -228,7 +228,8 @@ mod linux {
         let assertions = Assertions::new(names, active, keys.next());
         let config = &loaded.config;
         let policy = Policy::new(!config.development, config.broker_port, config.env.clone())
-            .map_err(|e| fail("config", PERMANENT, e))?;
+            .map_err(|e| fail("config", PERMANENT, e))?
+            .with_lease_keys(loaded.lease_keys.clone());
         let maker =
             Maker::new(config.addresses.clone()).map_err(|e| fail("config", PERMANENT, e))?;
         let chain = loaded

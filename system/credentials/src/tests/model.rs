@@ -7,8 +7,9 @@
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::book::{Book, Rights, Wrote};
-use crate::says::{Parts, Says, Stated, answer, wrote};
+use crate::book::Rights;
+use crate::machine::Machine;
+use crate::says::{Says, Stated};
 
 /// A small generator, so that a run that fails can be run again.
 struct Random(u64);
@@ -22,17 +23,9 @@ impl Random {
     }
 }
 
-struct Core {
-    node: String,
-    /// `None` while it begins a new one.
-    book: Option<Book>,
-    books: Books,
-    parts: Parts,
-}
-
 struct World {
-    cores: Vec<Core>,
-    names: BTreeSet<String>,
+    cores: Vec<Machine>,
+    nodes: Vec<String>,
     /// Everything that was ever stated.
     stated: Vec<Stated>,
     time: u64,
@@ -41,27 +34,46 @@ struct World {
 }
 
 impl World {
+    /// A new cluster, whose machines all begin.
     fn new(n: usize) -> World {
         let nodes: Vec<_> = (1..=n).map(|n| format!("core-{n}")).collect();
-        let names: BTreeSet<_> = nodes.iter().cloned().collect();
-        let known: Vec<_> = nodes.iter().map(|node| begun(node, 0, 1)).collect();
-        let core = |me: &Begun| Core {
-            node: me.node.clone(),
-            book: Some(Book::default()),
-            books: Books::new(me.clone(), names.clone(), known.clone()),
-            parts: Parts::new(me.book),
-        };
-        World {
-            cores: known.iter().map(core).collect(),
-            names: names.clone(),
+        let mut world = World {
+            cores: Vec::new(),
+            nodes: nodes.clone(),
             stated: Vec::new(),
-            time: 1,
+            time: 0,
             given: BTreeMap::new(),
+        };
+        for node in &nodes {
+            let begins = world.begin(node);
+            world.cores.push(begins);
         }
+        world
+    }
+
+    /// The same, once all of its machines have their first book.
+    fn begun(n: usize) -> World {
+        let mut world = World::new(n);
+        let mut next = 0;
+        while let Some(stated) = world.stated.get(next).cloned() {
+            (0..n).for_each(|at| world.show(at, stated.clone()));
+            next += 1;
+        }
+        assert!(world.cores.iter().all(|core| core.book().is_some()));
+        world
+    }
+
+    fn begin(&mut self, node: &str) -> Machine {
+        self.time += 1;
+        let mut book = [0; 16];
+        book[..8].copy_from_slice(&self.time.to_be_bytes());
+        let names = self.nodes.iter().cloned().collect();
+        let machine = Machine::begin(node, names, book, self.time);
+        self.state(node, machine.all());
+        machine
     }
 
     fn state(&mut self, node: &str, all: Vec<Says>) {
-        self.time += 1;
         let time_s = self.time;
         let node = node.to_owned();
         self.stated.extend(all.into_iter().map(|says| Stated {
@@ -77,91 +89,46 @@ impl World {
             delete: true,
             operator: false,
         };
-        let core = &mut self.cores[at];
-        let Some(book) = &mut core.book else { return };
-        let Ok(Wrote::Lines(lines)) = book.write(request, rights, &[], &core.books) else {
-            return;
-        };
-        let node = core.node.clone();
-        core.books.hear(&node, &core.books.speaks(), &lines);
-        let says = wrote(lines, &core.books);
-        self.state(&node, says);
+        let says = self.cores[at].request(request, rights, &[]);
+        let node = self.nodes[at].clone();
+        self.state(&node, says.unwrap_or_default());
     }
 
     fn show(&mut self, at: usize, stated: Stated) {
-        let core = &mut self.cores[at];
-        let node = core.node.clone();
-        if stated.node == node {
-            return;
-        }
-        match &stated.says {
-            Says::Wrote { speaks, lines } => core.books.hear(&stated.node, speaks, lines),
-            Says::Begins { book } => {
-                let asks = Begun {
-                    node: stated.node.clone(),
-                    book: *book,
-                    since_s: stated.time_s,
-                };
-                if let Some(book) = &core.book {
-                    let says = answer(&asks, book, &mut core.books);
-                    self.state(&node, says);
-                }
-            }
-            Says::Book { .. } if core.book.is_none() => {
-                core.parts.hear(stated);
-                core.book = Book::from_others(&mut core.books, &core.parts.whole());
-                if let Some(book) = &core.book {
-                    let lines: Vec<_> = book.lines().collect();
-                    core.books.hear(&node, &core.books.speaks(), &lines);
-                    let says = wrote(lines, &core.books);
-                    self.state(&node, says);
-                }
-            }
-            _ => {}
-        }
+        let says = self.cores[at].hear(stated);
+        let node = self.nodes[at].clone();
+        self.state(&node, says);
     }
 
     /// Without its book, and without all that it knew.
     fn lose(&mut self, at: usize) {
-        self.time += 1;
-        let mut book = [0; 16];
-        book[..8].copy_from_slice(&self.time.to_be_bytes());
-        let node = self.cores[at].node.clone();
-        let me = Begun {
-            node: node.clone(),
-            book,
-            since_s: self.time,
-        };
-        self.cores[at] = Core {
-            node: node.clone(),
-            book: None,
-            books: Books::new(me, self.names.clone(), Vec::new()),
-            parts: Parts::new(book),
-        };
-        self.stated.push(Stated {
-            node,
-            time_s: self.time,
-            says: Says::Begins { book },
-        });
+        let node = self.nodes[at].clone();
+        self.cores[at] = self.begin(&node);
     }
 
-    /// It has its files, and has heard nothing yet.
+    /// More than half still have a book after it, or nobody ever wrote anything.
+    fn can_lose(&self, at: usize) -> bool {
+        let others = self.cores.iter().enumerate().filter(|(n, _)| *n != at);
+        let left = others.filter(|(_, core)| core.book().is_some()).count();
+        let wrote = |core: &Machine| core.book().is_some_and(|b| b.lines().next().is_some());
+        left > self.cores.len() / 2 || !self.cores.iter().any(wrote)
+    }
+
+    /// It has its file.
     fn restart(&mut self, at: usize) {
-        let core = &mut self.cores[at];
-        let kept = core.books.begun();
-        let me = kept.iter().find(|b| b.node == core.node).unwrap().clone();
-        core.books = Books::new(me, self.names.clone(), kept);
-        if let Some(book) = &core.book {
-            let lines: Vec<_> = book.lines().collect();
-            core.books.hear(&core.node, &core.books.speaks(), &lines);
-        }
+        let raw = self.cores[at].encode();
+        let names: BTreeSet<_> = self.nodes.iter().cloned().collect();
+        self.cores[at] = Machine::decode(&raw, names.clone()).unwrap();
+        assert_eq!(self.cores[at].encode(), raw);
+        let short = &raw[..raw.len() - 1];
+        assert!(Machine::decode(short, names).is_err());
     }
 
     fn check(&mut self, versions: u32) {
         for core in &self.cores {
-            let Some(book) = &core.book else { continue };
+            let Some(book) = core.book() else { continue };
             for version in 1..=versions {
-                if let Ok(taken) = book.usable(&nas(), version, &core.books) {
+                if let Ok(taken) = book.usable(&nas(), version, core.books()) {
                     let first = *self.given.entry(version).or_insert(taken.hash);
                     assert_eq!(first, taken.hash, "two values for version {version}");
                 }
@@ -173,7 +140,10 @@ impl World {
 fn run(n: usize, seed: u64) -> World {
     const VERSIONS: u32 = 2;
     let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
-    let mut world = World::new(n);
+    let mut world = match seed.is_multiple_of(3) {
+        true => World::new(n),
+        false => World::begun(n),
+    };
     // Two people set each version, and one ends the first.
     let mut requests: Vec<_> = (1..=VERSIONS)
         .flat_map(|v| [(v, 2 * v as u8), (v, 2 * v as u8 + 1)])
@@ -183,7 +153,8 @@ fn run(n: usize, seed: u64) -> World {
     for _ in 0..60 * n {
         let at = random.below(n);
         match random.below(20) {
-            0 => world.lose(at),
+            0 if world.can_lose(at) => world.lose(at),
+            0 => {}
             1 => world.restart(at),
             2..6 => {
                 let request = &requests[random.below(requests.len())];
@@ -192,11 +163,11 @@ fn run(n: usize, seed: u64) -> World {
             _ if world.stated.is_empty() => {}
             // Often what a machine without a book waits for.
             6..12 => {
-                let waits = |core: &Core| core.book.is_none();
+                let waits = |core: &Machine| core.book().is_none();
                 let new = world.cores.iter().position(waits).unwrap_or(at);
-                let book = world.cores[new].books.speaks().book;
+                let book = world.cores[new].books().speaks().book;
                 let asks = |s: &&Stated| s.says == Says::Begins { book };
-                let to_it = |s: &&Stated| matches!(s.says, Says::Book { to, .. } if to == book);
+                let to_it = |s: &&Stated| matches!(s.says, Says::Book { to, .. } | Says::None { to, .. } if to == book);
                 if random.below(2) == 0 {
                     let asked = world.stated.iter().find(asks).cloned();
                     asked.into_iter().for_each(|asks| world.show(at, asks));
@@ -227,7 +198,8 @@ fn one_value_whatever_a_storage_machine_shows() {
         for seed in 0..runs {
             let world = run(n, seed);
             given += world.given.len();
-            let new = |core: &&Core| core.book.is_some() && core.books.speaks().since_s > 1;
+            let new =
+                |core: &&Machine| core.book().is_some() && core.books().speaks().since_s > n as u64;
             caught_up += world.cores.iter().filter(new).count();
         }
     }
@@ -241,7 +213,7 @@ fn one_value_whatever_a_storage_machine_shows() {
 /// own yes came after.
 #[test]
 fn a_machine_that_did_not_hear_of_a_new_book() {
-    let mut world = World::new(5);
+    let mut world = World::begun(5);
     let request = |hash| checked(&nas(), 1, set(hash, &[iscsi(BOX)]), "a11ce");
     let (one, two) = (request(1), request(2));
     let last = |world: &World| world.stated.last().unwrap().clone();
@@ -258,7 +230,7 @@ fn a_machine_that_did_not_hear_of_a_new_book() {
         let answer = last(&world);
         world.show(e, answer);
     }
-    assert!(world.cores[e].book.is_some());
+    assert!(world.cores[e].book().is_some());
 
     world.request(b, &one);
     let late = last(&world);

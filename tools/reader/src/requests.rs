@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use felixd_core::admission::{Decision, Outcome, Request};
+use felixd_core::admission::{Decision, Outcome, Request, TypedRequest};
+use felixd_core::revocations::Revocation;
+use felixd_core::rules::Rules;
 use felixd_core::spec::WorkloadState;
 use felixd_core::{names, output};
 
@@ -24,19 +26,23 @@ pub struct Asked {
     pub micros: u64,
     /// Who the broker let write it, when it recorded that.
     pub by: Option<String>,
-    /// The workload it names, and whether it stops it. `None` when it does
-    /// not decode; anyone who may publish there can write anything.
+    /// What it is about, and what it asks: the workload it names, or a
+    /// typed request's key. `None` when it does not decode; anyone who may
+    /// publish there can write anything.
     pub what: Option<(String, Change)>,
     pub answer: Answer,
     /// The answer's offset on admission's output stream.
     pub answered_at: Option<u64>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
     /// Run it, or change it if it runs.
     Run,
     Stop,
+    /// A request of this type about something other than a workload, such as
+    /// `ninelives:vm/create@1`.
+    Typed(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -154,22 +160,19 @@ fn matched(asked: &[Rec], answered: &[Rec], cut: bool) -> Vec<Asked> {
     asked
         .iter()
         .rev()
-        .map(|r| {
-            let found = answered
-                .iter()
-                .rev()
-                .find(|(request, ..)| *request == r.offset);
-            Asked {
+        .filter_map(|r| {
+            // The first decision on a request answers it: one with items has
+            // a decision for each of them after its own.
+            let found = answered.iter().find(|(request, ..)| *request == r.offset);
+            let refused = matches!(found, Some((_, _, Answer::Refused { .. })));
+            if copied(&r.payload) && !refused {
+                return None;
+            }
+            Some(Asked {
                 offset: r.offset,
                 micros: r.timestamp_micros,
                 by: r.publisher.clone(),
-                what: Request::decode(&r.payload).ok().map(|request| {
-                    let change = match request.spec.state {
-                        WorkloadState::Stopped => Change::Stop,
-                        _ => Change::Run,
-                    };
-                    (request.id, change)
-                }),
+                what: what(&r.payload),
                 answer: match found {
                     Some((_, _, answer)) => answer.clone(),
                     // Admission takes requests in order.
@@ -177,9 +180,28 @@ fn matched(asked: &[Rec], answered: &[Rec], cut: bool) -> Vec<Asked> {
                     None => Answer::Waiting,
                 },
                 answered_at: found.map(|(_, at, _)| *at),
-            }
+            })
         })
         .collect()
+}
+
+/// Whether it is a part of the tenant's rules or a revocation, which a node
+/// copies to the intake for admission. From anyone else admission refuses it
+/// as a request that does not decode.
+fn copied(payload: &[u8]) -> bool {
+    Rules::decode(payload).is_ok() || Revocation::decode(payload).is_ok()
+}
+
+fn what(payload: &[u8]) -> Option<(String, Change)> {
+    if let Ok(request) = Request::decode(payload) {
+        let change = match request.spec.state {
+            WorkloadState::Stopped => Change::Stop,
+            _ => Change::Run,
+        };
+        return Some((request.id, change));
+    }
+    let request = TypedRequest::decode(payload).ok()?;
+    Some((request.key, Change::Typed(request.kind)))
 }
 
 /// The request a record of admission's answers, and the answer.
@@ -188,9 +210,17 @@ fn answer(record: &Rec) -> Option<(u64, Answer)> {
         output::Record::Output(written, out) => Some(match Decision::decode(out.payload) {
             Ok(decision) => {
                 let answer = match decision.outcome {
-                    Outcome::Accepted { .. } => Answer::Accepted,
-                    Outcome::Rejected { reason, detail } => Answer::Refused {
-                        reason: reason.to_string(),
+                    Outcome::Accepted { .. } | Outcome::Granted { .. } => Answer::Accepted,
+                    // It answers a revocation, which is no request.
+                    Outcome::Stopped { .. } => return None,
+                    // A type's own rule says why in its word; felixd's reason
+                    // is only that it refused.
+                    Outcome::Rejected {
+                        reason,
+                        detail,
+                        word,
+                    } => Answer::Refused {
+                        reason: word.unwrap_or_else(|| reason.to_string()),
                         detail,
                     },
                 };
@@ -245,6 +275,7 @@ mod tests {
         Outcome::Rejected {
             reason: Reason::NotOwner,
             detail: detail.to_owned(),
+            word: None,
         }
     }
 
@@ -310,6 +341,65 @@ mod tests {
             answers,
             [Answer::Waiting, Answer::Accepted, Answer::Unknown]
         );
+    }
+
+    #[test]
+    fn a_typed_request_is_answered_by_its_first_decision() {
+        let mut log = MemLog::default();
+        let kind = "ninelives:vm/create@1";
+        let body = serde_json::json!({ "memory": 1024 });
+        let asked = |key: &str| TypedRequest::new(kind, key, body.clone()).encode();
+        log.put("sys.intake", 4, asked("web-1"));
+        log.put("sys.intake", 5, asked("web-2"));
+        let granted = Outcome::Granted {
+            kind: kind.to_owned(),
+            key: "web-1".to_owned(),
+            body: body.clone(),
+        };
+        let refused = Outcome::Rejected {
+            reason: Reason::Refused,
+            detail: "there is a VM web-2".to_owned(),
+            word: Some("exists".to_owned()),
+        };
+        log.put(ANSWERS, 1, decided(4, granted));
+        log.put(ANSWERS, 2, decided(4, accepted()));
+        log.put(ANSWERS, 3, decided(5, refused));
+        let found = run(latest(&log, 10)).unwrap();
+        let typed = |key: &str| Some((key.to_owned(), Change::Typed(kind.to_owned())));
+        assert_eq!(found[1].what, typed("web-1"));
+        assert_eq!(
+            (&found[1].answer, found[1].answered_at),
+            (&Answer::Accepted, Some(1))
+        );
+        assert_eq!(found[0].what, typed("web-2"));
+        assert_eq!(
+            found[0].answer,
+            Answer::Refused {
+                reason: "exists".to_owned(),
+                detail: "there is a VM web-2".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn a_revocation_a_node_copied_is_no_request() {
+        let revoked = Revocation::of(7, "user:sam", 1, &[], &[]).encode();
+        let mut log = MemLog::default();
+        log.put("sys.intake", 4, request("a", "running"));
+        log.put("sys.intake", 5, revoked.clone());
+        log.put("sys.intake", 6, revoked.clone());
+        log.put(ANSWERS, 1, decided(4, accepted()));
+        let stopped = Outcome::Stopped {
+            principal: "user:sam".to_owned(),
+            seq: 7,
+            detail: String::new(),
+        };
+        log.put(ANSWERS, 2, decided(5, stopped));
+        // One that no node wrote is refused, and shown.
+        log.put(ANSWERS, 3, decided(6, refusal("not a request")));
+        let found = run(latest(&log, 10)).unwrap();
+        let offsets: Vec<u64> = found.iter().map(|a| a.offset).collect();
+        assert_eq!(offsets, [6, 4]);
     }
 
     #[test]

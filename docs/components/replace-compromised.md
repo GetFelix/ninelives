@@ -10,8 +10,9 @@ with `--yes` runs the issuer's part of slice 3 for a worker or storage
 machine: the role from the issuer, step 1 on the person's word
 (`--cut-off`), step 2 checked at the issuer before and after, step 3's
 wait, and with `--control-plane` step 4's revocation of each of the
-machine's principals (`felixd`, and `broker` on storage), computed from the
-issuer's name and the node's current incarnation. It leaves the
+machine's principals (`felixd`, `broker` on storage, and one for each other service
+that reaches Felix), computed from the issuer's name and the node's current incarnation,
+and the rule that it has left. It leaves the
 `node-<id>` group's grant: Felix cannot tell an IdP group's members, so
 removing a group's grant revokes every principal of the tenant, which
 would make every machine authenticate again in the middle of an incident.
@@ -75,7 +76,11 @@ command, with every step previewed before anything is sent.
 4. **Revoke at the control plane**: each of the machine's service
    principals, which ends their refresh chains and the broker streams their
    tokens opened, and remove the `node-<id>` group's grant (join.md, steps
-   3 and 4).
+   3 and 4). And write the rule that the machine has left, by which
+   `nl-credentials` gives it nothing any more: its certificates work for some
+   hours yet, and it signs asks for stored passwords with one
+   ([credentials.md](credentials.md#which-machines-are-core)). `fx` writes it, since
+   adding a rule disturbs nobody.
 5. **Confirm its work moved.** Its leases lapse by their own time to live,
    usually before steps 1 to 4 are done; removing it from felixd's `nodes`
    would not end them sooner. This step waits only until every lease the
@@ -150,6 +155,10 @@ Between steps 4 and 8:
   has no certificate revocation, so a certificate the thief copied works on
   mutual TLS for up to 24 hours. Step 1 is what stops the machine itself;
   a copy elsewhere is stopped only by expiry (T31).
+- **It does not take back the brokers' lease keys.** A core or storage
+  machine had them, and their replacement isn't built
+  ([join](join.md#the-lease-keys)). Alone they open no connection: a copy
+  also needs a client certificate, which ends as above.
 - **It does not close a broker that cannot reach the control plane.**
   Felix's revocation fails open there until the feed returns.
 - **It does not repair.** A half-finished replacement is finished by

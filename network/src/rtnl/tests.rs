@@ -239,6 +239,7 @@ fn links_read_from_what_the_kernel_sends() {
             (IFLA_ADDRESS, &mac),
             (IFLA_MTU, &1500u32.to_ne_bytes()),
             (IFLA_PARENT_DEV_NAME, b"0000:01:00.0\0"),
+            (IFLA_MASTER, &3u32.to_ne_bytes()),
         ],
     );
     b.extend(newlink(
@@ -273,12 +274,13 @@ fn links_read_from_what_the_kernel_sends() {
             mtu: Some(1500),
             has_parent: true,
             has_kind: false,
+            master: Some(3),
         }
     );
     let Reply::Link(br) = &replies[1] else {
         panic!("{replies:?}")
     };
-    assert!(br.has_kind && !br.has_parent && br.mac.is_none());
+    assert!(br.has_kind && !br.has_parent && br.mac.is_none() && br.master.is_none());
     assert_eq!(replies[2], Reply::LinkGone(3));
     assert_eq!(replies[3], Reply::Ack { seq: 5, error: -17 });
     assert_eq!(replies[4], Reply::Done);

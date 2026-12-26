@@ -250,6 +250,9 @@ struct FakeControlPlane {
     answer: Option<std::result::Result<Revoked, String>>,
     /// Fail the call with this index (from 0) as unreachable.
     fail_at: Option<usize>,
+    /// How often it was told that the machine has left.
+    left: u32,
+    refuses_rules: bool,
 }
 
 impl ControlPlane for FakeControlPlane {
@@ -259,6 +262,15 @@ impl ControlPlane for FakeControlPlane {
             return Err("could not reach the control plane".to_owned());
         }
         self.answer.clone().unwrap_or(Ok(Revoked::Ended(1)))
+    }
+
+    fn left(&mut self, node: &str) -> std::result::Result<(), String> {
+        assert_eq!(node, "worker-2");
+        self.left = self.left.saturating_add(1);
+        match self.refuses_rules {
+            true => Err("it needs rbac.policy.manage over what it grants".to_owned()),
+            false => Ok(()),
+        }
     }
 }
 
@@ -277,10 +289,22 @@ fn with_the_control_plane_a_worker_s_principal_is_revoked_and_the_run_stops_at_s
     let mut issuer = FakeIssuer::new(WireRole::Worker, false);
     let mut cp = FakeControlPlane::default();
     let report = go_cp(&ask("worker"), &mut issuer, &mut cp);
-    assert_eq!(cp.revoked, [principal("felixd")]);
+    assert_eq!(
+        cp.revoked,
+        [
+            "felixd",
+            "figures",
+            "tunnel",
+            "vm-qemu",
+            "storage-local",
+            "guest-dhcp"
+        ]
+        .map(principal)
+    );
     let r = results(&report);
     assert_eq!(r[4], ("4", Result::Done));
     assert_eq!(r[5], ("5", Result::Stopped));
+    assert_eq!(cp.left, 1);
     assert!(
         report.lines[4]
             .said
@@ -290,11 +314,33 @@ fn with_the_control_plane_a_worker_s_principal_is_revoked_and_the_run_stops_at_s
 }
 
 #[test]
+fn a_machine_that_may_still_get_passwords_stops_the_run() {
+    let mut issuer = FakeIssuer::new(WireRole::Worker, false);
+    let mut cp = FakeControlPlane {
+        refuses_rules: true,
+        ..FakeControlPlane::default()
+    };
+    let report = go_cp(&ask("worker"), &mut issuer, &mut cp);
+    let r = results(&report);
+    assert_eq!(r[4..6], [("4", Result::Stopped), ("4", Result::Done)]);
+    assert!(
+        report.lines[4]
+            .said
+            .contains("can still get stored credentials")
+    );
+    assert_eq!(
+        cp.revoked.len(),
+        6,
+        "its principals are revoked all the same"
+    );
+}
+
+#[test]
 fn a_storage_machine_s_grant_is_left_with_the_reason_and_the_request() {
     let mut issuer = FakeIssuer::new(WireRole::Storage, false);
     let mut cp = FakeControlPlane::default();
     let report = go_cp(&ask("storage"), &mut issuer, &mut cp);
-    assert_eq!(cp.revoked, [principal("felixd"), principal("broker")]);
+    assert_eq!(cp.revoked, ["felixd", "broker", "figures"].map(principal));
     let r = results(&report);
     assert_eq!(r[4], ("4", Result::Done));
     assert_eq!(r[5], ("4", Result::Stopped));
@@ -324,11 +370,11 @@ fn a_partial_or_failed_revocation_stops_at_step_4() {
             ..FakeControlPlane::default()
         };
         let report = go_cp(&ask("storage"), &mut issuer, &mut cp);
-        // The first principal's failure does not spare the second.
-        assert_eq!(cp.revoked, [principal("felixd"), principal("broker")]);
+        // The first principal's failure does not spare the others.
+        assert_eq!(cp.revoked, ["felixd", "broker", "figures"].map(principal));
         let r = results(&report);
-        assert_eq!(r[4..6], [("4", Result::Stopped), ("4", Result::Stopped)]);
-        assert!(r[6..].iter().all(|(_, res)| *res == Result::NotRun));
+        assert_eq!(r[4..7], [("4", Result::Stopped); 3]);
+        assert!(r[7..].iter().all(|(_, res)| *res == Result::NotRun));
         assert_eq!(report.exit, 2);
     }
 }
@@ -377,7 +423,7 @@ fn a_run_stopped_between_its_revokes_finishes_both_when_run_again() {
     );
     assert_eq!(results(&again)[2], ("2", Result::Skipped));
     assert_eq!(waited, [ASSERTION_WAIT]);
-    assert_eq!(cp.revoked, [principal("felixd"), principal("broker")]);
+    assert_eq!(cp.revoked, ["felixd", "broker", "figures"].map(principal));
     assert_eq!(results(&again)[4], ("4", Result::Done));
     assert_eq!(issuer.revokes(), 1);
 
@@ -393,11 +439,11 @@ fn a_run_stopped_between_its_revokes_finishes_both_when_run_again() {
         [("4", Result::Stopped), ("4", Result::Done)]
     );
     assert!(first.lines[4].said.contains("broker is not revoked"));
-    assert_eq!(cp.revoked, [principal("felixd"), principal("broker")]);
+    assert_eq!(cp.revoked, ["felixd", "broker", "figures"].map(principal));
     // Running again revokes felixd a second time, which only moves its
     // cutoff later, then broker.
     let mut cp = FakeControlPlane::default();
     let again = go_cp(&ask("storage"), &mut issuer, &mut cp);
-    assert_eq!(cp.revoked, [principal("felixd"), principal("broker")]);
+    assert_eq!(cp.revoked, ["felixd", "broker", "figures"].map(principal));
     assert_eq!(results(&again)[4], ("4", Result::Done));
 }

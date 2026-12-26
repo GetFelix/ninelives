@@ -81,7 +81,7 @@ impl Feed {
             workloads: Signal::new(s.of(data::workloads(), "cache.read on workloads")),
             requests: Signal::new(s.of(requests, "stream.read on sys.intake")),
             names: Signal::new(s.of(names::sample(), "stream.read on wl.names.out")),
-            vms: Signal::new(s.of(crate::plugins::vms(), "cache.read on desired")),
+            vms: Signal::new(s.of(crate::plugins::vms(), "cache.read on views")),
         }
     }
 }

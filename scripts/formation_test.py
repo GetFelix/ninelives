@@ -13,14 +13,16 @@ and the production image on one bridge, nlbr0 10.77.0.1/24, as an operator
 would bring up a cluster, with nothing planted on any disk but what the
 operator's tools write there:
 
-  1. nl-test-ceremony makes throwaway roots and the issuer's provisioning
-     request, which goes onto the issuer disk's config partition
-     (issuer.md, "Provisioning an issuer"). The issuer boots, makes its keys
-     and shows its block on the console; the ceremony reads the block from
-     the console's records and signs the answer.
-  2. The issuer is powered off, the answer goes onto its config partition,
-     and it boots again: provisioning takes the answer and serving starts on
-     10.77.0.2:7443.
+  1. nl-test-ceremony makes throwaway roots and the two provisioning
+     requests, the issuer's onto the issuer disk's config partition and
+     nl-people's onto its ninelives-people partition (issuer.md,
+     "Provisioning an issuer" and "`nl-people` beside the issuer"). The
+     issuer boots, both make their keys and show their blocks on the
+     console; the ceremony reads each block from the console's records and
+     signs its answer.
+  2. The issuer is powered off, each answer goes onto its partition, and it
+     boots again: provisioning takes the answers, and the issuer serves on
+     10.77.0.2:7443 and nl-people on 10.77.0.2:7444.
   3. As the ceremony's operator, over the issuer's port: a core token with
      its fixed address for each founding core machine, a storage token with
      its fixed address for each storage machine, then Form with the
@@ -34,6 +36,9 @@ operator's tools write there:
      Raft group, `form` makes the cluster tenant, the renewal helpers
      exchange assertions for Felix tokens, and the brokers register at the
      addresses their tokens gave them.
+  6. The operator gets a People certificate from nl-people (Certify, as
+     `fx` does: sign-in.md, "Operators' certificates") and, from the host,
+     offers it in a TLS handshake to each listener on TCP (sign-in.md, I7).
 
 Each machine's NIC is a tap on the bridge with a MAC whose last byte is its
 address's: the issuer is 10.77.0.2, core machine N 10.77.0.(10+N) and
@@ -69,7 +74,15 @@ machines wrote on their data partitions:
     broker does, and that is refused (403) when it tries to write a rule or
     a grouping at a founder's control plane
     (formation.md, "A storage machine joined after formation": only the
-    operator role holds those rights).
+    operator role holds those rights);
+  - the People certificate completes a handshake at each founder's
+    control-plane API, which reads trust/client-ca.pem (the cluster root
+    and the People root the join wrote: join.md, J5), and is refused for
+    its CA at the issuer's port (Renew and every other command), at
+    nl-people's and at each founder's Raft port (I7). The brokers' client
+    and internal listeners are QUIC, which this host has no client for;
+    the init's config check holds trust/client-ca.pem to their client CA
+    settings and the API's (init/src/config/felix.rs).
 
 Not checked yet, and listed as `waiting` in the result: felixd taking its
 tokens and registering, and a client publishing and reading a record through a storage broker.
@@ -90,6 +103,7 @@ Every key here is made for this run and is worth nothing outside it.
 """
 
 import argparse
+import base64
 import contextlib
 import dataclasses
 import http.client
@@ -98,6 +112,7 @@ import os
 import pathlib
 import re
 import shutil
+import socket
 import ssl
 import subprocess
 import sys
@@ -130,6 +145,16 @@ CLIENT_PORT, INTERNAL_PORT, API_PORT, RAFT_PORT = 5000, 5001, 8443, 9444
 FOUNDERS = (1, 3, 5)
 # The init's services (images/production/init.toml, images/issuer/init.toml).
 JOIN, FORM, PROVISION, SERVE = "join", "form", "nl-issuer", "nl-issuer-serve"
+# nl-people beside the issuer: its services, its provisioning partition, its
+# block's first line and its port (images/issuer/init.toml; issuer.md).
+PEOPLE, PEOPLE_SERVE, PEOPLE_PARTITION, PEOPLE_PORT = "nl-people", "nl-people-serve", "ninelives-people", 7444
+ISSUER_HEADER, PEOPLE_HEADER = "nl-issuer provisioning block", "nl-people provisioning block"
+# What a listener that refuses a certificate for its CA answers in TLS
+# (rustls: an issuer it does not trust, or a chain it does not take), as
+# Python's ssl names the alert.
+CERT_ALERTS = ("UNKNOWN_CA", "BAD_CERTIFICATE", "CERTIFICATE_UNKNOWN", "ACCESS_DENIED")
+# How long a probe waits for a listener's answer.
+PROBE_TIMEOUT = 10
 BROKER = {"core": "broker", "storage": "broker-storage"}
 # The renewal helpers that exchange an assertion for Felix tokens, by role
 # (felix-tokens.md), and the line nl-renew says when one does (join/src/renewd.rs).
@@ -274,13 +299,13 @@ def states(recs: list[dict], service: str) -> list[dict]:
     return bi.service_records(recs, service)
 
 
-def block_text(recs: list[dict]) -> str | None:
-    """The newest whole provisioning block the issuer's console showed, as
-    the ceremony reads it: its lines in order, each ending in a newline.
-    The init shows it after each exit 75 of provisioning, one record a
-    line, from line 1 (init/src/provisioning.rs)."""
+def block_text(recs: list[dict], service: str = PROVISION, header: str = ISSUER_HEADER) -> str | None:
+    """The newest whole provisioning block `service` showed on the issuer's
+    console, as the ceremony reads it: its lines in order, each ending in a
+    newline. The init shows it after each exit 75 of provisioning, one
+    record a line, from line 1 (init/src/provisioning.rs)."""
     lines = [(r["line"], r["block"]) for r in recs
-             if r.get("service") == PROVISION and r.get("step") == "provisioning"
+             if r.get("service") == service and r.get("step") == "provisioning"
              and isinstance(r.get("line"), int) and isinstance(r.get("block"), str)]
     blocks, current = [], []
     for number, text in lines:
@@ -293,7 +318,7 @@ def block_text(recs: list[dict]) -> str | None:
         if text.startswith("fingerprint "):
             blocks.append(current)
             current = []
-    if not blocks or not blocks[-1][0].startswith("nl-issuer provisioning block"):
+    if not blocks or not blocks[-1][0].startswith(header):
         return None
     return "".join(f"{line}\n" for line in blocks[-1])
 
@@ -310,10 +335,90 @@ def fingerprint(recs: list[dict], service: str = JOIN) -> str | None:
     return digits if re.fullmatch(r"[0-9a-f]{32}", digits) else None
 
 
-def provisioned(recs: list[dict]) -> bool:
+def provisioned(recs: list[dict], service: str = PROVISION, serve: str = SERVE) -> bool:
     """Provisioning exited 0 and serving is running."""
-    prov = [r for r in states(recs, PROVISION) if r["state"] == "exited"]
-    return bool(prov) and prov[-1].get("code") == 0 and any(r["state"] == "running" for r in states(recs, SERVE))
+    prov = [r for r in states(recs, service) if r["state"] == "exited"]
+    return bool(prov) and prov[-1].get("code") == 0 and any(r["state"] == "running" for r in states(recs, serve))
+
+
+def write_partition(disk: pathlib.Path, name: str, data: bytes) -> None:
+    """Writes `data`, zero-padded to 1 MiB, onto the disk image's one
+    1 MiB partition called `name`, as the ceremony does before a boot."""
+    if len(data) > jt.PARTITION:
+        raise ValueError(f"{len(data)} bytes do not fit a partition")
+    parts = [p for p in ci.read_gpt(disk) if p["name"] == name]
+    if len(parts) != 1 or parts[0]["size"] != jt.PARTITION:
+        raise ValueError(f"{disk.name}: not one 1 MiB {name} partition")
+    with disk.open("r+b") as f:
+        f.seek(parts[0]["offset"])
+        f.write(data + bytes(jt.PARTITION - len(data)))
+        f.flush()
+        os.fsync(f.fileno())
+
+
+# --- I7: where a People certificate completes a handshake -------------------
+
+def people_listeners(ms: list[Machine]) -> list[tuple[str, str, int, bool, list[str]]]:
+    """Each TCP listener a People certificate is offered to: its name, its
+    address and port, whether it must take the certificate (sign-in.md, I7:
+    brokers' client listeners and the control-plane API only), and the ALPN
+    it is offered with."""
+    iss = issuer_machine().address
+    out = [("issuer (Renew)", iss, ISSUER_PORT, False, []), ("nl-people", iss, PEOPLE_PORT, False, [])]
+    for m in ms:
+        if m.role == "core":
+            out.append((f"{m.name} control-plane API", m.address, API_PORT, True, ["http/1.1"]))
+            out.append((f"{m.name} control-plane Raft", m.address, RAFT_PORT, False, ["http/1.1"]))
+    return out
+
+
+def outcome(error: BaseException | None, answered: bool) -> str:
+    """What a handshake with a client certificate came to: `accepted` when
+    the listener answered over it, `refused` when it sent an alert for the
+    certificate, else `other: ...`. In TLS 1.3 a server checks the client's
+    certificate after the client's side of the handshake is done, so its
+    alert comes on the first read."""
+    if error is None:
+        return "accepted" if answered else "other: no answer and no alert"
+    reason = getattr(error, "reason", None) or ""
+    if isinstance(error, ssl.SSLError) and any(a in reason for a in CERT_ALERTS):
+        return "refused"
+    return f"other: {type(error).__name__}: {reason or error}"
+
+
+def handshake(address: str, port: int, cert: pathlib.Path, key: pathlib.Path, alpn: list[str]) -> str:
+    """Offers the certificate in `cert` (the leaf, then its intermediate)
+    to address:port over TLS 1.3 and says what came of it. The server is not
+    checked: what is tested is what it does with the client's chain."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    ctx.load_cert_chain(str(cert), str(key))
+    if alpn:
+        ctx.set_alpn_protocols(alpn)
+    try:
+        with socket.create_connection((address, port), timeout=PROBE_TIMEOUT) as raw:
+            with ctx.wrap_socket(raw) as tls:
+                # Both control-plane listeners are HTTP/1.1 (axum); the
+                # issuer and nl-people speak their own frames.
+                if alpn:
+                    tls.sendall(f"GET / HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n".encode())
+                return outcome(None, bool(tls.recv(64)))
+    except (OSError, ssl.SSLError) as e:
+        return outcome(e, False)
+
+
+def people_errors(results: dict[str, tuple[bool, str]]) -> list[str]:
+    """Why the handshakes do not show I7: each listener's name, whether it
+    must take the People certificate, and what came of offering it."""
+    errors = []
+    for name, (takes, got) in results.items():
+        if takes and got != "accepted":
+            errors.append(f"{name} did not take the People certificate ({got}): trust/client-ca.pem lacks the People root")
+        if not takes and got != "refused":
+            errors.append(f"{name} did not refuse the People certificate for its CA ({got}): I7")
+    return errors
 
 
 def exited_zero(recs: list[dict], service: str) -> bool:
@@ -662,6 +767,7 @@ class Run:
         self.container = f"ninelives-formation-{os.getpid()}"
         self.dhcp: dhcp_server.Server | None = None
         self.refused: dict[str, dict[str, str]] = {}
+        self.people: dict[str, tuple[bool, str]] = {}
 
     # the ceremony
 
@@ -771,24 +877,31 @@ class Run:
         iss = issuer_machine()
         log(self.ceremony("request", *request_args(self.ms)))
         jt.write_config(self.disk(iss), (self.state / "request").read_bytes())
+        write_partition(self.disk(iss), PEOPLE_PARTITION, (self.state / "people-request").read_bytes())
         self.boot(iss)
-        block = within(ISSUER_TIMEOUT, lambda: block_text(self.console(iss)) or self.exited(iss) and "exited")
-        if not block or block == "exited":
-            raise RuntimeError(f"the issuer showed no provisioning block within {ISSUER_TIMEOUT} s")
-        (self.work / "block").write_text(block)
-        log(self.ceremony("answer", "--block", str(self.work / "block")))
+        for service, header, answer, name in ((PROVISION, ISSUER_HEADER, "answer", "block"),
+                                              (PEOPLE, PEOPLE_HEADER, "people-answer", "people-block")):
+            block = within(ISSUER_TIMEOUT,
+                           lambda: block_text(self.console(iss), service, header) or self.exited(iss) and "exited")
+            if not block or block == "exited":
+                raise RuntimeError(f"{service} showed no provisioning block within {ISSUER_TIMEOUT} s")
+            (self.work / name).write_text(block)
+            log(self.ceremony(answer, "--block", str(self.work / name)))
         self.power_off(iss)
         jt.write_config(self.disk(iss), (self.state / "answer").read_bytes())
+        write_partition(self.disk(iss), PEOPLE_PARTITION, (self.state / "people-answer").read_bytes())
         self.boot(iss)
 
         def serving():
             recs = self.console(iss)
-            return provisioned(recs) or failed(recs, PROVISION) and "failed" or self.exited(iss) and "exited"
+            if failed(recs, PROVISION) or failed(recs, PEOPLE):
+                return "failed"
+            return provisioned(recs) and provisioned(recs, PEOPLE, PEOPLE_SERVE) or self.exited(iss) and "exited"
 
         got = within(ISSUER_TIMEOUT, serving)
         if got is not True:
             raise RuntimeError(f"the issuer is not serving ({got or 'timed out'})")
-        log("issuer provisioned and serving")
+        log("issuer and nl-people provisioned and serving")
 
     def tokens_made(self) -> None:
         self.configs.mkdir(mode=0o700)
@@ -871,6 +984,24 @@ class Run:
             log(f"{m.name}'s own token writing a rule and a grouping: {self.refused[m.name]}")
         finally:
             shutil.rmtree(creds, ignore_errors=True)
+    def people_handshakes(self) -> None:
+        """The operator's Certify at nl-people, then the People certificate
+        offered to each listener (sign-in.md, I7)."""
+        iss = issuer_machine()
+        cert = self.work / "operator-people.pem"
+        log(self.admin("certify", "--address", f"{iss.address}:{PEOPLE_PORT}", "--out", str(cert)))
+        key = self.work / "operator-key.pem"
+        der = (self.state / "operator.key").read_bytes()
+        fd = os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            text = base64.b64encode(der).decode()
+            f.write("-----BEGIN PRIVATE KEY-----\n"
+                    + "".join(text[i:i + 64] + "\n" for i in range(0, len(text), 64))
+                    + "-----END PRIVATE KEY-----\n")
+        for name, address, port, takes, alpn in people_listeners(self.ms):
+            got = handshake(address, port, cert, key, alpn)
+            self.people[name] = (takes, got)
+            log(f"People certificate at {name} ({address}:{port}): {got}")
 
     # after the run
 
@@ -960,6 +1091,7 @@ class Run:
             self.tokens_made()
             why = self.joined()
             if why is None:
+                self.people_handshakes()
                 self.machine_cannot_grant()
         except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as e:
             why = f"{type(e).__name__}: {e}"
@@ -990,6 +1122,7 @@ class Run:
             errors = verdict(self.ms, consoles, self.approvals, data, zeros)
             storage = next(x for x in self.ms if x.role == "storage")
             errors += refusal_errors(storage, self.refused.get(storage.name, {}))
+            errors += people_errors(self.people)
             if not zeroed(self.disk(issuer_machine())):
                 errors.append("the issuer's config partition is not zeroed after provisioning")
         os.system(f"chmod -R a+rX {self.out}")
@@ -999,7 +1132,8 @@ class Run:
         result = {"ok": not errors, "seconds": round(time.monotonic() - start),
                   "founders": self.args.founders, "storage": self.args.storage,
                   **({"errors": errors} if errors else {}), "open": open_,
-                  "machine_grants": self.refused, "waiting": WAITING}
+                  "machine_grants": self.refused,
+                  "people": {name: got for name, (_, got) in self.people.items()}, "waiting": WAITING}
         print("formation-result: " + json.dumps(result), flush=True)
         return 0 if not errors else 1
 

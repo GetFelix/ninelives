@@ -21,7 +21,8 @@ use rustix::time::{ClockId, clock_gettime};
 
 use crate::names::{Mac, Network, guest_port};
 use crate::rtnl::{
-    self, NLMSG_DONE, NLMSG_ERROR, NTF_STICKY, NUD_NOARP, ParseError, PortFlags, Raw, Reply,
+    self, NLMSG_DONE, NLMSG_ERROR, NTF_STICKY, NUD_NOARP, ParseError, PortFlags, RTM_NEWLINK, Raw,
+    Reply,
 };
 use crate::sys;
 use tunnel::Tunnel;
@@ -37,6 +38,12 @@ pub const MAX_LEARNED: u32 = 4096;
 pub enum Error {
     /// The uplink NIC is not on this machine.
     NoUplink(String),
+    /// Guests can't be on this machine's own network: its image's profile
+    /// doesn't say so, and the init made no bridge for it.
+    NoLan,
+    /// A MAC on the machines' own network that they wouldn't know for a
+    /// guest's.
+    NotGuests(Mac),
     /// A list of machines that can't be one.
     Machines(&'static str),
     /// A guest port of the network's bridge already has the MAC pinned (N3).
@@ -55,6 +62,8 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoUplink(nic) => write!(f, "no uplink NIC {nic}"),
+            Self::NoLan => f.write_str("no bridge for guests on the machine's own network"),
+            Self::NotGuests(mac) => write!(f, "{mac} is no guest's MAC"),
             Self::Machines(why) => write!(f, "the list of machines: {why}"),
             Self::MacInUse => f.write_str("the MAC is pinned on another port of the bridge"),
             Self::Kernel { what, errno } => write!(f, "{what}: {errno}"),
@@ -170,7 +179,9 @@ pub struct Netlink {
 
 impl Netlink {
     /// A socket in the calling thread's network namespace, with `uplink` the
-    /// NIC the VLANs go out on.
+    /// NIC the VLANs go out on. An empty name is a machine with no uplink:
+    /// every VLAN is refused [`Error::NoUplink`], and the machines' own
+    /// network and the tunnel's still work.
     pub fn open(uplink: &str, max_learned: u32) -> Result<Self, Error> {
         Ok(Self {
             rt: Socket::open(None)?,
@@ -178,6 +189,24 @@ impl Netlink {
             max_learned,
             tunnel: None,
         })
+    }
+
+    /// The machine's network cards, by name.
+    pub fn cards(&mut self) -> Result<Vec<String>, Error> {
+        let mut cards: Vec<String> = self
+            .rt
+            .request("list the links", rtnl::dump_links)?
+            .iter()
+            .filter(|(kind, _)| *kind == RTM_NEWLINK)
+            .filter_map(|(_, body)| rtnl::card(body))
+            .collect();
+        cards.sort();
+        Ok(cards)
+    }
+
+    /// The NIC that VLANs go out on from now on, as [`Netlink::open`] takes it.
+    pub fn set_uplink(&mut self, uplink: &str) {
+        self.uplink = Some(uplink.to_owned());
     }
 
     /// Bridges with no uplink, for tests on a kernel without 802.1Q, here
@@ -190,8 +219,13 @@ impl Netlink {
     }
 
     /// The network's bridge and its way to the other machines, made the first
-    /// time the network is asked for. The bridge's index.
+    /// time the network is asked for. The bridge's index. That of the machine's
+    /// own network has the machine's address and card, so it is the init's to
+    /// make and nothing here changes it.
     pub fn network(&mut self, network: Network) -> Result<u32, Error> {
+        if network.is_lan() {
+            return self.index(&network.bridge())?.ok_or(Error::NoLan);
+        }
         let bridge = self.bridge(network)?;
         if network.is_tunnel() {
             self.vxlan(network, bridge)?;
@@ -271,6 +305,10 @@ impl Netlink {
     /// Finished like the bridge if an earlier one was left part way.
     pub fn uplink(&mut self, network: Network, bridge: u32) -> Result<u32, Error> {
         let nic = self.uplink.clone().unwrap_or_default();
+        if nic.is_empty() {
+            // The machine names no uplink (`nl-net-bridge` without --uplink).
+            return Err(Error::NoUplink(nic));
+        }
         let link = self
             .index(&nic)?
             .ok_or_else(|| Error::NoUplink(nic.clone()))?;
@@ -332,11 +370,14 @@ impl Netlink {
     /// MAC must not be pinned on another port of the bridge (N3). The tap
     /// goes when its descriptor is closed, also when a step here fails.
     pub fn guest_port(&mut self, network: Network, mac: Mac) -> Result<(String, OwnedFd), Error> {
+        if network.is_lan() && !mac.is_guests() {
+            return Err(Error::NotGuests(mac));
+        }
         let bridge = self.network(network)?;
         if self.pinned(bridge, mac)? {
             return Err(Error::MacInUse);
         }
-        let (name, tap) = self.new_tap()?;
+        let (name, tap) = self.new_tap(network)?;
         let index = self.made(&name)?;
         self.port(index, bridge, GUEST)?;
         self.request("pin the MAC", |s| rtnl::pin(s, index, mac.bytes()))?;
@@ -361,10 +402,10 @@ impl Netlink {
 
     /// A tap with a guest port's name. A name the kernel already has, as
     /// when the clock reads the same microsecond twice, takes the next.
-    fn new_tap(&mut self) -> Result<(String, OwnedFd), Error> {
+    fn new_tap(&mut self, network: Network) -> Result<(String, OwnedFd), Error> {
         let mut micros = boot_micros();
         for _ in 0..4 {
-            let name = guest_port(micros);
+            let name = guest_port(network, micros);
             match sys::tap(&name, sys::IFF_TAP | sys::IFF_NO_PI | sys::IFF_VNET_HDR) {
                 Ok(fd) => return Ok((name, fd)),
                 Err(e) if e.raw_os_error() == Some(Errno::BUSY.raw_os_error()) => {

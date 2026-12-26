@@ -21,9 +21,9 @@ profile carries what they need: bridge, 802.1Q, TUN and nftables' bridge
 family.
 
 [0032](../decisions/0032-volumes-and-networks-stand-alone.md) adds one more bridge,
-`nll0`, for guests on the machines' own network. It has the machine's address, so G4
-holds for the other bridges only. Private networks may also go between machines
-through a tunnel, with numbers from 4096 up in place of a VLAN. See
+`nll0`, for guests on the machines' own network, with
+[rules of its own](#on-the-machines-own-network). Private networks may also go between
+machines through a tunnel, with numbers from 4096 up in place of a VLAN. See
 [volumes-and-networks.md](volumes-and-networks.md#lan-how).
 
 ## What it does
@@ -86,6 +86,8 @@ Made by the net-bridge helper over rtnetlink, per guest VLAN:
 | Tunnel | `nlw0` | WireGuard's interface, one per machine, which carries every such network. Not a port of any bridge |
 | Responder port | `nld<vlan>` | A tap handed to `nl-guest-dhcp` as a descriptor, a port of the bridge |
 | Guest port | `nlt<12 hex digits>` | A VM's tap, handed to its QEMU as a descriptor ([#345](https://github.com/GetFelix/ninelives/issues/345)) |
+| The machine's own bridge | `nll0` | Made by the init and not by the helper, with the machine's NIC as a port and the machine's address, when its guests may be on the machines' own network |
+| Guest port there | `nla<12 hex digits>` | As `nlt`, on `nll0`. The rules tell the two apart by the name. The responder's port there is `nld0` |
 
 A guest port's name is the time since boot, in microseconds, at which the
 helper made it. It is never used twice in a boot, also when the helper
@@ -154,10 +156,14 @@ policy drop. In order, with names matched as prefixes:
 | A responder port | UDP 67 to 68, option 53 = 5 (ACK), unicast, to a guest port | add a pin, accept |
 | A responder port | UDP 67 to 68, or ARP, to a guest port | accept |
 | The uplink or a tunnel port | UDP source port 67 | drop |
-| The uplink or a tunnel port | Anything else, to a guest port | accept |
+| The uplink or a tunnel port | IPv4 that the kernel can read, or ARP, to a guest port | accept |
 
 So the responder sends nothing to the uplink and hears nothing from it: two
-machines with guests on one VLAN each answer their own.
+machines with guests on one VLAN each answer their own. Nothing else reaches a
+guest from the network: no IPv6, so a router on the VLAN gives a guest no
+address or route of its own, and no frame that the kernel can't read as IPv4,
+which a DHCP client reading whole frames might take for one. The LAN's rules
+below do the same.
 
 ARP and IPv4 are matched by the EtherType in the frame, not by the kernel's
 idea of the packet's protocol, so a frame a guest tagged with a VLAN of its
@@ -180,7 +186,9 @@ A second chain, on the bridge family's input hook, drops everything that
 arrives on a guest, responder, uplink or tunnel port and would go up to the host. Its
 policy is accept, for a bridge that isn't the guests'.
 The `inet` table cannot do this alone: it never sees ARP, and Linux answers
-ARP for any of the host's addresses on any interface.
+ARP for any of the host's addresses on any interface. `nll0` itself is no guest's
+device: the machine's NIC is a port of it, and what comes in there is for the host
+as before.
 
 The host's `inet ninelives` table begins its input chain with the same: it
 drops anything that arrives on a device named `nlb*`, `nlt*`, `nld*`, `nlu*` or
@@ -227,6 +235,47 @@ network. The rules for both come with `[guest]`:
   [probe](../experiments/private-tunnel/README.md) showed what it is for: any
   computer on the machines' network could write into a guest network otherwise.
 
+### On the machines' own network
+
+A VM on the LAN ([volumes-and-networks.md](volumes-and-networks.md#lan-how)) is on the
+wire that the machines are on, so no port can keep it from them. What keeps it from
+them is that each machine takes nothing from it. Every image of such a cluster says so,
+core machines' and issuers' too:
+
+```toml
+[lan]
+guests = ["10.77.12.0/22"]        # what the network's router gives nobody, for guests alone
+```
+
+Every machine's `inet ninelives` then begins by dropping two kinds of packet, before
+it looks at the connections it has:
+
+- **From a MAC that begins with `02:4e`**, which is every guest's and no machine's.
+- **From an address of these ranges.** A guest can hand the router a packet for a
+  machine, and the router passes it on with its own MAC and the guest's address. A
+  router that puts its own address on what it passes back within one network hides that,
+  and to a machine such a packet is from the router. Then a guest finds what a laptop
+  there finds: open ports, and none that lets it in without a certificate.
+
+With `[guest]` beside it the machine has `nll0`, and the forward chain goes on with:
+
+| From | Frames | Verdict |
+|---|---|---|
+| A guest port (`nla`) | A source MAC that doesn't begin with `02:4e` | drop |
+| A guest port | As in [the rules](#the-rules), but IPv4 only from an address of `lan.guests`, and to the machines' other networks not at all | |
+| `nld0` | To a guest port, as in the rules. Anything else | drop |
+| Anything else, so the network or the host | To a guest port, UDP source port 67 | drop |
+| Anything else | To a guest port, IPv4 that the kernel can read, or ARP | accept |
+
+The rule against the machines' networks is out for the one the ranges are in, since
+that is where a guest's printer and router are. A pin for an address outside the
+ranges lets nothing through, so a range in the address controller's settings that the
+image doesn't have gives VMs without a network, and none with a way to the machines.
+
+`init check` refuses a range with bits after its prefix or listed twice, and with
+`[guest]` one that isn't a part of one of `guest.machines`, or is all of it. No
+machine may have an address in a range: the others would take nothing from it.
+
 ### Guests that set their own address
 
 A guest with no DHCP client never sends a DISCOVER, so the responder also
@@ -270,7 +319,8 @@ as that address is its lease.
   for or announced, named that address, only for the MAC the helper fixed on
   that port, and for no longer than the lease time after the last such ACK.
 - **G4.** No guest bridge or port has an address, IPv6 link-local included,
-  and nothing arriving on one reaches the host, ARP included.
+  and nothing arriving on one reaches the host, ARP included. `nll0` has the
+  machine's, and there it holds for what arrives on a guest's port.
 - **G5.** A guest port's name is never used twice in one boot.
 - **G6.** No DHCP server frame reaches a guest port except from a responder
   port.
@@ -279,6 +329,9 @@ as that address is its lease.
 
 - **G8.** Into the machines' tunnel go frames of guests, and of what comes out
   only frames for guests get past it. No service sends or hears there.
+- **G9.** In a cluster with guests on the machines' own network, no machine takes a
+  packet with a guest's MAC or with an address of the ranges set aside for them, and
+  such a guest sends IPv4 only with both.
 
 ## Failure modes
 
@@ -326,8 +379,9 @@ addresses), T90 (the helper's reach, bounded by G1).
 | The `bridge nl-guests` table for a compute config, the host's input rules, and that a batch reaches no other table. *Built:* `init/src/firewall/guests/tests.rs` | Unit, beside the firewall's | G2, G4, G6 as rules |
 | Two machines with the whole filter, a guest on each and WireGuard between them, and a third computer beside them: the guests reach each other; a program, root's too, gets "not permitted" for the tunnel and for both its ports; a VXLAN packet the third computer sends as if it were a machine goes nowhere; a machine whose filter is gone reaches no port of the other through the tunnel that it reaches beside it, and its guest answers no DHCP. *Built:* `init/tests/firewall.rs` | Root, in network namespaces, on a kernel with WireGuard | G6, G8 |
 | What the kernel holds after loading equals what `init firewall print` prints, and its expressions are the ones `nft` builds from that text. *Built:* `init/tests/firewall.rs` | Root, in a network namespace | The batch is what loads |
-| Real frames on a bridge with two guests, a responder and an uplink: DHCP reaches the responder alone; an offer or an ACK to everybody pins nothing, an ACK to one port pins it; another address, another MAC, a machine's address, metadata, a VLAN tag, IPv6 and a DHCP answer from a guest or the uplink go nowhere; the host answers none of them, and does without the rules. *Built:* `init/tests/firewall.rs` | Root, in a network namespace | G2, G3, G4, G6 |
+| Real frames on a bridge with two guests, a responder and an uplink: DHCP reaches the responder alone; an offer or an ACK to everybody pins nothing, an ACK to one port pins it; another address, another MAC, a machine's address, metadata, a VLAN tag, IPv6 and a DHCP answer from a guest or the uplink go nowhere; from the uplink, ARP and IPv4 reach a guest, and IPv6 and IPv4 that the kernel can't read don't; the host answers none of them, and does without the rules. *Built:* `init/tests/firewall.rs` | Root, in a network namespace | G2, G3, G4, G6 |
 | The helper's attempt to open `NETLINK_NETFILTER` is refused | qemu, as for the DHCP client | G1 |
+| Real frames on `nll0` with a machine's own address, three guests, the responder and the network: a guest reaches a laptop, the laptop the guest, and a guest another; none reaches the machine, its own or another's guest, also by way of a router; a laptop still does; nobody but the responder answers a guest's DHCP; an address outside the ranges, though pinned, sends nothing; without the rules the machine hears all of them. *Built:* `init/tests/firewall.rs` | Root, in a network namespace | G2, G4, G6, G9 |
 | Two guests on two tenants' VLANs: neither reaches the other, the host, Felix's ports or 169.254.169.254; one that sends with the other's MAC or address, a static address, or as a DHCP server gets nothing through | qemu, three machines (#346's done criterion) | G2, G4, G6 |
 | A guest that asks for a lease with another guest's MAC, as the frame's source, as `chaddr` only, and with the broadcast flag set, gets no pin; a frame with a guest's MAC from the uplink does not move its entry | qemu, two guests on one VLAN | G3, G7 |
 | A guest's ARP for each of the host's addresses gets no answer; the bridge and its ports have no address, IPv6 included | qemu | G4 |

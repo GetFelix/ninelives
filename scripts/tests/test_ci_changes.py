@@ -45,7 +45,7 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "plugins/vm-images/src/lib.rs"), {"vm_images", "vm_backup", "storage_local", "vm_driver", "storage_local_driver"})
         # fx reads backups with it.
         self.assertEqual(ran("pull_request", "plugins/vm-import/src/vma.rs"), {"vm_import", "fx"})
-        self.assertEqual(ran("pull_request", "plugins/vm-console/src/lib.rs"), {"vm_console", "vm_driver"})
+        self.assertEqual(ran("pull_request", "plugins/vm-console/src/lib.rs"), {"vm_console", "vm_driver", "fx"})
         self.assertEqual(ran("pull_request", "ops/src/journal.rs"), {"ops"})
         self.assertEqual(ran("pull_request", "plugins/vm-backup/src/retention.rs"), {"vm_backup"})
         self.assertEqual(ran("pull_request", "plugins/ipam/src/lib.rs"), {"ipam", "controllers"})

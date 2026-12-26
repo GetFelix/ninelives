@@ -922,6 +922,8 @@ jobs:
         run: cargo fmt --check
       - name: clippy
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - name: clippy, the messages alone (what fx builds)
+        run: cargo clippy --locked --all-targets --no-default-features -- -D warnings
       - name: test
         run: cargo test --locked --all-features
       - name: Install cargo-deny

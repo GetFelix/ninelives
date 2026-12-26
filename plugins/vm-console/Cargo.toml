@@ -10,10 +10,10 @@ publish = false
 [dependencies]
 # The driver's console socket: SOCK_SEQPACKET, SCM_RIGHTS and SO_PEERCRED,
 # without unsafe.
-rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "net"] }
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "net"], optional = true }
 # The service's loop: the console descriptors as async sockets, its timers
 # and channels. The version vm-driver already links.
-tokio = { version = "1.54.1", default-features = false, features = ["macros", "net", "rt", "sync", "time", "io-util"] }
+tokio = { version = "1.54.1", default-features = false, features = ["macros", "net", "rt", "sync", "time", "io-util"], optional = true }
 # The Bus over Felix, at the version vm-driver links: only for the service's
 # own binary and the driver's host, so the crate's tests and the driver's
 # socket code build without it.
@@ -21,7 +21,12 @@ felix-client = { version = "0.8.1", optional = true }
 anyhow = { version = "1.0.104", optional = true }
 
 [features]
-felix = ["dep:felix-client", "dep:anyhow"]
+# The machine's half: the driver's socket, the service and the program.
+# Without it the crate is the session streams' messages and names alone,
+# plain Rust that builds anywhere, which is all `fx vm console` takes.
+default = ["host"]
+host = ["dep:rustix", "dep:tokio"]
+felix = ["host", "dep:felix-client", "dep:anyhow"]
 
 # The proxy itself, over Felix (src/main.rs).
 [[bin]]

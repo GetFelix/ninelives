@@ -13,14 +13,22 @@
 //!   feature, `felix::FelixBus` is the bus over a Felix connection.
 //! - [`program`]: the `nl-vm-console` program's flags, environment and
 //!   start, which the binary (`main.rs`, `felix` feature) runs.
+//!
+//! `driver`, `service` and `program` are the `host` feature's, on by
+//! default. Without it the crate is [`wire`], [`session`] and [`proxy`],
+//! plain Rust with no dependency, which `fx vm console` builds on any
+//! computer.
 
 #![deny(unsafe_code)]
 
+#[cfg(feature = "host")]
 pub mod driver;
 #[cfg(feature = "felix")]
 pub mod felix;
+#[cfg(feature = "host")]
 pub mod program;
 pub mod proxy;
+#[cfg(feature = "host")]
 pub mod service;
 pub mod session;
 pub mod wire;

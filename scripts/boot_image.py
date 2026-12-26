@@ -387,7 +387,10 @@ def cmdline_errors(log: str, arch: str | None, policy: pathlib.Path = POLICY) ->
     errors = []
     if len(set(found)) > 1:
         errors.append(f"the kernel printed {len(set(found))} different command lines (K5)")
-    errors += [f"{e} (K5, the booted command line)" for e in kc.check_cmdline(found[0], kc.load_policy(policy, arch))]
+    # NL_PROFILE's kernel profile (images/profiles/) may add words of its own.
+    kernel_profile = ic.target_profile()["kernel"]
+    errors += [f"{e} (K5, the booted command line)"
+               for e in kc.check_cmdline(found[0], kc.load_policy(policy, arch, kernel_profile))]
     return errors
 
 

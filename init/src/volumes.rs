@@ -8,12 +8,27 @@
 //! [`MARKER`], and that `$DATA` doesn't say was made, is ever written.
 //! Anything else, zeros and a damaged superblock too, is left as it is.
 //!
-//! Not wired into the boot yet: that comes with the partition in the image.
+//! [`run`] is boot step 5's part for it (init.md), after `$DATA`'s
+//! directories and before the drop: only an image whose profile has the
+//! partition (the compute image) has one on the root's disk, and on any
+//! other [`run`] does nothing.
 
-#![cfg_attr(not(test), allow(dead_code))]
+use crate::machine::Failure;
 
+#[cfg(all(target_os = "linux", not(test)))]
+pub(crate) mod linux;
 #[cfg(test)]
 mod tests;
+
+/// The partition's GPT name, looked for on the root's disk only.
+pub(crate) const PARTITION: &str = "ninelives-volumes";
+/// Where it is mounted: an empty directory in the root of an image whose
+/// profile has the partition (image_stage.py).
+pub(crate) const MOUNT_DIR: &str = "/var/lib/ninelives-volumes";
+/// Where the templates are, `<power>.tpl` each.
+pub(crate) const TEMPLATES: &str = "/usr/lib/ninelives/volumes";
+/// The step its records name.
+pub(crate) const STEP: &str = "volumes";
 
 /// The first 512 bytes of the partition as the image ships it.
 pub(crate) const MARKER_TEXT: &[u8] = b"ninelives volumes partition, not formatted, v1\n";
@@ -362,4 +377,124 @@ pub(crate) fn write(p: &mut impl Partition, t: &Template) -> Result<(), i32> {
         }
     }
     Ok(())
+}
+
+/// What PID 1 needs for the partition; `linux` makes the system calls.
+pub(crate) trait VolumesOps {
+    type Part: Partition;
+    /// The root disk's partition named [`PARTITION`], opened for reading
+    /// and writing and only by PID 1, with its length in bytes, or `None`
+    /// when the disk has none.
+    fn open(&mut self) -> Result<Option<(Self::Part, u64)>, i32>;
+    /// Its first block.
+    fn first_block(&mut self, part: &mut Self::Part) -> Result<[u8; BLOCK], i32>;
+    /// What `$DATA` says: [`MADE`] there, not there, or can't be told.
+    fn made(&mut self) -> Made;
+    /// The bytes of the template for `2^power` bytes.
+    fn template(&mut self, power: u32) -> Result<Vec<u8>, i32>;
+    /// Writes [`MADE`] and syncs it and its directory.
+    fn record_made(&mut self) -> Result<(), i32>;
+    /// Mounts the partition at [`MOUNT_DIR`], `nosuid`, `nodev`, `noexec`.
+    fn mount(&mut self) -> Result<(), i32>;
+    /// Grows the mounted file system to `blocks` of [`BLOCK`] bytes if it is
+    /// smaller; whether it grew.
+    fn grow(&mut self, blocks: u64) -> Result<bool, i32>;
+}
+
+/// How the step ended, when it did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    /// The root's disk has no volumes partition: an image of another profile.
+    Absent,
+    /// The file system was written from a template, then mounted.
+    Made { grown: bool },
+    /// It was there and is mounted.
+    Mounted { grown: bool },
+}
+
+impl Outcome {
+    /// What the record says.
+    pub(crate) fn result(self) -> Option<&'static str> {
+        match self {
+            Outcome::Absent => None,
+            Outcome::Made { grown: false } => Some("made"),
+            Outcome::Made { grown: true } => Some("made and grown"),
+            Outcome::Mounted { grown: false } => Some("mounted"),
+            Outcome::Mounted { grown: true } => Some("mounted and grown"),
+        }
+    }
+}
+
+/// The steps a failure names; each leaves the machine `degraded`.
+pub(crate) const OPEN: &str = "volumes: open";
+pub(crate) const READ: &str = "volumes: read";
+pub(crate) const LOST_WRITE: &str = "volumes: marker after made";
+pub(crate) const NO_RECORD: &str = "volumes: made unreadable";
+pub(crate) const NOT_OURS: &str = "volumes: not ours";
+pub(crate) const TOO_SMALL: &str = "volumes: too small";
+pub(crate) const TEMPLATE: &str = "volumes: template";
+pub(crate) const WRITE: &str = "volumes: write";
+pub(crate) const RECORD: &str = "volumes: made";
+pub(crate) const MOUNT: &str = "volumes: mount";
+pub(crate) const GROW: &str = "volumes: grow";
+
+const EIO: i32 = 5;
+const EINVAL: i32 = 22;
+const ENOSPC: i32 = 28;
+/// "Structure needs cleaning": what is there isn't the marker or our file system.
+const EUCLEAN: i32 = 117;
+
+impl Degraded {
+    fn failure(self) -> Failure {
+        let (step, errno) = match self {
+            Degraded::LostWrite => (LOST_WRITE, EIO),
+            Degraded::NoRecord => (NO_RECORD, EIO),
+            Degraded::NotOurs => (NOT_OURS, EUCLEAN),
+            Degraded::TooSmall => (TOO_SMALL, ENOSPC),
+        };
+        Failure { step, errno }
+    }
+}
+
+/// The step: what is on the partition, what `$DATA` says, then, as
+/// [`decide`] says, the write (V2's order, then `made`), the mount and the
+/// grow. Every failure stops it, leaves what is on the disk as it is, and
+/// is the machine's reason to be `degraded`. The partition is closed before
+/// the mount, which wants it to itself.
+pub(crate) fn run(ops: &mut impl VolumesOps) -> Result<Outcome, Failure> {
+    let fail = |step| move |errno| Failure { step, errno };
+    let Some((mut part, length)) = ops.open().map_err(fail(OPEN))? else {
+        return Ok(Outcome::Absent);
+    };
+    let first = ops.first_block(&mut part).map_err(fail(READ))?;
+    let made = ops.made();
+    let wrote = match decide(found(&first), made, length) {
+        Action::Degraded(why) => return Err(why.failure()),
+        Action::Write => {
+            let power = pick(length).ok_or(Degraded::TooSmall.failure())?;
+            let bytes = ops.template(power).map_err(fail(TEMPLATE))?;
+            let t = Template::read(&bytes).map_err(|_| fail(TEMPLATE)(EINVAL))?;
+            if 1u64.checked_shl(power) != Some(t.size) {
+                return Err(fail(TEMPLATE)(EINVAL));
+            }
+            write(&mut part, &t).map_err(fail(WRITE))?;
+            ops.record_made().map_err(fail(RECORD))?;
+            true
+        }
+        Action::Mount { record } => {
+            if record {
+                ops.record_made().map_err(fail(RECORD))?;
+            }
+            false
+        }
+    };
+    drop(part);
+    ops.mount().map_err(fail(MOUNT))?;
+    let blocks = length.checked_div(BLOCK as u64).unwrap_or(0);
+    let grown = ops.grow(blocks).map_err(fail(GROW))?;
+    Ok(if wrote {
+        Outcome::Made { grown }
+    } else {
+        Outcome::Mounted { grown }
+    })
 }

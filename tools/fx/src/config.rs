@@ -144,11 +144,12 @@ usage: fx why <path>@<offset> [--json] [settings]
              [settings]
        fx run <module> --in <path>... --as /proc/<id> [--set <name>=<value>]...
              [--wait-secs <n>] [--json] [settings]
-       fx library list [--json]
-       fx library show <publisher>/<name> [--json]
+       fx library list [--built-in] [--json] [settings]
+       fx library show <publisher>/<name> [--built-in] [--json] [settings]
        fx library start <publisher>/<name> --as <app> [--set <id>=<value>]...
-             [--in <name>=<stream>]... [--entry <file>] [--module <file>]
-             [--copies <n>] [--wait-secs <n>] [--json] [settings]
+             [--in <name>=<stream>]... [--entry <file>|--built-in]
+             [--module <file>] [--copies <n>] [--wait-secs <n>] [--json]
+             [settings]
        fx issuer list tokens|nodes|intermediates|images [--json] [issuer settings]
        fx issuer alerts [--after <hash>] [--json] [issuer settings]
        fx issuer keys [--jwks] [--json] [issuer settings]
@@ -256,8 +257,13 @@ secret. Everything else is felixd's default, so it refuses a workload whose spec
 sets more, or that has output from another module, inputs or settings.
 
 library shows the workload library, ready-made workloads that need settings
-and no code. list prints every entry fx comes with, and show what one reads
-and every setting it takes; neither connects. start asks the cluster to run
+and no code. list prints every entry, and show what one reads and every
+setting it takes. The entries are the cluster's own, from the library
+program's view in system. fx comes with some too: they are used, and it says
+so, when the settings name no cluster, when the cluster keeps no library or
+it can't be read, for one entry the cluster does not have, and with
+--built-in. start takes one of them for a library it can't read only with
+--built-in, since the entry may be withdrawn there. start asks the cluster to run
 one as <app>, a new name: --set gives a setting, --in names the stream to
 read for one of its names. A name with no --in gets a new, empty stream that
 is made with the app, and start prints it, since that is where you send

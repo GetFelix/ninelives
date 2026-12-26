@@ -6,13 +6,16 @@
   roothash        the tree's root hash
   efi             the unified kernel image: kernel, command line, os-release, boot splash
   raw             systemd-repart: the GPT disk with the design's partition table,
-                  its data partition an empty ext4 filesystem from mke2fs
+                  its data partition an empty ext4 filesystem from mke2fs; a
+                  profile with volumes adds ninelives-volumes, holding only the
+                  marker, and the empty ninelives-volumes-sums after it
 
   image_assemble.py --root DIR --kernel FILE --kernel-version V --commit SHA \
       --source-date-epoch N [--target images/qemu-ARCH/target.toml] --out DIR --name NAME \
       [--variant production|test|development|issuer]
 
-The target is the one of NL_ARCH (x86_64 if unset) unless --target names another.
+The target is the one of NL_ARCH (x86_64 if unset) unless --target names another,
+and the profile NL_PROFILE's (base if unset; images/profiles/).
 """
 import argparse
 import hashlib
@@ -39,6 +42,12 @@ CONFIG_TYPE = "9b0f2a6e-5d3c-4c0e-8d6a-7a1e5f4c2b90"
 PEOPLE_TYPE = "49541553-a9fd-42e2-9754-d54c38b9c6f0"
 PEOPLE_LABEL = "ninelives-people"
 DATA_LABEL = "ninelives-data"
+VOLUMES_LABEL = "ninelives-volumes"
+SUMS_LABEL = "ninelives-volumes-sums"
+# The volumes partition's first sector until PID 1 writes the file system
+# (docs/components/volumes-partition.md); init/src/volumes.rs has the same text.
+VOLUMES_MARKER_TEXT = b"ninelives volumes partition, not formatted, v1\n"
+VOLUMES_MARKER = VOLUMES_MARKER_TEXT.ljust(512, b"\0")
 DATA_MKE2FS_CONFIG = pathlib.Path(__file__).resolve().parent.parent / "images" / "data-mke2fs.conf"
 SBAT = (
     "sbat,1,SBAT Version,sbat,1,https://github.com/rhboot/shim/blob/main/SBAT.md\n"
@@ -52,6 +61,16 @@ def derived_uuid(seed: str, *parts: str) -> str:
 
 def verity_salt(commit: str) -> str:
     return hashlib.sha256(b"ninelives-verity-salt:" + commit.encode()).hexdigest()
+
+
+def os_release(variant: str, commit: str, profile: dict) -> str:
+    """The UKI's os-release. A profile other than base adds its name, so the
+    base image stays as it was."""
+    text = ('NAME="NineLives"\nID=ninelives\nPRETTY_NAME="NineLives"\n'
+            f'VARIANT_ID={variant}\nBUILD_ID={commit[:12]}\n')
+    if profile["profile"] != "base":
+        text += f'NINELIVES_PROFILE={profile["profile"]}\n'
+    return text
 
 
 def cmdline(target: dict, policy: "kc.Policy", sectors: int, blocks: int, roothash: str, salt: str) -> str:
@@ -109,7 +128,10 @@ def provisioning_partitions(variant: str) -> list[tuple[str, str]]:
 
 def repart_definitions(d: pathlib.Path, target: dict, root_size: int, verity_size: int, esp_dir: pathlib.Path,
                        erofs: pathlib.Path, verity: pathlib.Path, data: pathlib.Path,
-                       variant: str = "production") -> None:
+                       marker: pathlib.Path | None = None, variant: str = "production") -> None:
+    """The partition table. marker, for a profile with volumes, is the file
+    of the volumes partition's first block: the marker and zeros. variant
+    decides the provisioning partitions (provisioning_partitions)."""
     sizes = target["sizes"]
     root_size, verity_size = round_up(root_size, MIB), round_up(verity_size, MIB)
 
@@ -128,6 +150,10 @@ def repart_definitions(d: pathlib.Path, target: dict, root_size: int, verity_siz
     if variant == "issuer":
         conf("55-people.conf", Type=PEOPLE_TYPE, Label=PEOPLE_LABEL, **fixed(sizes["config_mib"] * MIB))
     conf("60-data.conf", Type="linux-generic", Label=DATA_LABEL, CopyBlocks=data, **fixed(sizes["data_mib"] * MIB))
+    if marker is not None:
+        volumes, sums = ic.volumes_sizes(target)
+        conf("70-volumes.conf", Type="linux-generic", Label=VOLUMES_LABEL, CopyBlocks=marker, **fixed(volumes * MIB))
+        conf("80-volumes-sums.conf", Type="linux-generic", Label=SUMS_LABEL, **fixed(sums * MIB))
 
 
 def main() -> int:
@@ -144,6 +170,7 @@ def main() -> int:
     args = ap.parse_args()
 
     target = ic.load_toml(args.target or ic.target_path())
+    profile = ic.target_profile()
     arch = target["architecture"]
     out, name = args.out, args.name
     out.mkdir(parents=True, exist_ok=True)
@@ -165,15 +192,13 @@ def main() -> int:
     roothash = m.group(1)
     (out / f"{name}.roothash").write_text(roothash + "\n", encoding="ascii")
 
-    policy = kc.load_policy(kc.KERNEL / "policy.toml", arch)
+    policy = kc.load_policy(kc.KERNEL / "policy.toml", arch, profile["kernel"])
     line = cmdline(target, policy, size // 512, size // BLOCK, roothash, salt)
     work = out / "work"
     shutil.rmtree(work, ignore_errors=True)
     (work / "esp" / "EFI" / "BOOT").mkdir(parents=True)
     (work / "cmdline").write_text(line, encoding="ascii")
-    (work / "os-release").write_text(
-        'NAME="NineLives"\nID=ninelives\nPRETTY_NAME="NineLives"\n'
-        f'VARIANT_ID={args.variant}\nBUILD_ID={args.commit[:12]}\n', encoding="utf-8")
+    (work / "os-release").write_text(os_release(args.variant, args.commit, profile), encoding="utf-8")
     (work / "sbat").write_text(SBAT, encoding="ascii")
     splash, splash_bytes, splash_meta = ic.read_splash()
     problems = ic.splash_problems(splash_bytes, splash_meta)
@@ -192,7 +217,11 @@ def main() -> int:
     defs.mkdir()
     data = work / "data.ext4"
     data_filesystem(data, target, args.source_date_epoch)
-    repart_definitions(defs, target, size, verity.stat().st_size, work / "esp", erofs, verity, data, args.variant)
+    marker = None
+    if profile["volumes"]:
+        marker = work / "volumes-marker"
+        marker.write_bytes(VOLUMES_MARKER.ljust(BLOCK, b"\0"))
+    repart_definitions(defs, target, size, verity.stat().st_size, work / "esp", erofs, verity, data, marker, args.variant)
     raw = out / f"{name}.raw"
     raw.unlink(missing_ok=True)
     run(["systemd-repart", "--empty=create", "--size=auto", f"--definitions={defs}",

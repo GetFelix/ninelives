@@ -28,8 +28,23 @@ fn a_vm_and_a_volume_from_their_events() {
             name: "web-1".to_owned(),
             here: false,
             why: None,
+            guest_off: false,
         })
     );
+    // Its guest powered itself off.
+    let off = event(&bytes(
+        "vm-qemu.vm.web-1",
+        4,
+        json!({"state": "stopped", "here": true, "by": "guest"}),
+    ))
+    .unwrap();
+    assert!(matches!(
+        input(&off),
+        Some(Input::Vm {
+            guest_off: true,
+            ..
+        })
+    ));
     // A status that does not say whether anything is here says nothing.
     let old = event(&bytes("vm-qemu.vm.web-1", 4, json!({"state": "stopped"}))).unwrap();
     assert_eq!(input(&old), None);

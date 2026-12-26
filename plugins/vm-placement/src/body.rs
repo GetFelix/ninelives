@@ -52,7 +52,8 @@ pub struct DiskAsk {
     /// The new volume's name; [`default_name`] when left out.
     #[serde(default)]
     pub name: Option<String>,
-    /// A NineLives image to fill a new volume from (#328), as `namespace/id`.
+    /// A NineLives image to fill a new volume from (#328), as `namespace/name`,
+    /// or `namespace/id`.
     #[serde(default)]
     pub image: Option<String>,
     /// What the guest sees, `/dev/disk/by-id/virtio-<serial>`: 1 to 20 of
@@ -263,7 +264,7 @@ pub fn volume(value: &serde_json::Value) -> Result<VolumeAsk, BodyError> {
     let ask: VolumeAsk = parse(value)?;
     size_ok(ask.size_gib)?;
     if ask.image.as_deref().is_some_and(|i| !image_ok(i)) {
-        return Err(BodyError::Limit("image is not namespace/id"));
+        return Err(BodyError::Limit("image is not namespace/name"));
     }
     if !(1..=2).contains(&ask.copies) {
         return Err(BodyError::Limit("copies is not 1 or 2"));
@@ -324,9 +325,13 @@ pub fn serial_ok(s: &str) -> bool {
     !s.is_empty() && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
+/// An image as `namespace/name` or `namespace/id`. A name is 1 to 64 of `a-z`,
+/// `0-9`, `-` and `.` (vm-images.md), as an id is.
 fn image_ok(i: &str) -> bool {
-    i.split_once('/')
-        .is_some_and(|(n, id)| name_ok(n) && name_ok(id))
+    let of = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'.');
+    i.split_once('/').is_some_and(|(n, name)| {
+        name_ok(n) && (1..=64).contains(&name.len()) && name.bytes().all(of)
+    })
 }
 
 fn size_ok(gib: u32) -> Result<(), BodyError> {
@@ -405,7 +410,7 @@ impl VmAsk {
                 }
             }
             if d.image.as_deref().is_some_and(|i| !image_ok(i)) {
-                return Err(BodyError::Limit("a disk's image is not namespace/id"));
+                return Err(BodyError::Limit("a disk's image is not namespace/name"));
             }
             if d.serial.as_deref().is_some_and(|s| !serial_ok(s)) {
                 return Err(BodyError::Limit(

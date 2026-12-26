@@ -690,12 +690,14 @@ return { due: due.map(window.nameOf), mouse: mouse.map(window.nameOf) };
 """
 
 # Where the focus is: its number, whether any of it can be seen, and whether
-# something marks it. The mark is an outline, its own or one drawn around it.
+# something marks it. The mark is an outline, its own, one drawn around it or its
+# label's.
 FOCUS = """
 const e = document.activeElement;
 if (!e || e === document.body) return null;
 const line = (s) => s.outlineStyle !== 'none' && parseFloat(s.outlineWidth) >= 1;
-const marked = [null, '::before', '::after'].some((p) => line(getComputedStyle(e, p)));
+const marked = [null, '::before', '::after'].some((p) => line(getComputedStyle(e, p)))
+  || !!e.closest('label') && line(getComputedStyle(e.closest('label')));
 const seen = [...e.getClientRects()].some((r) => {
   const [left, top] = [Math.max(r.left, 0), Math.max(r.top, 0)];
   const [right, bottom] = [Math.min(r.right, innerWidth), Math.min(r.bottom, innerHeight)];
@@ -739,13 +741,18 @@ def by_keyboard(browser: Browser, base: str, page: tuple) -> dict:
     stops: list[dict] = []
     if not bad:
         controls = browser.run(CONTROLS)
-        met = set()
+        met, ended = set(), False
         for _ in range(MOST_STOPS):
             browser.tab()
             at = browser.run(FOCUS)
             if at and not at["seen"]:
                 time.sleep(0.2)  # for a scroll to end
                 at = browser.run(FOCUS)
+            if at is None and not ended:
+                # The end of the page. Where the page put the focus further down
+                # by itself, what is above is still to come.
+                ended = True
+                continue
             key = at and (at["stop"], at["name"])
             if at is None or key in met:
                 break

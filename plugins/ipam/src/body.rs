@@ -39,6 +39,9 @@ impl std::fmt::Display for BodyError {
                 "pool is not two addresses of the subnet, the lower first, without the gateway between them",
             ),
             Self::Network(NetworkError::Dns) => f.write_str("dns has more than 3 addresses"),
+            Self::Network(NetworkError::Copy) => {
+                f.write_str("only an app's copy has a network of a copy, and none is asked for here")
+            }
             Self::LanVlan => f.write_str("a network of kind lan has no vlan"),
         }
     }

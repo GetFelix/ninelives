@@ -147,3 +147,26 @@ fn a_copy_that_failed_stays_refused_after_a_restart() {
     assert!(!store.has_failed("v1"));
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// Opened with no lengths, a store keeps nothing it finds; each copy is
+/// adopted once its record says how long it is, and only at that length.
+#[test]
+fn a_copy_found_at_start_is_adopted_at_its_records_length() {
+    let root = crate::copy::tests::dir("adopt");
+    let store = Store::open(&root, &BTreeMap::new(), holder_at(1)).unwrap();
+    let id = store.make("v1", 2 * REGION).unwrap();
+    store.make("v2", REGION).unwrap();
+    drop(store);
+    let store = Store::open(&root, &BTreeMap::new(), holder_at(1)).unwrap();
+    assert!(store.volumes().is_empty());
+    assert_eq!(store.on_disk().unwrap(), ["v1", "v2"]);
+    assert_eq!(store.copy_id("v1").unwrap(), Some(id));
+    assert!(store.adopt("v1", REGION).is_err());
+    store.adopt("v1", 2 * REGION).unwrap();
+    store.adopt("v1", 2 * REGION).unwrap();
+    assert_eq!(store.volumes(), ["v1"]);
+    assert!(store.adopt("v3", REGION).is_err());
+    assert!(store.adopt("../v1", REGION).is_err());
+    store.delete("v2").unwrap();
+    assert_eq!(store.on_disk().unwrap(), ["v1"]);
+}

@@ -195,6 +195,54 @@ impl Store {
     pub fn volumes(&self) -> Vec<String> {
         self.kept().keys().cloned().collect()
     }
+
+    /// The copies on disk, kept or not: every volume with a state file. At
+    /// start the service knows no lengths until it has read the records, so
+    /// it opens the store with none and adopts each copy once its record
+    /// says how long it is.
+    pub fn on_disk(&self) -> io::Result<Vec<String>> {
+        let mut found = Vec::new();
+        for entry in fs::read_dir(self.volumes.with_file_name("state"))? {
+            let name = entry?.file_name();
+            if let Some(volume) = name.to_str().filter(|n| valid(n)) {
+                found.push(volume.to_owned());
+            }
+        }
+        found.sort();
+        Ok(found)
+    }
+
+    /// Keeps the copy of `volume` found on disk, at the length its record
+    /// has, as [`Store::open`] does with the lengths it is given. Nothing if
+    /// it is kept already. A copy whose file isn't that long is an error.
+    pub fn adopt(&self, volume: &str, length: u64) -> io::Result<()> {
+        if !valid(volume) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "volume id"));
+        }
+        let mut kept = self.kept();
+        if kept.contains_key(volume) {
+            return Ok(());
+        }
+        let state = self.states.read(volume)?.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("state/{volume} is missing"),
+            )
+        })?;
+        let copy = CopyFile::open(&self.volumes.join(format!("{volume}.raw")), length)?;
+        let gate = Gate::new(state.epoch);
+        if state.failed {
+            gate.fail();
+        }
+        kept.insert(
+            volume.to_owned(),
+            Kept {
+                gate: Arc::new(gate),
+                copy: Arc::new(copy),
+            },
+        );
+        Ok(())
+    }
 }
 
 impl Volumes for Store {

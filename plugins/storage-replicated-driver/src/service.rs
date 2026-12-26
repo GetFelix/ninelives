@@ -1,0 +1,99 @@
+//! What `nl-storage-replicated` is started with: its flags, which the
+//! image's `init.toml` gives, and the machine's name and incarnation from the
+//! environment the join writes, as the other drivers have them.
+//!
+//! ```text
+//! nl-storage-replicated --state DIR --room-bytes N [--root DIR]
+//!                       [--label KEY=VALUE ...] [--namespace NS]
+//! ```
+
+use std::path::PathBuf;
+
+pub const USAGE: &str = "usage: nl-storage-replicated --state DIR --room-bytes N [--root DIR] [--label KEY=VALUE ...] [--namespace NS]
+From the environment: FELIXD_NODE_ID, NINELIVES_INCARNATION, and FELIX_BROKERS, FELIX_SERVER_NAME, FELIX_AUTH_TENANT, FELIX_AUTH_TOKEN_FILE and FELIX_CA_FILE (FELIX_CLIENT_CERT_FILE and FELIX_CLIENT_KEY_FILE together, if given).";
+
+/// The copies' directory on the volumes partition (volumes-partition.md),
+/// the plugin's own beside storage-local's.
+pub const ROOT: &str = "/var/lib/ninelives-volumes/storage-replicated";
+/// Where the machine's felixd agent is a node (0019's tenant namespace).
+pub const NAMESPACE: &str = "default";
+/// The most labels a machine says it has, as volume-copies reads them.
+pub const MAX_LABELS: usize = 64;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Args {
+    pub state: PathBuf,
+    pub root: PathBuf,
+    /// The plugin's quota: what copies may take of the partition. The
+    /// machine's operator says, as for a thin pool.
+    pub room: u64,
+    /// `site=` and `rack=` among them place a volume's two copies apart.
+    pub labels: Vec<String>,
+    pub namespace: String,
+}
+
+impl Args {
+    pub fn parse(argv: &[String]) -> Result<Self, String> {
+        let (mut state, mut root, mut room, mut namespace) = (None, None, None, None);
+        let mut labels: Vec<String> = Vec::new();
+        let mut it = argv.iter();
+        while let Some(flag) = it.next() {
+            let value = it.next().ok_or(format!("{flag} needs a value"))?;
+            let once = |slot: &mut Option<String>| match slot {
+                Some(_) => Err(format!("{flag} given twice")),
+                None => {
+                    *slot = Some(value.clone());
+                    Ok(())
+                }
+            };
+            match flag.as_str() {
+                "--state" => once(&mut state)?,
+                "--root" => once(&mut root)?,
+                "--room-bytes" => once(&mut room)?,
+                "--namespace" => once(&mut namespace)?,
+                "--label" => {
+                    let ok = |b: u8| b.is_ascii_alphanumeric() || b"-_.=".contains(&b);
+                    let good = value.contains('=') && value.len() <= 128 && value.bytes().all(ok);
+                    if !good {
+                        return Err(format!("--label {value}: KEY=VALUE"));
+                    }
+                    if labels.len() >= MAX_LABELS {
+                        return Err(format!("more than {MAX_LABELS} labels"));
+                    }
+                    labels.push(value.clone());
+                }
+                other => return Err(format!("{other}: not a flag")),
+            }
+        }
+        let path = |name: &str, v: Option<String>| -> Result<PathBuf, String> {
+            let v = v.ok_or(format!("{name} is needed"))?;
+            let p = PathBuf::from(&v);
+            if p.is_absolute() {
+                Ok(p)
+            } else {
+                Err(format!("{name} {v}: an absolute path"))
+            }
+        };
+        let room = room.ok_or("--room-bytes is needed")?;
+        let room = room
+            .parse::<u64>()
+            .map_err(|_| format!("--room-bytes {room}: a number of bytes"))?;
+        let namespace = namespace.unwrap_or_else(|| NAMESPACE.to_owned());
+        let ok = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.';
+        if namespace.is_empty() || namespace.len() > 128 || !namespace.bytes().all(ok) {
+            return Err(format!("--namespace {namespace}: not a namespace"));
+        }
+        labels.sort();
+        labels.dedup();
+        Ok(Self {
+            state: path("--state", state)?,
+            root: path("--root", root.or_else(|| Some(ROOT.to_owned())))?,
+            room,
+            labels,
+            namespace,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

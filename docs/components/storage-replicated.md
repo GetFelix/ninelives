@@ -144,6 +144,33 @@ So the order is refused while that machine has its lease, and otherwise the
 operator confirms that the machine is off. What it answered after the copy
 stopped counting is lost.
 
+### As built: the service on a machine
+
+`nl-storage-replicated` ([`plugins/storage-replicated-driver`](../../plugins/storage-replicated-driver/))
+is a driver of felixd-driver's reconcile loop on the host loop the other
+drivers share. It follows volume-copies' `desired` view: the machine's list,
+`storage-replicated.host.<host>`, and each listed volume's entry,
+`storage-replicated.volume.<volume>`, which holds the record. Its host claim
+says what volume-copies places by: `room_bytes` (the plugin's quota, from
+`--room-bytes`), the machine's `labels` (`--label`) and `plugins`. Its
+requests are events on the plugin's stream in `system`,
+`storage-replicated.ask.<volume>` with the request as the status, published
+as its own principal.
+
+| The record | This machine's copy | What it does |
+|---|---|---|
+| deleted | there | deletes it |
+| places a copy here | none | makes it under a new id, then asks `made` |
+| places a copy here | there, not named | asks `made` again, once for each version of the entry |
+| names it | not opened by this process | opens it at the record's length |
+| names it, after a failed write, and it no longer counts | there | deletes it, and makes it again (V11) |
+| neither places nor names it | there | deletes it |
+
+A copy the record counts is never deleted, and every step holds the
+volume's claim. Not built yet: the sessions between machines, `open` and
+the disk for a VM's start, `drop`, `add` and `close`, catching up, and a
+copy left on disk for a volume no longer listed here.
+
 ### Files
 
 Under the plugin's own state directory and quota on the data partition, kept

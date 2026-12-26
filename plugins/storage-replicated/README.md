@@ -19,7 +19,9 @@
 | `socket` | A volume's NBD socket, named for the volume and the start, so a replaced QEMU never finds a later start's disk; bound again for the same start after a restart; each connection kept only if `SO_PEERCRED` says it is the slot's uid |
 | `state` | `state/<volume>`: the copy's random id and the highest epoch it has seen, and whether a write or flush ever failed on it (V11: refused after a restart too), parsed strictly and replaced whole with the file and directory synced |
 
-**Not yet:** cargo-fuzz targets for the two parsers (each has a fixed-seed garbage test for now), the TCP listener and the record's holder behind `Authorize`, the requests to the log, and the service around them.
+`store` also lists the copies on disk and adopts each at its record's length, since the service opens the store before it has read any record.
+
+**Not yet:** cargo-fuzz targets for the two parsers (each has a fixed-seed garbage test for now), and the TCP listener and the record's holder behind `Authorize`. The service around this, which makes, keeps and deletes copies and asks the record, is [`storage-replicated-driver`](../storage-replicated-driver/).
 
 ```
 cargo test

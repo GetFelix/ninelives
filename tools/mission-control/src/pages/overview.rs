@@ -8,6 +8,7 @@ use crate::Route;
 use crate::audit::Outcome;
 use crate::data::{Stand, Tally, Workload};
 use crate::feed::{Feed, Host, Read};
+use crate::rows::{self, ShowMore};
 use crate::ui::{AreaChart, Donut, Gauge, Kpi, Panel, Part, ReadNotice, Scroll};
 
 /// Effect time p95 over the last 24 h, one value an hour, seconds.
@@ -199,6 +200,9 @@ pub(crate) fn Overview() -> Element {
     let whole = feed.whole;
     let Needs { items: needs, sure } = needs(&feed);
     let dated = needs.iter().any(|n| n.since.is_some());
+    let mut asked = use_signal(|| rows::PAGE);
+    let all_needs = needs.len();
+    let drawn = rows::drawn(all_needs, asked());
     let hosts = feed.machines.read();
     let (up, of_hosts, lost) = match hosts.value() {
         Some(all) => {
@@ -361,7 +365,7 @@ pub(crate) fn Overview() -> Element {
                             }
                         }
                         tbody {
-                            for n in needs {
+                            for n in needs.into_iter().take(drawn) {
                                 tr { key: "{n.what}",
                                     td {
                                         span { class: "warn", {n.what} }
@@ -377,6 +381,11 @@ pub(crate) fn Overview() -> Element {
                             }
                         }
                     }
+                }
+                ShowMore {
+                    shown: drawn,
+                    all: all_needs,
+                    onmore: move |_| asked.set(rows::after(drawn)),
                 }
                 }
             }

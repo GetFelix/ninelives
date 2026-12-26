@@ -100,7 +100,12 @@ jobs:
       - name: WebKitGTK
         run: |
           sudo apt-get update -q
-          sudo apt-get install -qy --no-install-recommends libwebkit2gtk-4.1-dev libxdo-dev
+          sudo apt-get install -qy --no-install-recommends libwebkit2gtk-4.1-dev libxdo-dev xvfb xauth python3-gi gir1.2-webkit2-4.1
+      - name: The page cannot read the person's files
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          WEBKIT_DISABLE_COMPOSITING_MODE: "1"
+        run: xvfb-run -a /usr/bin/python3 -I ../../scripts/mission_control_policy.py --main src/main.rs
       - name: Toolchain
         run: rustup toolchain install
       - name: clippy

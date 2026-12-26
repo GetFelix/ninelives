@@ -61,6 +61,8 @@ pub struct CopiesPlugin<C, A> {
     pub asks: A,
     pub host: String,
     pub labels: Vec<String>,
+    /// Where the other machines reach this machine's keeper.
+    pub peer: Option<std::net::SocketAddr>,
     /// Each volume's holder as its record says, for the keeper.
     pub holders: std::sync::Arc<crate::keeper::Holders>,
 }

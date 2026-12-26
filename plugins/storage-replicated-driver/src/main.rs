@@ -175,6 +175,7 @@ async fn run(
         },
         host: node.host.clone(),
         labels: args.labels.clone(),
+        peer: args.advertise,
         holders,
     });
     let config = Config {

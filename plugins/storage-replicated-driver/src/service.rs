@@ -5,13 +5,13 @@
 //! ```text
 //! nl-storage-replicated --state DIR --room-bytes N [--root DIR]
 //!                       [--label KEY=VALUE ...] [--namespace NS]
-//!                       [--listen ADDR:PORT] [--data DIR]
+//!                       [--listen ADDR:PORT] [--advertise ADDR:PORT] [--data DIR]
 //! ```
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-pub const USAGE: &str = "usage: nl-storage-replicated --state DIR --room-bytes N [--root DIR] [--label KEY=VALUE ...] [--namespace NS] [--listen ADDR:PORT] [--data DIR]
+pub const USAGE: &str = "usage: nl-storage-replicated --state DIR --room-bytes N [--root DIR] [--label KEY=VALUE ...] [--namespace NS] [--listen ADDR:PORT] [--advertise ADDR:PORT] [--data DIR]
 From the environment: FELIXD_NODE_ID, NINELIVES_INCARNATION, and FELIX_BROKERS, FELIX_SERVER_NAME, FELIX_AUTH_TENANT, FELIX_AUTH_TOKEN_FILE and FELIX_CA_FILE (FELIX_CLIENT_CERT_FILE and FELIX_CLIENT_KEY_FILE together, if given).";
 
 /// The copies' directory on the volumes partition (volumes-partition.md),
@@ -34,6 +34,9 @@ pub struct Args {
     pub namespace: String,
     /// Where the keeper takes sessions from the other copies' holders.
     pub listen: SocketAddr,
+    /// Where the other machines reach the keeper, as volume-copies tells
+    /// the holders. With none, no copy here can be kept for another machine.
+    pub advertise: Option<SocketAddr>,
     /// The machine's data directory, with the storage peer certificate
     /// under `credentials/storage-replicated/` and the roots under `trust/`.
     pub data: PathBuf,
@@ -42,7 +45,7 @@ pub struct Args {
 impl Args {
     pub fn parse(argv: &[String]) -> Result<Self, String> {
         let (mut state, mut root, mut room, mut namespace) = (None, None, None, None);
-        let (mut listen, mut data) = (None, None);
+        let (mut listen, mut advertise, mut data) = (None, None, None);
         let mut labels: Vec<String> = Vec::new();
         let mut it = argv.iter();
         while let Some(flag) = it.next() {
@@ -60,6 +63,7 @@ impl Args {
                 "--room-bytes" => once(&mut room)?,
                 "--namespace" => once(&mut namespace)?,
                 "--listen" => once(&mut listen)?,
+                "--advertise" => once(&mut advertise)?,
                 "--data" => once(&mut data)?,
                 "--label" => {
                     let ok = |b: u8| b.is_ascii_alphanumeric() || b"-_.=".contains(&b);
@@ -101,9 +105,21 @@ impl Args {
                 .parse::<SocketAddr>()
                 .map_err(|_| format!("--listen {l}: ADDR:PORT"))?,
         };
+        let advertise = match advertise {
+            None => None,
+            Some(a) => match a.parse::<SocketAddr>() {
+                Ok(a) if !a.ip().is_unspecified() && a.port() != 0 => Some(a),
+                _ => {
+                    return Err(format!(
+                        "--advertise {a}: the ADDR:PORT other machines reach"
+                    ));
+                }
+            },
+        };
         let data = data.unwrap_or_else(|| crate::keeper::data_default().display().to_string());
         Ok(Self {
             listen,
+            advertise,
             data: path("--data", Some(data))?,
             state: path("--state", state)?,
             root: path("--root", root.or_else(|| Some(ROOT.to_owned())))?,

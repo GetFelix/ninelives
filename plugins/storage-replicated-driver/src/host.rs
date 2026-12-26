@@ -18,12 +18,15 @@ impl<C: Copies + 'static, A: Asks + 'static> HostPlugin for CopiesPlugin<C, A> {
     }
 
     /// The fields volume-copies places by: the quota's bytes, the machine's
-    /// labels, and the plugin.
+    /// labels, and the plugin; and where the keeper takes sessions.
     async fn has(&self) -> Result<Has> {
         let mut has = Has::new();
         has.insert("room_bytes".to_owned(), self.copies.room().into());
         has.insert("labels".to_owned(), self.labels.clone().into());
         has.insert("plugins".to_owned(), vec![wire::PLUGIN].into());
+        if let Some(peer) = self.peer {
+            has.insert("peer".to_owned(), peer.to_string().into());
+        }
         Ok(has)
     }
 

@@ -171,6 +171,7 @@ async fn copies_are_made_told_kept_and_deleted() {
         asks: &fake,
         host: "b".to_owned(),
         labels: vec!["rack=1".to_owned()],
+        peer: Some("10.0.0.2:7439".parse().unwrap()),
         holders: std::sync::Arc::default(),
     };
     let r = "storage-replicated.volume.v1";
@@ -281,12 +282,14 @@ async fn the_machine_says_its_room_labels_and_plugin() {
         asks: fake,
         host: "b".to_owned(),
         labels: vec!["rack=1".to_owned()],
+        peer: Some("10.0.0.2:7439".parse().unwrap()),
         holders: std::sync::Arc::default(),
     };
     let has = serde_json::Value::from(plugin.has().await.unwrap());
     assert_eq!(
         has,
-        json!({"room_bytes": 1u64 << 40, "labels": ["rack=1"], "plugins": ["storage-replicated"]})
+        json!({"room_bytes": 1u64 << 40, "labels": ["rack=1"], "plugins": ["storage-replicated"],
+            "peer": "10.0.0.2:7439"})
     );
     assert_eq!(
         plugin.list(br#"{"format": 1, "volumes": ["v1"]}"#).unwrap(),

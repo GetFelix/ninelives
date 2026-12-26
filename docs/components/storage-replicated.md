@@ -174,7 +174,9 @@ with the storage peer certificate under `$DATA/credentials/storage-replicated/`
 and the storage roots under `$DATA/trust/`, read again for each session. A
 session is taken only from the machine the volume's record names as holder,
 at the epoch it names, as the volume's loop last read the record; any other
-ends unanswered after the handshake. The machine's packet filter has to let
+ends unanswered after the handshake. `--advertise` says where the other
+machines reach the keeper; the service reports it as the machine's `peer`,
+and volume-copies hands it to each volume's holder. The machine's packet filter has to let
 the machines' own networks reach the port, and nothing else.
 
 Not built yet: the holder's side, `open` and the disk for a VM's start,

@@ -28,6 +28,7 @@ fn flags() {
             labels: vec!["rack=b".to_owned(), "site=x".to_owned()],
             namespace: NAMESPACE.to_owned(),
             listen: "[::]:7439".parse().unwrap(),
+            advertise: None,
             data: "/var/lib/ninelives".into(),
         }
     );
@@ -40,11 +41,17 @@ fn flags() {
         "10.0.0.2:9000",
         "--data",
         "/d",
+        "--advertise",
+        "10.0.0.2:9000",
     ])
     .unwrap();
     assert_eq!(
-        (a.listen, a.data),
-        ("10.0.0.2:9000".parse().unwrap(), "/d".into())
+        (a.listen, a.advertise, a.data),
+        (
+            "10.0.0.2:9000".parse().unwrap(),
+            Some("10.0.0.2:9000".parse().unwrap()),
+            "/d".into()
+        )
     );
     for bad in [
         &["--state", "/s"][..],
@@ -57,6 +64,22 @@ fn flags() {
         &["--state"],
         &["--state", "/s", "--room-bytes", "1", "--listen", "here"],
         &["--state", "/s", "--room-bytes", "1", "--data", "d"],
+        &[
+            "--state",
+            "/s",
+            "--room-bytes",
+            "1",
+            "--advertise",
+            "[::]:7439",
+        ],
+        &[
+            "--state",
+            "/s",
+            "--room-bytes",
+            "1",
+            "--advertise",
+            "10.0.0.2:0",
+        ],
     ] {
         assert!(args(bad).is_err(), "{bad:?}");
     }

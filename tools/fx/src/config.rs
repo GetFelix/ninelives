@@ -1821,6 +1821,8 @@ mod tests {
         let conn = [
             "--brokers",
             "a:5000",
+            "--server-name",
+            "a",
             "--ca-file",
             "/ca",
             "--token-file",
@@ -1846,8 +1848,14 @@ mod tests {
             stop(&["/proc/stats"]).unwrap(),
             Command::Stop { wait, json: false, .. } if wait.as_secs() == WAIT_SECS
         ));
-        for bad in [&[][..], &["/proc/a", "/proc/b"], &["/proc/a", "--in", "/x"]] {
-            assert!(stop(bad).is_err(), "{bad:?}");
+        for (bad, said) in [
+            (&[][..], "give one workload"),
+            (&["/proc/a", "/proc/b"], "give one workload"),
+            (&["/proc/a", "--in", "/x"], "unknown flag"),
+            (&["/proc/a", "--wait-secs", "0"], "1 to 3600"),
+        ] {
+            let why = stop(bad).unwrap_err();
+            assert!(why.contains(said), "{bad:?}: {why}");
         }
     }
 

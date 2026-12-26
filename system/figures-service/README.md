@@ -2,7 +2,7 @@
 
 Says how busy a machine and its VMs are ([figures.md](../../docs/components/figures.md),
 [#339](https://github.com/GetFelix/ninelives/issues/339)). Every 10 seconds it appends one
-report to the stream `sys.figures`. It writes nothing on the machine, opens no port and
+report to the stream `inputs.figures`. It writes nothing on the machine, opens no port and
 decides nothing. The report itself is in [`figures/`](../figures/), which the workloads
 share. No `unsafe`.
 
@@ -22,7 +22,8 @@ On any Linux, without a cluster:
 FELIXD_NODE_ID=$(hostname) cargo run -- --print --data /
 ```
 
-It prints a report every 10 seconds. What it is started with is in `config::USAGE`.
+It prints a report every 10 seconds. Without `--print` it needs `--incarnation`, by which
+the workloads know the machine. What it is started with is in `config::USAGE`.
 
 ## Build and test
 

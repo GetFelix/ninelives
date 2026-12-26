@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
-description = "nl-figures, the service on every machine that reports how busy it and its VMs are to sys.figures (figures.md, #339)"
+description = "nl-figures, the service on every machine that reports how busy it and its VMs are to inputs.figures (figures.md, #339)"
 publish = false
 
 [[bin]]

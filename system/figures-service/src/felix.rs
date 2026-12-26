@@ -10,9 +10,10 @@ use felix_client::{
     quic_client_config, quic_client_config_with_identity, root_store_from_pem_file,
 };
 
+use nl_figures::report::STREAM;
+
 use crate::config::Felix;
 
-pub const STREAM: &str = "sys.figures";
 /// How long one report, a new connection included, may take. The next one is
 /// ready 10 seconds after it.
 const WITHIN: Duration = Duration::from_secs(8);
@@ -38,7 +39,7 @@ fn read_token(path: &Path) -> Result<String> {
     Ok(token.to_owned())
 }
 
-/// Appends reports to `sys.figures`.
+/// Appends reports to `inputs.figures`.
 pub struct Sender {
     felix: Felix,
     open: Option<Client>,

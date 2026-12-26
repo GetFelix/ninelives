@@ -275,6 +275,9 @@ pub struct Ipam {
     waits: BTreeMap<String, BTreeSet<NicKey>>,
     /// The networks whose NICs are being tried again, and the last that was.
     due: BTreeMap<String, Option<NicKey>>,
+    /// The network that had the last try. The next one is another's, so that
+    /// none of them keeps the others from theirs.
+    turn: String,
 }
 
 impl Ipam {
@@ -296,6 +299,7 @@ impl Ipam {
             waiting: BTreeMap::new(),
             waits: BTreeMap::new(),
             due: BTreeMap::new(),
+            turn: String::new(),
         }
     }
 
@@ -573,13 +577,19 @@ impl Ipam {
         }
     }
 
-    /// Tries NICs that are due again, in key order: [`BATCH`] of them. The rest
-    /// has its turn at the next records.
+    /// Tries NICs that are due again: [`BATCH`] of them, one of each network after
+    /// the other, and each network's in key order. The rest has its turn at the
+    /// next records.
     fn retry(&mut self, rec: &Record, out: &mut Vec<Outcome>) {
         for _ in 0..BATCH {
-            let Some((network, last)) = self.due.pop_first() else {
+            let after = (Bound::Excluded(self.turn.as_str()), Bound::Unbounded);
+            let next = self.due.range::<str, _>(after).next();
+            let Some((network, last)) = next.or_else(|| self.due.first_key_value()) else {
                 return;
             };
+            let (network, last) = (network.clone(), last.clone());
+            self.due.remove(&network);
+            self.turn.clone_from(&network);
             let after = last.map_or(Bound::Unbounded, Bound::Excluded);
             let next = self.waits.get(&network);
             let next = next.and_then(|keys| keys.range((after, Bound::Unbounded)).next());

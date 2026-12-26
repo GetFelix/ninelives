@@ -260,7 +260,7 @@ fn a_large_cluster_stays_far_below_the_limits() {
 /// has them tried again, a step stays far below the limit.
 #[test]
 fn a_full_network_stays_far_below_the_limits() {
-    let mut workload = load_with(SET).unwrap();
+    let mut workload = module().load(SET).unwrap();
     let mut offset = 0;
     let mut most = (0, String::new());
     let mut step = |workload: &mut Workload, record: Record| {

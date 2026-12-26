@@ -27,7 +27,7 @@ def arches(event: str, *files: str) -> list[str]:
 class Outputs(unittest.TestCase):
     def test_anything_but_a_pull_request_runs_everything(self):
         for event in ("push", "schedule", "workflow_dispatch"):
-            self.assertEqual(ran(event), {"run", "full", "sources", "guest_boot", *CRATES}, event)
+            self.assertEqual(ran(event), {"run", "full", "compute", "sources", "guest_boot", *CRATES}, event)
             self.assertEqual(arches(event), ["x86_64", "aarch64"])
 
     def test_docs_and_the_site_run_no_image_and_no_crate_job(self):
@@ -131,12 +131,13 @@ class Outputs(unittest.TestCase):
         # The regex the kernel-changes job ran inline before #276, kept whole.
         # join/ was added with #5, when the images started holding its programs,
         # and network/ with the network service's; issuer/ and the formation
-        # test's scripts with the formation test (#6).
+        # test's scripts with the formation test (#6), and the volumes
+        # partition's templates with the compute image (#584).
         before = (r"^(kernel/|images/|rootfs/|init/|join/|network/|issuer/|boot/|tools/(image|boot)\.sh$|scripts/(arch\.sh|base_image\.py|"
                   r"bootstrap\.sh|check_kernel_config\.py|fetch_kernel\.py|kernel_build\.sh|image[-_a-z]*\.(py|sh)|"
                   r"init[-_a-z]*\.(py|sh)|pin_toolchain\.py|boot[-_a-z]*\.(py|sh)|fault_image\.py|fetch_image\.py|"
                   r"sigstore_verify\.py|check_image\.py|faketime(_lib\.py|\.sh)|"
-                  r"formation_test\.py|join_test\.py|dhcp_server\.py)$|\.github/workflows/ci\.yml$)")
+                  r"formation_test\.py|join_test\.py|dhcp_server\.py|volumes_templates\.py)$|\.github/workflows/ci\.yml$)")
         self.assertEqual(cc.IMAGE.pattern, re.compile(before).pattern)
 
     def test_the_command_writes_github_output_lines(self):
@@ -209,6 +210,30 @@ class Sources(unittest.TestCase):
         ci = (SCRIPTS.parent / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
         self.assertIn("if: needs.kernel-changes.outputs.sources == 'true'", ci)
         self.assertRegex(ci, r"(?s)\n  ci-ok:\n.*?needs: \[[^\]]*\bimage-sources\b")
+
+
+class Compute(unittest.TestCase):
+    def test_its_inputs_run_it_with_the_image(self):
+        for f in ("images/profiles/compute.toml", "kernel/profiles/compute.toml", "kernel/fragments/profile-compute.config",
+                  "kernel/resolved/qemu-compute-x86_64.config", "scripts/volumes_templates.py", "init/src/volumes.rs",
+                  "init/src/volumes/tests.rs", "scripts/image-build.sh", "scripts/check_image.py", "tools/image.sh",
+                  "images/tools.toml", ".github/workflows/ci.yml"):
+            self.assertTrue({"run", "compute"} <= ran("pull_request", f), f)
+
+    def test_others_do_not(self):
+        # Anything under kernel/ moves a pin and runs everything (`full`).
+        for f in ("init/src/main.rs", "images/init.toml", "images/test/init.toml", "rootfs/prune.toml",
+                  "plugins/vm-driver/src/lib.rs", "docs/components/volumes-partition.md"):
+            self.assertNotIn("compute", ran("pull_request", f), f)
+
+    def test_the_jobs_wait_for_it(self):
+        ci = (SCRIPTS.parent / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        for job in ("kernel-compute", "image-compute", "boot-compute"):
+            m = re.search(rf"^  {job}:\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)", ci, re.M | re.S)
+            self.assertIsNotNone(m, job)
+            self.assertIn("if: needs.kernel-changes.outputs.compute == 'true'", m.group(1), job)
+        for job in ("kernel-compute", "image-compute", "boot-compute"):
+            self.assertRegex(ci, rf"(?s)\n  ci-ok:\n.*?needs: \[[^\]]*\b{job}\b")
 
 
 class GuestBoot(unittest.TestCase):

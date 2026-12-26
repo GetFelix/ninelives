@@ -38,7 +38,7 @@ All read in the workload's merge order.
 
 | Input | Read as |
 |---|---|
-| Admission's decisions (`wl.admission.out`) | Granted `ninelives:vm/create@1`, `reconfigure@1`, `start@1`, `stop@1` and `delete@1`, with the VM's name (the decision's `key`), and `ninelives:volume/create@1`, `grow@1` and `delete@1`, with the volume's name; each with its body. Other types are passed over. A body that does not read is refused with its reason |
+| Admission's decisions (`wl.admission.out`) | Granted `ninelives:vm/create@1`, `reconfigure@1`, `start@1`, `stop@1` and `delete@1`, with the VM's name (the decision's `key`), and `ninelives:volume/create@1`, `grow@1` and `delete@1`, with the volume's name; each with its body. `ninelives:node/reboot@1` and `poweroff@1`, with the machine's name and a deadline. Other types are passed over. A body that does not read is refused with its reason |
 | Networks (`network/<name>` on `wl.ipam.out`) | The VLAN of each NineLives network. A VM keeps the VLAN its NICs were given until it is reconfigured |
 | A machine's facts (`obs.vm-qemu`, `obs.storage-local`) | What each driver says of its machine, [below](#a-machines-drivers) |
 | storage-local's observed volumes (`obs.storage-local`) | A volume on a machine at a length, handed to its `owner` (`present`), or gone (`absent`, `deleted`) |
@@ -59,7 +59,7 @@ for. The broker says who published it, and that has to be the principal of
 
 A driver says first which incarnation it is on, with what the machine has, as the
 status of its claim on the machine, `<plugin>.host.<machine>`. It says so again
-when that changes:
+every two minutes:
 
 | Driver | Status |
 |---|---|
@@ -130,8 +130,8 @@ controller counts up: locally administered, unicast, and never given twice.
 
 ## The rule
 
-A machine fits a VM when it runs both `vm-qemu` and `storage-local`,
-carries every label asked for, and has room for the VM beside everything
+A machine fits a VM when it runs both `vm-qemu` and `storage-local`, both said
+what it has within the last five minutes, it carries every label asked for, and has room for the VM beside everything
 promised on it: vCPUs one for one, memory, the pool's bytes, and 4,096 volumes,
 since each change of one writes the machine's whole list. Promised
 is every VM placed there that is not yet deleted with its variable store,
@@ -139,11 +139,29 @@ and every volume there, attached or not.
 
 A VM that names a volume on a machine goes to that machine, or is refused
 with that machine's reason (`no_room_on`, or `machine_down` when it has no
-facts); one that names volumes on two machines is refused as `apart`. A
+facts or is quiet); one that names volumes on two machines is refused as `apart`. A
 volume on no machine yet goes with the first VM that uses it. Of the machines that fit, the VM goes to the one with the most memory
 left after it; then the one with fewer VMs; then the first by name. Each
 machine that does not fit is listed with its first reason: a missing
-plugin, a missing label, memory, vCPUs, pool or volumes, in that order.
+plugin, a missing label, memory, vCPUs, pool or volumes, in that order. For one
+that is quiet, that is the reason.
+
+**A machine that is off is quiet.** After five minutes without a word from either
+driver nothing new goes there, no VM and no volume. What is there stays: it can be
+changed, stopped and deleted, and the drivers do that when they are back. The time
+is each driver stream's own: it moves on by the broker's times on the reports in
+that stream, two and a half minutes at most for one, and by nothing else. So a
+replay decides the same, a request that is read before older reports refuses
+nothing, and after an outage no machine is quiet for it. It also means that a
+machine is quiet only once another has gone on without it: if all are off, a new VM
+is placed and waits. A machine that goes off is still given VMs until then, and
+those wait for it.
+
+**A machine that is asked to stop** by a granted `ninelives:node/reboot@1` or
+`poweroff@1` ([nl-ops.md](nl-ops.md)) gets nothing new from that moment, until
+both its drivers have claimed the machine anew. If that doesn't come, because
+`nl-ops` didn't act, it is until five minutes after the request's deadline. By
+then a machine that did stop is quiet.
 
 ## A volume's life
 
@@ -241,7 +259,8 @@ between (`if`), come next.
 - **Quotas.** Admission will count each person's volumes
   ([volumes-and-networks.md](volumes-and-networks.md#who-may-do-what)). Until then
   one person can take all the room there is.
-- **A machine that is off or gone.** It keeps the last facts it gave, so a new VM
-  can still be placed on it, and waits there. A machine that an operator takes out
-  should say so here.
+- **A machine taken out of the cluster** stays in the list as quiet, with what it
+  had on it. No request says yet that it is gone for good.
+- **A drain.** felixd's `drains` cache isn't on the log, so a machine that an
+  operator drains still gets VMs.
 - **`fx why` and `fx what-if`** over its answers.

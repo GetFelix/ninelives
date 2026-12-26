@@ -101,6 +101,83 @@ POLICY = ROOT / "kernel" / "policy.toml"
 DEV_SECCOMP = "/usr/lib/ninelives/seccomp/dev-shell.bpf"
 
 
+# Deployment profiles (decision 0015; docs/plugins.md, "Deployment profiles").
+# `base` has no file and is today's image byte for byte. Any other profile is
+# images/profiles/<name>.toml: the kernel profile it is built with
+# (kernel/profiles/<kernel>.toml) and whether the disk has the volumes
+# partition and its checksums' room (docs/components/volumes-partition.md).
+# NL_PROFILE picks it, base if unset. The host parts of plugins come with the
+# plugin bundles; until then a profile names nothing else.
+PROFILES_DIR = IMAGES / "profiles"
+BASE_PROFILE = {"profile": "base", "kernel": None, "volumes": False}
+PROFILE_NAME = re.compile(r"[a-z][a-z0-9-]{0,30}")
+# The root's templates of the volumes partition's empty XFS, one per size
+# (scripts/volumes_templates.py; init/src/volumes.rs reads them there).
+VOLUMES_DIR = "/usr/lib/ninelives/volumes"
+
+
+def load_profile(name: str, profiles: pathlib.Path = PROFILES_DIR) -> dict:
+    """A profile's settings, every key present; base needs no file."""
+    if not PROFILE_NAME.fullmatch(name):
+        raise ValueError(f"profile {name!r}: lowercase letters, digits and dashes, starting with a letter")
+    if name == "base":
+        if (profiles / "base.toml").exists():
+            raise ValueError("images/profiles/base.toml: base has no file, it is the image with no profile")
+        return dict(BASE_PROFILE)
+    path = profiles / f"{name}.toml"
+    if not path.exists():
+        raise ValueError(f"no profile {name!r}: images/profiles/{name}.toml does not exist")
+    data = load_toml(path)
+    unknown = set(data) - set(BASE_PROFILE)
+    if unknown:
+        raise ValueError(f"{path.name}: unknown keys {sorted(unknown)}")
+    if data.get("profile") != name:
+        raise ValueError(f"{path.name}: profile is {data.get('profile')!r}, the file's name says {name!r}")
+    kernel = data.get("kernel")
+    if kernel is not None and not (ROOT / "kernel" / "profiles" / f"{kernel}.toml").exists():
+        raise ValueError(f"{path.name}: kernel profile {kernel!r} has no kernel/profiles/{kernel}.toml")
+    if not isinstance(data.get("volumes", False), bool):
+        raise ValueError(f"{path.name}: volumes is true or false")
+    return {**BASE_PROFILE, **data}
+
+
+def target_profile() -> dict:
+    """The profile of this build: NL_PROFILE, base if unset."""
+    try:
+        return load_profile(os.environ.get("NL_PROFILE") or "base")
+    except ValueError as e:
+        raise SystemExit(f"NL_PROFILE: {e}") from None
+
+
+def volumes_sizes(target: dict) -> tuple[int, int]:
+    """The volumes partition and the empty one after it, in MiB: the target's
+    volumes_mib, at least 512 (the smallest template), and 1% of it rounded
+    up to a MiB, the room for dm-integrity's checksums later (0033)."""
+    mib = target["sizes"].get("volumes_mib")
+    if not isinstance(mib, int) or mib < 512:
+        raise ValueError(f"the target's volumes_mib is {mib!r}, at least 512 for the smallest template")
+    return mib, -(-mib // 100)
+
+
+def budget_for(arch: str, profile: dict, budget: dict | None = None) -> dict[str, int]:
+    """images/budget.toml's limits for arch, with the profile's own table
+    ([<arch>.<profile>]) over them where it has one: a profile with a kernel
+    of its own has a larger kernel image."""
+    table = (budget if budget is not None else load_toml(IMAGES / "budget.toml"))[arch]
+    limits = {k: v for k, v in table.items() if not isinstance(v, dict)}
+    own = table.get(profile["profile"], {})
+    if not isinstance(own, dict) or set(own) - set(limits):
+        raise ValueError(f"budget.toml: [{arch}.{profile['profile']}] may only change {sorted(limits)}")
+    return {**limits, **own}
+
+
+def kernel_resolved(arch: str, profile: dict, resolved: pathlib.Path | None = None) -> pathlib.Path:
+    """The reviewed kernel config a profile's image is built from."""
+    resolved = resolved or RESOLVED
+    kernel = profile["kernel"]
+    return resolved / (f"qemu-{arch}.config" if kernel is None else f"qemu-{kernel}-{arch}.config")
+
+
 def check_variant(variant: str) -> None:
     if variant not in VARIANTS:
         raise ValueError(f"unknown variant {variant!r}, not one of {', '.join(VARIANTS)}")
@@ -236,19 +313,19 @@ def uid_range_problems(users: dict, config: dict) -> list[str]:
 
 
 def variant_files(variant: str, arch: str | None = None, resolved: pathlib.Path = RESOLVED,
-                  images: pathlib.Path = IMAGES) -> dict[str, bytes]:
+                  images: pathlib.Path = IMAGES, profile: dict | None = None) -> dict[str, bytes]:
     """The files a variant adds to the root beyond the init's config and the
     users, by path, for arch (the build's if None): the seccomp program of
     every service whose `seccomp` names one of images/seccomp/'s profiles,
     compiled for arch (init.md, "Service profiles"). The test image adds
-    its probes' allow-all program, and the reviewed kernel config and
-    policy.toml's sysctls for arch."""
+    its probes' allow-all program, and the reviewed kernel config of the
+    profile (base if None) and policy.toml's sysctls for arch."""
     check_variant(variant)
     arch = arch or target_arch()
     config = tomllib.loads(variant_init_config(variant, images).decode("utf-8"))
     files = image_seccomp.programs_for(config, arch, images / "seccomp")
     if variant == "test":
-        kernel_config = resolved / f"qemu-{arch}.config"
+        kernel_config = kernel_resolved(arch, profile or BASE_PROFILE, resolved)
         files |= {TEST_SECCOMP: ALLOW_ALL, TEST_KERNEL_CONFIG: kernel_config.read_bytes(),
                   TEST_SYSCTLS: policy_sysctls(arch)}
     files |= {"development": {DEV_SECCOMP: ALLOW_ALL}, "issuer": {ISSUER_SECCOMP: ALLOW_ALL}}.get(variant, {})

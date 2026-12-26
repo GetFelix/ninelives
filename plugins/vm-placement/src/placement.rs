@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::body::{self, BodyError, Need, StopAsk, VmAsk, VolumeAsk, Volumes};
-use crate::pick::{self, Machine, Promised, Reason};
+use crate::pick::{self, Clocks, Machine, Promised, Reason};
 
 pub mod undo;
 
@@ -188,7 +188,10 @@ impl std::fmt::Display for Refusal {
             Self::NotTheirs(v) => write!(f, "{v} isn't its owner's"),
             Self::Apart(a, b) => write!(f, "its volumes are on {a} and {b}"),
             Self::NoRoomOn(host, r) => write!(f, "its volumes are on {host}, which {r}"),
-            Self::MachineDown(host) => write!(f, "its volumes are on {host}, which is down"),
+            Self::MachineDown(host) => write!(
+                f,
+                "its volumes are on {host}, which is off or about to stop"
+            ),
             Self::Unplaced => write!(
                 f,
                 "{MAX_UNPLACED} volumes are on no machine yet, the most there can be"
@@ -523,6 +526,7 @@ pub const MAX_UNPLACED: u32 = 4096;
 /// what felixd plans for.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Placement {
+    clocks: Clocks,
     machines: BTreeMap<String, Machine>,
     networks: BTreeMap<String, u16>,
     #[serde(deserialize_with = "crate::sorted::deserialize")]
@@ -667,6 +671,17 @@ impl Placement {
             step.vols
                 .insert(name.to_owned(), self.vols.get(name).cloned());
         }
+    }
+
+    /// The next decision was made at `at_ms`, by the broker.
+    pub fn decided(&mut self, at_ms: u64) {
+        self.clocks.decided(at_ms);
+    }
+
+    /// A driver of `plugin` spoke at `at_ms`, by the broker. Gives the time on
+    /// that plugin's clock.
+    pub fn spoke(&mut self, plugin: &str, at_ms: u64) -> u64 {
+        self.clocks.spoke(plugin, at_ms)
     }
 
     /// Steps one input.
@@ -936,6 +951,24 @@ impl Placement {
             .fold(Need::default(), Need::plus)
     }
 
+    /// Whether `host` may be off or is about to stop, so that nothing new goes
+    /// there. What is there already can still be changed: that is done once it is
+    /// back.
+    fn is_closed(&self, host: &str) -> bool {
+        self.machines
+            .get(host)
+            .is_some_and(|m| m.closed(&self.clocks).is_some())
+    }
+
+    fn choose(
+        &self,
+        machines: &BTreeMap<String, Machine>,
+        need: Need,
+        labels: &BTreeSet<String>,
+    ) -> (Option<String>, Vec<(String, pick::Reason)>) {
+        pick::choose(machines, &self.promised, need, labels, &self.clocks)
+    }
+
     /// Whether the machine `host`, which a VM's volumes tie it to, can take
     /// `need` beside what it has promised less `freed`.
     fn fits_on(
@@ -977,11 +1010,15 @@ impl Placement {
         };
         let need = ask.base().plus(self.added(&disks));
         let (host, passed) = match fixed {
+            Some(host) if self.is_closed(&host) => {
+                let down = Refusal::MachineDown(host);
+                return refused(cause, Of::Vm, name, down, Vec::new());
+            }
             Some(host) => match self.fits_on(&host, Need::default(), need, &ask.on) {
                 Ok(()) => (host, Vec::new()),
                 Err(r) => return refused(cause, Of::Vm, name, r, Vec::new()),
             },
-            None => match pick::choose(&self.machines, &self.promised, need, &ask.on) {
+            None => match self.choose(&self.machines, need, &ask.on) {
                 (Some(host), passed) => (host, passed),
                 (None, passed) => return refused(cause, Of::Vm, name, Refusal::NoRoom, passed),
             },
@@ -1205,7 +1242,7 @@ impl Placement {
                     .filter(|(h, _)| on.machine.as_ref().is_none_or(|m| m == *h))
                     .map(|(h, m)| (h.clone(), m.clone()))
                     .collect();
-                match pick::choose(&machines, &self.promised, need, &on.labels) {
+                match self.choose(&machines, need, &on.labels) {
                     (Some(host), passed) => (Some(host), passed),
                     (None, passed) => {
                         return refused(cause, Of::Volume, name, Refusal::NoRoom, passed);

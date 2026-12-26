@@ -131,6 +131,8 @@ pub enum Input {
         /// The app's copy that the network is of.
         copy: Option<String>,
     },
+    /// An image of the library, by `namespace/name`, or its going.
+    Image { name: String, image: Option<Image> },
     /// storage-local on `host` observed a volume at `length` bytes and
     /// handed to `owner`, or gone.
     Volume {
@@ -161,6 +163,18 @@ pub enum Input {
     Ended { host: String, id: String },
 }
 
+/// What the library says of an image.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Image {
+    /// The SHA-256 of its bytes, in hex: what a machine fetches it by.
+    pub id: String,
+    pub length: u64,
+    /// All of it is in the bucket.
+    pub ready: bool,
+    /// It is a disk's bytes, and not a CD's.
+    pub disk: bool,
+}
+
 /// Why a request was refused. Each is final for that request: the person
 /// asks again.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -185,6 +199,17 @@ pub enum Refusal {
     VolumeExists(String),
     /// No volume of that name.
     NoVolume(String),
+    /// No image of that name or id.
+    NoImage(String),
+    /// The image isn't all there: its upload is under way, or was never finished.
+    ImageNotReady(String),
+    /// The image is a CD's, which no disk is filled from.
+    ImageNotDisk(String),
+    /// The disk is smaller than the image that is to fill it.
+    ImageLarger {
+        image: String,
+        length: u64,
+    },
     /// The volume is attached to this VM.
     Attached {
         volume: String,
@@ -234,6 +259,14 @@ impl std::fmt::Display for Refusal {
             Self::Name => f.write_str("the name is not one this request takes"),
             Self::VolumeExists(v) => write!(f, "a volume named {v} exists"),
             Self::NoVolume(v) => write!(f, "no volume {v}"),
+            Self::NoImage(i) => write!(f, "no image {i}"),
+            Self::ImageNotReady(i) => write!(f, "the image {i} isn't uploaded yet"),
+            Self::ImageNotDisk(i) => write!(f, "the image {i} is a CD's and not a disk's"),
+            Self::ImageLarger { image, length } => write!(
+                f,
+                "the image {image} needs a disk of {} GiB",
+                length.div_ceil(1 << 30)
+            ),
             Self::Attached { volume, vm } => write!(f, "{volume} is attached to {vm}"),
             Self::NotTheirs(v) => write!(f, "{v} isn't its owner's"),
             Self::Apart(a, b) => write!(f, "its volumes are on {a} and {b}"),
@@ -274,6 +307,10 @@ impl Refusal {
             Self::Name => "name",
             Self::VolumeExists(_) => "volume_exists",
             Self::NoVolume(_) => "no_volume",
+            Self::NoImage(_) => "no_image",
+            Self::ImageNotReady(_) => "image_not_ready",
+            Self::ImageNotDisk(_) => "image_not_a_disk",
+            Self::ImageLarger { .. } => "image_larger",
             Self::Attached { .. } => "attached",
             Self::NotTheirs(_) => "not_theirs",
             Self::Apart(..) => "apart",
@@ -478,7 +515,9 @@ struct Vol {
     by: String,
     made: u64,
     bytes: u64,
-    image: Option<String>,
+    /// The image that fills it, as the person named it, and the id that the name
+    /// had then: another image may have the name later.
+    image: Option<(String, String)>,
     /// Its machine: the first VM that used it decided, or the person.
     host: Option<String>,
     /// The VM it was made with, until it is detached from it or attached to
@@ -518,7 +557,7 @@ impl Vol {
         VolumeOut {
             id: self.id.clone(),
             bytes: self.bytes,
-            image: self.image.clone(),
+            image: self.image.as_ref().map(|(name, _)| name.clone()),
             owner: self.by.clone(),
             made: self.made,
             host: self.host.clone(),
@@ -621,7 +660,7 @@ enum Resolved {
         name: String,
         id: String,
         bytes: u64,
-        image: Option<String>,
+        image: Option<(String, String)>,
     },
     Existing(String),
 }
@@ -687,6 +726,9 @@ pub struct Placement {
     clocks: Clocks,
     machines: BTreeMap<String, Machine>,
     networks: BTreeMap<String, Net>,
+    /// The library's images, by `namespace/name`.
+    #[serde(deserialize_with = "crate::sorted::deserialize")]
+    images: BTreeMap<String, Image>,
     #[serde(deserialize_with = "crate::sorted::deserialize")]
     vms: BTreeMap<String, Vm>,
     /// Every volume, by name.
@@ -892,6 +934,14 @@ impl Placement {
                 None => {
                     self.networks.remove(&name);
                     self.rewire(&name, &mut step);
+                }
+            },
+            Input::Image { name, image } => match image {
+                Some(image) => {
+                    self.images.insert(name, image);
+                }
+                None => {
+                    self.images.remove(&name);
                 }
             },
             Input::Volume {
@@ -1167,14 +1217,44 @@ impl Placement {
                     free
                 }
             };
+            let bytes = body::gib(d.size_gib.unwrap_or(0));
             disks.push(Resolved::New {
                 name,
                 id: format!("v{offset:x}-d{i}"),
-                bytes: body::gib(d.size_gib.unwrap_or(0)),
-                image: d.image.clone(),
+                bytes,
+                image: self.fill(d.image.as_deref(), bytes)?,
             });
         }
         Ok((disks, host))
+    }
+
+    /// The image that is to fill a volume of `bytes`, with its id. It is named by
+    /// `namespace/name`, or by `namespace/id`.
+    fn fill(&self, image: Option<&str>, bytes: u64) -> Result<Option<(String, String)>, Refusal> {
+        let Some(name) = image else { return Ok(None) };
+        let by_id = || {
+            let (ns, id) = name.split_once('/')?;
+            let mut all = self.images.iter();
+            let is = |(n, i): &(&String, &Image)| {
+                i.id == id && n.split_once('/').is_some_and(|(of, _)| of == ns)
+            };
+            all.find(is).map(|(_, i)| i)
+        };
+        let found = self.images.get(name).or_else(by_id);
+        let i = found.ok_or_else(|| Refusal::NoImage(name.to_owned()))?;
+        if !i.ready {
+            return Err(Refusal::ImageNotReady(name.to_owned()));
+        }
+        if !i.disk {
+            return Err(Refusal::ImageNotDisk(name.to_owned()));
+        }
+        if i.length > bytes {
+            return Err(Refusal::ImageLarger {
+                image: name.to_owned(),
+                length: i.length,
+            });
+        }
+        Ok(Some((name.to_owned(), i.id.clone())))
     }
 
     /// What `disks` add to a machine: the new volumes, and those not placed
@@ -1500,6 +1580,10 @@ impl Placement {
             );
         }
         let bytes = body::gib(ask.size_gib);
+        let image = match self.fill(ask.image.as_deref(), bytes) {
+            Ok(image) => image,
+            Err(why) => return refused(cause, Of::Volume, name, why, Vec::new()),
+        };
         // Placed now only when the person says where. Its file is made with
         // the first VM that uses it, since a file always has a VM.
         let (host, passed) = match &ask.on {
@@ -1531,7 +1615,7 @@ impl Placement {
                 by,
                 made: cause.offset,
                 bytes,
-                image: ask.image,
+                image,
                 host: host.clone(),
                 made_for: None,
                 attached: None,
@@ -1626,7 +1710,7 @@ impl Placement {
                         host,
                         owner,
                         v.bytes,
-                        v.image.as_deref(),
+                        v.image.as_ref(),
                         v.of_try.as_deref(),
                     )),
                 });
@@ -2077,11 +2161,13 @@ fn volume_entry(
     host: &str,
     owner: &str,
     bytes: u64,
-    image: Option<&str>,
+    image: Option<&(String, String)>,
     of_try: Option<&str>,
 ) -> Vec<u8> {
     let mut v = json!({"format": 1, "host": host, "owner": owner, "length": bytes});
-    for (name, value) in [("image", image), ("try", of_try)] {
+    // As storage-local fetches it: in the namespace, by its id.
+    let image = image.and_then(|(name, id)| Some(format!("{}/{id}", name.split_once('/')?.0)));
+    for (name, value) in [("image", image.as_deref()), ("try", of_try)] {
         if let (Some(value), Some(map)) = (value, v.as_object_mut()) {
             map.insert(name.to_owned(), json!(value));
         }

@@ -17,8 +17,10 @@ yanked = "deny"
 [licenses]
 allow = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception"]
 confidence-threshold = 0.93
-# As in vm-backup: ring and its untrusted are ISC.
+# As in vm-backup: ring and its untrusted are ISC. unicode-ident is a part of
+# serde's derive, which the records' controller is built with.
 exceptions = [
+    { name = "unicode-ident", allow = ["Unicode-3.0"] },
     { name = "ring", allow = ["ISC"] },
     { name = "untrusted", allow = ["ISC"] },
 ]

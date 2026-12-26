@@ -661,8 +661,6 @@ fn a_program_in_an_app_needs_a_grant_to_run_there() {
     );
 }
 
-/// An app doesn't take what somebody started by itself, and gives up nothing
-/// that is its own.
 /// In `system` those are what the machines say of everybody's VMs, volumes and
 /// networks.
 #[test]
@@ -680,6 +678,8 @@ fn a_program_reads_no_stream_but_its_own() {
     }
 }
 
+/// An app doesn't take what somebody started by itself, and gives up nothing
+/// that is its own.
 #[test]
 fn an_app_does_not_take_what_is_there() {
     let mut admission = Admission::anas();

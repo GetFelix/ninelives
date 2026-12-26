@@ -166,7 +166,7 @@ usage: fx why <path>@<offset> [--json] [settings]
              [--in <name>=<stream>]... [--entry <file>|--built-in]
              [--module <file>] [--copies <n>] [--wait-secs <n>] [--json]
              [settings]
-       fx volume create <name> --size <GiB>
+       fx volume create <name> --size <GiB> [--copies 1|2]
              [--image <namespace>/<id>|--from <volume>/<snapshot>]
              [--machine <id>] [--label <label>]... [--wait-secs <n>] [--json]
              [settings]
@@ -355,7 +355,8 @@ the answer of vm-placement, for volumes and VMs, or of the address
 controller, for networks. A refusal prints the word a program compares and
 the reason, from whichever said no; it exits 1. volume create makes a volume
 on no machine until the first VM that uses it, unless --machine or --label
-says where now; --size is in GiB. A volume only grows. attach and detach read
+says where now; --size is in GiB. With --copies 2 it is kept on two machines,
+and its VM can start on either. A volume only grows. attach and detach read
 the VM's description as admission last granted it and send it whole, with
 one disk or card more or less, as a reconfigure that names the latest
 request about the VM, so a change someone made in between is refused, not

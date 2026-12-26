@@ -92,6 +92,10 @@ fn volume_requests_carry_the_bodies_vm_placement_reads() {
         body("volume", &["create", "pg", "--size", "1", "--label", "ssd"]),
         json!({"size_gib": 1, "on": {"labels": ["ssd"]}})
     );
+    // One copy is what a volume has, so it isn't said.
+    let copies = |n| body("volume", &["create", "pg", "--size", "1", "--copies", n]);
+    assert_eq!(copies("1"), json!({"size_gib": 1}));
+    assert_eq!(copies("2"), json!({"size_gib": 1, "copies": 2}));
     let grow = ask("volume", &["grow", "pgdata", "--size", "200"])
         .request()
         .unwrap();
@@ -311,6 +315,10 @@ fn attach_and_detach_are_changes_of_the_vm() {
 fn what_nobody_would_take_is_refused_before_connecting() {
     let refused = [
         ("volume", vec!["create", "pg"]),
+        (
+            "volume",
+            vec!["create", "pg", "--size", "1", "--copies", "3"],
+        ),
         ("volume", vec!["create", "pg", "--size", "0"]),
         ("volume", vec!["create", "pg", "--size", "65537"]),
         ("volume", vec!["create", "pg", "--size", "1TiB"]),

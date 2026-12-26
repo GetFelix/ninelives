@@ -900,7 +900,7 @@ Volumes and networks are made by name and given to VMs
 sends one typed request and waits for what came of it.
 
 ```
-fx volume create pgdata --size 100GiB [--image lib/debian-13] [--machine node-2] [--label ssd]...
+fx volume create pgdata --size 100GiB [--copies 2] [--image lib/debian-13] [--machine node-2] [--label ssd]...
 fx volume create pg-copy --size 100GiB --from pgdata/monday
 fx volume grow pgdata --size 200GiB
 fx volume delete pgdata
@@ -921,7 +921,7 @@ fx network detach lab db
 
 | Command | Type | Key | Body |
 |---|---|---|---|
-| `volume create` | `ninelives:volume/create@1` | the volume | `size_gib`; `image`? or `from`? (`<volume>/<snapshot>`); `on`? with `machine` and `labels` |
+| `volume create` | `ninelives:volume/create@1` | the volume | `size_gib`; `copies`?, 2 for one kept on two machines ([storage-replicated](storage-replicated.md)); `image`? or `from`? (`<volume>/<snapshot>`); `on`? with `machine` and `labels` |
 | `volume snapshot` | `ninelives:volume/snapshot@1` | the volume | `{"name": <snapshot>}` |
 | `volume rollback` | `ninelives:volume/rollback@1` | the volume | `{"name": <snapshot>}` |
 | `volume delete-snapshot` | `ninelives:volume/delete-snapshot@1` | the volume | `{"name": <snapshot>}` |

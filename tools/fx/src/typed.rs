@@ -63,6 +63,8 @@ pub(crate) enum Ask {
     VolumeCreate {
         name: String,
         size_gib: u32,
+        /// On how many machines it is kept: 1 or 2.
+        copies: u8,
         /// `namespace/id`.
         image: Option<String>,
         /// `<volume>/<snapshot>`: a copy of another volume's snapshot, in
@@ -219,6 +221,7 @@ impl Ask {
             Ask::VolumeCreate {
                 name,
                 size_gib,
+                copies,
                 image,
                 from,
                 machine,
@@ -226,6 +229,9 @@ impl Ask {
             } => {
                 let mut body = Map::new();
                 body.insert("size_gib".to_owned(), (*size_gib).into());
+                if *copies != 1 {
+                    body.insert("copies".to_owned(), (*copies).into());
+                }
                 if let Some(image) = image {
                     body.insert("image".to_owned(), image.as_str().into());
                 }
@@ -779,7 +785,8 @@ pub(crate) fn parse(
             "--no-dns" if of == "network" => no_dns = true,
             "--label" if of == "volume" => labels.push(value("a label")?),
             "--dns" if of == "network" => dns.push(value("an address")?),
-            flag @ ("--size" | "--image" | "--from" | "--machine" | "--serial" | "--wait-secs")
+            flag @ ("--size" | "--copies" | "--image" | "--from" | "--machine" | "--serial"
+            | "--wait-secs")
                 if of == "volume" || flag == "--wait-secs" =>
             {
                 let value = value("a value")?;
@@ -899,6 +906,13 @@ fn volume(
     Ok(match words {
         ["create", name] => {
             let size = take("--size").ok_or("give its size with --size <GiB>, such as 100GiB")?;
+            let copies = match take("--copies").as_deref() {
+                None | Some("1") => 1,
+                Some("2") => 2,
+                Some(_) => {
+                    return Err("--copies is 1 or 2, on how many machines it is kept".to_owned());
+                }
+            };
             let image = take("--image");
             if image.as_deref().is_some_and(|i| !image_ok(i)) {
                 return Err("--image is <namespace>/<id>, such as lib/debian-13".to_owned());
@@ -926,6 +940,7 @@ fn volume(
             Ask::VolumeCreate {
                 name: volume_name(name)?,
                 size_gib: gib(&size)?,
+                copies,
                 image,
                 from,
                 machine,

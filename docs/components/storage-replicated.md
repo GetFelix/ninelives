@@ -93,6 +93,17 @@ the disk of a later start.
 
 The disk is offered only after its open is confirmed (V8 below).
 
+**As built, the VM driver's side.** vm-placement's entry names such a disk
+with `"provider": "storage-replicated"` and its `start`. The VM driver asks
+nl-storage-replicated to `open` it for that start (on
+`/run/ninelives/storage-replicated/attach`, naming its own uid), connects to
+the socket it answers with, and hands QEMU that connection as the disk:
+`driver=nbd,server.type=fd`, since QEMU in its jail makes no socket of its
+own (#345). At the VM's close it asks `close` for each. What this lacks is
+the reconnect above: a restart of nl-storage-replicated ends the connection,
+and QEMU can't open another, so the guest sees I/O errors until the VM is
+started again. Which way closes that is open (see "Open questions").
+
 ### Between machines
 
 One TCP port, TLS 1.3 with both machines' certificates (S10, S19). A session
@@ -184,9 +195,86 @@ as vm-placement's does: a log quiet for everyone, or a broker whose clock is
 an hour ahead for a minute, moves it on by one report's worth, so neither
 makes a machine that goes on reporting lose its lease.
 
-Not built yet: vm-placement writing `copies/` and `start/` (it refuses two
-copies until they are measured), admission's `volume/use-copy@1`, and the
-service.
+Admission says `not_supported` to `copies: 2` until the service below is in
+the compute image.
+
+### As built: the service on a machine
+
+`nl-storage-replicated` ([`plugins/storage-replicated-driver`](../../plugins/storage-replicated-driver/))
+is a driver of felixd-driver's reconcile loop on the host loop the other
+drivers share. It follows volume-copies' `desired` view: the machine's list,
+`storage-replicated.host.<host>`, and each listed volume's entry,
+`storage-replicated.volume.<volume>`, which holds the record. Its host claim
+says what volume-copies places by: `room_bytes` (the plugin's quota, from
+`--room-bytes`), the machine's `labels` (`--label`) and `plugins`. Its
+requests are events on the plugin's stream in `system`,
+`storage-replicated.ask.<volume>` with the request as the status, published
+as its own principal.
+
+| The record | This machine's copy | What it does |
+|---|---|---|
+| deleted | there | deletes it |
+| places a copy here | none | makes it under a new id, then asks `made` |
+| places a copy here | there, not named | asks `made` again, once for each version of the entry |
+| names it | not opened by this process | opens it at the record's length |
+| names it, after a failed write, and it no longer counts | there | deletes it, and makes it again (V11) |
+| neither places nor names it | there | deletes it |
+
+A copy the record counts is never deleted, and every step holds the
+volume's claim.
+
+The keeper listens on `--listen` (every address, port 7439 unless said),
+with the storage peer certificate under `$DATA/credentials/storage-replicated/`
+and the storage roots under `$DATA/trust/`, read again for each session. A
+session is taken only from the machine the volume's record names as holder,
+at the epoch it names, as the volume's loop last read the record; any other
+ends unanswered after the handshake. `--advertise` says where the other
+machines reach the keeper; the service reports it as the machine's `peer`,
+and volume-copies hands it to each volume's holder. The machine's packet filter has to let
+the machines' own networks reach the port, and nothing else.
+
+On a machine that runs VMs (`--vm-driver UID`), the VM driver asks on
+`/run/ninelives/storage-replicated/attach`, one line of JSON:
+`{"open": {"volume", "start", "uid"}}`, the start of its VM and the uid
+that will connect to the disk, or `{"close": {"volume", "start"}}` once that
+start's QEMU has stopped.
+The service checks that its copy is current and that the start is the
+newest there is and names this machine, asks `open`, and waits up to 30 s
+for the record to name this machine holder at that start (V8). It then
+takes its own copy at the new epoch, and opens a session to the other copy's
+keeper if that copy is current; one that doesn't answer is dropped through
+the record before the disk is offered. The answer is
+`{"opened": {"socket", "export", "length"}}`, the NBD socket for that start
+alone, or `{"refused": {"reason"}}` with one of `unknown`, `not-current`,
+`not-newest-start`, `not-opened`, `busy` or `failed`. Asking again for the
+same start gets the same socket. The socket takes one connection at a time,
+from that uid only, until the volume is over here. A newer start, once the
+record has it, ends an older one still offered here, as a `close` would: a VM
+driver that restarted has nothing to close it by. After a restart of the
+service, an open waits for the volume's entry to be read, and is `not-opened`
+if that takes longer than 30 s, so the relay asks again.
+
+While the disk is offered, the service looks every 5 s for a copy the record
+keeps and doesn't count, on a machine whose keeper answers. It opens a session
+there at a higher session number, sends what the copy lacks (the regions
+noted since the drop, or every region whose hash differs when the notes can't
+be trusted), holds writes while both copies flush, and asks `add` with the
+generation catching up began at. A refused `add` leaves the copy behind, to be
+caught up again. An unanswered one is asked again every 5 s, and writes wait
+for its answer: it may still be accepted, and a write answered from this copy
+alone meanwhile would be missing from a copy that counts. After each batch sent,
+the catching up pauses for as long as it took, up to 100 ms, for the guest's
+own requests.
+
+A `close` flushes every copy that counts (dropping one that doesn't answer),
+asks the record to `close`, waits for it to be clean, and answers `"closed"`.
+The disk is not offered after it, whatever the record answered. A close for a
+start not offered here is `"closed"` if the record has it closed or names
+another holder or start.
+
+Not built yet: a copy left on disk for a volume no longer listed here, and
+the VM driver's side (how QEMU in its jail reaches the disk is open, see
+"Open questions").
 
 ### Files
 
@@ -194,7 +282,8 @@ Under the plugin's own state directory and quota on the data partition, kept
 by the same volume store as `storage-local`
 ([#327](https://github.com/GetFelix/ninelives/issues/327)): `volumes/<id>.raw`,
 and `state/<id>` with the copy's id and the highest epoch it has seen, synced
-before a higher epoch is answered.
+before a higher epoch is answered. A state with no file, which a crash inside
+`make` leaves, is no copy: it is made again under a new id.
 
 ## How it works
 
@@ -362,7 +451,7 @@ copy is lost. Backups read the holder's copy; nothing about them changes.
 | The network between the two, log reachable from both | The holder drops the other and goes on; nothing moves | |
 | The VM's machine is cut off from both | Its writes wait, and the VM starts on the other once the lease expires | The old one can complete no write |
 | The log | Nothing, while both copies answer. If a copy is lost too, writes wait for the log | Two failures |
-| The service on the VM's machine crashes | QEMU waits and reconnects; the service opens the volume again for the same start, at a new epoch, and compares copies. If the VM was started elsewhere since, the open is refused and the VM driver stops this QEMU | No I/O error reaches the guest |
+| The service on the VM's machine crashes | The disk relay holds QEMU's connection, connects again and sends what wasn't answered; the service opens the volume again for the same start, at a new epoch, and compares copies. If the VM was started elsewhere since, the open is refused and the VM driver stops this QEMU | No I/O error reaches the guest |
 | The second machine is slow but answers | Every write is as slow as it is; a request over 3 s drops it. The service reports its latency | The alternative is a copy that is behind |
 | A connection flaps | Each loss pauses writes. After three in ten minutes the peer is left out for ten more | A VM that runs on one copy beats one that stutters |
 | A read fails on this machine's disk | Read from the peer if it is current, and reported | |
@@ -408,6 +497,32 @@ It answers T75, T78 and T90 for its volumes, and adds T92 to T95 to the
 | The NBD and peer parsers | Fuzzed |
 | Latency and throughput against `storage-local`, and Felix's p99 during a rebuild (N4) | Real machines with NVMe and 10 Gbit/s. No released profile carries the plugin before this is done |
 
+### As built: the kill tests
+
+`scripts/replicated_kill_test.py` runs the service's own parts for two
+machines on one host (`nl-replicated-trial`, built with the driver crate's
+`trial` feature: the copies, the keepers over TLS with the test
+certificates, the disks offered to the VM driver, catching up), with
+volume-copies' record rules (`Record::ask`) in a stand-in record process in
+place of the log. A load writes numbered 4 KiB blocks with 32 in flight and
+logs every answer. Each round does one of:
+
+| Round | What happens to node-a, the VM's machine, under load | What is checked |
+|---|---|---|
+| kill | Its service is killed (`kill -9`), as losing power takes it; the VM starts on node-b | Every write node-a answered is on node-b's disk |
+| freeze | Its service is stopped (`SIGSTOP`), the VM starts on node-b and writes there, then node-a runs on with its old VM still writing | node-b's answered writes are there; every write node-a answered, even after it woke, is on node-b's disk unless node-b wrote that block since; none of node-a's unanswered late writes is there |
+| cut | The network between the copies is cut both ways | node-a drops node-b's copy and keeps answering alone; the VM can't start on node-b while its copy is behind; once the network is back node-b's copy is caught up and added; then node-a is killed and every write it answered is on node-b's disk |
+
+CI runs one round of each on every change to the service, its library or
+the record (about two minutes with the build), and the daily run ten.
+Two bugs put in on purpose were caught: a holder that answers a write
+without sending it to the other copy (every block lost in the kill round),
+and a keeper whose gate lets in writes at an old epoch (node-a's late
+writes over node-b's in the freeze round). Not covered yet: a power cut
+that loses what a copy hadn't flushed (the trial's copies are files on one
+kernel), a guest's own file system, three machines, and a switch for each
+rule in CI.
+
 ## What it needs first
 
 1. `ninelives:volume/provider@1` with `shared` as three values and `hosts`,
@@ -423,6 +538,44 @@ placing, rebuilding and draining; standby for live migration (#337).
 
 ## Decided
 
+- **How a VM's disk outlives a restart of the service.** QEMU in the #345
+  jail makes no socket, so it can't connect again by itself, and the
+  doc's `reconnect-delay` on a path is out. Three ways were tried against
+  QEMU 8.2 (Debian's pin is 10.0; QEMU's NBD client and block layer did not
+  change in what matters here), with a guest that writes numbered sectors in
+  a loop and the server killed under it:
+  - *A new descriptor over QMP* (`getfd`, `blockdev-add`, `blockdev-reopen`
+    of the raw node onto it): refused. QEMU flushes the old node first, and a
+    flush on a lost connection fails, so the swap never happens. An NBD node
+    over a descriptor can't connect again by itself either.
+  - *A relay that QEMU's connection goes through*: 100 kills of the server
+    in one run of 60,000 writes; the guest finished without an error, and
+    every write it was told was made was on disk. This is the way taken:
+    `nl-disk-relay` ([relay](#the-disk-relay)).
+  - *A path in the jail* (socket and connect for QEMU): not taken, since it
+    loosens #345, which the other way doesn't need.
+  With any of them a disk is also marked `werror=stop,rerror=stop`, so a lost
+  connection that can't be carried over pauses the VM (status `io-error`)
+  rather than failing a guest's write: tried with the relay out of the way,
+  the guest paused and nothing it was told was written was missing.
+
+### The disk relay
+
+`nl-disk-relay` is a program of its own on a machine that runs VMs, between
+the VM driver and the service, so that neither one's restart reaches a guest.
+It takes the VM driver's requests in the service's own form (`open`,
+`close`), passes each on as its own uid, and offers each disk on a socket of
+its own for that start, to the uid the VM driver names. QEMU's connection
+ends in the relay; the relay's ends in the service. When the service's side
+is lost, the relay connects again (asking the service to `open` the volume
+again if its socket is gone, which a restarted service answers at a higher
+epoch) and sends every request not yet answered once more, in order. That is
+safe because the service answers in order, so what is unanswered is always
+the last requests sent; because a read, a write or a write of zeroes leaves
+the same bytes however often it is applied; and because the relay gives QEMU
+a reply only once it has all of it. A volume that is over here (another
+start or holder, or not current) ends QEMU's connection, and the VM pauses.
+
 - **Which certificate the peer link uses.** A kind and a root of its own,
   since none of the join's six fits
   ([0029](../decisions/0029-storage-peer-certificates.md)). The join and the
@@ -433,9 +586,6 @@ placing, rebuilding and draining; standby for live migration (#337).
 
 ## Open questions
 
-- **How a slot's QEMU reaches the socket.** The socket belongs to another uid,
-  so the path has to be open to the pool's uids, with `SO_PEERCRED` as the
-  check. Decided with #345.
 - **3 s, 15 minutes and the copying cap.** Starting points, set by the
   measurements in the test plan.
 - **Whether to note written regions on disk**, so that a crash of the VM's

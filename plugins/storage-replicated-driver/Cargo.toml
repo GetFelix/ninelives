@@ -1,0 +1,81 @@
+[package]
+name = "nl-storage-replicated-driver"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+description = "ninelives:storage-replicated's service on a machine: its copies from volume-copies' desired state, through felixd-driver (#333)"
+publish = false
+
+[[bin]]
+name = "nl-storage-replicated"
+path = "src/main.rs"
+
+# In front of it, holding each VM's disk connection across its restarts.
+[[bin]]
+name = "nl-disk-relay"
+path = "src/relay_main.rs"
+
+# Two machines' parts on one host with a stand-in record, for the kill tests
+# (scripts/replicated_kill_test.py). Not in any image.
+[[bin]]
+name = "nl-replicated-trial"
+path = "src/trial_main.rs"
+required-features = ["trial"]
+
+[features]
+trial = []
+
+[dependencies]
+anyhow = "1.0.104"
+# felixd's driver runtime, at the commit the other drivers pin.
+felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "3742f7b4611f3e1a0d386aae0b32383fcb2c1558" }
+felixd-core = { git = "https://github.com/GetFelix/felixd", rev = "3742f7b4611f3e1a0d386aae0b32383fcb2c1558" }
+# The copies, their gate and the sessions between machines.
+nl-storage-replicated = { path = "../storage-replicated" }
+# The record and the requests, as volume-copies reads and writes them.
+nl-volume-copies = { path = "../volume-copies" }
+# The host loop, shared with the other drivers.
+nl-driver-host = { path = "../driver-host" }
+# The requests on the plugin's stream, published as the host loop's events are.
+felix-client = "0.8.1"
+bytes = "1.12.2"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
+tokio = { version = "1.54.1", features = ["macros", "rt", "sync", "time"] }
+tracing = { version = "0.1.44", default-features = false, features = ["std"] }
+tracing-subscriber = { version = "0.3.20", default-features = false, features = ["fmt", "std"] }
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["macros", "rt"] }
+
+[lints]
+workspace = true
+
+[workspace]
+members = ["."]
+resolver = "3"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unreachable_pub = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+exit = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+mod_module_files = "deny"
+
+[profile.release]
+overflow-checks = true

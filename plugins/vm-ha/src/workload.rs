@@ -4,7 +4,7 @@
 //!
 //! | Reads | Key | |
 //! |---|---|---|
-//! | [`PLACEMENT`] | `ha/<vm>` | Where a VM runs: `{"format": 1, "machine", "start", "vcpus", "memory_mib", "disks", "grace_s"}`; no value once it is deleted |
+//! | [`PLACEMENT`] | `ha/<vm>` | Where a VM runs: `{"format": 1, "machine", "start", "vcpus", "memory_mib", "disks", "grace_s", "spread"?}`, `spread` as `<owner>/<spread>`; no value once it is deleted |
 //! | [`COPIES`] | `volume/<volume>` | volume-copies' record: `hosts`, the machines with a current copy. Opening it elsewhere fences the old holder |
 //! | [`NETWORK`] | `port/<vm>` | The machine the VM's port is on now: `{"format": 1, "machine"}` |
 //! | [`OBSERVED`] | `vm-qemu.host.<host>` | What a machine's VM driver says of it: `incarnation`, `vcpus`, `memory_mib` |
@@ -23,7 +23,7 @@
 //! | `out` | `port/<vm>` | Move the VM's port: `{"format": 1, "from", "to"}` |
 //! | `out` | `moved/<vm>` | The VM's new start: `{"format": 1, "number", "machine"}`, which vm-placement takes as its own. Not `start/`, which is a volume's and volume-copies reads |
 //! | `out` | `start/<volume>` | The same start for each of its disks, which volume-copies takes |
-//! | `out` | `report/<vm>` | `{"format": 1, "state", ...}`: `moving`, `moved`, `lost`, `waiting`, `refused` |
+//! | `out` | `report/<vm>` | `{"format": 1, "state", ...}`: `moving`, `moved`, `lost`, `waiting`, `refused`; a move that couldn't keep the VM's spread has `"apart": false` |
 //!
 //! A deleted VM's keys are taken out, its disks' starts among them.
 //!
@@ -156,6 +156,14 @@ pub struct Workload {
     keys: BTreeMap<String, BTreeSet<String>>,
 }
 
+/// A move's report, with `"apart": false` if its spread couldn't be kept.
+fn apart(mut report: Value, beside: bool) -> Value {
+    if let (true, Some(map)) = (beside, report.as_object_mut()) {
+        map.insert("apart".to_owned(), Value::Bool(false));
+    }
+    report
+}
+
 #[derive(Deserialize)]
 struct PlacedWire {
     format: u32,
@@ -168,6 +176,8 @@ struct PlacedWire {
     #[serde(default)]
     disks: Vec<String>,
     grace_s: Option<i64>,
+    #[serde(default)]
+    spread: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -282,10 +292,13 @@ impl Workload {
             }
             Output::Report { vm, report } => {
                 let value = match report {
-                    Report::Moving { to } => json!({"format": 1, "state": "moving", "to": to}),
-                    Report::Moved { to, start } => {
-                        json!({"format": 1, "state": "moved", "to": to, "start": start})
+                    Report::Moving { to, beside } => {
+                        apart(json!({"format": 1, "state": "moving", "to": to}), beside)
                     }
+                    Report::Moved { to, start, beside } => apart(
+                        json!({"format": 1, "state": "moved", "to": to, "start": start}),
+                        beside,
+                    ),
                     Report::Lost { disk } => json!({"format": 1, "state": "lost", "disk": disk}),
                     Report::Waiting => json!({"format": 1, "state": "waiting"}),
                     Report::Refused => json!({"format": 1, "state": "refused"}),
@@ -346,6 +359,7 @@ impl Workload {
             },
             disks: p.disks,
             grace_s: p.grace_s,
+            group: p.spread,
         }])
     }
 

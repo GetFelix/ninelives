@@ -14,7 +14,7 @@ how workloads run, hold leases, write exactly-once output and replay. This
 document covers the operating system around it: what runs on each machine, how
 a machine joins, what we can promise when a machine is lost, and the plan for
 the first three milestones against felixd as released
-([v0.2.0-preview.6](https://github.com/GetFelix/felixd/releases/tag/v0.2.0-preview.5),
+([v0.2.0-preview.6](https://github.com/GetFelix/felixd/releases/tag/v0.2.0-preview.6),
 on Felix 0.8.1).
 
 The choices that shape the system are [decision records](decisions/), each

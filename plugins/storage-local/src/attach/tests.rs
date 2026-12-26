@@ -21,7 +21,7 @@ use rustix::net::{
     sendmsg, socket_with,
 };
 
-use super::wire::{Entry, LayoutError, MAX_LIST, Open, Reason, Reply, Request};
+use super::wire::{Entry, LayoutError, MAX_LIST, MAX_STAND, Open, Reason, Reply, Request};
 use super::{Service, listen};
 use crate::{Action, Key, Step, Store, VolumeId};
 
@@ -233,7 +233,7 @@ fn messages_round_trip() {
         },
         Reply::Done,
         Reply::Stand(vec![]),
-        Reply::Stand((0..16).map(|n| id(&format!("try-{n}"))).collect()),
+        Reply::Stand((0..MAX_STAND).map(|n| id(&format!("{n:0>64}"))).collect()),
     ]
     .into_iter()
     .chain(
@@ -252,6 +252,7 @@ fn messages_round_trip() {
             Reason::Room,
             Reason::NoClones,
             Reason::OfTry,
+            Reason::Unwatched,
         ]
         .map(Reply::Refused),
     );
@@ -329,7 +330,7 @@ fn bad_messages_are_layout_errors() {
     for b in &bad {
         assert!(Request::decode(b).is_err(), "{b:?}");
     }
-    for b in [vec![4, 14], vec![7, 17], vec![7, 0], vec![5, 0], vec![3, 0]] {
+    for b in [vec![4, 15], vec![7, 17], vec![7, 0], vec![5, 0], vec![3, 0]] {
         assert!(Reply::decode(&b).is_err(), "{b:?}");
     }
     assert_eq!(

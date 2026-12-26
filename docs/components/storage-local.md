@@ -74,8 +74,11 @@ which to end. `Store::end_try` ends one volume and is the only place where the s
 takes data away with no step that asks for it. It refuses a volume without the mark
 (K4 in [copies-and-undo.md](copies-and-undo.md)). It writes `ended` to the record and
 empties the file, which gives the room back while a QEMU still has it open. Then the
-driver stops the VM and deletes the volume as always. Nothing makes a marked volume or
-asks the rule yet: that needs clones, so the XFS partition.
+driver stops the VM and deletes the volume as always. `nl-storage-local` looks every
+100 ms while there is such a volume, and prepares a new one only if the last look is less
+than a second old: with nobody looking, it would take the room of the others. The store is
+one's at a time, so nothing that takes seconds is done with it, such as reading a fetched
+image back to check it.
 
 ### The attach socket
 
@@ -91,13 +94,13 @@ Messages are one datagram each, fixed fields, little-endian, as the pool's
 | `open` (1) | driver | VM id, volume id (each a `u8` length and bytes), epoch (`u64`), the VM's desired version (`u64`), mode (`u8`: 0 read-write, 1 read-only), direct (`u8`) |
 | `close` (2) | driver | VM id, epoch |
 | `opened` (3) | storage-local | length (`u64`); the file as `SCM_RIGHTS` |
-| `refused` (4) | storage-local | reason (`u8`): no such volume, another VM's, fenced, in use, not ready (a roll back or a length mismatch), the request's layout, failed (storage-local's own state could not be read or written; tried again), no such image here (7), the image not fetched for that namespace (8), and for a copy: the clone is there already (9), too many pieces (10), too little free (11), a file system that can't clone (12), a try's own volume (13) |
+| `refused` (4) | storage-local | reason (`u8`): no such volume, another VM's, fenced, in use, not ready (a roll back or a length mismatch), the request's layout, failed (storage-local's own state could not be read or written; tried again), no such image here (7), the image not fetched for that namespace (8), and for a copy: the clone is there already (9), too many pieces (10), too little free (11), a file system that can't clone (12), a try's own volume (13), nobody looks at the room (14) |
 | `closed` (5) | storage-local | (empty) |
 | `list` (6) | driver | A volume id to go on after, or empty for the start |
 | `attached` (7) | storage-local | Up to 16 volumes attached here, by volume id: VM id, volume id, epoch, version each; and whether there are more (`u8`) |
 | `open-image` (8) | driver | VM id, image id (32 bytes), the image's namespace; answered `opened` with the cached image read-only, or `refused` ([vm-images.md](vm-images.md)) |
 | `ready` (9), `clone` (10) | driver | One VM's part of a copy made for a try: VM id, epoch, the clones' VM, the copy's name, when it ends (`u64`, seconds since 1970), then up to 9 volumes, each with its clone's id. Answered `done` (11, empty) or `refused` |
-| `low` (12) | driver | (empty); answered `stand` (13): up to 16 names of copies whose VMs have to stand still for want of room |
+| `low` (12) | driver | (empty); answered `stand` (13): up to 60 VMs that have to stand still for want of room |
 
 - **open** checks the epoch against the highest the volume has seen for
   attaching (its own counter, beside the step counter, in the volume's
@@ -133,7 +136,8 @@ Messages are one datagram each, fixed fields, little-endian, as the pool's
   disk, and writes each clone's record and an empty file. `clone` comes with the VM
   standing still and does one `FICLONE` for each. An empty file is a clone that was never
   made: it isn't as long as its record, so nobody opens it. A clone is never made twice,
-  since the second would be of another moment.
+  since the second would be of another moment. A VM that is off has no claim's epoch to
+  give: its part says 0, and is refused `in use` if a volume is attached after all.
 - **low** is asked every second by a driver that runs a try's VMs.
 - **list** is what the driver's `opened()` and `open_vms()` read: what
   storage-local has recorded on this machine, never the observed entries in

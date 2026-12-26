@@ -172,14 +172,17 @@ pub struct Disk {
     pub boot: bool,
 }
 
-/// One NIC: a tap the net-bridge helper made, passed as an fd.
+/// One NIC, and the tap that the net-bridge helper made for it, passed as an fd.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Nic {
     pub mac: Mac,
     /// The number of the guest network the NIC is on: 0 for the machines' own,
-    /// its VLAN, 1 to 4094, or a tunnel's, from 4096 up. net-bridge's helper makes its tap a port of
-    /// that network's bridge (net-bridge.md).
-    pub vlan: u16,
+    /// its VLAN, 1 to 4094, or a tunnel's, from 4096 up. net-bridge's helper
+    /// makes its tap a port of that network's bridge (net-bridge.md). None is a
+    /// card with its cable out: the guest has it and nothing is behind it, not
+    /// even a tap. An app's copy has such a card where the app has one on a
+    /// network of others (copies-and-undo.md, "Cut off").
+    pub vlan: Option<u16>,
 }
 
 /// The largest IPv4 packet that fits a tunnel, which the guest hears from its
@@ -189,7 +192,7 @@ const TUNNEL_MTU: u16 = 1370;
 impl Nic {
     /// What the card tells the guest, where it isn't Ethernet's 1500.
     pub fn mtu(&self) -> Option<u16> {
-        (self.vlan >= 4096).then_some(TUNNEL_MTU)
+        self.vlan.filter(|n| *n >= 4096).map(|_| TUNNEL_MTU)
     }
 }
 
@@ -348,7 +351,7 @@ impl VmSpec {
         if self.nics.len() > MAX_NICS {
             return Err(SpecError::Nics);
         }
-        if self.nics.iter().any(|n| n.vlan == 4095) {
+        if self.nics.iter().any(|n| n.vlan == Some(4095)) {
             return Err(SpecError::Vlan);
         }
         for (i, n) in self.nics.iter().enumerate() {

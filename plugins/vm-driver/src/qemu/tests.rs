@@ -43,8 +43,8 @@ pub(super) struct Qemus {
     /// Slots out of use until the next boot, and whether a start in one
     /// leaves a QEMU there all the same.
     lost: Mutex<BTreeMap<u16, bool>>,
-    /// The guest stands still, since QMP's `stop`.
-    pub(super) paused: Mutex<bool>,
+    /// The slots whose guest stands still, since QMP's `stop`.
+    pub(super) paused: Mutex<BTreeSet<u16>>,
     /// How long a `stop` flushes before QEMU answers it.
     pub(super) flush: Mutex<Duration>,
     /// QEMU hangs up in place of its next answers to these commands.
@@ -84,12 +84,12 @@ fn serve_qmp(listener: OwnedFd, qemus: Arc<Qemus>, slot: u16, launcher: FakeLaun
                 let command = v["execute"].as_str().unwrap();
                 match command {
                     "stop" => {
-                        *qemus.paused.lock().unwrap() = true;
+                        qemus.paused.lock().unwrap().insert(slot);
                         let flush = *qemus.flush.lock().unwrap();
                         std::thread::sleep(flush);
                     }
                     "cont" if !qemus.hang_up.lock().unwrap().iter().any(|c| c == "cont") => {
-                        *qemus.paused.lock().unwrap() = false;
+                        qemus.paused.lock().unwrap().remove(&slot);
                     }
                     _ => {}
                 }
@@ -102,7 +102,7 @@ fn serve_qmp(listener: OwnedFd, qemus: Arc<Qemus>, slot: u16, launcher: FakeLaun
                 }
                 let reply = match command {
                     "query-status" => {
-                        let paused = *qemus.paused.lock().unwrap();
+                        let paused = qemus.paused.lock().unwrap().contains(&slot);
                         let status = if paused { "paused" } else { "running" };
                         serde_json::json!({"return": {"status": status, "running": !paused}, "id": id})
                     }
@@ -210,6 +210,15 @@ pub(super) struct FakeVolumes {
     /// The highest epoch seen: lower ones are refused, as storage-local
     /// refuses them.
     fence: Mutex<u64>,
+    /// What was asked for copies, in order: `ready` or `clone`, and the VM with
+    /// its epoch.
+    pub(super) copied: Mutex<Vec<String>>,
+    /// What is refused of that, and why.
+    pub(super) no: Mutex<Option<(String, Refusal)>>,
+    /// Called at each clone.
+    pub(super) at_clone: Mutex<Option<Box<dyn Fn() + Send>>>,
+    /// The VMs that have to stand still for want of room.
+    pub(super) low: Mutex<Vec<VmId>>,
 }
 
 fn null() -> OwnedFd {
@@ -217,6 +226,13 @@ fn null() -> OwnedFd {
 }
 
 impl FakeVolumes {
+    fn copy(&self, what: &str, part: &Clones) -> Option<Refusal> {
+        let asked = format!("{what} {}@{}", part.vm, part.epoch);
+        let no = self.no.lock().unwrap().clone();
+        self.copied.lock().unwrap().push(asked.clone());
+        no.filter(|(of, _)| asked.starts_with(of))
+            .map(|(_, why)| why)
+    }
     fn check(&self, epoch: u64) -> Result<()> {
         let mut fence = self.fence.lock().unwrap();
         if epoch < *fence {
@@ -252,6 +268,22 @@ impl Volumes for FakeVolumes {
         }
         self.open.lock().unwrap().remove(vm.as_str());
         Ok(Verdict::Done)
+    }
+    async fn epoch(&self, vm: &VmId) -> Result<u64> {
+        let open = self.open.lock().unwrap().contains_key(vm.as_str());
+        Ok(if open { *self.fence.lock().unwrap() } else { 0 })
+    }
+    async fn ready(&self, part: &Clones) -> Result<Option<Refusal>> {
+        Ok(self.copy("ready", part))
+    }
+    async fn clone_ready(&self, part: &Clones) -> Result<Option<Refusal>> {
+        if let Some(at) = &*self.at_clone.lock().unwrap() {
+            at();
+        }
+        Ok(self.copy("clone", part))
+    }
+    async fn standing(&self) -> Result<Vec<VmId>> {
+        Ok(self.low.lock().unwrap().clone())
     }
     async fn open_vms(&self) -> Result<Vec<VmId>> {
         Ok(self
@@ -289,7 +321,7 @@ pub(super) fn spec() -> VmSpec {
         }],
         nics: vec![Nic {
             mac: Mac::new([0x52, 0x54, 0, 0, 0, 1]).unwrap(),
-            vlan: 120,
+            vlan: Some(120),
         }],
         firmware: nl_vm_qemu::Firmware::Uefi {
             vars: "web-1-vars".into(),
@@ -298,6 +330,7 @@ pub(super) fn spec() -> VmSpec {
             user: "nl".into(),
             ssh_keys: vec![],
             host_name: "web-1".into(),
+            instance: None,
             networks: vec![Addressing::Dhcp],
         }),
         app: None,

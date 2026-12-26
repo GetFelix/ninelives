@@ -31,7 +31,8 @@ pub const MAX_CLONES: usize = 9;
 /// One VM's part of a copy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Part {
-    /// The VM whose volumes are cloned, and its claim's epoch.
+    /// The VM whose volumes are cloned, and the epoch it has them open at. 0
+    /// is a VM that doesn't run and has none open, so nobody holds them.
     pub vm: VolumeId,
     pub epoch: u64,
     /// The VM that the clones are for.
@@ -61,6 +62,9 @@ impl Store {
             ends: part.ends,
             volumes: Vec::with_capacity(part.volumes.len()),
         };
+        if self.looked.is_none_or(|at| at.elapsed() >= tries::STALE) {
+            return Err(StepError::Unwatched);
+        }
         let mut lengths = Vec::with_capacity(part.volumes.len());
         for (from, to) in &part.volumes {
             let (r, fd) = self.source(part, from)?;
@@ -100,6 +104,8 @@ impl Store {
             self.write_record(to, &record)?;
         }
         fsync(&self.volumes)?;
+        // No look can be made meanwhile, however long the disk took.
+        self.looked = Some(Instant::now());
         Ok(())
     }
 
@@ -131,6 +137,7 @@ impl Store {
     /// look again at once.
     pub fn look(&mut self, now: u64) -> Result<Verdict, StepError> {
         if !self.any_try {
+            self.looked = Some(Instant::now());
             return Ok(Verdict::default());
         }
         let there = self.tries(|_, fd| crate::sys::pieces(&fd))?;
@@ -160,12 +167,38 @@ impl Store {
             low.extend(still);
         }
         self.low = low;
+        if failed.is_none() {
+            self.looked = Some(Instant::now());
+        }
         failed.map_or(Ok(verdict), Err)
     }
 
     /// The copies that the last [`Self::look`] wants to stand still.
     pub fn low(&self) -> &[VolumeId] {
         &self.low
+    }
+
+    /// The VMs that have those copies' volumes, in order.
+    pub fn standing(&self) -> Result<Vec<VolumeId>, StepError> {
+        let mut vms = Vec::new();
+        if self.low.is_empty() {
+            return Ok(vms);
+        }
+        for name in Self::names(&self.state)? {
+            let Ok(id) = VolumeId::new(&name) else {
+                continue;
+            };
+            let Ok(Some(r)) = self.read_record(&id) else {
+                continue;
+            };
+            let low = r.of_try.is_some_and(|of| self.low.contains(&of.copy));
+            if let Some(vm) = r.owner.filter(|_| low && !r.deleted) {
+                vms.push(vm);
+            }
+        }
+        vms.sort();
+        vms.dedup();
+        Ok(vms)
     }
 
     /// A volume that `part` may clone, and its file.
@@ -175,8 +208,11 @@ impl Store {
         if r.owner.as_ref() != Some(&part.vm) {
             return Err(StepError::Owner);
         }
-        if part.epoch < r.attach {
-            return Err(StepError::Fenced { held: r.attach });
+        match part.epoch {
+            0 if r.attached => return Err(StepError::InUse),
+            0 => {}
+            epoch if epoch < r.attach => return Err(StepError::Fenced { held: r.attach }),
+            _ => {}
         }
         if r.of_try.is_some() {
             return Err(StepError::OfTry);

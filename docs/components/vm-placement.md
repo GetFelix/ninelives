@@ -66,13 +66,28 @@ when that changes:
 | vm-qemu | `{"incarnation": "<32 hex digits>", "vcpus": 16, "memory_mib": 60000, "labels": ["ssd"]}`: what VMs may have, the machine's own share taken out |
 | storage-local | `{"incarnation": "<32 hex digits>", "pool_bytes": 1000000000000}` |
 
-Before that nothing it says is taken. A machine that was installed anew has
+Before that nothing it says is taken, and no VM is placed there. A machine that was installed anew has
 another incarnation, and from its first word the one before it isn't heard.
 
 Of a VM or volume an event counts only if that is placed on that machine. So a
 machine that is broken into says nothing of what runs on the others. Per resource
 only the event with the highest claim epoch counts, and the latest of those,
 since a driver that has just lost a resource can still publish one.
+
+The stream is in `system`, where the controller runs, and that is all a driver
+writes there. It holds its claims and its observed entries in the namespace that
+its machine's felixd agent is a node of. So a driver has three rights in `system`:
+
+| Right | On |
+|---|---|
+| `cache.read` | `views`, the plugin's keys in this controller's view `desired` |
+| `stream.subscribe` | `wl.vm-placement.out`, where a driver checks each entry of the view before it acts on it |
+| `stream.publish` | `obs.<plugin>` |
+
+These take the place of the reports that 0019 has each machine write outside
+`system` and a core service, `nl-gather`, copy in with the machine's name. The
+broker now puts the publisher's name on each record itself, which says the same
+with no service between.
 
 The request bodies are in the table in
 [plan-request-shapes](https://github.com/GetFelix/ninelives/issues/504)
@@ -87,9 +102,8 @@ guest's addresses, is never in a body.
 ## Outputs
 
 `desired` is the workload's view: felixd keeps its latest record of each key where
-a driver on each machine reads it. A driver is given that right with
-`felixd init --grant-driver <plugin>=vm-placement`. Other workloads can read `out`
-and nothing else of it.
+a driver on each machine reads it, with the rights [above](#a-machines-drivers).
+Other workloads can read `out` and nothing else of it.
 
 | Output | Key | Value |
 |---|---|---|
@@ -219,10 +233,10 @@ between (`if`), come next.
 - **Admission.** felixd's own lets no workload read its decisions and knows no
   request about a VM. NineLives' own ([#504](https://github.com/GetFelix/ninelives/issues/504))
   does both, and waits for a felixd release with typed requests.
-- **The drivers' side.** The two drivers are built on a felixd from before one
-  stream per plugin and a controller's view. They have to move, take a principal
-  each (the issuer gives a machine none for them yet), and say what their machine
-  has.
+- **The drivers on a machine.** Both read the controller's view and say what their
+  machine has ([`driver-host`](../../plugins/driver-host/)). They aren't services in
+  an image yet, the issuer gives a machine no principal for them, and nothing
+  writes their three rights in `system`.
 - **Quotas.** Admission will count each person's volumes
   ([volumes-and-networks.md](volumes-and-networks.md#who-may-do-what)). Until then
   whoever may make volumes can make so many that the controller's snapshot no

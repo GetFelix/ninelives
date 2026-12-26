@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
 
+use std::path::PathBuf;
 use std::sync::Mutex as StdMutex;
 
 use felixd_driver::actions::Intent;
@@ -45,6 +46,9 @@ impl HostPlugin for Listed {
     fn name(&self) -> &str {
         "vm-qemu"
     }
+    async fn has(&self) -> Result<Has> {
+        Ok([("vcpus".to_owned(), 8.into())].into_iter().collect())
+    }
     fn list(&self, value: &[u8]) -> Result<BTreeSet<String>> {
         let text = std::str::from_utf8(value)?;
         Ok(text
@@ -81,7 +85,7 @@ fn keys() {
     let keys: Vec<String> = placed_keys(&Listed, &set).unwrap().into_iter().collect();
     assert_eq!(keys, ["vm-qemu.vm.vm-a", "vm-qemu.vm.vm-b"]);
     assert!(
-        placed_keys(&Listed, &desired::Desired::Deleted)
+        placed_keys(&Listed, &desired::Desired::Deleted { version: None })
             .unwrap()
             .is_empty()
     );
@@ -131,6 +135,10 @@ fn running_vms_with_a_task_or_listed_get_none() {
     let _ = roster.started("vm-qemu.vm.db", false);
     let orders = roster.running([KEY, "vm-qemu.vm.db", "vm-qemu.vm.old"].map(String::from));
     assert_eq!(orders, [("vm-qemu.vm.old".to_owned(), false)]);
+    // Neither's steps are settled for it, the one with a task off the list
+    // included.
+    assert!(roster.has(KEY) && roster.has("vm-qemu.vm.db"));
+    assert!(!roster.has("vm-qemu.vm.old"));
 }
 
 fn named(names: &[&str]) -> BTreeSet<String> {
@@ -194,26 +202,121 @@ fn the_list_version_is_kept_and_only_raised() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-struct Lagging(StdMutex<Option<(u64, Vec<u8>)>>);
+struct Lagging(StdMutex<Found>);
 
 impl desired::Source for Lagging {
-    async fn get(&self, _: &str) -> Result<Option<(u64, Vec<u8>)>> {
+    async fn get(&self, _: &str) -> Result<Found> {
         Ok(self.0.lock().unwrap().clone())
     }
 }
 
 #[tokio::test]
 async fn a_second_read_counts_only_at_no_lower_version() {
-    let source = Lagging(StdMutex::new(Some((4, b"db".to_vec()))));
+    let source = Lagging(StdMutex::new(Found::Set {
+        version: 4,
+        value: b"db".to_vec(),
+    }));
     assert_eq!(read_again(&Listed, &source, "k", 5, false).await, None);
     assert_eq!(
         read_again(&Listed, &source, "k", 4, false).await,
         Some(named(&["db"]))
     );
-    *source.0.lock().unwrap() = None;
+    // A view's delete has a version of its own, and one with nothing for the
+    // key yet, or whose stream is behind it, says nothing.
+    *source.0.lock().unwrap() = Found::Deleted { version: 4 };
+    assert_eq!(read_again(&Listed, &source, "k", 5, true).await, None);
+    assert_eq!(
+        read_again(&Listed, &source, "k", 4, false).await,
+        Some(named(&[]))
+    );
+    *source.0.lock().unwrap() = Found::NotYet;
+    assert_eq!(read_again(&Listed, &source, "k", 4, true).await, None);
+    *source.0.lock().unwrap() = Found::Absent;
     assert_eq!(read_again(&Listed, &source, "k", 4, false).await, None);
     assert_eq!(
         read_again(&Listed, &source, "k", 4, true).await,
         Some(named(&[]))
     );
+}
+
+/// A plugin's machine, whose room can change or be unknown.
+struct Room(StdMutex<Option<u32>>);
+
+/// The events published, by resource, and whether the next one fails.
+#[derive(Default)]
+struct Told {
+    events: StdMutex<Vec<(String, Event)>>,
+    down: StdMutex<bool>,
+}
+
+impl Events for Told {
+    async fn publish(&self, resource: &str, payload: Vec<u8>) -> Result<u64> {
+        anyhow::ensure!(!*self.down.lock().unwrap(), "no broker");
+        let event = Event::decode(&payload)?;
+        let mut events = self.events.lock().unwrap();
+        events.push((resource.to_owned(), event));
+        Ok(events.len() as u64)
+    }
+}
+
+#[tokio::test]
+async fn what_the_machine_has_is_said_once_and_again_when_it_changes() {
+    let config = Config {
+        host: "node-3".to_owned(),
+        owner: "driver-1".to_owned(),
+        incarnation: "0123456789abcdef0123456789abcdef".to_owned(),
+        tenant: "t".to_owned(),
+        namespace: "n".to_owned(),
+        control: SYSTEM.to_owned(),
+        place: placement(),
+        timing: LeaseTiming {
+            ttl: Duration::from_secs(15),
+        },
+        state: PathBuf::new(),
+    };
+    let (room, told, mut said) = (Room(StdMutex::new(Some(8))), Told::default(), None);
+    let has = || async {
+        let vcpus = room.0.lock().unwrap().context("not known")?;
+        Ok(Has::from_iter([("vcpus".to_owned(), vcpus.into())]))
+    };
+    say(has().await, &config, "vm-qemu", 5, &told, &mut said)
+        .await
+        .unwrap();
+    say(has().await, &config, "vm-qemu", 5, &told, &mut said)
+        .await
+        .unwrap();
+    let one = told.events.lock().unwrap().clone();
+    assert_eq!(one.len(), 1);
+    assert_eq!(one[0].0, "vm-qemu.host.node-3");
+    assert_eq!(one[0].1.resource, "vm-qemu.host.node-3");
+    let observed = &one[0].1.observed;
+    assert_eq!((observed.epoch, observed.host.as_str()), (5, "node-3"));
+    assert_eq!(
+        observed.status,
+        serde_json::json!({"incarnation": "0123456789abcdef0123456789abcdef", "vcpus": 8})
+    );
+    // One that didn't reach the stream is said again.
+    *room.0.lock().unwrap() = Some(16);
+    *told.down.lock().unwrap() = true;
+    assert!(
+        say(has().await, &config, "vm-qemu", 5, &told, &mut said)
+            .await
+            .is_err()
+    );
+    *told.down.lock().unwrap() = false;
+    say(has().await, &config, "vm-qemu", 5, &told, &mut said)
+        .await
+        .unwrap();
+    assert_eq!(
+        told.events.lock().unwrap()[1].1.observed.status["vcpus"],
+        16
+    );
+    // A machine that can't say it now says nothing.
+    *room.0.lock().unwrap() = None;
+    assert!(
+        say(has().await, &config, "vm-qemu", 5, &told, &mut said)
+            .await
+            .is_err()
+    );
+    assert_eq!(told.events.lock().unwrap().len(), 2);
 }

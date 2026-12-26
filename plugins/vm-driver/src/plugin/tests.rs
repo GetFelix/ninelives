@@ -18,6 +18,12 @@ use super::*;
 
 const VM: &str = "vm-qemu.vm.vm-1";
 
+pub(crate) fn machine() -> Machine {
+    let labels = ["ssd".to_owned()].into();
+    let keep = crate::machine::Keep::default();
+    Machine::new(8, "MemTotal: 8388608 kB\n", None, keep, labels).unwrap()
+}
+
 fn spec_json(power: &str, vcpus: u16) -> Vec<u8> {
     format!(
         r#"{{"format":1,"power":"{power}","spec":{{"vcpus":{vcpus},"memory_mib":256,"vars":"web-1-vars","disks":[{{"volume":"web-1-boot","serial":"boot","boot":true}}]}}}}"#
@@ -82,7 +88,11 @@ fn decisions() {
     );
     // Deleted while still listed: stopped, but the claim stays.
     assert_eq!(
-        d(Some(desired::Desired::Deleted), Qemu::Absent, true),
+        d(
+            Some(desired::Desired::Deleted { version: None }),
+            Qemu::Absent,
+            true
+        ),
         Next::Wait
     );
     // A timed wait: QEMU stopping since 500, at 1000, grace 120 s.
@@ -313,8 +323,11 @@ struct Source(Arc<StdMutex<Option<Versioned>>>);
 type Versioned = (u64, Vec<u8>);
 
 impl desired::Source for Source {
-    async fn get(&self, _: &str) -> Result<Option<Versioned>> {
-        Ok(self.0.lock().unwrap().clone())
+    async fn get(&self, _: &str) -> Result<desired::Found> {
+        let held = self.0.lock().unwrap().clone();
+        Ok(held.map_or(desired::Found::Absent, |(version, value)| {
+            desired::Found::Set { version, value }
+        }))
     }
 }
 
@@ -347,7 +360,7 @@ async fn resource(
 async fn a_vm_starts_reports_and_stops_through_the_loop() {
     let stream = Stream::default();
     let cell = Cell::default();
-    let plugin = Arc::new(VmPlugin::new(FakeHost::default()));
+    let plugin = Arc::new(VmPlugin::new(FakeHost::default(), machine()));
     let state = watch::channel(State::Held).0;
     let source = Source::default();
     *source.0.lock().unwrap() = Some((3, spec_json("on", 2)));
@@ -415,7 +428,7 @@ async fn a_vm_starts_reports_and_stops_through_the_loop() {
 async fn in_doubt_nothing_is_taken() {
     let stream = Stream::default();
     let cell = Cell::default();
-    let plugin = Arc::new(VmPlugin::new(FakeHost::default()));
+    let plugin = Arc::new(VmPlugin::new(FakeHost::default(), machine()));
     *plugin.host.qemu.lock().unwrap() = Some(Qemu::Running { version: 3 });
     let state = watch::channel(State::InDoubt).0;
     let mut vm = resource(&stream, &cell, &Source::default(), &plugin, &state).await;
@@ -427,7 +440,7 @@ async fn in_doubt_nothing_is_taken() {
 
 #[tokio::test]
 async fn a_start_or_an_open_needs_the_entry_at_its_version() {
-    let plugin = VmPlugin::new(FakeHost::default());
+    let plugin = VmPlugin::new(FakeHost::default(), machine());
     let key = Intent {
         resource: VM.to_owned(),
         epoch: 1,
@@ -481,7 +494,7 @@ async fn a_start_or_an_open_needs_the_entry_at_its_version() {
 async fn a_deleted_entry_stops_the_vm_only_once_read_again() {
     let stream = Stream::default();
     let cell = Cell::default();
-    let plugin = Arc::new(VmPlugin::new(FakeHost::default()));
+    let plugin = Arc::new(VmPlugin::new(FakeHost::default(), machine()));
     *plugin.host.qemu.lock().unwrap() = Some(Qemu::Running { version: 3 });
     let state = watch::channel(State::Held).0;
     // The second read finds the entry still there: a cache behind said it
@@ -489,7 +502,7 @@ async fn a_deleted_entry_stops_the_vm_only_once_read_again() {
     let source = Source::default();
     *source.0.lock().unwrap() = Some((3, spec_json("on", 1)));
     let mut vm = resource(&stream, &cell, &source, &plugin, &state).await;
-    vm.desired = Some(desired::Desired::Deleted);
+    vm.desired = Some(desired::Desired::Deleted { version: None });
     assert!(matches!(vm.round().await.unwrap(), Round::Waited(_)));
     assert!(plugin.host.calls.lock().unwrap().is_empty());
 }

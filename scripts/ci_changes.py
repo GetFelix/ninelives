@@ -80,7 +80,7 @@ CRATES = {
     "web": re.compile(r"^(web/|join/|scripts/web_certs_test\.sh$)"),
     "vm_qemu": re.compile(r"^plugins/vm-qemu/"),
     "security_relay": re.compile(r"^(security-relay/|issuer/|join/)"),
-    "vm_driver": re.compile(r"^plugins/(vm-driver|vm-qemu|storage-local|vm-images|net-bridge|driver-host|vm-console)/"),
+    "vm_driver": re.compile(r"^plugins/(vm-driver|vm-qemu|vm-placement|storage-local|storage-local-driver|vm-images|net-bridge|driver-host|vm-console)/"),
     "driver_host": re.compile(r"^plugins/driver-host/"),
     "storage_local_driver": re.compile(r"^plugins/(storage-local|storage-local-driver|driver-host|vm-images)/"),
     "vm_placement": re.compile(r"^plugins/(vm-placement|vm-qemu)/"),

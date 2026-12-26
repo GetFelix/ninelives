@@ -1,8 +1,8 @@
 #![allow(clippy::unwrap_used)]
 
 use super::*;
-use crate::blocks::BLOCK;
 use crate::parts::PART;
+use crate::present::BLOCK;
 
 #[test]
 fn base64_reads_back_and_only_canonical() {

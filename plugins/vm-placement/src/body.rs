@@ -52,7 +52,8 @@ pub struct DiskAsk {
     /// The new volume's name; [`default_name`] when left out.
     #[serde(default)]
     pub name: Option<String>,
-    /// A NineLives image to fill a new volume from (#328), as `namespace/id`.
+    /// A NineLives image to fill a new volume from (#328), as `namespace/name`,
+    /// or `namespace/id`.
     #[serde(default)]
     pub image: Option<String>,
     /// What the guest sees, `/dev/disk/by-id/virtio-<serial>`: 1 to 20 of
@@ -178,16 +179,19 @@ pub struct CopiedAsk {
     pub memory_mib: Option<u32>,
 }
 
-/// How a stop is asked for. The first driver powers down and kills after
-/// its own limit whatever this says; it is kept for the one that reads it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+/// How a stop is asked for: the power button, then a kill after
+/// `within_s` (the driver's own 120 s without it), or the plug at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "snake_case")]
 pub enum How {
     Clean,
     Forced,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+/// The longest a stop may give a guest: an hour, as vm-qemu reads it.
+pub const MAX_STOP_S: u32 = 3600;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct StopAsk {
     pub how: How,
@@ -247,7 +251,21 @@ pub fn copy(value: &serde_json::Value) -> Result<CopyAsk, BodyError> {
 }
 
 pub fn stop(value: &serde_json::Value) -> Result<StopAsk, BodyError> {
-    parse(value)
+    let ask: StopAsk = parse(value)?;
+    if ask.within_s.is_some_and(|w| w > MAX_STOP_S) {
+        return Err(BodyError::Limit("within_s is over 3600"));
+    }
+    Ok(ask)
+}
+
+impl StopAsk {
+    /// Whether the driver needs to be told: a forced stop or a time of its
+    /// own. Anything else is the default, which an entry leaves out, so a
+    /// driver from before stops were told reads it as it did.
+    #[must_use]
+    pub fn told(self) -> bool {
+        self.how == How::Forced || self.within_s.is_some()
+    }
 }
 
 pub fn delete(value: &serde_json::Value) -> Result<DeleteAsk, BodyError> {
@@ -263,7 +281,7 @@ pub fn volume(value: &serde_json::Value) -> Result<VolumeAsk, BodyError> {
     let ask: VolumeAsk = parse(value)?;
     size_ok(ask.size_gib)?;
     if ask.image.as_deref().is_some_and(|i| !image_ok(i)) {
-        return Err(BodyError::Limit("image is not namespace/id"));
+        return Err(BodyError::Limit("image is not namespace/name"));
     }
     if !(1..=2).contains(&ask.copies) {
         return Err(BodyError::Limit("copies is not 1 or 2"));
@@ -324,9 +342,13 @@ pub fn serial_ok(s: &str) -> bool {
     !s.is_empty() && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
+/// An image as `namespace/name` or `namespace/id`. A name is 1 to 64 of `a-z`,
+/// `0-9`, `-` and `.` (vm-images.md), as an id is.
 fn image_ok(i: &str) -> bool {
-    i.split_once('/')
-        .is_some_and(|(n, id)| name_ok(n) && name_ok(id))
+    let of = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'.');
+    i.split_once('/').is_some_and(|(n, name)| {
+        name_ok(n) && (1..=64).contains(&name.len()) && name.bytes().all(of)
+    })
 }
 
 fn size_ok(gib: u32) -> Result<(), BodyError> {
@@ -405,7 +427,7 @@ impl VmAsk {
                 }
             }
             if d.image.as_deref().is_some_and(|i| !image_ok(i)) {
-                return Err(BodyError::Limit("a disk's image is not namespace/id"));
+                return Err(BodyError::Limit("a disk's image is not namespace/name"));
             }
             if d.serial.as_deref().is_some_and(|s| !serial_ok(s)) {
                 return Err(BodyError::Limit(

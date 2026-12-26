@@ -159,8 +159,8 @@ fn what_is_asked() {
     assert!(got.options.notes && !got.json);
     assert_eq!(ask("vm import - --dry-run").unwrap().options.id, None);
     for (line, says) in [
-        ("vm", "give fx vm import"),
-        ("vm list", "give fx vm import"),
+        ("vm", "or fx vm import <file> --dry-run"),
+        ("vm list", "or fx vm import <file> --dry-run"),
         ("vm import --dry-run", "give the backup"),
         ("vm import a b --dry-run", "give one backup"),
         ("vm import a", "isn't built yet"),

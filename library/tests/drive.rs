@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use nl_library::app::{Act, Apps, State};
-use nl_library::drive::{Ask, Drive, Event, WAIT};
+use nl_library::drive::{Ask, Drive, Event, LOOK, Look, PATIENCE, RETRY, WAIT, Wish};
 use nl_library::request::Item;
 use serde_json::{Value, json};
 
@@ -42,8 +42,16 @@ struct World {
     drive: Drive,
     now: u64,
     at: u64,
-    /// What `apps` asked for and admission has not seen.
+    /// What `apps` asked for and admission has not seen, and the looks that
+    /// nobody has taken.
     asks: Vec<Ask>,
+    looks: Vec<Look>,
+    /// The state each update was told to be in, one after the other.
+    told: Vec<String>,
+    /// How asks go wrong, one after the other. None is as [`Lost::Not`].
+    lost: Vec<Lost>,
+    /// The programs that were seen to be healthy.
+    seen: BTreeSet<String>,
     /// What was done, in order.
     did: Vec<String>,
     /// The programs that change to something that is never healthy, the VMs
@@ -54,6 +62,21 @@ struct World {
     /// The steps admission refuses for a reason of its own.
     refuses: BTreeSet<&'static str>,
     disk: Disk,
+}
+
+/// What becomes of one ask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lost {
+    /// Nothing: the answer comes before the decision.
+    Not,
+    /// Nothing, but the decision comes first.
+    Late,
+    /// It never got to the log.
+    Ask,
+    /// It did, and nobody knows. The decision comes.
+    Answer,
+    /// It did, and nobody knows. The decision comes after the next ask.
+    Both,
 }
 
 /// The VM's disk, which somebody writes to whenever it runs and works: on its
@@ -73,6 +96,10 @@ fn world() -> World {
         now: 1_000,
         at: 0,
         asks: Vec::new(),
+        looks: Vec::new(),
+        told: Vec::new(),
+        lost: Vec::new(),
+        seen: BTreeSet::new(),
         did: Vec::new(),
         ill: BTreeSet::new(),
         turns: BTreeSet::new(),
@@ -112,25 +139,56 @@ impl Disk {
 
 impl World {
     fn tell(&mut self, event: &Event) {
-        self.now += 1_000;
+        self.now += 100;
         if self.disk.runs && self.disk.works {
             self.disk.writes += 1;
         }
-        let asks = self.drive.step(self.now, event);
-        self.asks.extend(asks);
+        // Nothing is lost by a snapshot at any point.
+        let kept = serde_json::from_str(&self.drive.write()).unwrap();
+        assert_eq!(Drive::read(kept).as_ref(), Ok(&self.drive));
+        let moved = self.drive.step(self.now, event);
+        for wish in moved.wishes {
+            match wish {
+                Wish::Ask(ask) => self.asks.push(ask),
+                Wish::Look(look) => self.looks.push(look),
+            }
+        }
+        for (key, told) in moved.told {
+            assert_eq!(key, "r");
+            self.told.push(told["state"].as_str().unwrap().to_owned());
+        }
+        // The alarm is never for a time that has been, or it would never stop.
+        assert!(self.drive.wake().is_none_or(|wake| wake > self.now));
     }
 
     /// One request: admission decides it, the machines act, `apps` hears.
     fn request(&mut self, by: &str, kind: &str, body: &Value) {
         self.at += 1;
-        let at = self.at;
+        self.decide(self.at, by, kind, body);
+    }
+
+    fn decide(&mut self, at: u64, by: &str, kind: &str, body: &Value) {
         let kind = format!("ninelives:app/{kind}@1");
-        let acts = self.admission.take(at, by, &kind, "r", body);
         let shown = |name: &str| {
             let does = body["do"].as_str().unwrap_or("start");
             format!("{does} {name}")
         };
-        let acts = acts.unwrap_or_else(|refused| panic!("{body}: {refused:?}"));
+        let step = shown(body["program"].as_str().unwrap_or_default());
+        let acts = match self.refuses.contains(step.trim()) {
+            true => Err("over_limit".to_owned()),
+            false => {
+                let taken = self.admission.take(at, by, &kind, "r", body);
+                taken.map_err(|refused| refused.reason.to_owned())
+            }
+        };
+        let acts = match acts {
+            Ok(acts) => acts,
+            Err(why) => {
+                let key = "r".to_owned();
+                self.tell(&Event::Refused { at, key, why });
+                return;
+            }
+        };
         let accepted = Event::Accepted {
             at,
             by: by.to_owned(),
@@ -144,13 +202,6 @@ impl World {
             match act {
                 Act::Run(item) | Act::Restore(item) | Act::Stop(item) => {
                     self.did.push(shown(item.name()));
-                    let ill = self.ill.contains(item.name());
-                    if body["do"] == "change" && !ill {
-                        self.health(item.name(), at, true);
-                        if self.turns.contains(item.name()) {
-                            self.health(item.name(), at, false);
-                        }
-                    }
                 }
                 Act::BackUp(name) => {
                     self.did.push(shown(&name));
@@ -161,35 +212,62 @@ impl World {
         }
     }
 
-    fn health(&mut self, program: &str, under: u64, healthy: bool) {
-        self.disk.works |= healthy && program == "r-db";
-        self.tell(&Event::Health {
-            program: program.to_owned(),
-            under,
-            healthy,
+    /// The service takes the look `look`.
+    fn look(&mut self, look: &Look) {
+        let found = look.programs.keys().map(|name| {
+            let ill = self.ill.contains(name.as_str())
+                || self.turns.contains(name.as_str()) && !self.seen.insert(name.clone());
+            (name.clone(), ill.then(|| "it is ill".to_owned()))
         });
+        let found: BTreeMap<_, _> = found.collect();
+        // The VM's ports open once it is healthy.
+        self.disk.works |= found.get("r-db") == Some(&None);
+        let found = Some(found);
+        self.tell(&Event::Looked { n: look.n, found });
     }
 
-    /// Runs until `apps` has nothing left to ask, letting time go by.
+    /// Runs until `apps` has nothing left to do, letting time go by as its alarm
+    /// says.
     fn run(&mut self) {
-        for _ in 0..50 {
+        let mut later: Vec<(u64, Value)> = Vec::new();
+        for _ in 0..300 {
             while !self.asks.is_empty() {
                 let ask = self.asks.remove(0);
-                let step = format!(
-                    "{} {}",
-                    ask.body["do"].as_str().unwrap(),
-                    ask.body["program"].as_str().unwrap_or_default()
-                );
-                if self.refuses.contains(step.trim()) {
-                    let why = "over_limit".to_owned();
-                    self.tell(&Event::Refused { ask, why });
-                } else {
-                    self.request("apps", "step", &ask.body);
+                let lost = self.lost.pop().unwrap_or(Lost::Not);
+                self.at += u64::from(lost != Lost::Ask);
+                let at = self.at;
+                let known = matches!(lost, Lost::Not | Lost::Late).then_some(at);
+                let asked = Event::Asked {
+                    n: ask.n,
+                    at: known,
+                };
+                let before = std::mem::take(&mut later);
+                if lost != Lost::Late {
+                    self.tell(&asked);
+                }
+                for (at, body) in before {
+                    self.decide(at, "apps", "step", &body);
+                }
+                match lost {
+                    Lost::Ask => {}
+                    Lost::Both => later.push((at, ask.body)),
+                    _ => self.decide(at, "apps", "step", &ask.body),
+                }
+                if lost == Lost::Late {
+                    self.tell(&asked);
                 }
             }
-            self.now += WAIT / 4;
+            while !self.looks.is_empty() {
+                let look = self.looks.remove(0);
+                self.look(&look);
+            }
+            let Some(wake) = self.drive.wake() else {
+                break;
+            };
+            self.now = wake;
             self.tell(&Event::Time);
         }
+        assert_eq!(self.drive.wake(), None);
         assert_eq!(self.drive.apps(), &self.admission);
     }
 
@@ -354,27 +432,141 @@ fn a_stop_ends_an_update_at_any_step() {
     }
 }
 
-/// What a program did before the change does not make the change good.
+/// The looks go on for as long as somebody may still get well, and what they
+/// find is told once.
 #[test]
-fn an_old_report_of_health_does_not_count() {
+fn a_program_has_ten_minutes_to_get_well() {
     let mut world = world();
-    world.ill.extend(["r-read", "r-db", "r-mail"]);
+    world.ill.insert("r-mail");
     world.request("ben", "update", &next());
-    for _ in 0..4 {
-        let ask = world.asks.remove(0);
+    while let Some(ask) = world.asks.first().cloned() {
+        world.asks.clear();
         world.request("apps", "step", &ask.body);
     }
-    let before = world.at - 3;
-    for program in ["r-read", "r-db", "r-mail"] {
-        // Not `World::health`: nobody can write to the VM for it.
-        world.tell(&Event::Health {
-            program: program.to_owned(),
-            under: before,
-            healthy: true,
-        });
+    let since = world.now;
+    let mut looks = 0;
+    while world.now < since + WAIT - LOOK {
+        world.now = world.drive.wake().unwrap();
+        world.tell(&Event::Time);
+        let look = world.looks.remove(0);
+        assert_eq!(look.key, "r");
+        assert_eq!(look.entry.version.0, 2);
+        let all: Vec<&str> = look.programs.keys().map(String::as_str).collect();
+        assert_eq!(all, ["r-db", "r-mail", "r-read"]);
+        world.look(&look);
+        looks += 1;
     }
-    assert_eq!(world.asks, []);
-    assert!(world.drive.failed("r").is_none());
+    assert!((58..=60).contains(&looks), "{looks}");
+    assert_eq!(world.drive.failed("r"), None);
+    // The last thing told is who is ill.
+    assert_eq!(world.told.last().unwrap(), "waiting");
+    let told = world.told.len();
+    world.ill.clear();
     world.run();
-    assert_eq!(world.versions(), are(&OLD));
+    assert_eq!(world.admission.get("r").unwrap().state, State::Running);
+    assert_eq!(world.versions()["r-mail"], 1);
+    assert_eq!(world.told[told..], ["waiting", "ending", "done"]);
+}
+
+/// `apps` was off for an hour, or nobody could look. That says nothing about the
+/// programs.
+#[test]
+fn nothing_goes_back_before_somebody_looked() {
+    let mut world = world();
+    world.request("ben", "update", &next());
+    while let Some(ask) = world.asks.first().cloned() {
+        world.asks.clear();
+        world.request("apps", "step", &ask.body);
+    }
+    world.now += 6 * WAIT;
+    world.tell(&Event::Time);
+    for n in 0..5 {
+        let look = world.looks.remove(0);
+        assert!(world.looks.is_empty());
+        let found = None;
+        world.tell(&Event::Looked { n: look.n, found });
+        assert_eq!(world.drive.failed("r"), None, "{n}");
+        assert!(world.looks.is_empty());
+        assert_eq!(world.drive.wake(), Some(world.now + RETRY));
+        world.now += RETRY;
+        world.tell(&Event::Time);
+    }
+    // One that is never answered is made again, and its answer is late.
+    let lost = world.looks.remove(0);
+    world.now += PATIENCE;
+    world.tell(&Event::Time);
+    let ill = |look: &Look| {
+        let all = look.programs.keys();
+        Some(all.map(|n| (n.clone(), Some("off".to_owned()))).collect())
+    };
+    let found = ill(&lost);
+    world.tell(&Event::Looked { n: lost.n, found });
+    assert_eq!(world.drive.failed("r"), None);
+    world.run();
+    assert_eq!(world.admission.get("r").unwrap().state, State::Running);
+}
+
+/// Each ask, one or two in a row, may be lost, or its answer. The same steps are
+/// done, each once.
+#[test]
+fn an_ask_that_is_lost_is_made_again_and_done_once() {
+    let all = [Lost::Not, Lost::Late, Lost::Ask, Lost::Answer, Lost::Both];
+    let mut well = world();
+    well.update();
+    let mut back = world();
+    back.ill.insert("r-read");
+    back.update();
+    assert!(back.did.contains(&"back r-read".to_owned()));
+    let mut runs = 0;
+    for first in all {
+        for second in all {
+            for after in 0..10 {
+                for ill in [false, true] {
+                    let mut world = world();
+                    world.ill.extend(ill.then_some("r-read"));
+                    world.lost = vec![second, first];
+                    world.lost.extend([Lost::Late; 10][..after].iter());
+                    let state = world.update().clone();
+                    let expected = if ill { &back } else { &well };
+                    let of = |w: &World| (w.did.clone(), w.versions());
+                    assert_eq!(of(&world), of(expected), "{first:?} {second:?} {after}");
+                    assert_eq!(state, expected.admission.get("r").unwrap().state);
+                    runs += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(runs, 500);
+}
+
+/// Refusals about the app that are anybody's change nothing, however many there
+/// are, and the one of the ask's own is found among them.
+#[test]
+fn another_persons_refusal_is_not_the_asks() {
+    let refused = |at: u64, why: &str| Event::Refused {
+        at,
+        key: "r".to_owned(),
+        why: why.to_owned(),
+    };
+    for own in [false, true] {
+        let mut world = world();
+        world.request("ben", "update", &next());
+        let ask = world.asks.remove(0);
+        for at in 100..160 {
+            world.tell(&refused(at, "exists"));
+        }
+        let at = if own { 130 } else { 160 };
+        let event = Event::Asked {
+            n: ask.n,
+            at: Some(at),
+        };
+        world.tell(&event);
+        assert_eq!(world.drive.failed("r"), own.then_some("exists"));
+        if !own {
+            world.tell(&refused(161, "exists"));
+            assert_eq!(world.drive.failed("r"), None);
+            world.tell(&refused(160, "over_limit"));
+            assert_eq!(world.drive.failed("r"), Some("over_limit"));
+        }
+    }
 }

@@ -27,8 +27,15 @@ pub fn capacity(len: usize) -> usize {
 /// Appends one block holding `der`.
 pub fn push(out: &mut Vec<u8>, label: &str, der: &[u8]) {
     boundary(out, "BEGIN", label);
+    base64(out, der);
+    boundary(out, "END", label);
+}
+
+/// Appends `bytes` in standard base64 with padding, 64 characters a line,
+/// every line ending in `\n`: a block's body.
+pub fn base64(out: &mut Vec<u8>, bytes: &[u8]) {
     let mut column = 0usize;
-    for chunk in der.chunks(3) {
+    for chunk in bytes.chunks(3) {
         let mut group = [0u8; 4];
         for (slot, byte) in group.iter_mut().skip(1).zip(chunk) {
             *slot = *byte;
@@ -61,7 +68,6 @@ pub fn push(out: &mut Vec<u8>, label: &str, der: &[u8]) {
     if column > 0 {
         out.push(b'\n');
     }
-    boundary(out, "END", label);
 }
 
 /// The DER of a file that holds exactly one block with `label`, written

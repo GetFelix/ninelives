@@ -2,7 +2,7 @@
 # reads and writes, and its snapshots. What a controller decides is in its own
 # crate under plugins/.
 [workspace]
-members = ["ipam", "replay", "shell", "tunnel", "vm-backup", "vm-placement"]
+members = ["apps", "images", "ipam", "replay", "shell", "tunnel", "vm-backup", "vm-placement"]
 resolver = "3"
 
 [workspace.package]
@@ -15,8 +15,10 @@ publish = false
 [workspace.dependencies]
 nl-controller-shell = { path = "shell" }
 nl-ipam = { path = "../../plugins/ipam" }
+nl-library = { path = "../../library" }
 nl-tunnel-list = { path = "../tunnel/list" }
 nl-vm-backup = { path = "../../plugins/vm-backup", default-features = false }
+nl-vm-images = { path = "../../plugins/vm-images", default-features = false, features = ["library"] }
 nl-vm-placement = { path = "../../plugins/vm-placement" }
 serde = { version = "1.0.230", default-features = false, features = ["std"] }
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }

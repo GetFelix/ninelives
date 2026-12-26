@@ -49,9 +49,10 @@ fn a_worker_join_ends_with_the_answer_saved() {
     };
     assert_eq!(issuer.sent[0], join.encode().unwrap().to_vec());
 
-    // One proof for each of the worker's two kinds, felixd's and the
-    // storage peer's, verifying over the exporter, the nonce and the token id.
-    assert_eq!(issuer.proof.len(), 2);
+    // One proof for each of the worker's kinds, verifying over the exporter,
+    // the nonce and the token id.
+    let proved: Vec<Kind> = issuer.proof.iter().map(|e| e.kind).collect();
+    assert_eq!(proved, kinds_for(Role::Worker));
     for e in &issuer.proof {
         let message = keys::proof_message(&EXPORTER, &NONCE, &TOKEN_ID, e.kind, &e.spki);
         let point = e.spki.strip_prefix(&SPKI_PREFIX).unwrap();
@@ -656,19 +657,30 @@ fn the_issuer_lines_are_the_config_s_and_only_the_listed_ones() {
             &config,
             &["FELIXD_NODE_ID", "NINELIVES_ISSUERS", "NINELIVES_ISSUER_NAME", "NINELIVES_ATTESTED"],
             true,
+            &[7; 16],
             None
         ),
         b"NINELIVES_ISSUERS=192.0.2.1:7443,[2001:db8::1]:7443\nNINELIVES_ISSUER_NAME=issuer.cluster.example\nNINELIVES_ATTESTED=1\n"
     );
     assert_eq!(
-        issuer_lines(&config, &["NINELIVES_ISSUER_NAME"], false, None),
+        issuer_lines(&config, &["NINELIVES_ISSUER_NAME"], false, &[7; 16], None),
         b"NINELIVES_ISSUER_NAME=issuer.cluster.example\n"
     );
     assert_eq!(
-        issuer_lines(&config, &["NINELIVES_ATTESTED"], false, None),
+        issuer_lines(&config, &["NINELIVES_ATTESTED"], false, &[7; 16], None),
         b"NINELIVES_ATTESTED=0\n"
     );
-    assert!(issuer_lines(&config, JOIN_ENV, true, None).is_empty());
+    assert_eq!(
+        issuer_lines(
+            &config,
+            &["NINELIVES_INCARNATION"],
+            false,
+            &[0x0f; 16],
+            None
+        ),
+        format!("NINELIVES_INCARNATION={}\n", "0f".repeat(16)).into_bytes()
+    );
+    assert!(issuer_lines(&config, JOIN_ENV, true, &[7; 16], None).is_empty());
     // The bootstrap token, in lowercase hex, last, and only where listed.
     let mut token = [0u8; 32];
     token[0] = 0xab;
@@ -679,13 +691,19 @@ fn the_issuer_lines_are_the_config_s_and_only_the_listed_ones() {
             &config,
             &["FELIX_BOOTSTRAP_TOKEN", "NINELIVES_ATTESTED"],
             false,
+            &[7; 16],
             Some(&token)
         ),
         format!("NINELIVES_ATTESTED=0\nFELIX_BOOTSTRAP_TOKEN={hex}\n").into_bytes()
     );
     assert!(
-        issuer_lines(&config, &["NINELIVES_ATTESTED"], false, Some(&token))
-            == b"NINELIVES_ATTESTED=0\n"
+        issuer_lines(
+            &config,
+            &["NINELIVES_ATTESTED"],
+            false,
+            &[7; 16],
+            Some(&token)
+        ) == b"NINELIVES_ATTESTED=0\n"
     );
 }
 

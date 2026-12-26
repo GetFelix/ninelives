@@ -12,6 +12,7 @@ enum Call {
     TpmDevice(tpm::Access),
     Volumes,
     PtpDevice(u32),
+    Device(devices::Give),
     EventLog(tpm::Holder),
     RunNode(&'static str),
     Cgroup(cgroups::Step),
@@ -22,6 +23,7 @@ enum Call {
     CtrlAltDelOff,
     SetHostname(String),
     LoopbackUp,
+    LanBridge,
     NoCoreDumps,
     RaiseNofile(u64),
     OpenWatchdog(u32),
@@ -49,6 +51,8 @@ struct Fake {
     fail_cad: bool,
     fail_hostname: bool,
     fail_loopback: bool,
+    /// What making `nll0` gives.
+    lan: Result<&'static str, Failure>,
     fail_core: bool,
     fail_nofile: bool,
     iocost: Result<iocost::Enabled, i32>,
@@ -66,6 +70,7 @@ struct Fake {
     failed_partitions: Vec<(&'static str, Failure)>,
     tpm_device: Result<tpm::Device, i32>,
     ptp_device: Result<ptp::Device, i32>,
+    device: Result<devices::Given, i32>,
     event_log: Result<tpm::Log, i32>,
     volumes: Result<volumes::Outcome, Failure>,
 }
@@ -84,6 +89,7 @@ impl Default for Fake {
             fail_cad: false,
             fail_hostname: false,
             fail_loopback: false,
+            lan: Ok("enp1s0"),
             fail_core: false,
             fail_nofile: false,
             iocost: Ok(iocost::Enabled::On),
@@ -97,6 +103,7 @@ impl Default for Fake {
             failed_partitions: Vec::new(),
             tpm_device: Ok(tpm::Device::Given),
             ptp_device: Ok(ptp::Device::Given),
+            device: Ok(devices::Given::Given),
             event_log: Ok(tpm::Log::Copied),
             volumes: Ok(volumes::Outcome::Absent),
         }
@@ -146,6 +153,10 @@ impl BootOps for Fake {
     fn volumes(&mut self, _dirs: &[volumes::Dir]) -> Result<volumes::Outcome, Failure> {
         self.calls.push(Call::Volumes);
         self.volumes
+    }
+    fn device(&mut self, give: devices::Give) -> Result<devices::Given, i32> {
+        self.calls.push(Call::Device(give));
+        self.device
     }
     fn ptp_device(&mut self, gid: u32) -> Result<ptp::Device, i32> {
         self.calls.push(Call::PtpDevice(gid));
@@ -197,6 +208,10 @@ impl BootOps for Fake {
     fn loopback_up(&mut self) -> Result<(), i32> {
         self.calls.push(Call::LoopbackUp);
         if self.fail_loopback { Err(19) } else { Ok(()) }
+    }
+    fn lan_bridge(&mut self) -> Result<String, Failure> {
+        self.calls.push(Call::LanBridge);
+        self.lan.map(str::to_owned)
     }
     fn no_core_dumps(&mut self) -> Result<(), i32> {
         self.calls.push(Call::NoCoreDumps);
@@ -852,6 +867,99 @@ fn the_host_name_and_loopback_come_after_the_configs_mounts() {
     let host = position(&fake.calls, &Call::SetHostname("ninelives".to_owned()));
     let lo = position(&fake.calls, &Call::LoopbackUp);
     assert!(tmp < host && host < lo);
+}
+
+/// The image's config on a machine that runs guests, some of them on the
+/// machines' own network.
+fn with_lan(lan: bool) -> &'static [u8] {
+    let mut text = format!(
+        "{}\n[guest]\nsubnets = [\"10.20.0.0/16\"]\nmachines = [\"10.77.0.0/20\"]\nlease_s = 600\n",
+        std::str::from_utf8(IMAGE_CONFIG).unwrap()
+    );
+    if lan {
+        text.push_str("\n[lan]\nguests = [\"10.77.12.0/22\"]\n");
+    }
+    Box::leak(text.into_bytes().into_boxed_slice())
+}
+
+#[test]
+fn nll0_is_made_after_loopback_and_before_the_launchers_and_says_its_port() {
+    let mut fake = Fake {
+        config: Ok(with_lan(true)),
+        ..Fake::default()
+    };
+    let planned = run(&mut fake);
+    assert_eq!(planned.emergency, None);
+    assert_eq!(planned.degraded, None);
+    let lo = position(&fake.calls, &Call::LoopbackUp);
+    let lan = position(&fake.calls, &Call::LanBridge);
+    let launcher = fake
+        .calls
+        .iter()
+        .position(|c| matches!(c, Call::Launcher(_)))
+        .unwrap();
+    assert!(lo < lan && lan < launcher);
+    assert!(fake.calls.contains(&Call::Record(Box::new(Record {
+        step: Some(lan::STEP),
+        action: Some("enp1s0"),
+        result: Some("made"),
+        ..Record::new(MachineState::Booting)
+    }))));
+}
+
+#[test]
+fn without_both_lan_and_guest_there_is_no_nll0() {
+    for config in [IMAGE_CONFIG, with_lan(false)] {
+        let mut fake = Fake {
+            config: Ok(config),
+            ..Fake::default()
+        };
+        run(&mut fake);
+        assert!(!fake.calls.contains(&Call::LanBridge));
+    }
+    // A core machine or an issuer of such a cluster has `[lan]` alone.
+    let text = format!(
+        "{}\n[lan]\nguests = [\"10.77.12.0/22\"]\n",
+        std::str::from_utf8(IMAGE_CONFIG).unwrap()
+    );
+    let mut fake = Fake {
+        config: Ok(Box::leak(text.into_bytes().into_boxed_slice())),
+        ..Fake::default()
+    };
+    assert_eq!(emergency(&mut fake), None);
+    assert!(!fake.calls.contains(&Call::LanBridge));
+}
+
+#[test]
+fn a_failed_nll0_is_degraded_and_boot_goes_on() {
+    let failure = Failure {
+        step: "lan bridge: no NIC",
+        errno: 19,
+    };
+    let mut fake = Fake {
+        config: Ok(with_lan(true)),
+        lan: Err(failure),
+        ..Fake::default()
+    };
+    let planned = run(&mut fake);
+    assert_eq!(planned.emergency, None);
+    assert_eq!(planned.degraded, Some(failure));
+    assert!(
+        fake.calls
+            .contains(&Call::Record(Box::new(booting("lan bridge: no NIC", 19))))
+    );
+    assert!(fake.calls.iter().any(|c| matches!(c, Call::Launcher(_))));
+}
+
+#[test]
+fn an_emergency_before_it_makes_no_nll0() {
+    let mut fake = Fake {
+        config: Ok(with_lan(true)),
+        fail_loopback: true,
+        ..Fake::default()
+    };
+    assert!(emergency(&mut fake).is_some());
+    assert!(!fake.calls.contains(&Call::LanBridge));
 }
 
 #[test]
@@ -1896,6 +2004,74 @@ fn the_ptp_clock_goes_to_the_time_service_and_never_stops_boot() {
             }
         }
     }
+}
+
+/// The devices `group_devices` lists go to their groups on every boot,
+/// with or without the data partition, before any service runs, one
+/// record each with the device's path; whatever came of it, boot goes on.
+#[test]
+fn group_devices_are_given_and_never_stop_boot() {
+    let text = format!(
+        "{}\n[[service]]\n\
+         name = \"bridge\"\n\
+         roles = [\"core\", \"storage\", \"worker\"]\n\
+         phase = 2\n\
+         kind = \"long-running\"\n\
+         exec = [\"/usr/bin/bridge\"]\n\
+         uid = 950\n\
+         gid = 950\n\
+         seccomp = \"/usr/lib/ninelives/seccomp/bridge.bpf\"\n\
+         landlock = {{ read = [\"/usr\"], devices = [\"/dev/net/tun\"] }}\n\
+         group_devices = [\"/dev/net/tun\"]\n\
+         stop_timeout_s = 10\n\
+         cgroup = {{ cpu_weight = 100, memory_min = \"0\", memory_low = \"0\", \
+         memory_max = \"32M\", io_weight = 100, pids_max = 8 }}\n",
+        String::from_utf8_lossy(IMAGE_CONFIG)
+    );
+    let config: &'static [u8] = text.leak().as_bytes();
+    let tun = devices::Give {
+        path: "/dev/net/tun",
+        major: 10,
+        minor: 200,
+        gid: 950,
+    };
+    for (device, result, error) in [
+        (Ok(devices::Given::Given), Some("given"), None),
+        (Ok(devices::Given::Absent), Some("absent"), None),
+        (Err(19), None, Some(19)),
+    ] {
+        let mut fake = Fake {
+            config: Ok(config),
+            device,
+            ..Fake::default()
+        };
+        let planned = run(&mut fake);
+        assert_eq!(planned.emergency, None);
+        assert_eq!(planned.degraded, None);
+        let at = fake.calls.iter().position(|c| *c == Call::Device(tun));
+        let first_launcher = fake
+            .calls
+            .iter()
+            .position(|c| matches!(c, Call::Launcher(_)));
+        assert!(at.is_some() && at < first_launcher, "{:?}", fake.calls);
+        let records: Vec<Record> = fake
+            .calls
+            .iter()
+            .filter_map(|c| match c {
+                Call::Record(r) if r.step == Some(devices::STEP) => Some(**r),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(records.len(), 1);
+        assert_eq!(
+            (records[0].action, records[0].result, records[0].error),
+            (Some("/dev/net/tun"), result, error)
+        );
+    }
+    // The image's own config gives nothing.
+    let mut fake = Fake::default();
+    run(&mut fake);
+    assert!(!fake.calls.iter().any(|c| matches!(c, Call::Device(_))));
 }
 
 /// An issuer image's two provisioning services, each on its own partition

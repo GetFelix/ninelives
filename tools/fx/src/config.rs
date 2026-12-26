@@ -99,6 +99,14 @@ pub(crate) enum Command {
     },
     /// `fx library ...`: the entries of the workload library, and starting one.
     Library(crate::library::Ask),
+    /// `fx volume ...` and `fx network ...`: one typed request about a
+    /// volume, a network or the VM one is given to.
+    Typed(Box<crate::typed::Given>),
+    /// `fx vm describe <name>`: a VM's description, read.
+    VmDescribe(Box<crate::vm::Describe>),
+    /// `fx undo --dry-run`: what putting a VM, a network or a volume back
+    /// would do. It reads only.
+    Undo(Box<crate::undo::Given>),
     Run {
         /// The component file's path, as given.
         module: String,
@@ -113,9 +121,17 @@ pub(crate) enum Command {
         json: bool,
         conn: Box<Conn>,
     },
+    Stop {
+        /// The workload to stop, `/proc/<id>`.
+        path: String,
+        /// How long to wait for admission's decision and its spec record.
+        wait: Duration,
+        json: bool,
+        conn: Box<Conn>,
+    },
 }
 
-/// How long `fx run` and `fx library start` wait for admission, and `fx bind` and `fx unbind` for
+/// How long `fx run`, `fx stop` and `fx library start` wait for admission, and `fx bind` and `fx unbind` for
 /// the name service, unless `--wait-secs` says otherwise.
 pub(crate) const WAIT_SECS: u64 = 60;
 
@@ -124,7 +140,7 @@ pub(crate) const MAX_INPUTS: u64 = 1_000_000;
 
 pub(crate) const USAGE: &str = "\
 usage: fx why <path>@<offset> [--json] [settings]
-       fx why /vm/<name>[/spec]|/vol/<name>[/spec] [--json] [settings]
+       fx why /vm/<name>[/spec]|/vol/<name>[/spec]|/net/<name> [--json] [settings]
        fx ls <path> [--json] [settings]
        fx cat <path> [--last <n>] [--json] [settings]
        fx bind <path> <target> [--root] [--wait-secs <n>] [--json] [settings]
@@ -138,12 +154,47 @@ usage: fx why <path>@<offset> [--json] [settings]
              [settings]
        fx run <module> --in <path>... --as /proc/<id> [--set <name>=<value>]...
              [--wait-secs <n>] [--json] [settings]
+       fx stop /proc/<id> [--wait-secs <n>] [--json] [settings]
        fx library list [--built-in] [--json] [settings]
        fx library show <publisher>/<name> [--built-in] [--json] [settings]
        fx library start <publisher>/<name> --as <app> [--set <id>=<value>]...
              [--in <name>=<stream>]... [--entry <file>|--built-in]
              [--module <file>] [--copies <n>] [--wait-secs <n>] [--json]
              [settings]
+       fx volume create <name> --size <GiB> [--image <namespace>/<id>]
+             [--machine <id>] [--label <label>]... [--wait-secs <n>] [--json]
+             [settings]
+       fx volume grow <name> --size <GiB> [--wait-secs <n>] [--json] [settings]
+       fx volume delete <name> [--wait-secs <n>] [--json] [settings]
+       fx volume attach <volume> <vm> [--serial <serial>] [--wait-secs <n>]
+             [--json] [settings]
+       fx volume detach <volume> <vm> [--wait-secs <n>] [--json] [settings]
+       fx network create <name> [--private|--lan] --subnet <cidr>
+             --pool <first>-<last> [--gateway <ip>] [--dns <ip>]...
+             [--vlan <n>] [--wait-secs <n>] [--json] [settings]
+       fx network change <name> [--subnet <cidr>] [--pool <first>-<last>]
+             [--gateway <ip>|--no-gateway] [--dns <ip>...|--no-dns] [--vlan <n>]
+             [--wait-secs <n>] [--json] [settings]
+       fx network delete <name> [--wait-secs <n>] [--json] [settings]
+       fx network attach <network> <vm> [--address <ip>] [--wait-secs <n>]
+             [--json] [settings]
+       fx network detach <network> <vm> [--wait-secs <n>] [--json] [settings]
+       fx vm create <name> --vcpus <n> --memory <size> --disk <disk>...
+             [--image <namespace>/<id>] [--network <network>[=<ip>]]...
+             [--label <label>]...
+             [--user <name> [--ssh-key <file>]... [--host-name <name>]]
+             [--wait-secs <n>] [--json] [settings]
+       fx vm create <name> -f <vm.json> [--wait-secs <n>] [--json] [settings]
+       fx vm start|stop <name> [--wait-secs <n>] [--json] [settings]
+       fx vm delete <name> --volumes keep|delete [--wait-secs <n>] [--json]
+             [settings]
+       fx vm reconfigure <name> [--vcpus <n>] [--memory <size>]
+             [--wait-secs <n>] [--json] [settings]
+       fx vm reconfigure <name> -f <vm.json> [--if <request>] [--wait-secs <n>]
+             [--json] [settings]
+       fx vm describe <name> [--json] [settings]
+       fx undo /vm/<name>|/net/<name>|/vol/<name> --to <time|request|last>
+             --dry-run [--max-inputs <n>] [--json] [settings]
        fx issuer list tokens|nodes|intermediates|images [--json] [issuer settings]
        fx issuer alerts [--after <hash>] [--json] [issuer settings]
        fx issuer keys [--jwks] [--json] [issuer settings]
@@ -192,6 +243,13 @@ sys.facts; why walks back from the output that set it. Specs, volumes'
 records and their history are read in the system namespace, where
 vm-placement runs; the rest in the namespace connected to. A deleted VM or
 volume has no path, and at before its delete still shows it.
+
+/net/<name> is a network the address controller keeps a record of, in
+system: ls /net lists each with its kind, VLAN, range and pool, cat
+/net/<name> shows the record and why walks back from it to the request that
+made it. ls /net/<name>/leases lists each card on it by its address, or by
+<vm>:<card> with the word and reason it has none, and the record of
+vm-placement's that asked for it. at is not built for /net.
 
 /lib and /app are computed too. /lib/<publisher>/<entry> is the newest
 version of a library entry, from the library program's view in system;
@@ -242,6 +300,13 @@ who may read the cluster's specs can read a setting, so it is no place for a
 secret. Everything else is felixd's default, so it refuses a workload whose spec
 sets more, or that has output from another module, inputs or settings.
 
+stop asks the cluster to stop workload <id>, and waits as run does. It sends
+the request that admission last accepted for the workload again, to be
+stopped, and nothing else. Its streams stay, so run with the same module,
+inputs and settings goes on from where it stopped. Only its owner or an
+operator may stop it; one of the cluster's own programs, or one that an
+operator wrote past admission, only an operator.
+
 library shows the workload library, ready-made workloads that need settings
 and no code. list prints every entry, and show what one reads and every
 setting it takes. The entries are the cluster's own, from the library
@@ -259,6 +324,46 @@ that the cluster has the module and that the name is free, and says
 everything that is missing at once. --entry reads the entry from a file, and
 --module uploads the module from one if its sha256 is the entry's. --copies
 is how many machines keep the app's streams (3).
+
+volume and network make volumes and networks by name and give them to VMs
+(docs/components/volumes-and-networks.md), and vm makes, starts, stops,
+changes and deletes VMs. Each but vm import and vm describe sends one typed
+request to
+sys.intake in system, where admission and the controllers that carry it out
+run, and waits up to 60 seconds (or --wait-secs) for admission's decision and
+the answer of vm-placement, for volumes and VMs, or of the address
+controller, for networks. A refusal prints the word a program compares and
+the reason, from whichever said no; it exits 1. volume create makes a volume
+on no machine until the first VM that uses it, unless --machine or --label
+says where now; --size is in GiB. A volume only grows. attach and detach read
+the VM's description as admission last granted it and send it whole, with
+one disk or card more or less, as a reconfigure that names the latest
+request about the VM, so a change someone made in between is refused, not
+undone. A VM sees the change from its next start. network create makes a
+--private network (the default) or the one --lan, on the machines' own
+network, whose --pool you set aside in the home's router. network change
+reads the network's record from the address controller and sends it whole
+with what is given in place, naming the latest request about it; its pool's
+last address is the DHCP responder's, as on create, and its VLAN is the
+one it has unless --vlan names another.
+
+vm create makes a VM and starts it once vm-placement has put it on a
+machine and made its new volumes there. --disk is new:<size>, a new volume,
+with ,image=<namespace>/<id>, ,name=<volume> or neither, or the name of a
+volume that is there; either takes ,serial=<serial>, ,boot and ,ro. The disk
+that says boot boots, or else the first, and --image fills it, so it has to
+be new. --memory is in MiB, or with M, MiB, G or GiB, such as 2GiB. --user,
+--ssh-key (a public key file) and --host-name are told to cloud-init. -f
+gives the description whole as JSON, the body of ninelives:vm/create@1, in
+place of the flags. Everything vm-placement would refuse of a description by
+itself is refused before sending. start and stop turn a VM on and off: stop
+powers it down and ends it after the driver's own limit. delete takes it off
+its machine and says what becomes of its volumes, kept for another VM or
+deleted with it. reconfigure changes its --vcpus or --memory, or sends a
+description whole with -f, as describe prints it, every disk named by its
+volume; the VM sees it from its next start. describe prints that
+description, and on standard error the --if to send it back with, so a change
+someone made in between is refused, not undone.
 
 issuer asks the cluster's issuer, as an operator: list reads a registry
 table to its end, alerts the alerts after --after (the hash the last run
@@ -299,8 +404,8 @@ setting's value that it has no use for, such as a password, is never shown.
 It exits 1 when something isn't possible.
 
 Paths: /proc/<id> (a workload's outputs), /stream/<name>, /sys/<name>, which
-fx maps itself; /vm, /vol, /node, /lib and /app, computed as above; /net,
-kept for a computed path not built yet; any other path, such as /svc/orders or /u/<you>/today, is a
+fx maps itself; /vm, /vol, /node, /net, /lib and /app, computed as above;
+any other path, such as /svc/orders or /u/<you>/today, is a
 name in the name service's tree, which fx ls and fx cat read and fx bind and
 fx unbind change.
 
@@ -322,9 +427,9 @@ Issuer settings, for fx issuer and fx node replace --yes, each required:
   --operator-cert <path>     FX_OPERATOR_CERT your operator certificate, PEM
   --operator-key <path>      FX_OPERATOR_KEY  its PKCS#8 key, private to you
 
-Control plane settings, for fx issuer make-token core|storage, which grants
-the new node's group node.manage over it before making the token, for fx
-issuer remove-operator --yes, which then revokes the operator's Felix
+Control plane settings, for fx issuer make-token, which first grants the new
+node what only it may do (its broker its node, a worker's drivers their claim
+on it), for fx issuer remove-operator --yes, which then revokes the operator's Felix
 principal, and for fx node replace --yes: --control-plane <host:port>
 (FX_CONTROL_PLANE), whose host is the name on its certificate, with
 --tenant, --token-file and --ca-file above, and --cert-file and --key-file
@@ -342,7 +447,8 @@ FX_BROKERS, FX_SERVER_NAME, FX_NAMESPACE); without --yes it prints what it
 would run and the two files' SHA-256.
 
 Exit status: 0 when the walk reached its end, the state was rebuilt, the
-comparison ran, whatever it found, the workload was accepted and recorded,
+comparison ran, whatever it found, the workload was accepted and recorded, or
+its stop was, or it was stopped already,
 the name service accepted the request, ls or cat showed the path, or library
 showed its entries; 1 when
 any stopped early, or ls or cat found nothing bound or no name service, or
@@ -372,6 +478,7 @@ pub(crate) fn parse(
         Some("at") => "at",
         Some("what-if") => "what-if",
         Some("run") => "run",
+        Some("stop") => "stop",
         Some("issuer") => return parse_issuer(args.as_slice(), env),
         Some("cluster") => {
             if args.as_slice().iter().any(|a| a == "-h" || a == "--help") {
@@ -381,9 +488,14 @@ pub(crate) fn parse(
                 .map(|c| Command::Cluster(Box::new(c)));
         }
         Some("library") => return crate::library::parse(args.as_slice(), env),
+        Some("undo") => return crate::undo::parse(args.as_slice(), env),
+        Some(of @ ("volume" | "network")) => return crate::typed::parse(of, args.as_slice(), env),
         Some("vm") => {
             if args.as_slice().iter().any(|a| a == "-h" || a == "--help") {
                 return Ok(Command::Help);
+            }
+            if args.as_slice().first().map(String::as_str) != Some("import") {
+                return crate::vm::parse(args.as_slice(), env);
             }
             return crate::import::parse(args.as_slice()).map(|ask| Command::Import(Box::new(ask)));
         }
@@ -460,7 +572,7 @@ pub(crate) fn parse(
                     .filter(|n| (1..=crate::cat::MAX_LAST).contains(n))
                     .ok_or("--last is 1 to 1000")?,
             );
-        } else if matches!(command, "run" | "bind" | "unbind") && arg == "--wait-secs" {
+        } else if matches!(command, "run" | "stop" | "bind" | "unbind") && arg == "--wait-secs" {
             let value = args.next().ok_or("--wait-secs needs a value")?;
             if wait_secs.is_some() {
                 return Err("--wait-secs given twice".to_owned());
@@ -540,6 +652,8 @@ pub(crate) fn parse(
                     .to_owned(),
             );
         }
+        ("stop", [path]) => Shape::Stop(path.clone()),
+        ("stop", _) => return Err("give one workload, such as fx stop /proc/stats".to_owned()),
         ("what-if", _) => {
             return Err(
                 "give fx what-if <module> /proc/<id>, such as fx what-if policy.wasm /proc/scheduler"
@@ -594,6 +708,12 @@ pub(crate) fn parse(
             path,
             inputs,
             settings: GuestSettings::try_from(set).map_err(|why| format!("--set: {why}"))?,
+            wait: Duration::from_secs(wait_secs.unwrap_or(WAIT_SECS)),
+            json,
+            conn,
+        },
+        Shape::Stop(path) => Command::Stop {
+            path,
             wait: Duration::from_secs(wait_secs.unwrap_or(WAIT_SECS)),
             json,
             conn,
@@ -808,15 +928,14 @@ fn parse_issuer(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result
     if jwks && !matches!(ask, Ask::Keys { .. }) {
         return Err("--jwks is for fx issuer keys".to_owned());
     }
-    let grants = matches!(&ask, Ask::MakeToken { role, .. } if needs_grant(*role))
-        || matches!(&ask, Ask::RemoveOperator(_));
+    let grants = matches!(&ask, Ask::MakeToken { .. } | Ask::RemoveOperator(_));
     if !grants
         && given
             .iter()
             .any(|(f, _)| crate::controlplane::SETTINGS.iter().any(|(c, _)| c == f))
     {
         return Err(
-            "the control plane settings are for fx issuer make-token core|storage and \
+            "the control plane settings are for fx issuer make-token and \
              remove-operator"
                 .to_owned(),
         );
@@ -837,14 +956,6 @@ fn parse_issuer(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result
         conn,
         control_plane,
     })
-}
-
-/// Whether a token for `role` needs its node's grant at the control plane:
-/// a storage or core machine's broker manages its own node (issuer.md, Make
-/// token).
-pub(crate) fn needs_grant(role: ninelives_join::state::Role) -> bool {
-    use ninelives_join::state::Role;
-    !matches!(role, Role::Worker)
 }
 
 /// The issuer settings, from flags given or the environment.
@@ -991,6 +1102,7 @@ enum Shape {
     At(String, String),
     WhatIf(String, String),
     Run(String, String),
+    Stop(String),
 }
 
 #[cfg(test)]
@@ -1347,7 +1459,7 @@ mod tests {
     }
 
     #[test]
-    fn a_storage_or_core_token_takes_the_control_plane_and_no_other_command_does() {
+    fn a_token_takes_the_control_plane_and_no_other_command_does() {
         let cp = [
             "--control-plane",
             "cp.cluster.example:8443",
@@ -1394,17 +1506,22 @@ mod tests {
             panic!()
         };
         assert!(control_plane.is_none());
-        // A worker's token, or any other command, refuses them.
-        for w in [
-            &["make-token", "worker", "w-1", "--out", "/tmp/w.cfg"][..],
-            &["list", "nodes"][..],
-        ] {
+        // A worker's takes them too: its drivers claim it.
+        let mut words = vec!["make-token", "worker", "w-1", "--out", "/tmp/w.cfg"];
+        words.extend_from_slice(&cp);
+        let Command::Issuer { control_plane, .. } = parse(&issuer_args(&words), &none).unwrap()
+        else {
+            panic!()
+        };
+        assert!(control_plane.is_some());
+        // Any other command refuses them.
+        for w in [&["list", "nodes"][..], &["list", "tokens"][..]] {
             let mut words = w.to_vec();
             words.extend_from_slice(&cp);
             assert!(
                 parse(&issuer_args(&words), &none)
                     .unwrap_err()
-                    .contains("make-token core|storage")
+                    .contains("for fx issuer make-token and")
             );
         }
         // In the environment they are for the commands that take them: set,
@@ -1789,6 +1906,50 @@ mod tests {
         let mut a = full();
         a.extend(args(&["--from", "1"]));
         assert!(parse(&a, &none).is_err());
+    }
+
+    #[test]
+    fn parses_stop() {
+        let none = |_: &str| None;
+        let conn = [
+            "--brokers",
+            "a:5000",
+            "--server-name",
+            "a",
+            "--ca-file",
+            "/ca",
+            "--token-file",
+            "/t",
+            "--tenant",
+            "t",
+            "--namespace",
+            "n",
+        ];
+        let stop = |more: &[&str]| parse(&args(&[&["stop"], more, &conn].concat()), &none);
+        let given = stop(&["/proc/stats", "--wait-secs", "5", "--json"]).unwrap();
+        let Command::Stop {
+            path, wait, json, ..
+        } = given
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (path.as_str(), wait.as_secs(), json),
+            ("/proc/stats", 5, true)
+        );
+        assert!(matches!(
+            stop(&["/proc/stats"]).unwrap(),
+            Command::Stop { wait, json: false, .. } if wait.as_secs() == WAIT_SECS
+        ));
+        for (bad, said) in [
+            (&[][..], "give one workload"),
+            (&["/proc/a", "/proc/b"], "give one workload"),
+            (&["/proc/a", "--in", "/x"], "unknown flag"),
+            (&["/proc/a", "--wait-secs", "0"], "1 to 3600"),
+        ] {
+            let why = stop(bad).unwrap_err();
+            assert!(why.contains(said), "{bad:?}: {why}");
+        }
     }
 
     #[test]

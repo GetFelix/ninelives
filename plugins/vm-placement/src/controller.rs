@@ -16,7 +16,9 @@ use sha2::{Digest as _, Sha256};
 
 use crate::body::vm_name_ok;
 use crate::pick::Machine;
-use crate::placement::{Answer, Cause, Input, NicOut, Of, Outcome, Output, Placement, where_key};
+use crate::placement::{
+    Answer, Cause, Image, Input, NicOut, Of, Outcome, Output, Placement, where_key,
+};
 use crate::read::{self, Facts};
 
 /// Admission's decisions.
@@ -29,6 +31,11 @@ pub const OBSERVED: [(&str, &str); 2] = [
     ("obs.vm-qemu", "vm-qemu"),
     ("obs.storage-local", "storage-local"),
 ];
+
+/// What the image library writes for other workloads.
+pub const IMAGES: &str = "wl.images.out";
+/// The key of an image on [`IMAGES`]. Its entry, `entry/`, is for the machines.
+const IMAGE: &str = "image/";
 
 /// The key of a network on [`NETWORKS`].
 const NETWORK: &str = "network/";
@@ -147,6 +154,15 @@ struct NetworkWire {
     copy: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct ImageWire {
+    format: u32,
+    id: String,
+    kind: String,
+    length: u64,
+    state: String,
+}
+
 impl Controller {
     /// The controller itself, for `undo` and for tests.
     pub fn placement(&self) -> &Placement {
@@ -161,6 +177,7 @@ impl Controller {
         let done = match read.stream {
             DECISIONS => self.decided(read)?,
             NETWORKS => self.network(read)?,
+            IMAGES => self.image(read)?,
             stream => match OBSERVED.iter().find(|(s, _)| *s == stream) {
                 Some((_, plugin)) => self.observed(settings, plugin, read)?,
                 None => return Err(NotTaken::Input(stream.to_owned())),
@@ -239,6 +256,33 @@ impl Controller {
             name: name.to_owned(),
             vlan,
             copy,
+        }))
+    }
+
+    /// An image, and whether a volume can be filled from it.
+    fn image(&mut self, read: Read) -> Result<Vec<Output>, NotTaken> {
+        let key = std::str::from_utf8(read.key).map_err(|_| NotTaken::Unreadable("its key"))?;
+        let Some(name) = key.strip_prefix(IMAGE) else {
+            return Ok(Vec::new());
+        };
+        let image = match read.payload {
+            [] => None,
+            bytes => {
+                let wire = serde_json::from_slice(bytes)
+                    .ok()
+                    .filter(|i: &ImageWire| i.format == 1)
+                    .ok_or(NotTaken::Unreadable("it isn't an image"))?;
+                Some(Image {
+                    id: wire.id,
+                    length: wire.length,
+                    ready: wire.state == "uploaded",
+                    disk: wire.kind == "disk",
+                })
+            }
+        };
+        Ok(self.placement.step(Input::Image {
+            name: name.to_owned(),
+            image,
         }))
     }
 

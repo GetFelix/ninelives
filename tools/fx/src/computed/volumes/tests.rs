@@ -22,7 +22,7 @@ const EVENTS: &str = drivers::VOLUME_EVENTS;
 /// As vm-placement writes them (the reader's tests hold its bytes exactly).
 const PG: &str = r#"{"format":1,"id":"v1","length":1073741824,"made":1,"owner":"ann"}"#;
 const DISK: &str = r#"{"format":1,"host":"pve-2","id":"v3-d0","image":"lib/debian","length":21474836480,"made":3,"owner":"ann","vm":"db"}"#;
-const SPARE: &str = r#"{"deleting":true,"format":1,"host":"pve-2","id":"v7","length":540672,"made":7,"owner":"bo"}"#;
+const SPARE: &str = r#"{"deleting":true,"format":1,"host":"pve-2","id":"v7","length":540672,"made":7,"owner":"bo","refused":"the volume's file is still open"}"#;
 /// Fields this build does not know, and an owner with a byte a terminal
 /// would act on.
 const LATER: &str = r#"{"format":1,"id":"v9","length":5,"owner":"bo\u001b[31m","made":9,"copies":2,"snapshots":[]}"#;
@@ -180,7 +180,7 @@ fn ls_vol_lists_each_volumes_latest_record() {
          db-disk0/  attached: 20 GiB, of ann, in VM db on pve-2, made by decision 3, from image lib/debian, id v3-d0\n\
          later/  detached: 5 bytes, of bo\\x1b[31m, in no VM, on no machine yet, made by decision 9, id v9\n\
          pg/  detached: 1 GiB, of ann, in no VM, on no machine yet, made by decision 1, id v1\n\
-         spare/  deleting: 540672 bytes, of bo, in no VM, on pve-2, made by decision 7, id v7\n\
+         spare/  deleting: 540672 bytes, of bo, in no VM, on pve-2, made by decision 7, id v7; its machine refuses: the volume's file is still open\n\
          /vol: 5 from vm-placement's out outputs volume/* on wl.vm-placement.out in system, offsets 0 to 10\n"
     );
     // The same records the reader folds for mission control.

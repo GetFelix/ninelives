@@ -1,0 +1,18 @@
+[package]
+name = "nl-images-workload"
+description = "The image library as a felixd workload (vm-images.md, #328)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+nl-controller-shell = { workspace = true }
+nl-vm-images = { workspace = true }
+
+[lints]
+workspace = true

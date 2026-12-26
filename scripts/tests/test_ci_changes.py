@@ -10,7 +10,7 @@ SCRIPTS = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 import ci_changes as cc  # noqa: E402
 
-CRATES = ["init", "fx", "mission_control", "storage_local", "ops", "vm_backup", "ipam", "vm_images", "vm_import", "vm_runner", "vm_console", "net_bridge", "guest_dhcp", "network", "library", "web", "vm_qemu", "security_relay", "vm_driver", "vm_placement", "names", "credentials", "figures", "volume_copies", "vm_ha", "storage_replicated", "driver_host", "storage_local_driver", "join", "fuzz", "issuer"]
+CRATES = ["init", "fx", "mission_control", "storage_local", "ops", "vm_backup", "ipam", "vm_images", "vm_import", "vm_runner", "vm_console", "net_bridge", "guest_dhcp", "network", "library", "web", "vm_qemu", "security_relay", "vm_driver", "vm_placement", "names", "credentials", "figures", "figures_service", "models", "volume_copies", "vm_ha", "storage_replicated", "driver_host", "storage_local_driver", "join", "fuzz", "issuer"]
 # Crate jobs that run on an arm runner, with their crate's own output.
 CRATE_ARM = ["init-aarch64"]
 
@@ -51,7 +51,9 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "plugins/ipam/src/lib.rs"), {"ipam"})
         self.assertEqual(ran("pull_request", "plugins/guest-dhcp/src/lib.rs"), {"guest_dhcp"})
         self.assertEqual(ran("pull_request", "library/entries/getfelix/latest-value.toml"), {"library", "fx", "mission_control"})
+        self.assertEqual(ran("pull_request", "system/models/src/ledger.rs"), {"models"})
         self.assertEqual(ran("pull_request", "web/src/site.rs"), {"web"})
+        self.assertEqual(ran("pull_request", "scripts/web_certs_test.sh"), {"web"})
         # The network service is in every image: its own job and the image's.
         self.assertEqual(ran("pull_request", "network/src/client.rs"), {"network", "run"})
         # The responder links net-bridge's taps socket messages, and the VM
@@ -64,7 +66,8 @@ class Outputs(unittest.TestCase):
         # mission control read names by the program's own crate.
         self.assertEqual(ran("pull_request", "system/names/src/decide.rs"), {"names", "fx", "mission_control"})
         self.assertEqual(ran("pull_request", "system/credentials/src/book.rs"), {"credentials"})
-        self.assertEqual(ran("pull_request", "system/figures/src/fold.rs"), {"figures"})
+        self.assertEqual(ran("pull_request", "system/figures/src/fold.rs"), {"figures", "figures_service"})
+        self.assertEqual(ran("pull_request", "system/figures-service/src/port.rs"), {"figures_service"})
         self.assertEqual(ran("pull_request", "plugins/volume-copies/src/record.rs"), {"volume_copies"})
         self.assertEqual(ran("pull_request", "plugins/vm-ha/src/step.rs"), {"vm_ha"})
         self.assertEqual(ran("pull_request", "plugins/storage-replicated/src/gate.rs"), {"storage_replicated"})
@@ -80,7 +83,7 @@ class Outputs(unittest.TestCase):
         self.assertIn("run", ran("pull_request", "issuer/src/lib.rs"))
         # The issuer and the fuzz targets build from the join, and every
         # image holds its programs (#5), so the x86_64 image jobs run too.
-        self.assertEqual(ran("pull_request", "join/src/lib.rs") - {"run"}, {"join", "fuzz", "issuer", "fx", "security_relay"})
+        self.assertEqual(ran("pull_request", "join/src/lib.rs") - {"run"}, {"join", "fuzz", "issuer", "fx", "security_relay", "web"})
         self.assertIn("run", ran("pull_request", "join/src/lib.rs"))
 
     def test_files_a_crates_tests_read_run_it(self):

@@ -3,7 +3,8 @@
 Status: design, in review ([#339](https://github.com/GetFelix/ninelives/issues/339)).
 Mission control's graphs and alert rules are built on sample data
 ([mission-control.md](mission-control.md)). The report, the folds and the rules are
-built as a library in [`system/figures/`](../../system/figures/). Nothing runs them yet.
+built as a library in [`system/figures/`](../../system/figures/), and the service in
+[`system/figures-service/`](../../system/figures-service/). No image has it yet.
 
 ## What it does
 
@@ -37,26 +38,27 @@ keeps the history that graphs are drawn from, and `alerts` watches the rules.
 stream `sys.figures`, at most 64 KiB:
 
 ```json
-{"format": 1, "machine": "core-2", "boot": "2c91a4d8-…", "span_ms": 10003, "ago_ms": 0,
+{"format": 1, "machine": "core-2", "boot": "2c91a4d8-…", "up_ms": 86410250, "span_ms": 10003, "ago_ms": 0,
  "node": {"cpu": 312, "mem": 640, "mem_kib": 65536000, "data": 410,
           "rd": 1200000, "wr": 5200000, "rx": 900000, "tx": 450000},
  "vms": {"shop": {"cpu": 87, "mem_kib": 8388608, "rd": 0, "wr": 40960,
                   "rx": 1200, "tx": 900}},
- "services": {"felix": {"up": 1, "behind": 0}, "felixd": {"up": 1, "held": 14}}}
+ "services": {"broker": {"up": 1, "led": 41}, "felixd": {"up": 1, "held": 14}}}
 ```
 
 All are whole numbers, so every replay adds them up alike. Shares are in
 thousandths. A processor share is of the whole machine, or of the vCPUs that the VM
 was given. `rd`, `wr`, `rx` and `tx` are bytes per second over the span. What couldn't
 be read is left out, never written as 0. `ago_ms` is how long ago the span ended, by the
-machine's steady clock, for a report that had to wait: 60,000 at most.
+machine's steady clock, for a report that had to wait: 60,000 at most. `up_ms` is how long
+the machine had been up at that moment, so that a report that was sent twice counts once.
 
 | Figure | Read from |
 |---|---|
 | The machine's | `/proc/stat`, `/proc/meminfo`, `/proc/diskstats`, `/proc/net/dev`, and the size of the data partition |
-| A VM's processor and memory | The control group of its slot |
+| A VM's processor and memory | The control group of its slot. `nl-vm-driver`'s metrics port says which slot that is, and how many vCPUs the VM has |
 | A VM's disks and network | `nl-vm-driver`'s metrics port, which has them from QEMU and the tap |
-| Services | Their metrics ports on loopback, a fixed list of names from each |
+| Services | Their metrics ports on loopback, a fixed list of names from each. `up` is 0 for a port that didn't answer |
 
 This is the scraper that S7 and S18 speak of: its user is the only one that reaches
 those ports, and its only connection off the machine is to Felix, over mutual TLS.
@@ -170,6 +172,7 @@ minutes in place of reports, so a peak shorter than one may be missed.
 | It is down for longer than two hours | The graph has a gap, and `alerts` says after its return which machines are quiet now | |
 | The message can't be sent | It is tried again, and the alert is on the list | Someone who relies on a message should test it: the page has a button |
 | **The whole cluster is down** | Nobody is told | A cluster can't report its own death. The page for targets says so, and offers a sign of life: a call every few minutes to a service outside that speaks up when it stops |
+| The answer to a report is lost | It is sent again, and the first of the two on the log counts. If the broker held it back, that one is counted as late as it was, a minute at most | 10 seconds of a graph are in the wrong place |
 | A machine's clock is off | A report counts at the time the broker appended it, less its `ago_ms`. No time of day in it is read | |
 | One machine floods | A report is at most 64 KiB, and past 14 from one machine in a minute the rest are passed over, which leaves room for the 6 that waited | |
 
@@ -210,12 +213,14 @@ minutes in place of reports, so a peak shorter than one may be missed.
 2. The folds of `figures` and `alerts`, as functions over reports. Built, but for the
    fuzz target of the ports' text. Mission control's rules move onto the second later.
 3. The service in the image, with its port rules. Needs Felix in the image (step 1 of the
-   plan) and a way to publish as the machine.
+   plan) and a way to publish as the machine: a certificate, a token and a renewal helper
+   of its own. The service itself is built.
 4. The two workloads. Needs felixd's SDK and the alarm. Without the time to live, views
    are deleted by the workload.
 5. Graphs and `fx top` on real figures.
 6. Messages. Needs web calls.
-7. A VM's disks and network, from `nl-vm-driver`.
+7. `nl-vm-driver`'s metrics port: each VM's slot, vCPUs, disks and network, by the names in
+   the service's `reader::driver`.
 
 ## Open questions
 

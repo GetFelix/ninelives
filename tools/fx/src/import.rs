@@ -1,16 +1,18 @@
-//! `fx vm import --dry-run`: what of a Proxmox backup comes over to
-//! NineLives, before anything is sent (docs/components/vm-import.md).
+//! `fx vm import --dry-run`: what of a Proxmox backup, or of an export from
+//! ESXi or VirtualBox, comes over to NineLives, before anything is sent
+//! (docs/components/vm-import.md).
 //!
-//! It opens the backup, reads it to its end and prints the report. It asks
+//! It opens the file, reads it to its end and prints the report. It asks
 //! no cluster, writes no file, and sends nothing. Sending comes later, so
 //! without `--dry-run` it refuses.
 
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, BufReader, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use nl_vm_import::conf::{Conf, Firmware};
+use nl_vm_import::conf::{Conf, Firmware, Source};
+use nl_vm_import::export::{Export, Files};
 use nl_vm_import::plan::{Found, Options, Plan};
 use nl_vm_import::vma::{Device, Reader, Sink};
 use ruzstd::decoding::{FrameDecoder, StreamingDecoder};
@@ -21,7 +23,7 @@ const CONF: &str = "qemu-server.conf";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Ask {
-    /// The backup, or `-` for standard input.
+    /// The backup or export, or `-` for a backup on standard input.
     pub(crate) file: String,
     pub(crate) options: Options,
     pub(crate) json: bool,
@@ -86,7 +88,9 @@ pub(crate) fn parse(args: &[String]) -> Result<Ask, String> {
             }
         }
     }
-    ask.file = file.ok_or("give the backup, such as vzdump-qemu-104-2026_12_24.vma.zst")?;
+    ask.file = file.ok_or(
+        "give the backup or export, such as vzdump-qemu-104-2026_12_24.vma.zst or shop.ova",
+    )?;
     if !dry {
         return Err(
             "sending a VM isn't built yet: add --dry-run to see what of it would come over"
@@ -114,6 +118,18 @@ fn vm_id(file: &str) -> Option<String> {
 pub(crate) fn run(ask: &Ask) -> Result<(Plan, String), String> {
     let plan = if ask.file == "-" {
         plan(io::stdin().lock(), &ask.options)
+    } else if has_end(&ask.file, "ova") {
+        File::open(&ask.file)
+            .map_err(|e| e.to_string())
+            .and_then(|file| Export::open_ova(BufReader::new(file)).map_err(|e| e.to_string()))
+            .and_then(|export| plan_export(export, &ask.options))
+    } else if has_end(&ask.file, "ovf") {
+        let path = Path::new(&ask.file);
+        let folder = Folder(path.parent().unwrap_or(Path::new("")).to_owned());
+        let name = path.file_name().and_then(|n| n.to_str());
+        name.ok_or("its name isn't in UTF-8".to_owned())
+            .and_then(|name| Export::open(folder, name).map_err(|e| e.to_string()))
+            .and_then(|export| plan_export(export, &ask.options))
     } else {
         let is_container = Path::new(&ask.file)
             .file_name()
@@ -169,17 +185,61 @@ fn plan(from: impl Read, options: &Options) -> Result<Plan, String> {
     Ok(Plan::of(&conf, &found, options))
 }
 
+fn plan_export(mut export: Export<impl Files>, options: &Options) -> Result<Plan, String> {
+    let mut data = Count::default();
+    let found = export.unpack(|disk, _, bytes| {
+        data.add(disk, bytes);
+        Ok(())
+    });
+    let mut found = found.map_err(|e| e.to_string())?;
+    found.data = Some(data.0);
+    Ok(Plan::of(&export.ovf.conf, &found, options))
+}
+
+fn has_end(file: &str, end: &str) -> bool {
+    Path::new(file)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case(end))
+}
+
+/// The folder that an `.ovf` is in. The library asks for file names only.
+struct Folder(PathBuf);
+
+impl Files for Folder {
+    fn open(&mut self, name: &str) -> io::Result<Option<(Box<dyn Read + '_>, u64)>> {
+        let path = self.0.join(name);
+        let kind = match std::fs::symlink_metadata(&path) {
+            Ok(kind) => kind,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        // An unpacked archive can hold a link to any file of this person's.
+        if !kind.is_file() {
+            return Err(io::Error::other("it is a link or a folder, not a file"));
+        }
+        let file = File::open(&path)?;
+        let len = file.metadata()?.len();
+        Ok(Some((Box::new(file), len)))
+    }
+}
+
 /// Counts each device's bytes and keeps none.
 #[derive(Default)]
 struct Count(BTreeMap<String, u64>);
 
+impl Count {
+    fn add(&mut self, device: &str, bytes: &[u8]) {
+        let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        match self.0.get_mut(device) {
+            Some(sum) => *sum = sum.saturating_add(len),
+            None => drop(self.0.insert(device.to_owned(), len)),
+        }
+    }
+}
+
 impl Sink for Count {
     fn write(&mut self, device: &Device, _: u64, bytes: &[u8]) -> io::Result<()> {
-        let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-        match self.0.get_mut(&device.name) {
-            Some(sum) => *sum = sum.saturating_add(len),
-            None => drop(self.0.insert(device.name.clone(), len)),
-        }
+        self.add(&device.name, bytes);
         Ok(())
     }
 }
@@ -298,9 +358,13 @@ fn json_of(plan: &Plan) -> Value {
         .iter()
         .map(|b| json!({"reason": b.reason, "option": b.option}))
         .collect();
+    let kind = match plan.source {
+        Source::Proxmox => "proxmox",
+        Source::Ovf => "ovf",
+    };
     let mut out = json!({
         "format": 1,
-        "from": {"kind": "proxmox", "id": plan.id, "name": plan.was, "taken": plan.taken},
+        "from": {"kind": kind, "id": plan.id, "name": plan.was, "taken": plan.taken},
         "possible": plan.possible(),
         "vm": {"name": plan.name, "vcpus": plan.vcpus, "memory_mib": plan.memory_mib,
                "firmware": firmware, "boot_entries": plan.vars.is_some(),

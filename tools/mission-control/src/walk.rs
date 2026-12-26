@@ -123,7 +123,7 @@ fn said_of(record: &Listed) -> Row {
 fn trail(walk: &walk::Walk) -> Trail {
     let start = walk.start.path();
     let foot = match &walk.end {
-        End::Source => "It ends at a record no workload wrote.".to_string(),
+        End::Source => "It ends at a record no program wrote.".to_string(),
         End::Marker => {
             "It ends at a kind of record felixd writes itself, which no input causes.".to_string()
         }
@@ -160,14 +160,14 @@ fn hop(found: &walk::Hop, depth: u8) -> Hop {
         depth,
         publisher: publisher(&found.meta),
         holder: "none".to_string(),
-        held: Held::Unchecked("no workload wrote it".to_string()),
+        held: Held::Unchecked("no program wrote it".to_string()),
         more: Vec::new(),
         body: String::new(),
         workload: None,
     };
     match &found.what {
         What::Source { payload } => {
-            hop.kind = "a record no workload wrote".to_string();
+            hop.kind = "a record no program wrote".to_string();
             hop.by = hop.publisher.clone();
             hop.body = body(payload);
         }

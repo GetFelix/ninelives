@@ -56,7 +56,7 @@ pub(crate) enum Command {
         /// needs.
         control_plane: Option<Box<crate::controlplane::CpConn>>,
     },
-    /// `fx vm import --dry-run`: a report on a backup, with no cluster.
+    /// `fx vm import --dry-run`: a report on a backup or an export, with no cluster.
     Import(Box<crate::import::Ask>),
     /// `fx cluster token|init`: an operator's Felix tokens, and `felixd init`.
     Cluster(Box<crate::cluster::Cluster>),
@@ -159,7 +159,7 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx node replace <id> --role <core|storage|worker> --reason <text>
              [--keep-evidence] [--retire] [--json]
              [--yes [--cut-off] issuer settings [control plane settings]]
-       fx vm import <backup> --dry-run [--name <name>]
+       fx vm import <backup|export> --dry-run [--name <name>]
              [--network <bridge>[.<vlan>]=<network>]... [--address <card>=<ip>]...
              [--without <disk|card|tpmstate0>]... [--notes] [--json]
 
@@ -270,10 +270,11 @@ machine's Felix principals there. It stops with exit 2 at the first step fx
 does not run yet. Run it again to go on: what the issuer shows done is
 skipped, and revoking again is harmless.
 
-vm import says what of a Proxmox backup would come over to a cluster, what
-would differ, what stays behind and what isn't possible, with the option that
-goes on without it. <backup> is what vzdump wrote, .vma, .vma.zst or .vma.gz,
-or - for one on standard input. It reads the backup to its end, needs no
+vm import says what of a VM from Proxmox, ESXi or VirtualBox would come over to
+a cluster, what would differ, what stays behind and what isn't possible, with
+the option that goes on without it. <backup> is what vzdump wrote, .vma,
+.vma.zst or .vma.gz, or - for one on standard input. <export> is an .ova, or an
+.ovf with its files beside it. It reads the file to its end, needs no
 settings, and sends and writes nothing; sending the VM isn't built yet. A
 setting's value that it has no use for, such as a password, is never shown.
 It exits 1 when something isn't possible.

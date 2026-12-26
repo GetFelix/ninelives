@@ -8,7 +8,7 @@ reads no clock. No `unsafe`.
 | Module | What it is |
 |---|---|
 | `read` | A machine's counters, from the text of `/proc/stat`, `meminfo`, `diskstats` and `net/dev`, of a control group, and of a service's metrics port, and what two readings say of the time between them. A counter that started anew says nothing of that span |
-| `report` | The record on `sys.figures`, written and read. `Report::take` accepts it only from the machine that it is about, with the VMs that are placed there (F1). `Flood` passes over what one machine sends beyond 14 in a minute |
+| `report` | The record on `sys.figures`, written and read. `Report::take` accepts it only from the machine that it is about, with the VMs that are placed there (F1). `Repeats` passes over what it sends again, and `Flood` what it sends beyond 14 in a minute |
 | `fold` | The minutes of an hour, the hours of a day and the days of a month, for everything that figures are about, and which cache values to write. `View` reads one back |
 | `rules` | An alert rule as it is asked for, when it starts, is told again and is over, for a figure and for a machine that went quiet. `Together` gathers what starts within 30 seconds. `preview` runs a rule over the minutes of a view |
 
@@ -26,5 +26,7 @@ cargo build --release --target wasm32-unknown-unknown
 One test folds a day of reports of two machines, in one go and with a restart from the
 state at every hour, and compares every value.
 
-**Not yet:** the service, with the files and ports it opens; the workloads, with their
+The service that writes the reports is in [`figures-service/`](../figures-service/).
+
+**Not yet:** the workloads, with their
 snapshots; a fuzz target for the ports' text; Mission Control's alert page on `rules`.

@@ -87,7 +87,7 @@ copies = { is = "built", since = 2026-12-25, see = ["plugins/volume-copies", "00
 restart = { is = "built", since = 2026-12-25, see = ["plugins/vm-ha", "docs/components/vm-ha.md"] }
 backups = { is = "built", since = 2026-12-25, see = ["plugins/vm-backup/src/controller.rs", "docs/components/vm-backup.md"] }
 apps-library = { is = "built", since = 2026-12-25, see = ["library/src/drive.rs", "library/src/state.rs"] }
-figures = { is = "built", since = 2026-12-25, see = ["system/figures", "docs/components/figures.md"] }
+figures = { is = "built", since = 2026-12-25, see = ["system/figures", "system/figures-service"] }
 core-only = { is = "decided", since = 2026-12-23, see = ["0019", "0018"] }
 # Programs
 program = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/docs/contract.md", "scripts/smoke_cluster.py"] }

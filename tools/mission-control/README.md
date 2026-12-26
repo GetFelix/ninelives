@@ -4,6 +4,7 @@ NineLives mission control: one app that shows a cluster in a browser, as a
 desktop app and on a phone, built with [Dioxus 0.7](https://dioxuslabs.com/learn/0.7/).
 Why it is built this way is [decision 0012](../../docs/decisions/0012-mission-control-is-a-dioxus-client.md);
 what it shows and promises is [docs/components/mission-control.md](../../docs/components/mission-control.md).
+How to use the desktop app is in the [user guide](../../docs/mission-control-guide.md).
 
 The desktop app shows a real cluster on Overview, Programs, Names, Requests, Why,
 the resource tree and the request strip, and starts entries of the workload

@@ -3,6 +3,8 @@
 Decisions: [0012](../decisions/0012-mission-control-is-a-dioxus-client.md)
 and [0016](../decisions/0016-mission-control-for-teams.md) (proposed). Code: [tools/mission-control](../../tools/mission-control/).
 
+How to use the desktop app is in the [user guide](../mission-control-guide.md).
+
 ## What it does
 
 Mission control shows a NineLives cluster on one screen, in a browser, as a

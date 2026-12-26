@@ -148,7 +148,7 @@ look at one machine as a failure domain in
 | `library/` | The workload library's entries, and the crate that reads and checks one ([library.md](docs/components/library.md)) |
 | `tools/` | Image build and qemu boot wrappers (`image.sh`, `boot.sh`), the `fx` client in `tools/fx/` ([0011](docs/decisions/0011-fx-is-a-client.md)) and the crate it reads the log through in `tools/reader/`, and later flashing |
 | `images/` | Build targets (qemu x86_64 and aarch64, later clouds and Raspberry Pi) and `components.toml`, the pinned Felix and felixd releases |
-| `docs/` | The design, [decision records](docs/decisions/), [security and networking requirements](docs/requirements.md), [component designs](docs/components/), the [workload library](docs/workload-library.md) and the [felixd contract](docs/felixd-contract.md) |
+| `docs/` | The design, [decision records](docs/decisions/), [security and networking requirements](docs/requirements.md), [component designs](docs/components/), the [workload library](docs/workload-library.md), the [felixd contract](docs/felixd-contract.md) and the [Mission Control user guide](docs/mission-control-guide.md) |
 
 Images are built with [mkosi](https://github.com/systemd/mkosi), in CI.
 

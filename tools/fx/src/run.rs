@@ -37,9 +37,13 @@ pub(crate) fn read_module(path: &str) -> Result<Module> {
 pub(crate) fn read_plain_module(path: &str) -> Result<Module> {
     let (module, contract) = read(path)?;
     if !["0.2.0", "0.3.0", "0.4.0"].contains(&contract) {
+        let takes = match contract {
+            "0.5.0" => "takes settings",
+            _ => "goes by names",
+        };
         bail!(
-            "{path} is on workload contract {contract}, which takes settings, and fx run gives \
-             none; run it with felixd run"
+            "{path} is on workload contract {contract}, which {takes}, and fx run gives none; run \
+             it with felixd run"
         );
     }
     Ok(module)
@@ -133,6 +137,7 @@ pub(crate) fn spec_of(id: &str, module: &str, inputs: Vec<String>) -> WorkloadSp
         restart_intensity: None,
         upgrades: Vec::new(),
         settings: Default::default(),
+        names: Default::default(),
         state: WorkloadState::Running,
         group: None,
         limits: spec::Limits::default(),

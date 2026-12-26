@@ -17,6 +17,7 @@ pub mod alloc;
 pub mod body;
 
 use std::net::Ipv4Addr;
+use std::ops::RangeInclusive;
 
 /// What a network is (volumes-and-networks.md, "Two kinds").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,8 +30,14 @@ pub enum Kind {
 }
 
 /// The number a network has inside: `0` for the LAN, 1 to 4094 for a
-/// VLAN, 4096 and up for a tunnel (not built yet). 4095 is never used.
+/// VLAN, [`TUNNELS`] for a tunnel. 4095 is never used.
 pub const LAN_VLAN: u16 = 0;
+
+/// The numbers of tunnels. Only a copy's network gets one for now, since
+/// net-bridge has no tunnels yet (#585) and a copy waits for them: it has its
+/// original's MAC addresses, which a switch with one table for all VLANs
+/// would mix up.
+pub const TUNNELS: RangeInclusive<u16> = 4096..=u16::MAX;
 
 /// A network (guest-leases.md, "A network"), as its desired entry has it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +52,10 @@ pub struct Network {
     pub pool: (Ipv4Addr, Ipv4Addr),
     /// The guest DHCP responder's address.
     pub responder: Ipv4Addr,
+    /// The copy of an app that the network belongs to
+    /// (copies-and-undo.md, "Cut off"). It may have its original's range,
+    /// has no way out, and takes only VMs of that copy.
+    pub copy: Option<String>,
 }
 
 /// Why a network entry was refused.
@@ -61,6 +72,8 @@ pub enum NetworkError {
     Pool,
     /// More than three DNS servers.
     Dns,
+    /// A copy's network with a gateway, or one that isn't private.
+    Copy,
 }
 
 impl Network {
@@ -92,8 +105,12 @@ impl Network {
     pub fn check(&self) -> Result<(), NetworkError> {
         let vlan_ok = match self.kind {
             Kind::Lan => self.vlan == LAN_VLAN,
+            Kind::Private if self.copy.is_some() => TUNNELS.contains(&self.vlan),
             Kind::Private => (1..=4094).contains(&self.vlan),
         };
+        if self.copy.is_some() && (self.kind != Kind::Private || self.gateway.is_some()) {
+            return Err(NetworkError::Copy);
+        }
         if !vlan_ok {
             return Err(NetworkError::Vlan);
         }

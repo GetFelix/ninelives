@@ -17,8 +17,8 @@ anyhow = "1.0.100"
 # its exp. The version felix-client uses.
 base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
 felix-client = "=0.8.1"
-# The commit of felixd's tag v0.2.0-preview.4. A tag can be moved.
-felixd-core = { version = "=0.2.0-preview.4", git = "https://github.com/GetFelix/felixd", rev = "a007f03bb68c7c7cdc7609f4df1ce78876b14c3f" }
+# The commit of felixd's tag v0.2.0-preview.5. A tag can be moved.
+felixd-core = { version = "=0.2.0-preview.5", git = "https://github.com/GetFelix/felixd", rev = "cadef78e70eac6259a4e3e287daf0e386d4c4a3e" }
 # Already under felix-client; reads several workloads at once.
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
 # The name service's paths, keys and tree, from the program's own crate, so a

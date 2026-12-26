@@ -1,11 +1,11 @@
 # 0016: Mission control for teams: Felix's roles, tenants and sign-in, no server of its own
 
-**Status:** Proposed. The access, audit and console pieces of
+**Status:** Accepted, 2026-12-26. The access, audit and console pieces of
 [mission control](../components/mission-control.md) depend on it. Builds on
 [0011](0011-fx-is-a-client.md), [0012](0012-mission-control-is-a-dioxus-client.md),
 [0014](0014-mission-control-manages-machines.md) (mission control manages
 machines) and [0015](0015-plugins.md) (everything beyond running workloads
-is a plugin, proposed).
+is a plugin).
 
 ## Context
 
@@ -37,8 +37,9 @@ Felix already has the parts a team needs, enforced where the data is:
 - **Sign-in.** A tenant trusts one or more OIDC issuers. The control plane
   exchanges an IdP token for a Felix token, maps the IdP's `groups_claim` to
   `group:<issuer>#<name>`, and can narrow the token to named `action:object`
-  pairs. Refresh re-reads current RBAC, so a removed group stops working at the
-  next refresh.
+  pairs. Refresh re-reads current RBAC, so a grouping removed in Felix stops
+  working at the next refresh. Removing someone from a group at the IdP shows
+  only at their next sign-in.
 - **Audit.** The control plane records every change through its API and every
   refused credential, gapless and committed through Raft, readable with
   `audit.view:cluster:*` from `GET /v1/audit`

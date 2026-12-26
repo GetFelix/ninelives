@@ -38,6 +38,9 @@ const ISSUERS_MAX: usize = 4 * (64 + 1 + 1023 + 1);
 /// `nl-form`'s credential directory, at the certificates' mode, so only
 /// `nl-form`, which sends it, reads it.
 pub const SEED: &str = crate::formation::SEED;
+/// Where a broker's lease keys go: in its credential directory, at the
+/// certificates' mode, for `FELIX_LEASE_TOKEN_KEY_FILE`.
+pub const LEASE_KEYS: &str = "credentials/broker/lease-keys";
 /// The most an installed key file may hold.
 const KEY_FILE_MAX: usize = 4096;
 
@@ -180,6 +183,11 @@ pub fn install(data: &impl Data, saved: &Saved) -> Result<Role, Stop> {
         return Err(saved_answer());
     }
 
+    // Every machine with a broker holds them, and no other.
+    if issued.lease_keys.is_some() != kinds.contains(&Kind::BrokerTls) {
+        return Err(saved_answer());
+    }
+
     let mut certs = Vec::with_capacity(issued.certs.len());
     for cert in &issued.certs {
         if kept(data, cert.kind)? {
@@ -230,6 +238,10 @@ pub fn install(data: &impl Data, saved: &Saved) -> Result<Role, Stop> {
     }
     if let Some(seed) = &issued.seed {
         data.write(SEED, seed, MODE_CREDENTIAL)
+            .map_err(|e| classify(&e))?;
+    }
+    if let Some(keys) = &issued.lease_keys {
+        data.write(LEASE_KEYS, &keys.file(), MODE_CREDENTIAL)
             .map_err(|e| classify(&e))?;
     }
 

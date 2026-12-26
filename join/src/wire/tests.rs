@@ -141,6 +141,7 @@ fn issued() -> Issued {
         ],
         seed: None,
         people_root: Some(vec![0x30, 7, 7]),
+        lease_keys: None,
     }
 }
 
@@ -271,8 +272,8 @@ fn the_type_comes_first_and_must_be_known() {
     }
     assert_eq!(err(&records(&[(1, &[5])])), MessageError::Missing(2));
     assert_eq!(
-        err(&records(&[(1, &[1]), (15, &[])])),
-        MessageError::Record(RecordError::UnknownTag(15))
+        err(&records(&[(1, &[1]), (16, &[])])),
+        MessageError::Record(RecordError::UnknownTag(16))
     );
     assert_eq!(
         err(&records(&[(1, &[1]), (5, &[])])),
@@ -1360,4 +1361,28 @@ fn certify_has_no_fields_and_certified_its_three() {
         .encode()
         .is_err()
     );
+}
+
+#[test]
+fn issued_s_lease_keys_are_tag_15_last_and_optional() {
+    let mut i = issued();
+    let without = issued_body(&i);
+    i.lease_keys = LeaseKeys::new(&[[7; 32], [8; 32]].concat());
+    let b = issued_body(&i);
+    assert_eq!(decode_issued_ok(&b), i);
+    let mut want = without.clone();
+    records::push(&mut want, 15, &[[7; 32], [8; 32]].concat()).unwrap();
+    assert_eq!(b, want);
+    // None at all, part of one, one twice and too many are refused.
+    for bad in [
+        Vec::new(),
+        vec![7; 31],
+        vec![7; 64],
+        (0..5u8).flat_map(|k| [k; 32]).collect(),
+    ] {
+        let mut b = without.clone();
+        records::push(&mut b, 15, &bad).unwrap();
+        assert_eq!(err(&b), MessageError::BadLeaseKeys);
+    }
+    assert!(!format!("{i:?}").contains("7, 7, 7"));
 }

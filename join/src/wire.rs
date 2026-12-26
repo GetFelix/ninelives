@@ -23,6 +23,7 @@ use zeroize::Zeroizing;
 
 use crate::config::TokenSecret;
 use crate::keys::{SIGNATURE_LEN, SPKI_LEN, SPKI_PREFIX};
+use crate::leasekeys::LeaseKeys;
 use crate::records::{self, RecordError};
 use crate::state::Role;
 
@@ -49,7 +50,7 @@ pub const MAX_EVENT_LOG: usize = 32 * 1024;
 pub const MAX_FRAME: usize = 64 * 1024;
 
 const TAG_TYPE: u16 = 1;
-const LAST_TAG: u16 = 14;
+const LAST_TAG: u16 = 15;
 /// Issued's tag for a founding core member's bootstrap seed
 /// (formation.md, "The seed").
 const TAG_SEED: u16 = 12;
@@ -62,8 +63,10 @@ const TAG_STORAGE_ROOT: u16 = 11;
 /// Issued's People root (sign-in.md), after the seed: optional, from an
 /// issuer provisioned with it.
 const TAG_PEOPLE_ROOT: u16 = 13;
-/// Issued's credentials root (0034), last.
+/// Issued's credentials root (0034).
 const TAG_CREDENTIALS_ROOT: u16 = 14;
+/// Issued's lease keys, last: for a machine that runs a broker.
+const TAG_LEASE_KEYS: u16 = 15;
 /// Renewed's one repeatable tag: one record per kind's certificates.
 const TAG_RENEWED_CERTS: u16 = 2;
 
@@ -256,7 +259,7 @@ pub struct IssuedCert {
     pub intermediate: Vec<u8>,
 }
 
-/// The issuer's answer when it has signed. Nothing here is secret.
+/// The issuer's answer when it has signed. Only its lease keys are secret.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Issued {
     /// The node id: one lowercase DNS label.
@@ -287,9 +290,12 @@ pub struct Issued {
     /// the env values.
     pub seed: Option<Vec<u8>>,
     /// The People CA's root, in DER (sign-in.md), which the join adds to
-    /// the client CA bundle beside the cluster root. Tag 13, last; none
-    /// from an issuer provisioned before it.
+    /// the client CA bundle beside the cluster root. Tag 13; none from an
+    /// issuer provisioned before it.
     pub people_root: Option<Vec<u8>>,
+    /// The brokers' lease keys, for a role that runs a broker and no other.
+    /// Tag 15, last.
+    pub lease_keys: Option<LeaseKeys>,
 }
 
 /// Whether `seed` is one Issued may carry: 1 to [`MAX_SEED`] bytes of
@@ -530,6 +536,8 @@ pub enum MessageError {
     BadEnv,
     /// A seed that is empty, too long or not printable ASCII.
     BadSeed,
+    /// Lease keys that are not one to four different seeds.
+    BadLeaseKeys,
     /// A delay this side cannot encode.
     Unencodable,
     /// An assertion that is empty, too long, or not visible ASCII.
@@ -586,6 +594,7 @@ impl fmt::Display for MessageError {
             Self::BadCert => f.write_str("a certificate record that does not read"),
             Self::BadEnv => f.write_str("an env value that does not read"),
             Self::BadSeed => f.write_str("a seed that does not read"),
+            Self::BadLeaseKeys => f.write_str("lease keys that do not read"),
             Self::Unencodable => f.write_str("a value that cannot be encoded"),
             Self::TooManyKinds => write!(f, "more than {MAX_RENEW_KINDS} kinds"),
             Self::BadJwt => f.write_str("an assertion that is not 1 to 2048 visible ASCII bytes"),
@@ -703,8 +712,9 @@ impl Message {
     pub fn encode(&self) -> Result<Zeroizing<Vec<u8>>, MessageError> {
         // The capacity is fixed up front so a secret is never left behind
         // in a buffer that grew: a Join's token secret fits in 256 bytes,
-        // and a Make token's answer reserves room for its config. Nothing
-        // else secret is sent.
+        // and a Make token's answer reserves room for its config. An
+        // Issued's lease keys are its last record, so nothing grows after
+        // them. Nothing else secret is sent.
         let secret_len = match self {
             Message::AdminAnswer(admin::Answer {
                 config: Some(config),
@@ -920,6 +930,7 @@ impl Message {
                 TAG_SEED,
                 TAG_PEOPLE_ROOT,
                 TAG_CREDENTIALS_ROOT,
+                TAG_LEASE_KEYS,
             ],
             TYPE_RENEW => &[2, 3, 4],
             TYPE_RENEWED | TYPE_ASSERTION => &[2, 3],
@@ -1288,6 +1299,9 @@ fn encode_issued(body: &mut Vec<u8>, issued: &Issued) -> Result<(), MessageError
         return Err(MessageError::BadCert);
     }
     records::push(body, TAG_CREDENTIALS_ROOT, &issued.credentials_root)?;
+    if let Some(keys) = &issued.lease_keys {
+        records::push(body, TAG_LEASE_KEYS, keys.seeds())?;
+    }
     Ok(())
 }
 
@@ -1366,6 +1380,11 @@ fn decode_issued(records: &[records::Record<'_>]) -> Result<Message, MessageErro
         .then(|| root(TAG_PEOPLE_ROOT))
         .transpose()?;
     let credentials_root = root(TAG_CREDENTIALS_ROOT)?;
+    let lease_keys = records
+        .iter()
+        .find(|r| r.tag == TAG_LEASE_KEYS)
+        .map(|r| LeaseKeys::new(r.content).ok_or(MessageError::BadLeaseKeys))
+        .transpose()?;
 
     Ok(Message::Issued(Box::new(Issued {
         node_id,
@@ -1381,6 +1400,7 @@ fn decode_issued(records: &[records::Record<'_>]) -> Result<Message, MessageErro
         env,
         seed,
         people_root,
+        lease_keys,
     })))
 }
 

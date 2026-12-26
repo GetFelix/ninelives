@@ -502,6 +502,10 @@ fn check_values(issued: &Issued, expected: &Expected<'_>) -> Result<Option<Membe
     if issued.seed.as_deref().is_some_and(|s| !wire::valid_seed(s)) {
         return Err(());
     }
+    // The lease keys come with a broker and only with one.
+    if issued.lease_keys.is_some() != kinds_for(issued.role).contains(&Kind::BrokerTls) {
+        return Err(());
+    }
     let member = check_raft(issued)?;
     let node = check_advertised(issued)?;
     // A Raft member's broker is at the address its peers know it by.

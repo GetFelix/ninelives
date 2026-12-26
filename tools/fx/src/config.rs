@@ -4,9 +4,11 @@
 //! and a token file are required, and the token and key files must be the
 //! user's own and private (I7).
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use felixd_core::guest_settings::{self, GuestSettings};
 use ninelives_reader::conn::{Conn, broker};
 use ninelives_reader::settings::{self, Fault, Setting};
 
@@ -104,6 +106,8 @@ pub(crate) enum Command {
         path: String,
         /// The paths of the streams it reads, in the order given.
         inputs: Vec<String>,
+        /// The module's settings, by name.
+        settings: GuestSettings,
         /// How long to wait for admission's decision and its spec record.
         wait: Duration,
         json: bool,
@@ -132,8 +136,8 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx what-if <module> /proc/<id> [--from <offset|time>]
              [--to <offset|time>] [--calls] [--max-inputs <n>] [--json]
              [settings]
-       fx run <module> --in <path>... --as /proc/<id> [--wait-secs <n>]
-             [--json] [settings]
+       fx run <module> --in <path>... --as /proc/<id> [--set <name>=<value>]...
+             [--wait-secs <n>] [--json] [settings]
        fx library list [--json]
        fx library show <publisher>/<name> [--json]
        fx library start <publisher>/<name> --as <app> [--set <id>=<value>]...
@@ -227,9 +231,11 @@ reading the streams the --in paths name, and waits up to 60 seconds (or
 --wait-secs) for admission to decide and record it. Admission decides under
 the cluster's policy, as you: a workload is changed only by its owner. It
 writes the module to the modules cache and one request to sys.intake, and
-nothing else. Everything but the module and its inputs is felixd's default,
-so it refuses a workload whose spec sets more, or that has output from
-another module or inputs.
+nothing else. --set gives the module a setting, and the module is run on them
+here first, so one that refuses them is refused before anything is sent. Anyone
+who may read the cluster's specs can read a setting, so it is no place for a
+secret. Everything else is felixd's default, so it refuses a workload whose spec
+sets more, or that has output from another module, inputs or settings.
 
 library shows the workload library, ready-made workloads that need settings
 and no code. list prints every entry fx comes with, and show what one reads
@@ -391,6 +397,7 @@ pub(crate) fn parse(
     let mut to = None;
     let mut inputs: Vec<String> = Vec::new();
     let mut run_as = None;
+    let mut set: BTreeMap<String, String> = BTreeMap::new();
     let mut wait_secs = None;
     let mut root = false;
     let mut last = None;
@@ -412,6 +419,14 @@ pub(crate) fn parse(
         } else if command == "run" && arg == "--in" {
             let value = args.next().ok_or("--in needs a path")?;
             inputs.push(value.clone());
+        } else if command == "run" && arg == "--set" {
+            let text = args.next().ok_or("--set needs <name>=<value>")?;
+            let (name, value) =
+                guest_settings::parse(text).map_err(|why| format!("--set: {why}"))?;
+            if set.contains_key(&name) {
+                return Err(format!("--set {name} given twice"));
+            }
+            set.insert(name, value);
         } else if command == "run" && arg == "--as" {
             let value = args.next().ok_or("--as needs a path")?;
             if run_as.is_some() {
@@ -565,6 +580,7 @@ pub(crate) fn parse(
             module,
             path,
             inputs,
+            settings: GuestSettings::try_from(set).map_err(|why| format!("--set: {why}"))?,
             wait: Duration::from_secs(wait_secs.unwrap_or(WAIT_SECS)),
             json,
             conn,
@@ -1763,6 +1779,47 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_settings_of_fx_run() {
+        let run = |extra: &[&str]| {
+            let mut a = args(&["run", "t.wasm", "--in", "/stream/o", "--as", "/proc/s"]);
+            a.extend(args(extra));
+            a.extend(full().into_iter().skip(2));
+            parse(&a, &none)
+        };
+        // A value is everything after the first =, and may be empty.
+        let given = ["--set", "above=80", "--set", "by=/a=b", "--set", "note="];
+        let Command::Run { settings, .. } = run(&given).unwrap() else {
+            panic!()
+        };
+        let got: Vec<(&str, &str)> = settings.iter().collect();
+        assert_eq!(got, [("above", "80"), ("by", "/a=b"), ("note", "")]);
+        let long = format!("a={}", "x".repeat(4097));
+        for (bad, said) in [
+            (&["--set"][..], "--set needs <name>=<value>"),
+            (&["--set", "above"], "name=value"),
+            (&["--set", "Above=1"], "a-z, 0-9"),
+            (&["--set", "=1"], "a-z, 0-9"),
+            (&["--set", long.as_str()], "at most 4096 bytes"),
+            (&["--set", "a=1", "--set", "a=2"], "--set a given twice"),
+        ] {
+            let why = run(bad).unwrap_err();
+            assert!(why.contains(said), "{why}");
+        }
+        // Each is within its bound, and together they are not.
+        let value = "x".repeat(4096);
+        let many: Vec<String> = (0..9)
+            .flat_map(|n| ["--set".to_owned(), format!("s{n}={value}")])
+            .collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        let why = run(&many).unwrap_err();
+        assert!(why.contains("at most 32768 bytes together"), "{why}");
+        // It is no flag of the commands beside it.
+        let mut a = full();
+        a.extend(args(&["--set", "above=80"]));
+        assert!(parse(&a, &none).is_err());
+    }
+
+    #[test]
     fn reads_fx_run() {
         let run = |extra: &[&str]| {
             let mut a = args(&["run"]);
@@ -1774,6 +1831,7 @@ mod tests {
             module,
             path,
             inputs,
+            settings,
             wait,
             json,
             ..
@@ -1793,6 +1851,7 @@ mod tests {
             ("stats.wasm", "/proc/stats")
         );
         assert_eq!(inputs, ["/stream/orders"]);
+        assert!(settings.is_empty());
         assert_eq!(wait, Duration::from_secs(WAIT_SECS));
         assert!(!json);
         let Command::Run {

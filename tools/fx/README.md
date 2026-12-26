@@ -76,11 +76,14 @@ cache under its sha256, publishes one request on `sys.intake`, and waits up
 to 60 seconds (`--wait-secs`) for admission's decision and the spec record
 for it. Admission decides under the cluster's policy, and the requester is
 you as the broker authenticated you, so only a workload's owner (or an
-operator) can change it. Everything but the module and its inputs is
-felixd's default; other settings stay with `felixd run`. Each `--in` has to
+operator) can change it. `--set above=80` gives the module a setting, and can be
+repeated. fx runs the module on its settings here first, so one that refuses
+them is refused before anything is written. Anyone who may read the cluster's
+specs can read a setting, so never put a secret in one. The rest of the spec is
+felixd's default; changing it stays with `felixd run`. Each `--in` has to
 name a stream that exists, or nothing is written. On a workload that
 exists, it refuses before writing anything if the workload has output and the
-module or inputs differ (admission would accept it and the node would park it
+module, inputs or settings differ (admission would accept it and the node would park it
 as a spec conflict), or if its spec sets anything fx run would send as the
 default.
 
@@ -235,8 +238,8 @@ and CA file are required.
   imports, and run no more inputs than `--max-inputs` (I11).
 - `fx what-if` finds the changes `felixd replay --what-if` finds, with
   felixd-core's own comparison, and performs no effect (I12).
-- `fx run` sends the request `felixd run` sends for the same module and
-  inputs, tested against felixd-core's own admission decision.
+- `fx run` sends the request `felixd run` sends for the same module, inputs
+  and settings, tested against felixd-core's own admission decision.
 
 Exit status: 0 when the walk reached a source record, a record felixd wrote
 itself or the answer to an effect request, the state was rebuilt, the

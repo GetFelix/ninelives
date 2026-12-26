@@ -906,6 +906,9 @@ pub(crate) fn run_text(s: &Submitted) -> String {
             );
         }
     }
+    for unchecked in &s.unchecked {
+        let _ = writeln!(out, "not checked: {}", escape(unchecked.as_bytes()));
+    }
     out
 }
 
@@ -933,6 +936,7 @@ pub(crate) fn run_json(s: &Submitted) -> String {
         "module": s.module,
         "bytes": s.bytes,
         "request": s.request,
+        "unchecked": s.unchecked,
         "complete": true,
     });
     if let (Value::Object(map), Value::Object(more)) = (&mut value, settled) {
@@ -970,6 +974,7 @@ mod tests {
                 decision: 7,
                 record: 12,
             },
+            unchecked: vec![],
         };
         assert_eq!(
             run_text(&submitted),
@@ -985,6 +990,11 @@ mod tests {
             (j["request"].as_u64(), j["record"].as_u64()),
             (Some(4), Some(12))
         );
+        submitted.unchecked = vec!["whether a machine\x1b can run it".to_owned()];
+        assert!(run_text(&submitted).ends_with("not checked: whether a machine\\x1b can run it\n"));
+        let j: Value = serde_json::from_str(&run_json(&submitted)).unwrap();
+        assert_eq!(j["unchecked"][0], "whether a machine\\x1b can run it");
+        submitted.unchecked.clear();
         submitted.settled = Settled::Rejected {
             decision: 7,
             reason: "not_owner".to_owned(),

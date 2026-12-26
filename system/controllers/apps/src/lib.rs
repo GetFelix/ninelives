@@ -1,5 +1,5 @@
 //! `apps`: carries out the updates of apps, one step at a time
-//! (docs/components/apps.md, decision 0025). What it does is
+//! (docs/components/apps.md, decision 0025), and says when a copy of one is gone. What it does is
 //! `nl_library::carry`.
 
 #![deny(unsafe_code)]
@@ -81,19 +81,23 @@ impl Program for AppsProgram {
         let out = match input.body {
             InputBody::Record(record) if input.source.stream == carry::DECISIONS => state
                 .0
-                .decided(input.offset, at_ms, &record.payload)
+                .decided(at_ms, &record.payload)
                 .map_err(unreadable)?,
+            InputBody::Record(record) if input.source.stream == carry::PLACEMENT => {
+                let key = record.key.as_deref().unwrap_or_default();
+                let taken = state.0.placed(at_ms, key, &record.payload);
+                taken.map_err(unreadable)?
+            }
             InputBody::Record(_) => {
                 let why = format!("apps doesn't read {}", input.source.stream);
                 return Err(StepError::Poison(why));
             }
             InputBody::Response(response) => {
-                let effect = (response.request.input_offset, response.request.index);
                 let answer = match &response.outcome {
                     Outcome::Ok(body) => Some(body.as_slice()),
                     _ => None,
                 };
-                let taken = state.0.answered(input.offset, at_ms, effect, answer);
+                let taken = state.0.answered(at_ms, answer);
                 taken.map_err(|why| StepError::Poison(format!("{why}: {:?}", response.outcome)))?
             }
         };
@@ -101,7 +105,6 @@ impl Program for AppsProgram {
     }
 }
 
-/// One output for each, since an effect is known by its place among them.
 fn written(out: Out) -> Output {
     match out {
         Out::Ask(body) => effect(carry::ASK, body),

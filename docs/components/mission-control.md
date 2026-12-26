@@ -458,7 +458,11 @@ in the page's address (`?view=` with the filter terms), so a view is a link.
 through `src/page.rs`. The web build calls the browser's interfaces, because
 the content security policy a host sends with it
 ([`csp.txt`](../../tools/mission-control/csp.txt), 0020) lets no string run as
-code. The desktop and mobile builds use a script in the system's web view.
+code. The desktop and mobile builds use a script in the system's web view for
+the keys. They write the export themselves, to a new file in the person's
+Downloads folder, or in the home directory when there is none, that only the
+person may read, and the page says where it is. The web view could not: the
+window opens no address but the app's own, and a download has another.
 
 **Builds.** `--features web` (the default), `desktop` or `mobile`, built with
 `dx`. Keys: `[` and `]` step the moment, `L` returns to live, `Ctrl K`

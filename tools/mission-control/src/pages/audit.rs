@@ -151,6 +151,12 @@ fn Records(timeline: Timeline) -> Element {
     let mut sources = use_signal(Vec::<Source>::new);
     let mut refused = use_signal(|| false);
     let mut export = use_signal(|| None::<Format>);
+    // What became of the last save of the export that is open.
+    let mut saved = use_signal(|| None::<Result<Option<String>, String>>);
+    let mut open = move |format| {
+        saved.set(None);
+        export.set(format);
+    };
 
     let Timeline {
         reads,
@@ -250,8 +256,8 @@ fn Records(timeline: Timeline) -> Element {
                 "Refused only"
             }
             div { class: "actions", style: "margin-left:auto",
-                button { class: "btn", onclick: move |_| export.set(Some(Format::Csv)), "Export CSV" }
-                button { class: "btn", onclick: move |_| export.set(Some(Format::JsonLines)), "Export JSON Lines" }
+                button { class: "btn", onclick: move |_| open(Some(Format::Csv)), "Export CSV" }
+                button { class: "btn", onclick: move |_| open(Some(Format::JsonLines)), "Export JSON Lines" }
             }
         }
         if let Some((f, body)) = body {
@@ -261,8 +267,7 @@ fn Records(timeline: Timeline) -> Element {
                 p { class: "note", style: "margin-top:0",
                     "Built here from what you read; nothing is sent anywhere. The manifest at the top lists each source's range, any gap and the sources not read, and the digest lets an auditor check the records against the cluster later."
                 }
-                pre { class: "code export", {body.lines().take(14).collect::<Vec<_>>().join("\n")} }
-                div { class: "actions", style: "margin-top:var(--space-3)",
+                div { class: "actions", style: "margin-bottom:var(--space-3)",
                     button {
                         class: "btn primary",
                         onclick: {
@@ -272,12 +277,20 @@ fn Records(timeline: Timeline) -> Element {
                                 Format::Csv => "text/csv",
                                 Format::JsonLines => "application/x-ndjson",
                             };
-                            move |_| crate::page::save(&name, mime, &body)
+                            move |_| saved.set(Some(crate::page::save(&name, mime, &body)))
                         },
                         "Download"
                     }
-                    button { class: "btn", onclick: move |_| export.set(None), "Close" }
+                    button { class: "btn", onclick: move |_| open(None), "Close" }
                 }
+                p { class: "note", role: "status",
+                    match saved() {
+                        Some(Ok(Some(path))) => rsx! { "Saved to {path}" },
+                        Some(Err(why)) => rsx! { "Not saved: {why}." },
+                        Some(Ok(None)) | None => rsx! {},
+                    }
+                }
+                pre { class: "code export", {body.lines().take(14).collect::<Vec<_>>().join("\n")} }
             }
         }
         section { class: "panel flush",

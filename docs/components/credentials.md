@@ -311,11 +311,10 @@ for entries that are missing, and takes out what is ended in every book.
   "target": "iqn.2005-10.org.freenas.ctl:vms", "user": "nl", "credential": "nas-login"}}
 ```
 
-The storage service on a machine starts one jailed QEMU storage daemon for each open
-volume, on a socket for commands. It hands over the password there as a `secret` object,
-opens the volume, and deletes the object. Tried: the password is not in the daemon's
-command line or environment. One copy stays in its memory, because the iSCSI library
-signs in again by itself when the box comes back.
+The storage service on a machine ([storage-box.md](storage-box.md)) speaks iSCSI itself and
+keeps the password in its memory only, because it signs in again by itself when the box
+comes back. The box never gets it: it sends a challenge, and the service answers with a
+hash over both.
 
 | Kind | What it signs in with | What that opens | On the wire |
 |---|---|---|---|
@@ -333,8 +332,8 @@ for each group of VMs, each with a user of its own that sees its own targets or 
 
 **Changing a password.** Sessions that are open go on, since they are signed in. Set the
 new one on the box, then here. In between, a volume that has to sign in waits. When
-sign-in fails, the service asks for the newest version and starts the volume's daemon
-again with it. The VM's QEMU waits at the socket meanwhile, as in
+sign-in fails, the service asks for the newest version and signs in with it.
+The VM's QEMU waits at the socket meanwhile, as in
 [0022](../decisions/0022-vm-disks-on-two-machines.md). If the newest fails too, the VM
 waits, and its page says that the box refuses the sign-in.
 

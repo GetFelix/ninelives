@@ -200,8 +200,8 @@ on every member and no machine composes it:
 | `display_name` | The cluster name: its `FELIX_RAFT_CLUSTER_ID`, the one name the issuer keeps for the cluster |
 | `idp_issuers` | One entry: `issuer` the cluster's issuer name, `audiences` the control-plane name, `jwks` the active and standby assertion public keys, `single_use_jti: true`, `max_token_lifetime_seconds: 60`, `claim_mappings` `sub` and `groups` |
 | `initial_admin_principals` | `group:<issuer name>#operators` |
-| `groupings` | `group:<issuer name>#felixd` to felixd's node role, `role:felixd.default.node` (NineLives runs felixd in the `default` namespace, [felixd-contract.md](../felixd-contract.md)); `group:<issuer name>#broker` to `role:ninelives.broker`; `group:<issuer name>#operators` to `role:ninelives.operator`; `group:<issuer name>#<service>` to `role:ninelives.<service>` for the machine's own services, `credentials`, `figures`, `tunnel`, `vm-qemu`, `storage-local` and `guest-dhcp`, and for the two drivers, `vm-qemu` and `storage-local`, also to felixd's role for a plugin's drivers, `role:felixd.default.driver-<service>`; `group:<issuer name>#felixd-core` to felixd's node role in the namespace `system`, `role:felixd.system.node`, and `group:<issuer name>#felixd-system`, which has the same members, to its admission role there, `role:felixd.system.admission` ([felix-tokens.md](felix-tokens.md#two-tokens-for-one-service)), and to `role:ninelives.felixd-system`; for each founding node, `group:<issuer name>#node-<id>` to `role:node-<id>` |
-| `policies` | `node.view` over `cluster:*` for `role:ninelives.broker`, which a broker's credential needs for Felix's catalog feeds; `tenant.manage`, `node.view`, `node.manage`, `rbac.policy.manage` and `rbac.assignment.manage` over `cluster:*` for `role:ninelives.operator` (the last two for node grants after formation: [below](#a-storage-machine-joined-after-formation)); `node.manage` over `node:<id>` for each founder's `role:node-<id>`. In the namespace `system` ([0019](../decisions/0019-system-programs-namespace.md)), `stream.publish` on `inputs.figures` for `role:ninelives.figures`; and for `role:ninelives.tunnel`, `stream.publish` on `inputs.tunnel`, `stream.subscribe` on `wl.tunnel.out` and `cache.read` on the one key `tunnel/out/machines` of `views`; and for `role:ninelives.vm-qemu` and `role:ninelives.storage-local`, `cache.read` on the plugin's keys in `vm-placement`'s view `desired`, `stream.subscribe` on `wl.vm-placement.out` and `stream.publish` on `obs.<plugin>` ([vm-placement.md](vm-placement.md)); and for `role:ninelives.guest-dhcp`, the same view's `vm-qemu` keys and stream, `cache.read` on `ipam`'s view and `stream.subscribe` on `wl.ipam.out`; and for `role:ninelives.felixd-system`, `stream.subscribe` on `wl.admission.out`, one of the many reads its node role gives it later; and for `role:ninelives.credentials`, its streams and its cache ([credentials.md](credentials.md#on-the-log)), `stream.subscribe` on `wl.admission.out`, and `rbac.view` over the tenant. For each founding node one rule says that it is core, for `role:ninelives.machines`, which has no members, so it allows nothing to anyone ([credentials.md](credentials.md#which-machines-are-core)). Felix gives no token to a principal without a right, so a service's rules are here from the first day. Felix lets only the bootstrap write cluster-scope rules ([Felix control plane](https://github.com/GetFelix/felix/blob/v0.8.1/docs/control-plane.md#metadata-api-authorization), "Day 0"), so they are here or nowhere |
+| `groupings` | `group:<issuer name>#felixd` to felixd's node role, `role:felixd.default.node` (NineLives runs felixd in the `default` namespace, [felixd-contract.md](../felixd-contract.md)); `group:<issuer name>#broker` to `role:ninelives.broker`; `group:<issuer name>#operators` to `role:ninelives.operator`; `group:<issuer name>#<service>` to `role:ninelives.<service>` for the machine's own services, `credentials`, `figures`, `tunnel`, `vm-qemu`, `storage-local`, `storage-replicated`, `guest-dhcp`, `vm-console`, `links` and `apps`; for `apps` also to felixd's viewer roles in `system` and `default`, since it looks at how an app's programs do as a person may; and for the drivers, `vm-qemu`, `storage-local` and `storage-replicated`, also to felixd's role for a plugin's drivers, `role:felixd.default.driver-<plugin>`, for `storage-local` that of `vm-backup` too, whose steps on a machine its program does; `group:<issuer name>#felixd-core` to felixd's node role in the namespace `system`, `role:felixd.system.node`, and `group:<issuer name>#felixd-system`, which has the same members, to its admission role there, `role:felixd.system.admission` ([felix-tokens.md](felix-tokens.md#two-tokens-for-one-service)), and to `role:ninelives.felixd-system`; for each founding node, `group:<issuer name>#node-<id>` to `role:node-<id>` |
+| `policies` | `node.view` over `cluster:*` for `role:ninelives.broker`, which a broker's credential needs for Felix's catalog feeds; `tenant.manage`, `node.view`, `node.manage`, `rbac.policy.manage` and `rbac.assignment.manage` over `cluster:*` for `role:ninelives.operator` (the last two for node grants after formation: [below](#a-storage-machine-joined-after-formation)); `node.manage` over `node:<id>` for each founder's `role:node-<id>`. In the namespace `system` ([0019](../decisions/0019-system-programs-namespace.md)), `stream.publish` on `inputs.figures` for `role:ninelives.figures`; and for `role:ninelives.tunnel`, `stream.publish` on `inputs.tunnel`, `stream.subscribe` on `wl.tunnel.out` and `cache.read` on the one key `tunnel/out/machines` of `views`; and for `role:ninelives.vm-qemu` and `role:ninelives.storage-local`, `cache.read` on the plugin's keys in `vm-placement`'s view `desired`, `stream.subscribe` on `wl.vm-placement.out` and `stream.publish` on `obs.<plugin>` ([vm-placement.md](vm-placement.md)), and for the disks' driver the images' records and `stream.publish` and `stream.subscribe` on the two streams it gets a link to one by ([vm-images.md](vm-images.md)), and the same three for the plugin `vm-backup` and that controller's view and output ([vm-backup.md](vm-backup.md)); and for `role:ninelives.storage-replicated`, the same three for its plugin and `volume-copies`' view and output ([storage-replicated.md](storage-replicated.md)); and for `role:ninelives.guest-dhcp`, the same view's `vm-qemu` keys and stream, `cache.read` on `ipam`'s view and `stream.subscribe` on `wl.ipam.out`; and for `role:ninelives.felixd-system`, `stream.subscribe` on `wl.admission.out`, one of the many reads its node role gives it later, and the same for `role:ninelives.apps`; and for `role:ninelives.vm-console`, `stream.create` over a namespace of its own, `system-consoles`: Felix takes that right for one stream or for a whole namespace, so in `system` a machine that runs VMs could take the name of a program's stream before the program has it. What it reads and writes there comes with its machine's token ([vm-console.md](vm-console.md)); and for `role:ninelives.links`, `wl.admission.out`, the images' records, the links' two streams the other way round, an ask to `nl-credentials` for the bucket's key, and `cache.read` on `state/` of the cache `credentials`, which says what there is to ask for ([vm-images.md](vm-images.md)); and for `role:ninelives.credentials`, its streams and its cache ([credentials.md](credentials.md#on-the-log)), `stream.subscribe` on `wl.admission.out`, and `rbac.view` over the tenant. For each founding node one rule says that it is core, for `role:ninelives.machines`, which has no members, so it allows nothing to anyone ([credentials.md](credentials.md#which-machines-are-core)). Felix gives no token to a principal without a right, so a service's rules are here from the first day. Felix lets only the bootstrap write cluster-scope rules ([Felix control plane](https://github.com/GetFelix/felix/blob/v0.8.1/docs/control-plane.md#metadata-api-authorization), "Day 0"), so they are here or nowhere |
 
 felixd's node role gets its policies from `felixd init` (below), and so do the
 roles for drivers; a grouping may name a role before it has policies.
@@ -426,7 +426,7 @@ namespace, and is restarted, which the init's backoff handles. It never
 passes `--grant-trim` (threat model T28).
 
 It runs for `system` first, where `fx cluster init --programs` also starts the
-programs that place VMs and give out addresses
+programs that place VMs, give out addresses and keep the list of the tunnel's machines
 ([fx](fx.md#fx-cluster)), then for `default`. A storage machine has to be up,
 since the streams are made there, and Felix turns a fleet feature on only with
 a broker that has it.
@@ -509,21 +509,22 @@ New assets and where they sit:
    `scripts/formation_test.py`, CI's `formation` job, with one and
    three founders and a storage machine. The issuer image is provisioned
    through its config partition, the operator's steps go over its port,
-   and the machines join, are approved from their consoles, form, make the
-   tenant, exchange assertions, and the founders' brokers register at
-   their tokens' addresses. felixd's exchange gets as far as "no
-   permissions". What Felix does with the storage broker's
-   registration is reported, not checked, until the test makes its storage
-   machine after formation with fx's grant ([A storage machine joined after
-   formation](#a-storage-machine-joined-after-formation)). A storage
-   machine's own token is refused when it tries to write a rule or a
-   grouping, which the test checks. felixd's registration and a client's
-   record through a storage broker wait for `nl-people` in the issuer
-   image, which gives an operator the client certificate that `felixd init`
-   and a client's grants need.
-6. Operator assertions at the issuer and `fx cluster init`. *Built,*
-   with the operator's client certificate from `nl-people`, which waits
-   for the issuer image.
+   and the founders join, are approved from their consoles, form, make the
+   tenant, exchange assertions, and their brokers register at their
+   tokens' addresses. Then, as an operator with fx and the People
+   certificate from `nl-people`: `fx issuer make-token storage` writes the
+   storage machine's node grant and makes its token, the storage machine
+   joins after formation and its broker registers ([A storage machine
+   joined after formation](#a-storage-machine-joined-after-formation)),
+   `fx cluster init` runs `felixd init` with felixd's release and an
+   admission module built from its source, the storage machine's felixd
+   takes its tokens and writes itself to felixd's nodes cache, and a record
+   published through the storage broker with felixctl is read back. A
+   storage machine's own token is refused when it tries to write a rule or
+   a grouping. The founders' felixd is not waited for: it was refused
+   before `felixd init` and backs off (the open point above).
+6. Operator assertions at the issuer and `fx cluster init`. *Built,* and
+   run by the qemu test above.
 7. Adding a core member after formation.
 
 ## Decided

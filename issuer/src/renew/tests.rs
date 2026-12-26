@@ -77,7 +77,7 @@ impl Machine {
             Service::Felixd => Kind::FelixdClient,
             Service::Broker => Kind::BrokerInternal,
             Service::ControlPlane => Kind::ControlPlaneRaft,
-            Service::StorageReplicated => Kind::StoragePeer,
+            Service::StorageReplicated => Kind::StorageReplicatedClient,
             Service::Credentials => Kind::CredentialsClient,
             Service::Figures => Kind::FiguresClient,
             Service::Tunnel => Kind::TunnelClient,
@@ -85,6 +85,9 @@ impl Machine {
             Service::StorageLocal => Kind::StorageLocalClient,
             Service::GuestDhcp => Kind::GuestDhcpClient,
             Service::FelixdSystem => Kind::FelixdSystemClient,
+            Service::VmConsole => Kind::VmConsoleClient,
+            Service::Links => Kind::LinksClient,
+            Service::Apps => Kind::AppsClient,
         })
     }
 

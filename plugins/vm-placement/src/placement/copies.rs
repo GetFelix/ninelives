@@ -17,12 +17,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 
+use nl_quota::Used;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::{
-    Answer, Cause, File, Lists, Of, Outcome, Output, Phase, Placement, Refusal, Resolved, Step, Vm,
-    Vol, Whose, nics_out, refused, serial,
+    Answer, Cause, File, Has, Lists, Of, Outcome, Output, Phase, Placement, RareVm, RareVol,
+    Refusal, Resolved, Step, Vm, Vol, Whose, nics_out, quota, refused, serial,
 };
 use crate::body::{self, CopiedAsk, CopyAsk, DiskAsk, Need, Volumes};
 
@@ -128,6 +129,17 @@ struct New {
 }
 
 impl Placement {
+    /// The copy that is being made of the VM `vm`.
+    pub(super) fn being_copied(&self, vm: &str) -> Option<String> {
+        let of = |new: &String| {
+            let copy = self.vms.get(new).and_then(|new| new.rare.copy.as_ref());
+            copy.is_some_and(|copy| copy.of == vm)
+        };
+        let mut copies = self.copies.iter();
+        let copy = copies.find(|(_, c)| c.stage.making() && c.vms.iter().any(of))?;
+        Some(copy.0.clone())
+    }
+
     pub(super) fn copy(
         &mut self,
         cause: Cause,
@@ -227,7 +239,7 @@ impl Placement {
             for (i, disk) in original.disks.iter().enumerate() {
                 let vol = self.vols.get(disk);
                 let vol = vol.ok_or_else(|| Refusal::NoVolume(disk.clone()))?;
-                if vol.two.is_some() {
+                if vol.rare.two.is_some() {
                     return Err(Refusal::NotOffered(
                         "a copy of a VM with a disk of two copies",
                     ));
@@ -247,14 +259,16 @@ impl Placement {
                         attached: Some(new.clone()),
                         // Its entry is written once the clone is there.
                         owner: None,
-                        deleting: None,
                         written: None,
                         file: File::default(),
-                        of_try: Some(copy_id(cause)),
                         bytes: vol.bytes,
                         image: vol.image.clone(),
                         host: vol.host.clone(),
-                        two: None,
+                        rare: RareVol {
+                            of_try: Some(copy_id(cause)),
+                            ..RareVol::default()
+                        }
+                        .into(),
                     },
                 ));
             }
@@ -280,13 +294,14 @@ impl Placement {
                 nics: original.nics.iter().map(|(mac, _)| (*mac, None)).collect(),
                 phase: Phase::Cloning,
                 written: None,
-                copy: Some(of_copy),
-                refused: None,
-                guest_off: false,
-                stop: None,
-                says: None,
                 leases: BTreeMap::new(),
-                restarts: 0,
+                rare: RareVm {
+                    copy: Some(of_copy),
+                    // The same ISOs: they are shared, and never written.
+                    cds: original.rare.cds.clone(),
+                    ..RareVm::default()
+                }
+                .into(),
                 start: 0,
             };
             let disks: Vec<Resolved> = volumes.iter().map(resolved).collect();
@@ -302,6 +317,9 @@ impl Placement {
                 volumes,
             });
         }
+        let used = news.iter().map(|new| new.vm.used());
+        let used = used.fold(Used::default(), |all, vm| all.plus(&vm));
+        self.within(by, &Used::default(), &used)?;
         for (host, need) in need {
             self.fits_on(host, Need::default(), need, &BTreeSet::new())?;
         }
@@ -426,7 +444,7 @@ impl Placement {
     /// What `host` is asked for the copied VM `name`, if it is there.
     fn asked(&self, host: &str, name: &str) -> Option<serde_json::Value> {
         let vm = self.vms.get(name).filter(|vm| vm.host == host)?;
-        let of = &vm.copy.as_ref()?.of;
+        let of = &vm.rare.copy.as_ref()?.of;
         let original = self.vms.get(of)?;
         let mut volumes = vec![[original.vars.as_str(), vm.vars.as_str()]];
         for (from, to) in original.disks.iter().zip(&vm.disks) {
@@ -485,7 +503,7 @@ impl Placement {
         for disk in disks.unwrap_or_default() {
             if let Some(vol) = self.vol_mut(step, &disk) {
                 vol.owner = Some(name.to_owned());
-                vol.deleting = deleted_for.map(|cause| (cause.clone(), false));
+                vol.rare.deleting = deleted_for.map(|cause| (cause.clone(), false));
             }
         }
     }
@@ -553,7 +571,7 @@ impl Placement {
         let vm = vm
             .and_then(|vm| self.vms.get(vm))
             .filter(|vm| vm.host == host);
-        let Some(of) = vm.and_then(|vm| vm.copy.as_ref()) else {
+        let Some(of) = vm.and_then(|vm| vm.rare.copy.as_ref()) else {
             return;
         };
         let copy = self.copies.get(&of.name).filter(|c| c.id == of.id);
@@ -566,7 +584,7 @@ impl Placement {
             // theirs away: it is a volume that isn't there.
             Some(Stage::Kept) => {
                 let why = "its machine ended it before it was kept".to_owned();
-                self.reported(step, host, id, Some((0, None)), Some(why));
+                self.reported(step, host, id, Some((0, None)), Has::default(), Some(why));
             }
             _ => {}
         }
@@ -608,7 +626,7 @@ impl Placement {
         let mut more: BTreeMap<&String, Need> = BTreeMap::new();
         for vm in vms.iter().filter_map(|vm| self.vms.get(vm)) {
             let disks = vm.disks.iter().filter_map(|d| self.vols.get(d));
-            let of_try = disks.filter(|v| v.of_try.as_ref() == Some(&id));
+            let of_try = disks.filter(|v| v.rare.of_try.as_ref() == Some(&id));
             let bytes = of_try.map(|v| Need::volume(v.bytes).pool_bytes);
             let bytes = bytes.fold(vm.ask.base().pool_bytes, u64::saturating_add);
             let here = more.entry(&vm.host).or_default();
@@ -617,6 +635,19 @@ impl Placement {
         for (host, more) in more {
             self.fits_on(host, Need::default(), more, &BTreeSet::new())?;
         }
+        // Its volumes count from here on.
+        let mut by = None;
+        let mut used = Used::default();
+        for vm in vms.iter().filter_map(|vm| self.vms.get(vm)) {
+            let disks = vm.disks.iter().filter_map(|d| self.vols.get(d));
+            for v in disks.filter(|v| v.rare.of_try.as_ref() == Some(&id)) {
+                by = Some(&v.by);
+                used = used.plus(&quota::volume(v.bytes));
+            }
+        }
+        if let Some(by) = by {
+            self.within(by, &Used::default(), &used)?;
+        }
         for vm in &vms {
             let Some(now) = self.vm_mut(step, vm) else {
                 continue;
@@ -624,14 +655,14 @@ impl Placement {
             if matches!(now.phase, Phase::Deleting { .. }) {
                 continue;
             }
-            if let Some(copy) = &mut now.copy {
+            if let Some(copy) = &mut now.rare.copy {
                 copy.trying = false;
             }
             // Its entry says whose try it is.
             now.vars_written = false;
             for disk in now.disks.clone() {
                 if let Some(vol) = self.vol_mut(step, &disk) {
-                    vol.of_try = None;
+                    vol.rare.of_try = None;
                 }
             }
         }
@@ -688,7 +719,7 @@ fn copy_id(cause: &Cause) -> String {
 
 /// The VM that cloud-init in `vm`, called `name`, was told that it is.
 fn instance(name: &str, vm: &Vm) -> String {
-    let copy = vm.copy.as_ref();
+    let copy = vm.rare.copy.as_ref();
     copy.map_or_else(|| name.to_owned(), |copy| copy.instance.clone())
 }
 

@@ -175,6 +175,13 @@ fn every_type_needs_its_own_grant() {
         ("vm/delete", "db", json!({"volumes": "keep"})),
         ("volume/create", "pgdata", json!({"size_gib": 20})),
         ("volume/grow", "pgdata", json!({"size_gib": 40})),
+        ("volume/snapshot", "pgdata", json!({"name": "monday"})),
+        ("volume/rollback", "pgdata", json!({"name": "monday"})),
+        (
+            "volume/delete-snapshot",
+            "pgdata",
+            json!({"name": "monday"}),
+        ),
         ("volume/delete", "pgdata", json!({})),
         (
             "volume/use-copy",
@@ -203,6 +210,7 @@ fn every_type_needs_its_own_grant() {
         ("network/delete", "office", json!({})),
         ("node/reboot", "core-2", stop(120)),
         ("node/poweroff", "core-2", stop(120)),
+        ("node/forget", "core-2", json!({})),
         ("library/offer", "acme.importer", offer("1.0.0", 'a')),
         ("library/withdraw", "acme.importer", offer("1.0.0", 'a')),
         (
@@ -229,6 +237,16 @@ fn every_type_needs_its_own_grant() {
         ("backup/now", "db", json!({})),
         ("alert/set", "busy", alert("node/*")),
         ("alert/delete", "busy", json!({})),
+        ("quota/set", "everyone", json!({"vms": 5})),
+        ("quota/delete", "everyone", json!({})),
+        ("credential/set", "nas-login", set_credential()),
+        (
+            "credential/make",
+            "nas-login",
+            make("web", "https://a.example/"),
+        ),
+        ("credential/end", "nas-login", signed()),
+        ("credential/delete", "nas-login", signed()),
     ];
     assert_eq!(bodies.len(), TYPES.len());
     let mut admission = Admission::anas();
@@ -323,6 +341,45 @@ fn a_vm_needs_a_grant_on_each_thing_it_names() {
     assert_eq!(admission.ask(BEN, "vm/create", "web-1", vm()), "no_grant");
 }
 
+/// What a volume held is as much a person's as the volume: another one made
+/// from it needs a grant there too.
+#[test]
+fn a_volume_from_a_snapshot_needs_a_grant_on_the_volume_it_is_of() {
+    let grants: &[&str] = &["volume.create=.*", "volume.snapshot=pgdata"];
+    let mut admission = Admission::new(&[(ANA, grants)]);
+    let from = |from: &str| json!({"size_gib": 20, "from": from});
+    let asked = admission.ask(ANA, "volume/create", "copy", from("pgdata/monday"));
+    assert_eq!(asked, "ok");
+    let asked = admission.all(ANA, "volume/create", "copy", from("mail/monday"));
+    assert_eq!(word(&asked[0]), "no_grant");
+    assert!(detail(&asked[0]).contains("volume.snapshot on mail"));
+    let name = json!({"name": "monday"});
+    let asked = admission.ask(ANA, "volume/rollback", "pgdata", name);
+    assert_eq!(asked, "no_grant");
+}
+
+/// A backup's disks are as much a person's as the VM: a volume made from one
+/// needs a grant to back that VM up.
+#[test]
+fn a_volume_from_a_backup_needs_a_grant_on_the_vm_it_is_of() {
+    let grants: &[&str] = &["volume.create=.*", "vm.backup=db"];
+    let mut admission = Admission::new(&[(ANA, grants)]);
+    let from = |vm: &str| json!({"size_gib": 20, "backup": {"vm": vm, "id": "b1", "disk": 0}});
+    assert_eq!(
+        admission.ask(ANA, "volume/create", "back", from("db")),
+        "ok"
+    );
+    let asked = admission.all(ANA, "volume/create", "back", from("mail"));
+    assert_eq!(word(&asked[0]), "no_grant");
+    assert!(detail(&asked[0]).contains("vm.backup on mail"));
+    let mut both = from("db");
+    both["image"] = json!("library/debian");
+    assert_eq!(
+        admission.ask(ANA, "volume/create", "back", both),
+        "invalid_body"
+    );
+}
+
 /// Who may upload to one namespace may not to another, and what `images` or
 /// `nl-links` would not read is refused here.
 #[test]
@@ -390,16 +447,13 @@ fn a_vm_request_that_could_not_be_carried_out_is_refused() {
     let long = json!({"how": "clean", "within_s": 3601});
     assert_eq!(admission.ask(ANA, "vm/stop", "db", long), "invalid_body");
     let from = json!({"size_gib": 20, "from": "pgdata@monday"});
-    assert_eq!(
-        admission.ask(ANA, "volume/create", "v", from),
-        "not_supported"
-    );
-    // Until a machine has the service that keeps the copies.
-    let copies = json!({"size_gib": 20, "copies": 2});
-    assert_eq!(
-        admission.ask(ANA, "volume/create", "v", copies),
-        "not_supported"
-    );
+    let asked = admission.ask(ANA, "volume/create", "v", from);
+    assert_eq!(asked, "invalid_body");
+    let named = json!({"name": "Monday"});
+    let asked = admission.ask(ANA, "volume/snapshot", "pgdata", named);
+    assert_eq!(asked, "invalid_body");
+    let two = json!({"size_gib": 20, "copies": 2});
+    assert_eq!(admission.ask(ANA, "volume/create", "v", two), "ok");
     let three = json!({"size_gib": 20, "copies": 3});
     assert_eq!(
         admission.ask(ANA, "volume/create", "w", three),
@@ -563,6 +617,39 @@ fn one_machine_goes_at_a_time() {
     assert!(admission.owners.resources.is_empty());
 }
 
+#[test]
+fn a_machine_is_forgotten_by_its_name_alone() {
+    let mut admission = Admission::anas();
+    assert_eq!(
+        admission.ask(ANA, "node/forget", "worker-1", json!({})),
+        "ok"
+    );
+    for (key, body, word) in [
+        ("worker.1", json!({}), "invalid_key"),
+        ("worker-1", json!({"deadline": NOW}), "invalid_body"),
+        ("worker-1", json!(null), "invalid_body"),
+    ] {
+        assert_eq!(admission.ask(ANA, "node/forget", key, body), word);
+    }
+    // It leaves nothing that holds up another machine's reboot.
+    assert_eq!(
+        admission.ask(ANA, "node/reboot", "worker-2", stop(300)),
+        "ok"
+    );
+    // One that was asked to reboot has its time all the same: this may be
+    // refused yet, and the machine on its way back.
+    let mut admission = Admission::anas();
+    assert_eq!(admission.ask(ANA, "node/reboot", "core-1", stop(300)), "ok");
+    assert_eq!(admission.ask(ANA, "node/forget", "core-1", json!({})), "ok");
+    assert_eq!(
+        admission.ask(ANA, "node/reboot", "core-2", stop(300)),
+        "one_at_a_time"
+    );
+    admission.now = NOW + 300 + 600;
+    assert_eq!(admission.ask(ANA, "node/forget", "core-1", json!({})), "ok");
+    assert!(admission.owners.resources.is_empty());
+}
+
 fn offer(version: &str, hash: char) -> Value {
     json!({"version": version, "manifest": format!("sha256:{}", hash.to_string().repeat(64))})
 }
@@ -595,6 +682,100 @@ fn a_version_of_an_entry_is_one_manifest_for_good() {
     );
 }
 
+/// What every request about a credential has. Admission can't tell who signed,
+/// so any bytes of the right form do.
+fn signed() -> Value {
+    let field = |bytes: &[u8]| {
+        let mut out = u32::try_from(bytes.len()).unwrap().to_be_bytes().to_vec();
+        out.extend(bytes);
+        out
+    };
+    let raw = [
+        field(b"person"),
+        vec![1],
+        NOW.to_be_bytes().to_vec(),
+        1u32.to_be_bytes().to_vec(),
+        field(b"a certificate"),
+        field(b"a signature"),
+    ];
+    let hex: String = raw.concat().iter().map(|b| format!("{b:02x}")).collect();
+    json!({"version": 1, "signature": hex})
+}
+
+fn with(mut body: Value, more: &Value) -> Value {
+    let more = more.as_object().unwrap().clone();
+    body.as_object_mut().unwrap().extend(more);
+    body
+}
+
+fn set_credential() -> Value {
+    let on = json!([{"storage": "iscsi", "address": "10.0.0.5:3260"}]);
+    let more = json!({"for": on, "sealed": "07".repeat(32), "note": "from the box's page"});
+    with(signed(), &more)
+}
+
+fn make(kind: &str, target: &str) -> Value {
+    with(signed(), &json!({"for": [{kind: target}], "bytes": 32}))
+}
+
+#[test]
+fn a_key_of_the_cluster_s_own_is_for_operators() {
+    let mut admission = Admission::new(&[
+        (ANA, &["credential.set=.*", "credential.cluster=images-.*"]),
+        (BEN, &["credential.set=.*", "credential.delete=nas-login"]),
+    ]);
+    let mut ask =
+        |who, kind, key, body| admission.ask(who, &format!("credential/{kind}"), key, body);
+    let images = || make("cluster", "images-key");
+    assert_eq!(ask(ANA, "make", "images-key", images()), "ok");
+    assert_eq!(ask(ANA, "make", "other-key", images()), "no_grant");
+    assert_eq!(ask(BEN, "make", "images-key", images()), "no_grant");
+    assert_eq!(
+        ask(
+            BEN,
+            "make",
+            "nas-login",
+            make("bucket", "https://s3.example/b")
+        ),
+        "ok"
+    );
+    // Whoever could set one would know it.
+    let set = with(
+        set_credential(),
+        &json!({"for": [{"cluster": "images-key"}]}),
+    );
+    assert_eq!(ask(ANA, "set", "images-key", set), "invalid_body");
+    // Who may set one may end a version of it, and not delete it.
+    assert_eq!(ask(ANA, "end", "nas-login", signed()), "ok");
+    assert_eq!(ask(ANA, "delete", "nas-login", signed()), "no_grant");
+    assert_eq!(ask(BEN, "delete", "nas-login", signed()), "ok");
+}
+
+#[test]
+fn a_credential_s_request_that_the_core_machines_would_not_read() {
+    let mut admission = Admission::anas();
+    let mut ask =
+        |kind: &str, key: &str, body| admission.ask(ANA, &format!("credential/{kind}"), key, body);
+    for (key, value) in [
+        ("version", json!(0)),
+        ("version", json!("1")),
+        ("sealed", json!("07".repeat(31))),
+        ("sealed", json!("0A".repeat(32))),
+        ("for", json!([])),
+        ("for", json!([{"web": "http://a.example/"}])),
+        ("note", json!("x".repeat(201))),
+        ("signature", json!("00")),
+        ("value", json!("hunter2")),
+    ] {
+        let body = with(set_credential(), &json!({key: value}));
+        assert_eq!(ask("set", "nas-login", body), "invalid_body", "{key}");
+    }
+    assert_eq!(ask("end", "nas-login", set_credential()), "invalid_body");
+    assert_eq!(ask("set", "nas_login", set_credential()), "invalid_key");
+    assert_eq!(ask("set", &"n".repeat(65), set_credential()), "invalid_key");
+    assert_eq!(ask("set", &"n".repeat(64), set_credential()), "ok");
+}
+
 fn alert(of: &str) -> Value {
     json!({"of": of, "figure": "cpu", "above": 900, "for_s": 300, "tell": "oncall"})
 }
@@ -618,6 +799,25 @@ fn a_rule_about_machines_needs_a_view_of_them() {
     assert_eq!(delete("none"), "no_such");
     assert_eq!(delete("busy"), "ok");
     assert_eq!(delete("busy"), "no_such");
+}
+
+#[test]
+fn a_quota_is_an_operator_s_to_set_for_a_person_or_everyone() {
+    let mut admission = Admission::new(&[
+        ("p:op", &["quota.set=.*"]),
+        (ANA, &["vm.create=.*", "volume.create=.*"]),
+    ]);
+    let ana = "6d".repeat(32);
+    let mut set = |who: &str, of: &str, body: Value| admission.ask(who, "quota/set", of, body);
+    assert_eq!(set(ANA, &ana, json!({"vms": 100})), "no_grant");
+    assert_eq!(set("p:op", &ana, json!({"vms": 3})), "ok");
+    assert_eq!(set("p:op", "ana", json!({"vms": 3})), "invalid_key");
+    assert_eq!(set("p:op", "everyone", json!({})), "invalid_body");
+    assert_eq!(set("p:op", "everyone", json!({"cpus": 3})), "invalid_body");
+    let mut delete = |of: &str| admission.ask("p:op", "quota/delete", of, json!({}));
+    assert_eq!(delete("everyone"), "no_such");
+    assert_eq!(delete(&ana), "ok");
+    assert_eq!(delete(&ana), "no_such");
 }
 
 fn workload(id: &str, state: &str) -> Value {
@@ -1162,6 +1362,29 @@ fn an_entry_that_ships_is_started() {
     assert_eq!(spec.owner.as_deref(), Some(ANA));
 }
 
+/// An ISO in a CD drive takes `image.read` on it, as a disk's image does.
+#[test]
+fn a_cd_needs_the_right_to_read_its_iso() {
+    let mut admission = Admission::new(&[(
+        ANA,
+        &[
+            "vm.create=web-.*",
+            "network.attach=office",
+            "volume.attach=pgdata",
+            "image.read=public_debian-13",
+        ],
+    )]);
+    let mut body = vm();
+    body["cds"] = json!([{"image": "public/debian-13"}]);
+    assert_eq!(admission.ask(ANA, "vm/create", "web-1", body.clone()), "ok");
+    body["cds"] = json!([{"image": "acme/windows"}]);
+    let decided = admission.all(ANA, "vm/create", "web-2", body).remove(0);
+    assert_eq!(word(&decided), "no_grant");
+    assert!(
+        detail(&decided).contains("image.read on acme_windows"),
+        "{decided:?}"
+    );
+}
 #[test]
 fn a_backup_needs_its_vms_grant_and_a_schedule_that_can_run() {
     let mut admission = Admission::new(&[(ANA, &["vm.backup=web-.*"])]);

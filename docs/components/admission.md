@@ -15,9 +15,9 @@ release with typed requests before a cluster runs it. Decisions:
 Everything a person asks of the cluster is a record on `sys.intake`, and
 admission is the felixd workload that answers each one on `wl.admission.out`. A
 client, `fx` or Mission Control, holds no right of its own and calls nobody. What
-carries a request out, felixd, `vm-placement`, the address controller, `nl-ops` or
-the `library` and `alerts` programs, reads accepted decisions and nothing else. The
-policy shares that stream with every workload, which felixd's own module does not.
+carries a request out, felixd, `vm-placement`, the address controller, `nl-ops`,
+`nl-credentials` or the `library` and `alerts` programs, reads accepted decisions and
+nothing else. The policy shares that stream with every workload, which felixd's own module does not.
 It shows nobody more: who may submit a request may read the decisions.
 Apart from its own and its owner's workload streams, a workload that somebody
 asks for reads no other stream there: the rest of `system` is what the machines
@@ -46,9 +46,9 @@ felixd's to this one by an upgrade of its module, `felixd run --id admission
 - **Keep who holds which grant.** That is Felix's, and a copy of it is on the log.
 - **Decide a change of a program that runs.** An app's update that has one is refused:
   felixd takes no request for it yet ([apps.md](apps.md#open-questions)).
-- **Quotas.** They are planned here, since it knows who made what
-  ([volumes-and-networks.md](volumes-and-networks.md#who-may-do-what)). None is
-  built.
+- **Count for a quota.** It decides who may set one. `vm-placement` and the address
+  controller keep to it, since they know what there is
+  ([volumes-and-networks.md](volumes-and-networks.md#quotas)).
 
 ## Interfaces
 
@@ -73,16 +73,21 @@ the other side takes.
 | `vm/create`, `vm/reconfigure` | `vm.create`, `vm.reconfigure` | `network.attach` on each network, `volume.attach` on each volume that exists, `volume.create` on each new one that is given a name, `image.read` on each image | `nl-vm-placement` |
 | `vm/start`, `vm/stop`, `vm/delete` | `vm.start`, `vm.stop`, `vm.delete` | | `nl-vm-placement` |
 | `vm/restart` | `vm.stop` | `vm.start` on the same VM | `nl-vm-placement` |
-| `volume/create`, `volume/grow`, `volume/delete` | `volume.create`, `volume.grow`, `volume.delete` | `image.read` on the image it is filled from | `nl-vm-placement` |
+| `volume/create`, `volume/grow`, `volume/delete` | `volume.create`, `volume.grow`, `volume.delete` | `image.read` on the image it is filled from, `volume.snapshot` on the volume whose snapshot it is made from | `nl-vm-placement` |
+| `volume/snapshot`, `volume/delete-snapshot`, `volume/rollback` | `volume.snapshot`, the same, `volume.rollback` | | `nl-vm-placement` |
 | `image/create`, `image/finish`, `image/upload-links` | `image.upload` | | `nl-vm-images` |
 | `image/delete`, `image/delete-link` | `image.delete` | | `nl-vm-images` |
 | `volume/use-copy` | `volume.force`, on the volume's name | | Here: `{"machine", "confirmed_off"}`, and `confirmed_off` must be true. `volume-copies` carries it out ([storage-replicated.md](storage-replicated.md), `use-copy`) |
 | `network/create`, `network/change`, `network/delete` | `network.create`, `network.change`, `network.delete` | `network.lan` for one on the machines' own wire, `network.vlan` to name a VLAN | `nl-ipam` |
 | `node/reboot`, `node/poweroff` | `node.reboot`, `node.poweroff` | | `nl-ops`' checks |
+| `node/forget` | `node.forget` | | Here: an empty body. `nl-vm-placement` refuses a machine it has heard from lately ([vm-placement.md](vm-placement.md#a-machine-gone-for-good)) |
 | `library/offer`, `library/withdraw` | `library.offer` | | `nl-library` |
 | `app/start`, `app/stop`, `app/update` | `app.start`, `app.stop`, `app.update` | Those of each item, by its own type, and `workload.run` for each felixd workload that is started | `nl-library` |
 | `app/step` | `app.step`, for the service that asks for [`apps`](apps.md#an-updates-steps) alone | Those of the program's item, of whoever asked for the update | `nl-library` |
 | `alert/set`, `alert/delete` | `alert.set`, `alert.delete` | `node.view` on the machine for a rule about one, and on all of them for `node/*` | `nl-figures` |
+| `quota/set`, `quota/delete` | `quota.set` | | `nl-quota` |
+| `credential/set`, `credential/make`, `credential/end` | `credential.set` | `credential.cluster` to make a key of the cluster's own | `nl-credentials` |
+| `credential/delete` | `credential.delete` | | `nl-credentials` |
 
 A grant is a Felix rule of `stream.publish` on `<namespace>.sys/ask.<grant>=<key>`.
 `ask.vm.create=.*` is every VM, and `ask.vm.create=web-.*` each whose name begins
@@ -99,6 +104,13 @@ operator holds `workload.run=system..*`, and anybody else's app has VMs alone. D
 where people's programs do. A request for a workload by itself is felixd's own form and
 asks for no grant yet: that takes a change in felixd, and no cluster should run this
 admission before it.
+
+For a stored credential the grant here is not enough, and is not what counts. Each core
+machine checks the person's signature and asks its own control plane for the same grants
+([credentials.md](credentials.md#whose-value-it-is-the-signature-and-the-book)), since a
+storage machine could write "granted" on the log. Admission refuses what they would
+refuse anyway, at once and where the person looks. It can't check a signature: the crypto
+library doesn't build for WebAssembly.
 
 ### An app
 
@@ -132,7 +144,7 @@ act on theirs without knowing of apps.
 | Word | When |
 |---|---|
 | `invalid_body`, `invalid_key` | It doesn't read, or has a field nothing here knows. A request never means less than the person asked |
-| `not_supported` | The form has room for it and nothing does it yet: a volume from a snapshot or with two copies. Somebody who asked would believe it was done |
+| `not_supported` | The form has room for it and nothing does it yet: an app's update that would change a program that runs. Somebody who asked would believe it was done |
 | `changed_since` | A later request about the key was accepted than the one in `if` |
 | `one_at_a_time`, `past` | A machine: [below](#invariants). Its deadline has passed |
 | `exists`, `no_such`, `not_running`, `another_entry`, … | An app, a library entry or an alert rule: these are admission's decisions and nothing else, so it knows ([apps.md](apps.md#starting-and-stopping), [library.md](library.md#requests)) |

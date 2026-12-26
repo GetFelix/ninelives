@@ -20,10 +20,12 @@
 mod alerts;
 mod apps;
 mod backups;
+mod credentials;
 mod images;
 mod library;
 mod machines;
 mod networks;
+mod quotas;
 mod vms;
 mod volumes;
 
@@ -69,6 +71,24 @@ pub const TYPES: &[TypeRule] = &[
         volumes::create,
     ),
     rule("ninelives:volume/grow@1", "volume.grow", &[], volumes::grow),
+    rule(
+        "ninelives:volume/snapshot@1",
+        volumes::SNAPSHOT,
+        &[],
+        volumes::snapshot,
+    ),
+    rule(
+        "ninelives:volume/delete-snapshot@1",
+        volumes::SNAPSHOT,
+        &[],
+        volumes::snapshot,
+    ),
+    rule(
+        "ninelives:volume/rollback@1",
+        "volume.rollback",
+        &[],
+        volumes::snapshot,
+    ),
     rule(
         volumes::USE_COPY,
         volumes::USE_COPY_GRANT,
@@ -142,6 +162,12 @@ pub const TYPES: &[TypeRule] = &[
         machines::stop,
     ),
     rule(
+        "ninelives:node/forget@1",
+        "node.forget",
+        &[],
+        machines::forget,
+    ),
+    rule(
         "ninelives:library/offer@1",
         library::OFFER,
         &[],
@@ -180,6 +206,32 @@ pub const TYPES: &[TypeRule] = &[
         "alert.delete",
         &[],
         alerts::delete,
+    ),
+    rule(nl_quota::SET, quotas::SET, &[], quotas::set),
+    rule(nl_quota::DELETE, quotas::SET, &[], quotas::delete),
+    rule(
+        "ninelives:credential/set@1",
+        credentials::SET,
+        &[],
+        credentials::any,
+    ),
+    rule(
+        "ninelives:credential/make@1",
+        credentials::SET,
+        credentials::ALSO,
+        credentials::any,
+    ),
+    rule(
+        "ninelives:credential/end@1",
+        credentials::SET,
+        &[],
+        credentials::any,
+    ),
+    rule(
+        "ninelives:credential/delete@1",
+        credentials::DELETE,
+        &[],
+        credentials::any,
     ),
 ];
 

@@ -9,6 +9,8 @@
 
 use dioxus::prelude::*;
 
+mod big;
+
 use crate::audit::{Entry, Source};
 use crate::data::{self, Workload};
 use crate::names::{self, Bound, Thing};
@@ -72,12 +74,16 @@ impl Feed {
         requests.retain(|e| matches!(e.source, Source::Intake | Source::NodeOps));
         requests.reverse();
         let s = state.unwrap_or(State::Ready);
+        let (hosts, workloads) = match s {
+            State::Big => (big::hosts(), big::workloads()),
+            _ => (data::hosts(), data::workloads()),
+        };
         Feed {
             whole: state.is_none(),
-            machines: Signal::new(s.of(data::hosts(), "cache.read on nodes")),
-            workloads: Signal::new(s.of(data::workloads(), "cache.read on workloads")),
-            requests: Signal::new(s.of(requests, "stream.read on sys.intake")),
-            names: Signal::new(s.of(names::sample(), "stream.read on wl.names.out")),
+            machines: Signal::new(s.of(hosts, "cache.read on nodes")),
+            workloads: Signal::new(s.of(workloads, "cache.read on workloads")),
+            requests: Signal::new(s.of(requests, "stream.subscribe on sys.intake")),
+            names: Signal::new(s.of(names::sample(), "stream.subscribe on wl.names.out")),
             vms: Signal::new(s.of(crate::plugins::vms(), "cache.read on views")),
         }
     }
@@ -145,6 +151,52 @@ pub(crate) struct Host {
     pub(crate) lost: bool,
     /// A word on how it is, such as how busy.
     pub(crate) word: String,
+    /// It is marked in `drains`.
+    pub(crate) draining: bool,
+    /// The leases that name it.
+    pub(crate) holds: usize,
+    pub(crate) report: Report,
+}
+
+/// What there is of a machine's entry in `nodes`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum Report {
+    Read(Box<Says>),
+    /// It is there and this build cannot read it.
+    Unreadable(String),
+    /// It is gone. `seen` is when this app last read it, if it ever did: the
+    /// entry carries no time of its own.
+    Gone {
+        seen: Option<Millis>,
+    },
+}
+
+/// What a machine says of itself, ready to show.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct Says {
+    pub(crate) version: String,
+    /// The most programs it takes.
+    pub(crate) max: usize,
+    /// How many it counts that it holds.
+    pub(crate) held: usize,
+    /// It cannot read its drain mark, so it claims nothing.
+    pub(crate) blocked: bool,
+    /// It has read a drain mark and has no claim under way.
+    pub(crate) acked_drain: bool,
+    /// Which programs it claims.
+    pub(crate) claims: &'static str,
+    /// Each as `key=value`.
+    pub(crate) labels: Vec<String>,
+    /// The effect kinds it performs.
+    pub(crate) serves: Vec<String>,
+    /// The determinism ABI of its build.
+    pub(crate) abi: Option<String>,
+    /// The record level its build reads.
+    pub(crate) reads: u32,
+    pub(crate) cores: Option<u32>,
+    pub(crate) memory_bytes: Option<u64>,
+    /// A hash of its kernel's boot id.
+    pub(crate) boot: Option<String>,
 }
 
 /// The state to show the sample in.
@@ -156,6 +208,8 @@ pub(crate) enum State {
     Stale,
     Refused,
     Failed,
+    /// Ready, with the machines and programs of a large cluster.
+    Big,
 }
 
 impl State {
@@ -171,6 +225,7 @@ impl State {
             "stale" => State::Stale,
             "refused" => State::Refused,
             "failed" => State::Failed,
+            "big" => State::Big,
             _ => return None,
         })
     }
@@ -178,7 +233,7 @@ impl State {
     fn of<T: Default>(self, value: T, grant: &str) -> Read<T> {
         let why = "The connection to the cluster closed.".to_string();
         match self {
-            State::Ready => Read::Ready { value, at: NOW_MS },
+            State::Ready | State::Big => Read::Ready { value, at: NOW_MS },
             State::Empty => Read::Ready {
                 value: T::default(),
                 at: NOW_MS,
@@ -478,6 +533,7 @@ mod tests {
     fn a_state_shows_the_sample_only_where_there_is_a_value() {
         for (name, shows) in [
             ("ready", true),
+            ("big", true),
             ("empty", true),
             ("stale", true),
             ("loading", false),

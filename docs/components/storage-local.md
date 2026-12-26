@@ -62,9 +62,8 @@ own epochs, and the old owner's requests are refused by L2 whatever their epoch.
 If the volume later comes back to a VM it was with before, an attach of an older
 claim of that VM's is no longer refused by the fence. It still can't write beside
 another one (L6).
-[0033](../decisions/0033-vm-volumes-on-xfs.md) moves volumes and cached images to an
-XFS partition, where a snapshot, a roll back and a volume from an image share blocks.
-That is not built.
+On the XFS partition of [0033](../decisions/0033-vm-volumes-on-xfs.md) a snapshot, a roll
+back, and a volume from an image or a snapshot share blocks, so each takes a moment.
 
 A volume of a **copy made for a try** ([0035](../decisions/0035-a-copy-is-promised-no-room.md))
 has a mark in its record: `try <copy> <ends> runs`. It isn't counted in what is
@@ -170,6 +169,19 @@ failed, it has `why`, the reason in at most 200 characters, until that step is t
 nothing is left to do. vm-placement writes it into the records of the volume and its VM
 ([vm-placement.md](vm-placement.md#what-a-machine-refuses)), and the driver tries again.
 
+**Snapshots.** A volume's desired entry lists the `snapshots` it is to have, by the ids
+that vm-placement gives them, `snap-<hex>`
+([vm-placement.md](vm-placement.md#a-volumes-snapshots)). The driver takes a missing one
+(`snapshot`) before it hands the volume to another VM, never while it is attached, and
+deletes one that is named so and isn't listed (`delete-snapshot`). Others, like those a
+backup takes for as long as it reads them, are never touched, and an entry that
+has no list touches none. `roll_back` names a snapshot and a number. The step `roll-back` is done if
+the number is higher than the record's `rolled`, the last that was finished, so an entry that
+still names an old one does nothing, also after the step's key has dropped out of the
+record. The observed entry has the volume's `snapshots` and `rolled`. An entry with `from`, a
+volume and a snapshot of it here, makes the volume a copy of that. It may have no `owner`: the
+volume is made for no VM yet, and nobody is handed it until one has it.
+
 A volume of a try has `try`, the copy's name, in its desired entry. It is never created
 from that entry, because an empty disk would look like the real one. When the entry has
 it no longer, the step `keep` takes the mark off, if there is room for the whole promise.
@@ -188,6 +200,10 @@ so the store refuses a create with `Unrecorded`, and no sweep takes the file. Th
 are a person's: delete the volume, or make another from a backup. A delete of one that
 isn't here is written down all the same: its id is used up, and the controller waits for
 that word, `deleted`, as it does for a whole volume.
+
+One kind may be made anew, and its entry says so (`"anew": true`): the firmware settings of a
+VM whose disks are all of two copies. vm-ha starts such a VM on another machine when its own is
+lost, the settings' file was on the lost one, and the last step on it was that machine's.
 
 ## Invariants
 

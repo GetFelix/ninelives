@@ -78,6 +78,64 @@ fn a_lease_names_a_machine_lost_before_the_app_was_opened() {
 }
 
 #[test]
+fn a_draining_machine_keeps_its_mark_and_what_it_says() {
+    let info = br#"{"version":"0.2.0","max_workloads":8,"held":2,"draining":7,
+        "labels":{"zone":"a\u202e"},"resources":{"cores":4}}"#;
+    let node = Node {
+        info: Ok(NodeInfo::decode(info).unwrap()),
+        draining: true,
+        leases: 2,
+    };
+    let all = BTreeMap::from([("node-a".to_string(), node)]);
+    let host = Seen::default().hosts(all, &[], AT).remove(0);
+    assert!(host.draining && !host.lost);
+    assert_eq!((host.word.as_str(), host.holds), ("draining", 2));
+    let Report::Read(says) = host.report else {
+        panic!("{:?}", host.report);
+    };
+    assert!(says.acked_drain);
+    assert_eq!((says.max, says.held, says.cores), (8, 2, Some(4)));
+    assert_eq!(says.labels, ["zone=a\u{fffd}"]);
+}
+
+#[test]
+fn an_entry_this_build_cannot_read_says_why() {
+    let node = Node {
+        info: Err("unknown\u{1b} format".to_string()),
+        draining: false,
+        leases: 1,
+    };
+    let all = BTreeMap::from([("node-a".to_string(), node)]);
+    let host = Seen::default().hosts(all, &[], AT).remove(0);
+    assert_eq!(host.word, "not readable");
+    assert_eq!(
+        host.report,
+        Report::Unreadable("unknown\u{fffd} format".to_string())
+    );
+}
+
+#[test]
+fn a_lost_machine_counts_its_leases_and_says_when_it_was_seen() {
+    let held = [
+        found("a", Some("node-a"), State::Running),
+        found("b", Some("node-a"), State::Running),
+        found("c", Some("node-b"), State::Running),
+    ];
+    let mut seen = Seen::default();
+    let never = seen.hosts(BTreeMap::new(), &held, AT);
+    assert_eq!((never[0].holds, never[1].holds), (2, 1));
+    assert_eq!(never[0].report, Report::Gone { seen: None });
+    seen.hosts(nodes(&[("node-a", false, 2)]), &held, AT + 2_000);
+    let after = seen.hosts(BTreeMap::new(), &held, AT + 4_000);
+    assert_eq!(
+        after[0].report,
+        Report::Gone {
+            seen: Some(AT + 2_000)
+        }
+    );
+}
+
+#[test]
 fn a_row_says_what_the_records_say() {
     let r = row(found("stats", Some("node-a"), State::Running));
     assert_eq!((r.holder.as_str(), r.epoch.as_str()), ("node-a", "3"));
@@ -155,6 +213,21 @@ fn a_request_has_its_asker_and_its_answer() {
     );
     assert_eq!(entry(asked(Answer::Unknown)).outcome, Outcome::Unknown);
     assert_eq!(entry(asked(Answer::Waiting)).outcome, Outcome::Waiting);
+}
+
+#[test]
+fn hidden_characters_are_replaced() {
+    for c in [
+        '\u{ad}',
+        '\u{202e}',
+        '\u{200b}',
+        '\u{3164}',
+        '\u{e0041}',
+        '\u{7}',
+    ] {
+        assert_eq!(clean(&format!("a{c}b")), "a\u{fffd}b", "{c:?}");
+    }
+    assert_eq!(clean("Grüße 東京 🐈"), "Grüße 東京 🐈");
 }
 
 #[test]

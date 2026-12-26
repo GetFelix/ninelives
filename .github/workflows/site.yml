@@ -1,8 +1,10 @@
 name: Site
 
 # Builds the site in site/ with Zola. Pull requests build it and check its
-# links; pushes to main, manual runs and an issue closing or reopening (the
-# roadmap shows which are done) also deploy it to ninelives.getfelix.dev.
+# links; pushes to main, a daily run, manual runs and an issue closing or
+# reopening (the roadmap shows which are done) also deploy it to
+# ninelives.getfelix.dev. The daily run is for the lists of what was merged
+# lately, since most merges change nothing in site/ or docs/.
 # The repo's Pages source must be "GitHub Actions" for the deploy to take effect.
 
 on:
@@ -13,6 +15,8 @@ on:
     paths: ["site/**", "docs/**", ".github/workflows/site.yml"]
   issues:
     types: [closed, reopened]
+  schedule:
+    - cron: "41 13 * * *"
   workflow_dispatch:
 
 permissions: {}
@@ -35,6 +39,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          # The whole history, without old files: check_architecture.py lists
+          # what was merged last for each part.
+          fetch-depth: 0
+          filter: blob:none
 
       - name: Install Zola
         run: |

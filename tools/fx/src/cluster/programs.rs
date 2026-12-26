@@ -36,10 +36,10 @@ pub(crate) struct Program {
 }
 
 /// What a cluster's VMs, volumes, networks and images need.
-pub(crate) const PROGRAMS: [Program; 3] = [
+pub(crate) const PROGRAMS: [Program; 6] = [
     Program {
         id: "ipam",
-        inputs: &["wl.admission.out", "wl.vm-placement.out"],
+        inputs: &["wl.admission.out", "wl.vm-placement.out", "wl.vm-ha.out"],
         settings: &[("lease-seconds", Setting::Is("3600"))],
         views: &["out"],
     },
@@ -51,9 +51,35 @@ pub(crate) const PROGRAMS: [Program; 3] = [
             "wl.images.out",
             "obs.vm-qemu",
             "obs.storage-local",
+            "wl.volume-copies.out",
+            "wl.vm-ha.out",
         ],
         settings: &[("issuer", Setting::Issuer)],
         views: &["desired"],
+    },
+    // Volumes on two machines (0022), and where a VM with one starts when its
+    // machine is gone.
+    Program {
+        id: "volume-copies",
+        inputs: &[
+            "wl.admission.out",
+            "wl.vm-placement.out",
+            "wl.vm-ha.out",
+            "obs.storage-replicated",
+        ],
+        settings: &[("issuer", Setting::Issuer)],
+        views: &["desired"],
+    },
+    Program {
+        id: "vm-ha",
+        inputs: &[
+            "wl.vm-placement.out",
+            "wl.volume-copies.out",
+            "wl.ipam.out",
+            "obs.vm-qemu",
+        ],
+        settings: &[("issuer", Setting::Issuer)],
+        views: &["out"],
     },
     Program {
         id: "images",
@@ -61,9 +87,24 @@ pub(crate) const PROGRAMS: [Program; 3] = [
         settings: &[],
         views: &["out"],
     },
+    // Which machines are in the tunnel that private networks cross machines
+    // through (tunnel.md).
+    Program {
+        id: "tunnel",
+        inputs: &["inputs.tunnel"],
+        settings: &[("issuer", Setting::Issuer)],
+        views: &["out"],
+    },
 ];
 
 impl Program {
+    /// Its inputs that the machines' own services write. Nothing of felixd's
+    /// makes those, and a program waits for each of its inputs.
+    pub(crate) fn said_by_machines(&self) -> impl Iterator<Item = &'static str> {
+        let inputs = self.inputs.iter().copied();
+        inputs.filter(|input| input.starts_with("inputs."))
+    }
+
     pub(crate) fn file(&self, dir: &Path) -> PathBuf {
         dir.join(format!("{}.wasm", self.id))
     }

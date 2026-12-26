@@ -5,7 +5,9 @@ what stops them. Every component design cites the threats here that it
 answers ([CONTRIBUTING.md](../CONTRIBUTING.md#component-designs)), and every
 mitigation names the [requirement](requirements.md) that checks it.
 
-This page covers the image and the machine: the kernel, the init, the
+It also covers the two programs people run on their own computers, `fx` and
+Mission Control ([below](#the-computer-of-the-person)). The rest of
+this page covers the image and the machine: the kernel, the init, the
 services it starts, how a machine joins, how the image is built, signed,
 booted and updated. Felix and felixd are in scope as components the image
 ships and configures, at the versions pinned in
@@ -89,6 +91,7 @@ These are assumptions, not threats we defend against:
 | X6 | **Compromised CI or release pipeline** | Control of a workflow, a runner, a maintainer's GitHub account, or (from M4) a signing key | Publish an image that machines accept |
 | X7 | **Physical access** | The disk (stolen, decommissioned, or a cloud snapshot), the console, or a device port | Read the data partition, change what boots |
 | X8 | **Hostile VM guest** | Root inside a VM, which its tenant controls by design, with the guest's virtual devices and its network | Escape to the host, reach other guests' disks and networks, the host's and Felix's ports, or another tenant's secrets through shared hardware |
+| X10 | **Attacker on the person's computer** | Another account on the computer, the lost or stolen computer itself, or a file the person was sent, such as a module or a replaced copy of the app | Take the person's credentials, or have the person's own tools ask for something the person did not mean |
 
 X2 is treated as X3 for felixd. A plugin's host part that is compromised is X3
 at that part's uid, with the capabilities and devices its plugin needs. X3 is analysed at the service's own uid in
@@ -284,8 +287,10 @@ nothing to escalate. What it handles there:
   replaced the init itself (T46). From M4 they are signed and verified (S13).
 - **The data partition**, which PID 1 mounts. The filesystem metadata is
   parsed by the kernel and can be crafted by anyone who wrote the disk offline
-  (X7). S16 requires authenticated encryption, so a block changed offline is
-  refused before the filesystem parses it. That does not cover root on the
+  (X7). S16 requires encryption over keyed checksums (0037), so a block
+  changed offline is refused before the filesystem parses it, except in an
+  area marked as recently written, which reads as an older copy of itself or
+  as noise. That does not cover root on the
   running machine, which writes through the decrypted device (T19). Before
   the drop PID 1 reads one file from the data partition, the join's role
   file, as root, because the packet filter it loads depends on the role. It
@@ -505,7 +510,7 @@ against them ([0015](decisions/0015-plugins.md)).
 | T22 | Read secrets out of the diagnostics interface: a kernel crash dump holds memory, credentials included | X3, X4 | B1 | Crash dumps are treated as secrets: reading one needs more than reading service output | S11, S8 |
 | T23 | Secrets written to service output or to the log | X3 | B2, B4 | felixd formats tokens as placeholders and tests for leaks; Felix's output is not tested by us; S8's test scans everything captured | S8 |
 | T67 | Take over PID 1 after the drop | X3, X1 | B2 | PID 1's input after the drop is the launcher channel (fixed-size typed messages: started, exited with a status) and the services' output pipes, which it copies to bounded storage without parsing. It takes no network input and does not parse the join config. It keeps only `CAP_KILL` and `CAP_SYS_BOOT`; launchers run only their fixed program; `/proc/sys` read-only after boot. | the no-root rule (S24); gap: init design ([#46](https://github.com/GetFelix/ninelives/issues/46)) lists them |
-| T68 | Subvert PID 1 before the drop, while it is uid 0 with every capability | X7, X6 | B2, B6 | A small early path that reads no network input, no join config, and from the data partition only the join's role file, constrained as [From kernel exec to the drop](#from-kernel-exec-to-the-drop) says; signed kernel, command line and root from M4; a crafted data partition needs the disk key (S16) | the no-root rule (S24), S13, S16; accepted before M4 (T46) |
+| T68 | Subvert PID 1 before the drop, while it is uid 0 with every capability | X7, X6 | B2, B6 | A small early path that reads no network input, no join config, and from the data partition only the join's role file, constrained as [From kernel exec to the drop](#from-kernel-exec-to-the-drop) says; signed kernel, command line and root from M4; a crafted data partition needs the disk key (S16); without it, an area marked as recently written reads as an older copy or as noise (0037) | the no-root rule (S24), S13, S16; accepted before M4 (T46) |
 | T69 | A compromised time client sets the clock; on a core machine, minted tokens outlive their TTL on every broker | X1, X3 | B2, B5 | Authenticated time stops a network attacker, not the client itself. PID 1 watches the clock (cancel-on-set `timerfd`, hourly rate check) and treats a step over 1 s after the first sync, a step over 60 s before it once a certificate holder runs, or a slew over 1000 ppm as a compromised client: ordered shutdown and reboot, rate limited. Left: tokens minted in the seconds before the shutdown, which Felix bounds only if brokers reject an `iat` ahead of their clock; a slew under 1000 ppm. | S15, [init design](components/init.md#bounding-the-clock-and-the-network-helpers) |
 | T70 | A compromised DHCP client uses `CAP_NET_ADMIN` to open ports, lift egress limits or reroute traffic, `CAP_NET_RAW` to sniff or spoof, or chains a parser bug with an nf_tables or tc bug into root | X1, X3 | B2, B1 | The parser holds no capability; a separate applier holds them, with seccomp allowing netlink only for `NETLINK_ROUTE` and denying the xtables `setsockopt` options, and a kernel without legacy xtables or unused tc classifiers and actions (S2). The packet filter loads before the drop, so no service needs `NETLINK_NETFILTER`. Unprivileged user namespaces are off, so no service gets `CAP_NET_ADMIN` in a namespace of its own. TLS keeps rerouted or sniffed traffic unreadable. Left: a parser bug reaches the applier only through a typed lease; an applier bug can reroute traffic, spoof frames on the local link, but not get around S7 or S18: tc is compiled out and the packet filter's hooks run after any route. The applier applies only one interface's address, default route, on-link static routes, MTU and DNS. A route-handling kernel bug is still root. | S6, S2, S24, S10, [init design](components/init.md#bounding-the-clock-and-the-network-helpers) |
 | T71 | A compromised join installs an attacker's CA or credentials for every service, or takes the Raft peer token on a core machine | X1, X7 | B2, B5 | The join runs only on first boot and its uid never runs again; it writes each service's directory without being able to read the others afterwards; the CAs it installs must match the fingerprints in the join config; it never carries the Raft peer token or any Felix token | gap: [join design](components/join.md) ([#5](https://github.com/GetFelix/ninelives/issues/5)), S20 |
@@ -560,6 +565,32 @@ against them ([0015](decisions/0015-plugins.md)).
 | T54 | DMA from a device | X7 | B1 | IOMMU on in strict mode, through the hardening config | S2 |
 | T55 | Firmware or bootloader implants, cold-boot memory reads | X7 | B1 | None | accepted (hardware and firmware are trusted) |
 | T56 | Read another service's or workload's memory through CPU flaws | X2, X3 | B2, B3 | Current microcode, kernel mitigations on | gap: S17 |
+
+### The computer of the person
+
+`fx` and Mission Control run on a person's own computer, as that person. Mission
+Control reads the log by the person's Felix grants and asks admission, so the
+worst it can do is what those allow. `fx` does more for an operator: with their
+certificate and Felix tokens it also manages machines, tenants and grants
+([formation](components/formation.md#operators-felix-access)), so an operator's
+computer is worth as much as the cluster. Two things are new here. What both
+show was partly written by workloads (X2) and guests (X8), and their files are
+outside the image. An attacker who runs as the person has what the person has;
+that is accepted (T117).
+
+| # | Threat | X | B | Mitigation | Check |
+|---|---|---|---|---|---|
+| T110 | A record, name or label attacks what shows it: markup or script in Mission Control's window, escape sequences in `fx`'s terminal, characters that turn or hide the text beside them | X2, X8 | B4 | Mission Control puts text into the page as text, never as markup, and replaces control and direction characters and the invisible ones it knows. `fx` escapes everything but printable ASCII (its I2). | Unit tests of both |
+| T111 | A script gets into Mission Control's page all the same, through a bug in the app, a crate or the system's webview. It could press the person's buttons, read what is on screen and send it away. In the desktop build it could also ask Dioxus for a file: Dioxus answers its page with any file the person can open, the token among them | X2, X5 | B4 | A content security policy. In the browser build it allows no script but the app's own files, and there are no credentials there ([0020](decisions/0020-browser-read-path.md)). In the desktop build it names the few addresses the app itself needs, so the page can ask for no other file and connect to no other computer. Inline script stays allowed, because Dioxus starts from one. | Browser: `scripts/mission_control_pages.py` serves every page under the policy. Desktop: `scripts/mission_control_policy.py` tries to read a token under it in WebKitGTK, and the live check uses the app under it. Gaps in the desktop build: Dioxus opens any web address the page goes to in the system's browser; a content security policy does not cover WebRTC; and the script could fill in the connect form with its own brokers and the system's CA file, which sends them the token |
+| T112 | Another account on the computer reads the token or the key | X10 | B4 | Both refuse a token or key file that others can read or that is not the person's own. The settings Mission Control keeps name those files and never hold what is in them. `fx` keeps an operator's access and refresh tokens in files only they can open, in a directory only they can open. | Unit tests |
+| T113 | A computer is lost, or a token is copied off it | X10 | B4 | An access token is short lived. An operator's refresh token is not: it lasts 30 days, and works only with their client certificate, whose key is on the same computer, so a lost computer is one to revoke at once. An operator can revoke the principal: `fx` and Mission Control then stop reading and say why. | S10, S19; the live check revokes a token with the app open. Disk encryption is the person's to turn on |
+| T114 | Pose as the cluster to collect a person's token, or show them a false one | X1 | B1 | The brokers' certificate is checked against the CA file and the name in the person's settings before the token is sent, and there is no setting that skips it. A broker that is really the cluster's and is compromised can still show false records (T26). | S10; upstream gap for T26 |
+| T115 | The person runs a hostile module, one they were sent or one the cluster holds | X10, X2 | B3 | Admission decides who may run what, and the module gets what any workload gets (T11 to T13). `fx` also runs modules on the person's computer, among them ones it reads from the cluster's log (`fx at`): with no imports, and with the fuel and memory limits of the program's own spec for each call. A long replay has no limit in total; the person stops it. Mission Control has no Wasm engine. | Unit tests; the engine in `fx` is patched on deadline (S9) |
+| T116 | A replaced copy of `fx` or Mission Control | X5, X6 | B6 | None yet. Neither is released; both are built from this repository. A release needs checksums and a build provenance attestation ([#620](https://github.com/GetFelix/ninelives/issues/620)). Without a signing account, macOS cannot check who made the app. | gap: S12 |
+| T117 | A program that runs as the person uses their credentials, or drives the app | X10 | B4 | None: it is the person as far as the computer can tell. What it asked admission for is a record with the principal's name. What it read is not recorded there. | accepted |
+| T118 | Formulas in an exported audit run when it is opened in a spreadsheet | X2 | B4 | A cell that begins with a formula character gets a `'` before it, and is quoted. | Unit tests in `src/audit.rs` |
+| T119 | A backup or export somebody else made attacks `fx vm import` through its readers, or unpacks to something huge | X10 | B4 | The readers are in Rust with no `unsafe`, bounded and fuzzed. Paths in an archive are never used as paths, a disk that points at another file is refused, and a disk's length is checked before a byte is written ([vm-import](components/vm-import.md#security)). | Unit tests and fuzzing |
+| T120 | Mission Control's settings file is changed, so it connects to other brokers, trusts another CA file, and sends them the token | X10 | B4 | Only the person's own account can write the file. The app connects with it when it starts, without asking; the form shows the brokers and the CA file on the first run and under Connection. An attacker who can write it already runs as the person (T117). | accepted |
 
 ### Denial of service
 

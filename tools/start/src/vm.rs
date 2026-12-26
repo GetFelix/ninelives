@@ -40,12 +40,14 @@ pub enum Change {
 }
 
 /// `described` as a `reconfigure` names it: every disk by its volume, from
-/// `disks`, and the rest as it is.
+/// `disks`, and the rest as it is. `start` is a create's alone, and
+/// `vm-placement` refuses a `reconfigure` with it.
 pub fn by_volume(described: &Described, disks: &[Disk]) -> Result<Value, String> {
     let mut body = described.body.clone();
     let Some(fields) = body.as_object_mut() else {
         return Err("the description is not an object".to_owned());
     };
+    fields.remove("start");
     fields.insert(
         "disks".to_owned(),
         Value::Array(disks.iter().map(Disk::json).collect()),
@@ -79,6 +81,7 @@ pub fn reconfigure(
             disks.push(Disk {
                 volume: volume.clone(),
                 serial: serial.clone(),
+                bus: None,
                 boot: false,
                 read_only: false,
             });

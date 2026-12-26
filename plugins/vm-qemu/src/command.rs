@@ -1,6 +1,6 @@
 //! The command line, and the order of the fds it names.
 
-use crate::spec::{Bus, Firmware, SpecError, VmSpec};
+use crate::spec::{Bus, Firmware, Source, SpecError, VmSpec};
 
 /// OVMF's code from Debian's `ovmf` package, read-only under `/usr`. The 4M
 /// build without Secure Boot, which needs SMM (see [`Firmware`]).
@@ -9,6 +9,10 @@ pub const FIRMWARE_CODE: &str = "/usr/share/OVMF/OVMF_CODE_4M.fd";
 /// SeaBIOS from Debian's `seabios` package, which QEMU's own depends on.
 /// Read-only under `/usr`, like OVMF, and run in the guest.
 pub const FIRMWARE_BIOS: &str = "/usr/share/seabios/bios-256k.bin";
+
+/// The hot-plug ports, one for each place in a VM's disks that a disk can be
+/// added at while it runs.
+pub const HOT_PORTS: usize = crate::spec::MAX_DISKS;
 
 /// The child pool's `args_max` for the VM driver's pool (0017), which its
 /// config in the compute image sets to this (a test of the image's holds the
@@ -202,20 +206,41 @@ pub fn args(spec: &VmSpec) -> Result<Vec<String>, SpecError> {
     for (i, disk) in spec.disks.iter().enumerate() {
         let fd = n(Fd::Disk(i));
         let ro = on_off(disk.read_only);
-        push(&["-add-fd", &format!("fd={fd},set={fd}")]);
-        // O_DIRECT and native AIO (0021): the guest's own cache does the
-        // caching, and the host's page cache stays out of the way.
-        push(&[
-            "-blockdev",
-            &format!(
-                "driver=file,node-name=disk{i}-file,filename=/dev/fdset/{fd},cache.direct=on,aio=native,read-only={ro},discard=unmap"
-            ),
-        ]);
+        if let Source::Replicated { volume, .. } = &disk.source {
+            // An NBD connection the driver opened to nl-storage-replicated:
+            // the service writes both copies before it answers, and QEMU
+            // makes no socket of its own (#345).
+            push(&[
+                "-blockdev",
+                &format!(
+                    "driver=nbd,node-name=disk{i}-file,server.type=fd,server.str={fd},export={volume},read-only={ro}"
+                ),
+            ]);
+        } else {
+            push(&["-add-fd", &format!("fd={fd},set={fd}")]);
+            // O_DIRECT and native AIO (0021): the guest's own cache does the
+            // caching, and the host's page cache stays out of the way.
+            push(&[
+                "-blockdev",
+                &format!(
+                    "driver=file,node-name=disk{i}-file,filename=/dev/fdset/{fd},cache.direct=on,aio=native,read-only={ro},discard=unmap"
+                ),
+            ]);
+        }
         push(&[
             "-blockdev",
             &format!("driver=raw,node-name=disk{i},file=disk{i}-file,read-only={ro},discard=unmap"),
         ]);
         let boot = if disk.boot { ",bootindex=0" } else { "" };
+        // A disk of two copies whose connection is lost for good (the disk
+        // relay gave up: the volume is held elsewhere now) stops the guest
+        // rather than failing its reads and writes, so nothing it was told
+        // was written is missing, and nothing it wrote is half there.
+        let errors = if matches!(disk.source, Source::Replicated { .. }) {
+            ",werror=stop,rerror=stop"
+        } else {
+            ""
+        };
         let device = match disk.bus {
             Bus::Virtio => "virtio-blk-pci".to_owned(),
             Bus::Scsi => format!("scsi-hd,bus=scsi.0,scsi-id={i}"),
@@ -224,10 +249,20 @@ pub fn args(spec: &VmSpec) -> Result<Vec<String>, SpecError> {
                 port = port.saturating_add(1);
                 format!("ide-hd,bus=ide.{here}")
             }
+            // On the same ports, for every guest: an installer without
+            // virtio's driver still finds it, with UEFI or BIOS.
+            Bus::Cd => {
+                let here = port;
+                port = port.saturating_add(1);
+                format!("ide-cd,bus=ide.{here}")
+            }
         };
         push(&[
             "-device",
-            &format!("{device},drive=disk{i},serial={}{boot}", disk.serial),
+            &format!(
+                "{device},drive=disk{i},serial={}{boot}{errors}",
+                disk.serial
+            ),
         ]);
     }
     if spec.cloud_init.is_some() {
@@ -291,6 +326,17 @@ pub fn args(spec: &VmSpec) -> Result<Vec<String>, SpecError> {
     // Entropy from QEMU's getrandom, not a path under /dev it cannot open.
     push(&["-object", "rng-builtin,id=rng"]);
     push(&["-device", "virtio-rng-pci,rng=rng"]);
+    // A hot-plug port for each place a disk can be added at while the guest
+    // runs (volumes-and-networks.md, "Attaching while a VM runs"): q35's root
+    // bus takes none. `hp<i>` is the place `i` in the spec's disks. Last, so
+    // that every device before keeps the PCI address it had, and a guest's
+    // names for its cards with it.
+    for i in spec.disks.len()..HOT_PORTS {
+        push(&[
+            "-device",
+            &format!("pcie-root-port,id=hp{i},chassis={}", i.saturating_add(1)),
+        ]);
+    }
     Ok(a)
 }
 

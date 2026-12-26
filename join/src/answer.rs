@@ -243,8 +243,9 @@ pub fn kinds_for(role: Role) -> &'static [Kind] {
             Kind::Credentials,
             Kind::CredentialsClient,
             Kind::FiguresClient,
-            // The system programs run here alone (0019).
+            // The system programs run here alone (0019), and what they call.
             Kind::FelixdSystemClient,
+            Kind::AppsClient,
         ],
         Role::Storage => &[
             Kind::FelixdClient,
@@ -252,12 +253,14 @@ pub fn kinds_for(role: Role) -> &'static [Kind] {
             Kind::BrokerInternal,
             Kind::BrokerControlPlaneClient,
             Kind::FiguresClient,
+            // The images' bucket is reached with links from here (vm-images.md).
+            Kind::LinksClient,
         ],
         // A worker keeps VM disks' copies (0029): every worker image
         // carries the storage-replicated plugin, so the role decides. The
         // tunnel joins VMs' networks, so it is between workers too, and
         // the drivers run VMs and their disks, and the VMs' DHCP is answered
-        // where they run.
+        // and their consoles are handed over where they run.
         Role::Worker => &[
             Kind::FelixdClient,
             Kind::StoragePeer,
@@ -266,6 +269,8 @@ pub fn kinds_for(role: Role) -> &'static [Kind] {
             Kind::VmQemuClient,
             Kind::StorageLocalClient,
             Kind::GuestDhcpClient,
+            Kind::VmConsoleClient,
+            Kind::StorageReplicatedClient,
         ],
     }
 }
@@ -283,7 +288,11 @@ pub fn ekus_for(kind: Kind) -> &'static [&'static [u8]] {
         | Kind::VmQemuClient
         | Kind::StorageLocalClient
         | Kind::GuestDhcpClient
-        | Kind::FelixdSystemClient => &[EKU_CLIENT],
+        | Kind::FelixdSystemClient
+        | Kind::VmConsoleClient
+        | Kind::LinksClient
+        | Kind::AppsClient
+        | Kind::StorageReplicatedClient => &[EKU_CLIENT],
         Kind::BrokerTls | Kind::ControlPlaneApi => &[EKU_SERVER],
         Kind::BrokerInternal | Kind::ControlPlaneRaft | Kind::StoragePeer => {
             &[EKU_SERVER, EKU_CLIENT]
@@ -324,7 +333,11 @@ pub fn ca_for(kind: Kind) -> Ca {
         | Kind::VmQemuClient
         | Kind::StorageLocalClient
         | Kind::GuestDhcpClient
-        | Kind::FelixdSystemClient => Ca::Cluster,
+        | Kind::FelixdSystemClient
+        | Kind::VmConsoleClient
+        | Kind::LinksClient
+        | Kind::AppsClient
+        | Kind::StorageReplicatedClient => Ca::Cluster,
     }
 }
 

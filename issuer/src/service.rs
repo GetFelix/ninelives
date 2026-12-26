@@ -17,7 +17,7 @@ pub enum Service {
     Broker,
     /// The control plane, on core machines.
     ControlPlane,
-    /// The link between a VM disk's two copies, on worker machines (0029).
+    /// What keeps a VM disk's two copies, on worker machines (0029).
     StorageReplicated,
     /// What keeps passwords and keys, on core machines (0034).
     Credentials,
@@ -33,11 +33,17 @@ pub enum Service {
     GuestDhcp,
     /// felixd for the system programs, on core machines (0019).
     FelixdSystem,
+    /// What hands VMs' consoles over, on worker machines.
+    VmConsole,
+    /// What signs links to the images' bucket, on storage machines.
+    Links,
+    /// What does the steps of an app's update, on core machines (0025).
+    Apps,
 }
 
 impl Service {
     /// Every service.
-    pub const ALL: [Service; 11] = [
+    pub const ALL: [Service; 14] = [
         Service::Felixd,
         Service::Broker,
         Service::ControlPlane,
@@ -49,6 +55,9 @@ impl Service {
         Service::StorageLocal,
         Service::GuestDhcp,
         Service::FelixdSystem,
+        Service::VmConsole,
+        Service::Links,
+        Service::Apps,
     ];
 
     /// The kinds this service holds, in wire order.
@@ -62,7 +71,7 @@ impl Service {
                 Kind::BrokerControlPlaneClient,
             ],
             Service::ControlPlane => &[Kind::ControlPlaneApi, Kind::ControlPlaneRaft],
-            Service::StorageReplicated => &[Kind::StoragePeer],
+            Service::StorageReplicated => &[Kind::StoragePeer, Kind::StorageReplicatedClient],
             Service::Credentials => &[Kind::Credentials, Kind::CredentialsClient],
             Service::Figures => &[Kind::FiguresClient],
             Service::Tunnel => &[Kind::TunnelClient],
@@ -70,6 +79,9 @@ impl Service {
             Service::StorageLocal => &[Kind::StorageLocalClient],
             Service::GuestDhcp => &[Kind::GuestDhcpClient],
             Service::FelixdSystem => &[Kind::FelixdSystemClient],
+            Service::VmConsole => &[Kind::VmConsoleClient],
+            Service::Links => &[Kind::LinksClient],
+            Service::Apps => &[Kind::AppsClient],
         }
     }
 
@@ -86,7 +98,11 @@ impl Service {
             | Kind::VmQemuClient
             | Kind::StorageLocalClient
             | Kind::GuestDhcpClient
-            | Kind::FelixdSystemClient => Some(Service::of(kind)),
+            | Kind::FelixdSystemClient
+            | Kind::VmConsoleClient
+            | Kind::LinksClient
+            | Kind::AppsClient
+            | Kind::StorageReplicatedClient => Some(Service::of(kind)),
             Kind::BrokerTls
             | Kind::BrokerInternal
             | Kind::ControlPlaneApi
@@ -105,7 +121,7 @@ impl Service {
                 Service::Broker
             }
             Kind::ControlPlaneApi | Kind::ControlPlaneRaft => Service::ControlPlane,
-            Kind::StoragePeer => Service::StorageReplicated,
+            Kind::StoragePeer | Kind::StorageReplicatedClient => Service::StorageReplicated,
             Kind::Credentials | Kind::CredentialsClient => Service::Credentials,
             Kind::FiguresClient => Service::Figures,
             Kind::TunnelClient => Service::Tunnel,
@@ -113,27 +129,34 @@ impl Service {
             Kind::StorageLocalClient => Service::StorageLocal,
             Kind::GuestDhcpClient => Service::GuestDhcp,
             Kind::FelixdSystemClient => Service::FelixdSystem,
+            Kind::VmConsoleClient => Service::VmConsole,
+            Kind::LinksClient => Service::Links,
+            Kind::AppsClient => Service::Apps,
         }
     }
 
     /// The group that only this service of the machine `node` is in, for a
     /// right over what is that machine's alone: a broker over its node, a
-    /// driver over its claim on its machine. Only a broker's begins with
-    /// `node-`, so no machine's name turns a driver's group into another
-    /// machine's broker's.
+    /// driver over its claim on its machine, `vm-console` over the consoles of
+    /// its VMs. Only a broker's begins with `node-`, so no machine's name turns
+    /// another service's group into another machine's broker's.
     #[must_use]
     pub fn node_group(self, node: &str) -> Option<String> {
         match self {
             Service::Broker => Some(format!("node-{node}")),
-            Service::VmQemu | Service::StorageLocal => Some(format!("{}-node-{node}", self.name())),
+            Service::VmQemu
+            | Service::StorageLocal
+            | Service::StorageReplicated
+            | Service::VmConsole => Some(format!("{}-node-{node}", self.name())),
             Service::Felixd
             | Service::ControlPlane
-            | Service::StorageReplicated
             | Service::Credentials
             | Service::Figures
             | Service::Tunnel
             | Service::GuestDhcp
-            | Service::FelixdSystem => None,
+            | Service::FelixdSystem
+            | Service::Links
+            | Service::Apps => None,
         }
     }
 
@@ -166,6 +189,9 @@ impl Service {
             Service::StorageLocal => "storage-local",
             Service::GuestDhcp => "guest-dhcp",
             Service::FelixdSystem => "felixd-system",
+            Service::VmConsole => "vm-console",
+            Service::Links => "links",
+            Service::Apps => "apps",
         }
     }
 }

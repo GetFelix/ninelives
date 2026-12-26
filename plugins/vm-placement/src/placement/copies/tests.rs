@@ -10,6 +10,7 @@ use super::super::{Input, NicOut, VM, VOLUME};
 use super::*;
 use crate::pick::{Machine, PLUGINS, Reason};
 use crate::placement::action;
+use crate::placement::tests::cause;
 
 /// What is kept of copies fits the VMs and volumes that there are. Adds each
 /// machine's parts to `lists`.
@@ -25,7 +26,7 @@ pub(in crate::placement) fn whole(p: &Placement, lists: &mut BTreeMap<String, Li
         }
     }
     for (name, vm) in &p.vms {
-        let Some(of) = &vm.copy else {
+        let Some(of) = &vm.rare.copy else {
             assert_ne!(vm.phase, Phase::Cloning);
             continue;
         };
@@ -39,15 +40,15 @@ pub(in crate::placement) fn whole(p: &Placement, lists: &mut BTreeMap<String, Li
             _ => {}
         }
         let volumes = vm.disks.iter().filter_map(|d| p.vols.get(d));
-        for id in volumes.filter_map(|v| v.of_try.as_ref()) {
+        for id in volumes.filter_map(|v| v.rare.of_try.as_ref()) {
             assert_eq!(*id, copy.id);
         }
     }
     // A clone made for a try is a disk of a VM of that copy, always.
     for (name, vol) in &p.vols {
-        if vol.of_try.is_some() {
+        if vol.rare.of_try.is_some() {
             let vm = &p.vms[vol.attached.as_ref().unwrap()];
-            assert_eq!(vm.of_try(), vol.of_try.as_deref());
+            assert_eq!(vm.of_try(), vol.rare.of_try.as_deref());
             assert!(vm.disks.contains(name));
         }
     }
@@ -172,7 +173,7 @@ impl Run {
         for (host, id, length, owner) in there {
             let (length, owner) = (Some(length), Some(owner));
             #[rustfmt::skip]
-            self.step(Input::Volume { host, id, length, owner, why: None });
+            self.step(Input::Volume { host, id, length, owner, has: Has::default(), why: None });
             out.append(&mut self.out);
         }
         self.out = out;
@@ -250,7 +251,7 @@ impl Run {
                 Whose::Vars(vm) => self.p.vms[vm].host.clone(),
             };
             let deleting = match whose {
-                Whose::Volume(name) => self.p.vols[name].deleting.is_some(),
+                Whose::Volume(name) => self.p.vols[name].rare.deleting.is_some(),
                 Whose::Vars(vm) => matches!(
                     self.p.vms[vm].phase,
                     Phase::Deleting {
@@ -266,7 +267,7 @@ impl Run {
         for (host, id) in gone {
             let (length, owner) = (None, None);
             #[rustfmt::skip]
-            self.step(Input::Volume { host, id, length, owner, why: None });
+            self.step(Input::Volume { host, id, length, owner, has: Has::default(), why: None });
             assert_eq!(self.answers(), []);
         }
     }
@@ -498,6 +499,14 @@ fn a_copy_that_is_kept_is_promised_its_room() {
     run.app();
     let pool = |run: &Run, host: &str| run.p.promised[host].need.pool_bytes;
     let had = pool(&run, "pve-1");
+    let vms = json!({"vms": run.p.vms.len()});
+    run.p.quota(cause(0), nl_quota::SET, "ann", &vms);
+    let over = run.copy(both());
+    assert!(
+        matches!(over, Outcome::Refused(Refusal::OverQuota(_))),
+        "{over:?}"
+    );
+    run.p.quota(cause(0), nl_quota::DELETE, "ann", &json!({}));
     let body = json!({});
     let none = Outcome::Refused(Refusal::NoSuchCopy);
     assert_eq!(run.ask("vm/keep", "shop-try", body.clone()), none);
@@ -514,10 +523,34 @@ fn a_copy_that_is_kept_is_promised_its_room() {
     let facts = Some(machine(8192, 200));
     let host = "pve-1".to_owned();
     run.step(Input::Machine { host, facts });
+    // Its volumes were nobody's until now. Its VMs were theirs all along.
+    let theirs = run.p.used["ann"];
+    let volumes = nl_quota::Quota {
+        volumes: Some(theirs.volumes),
+        ..Default::default()
+    };
+    let everyone = |run: &mut Run, quota: nl_quota::Quota| {
+        let quota = run
+            .p
+            .quota(cause(0), nl_quota::SET, "everyone", &quota.body());
+        assert!(quota.is_some());
+    };
+    everyone(&mut run, volumes);
+    let Outcome::Refused(Refusal::OverQuota(over)) = run.ask("vm/keep", "shop-try", body.clone())
+    else {
+        panic!("{:?}", run.answers());
+    };
+    assert_eq!(over.limit, theirs.volumes);
+    let volumes = nl_quota::Quota {
+        volumes: Some(over.would),
+        ..Default::default()
+    };
+    everyone(&mut run, volumes);
     assert_eq!(
         run.ask("vm/keep", "shop-try", body.clone()),
         Outcome::Changed
     );
+    assert_eq!(run.p.used["ann"].volumes, over.would);
     let desired = run.desired();
     assert_eq!(desired.len(), 5);
     assert!(
@@ -534,7 +567,7 @@ fn a_copy_that_is_kept_is_promised_its_room() {
     let host = "pve-1".to_owned();
     run.step(Input::Ended { host, id });
     assert_eq!(run.desired(), []);
-    let why = run.p.vms["shop-try-db"].says.clone().unwrap();
+    let why = run.p.vms["shop-try-db"].rare.says.clone().unwrap();
     assert!(why.starts_with("its disk shop-try-db-disk1: "), "{why}");
     assert!(run.p.vms.values().all(|vm| vm.phase == Phase::Live));
     // It is as any app now: its disks grow, and stay without their VM.

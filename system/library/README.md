@@ -21,6 +21,9 @@ It isn't deployed yet. Its spec, in the namespace `system`, under the id `librar
 | Effects | none |
 | View | `entry` |
 
+felixd's own admission lets no workload read its decisions, so this one is refused there. With
+NineLives' own admission (#504), whose policy shares them, it runs.
+
 ## Build and test
 
 ```sh

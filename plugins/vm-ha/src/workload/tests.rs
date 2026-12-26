@@ -1,0 +1,220 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
+use serde_json::{Value, json};
+
+use super::*;
+
+const ISSUER: &str = "nl-test";
+const INC: &str = "0123456789abcdef0123456789abcdef";
+const T0: u64 = 1_800_000_000_000;
+
+struct Log {
+    w: Workload,
+    settings: Settings,
+    offset: u64,
+}
+
+impl Log {
+    fn new() -> Self {
+        Log {
+            w: Workload::default(),
+            settings: Settings::read([("issuer", ISSUER)]).unwrap(),
+            offset: 0,
+        }
+    }
+
+    fn read(
+        &mut self,
+        at_ms: u64,
+        stream: &str,
+        key: &str,
+        payload: &[u8],
+        publisher: Option<&str>,
+    ) -> Result<Vec<Written>, NotTaken> {
+        self.offset += 1;
+        self.w.step(
+            &self.settings,
+            Read {
+                stream,
+                offset: self.offset,
+                key: key.as_bytes(),
+                payload,
+                publisher,
+                at_ms,
+            },
+        )
+    }
+
+    fn machine(&mut self, at_ms: u64, name: &str) -> Vec<Written> {
+        let resource = format!("{HOST}{name}");
+        let e = json!({"format": 1, "value": {"resource": resource, "observed": {
+            "status": {"incarnation": INC, "vcpus": 16, "memory_mib": 16384},
+            "epoch": 1, "host": name}}});
+        self.read(
+            at_ms,
+            OBSERVED,
+            &resource,
+            e.to_string().as_bytes(),
+            Some(&driver(name)),
+        )
+        .unwrap()
+    }
+
+    fn put(&mut self, at_ms: u64, stream: &str, key: &str, value: Value) -> Vec<Written> {
+        self.read(at_ms, stream, key, value.to_string().as_bytes(), None)
+            .unwrap()
+    }
+}
+
+fn driver(machine: &str) -> String {
+    principal(ISSUER, machine, INC).unwrap()
+}
+
+fn find<'a>(out: &'a [Written], key: &str) -> Option<&'a Written> {
+    out.iter().find(|w| w.key == key)
+}
+
+fn json_of(w: &Written) -> Value {
+    serde_json::from_slice(w.value.as_ref().unwrap()).unwrap()
+}
+
+/// a, b and c; `web` on a with the disk `v1`, whose copies are on a and b
+/// if `two`.
+fn cluster(two: bool) -> Log {
+    let mut log = Log::new();
+    for m in ["a", "b", "c"] {
+        log.machine(T0, m);
+    }
+    if two {
+        log.put(
+            T0,
+            COPIES,
+            "volume/v1",
+            json!({"format": 1, "hosts": ["a", "b"], "record": {}}),
+        );
+    }
+    log.put(
+        T0,
+        PLACEMENT,
+        "ha/web",
+        json!({"format": 1, "machine": "a", "start": 1, "vcpus": 2, "memory_mib": 2048,
+            "disks": ["v1"]}),
+    );
+    log
+}
+
+/// b and c report every two minutes until `until` minutes; a says nothing.
+fn without_a(log: &mut Log, until: u64) -> Vec<Written> {
+    let mut all = Vec::new();
+    for minutes in (2..=until).step_by(2) {
+        for m in ["b", "c"] {
+            all.extend(log.machine(T0 + minutes * 60_000, m));
+        }
+    }
+    all
+}
+
+#[test]
+fn a_vm_on_two_copies_moves_to_the_other_copys_machine() {
+    let mut log = cluster(true);
+    let out = without_a(&mut log, 10);
+    let port = json_of(find(&out, "port/web").unwrap());
+    assert_eq!(
+        (port["from"].as_str(), port["to"].as_str()),
+        (Some("a"), Some("b"))
+    );
+    assert_eq!(
+        json_of(find(&out, "report/web").unwrap())["state"],
+        "moving"
+    );
+    // The port is on b: the new start follows, for the VM and its disk.
+    let out = log.put(
+        T0 + 11 * 60_000,
+        NETWORK,
+        "port/web",
+        json!({"format": 1, "machine": "b"}),
+    );
+    for key in ["start/web", "start/v1"] {
+        let start = json_of(find(&out, key).unwrap());
+        assert_eq!(start["number"], 2);
+        assert_eq!(start["machine"], "b");
+    }
+    let report = json_of(find(&out, "report/web").unwrap());
+    assert_eq!(report["state"], "moved");
+    assert_eq!(report["format"], 1);
+}
+
+#[test]
+fn a_vm_whose_disk_nothing_fences_stays_and_is_reported_lost() {
+    let mut log = cluster(false);
+    let out = without_a(&mut log, 10);
+    assert!(find(&out, "port/web").is_none());
+    let report = json_of(find(&out, "report/web").unwrap());
+    assert_eq!(report["state"], "lost");
+    assert_eq!(report["disk"], "v1");
+}
+
+#[test]
+fn a_log_quiet_for_everyone_moves_nothing() {
+    let mut log = cluster(true);
+    let out = log.machine(T0 + 3_600_000, "b");
+    assert!(out.is_empty(), "{out:?}");
+}
+
+#[test]
+fn only_a_machines_own_driver_speaks_for_it() {
+    let mut log = cluster(true);
+    let resource = format!("{HOST}a");
+    let e = json!({"format": 1, "value": {"resource": resource, "observed": {
+        "status": {"incarnation": INC}, "epoch": 1, "host": "a"}}});
+    let r = log.read(
+        T0,
+        OBSERVED,
+        &resource,
+        e.to_string().as_bytes(),
+        Some(&driver("b")),
+    );
+    assert!(matches!(r, Err(NotTaken::Unreadable(_))));
+    // An event of a's other resources by b's driver.
+    let e = json!({"format": 1, "value": {"resource": "vm-qemu.vm.web", "observed": {
+        "status": {}, "epoch": 1, "host": "a"}}});
+    let r = log.read(
+        T0,
+        OBSERVED,
+        "vm-qemu.vm.web",
+        e.to_string().as_bytes(),
+        Some(&driver("b")),
+    );
+    assert!(matches!(r, Err(NotTaken::Unreadable(_))));
+}
+
+#[test]
+fn a_deleted_vm_never_moves() {
+    let mut log = cluster(true);
+    log.read(T0, PLACEMENT, "ha/web", b"", None).unwrap();
+    let out = without_a(&mut log, 10);
+    assert!(out.is_empty(), "{out:?}");
+}
+
+#[test]
+fn the_state_survives_a_snapshot() {
+    let mut log = cluster(true);
+    let kept = serde_json::to_vec(&log.w).unwrap();
+    log.w = serde_json::from_slice(&kept).unwrap();
+    let out = without_a(&mut log, 10);
+    assert!(find(&out, "port/web").is_some());
+}
+
+#[test]
+fn settings_need_the_issuer_and_streams_are_known() {
+    assert!(Settings::read([]).is_err());
+    let mut log = Log::new();
+    assert_eq!(
+        log.read(T0, "wl.admission.out", "x", b"", None),
+        Err(NotTaken::Input("wl.admission.out".to_owned()))
+    );
+}

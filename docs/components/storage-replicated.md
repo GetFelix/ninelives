@@ -144,6 +144,35 @@ So the order is refused while that machine has its lease, and otherwise the
 operator confirms that the machine is off. What it answered after the copy
 stopped counting is lost.
 
+### As built: the workload's records
+
+`volume-copies` runs as a felixd workload in `system`
+([`system/controllers/volume-copies`](../../system/controllers/volume-copies/)),
+and `plugins/volume-copies`' `workload` is what it reads and writes.
+
+| Reads | Key | Value |
+|---|---|---|
+| `wl.vm-placement.out` | `copies/<volume>` | A volume of two copies to make, `{"format": 1, "length", "labels"}`; no value once deleted |
+| `wl.vm-placement.out`, `wl.vm-ha.out` | `start/<volume>` | `{"format": 1, "number", "machine"}`: a new start |
+| `wl.admission.out` | | Granted `ninelives:volume/use-copy@1`, keyed by the volume: `{"machine", "confirmed_off"}`, grant `volume.force` |
+| `obs.storage-replicated` | `storage-replicated.host.<host>` | `incarnation`, `room_bytes`, `labels`, `plugins` |
+| `obs.storage-replicated` | `storage-replicated.ask.<volume>` | A request as above: `{"ask": "open", "start", "copy"}`, `drop`, `add`, `close`, `made` |
+
+A machine's events count only from the principal its claim gives (0009),
+which is what "a stream only that machine can write" is here. A machine has
+its lease while its service is heard from, as vm-ha.md says.
+
+| Writes | Key | Value |
+|---|---|---|
+| `desired` | `storage-replicated.volume.<volume>`, and `out` `volume/<volume>` | `{"format": 1, "hosts", "record"}` |
+| `desired` | `storage-replicated.host.<host>` | `{"format": 1, "volumes": [...]}`: every volume with a copy placed or kept there |
+| `out` | `unplaced/<volume>`, `rebuild/<volume>`, `stale-start/<volume>` | Why it has no machines, a copy made again, a start passed over |
+| `answers` | The request's offset | `{"format": 1, "volume", "from", "outcome"}`, with `word` when refused |
+
+Not built yet: vm-placement writing `copies/` and `start/` (it refuses two
+copies until they are measured), admission's `volume/use-copy@1`, and the
+service.
+
 ### Files
 
 Under the plugin's own state directory and quota on the data partition, kept

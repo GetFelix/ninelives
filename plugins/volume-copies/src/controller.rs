@@ -2,6 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
+
 use crate::place::{self, Machine, Reason};
 use crate::record::{Ask, Record, Refusal, Start};
 
@@ -91,7 +93,7 @@ pub enum Output {
 pub const AWAY: i64 = 15 * 60;
 
 /// The controller's state: every volume's record and every machine's facts.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Controller {
     pub volumes: BTreeMap<String, Record>,
     pub machines: BTreeMap<String, Machine>,

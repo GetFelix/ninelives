@@ -9,6 +9,8 @@ admission accepted into what machines should do. What it decides is in its own c
 | `shell` | felixd's workload contract 0.5 around a state: the bindings, the settings and the snapshots. Its `sys` module has the only `unsafe` but for the link section in each workload's own (0005) |
 | `ipam` | Networks, and an address for each VM's card ([guest-leases.md](../../docs/components/guest-leases.md)). It is `nl_ipam::controller` |
 | `vm-placement` | VMs and volumes, each on a machine ([vm-placement.md](../../docs/components/vm-placement.md)). It is `nl_vm_placement::controller` |
+| `volume-copies` | Where each volume of two copies lives, which copies count, and who holds it ([storage-replicated.md](../../docs/components/storage-replicated.md)). It is `nl_volume_copies::workload` |
+| `vm-ha` | A VM started on another machine once its own is lost ([vm-ha.md](../../docs/components/vm-ha.md)). It is `nl_vm_ha::workload` |
 | `tunnel` | Which machines private networks go to ([tunnel.md](../../docs/components/tunnel.md)). It is `nl_tunnel_list::list`, in [`tunnel/`](../tunnel/) |
 | `replay` | The tests, which run the modules in felixd's runtime |
 
@@ -34,6 +36,11 @@ is a little over half of what felixd gives by default. Before a cluster has 8,00
 `limits.snapshot_fuel` higher in `vm-placement`'s spec: it takes snapshots long after it can
 no longer be restored from one.
 
+`volume-copies` reads `wl.admission.out`, `wl.vm-placement.out`, `wl.vm-ha.out` and
+`obs.storage-replicated`; `vm-ha` reads `wl.vm-placement.out`, `wl.volume-copies.out`,
+`wl.ipam.out` and `obs.vm-qemu`. Both take the setting `issuer`, no effects, and the view
+`desired` (`volume-copies`) or `out` (`vm-ha`).
+
 `tunnel` reads `inputs.tunnel`, with the setting `issuer`, no effects and the view `out`. Its
 input is written by the machines and not by admission, so felixd's own admission takes it.
 
@@ -41,7 +48,7 @@ input is written by the machines and not by admission, so felixd's own admission
 
 ```sh
 cargo test --workspace
-cargo build --release --target wasm32-unknown-unknown -p nl-ipam-workload -p nl-vm-placement-workload
+cargo build --release --target wasm32-unknown-unknown -p nl-ipam-workload -p nl-vm-placement-workload -p nl-volume-copies-workload -p nl-vm-ha-workload
 ```
 
 The tests play a small cluster's requests, and compare what comes out with the controllers' own
@@ -50,3 +57,5 @@ drivers that do what they are told: a network and a VM by request, until the VM'
 told to start it and its card has an address, and back to nothing. Two more have 5,000 VMs,
 and check how much of felixd's limits a step, a snapshot and a restore take.
 `tunnel` has two hours of four machines, and 1,024 that all start at once.
+`volume-copies` and `vm-ha` have 1,500 records each of machines that go away and come back,
+volumes and VMs made and deleted, and every request or move.

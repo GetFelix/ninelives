@@ -675,7 +675,9 @@ dependencies = [
  "felixd-runtime",
  "nl-ipam",
  "nl-tunnel-list",
+ "nl-vm-ha",
  "nl-vm-placement",
+ "nl-volume-copies",
  "serde_json",
  "wit-component 0.262.0",
 ]
@@ -714,6 +716,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "nl-vm-ha"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+]
+
+[[package]]
+name = "nl-vm-ha-workload"
+version = "0.1.0"
+dependencies = [
+ "nl-controller-shell",
+ "nl-vm-ha",
+]
+
+[[package]]
 name = "nl-vm-placement"
 version = "0.1.0"
 dependencies = [
@@ -737,6 +756,23 @@ version = "0.1.0"
 dependencies = [
  "rustix",
  "serde_json",
+]
+
+[[package]]
+name = "nl-volume-copies"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+]
+
+[[package]]
+name = "nl-volume-copies-workload"
+version = "0.1.0"
+dependencies = [
+ "nl-controller-shell",
+ "nl-volume-copies",
 ]
 
 [[package]]

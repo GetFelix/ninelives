@@ -1,0 +1,364 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
+use serde_json::{Value, json};
+
+use super::*;
+
+const ISSUER: &str = "nl-test";
+const INC: &str = "0123456789abcdef0123456789abcdef";
+const T0: u64 = 1_800_000_000_000;
+const GIB: u64 = 1 << 30;
+
+struct Log {
+    w: Workload,
+    settings: Settings,
+    offset: u64,
+}
+
+impl Log {
+    fn new() -> Self {
+        Log {
+            w: Workload::default(),
+            settings: Settings::read([("issuer", ISSUER)]).unwrap(),
+            offset: 0,
+        }
+    }
+
+    fn read(
+        &mut self,
+        at_ms: u64,
+        stream: &str,
+        key: &str,
+        payload: &[u8],
+        publisher: Option<&str>,
+    ) -> Result<Vec<Written>, NotTaken> {
+        self.offset += 1;
+        self.w.step(
+            &self.settings,
+            Read {
+                stream,
+                offset: self.offset,
+                key: key.as_bytes(),
+                payload,
+                publisher,
+                at_ms,
+            },
+        )
+    }
+
+    fn event(
+        &mut self,
+        at_ms: u64,
+        machine: &str,
+        resource: &str,
+        status: Value,
+        publisher: &str,
+    ) -> Result<Vec<Written>, NotTaken> {
+        let e = json!({"format": 1, "value": {"resource": resource,
+            "observed": {"status": status, "epoch": 1, "host": machine}}});
+        self.read(
+            at_ms,
+            OBSERVED,
+            resource,
+            e.to_string().as_bytes(),
+            Some(publisher),
+        )
+    }
+
+    fn machine(&mut self, at_ms: u64, name: &str) -> Vec<Written> {
+        let status = json!({"incarnation": INC, "room_bytes": 100 * GIB, "labels": [],
+            "plugins": [PLUGIN]});
+        self.event(
+            at_ms,
+            name,
+            &format!("{HOST}{name}"),
+            status,
+            &service(name),
+        )
+        .unwrap()
+    }
+
+    fn ask(&mut self, at_ms: u64, machine: &str, volume: &str, ask: Value) -> Vec<Written> {
+        self.event(
+            at_ms,
+            machine,
+            &format!("{ASK}{volume}"),
+            ask,
+            &service(machine),
+        )
+        .unwrap()
+    }
+
+    fn placement(&mut self, at_ms: u64, key: &str, value: Option<Value>) -> Vec<Written> {
+        let payload = value.map(|v| v.to_string()).unwrap_or_default();
+        self.read(
+            at_ms,
+            PLACEMENT,
+            key,
+            payload.as_bytes(),
+            Some("vm-placement"),
+        )
+        .unwrap()
+    }
+}
+
+fn service(machine: &str) -> String {
+    principal(ISSUER, machine, INC).unwrap()
+}
+
+fn find<'a>(out: &'a [Written], to: To, key: &str) -> Option<&'a Written> {
+    out.iter().find(|w| w.to == to && w.key == key)
+}
+
+fn json_of(w: &Written) -> Value {
+    serde_json::from_slice(w.value.as_ref().unwrap()).unwrap()
+}
+
+/// Machines a and b, and the volume `db` on both, each with its file made.
+fn made() -> Log {
+    let mut log = Log::new();
+    log.machine(T0, "a");
+    log.machine(T0, "b");
+    let out = log.placement(
+        T0,
+        "copies/db",
+        Some(json!({"format": 1, "length": 10 * GIB})),
+    );
+    let entry = json_of(find(&out, To::Desired, "storage-replicated.volume.db").unwrap());
+    assert_eq!(entry["record"]["length"], 10 * GIB);
+    for m in ["a", "b"] {
+        let list = json_of(find(&out, To::Desired, &format!("{HOST}{m}")).unwrap());
+        assert_eq!(list["volumes"], json!(["db"]));
+        log.ask(
+            T0,
+            m,
+            "db",
+            json!({"ask": "made", "copy": format!("copy-{m}")}),
+        );
+    }
+    log
+}
+
+#[test]
+fn a_volume_is_placed_on_two_machines_and_opened_by_the_newest_start() {
+    let mut log = made();
+    let out = log.placement(
+        T0,
+        "start/db",
+        Some(json!({"format": 1, "number": 1, "machine": "a"})),
+    );
+    let record = json_of(find(&out, To::Out, "volume/db").unwrap());
+    assert_eq!(record["record"]["newest"]["machine"], "a");
+    assert_eq!(record["hosts"], json!(["a", "b"]));
+    // b can't open it for a's start.
+    let out = log.ask(
+        T0,
+        "b",
+        "db",
+        json!({"ask": "open", "start": 1, "copy": "copy-b"}),
+    );
+    let answer = json_of(find(&out, To::Answers, &log.offset.to_string()).unwrap());
+    assert_eq!(answer["outcome"], "refused");
+    assert_eq!(answer["from"], "b");
+    let out = log.ask(
+        T0,
+        "a",
+        "db",
+        json!({"ask": "open", "start": 1, "copy": "copy-a"}),
+    );
+    let answer = json_of(find(&out, To::Answers, &log.offset.to_string()).unwrap());
+    assert_eq!(answer["outcome"], "accepted");
+    let record = json_of(find(&out, To::Out, "volume/db").unwrap());
+    assert_eq!(record["record"]["holder"], "a");
+    assert_eq!(record["record"]["epoch"], 1);
+    // An older start than the newest is passed over and said so.
+    let out = log.placement(
+        T0,
+        "start/db",
+        Some(json!({"format": 1, "number": 1, "machine": "b"})),
+    );
+    assert!(find(&out, To::Out, "stale-start/db").is_some());
+}
+
+#[test]
+fn only_a_machines_own_service_asks_for_it() {
+    let mut log = made();
+    let e = log.event(
+        T0,
+        "a",
+        &format!("{ASK}db"),
+        json!({"ask": "close", "epoch": 0, "generation": 0}),
+        &service("b"),
+    );
+    assert!(matches!(e, Err(NotTaken::Unreadable(_))));
+    let status = json!({"incarnation": INC, "room_bytes": GIB});
+    let e = log.event(T0, "a", &format!("{HOST}b"), status.clone(), &service("a"));
+    assert!(matches!(e, Err(NotTaken::Unreadable(_))));
+    let e = log.event(T0, "c", &format!("{HOST}c"), status, &service("a"));
+    assert!(matches!(e, Err(NotTaken::Unreadable(_))));
+    let e = log.event(
+        T0,
+        "a",
+        &format!("{ASK}db"),
+        json!({"ask": "steal"}),
+        &service("a"),
+    );
+    assert!(matches!(e, Err(NotTaken::Unreadable(_))));
+}
+
+#[test]
+fn a_machine_unheard_from_loses_its_lease_and_its_copy_is_made_again_elsewhere() {
+    let mut log = made();
+    log.machine(T0, "c");
+    let mut at = T0;
+    let mut rebuilt = None;
+    // a and c go on reporting every two minutes; b says nothing more.
+    while at < T0 + 30 * 60_000 {
+        at += 120_000;
+        let mut out = log.machine(at, "a");
+        out.extend(log.machine(at, "c"));
+        if let Some(r) = find(&out, To::Out, "rebuild/db") {
+            rebuilt = Some((at, json_of(r), out.clone()));
+            break;
+        }
+    }
+    let (at, rebuild, out) = rebuilt.unwrap();
+    assert_eq!(rebuild["gone"], "b");
+    assert_eq!(rebuild["new"], "c");
+    // Lost at the last report and six minutes, made again 15 minutes after that.
+    assert!(at >= T0 + (6 + 15) * 60_000, "{at}");
+    let list = json_of(find(&out, To::Desired, &format!("{HOST}c")).unwrap());
+    assert_eq!(list["volumes"], json!(["db"]));
+    assert!(!log.w.controller().leases.contains("b"));
+}
+
+#[test]
+fn a_log_quiet_for_everyone_moves_nothing() {
+    let mut log = made();
+    log.machine(T0, "c");
+    // An hour with no machine heard from, then a decision.
+    let d = json!({"format": 1, "request": 1, "outcome": "granted",
+        "type": "ninelives:vm/start@1", "key": "web", "body": {}});
+    let out = log
+        .read(
+            T0 + 3_600_000,
+            DECISIONS,
+            "1",
+            d.to_string().as_bytes(),
+            None,
+        )
+        .unwrap();
+    assert!(out.is_empty());
+    let out = log.machine(T0 + 3_600_000, "a");
+    assert!(find(&out, To::Out, "rebuild/db").is_none());
+    for m in ["a", "b", "c"] {
+        assert!(log.w.controller().leases.contains(m), "{m}");
+    }
+}
+
+#[test]
+fn use_copy_waits_for_the_holder_to_lose_its_lease() {
+    let mut log = made();
+    log.placement(
+        T0,
+        "start/db",
+        Some(json!({"format": 1, "number": 1, "machine": "a"})),
+    );
+    log.ask(
+        T0,
+        "a",
+        "db",
+        json!({"ask": "open", "start": 1, "copy": "copy-a"}),
+    );
+    let generation = log.w.controller().volumes["db"].generation;
+    log.ask(
+        T0,
+        "a",
+        "db",
+        json!({"ask": "drop", "copy": "copy-b", "epoch": 1, "generation": generation}),
+    );
+    let order = |log: &mut Log, at: u64| {
+        let d = json!({"format": 1, "request": 9, "outcome": "granted", "type": USE_COPY,
+            "key": "db", "body": {"machine": "b", "confirmed_off": true}});
+        let out = log
+            .read(at, DECISIONS, "db", d.to_string().as_bytes(), None)
+            .unwrap();
+        json_of(find(&out, To::Answers, &log.offset.to_string()).unwrap())
+    };
+    let answer = order(&mut log, T0);
+    assert_eq!(answer["outcome"], "refused");
+    assert_eq!(answer["word"], "holder-alive");
+    // b goes on reporting; a, the holder, is heard from no more.
+    for minutes in [2, 4, 6, 8] {
+        log.machine(T0 + minutes * 60_000, "b");
+    }
+    let answer = order(&mut log, T0 + 8 * 60_000);
+    assert_eq!(answer["outcome"], "accepted");
+    let record = &log.w.controller().volumes["db"];
+    assert_eq!(record.holder, None);
+    assert_eq!(record.epoch, 2);
+}
+
+#[test]
+fn a_deleted_volume_leaves_every_list() {
+    let mut log = made();
+    let out = log.placement(T0, "copies/db", None);
+    assert_eq!(
+        find(&out, To::Desired, "storage-replicated.volume.db")
+            .unwrap()
+            .value,
+        None
+    );
+    assert_eq!(find(&out, To::Out, "volume/db").unwrap().value, None);
+    for m in ["a", "b"] {
+        assert_eq!(
+            find(&out, To::Desired, &format!("{HOST}{m}"))
+                .unwrap()
+                .value,
+            None
+        );
+    }
+}
+
+#[test]
+fn a_volume_that_fits_nowhere_says_why() {
+    let mut log = Log::new();
+    log.machine(T0, "a");
+    let out = log.placement(T0, "copies/db", Some(json!({"format": 1, "length": GIB})));
+    assert!(find(&out, To::Out, "unplaced/db").is_some());
+}
+
+#[test]
+fn the_state_survives_a_snapshot() {
+    let mut log = made();
+    let kept = serde_json::to_vec(&log.w).unwrap();
+    log.w = serde_json::from_slice(&kept).unwrap();
+    log.placement(
+        T0,
+        "start/db",
+        Some(json!({"format": 1, "number": 1, "machine": "a"})),
+    );
+    let out = log.ask(
+        T0,
+        "a",
+        "db",
+        json!({"ask": "open", "start": 1, "copy": "copy-a"}),
+    );
+    let answer = json_of(find(&out, To::Answers, &log.offset.to_string()).unwrap());
+    assert_eq!(answer["outcome"], "accepted");
+}
+
+#[test]
+fn settings_need_the_issuer_and_streams_are_known() {
+    assert!(Settings::read([]).is_err());
+    assert!(Settings::read([("issuer", "x"), ("a", "b")]).is_err());
+    let mut log = Log::new();
+    assert_eq!(
+        log.read(T0, "wl.ipam.out", "x", b"", None),
+        Err(NotTaken::Input("wl.ipam.out".to_owned()))
+    );
+}

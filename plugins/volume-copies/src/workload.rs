@@ -1,0 +1,563 @@
+//! `volume-copies` as a felixd workload reads and writes it
+//! (storage-replicated.md, "As built: the workload's records"). What it
+//! decides is [`controller`]'s. Read with serde_json alone, so it builds for
+//! Wasm.
+//!
+//! | Reads | Key | |
+//! |---|---|---|
+//! | [`DECISIONS`] | | Granted [`USE_COPY`] orders, keyed by the volume |
+//! | [`PLACEMENT`] | `copies/<volume>` | A volume of two copies to make (`{"format": 1, "length", "labels"}`), or deleted (no value) |
+//! | [`PLACEMENT`], [`HA`] | `start/<volume>` | A new start of the VM that uses it: `{"format": 1, "number", "machine"}` |
+//! | [`OBSERVED`] | `storage-replicated.host.<host>` | What a machine's service says of its machine: `incarnation`, `room_bytes`, `labels`, `plugins` |
+//! | [`OBSERVED`] | `storage-replicated.ask.<volume>` | A machine's request: `open`, `drop`, `add`, `close`, `made` |
+//!
+//! A request counts only from the machine's own service, by the principal
+//! its machine's claim gives (0009). felixd's leases are not on the log, so
+//! a machine has its lease here while its service is heard from: one heard
+//! from no more for [`LAPSE_S`] of the plugin's own time, while others are,
+//! has lost it, as felixd counts a node gone after three intervals without
+//! its facts. The plugin's time is the newest report of any of its machines,
+//! and a gap of more than [`LAPSE_S`] in which none was heard from gives
+//! every machine its full time again, so a log that was quiet for everyone
+//! moves no copy.
+//!
+//! | Writes | Key | |
+//! |---|---|---|
+//! | `desired` | `storage-replicated.volume.<volume>` | `{"format": 1, "hosts", "record"}`: the machines of the current copies, and the record |
+//! | `out` | `volume/<volume>` | The same, for vm-ha and vm-placement |
+//! | `desired` | `storage-replicated.host.<host>` | `{"format": 1, "volumes": [...]}`: the volumes with a copy placed or kept there |
+//! | `out` | `unplaced/<volume>`, `rebuild/<volume>`, `stale-start/<volume>` | Why a volume has no machines, a copy made again, a start passed over |
+//! | `answers` | the request's offset | `{"format": 1, "volume", "from", "outcome"}`, and `word` when refused |
+//!
+//! [`controller`]: crate::controller
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::controller::{Controller, Input, Output};
+use crate::place::{Machine, PLUGIN};
+use crate::record::{Ask, Record, Start};
+
+/// Admission's decisions.
+pub const DECISIONS: &str = "wl.admission.out";
+/// vm-placement's output: volumes of two copies, and starts.
+pub const PLACEMENT: &str = "wl.vm-placement.out";
+/// vm-ha's output: its starts on another machine.
+pub const HA: &str = "wl.vm-ha.out";
+/// The machines' services' events.
+pub const OBSERVED: &str = "obs.storage-replicated";
+/// An operator's order to accept a copy that is behind:
+/// `{"machine", "confirmed_off"}`, keyed by the volume, grant `volume.force`.
+pub const USE_COPY: &str = "ninelives:volume/use-copy@1";
+
+/// How often a machine's service says what its machine is.
+pub const REPORT_S: i64 = 120;
+/// How long a machine goes unheard, by the plugin's time, before it counts
+/// as without its lease.
+pub const LAPSE_S: i64 = 3 * REPORT_S;
+
+/// The longest record read.
+pub const MAX_RECORD: usize = 64 * 1024;
+
+const HOST: &str = "storage-replicated.host.";
+const ASK: &str = "storage-replicated.ask.";
+const VOLUME: &str = "storage-replicated.volume.";
+
+/// The workload's settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settings {
+    /// The name of the cluster's issuer, part of each service's principal.
+    pub issuer: String,
+}
+
+impl Settings {
+    /// `issuer`, which has to be given.
+    pub fn read<'a>(set: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result<Self, String> {
+        let mut issuer = None;
+        for (name, value) in set {
+            match name {
+                "issuer" if value.is_empty() => return Err("issuer is empty".to_owned()),
+                "issuer" => issuer = Some(value.to_owned()),
+                other => return Err(format!("volume-copies has no setting {other}")),
+            }
+        }
+        Ok(Settings {
+            issuer: issuer.ok_or("issuer is not set")?,
+        })
+    }
+}
+
+/// Where a record goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum To {
+    Desired,
+    Out,
+    Answers,
+}
+
+/// A record to write. Without a value its key is taken out of the view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Written {
+    pub to: To,
+    pub key: String,
+    pub value: Option<Vec<u8>>,
+}
+
+/// Why a record isn't taken.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotTaken {
+    Unreadable(&'static str),
+    Input(String),
+}
+
+/// A record read.
+#[derive(Debug, Clone, Copy)]
+pub struct Read<'a> {
+    pub stream: &'a str,
+    pub offset: u64,
+    pub key: &'a [u8],
+    pub payload: &'a [u8],
+    pub publisher: Option<&'a str>,
+    pub at_ms: u64,
+}
+
+/// The workload's state, as a snapshot has it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Workload {
+    controller: Controller,
+    /// Each machine's service, by the principal it said its machine with.
+    services: BTreeMap<String, String>,
+    /// When each machine's service was last heard from, by the plugin's time.
+    heard: BTreeMap<String, i64>,
+    /// The newest report of any machine: the plugin's time.
+    clock: i64,
+    /// The machines of each volume's list.
+    on: BTreeMap<String, BTreeSet<String>>,
+    /// Each machine's list.
+    listed: BTreeMap<String, BTreeSet<String>>,
+}
+
+#[derive(Deserialize)]
+struct Decision {
+    format: u32,
+    outcome: String,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    key: Option<String>,
+    #[serde(default)]
+    body: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UseCopyBody {
+    machine: String,
+    #[serde(default)]
+    confirmed_off: bool,
+}
+
+#[derive(Deserialize)]
+struct Make {
+    format: u32,
+    length: u64,
+    #[serde(default)]
+    labels: BTreeSet<String>,
+}
+
+#[derive(Deserialize)]
+struct StartWire {
+    format: u32,
+    number: u64,
+    machine: String,
+}
+
+#[derive(Deserialize)]
+struct Envelope {
+    format: u32,
+    value: EventWire,
+}
+
+#[derive(Deserialize)]
+struct EventWire {
+    resource: String,
+    observed: ObservedWire,
+}
+
+#[derive(Deserialize)]
+struct ObservedWire {
+    status: Value,
+    host: String,
+}
+
+#[derive(Deserialize)]
+struct HostWire {
+    incarnation: String,
+    #[serde(default)]
+    room_bytes: u64,
+    #[serde(default)]
+    labels: BTreeSet<String>,
+    #[serde(default)]
+    plugins: BTreeSet<String>,
+}
+
+/// The most labels or plugins a machine has.
+const MAX_LABELS: usize = 64;
+
+impl Workload {
+    /// What the controller holds, for `fx` and for tests.
+    pub fn controller(&self) -> &Controller {
+        &self.controller
+    }
+
+    /// The state for a person.
+    pub fn inspect(&self) -> Value {
+        serde_json::to_value(self).unwrap_or(Value::Null)
+    }
+
+    /// Takes one record, and gives what it causes, in order.
+    pub fn step(&mut self, settings: &Settings, read: Read) -> Result<Vec<Written>, NotTaken> {
+        if read.payload.len() > MAX_RECORD {
+            return Err(NotTaken::Unreadable("it is over 64 KiB"));
+        }
+        let inputs = match read.stream {
+            DECISIONS => decided(read)?,
+            PLACEMENT => placement(read, true)?,
+            HA => placement(read, false)?,
+            OBSERVED => self.observed(settings, read)?,
+            stream => return Err(NotTaken::Input(stream.to_owned())),
+        };
+        let mut out = Vec::new();
+        for input in inputs {
+            out.extend(self.controller.step(input));
+        }
+        // Machines that stopped being heard from, and what their being away
+        // for long has come to.
+        for input in self.lapses() {
+            out.extend(self.controller.step(input));
+        }
+        out.extend(self.controller.step(Input::Tick { at: self.clock }));
+        let mut written = Vec::new();
+        let mut touched = BTreeSet::new();
+        for o in out {
+            self.output(o, read.offset, &mut touched, &mut written);
+        }
+        self.list(&touched, &mut written);
+        Ok(written)
+    }
+
+    /// A machine heard from again gets its lease back; one unheard for
+    /// [`LAPSE_S`] of the plugin's time loses it, at the time it lapsed.
+    fn lapses(&mut self) -> Vec<Input> {
+        let mut inputs = Vec::new();
+        for (machine, at) in &self.heard {
+            let lapse = at.saturating_add(LAPSE_S);
+            if lapse <= self.clock && self.controller.leases.contains(machine) {
+                inputs.push(Input::Lease {
+                    machine: machine.clone(),
+                    held: false,
+                    at: lapse,
+                });
+            }
+        }
+        inputs
+    }
+
+    fn heard_from(&mut self, machine: &str, at: i64) -> Vec<Input> {
+        // A gap in which no machine was heard from is the log's silence, not
+        // theirs: every machine gets its full time again from here.
+        if self.clock > 0 && at > self.clock.saturating_add(LAPSE_S) {
+            for heard in self.heard.values_mut() {
+                *heard = at;
+            }
+        }
+        self.clock = self.clock.max(at);
+        self.heard.insert(machine.to_owned(), at);
+        if self.controller.leases.contains(machine) {
+            return Vec::new();
+        }
+        vec![Input::Lease {
+            machine: machine.to_owned(),
+            held: true,
+            at,
+        }]
+    }
+
+    fn output(
+        &mut self,
+        o: Output,
+        offset: u64,
+        touched: &mut BTreeSet<String>,
+        written: &mut Vec<Written>,
+    ) {
+        match o {
+            Output::Record { volume, record } => {
+                let value = bytes(&volume_value(&record));
+                written.push(Written {
+                    to: To::Desired,
+                    key: format!("{VOLUME}{volume}"),
+                    value: Some(value.clone()),
+                });
+                written.push(Written {
+                    to: To::Out,
+                    key: format!("volume/{volume}"),
+                    value: Some(value),
+                });
+                touched.insert(volume);
+            }
+            Output::Placed { volume, .. } | Output::Dropped { volume, .. } => {
+                touched.insert(volume);
+            }
+            Output::Unplaced { volume, passed } => written.push(Written {
+                to: To::Out,
+                key: format!("unplaced/{volume}"),
+                value: Some(bytes(&json!({"format": 1, "passed": passed}))),
+            }),
+            Output::Answer {
+                volume,
+                from,
+                outcome,
+            } => {
+                let mut value = json!({"format": 1, "volume": volume, "from": from});
+                if let Some(map) = value.as_object_mut() {
+                    match outcome {
+                        Ok(()) => {
+                            map.insert("outcome".to_owned(), json!("accepted"));
+                        }
+                        Err(refusal) => {
+                            map.insert("outcome".to_owned(), json!("refused"));
+                            map.insert("word".to_owned(), json!(refusal));
+                        }
+                    }
+                }
+                written.push(Written {
+                    to: To::Answers,
+                    key: offset.to_string(),
+                    value: Some(bytes(&value)),
+                });
+            }
+            Output::StaleStart { volume, start } => written.push(Written {
+                to: To::Out,
+                key: format!("stale-start/{volume}"),
+                value: Some(bytes(&json!({"format": 1, "number": start.number,
+                    "machine": start.machine}))),
+            }),
+            Output::Deleted { volume, .. } => {
+                written.push(Written {
+                    to: To::Desired,
+                    key: format!("{VOLUME}{volume}"),
+                    value: None,
+                });
+                written.push(Written {
+                    to: To::Out,
+                    key: format!("volume/{volume}"),
+                    value: None,
+                });
+                touched.insert(volume);
+            }
+            Output::Rebuild { volume, gone, new } => written.push(Written {
+                to: To::Out,
+                key: format!("rebuild/{volume}"),
+                value: Some(bytes(&json!({"format": 1, "gone": gone, "new": new}))),
+            }),
+        }
+    }
+
+    /// Writes the list of every machine whose volumes changed.
+    fn list(&mut self, touched: &BTreeSet<String>, written: &mut Vec<Written>) {
+        let mut changed = BTreeSet::new();
+        for volume in touched {
+            let now: BTreeSet<String> = self
+                .controller
+                .volumes
+                .get(volume)
+                .map(|r| r.placed.iter().chain(r.copies.values()).cloned().collect())
+                .unwrap_or_default();
+            let was = self.on.remove(volume).unwrap_or_default();
+            for gone in was.difference(&now) {
+                if let Some(list) = self.listed.get_mut(gone) {
+                    list.remove(volume);
+                }
+                changed.insert(gone.clone());
+            }
+            for new in now.difference(&was) {
+                self.listed
+                    .entry(new.clone())
+                    .or_default()
+                    .insert(volume.clone());
+                changed.insert(new.clone());
+            }
+            if !now.is_empty() {
+                self.on.insert(volume.clone(), now);
+            }
+        }
+        for machine in changed {
+            let list = self.listed.get(&machine).filter(|l| !l.is_empty());
+            let value = list.map(|l| bytes(&json!({"format": 1, "volumes": l})));
+            if value.is_none() {
+                self.listed.remove(&machine);
+            }
+            written.push(Written {
+                to: To::Desired,
+                key: format!("{HOST}{machine}"),
+                value,
+            });
+        }
+    }
+
+    /// A service's event, which counts only from the machine's own service.
+    fn observed(&mut self, settings: &Settings, read: Read) -> Result<Vec<Input>, NotTaken> {
+        let e: Envelope = serde_json::from_slice(read.payload)
+            .ok()
+            .filter(|e: &Envelope| e.format == 1)
+            .ok_or(NotTaken::Unreadable("it isn't a service's event"))?;
+        let event = e.value;
+        let publisher = read
+            .publisher
+            .ok_or(NotTaken::Unreadable("nobody knows who published it"))?;
+        let at = i64::try_from(read.at_ms / 1000).unwrap_or(i64::MAX);
+        let machine = event.observed.host;
+        if let Some(of) = event.resource.strip_prefix(HOST) {
+            if of != machine {
+                return Err(NotTaken::Unreadable("it is about another machine's claim"));
+            }
+            let said = HostWire::deserialize(&event.observed.status)
+                .ok()
+                .filter(|h| h.labels.len() <= MAX_LABELS && h.plugins.len() <= MAX_LABELS)
+                .ok_or(NotTaken::Unreadable("it doesn't say what the machine is"))?;
+            let who = principal(&settings.issuer, of, &said.incarnation);
+            if who.as_deref() != Some(publisher) {
+                return Err(NotTaken::Unreadable(ANOTHER));
+            }
+            self.services.insert(machine.clone(), publisher.to_owned());
+            let mut inputs = vec![Input::Machine {
+                name: machine.clone(),
+                facts: Machine {
+                    room_bytes: said.room_bytes,
+                    labels: said.labels,
+                    plugins: said.plugins,
+                },
+            }];
+            inputs.extend(self.heard_from(&machine, at));
+            return Ok(inputs);
+        }
+        if self.services.get(&machine).map(String::as_str) != Some(publisher) {
+            return Err(NotTaken::Unreadable(ANOTHER));
+        }
+        let mut inputs = self.heard_from(&machine, at);
+        if let Some(volume) = event.resource.strip_prefix(ASK) {
+            let ask = Ask::deserialize(&event.observed.status)
+                .map_err(|_| NotTaken::Unreadable("it isn't a request about a volume"))?;
+            inputs.push(Input::Asked {
+                from: machine,
+                volume: volume.to_owned(),
+                ask,
+            });
+        } else if !event.resource.starts_with("storage-replicated.") {
+            return Err(NotTaken::Unreadable("it is about another plugin's"));
+        }
+        Ok(inputs)
+    }
+}
+
+const ANOTHER: &str = "it isn't from that machine's service";
+
+/// An operator's order to use a copy; any other decision is for others.
+fn decided(read: Read) -> Result<Vec<Input>, NotTaken> {
+    let decision: Decision = serde_json::from_slice(read.payload)
+        .ok()
+        .filter(|d: &Decision| d.format == 1)
+        .ok_or(NotTaken::Unreadable("it isn't a decision"))?;
+    if decision.outcome != "granted" || decision.kind.as_deref() != Some(USE_COPY) {
+        return Ok(Vec::new());
+    }
+    let volume = decision
+        .key
+        .ok_or(NotTaken::Unreadable("an order without a volume"))?;
+    let body = UseCopyBody::deserialize(&decision.body).map_err(|_| {
+        NotTaken::Unreadable("a use-copy order is {\"machine\", \"confirmed_off\"}")
+    })?;
+    Ok(vec![Input::UseCopy {
+        volume,
+        machine: body.machine,
+        confirmed_off: body.confirmed_off,
+    }])
+}
+
+/// What vm-placement (`makes`) or vm-ha writes of a volume of two copies.
+fn placement(read: Read, makes: bool) -> Result<Vec<Input>, NotTaken> {
+    let key = std::str::from_utf8(read.key).map_err(|_| NotTaken::Unreadable("its key"))?;
+    if let Some(volume) = key.strip_prefix("start/") {
+        let s: StartWire = serde_json::from_slice(read.payload)
+            .ok()
+            .filter(|s: &StartWire| s.format == 1)
+            .ok_or(NotTaken::Unreadable("it isn't a start"))?;
+        return Ok(vec![Input::Start {
+            volume: volume.to_owned(),
+            start: Start {
+                number: s.number,
+                machine: s.machine,
+            },
+        }]);
+    }
+    let Some(volume) = key.strip_prefix("copies/").filter(|_| makes) else {
+        return Ok(Vec::new());
+    };
+    if read.payload.is_empty() {
+        return Ok(vec![Input::Delete {
+            volume: volume.to_owned(),
+        }]);
+    }
+    let m: Make = serde_json::from_slice(read.payload)
+        .ok()
+        .filter(|m: &Make| m.format == 1 && m.labels.len() <= MAX_LABELS)
+        .ok_or(NotTaken::Unreadable("it isn't a volume to make"))?;
+    Ok(vec![Input::Make {
+        volume: volume.to_owned(),
+        length: m.length,
+        labels: m.labels,
+    }])
+}
+
+fn volume_value(record: &Record) -> Value {
+    let hosts: BTreeSet<&String> = record
+        .current
+        .iter()
+        .filter_map(|c| record.copies.get(c))
+        .collect();
+    json!({"format": 1, "hosts": hosts, "record": record})
+}
+
+fn bytes(v: &Value) -> Vec<u8> {
+    v.to_string().into_bytes()
+}
+
+/// A machine's name: 1 to 64 of a-z, 0-9 and `-`.
+fn name_ok(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Felix's name for the service on a machine: the SHA-256 in hex of the
+/// issuer's name, `|` and the service's subject (0009).
+pub fn principal(issuer: &str, host: &str, incarnation: &str) -> Option<String> {
+    let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+    if !name_ok(host) || incarnation.len() != 32 || !incarnation.bytes().all(hex) {
+        return None;
+    }
+    let subject = format!("{issuer}|nl/{host}/{incarnation}/{PLUGIN}");
+    let mut out = String::with_capacity(64);
+    for b in Sha256::digest(subject.as_bytes()) {
+        // Writing to a String can't fail.
+        let _ = write!(out, "{b:02x}");
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests;

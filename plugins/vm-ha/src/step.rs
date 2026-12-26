@@ -2,18 +2,20 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
+
 /// The default grace: a machine back within it keeps its VMs.
 pub const GRACE_S: i64 = 60;
 
 /// What a VM needs of a machine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Need {
     pub vcpus: u32,
     pub memory_mib: u64,
 }
 
 /// A machine's room for VMs, from its facts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Machine {
     pub vcpus: u32,
     pub memory_mib: u64,
@@ -71,7 +73,7 @@ pub enum Input {
 }
 
 /// Why a VM did not move, or what became of it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Report {
     /// Its port is moving to `to`; the start follows.
     Moving {
@@ -113,7 +115,7 @@ pub enum Output {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Vm {
     machine: String,
     start: u64,
@@ -125,14 +127,14 @@ struct Vm {
     state: Option<Report>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Volume {
     hosts: BTreeSet<String>,
     fenced: bool,
 }
 
 /// The step's state, from the log alone.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Step {
     machines: BTreeMap<String, Machine>,
     leases: BTreeSet<String>,

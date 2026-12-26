@@ -48,6 +48,41 @@ Its driver finds a higher epoch on its disks, or reads the new placement once it
 
 Inputs, in log order: lease changes for machines (from felixd), `vm-placement`'s placements and deletes (one of an older start than a move already made is passed over, and a deleted VM never starts again), providers' capabilities, the volume providers' observed reports (epoch and holder), and the network controller's port moves. Outputs: new `desired` starts, and a record per VM (`moved`, `lost`, `waiting`, `refused`) with its reason, so `fx why` explains each.
 
+### As built: the workload's records
+
+`vm-ha` runs as a felixd workload in `system`
+([`system/controllers/vm-ha`](../../system/controllers/vm-ha/)), and
+`plugins/vm-ha`'s `workload` is what it reads and writes.
+
+| Reads | Key | Value |
+|---|---|---|
+| `wl.vm-placement.out` | `ha/<vm>` | `{"format": 1, "machine", "start", "vcpus", "memory_mib", "disks", "grace_s"}`; no value once the VM is deleted |
+| `wl.volume-copies.out` | `volume/<volume>` | `hosts`, the machines with a current copy. Such a volume is fenced; a disk with no record here is not |
+| `wl.ipam.out` | `port/<vm>` | `{"format": 1, "machine"}`: where the VM's port is now |
+| `obs.vm-qemu` | `vm-qemu.host.<host>` | `incarnation`, `vcpus`, `memory_mib`, from that machine's VM driver alone (0009) |
+
+| Writes to `out` | Value |
+|---|---|
+| `port/<vm>` | `{"format": 1, "from", "to"}`: move the port first |
+| `start/<vm>`, `start/<volume>` for each disk | `{"format": 1, "number", "machine"}`: the new start, for vm-placement and volume-copies |
+| `report/<vm>` | `{"format": 1, "state"}`: `moving` (with `to`), `moved` (`to`, `start`), `lost` (`disk`), `waiting`, `refused` |
+
+**The lease is the driver's voice.** felixd's leases are kept in its caches,
+not on the log, so a deterministic step can't read them. A machine has its
+lease here while its VM driver is heard from, which driver-host does every
+two minutes, and loses it after three of those, six minutes of the plugin's
+own time (the newest report of any machine), as felixd counts a node gone
+after three intervals without its facts. A gap in which no machine was heard
+from counts for none, so a log that was quiet for everyone moves nothing.
+Moving stays safe either way: only a disk whose provider fences the old
+holder lets a VM move. The cost is time: a VM moves some seven minutes after
+its machine went quiet, plus its grace. A shorter report for the drivers
+would shorten it, measured with the kill test.
+
+Not built yet: vm-placement writing `ha/<vm>` and taking `start/<vm>` as
+its own, the network controller moving the port and writing `port/<vm>`, and
+a refused open reaching the step.
+
 ## Test plan
 
 | Test | Where | Done when |

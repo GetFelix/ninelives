@@ -819,7 +819,7 @@ fn with_services() -> &'static [u8] {
              uid = {uid}\n\
              gid = {uid}\n\
              seccomp = \"/usr/lib/ninelives/seccomp/{name}.bpf\"\n\
-             landlock = {{ read = [\"/usr\"] }}\n\
+             landlock = {{ execute = [\"/usr\"], read = [\"/usr\"] }}\n\
              stop_timeout_s = 10\n\
              rlimits = {{ nofile = {nofile} }}\n\
              cgroup = {{ cpu_weight = 100, memory_min = \"0\", memory_low = \"0\", \
@@ -1568,6 +1568,7 @@ fn with_join() -> &'static [u8] {
          uid = 1003\n\
          gid = 1003\n\
          seccomp = \"/usr/lib/ninelives/seccomp/join.bpf\"\n\
+         landlock.execute = [\"/usr\"]\n\
          landlock.write = [\"/var/lib/ninelives/join\"]\n\
          stop_timeout_s = 5\n\
          run_timeout_s = 300\n\
@@ -1896,6 +1897,7 @@ fn with_provisioning() -> &'static [u8] {
          state_dir = \"issuer\"\n\
          quota = \"64M\"\n\
          seccomp = \"/usr/lib/ninelives/seccomp/issuer.bpf\"\n\
+         landlock.execute = [\"/usr\"]\n\
          landlock.write = [\"/var/lib/ninelives/issuer\"]\n\
          stop_timeout_s = 5\n\
          run_timeout_s = 300\n\
@@ -2028,7 +2030,7 @@ fn group_devices_are_given_and_never_stop_boot() {
          uid = 950\n\
          gid = 950\n\
          seccomp = \"/usr/lib/ninelives/seccomp/bridge.bpf\"\n\
-         landlock = {{ read = [\"/usr\"], devices = [\"/dev/net/tun\"] }}\n\
+         landlock = {{ execute = [\"/usr\"], read = [\"/usr\"], devices = [\"/dev/net/tun\"] }}\n\
          group_devices = [\"/dev/net/tun\"]\n\
          stop_timeout_s = 10\n\
          cgroup = {{ cpu_weight = 100, memory_min = \"0\", memory_low = \"0\", \
@@ -2098,6 +2100,7 @@ fn with_people() -> &'static [u8] {
          state_dir = \"people\"\n\
          quota = \"16M\"\n\
          seccomp = \"/usr/lib/ninelives/seccomp/issuer.bpf\"\n\
+         landlock.execute = [\"/usr\"]\n\
          landlock.write = [\"/var/lib/ninelives/people\"]\n\
          stop_timeout_s = 5\n\
          run_timeout_s = 300\n\

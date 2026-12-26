@@ -555,7 +555,7 @@ fn an_unknown_response_outcome_stops_as_too_new() {
             why: Stop::Unknown(why),
             ..
         } => assert!(
-            why.contains("felixd's formats up to 0.2.0-preview.4"),
+            why.contains("felixd's formats up to 0.2.0-preview.5"),
             "{why}"
         ),
         other => panic!("{other:?}"),

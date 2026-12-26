@@ -178,6 +178,26 @@ class CheckSources(unittest.TestCase):
         self.assertEqual(image_lock.check(), [])
 
 
+class CheckStub(unittest.TestCase):
+    """The UKI's stub comes from the tools set, whose sources are not kept."""
+
+    def check(self, version, *sources):
+        stub = {"name": "systemd-boot-efi", "version": version, "source": "systemd"}
+        return image_lock.check_stub("debian.lock", {"root": lock_root(list(sources)), "tools": {"package": [stub]}})
+
+    def test_the_root_s_sources_hold_it(self):
+        self.assertEqual(self.check("257.13-1", source("systemd", "257.13-1")), [])
+        self.assertEqual(self.check("257.13-1+b2", source("systemd", "257.13-1")), [])
+
+    def test_another_version_or_none_fails(self):
+        for sources in ([source("systemd", "257.12-1")], [source("bash", "5.2.37-2")]):
+            errors = self.check("257.13-1", *sources)
+            self.assertTrue(any("ships in the UKI" in e for e in errors), errors)
+
+    def test_a_lock_without_sources_passes(self):
+        self.assertEqual(image_lock.check_stub("debian.lock", {"root": {"package": []}}), [])
+
+
 class SourceArchive(unittest.TestCase):
     def check(self, archive):
         text = (cc.ROOT / "images" / "components.toml").read_text(encoding="utf-8")

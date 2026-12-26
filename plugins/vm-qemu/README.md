@@ -4,8 +4,8 @@
 
 | Call | Does |
 |---|---|
-| `VmSpec::check` | 1 to 64 vCPUs, 128 MiB to 1 TiB of memory in even MiB, 1 to 8 disks with one boot disk and unique serials, a storage-local volume id for each disk and for the firmware's vars store, no two the same, up to 4 NICs with unique unicast MACs, each on a VLAN from 1 to 4094 |
-| `fd_order(spec)` | The fds a start passes, in order: QMP socket, console socket, UEFI variables, the app's channel socket (a VM with an app), each disk, the seed or the app's description, each tap. The pool puts them on fd 0, then 3 upward |
+| `VmSpec::check` | 1 to 64 vCPUs, 128 MiB to 1 TiB of memory in even MiB, 1 to 8 disks with one boot disk and unique serials, each on virtio, SCSI or SATA (up to 6 there, none read-only), a storage-local volume id for each disk and for UEFI's vars store, no two the same and at least one, up to 4 NICs with unique unicast MACs, each on a VLAN from 1 to 4094 |
+| `fd_order(spec)` | The fds a start passes, in order: QMP socket, console socket, UEFI variables (not with BIOS), the app's channel socket (a VM with an app), each disk, the seed or the app's description, each tap. The pool puts them on fd 0, then 3 upward |
 | `App` | The app runner's description ([app-runner.md](../../docs/components/app-runner.md), #508), in place of cloud-init: 1 byte to 64 KiB, no NUL; `App::image` is the description disk (serial `app`), the description then zeros to whole sectors, for the driver to pass as a sealed, read-only memfd. A VM with an app also gets a virtio serial bus with one port, `ninelives.app.0`, whose host end is a listening socket like the console's |
 | `Source` | What holds a disk: a storage-local volume the VM owns, or an image of kind `disk` (64 lower-case hex, its SHA-256) and the namespace it is opened from, always read-only and shared, never copied |
 | `args(spec)` | QEMU's arguments, naming each fd by the number the child sees |
@@ -23,20 +23,22 @@
 
 The seed holds a user with SSH public keys only (no password can be given; password log-in and root log-in are off), the host name, and each NIC's addressing, DHCP or static, matched by MAC and named `nic<n>`. Every field is checked down to characters that need no escaping, and the files are written here rather than by a YAML library, so what the guest reads is what the tests show. The seed is one more read-only disk, so it counts against the 8.
 
-CI's `guest-boot` job boots Debian's generic cloud image, pinned by sha512 in `guest-images.toml`, with the seed `examples/guest_seed.rs` writes, and passes when the console shows cloud-init finishing on it: the host name, `nic0` with its static address, and the user's key (`scripts/guest_boot.py`, `tools/guest-boot.sh`).
+CI's `guest-boot` job boots Debian's generic cloud image, pinned by sha512 in `guest-images.toml`, with the seed `examples/guest_seed.rs` writes, with the driver's own command line from `examples/guest_args.rs`: UEFI with a virtio disk, and BIOS with a SCSI and with a SATA one. Only the network, the disk's format and, without KVM, the processor are changed for it. It passes when the console shows cloud-init finishing on each: the host name, `nic0` with its static address, and the user's key (`scripts/guest_boot.py`, `tools/guest-boot.sh`).
 
 What the command line holds, and why:
 
-- **Nothing opened by path** but OVMF's code under `/usr` (and `/dev/kvm`, which the pool's Landlock rule allows). Disks and the variable store come in through fd sets (`-add-fd`, `/dev/fdset/N`), the tap as `fd=`, QMP and the console as listening sockets the driver binds under its run directory and passes (`server=on,wait=off`), so a driver that restarts connects to them again. A read-only disk's fd must be opened read-only, since QEMU takes an fd from a set only if its access mode matches. The option ROMs QEMU would load for a virtio NIC and for the APIC are turned off; the firmware has its own network driver.
+- **Nothing opened by path** but the firmware under `/usr`, OVMF or SeaBIOS and the display card's ROM (and `/dev/kvm`, which the pool's Landlock rule allows). Disks and the variable store come in through fd sets (`-add-fd`, `/dev/fdset/N`), the tap as `fd=`, QMP and the console as listening sockets the driver binds under its run directory and passes (`server=on,wait=off`), so a driver that restarts connects to them again. A read-only disk's fd must be opened read-only, since QEMU takes an fd from a set only if its access mode matches. The option ROMs QEMU would load for a virtio NIC and for the APIC are turned off; the firmware has its own network driver.
 - **`-sandbox on`** with every option denied (obsolete calls, privilege changes, `execve`, resource changes), under the pool's own filter (T86).
-- **No defaults** (`-nodefaults -no-user-config`), no display but a VNC server with no listener and a `bochs-display` device for the screen console, which a client reaches only through a descriptor passed over QMP, no USB, no SMM, guest memory not merged with other guests' (`mem-merge=off`) and left out of core dumps.
+- **No defaults** (`-nodefaults -no-user-config`), no display but a VNC server with no listener and a `bochs-display` device for the screen console (a VGA card with BIOS), which a client reaches only through a descriptor passed over QMP, no USB, no SMM, guest memory not merged with other guests' (`mem-merge=off`) and left out of core dumps.
 - **Disks** are raw with `O_DIRECT` and native AIO, and pass discards through, so a guest's TRIM punches holes in its sparse file ([0021](../../docs/decisions/0021-vm-disks-are-files.md)).
 - **Entropy** from `rng-builtin` (QEMU's `getrandom`), not a path under `/dev`.
 - **`kernel-irqchip=split`**, because the compute kernel has no in-kernel I/O APIC ([kernel.md](../../docs/components/kernel.md)): KVM keeps the local APICs and QEMU does the rest.
-- **UEFI only, without Secure Boot**, which needs SMM; the compute kernel leaves `KVM_SMM` out (#347).
+- **UEFI without Secure Boot**, which needs SMM; the compute kernel leaves `KVM_SMM` out (#347).
+- **BIOS for a system installed without UEFI** ([vm-import.md](../../docs/components/vm-import.md), #341): SeaBIOS from `seabios`, which QEMU's package depends on. It has no variable store, and starts from the boot disk or not at all (`-boot strict=on`). Its display is a VGA card. Such a system writes text to VGA's own memory, which `bochs-display` hasn't got: there the screen stopped at GRUB's last line, and with VGA it shows the kernel's messages and the login.
+- **A disk's bus** is virtio unless the spec says otherwise. SCSI disks share one `virtio-scsi` controller, and SATA ones are on the controller that `q35` has anyway.
 - **x86_64 only**, as `ninelives:vm-qemu`'s packages are.
 
-The largest spec, 8 disks and 4 NICs, takes 124 arguments and 15 fds, within the pool's 128 and 16.
+The largest spec, 8 disks and 4 NICs, takes 130 arguments and 15 fds, within the pool's 192 and 16.
 
 ```
 cargo test

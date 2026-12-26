@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use felixd_core::admission::Request;
+use felixd_core::guest_names::Given;
 use felixd_core::guest_settings::GuestSettings;
 use felixd_core::spec::{self, WorkloadSpec, WorkloadState};
 use felixd_core::{module, names};
@@ -45,19 +46,26 @@ pub(crate) fn read_module(path: &str) -> Result<Module> {
 /// needs for the module's contract as well.
 pub(crate) fn read_configured(path: &str, settings: &GuestSettings) -> Result<(Module, u32)> {
     let (module, contract) = read(path)?;
+    let reads = contract_reads(contract).with_context(|| path.to_owned())?;
     let runtime = Runtime::new().map_err(|e| anyhow::anyhow!("start the Wasm host: {e}"))?;
     let Module { hash, bytes } = &module;
-    at::instance(&runtime, hash, bytes, spec::Limits::default(), settings)
+    let given = Given::from(settings.clone());
+    at::instance(&runtime, hash, bytes, spec::Limits::default(), &given)
         .map_err(|why| anyhow::anyhow!("{path}: {}", escape(format!("{why:#}").as_bytes())))?;
-    Ok((module, contract_reads(contract)))
+    Ok((module, reads))
 }
 
 /// The record level a module on `contract` needs: a node below it does not
-/// know the contract. fx run binds no effects, which 0.4 needs a level for.
-fn contract_reads(contract: &str) -> u32 {
+/// know the contract. fx run binds no effects, which 0.4 needs a level for,
+/// and gives no names, without which one from 0.6 on does not run.
+fn contract_reads(contract: &str) -> Result<u32> {
     match contract {
-        "0.2.0" | "0.3.0" | "0.4.0" => 0,
-        _ => spec::SETTINGS_READS,
+        "0.2.0" | "0.3.0" | "0.4.0" => Ok(0),
+        "0.5.0" => Ok(spec::SETTINGS_READS),
+        _ => bail!(
+            "it is on workload contract {contract}, which goes by names, and fx run gives none; \
+             run it with felixd run"
+        ),
     }
 }
 
@@ -164,6 +172,7 @@ pub(crate) fn spec_of(id: &str, module: &str, inputs: Vec<String>) -> WorkloadSp
         restart_intensity: None,
         upgrades: Vec::new(),
         settings: Default::default(),
+        names: Default::default(),
         state: WorkloadState::Running,
         group: None,
         limits: spec::Limits::default(),

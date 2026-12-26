@@ -16,7 +16,7 @@ use felixd_core::output::{self, Addressed, OutputHeader};
 use felixd_core::spec::SpecRecord;
 
 use super::*;
-use crate::at::tests::{COUNTER, FAULTY, THRESHOLD, set};
+use crate::at::tests::{COUNTER, FAULTY, JOIN, THRESHOLD, set};
 use ninelives_reader::testing::{MemLog, run as on_paused_clock};
 use ninelives_reader::walk::{Page, ReadError};
 use ninelives_start::writes::{Published, WriteError};
@@ -264,7 +264,7 @@ fn ask(inputs: &[&str]) -> Ask {
 fn ask_set(settings: &[(&str, &str)]) -> Ask {
     Ask {
         settings: set(settings),
-        reads: contract_reads(check(THRESHOLD).unwrap()),
+        reads: contract_reads(check(THRESHOLD).unwrap()).unwrap(),
         ..ask(&["orders"])
     }
 }
@@ -472,6 +472,13 @@ fn a_module_is_run_on_its_settings_before_connecting() {
 
     let none = GuestSettings::default();
     assert_eq!(read_configured(&counter, &none).unwrap().1, 0);
+    // One that goes by names does not run without them.
+    let join = file("j.wasm", JOIN);
+    let why = format!("{:#}", read_configured(&join, &none).unwrap_err());
+    assert!(
+        why.starts_with(&join) && why.contains("goes by names, and fx run gives none"),
+        "{why}"
+    );
     // One on a contract from before settings takes none.
     assert!(read_configured(&counter, &set(&[("above", "80")])).is_err());
 }

@@ -12,13 +12,16 @@ fn desired(version: u64, power: Power) -> Desired {
             vcpus: 2,
             memory_mib: 2048,
             disks: vec![Disk {
+                bus: crate::Bus::Virtio,
                 source: Source::Volume("vm-boot".into()),
                 serial: "boot".to_owned(),
                 read_only: false,
                 boot: true,
             }],
             nics: Vec::new(),
-            vars: "vm-vars".into(),
+            firmware: crate::Firmware::Uefi {
+                vars: "vm-vars".into(),
+            },
             cloud_init: None,
             app: None,
         },

@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result};
 use felixd_core::admission::Decision;
+use felixd_core::guest_names::GuestNames;
 use felixd_core::labels::Labels;
 use felixd_core::lease::Lease;
 use felixd_core::module::{Head, Manifest};
@@ -557,7 +558,9 @@ async fn nodes<L: Caches>(log: &L, needs: u32, holder: Option<String>, found: &m
         }
     };
     let (none, no_labels) = (BTreeSet::new(), Labels::default());
+    let no_names = GuestNames::default();
     let asks = Needs {
+        names: &no_names,
         id: "",
         abi: None,
         upgrades: &[],

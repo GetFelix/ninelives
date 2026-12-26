@@ -328,6 +328,7 @@ impl Placement {
                     serial: Some(serial(disk.serial.as_deref(), name, id)),
                     boot: disk.boot,
                     read_only: disk.read_only,
+                    bus: disk.bus,
                 }
             })
             .collect();

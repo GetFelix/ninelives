@@ -118,6 +118,7 @@ refused. A path names exactly one stream.
 | `fx volume attach\|detach <volume> <vm>`, `fx network attach\|detach <network> <vm>`, `fx vm reconfigure <name>` | The same, and first admission's last 65,536 records for the VM's description and `wl.vm-placement.out` for its volumes | One `ninelives:vm/reconfigure@1` on `sys.intake` in `system` | [`fx volume` and `fx network`](#fx-volume-and-fx-network), [`fx vm`](#fx-vm) |
 | `fx network change <name>` | The same, and first `wl.ipam.out` for the network's record and admission's last 65,536 records for the latest request about it | One `ninelives:network/change@1` on `sys.intake` in `system` | [`fx volume` and `fx network`](#fx-volume-and-fx-network) |
 | `fx vm describe <name>` | Admission's last 65,536 records for the VM's description and `wl.vm-placement.out` for its volumes, in `system` | Nothing | [`fx vm`](#fx-vm) |
+| `fx undo /vm\|net\|vol/<name> --to <time\|request\|last> --dry-run` | `vm-placement`'s or `ipam`'s spec, merge log, snapshots, modules and inputs in `system`, as `fx at` reads them, twice; admission's last 65,536 records for the moment and the latest request | Nothing | [`fx undo`](#fx-undo) |
 | `fx what-if <module> <path> [--from <time\|offset>] [--to <time\|offset>] [--calls]` | What `fx at` reads, plus the workload's held output records | Nothing | 4 |
 | `fx issuer list\|alerts\|keys` | The issuer's registry, through Admin | Nothing; the issuer logs each command with the operator | below |
 | `fx issuer revoke-node\|revoke-token\|approve\|make-token\|form` | The issuer's answer | One Admin command, only with `--yes`; Make token's config to a new file | below |
@@ -1037,6 +1038,66 @@ standard error where it was granted and the `--if` to send it back with;
 TOML for `-f` would need `toml` as fx's own dependency; JSON is what the
 request carries and what `describe` prints.
 
+### `fx undo`
+
+What putting a VM, a network or a volume back as it was at a moment would
+change, and what it can't ([copies-and-undo.md](copies-and-undo.md#putting-back),
+step 1 of its order of building). It reads only.
+
+```
+fx undo /vm/db --to 2026-12-26T14:00:00Z --dry-run
+fx undo /net/lab --to 4711 --dry-run
+fx undo /vol/pgdata --to last --dry-run [--json] [--max-inputs <n>]
+```
+
+`--to` takes a time (RFC 3339), a request's number on `sys.intake` (the state
+once its decision was stepped), or `last` (the state before the latest granted
+request about the path's VM, network or volume).
+
+**Where the two descriptions come from.** The design has them from the
+controller that decided them, replayed up to each moment, not from the
+requests: the controller knows what was accepted and still refused for want of
+room, what each new disk was named, and whether a volume is the same one or
+another of its name. So fx rebuilds the controller's workload in `system`,
+`vm-placement` for `/vm` and `/vol`, `ipam` for `/net`, with `fx at`'s replay
+(felixd's own code), once up to the moment and once up to its latest step,
+and takes its state as its module's snapshot holds it. It reads that state
+only when the module declares the layout this build reads
+(`ninelives.vm-placement/1`, `ninelives.ipam/1`), with the controllers' own
+crates and postcard, as their shell writes it. A time is the replay's own
+stopping point (every step appended before it). A request's number or `last`
+is found among admission's last 65,536 decisions, and then its step on the
+controller's merge log, the entry that names that decision.
+
+**The comparison** is the controller's own function: `nl_vm_placement::undo`
+for a VM, `nl_ipam::alloc::undo::undo` for a network. Each says what the
+request changes, what isn't as it was after it (a volume deleted, grown,
+taken by another VM or on another machine; a network deleted; a new MAC
+address; the firmware's boot entries), and tries the request on a copy of the
+state of now, so a refusal is shown before anyone sends. A volume says only
+whether it is there as it was: a deleted one can't come back from the log, and
+what is on a disk is its snapshots' and backups' business.
+
+**Output.** Text: the path, the controller's step that is now, the moment;
+each change, "Not put back" with each thing that isn't, the one request with
+its type, key, the `if` it would name (the latest granted request about it)
+and its body, whether the controller would refuse it now, and "Nothing was
+sent". `--json`: one object with `path`, `controller`, `namespace`, `to`,
+`decision`, `step`, `now`, `nothing`, `changes`, `left`, `request` (`type`,
+`key`, `if`, `body`), `refused` (`word`, `reason`) and `sent`, always false.
+Everything from the log is escaped. Exit status: 0 when it compared; 1 when
+the controller, the moment or a replay can't be read; 2 for a usage or
+connection error.
+
+**Not yet: sending.** The design's undo is an ordinary request that says what
+it undoes, `undo: {"to": 4711}`, so history reads who put what back and an
+undo can be undone in turn. No request has a place for that: felixd's typed
+request is `{"format", "type", "key", "if", "body"}`, and `vm-placement`'s and
+the address controller's bodies refuse a field they don't know. So without
+`--dry-run` fx says so and sends nothing. Once the place is decided, the send
+is the request shown here through `fx vm`'s typed-request sending, with `if`.
+`/app/<name>` waits for `apps`' own going back.
+
 ### The `why` walk
 
 For a record at offset `o` on workload `W`'s output stream:
@@ -1578,6 +1639,7 @@ answered by I2.
 | I13 | The two writing adapters' sources have only the four writes. In fx, only `run.rs` and `library.rs` reach `ninelives-start`'s asking, only `typed.rs` its typed requests and only `bind.rs` the names request; in `ninelives-start`, only `ask.rs` calls the first two writes and only `typed.rs` the typed request, and the check before a start cannot; a module that imports or is not a component is refused with nothing written; against an in-memory log with an admission stand-in: an accepted request records its spec, a rejected one prints the reason escaped, a decision that never comes ends at the wait, a lost publish answer is not retried, a refused conditional write is retried at the new tail, an accepted spec that differs is reported | unit |
 | `fx volume`, `fx network` | Each command's type, key and body; what nobody would take refused before connecting; against `system` in memory with admission and a controller stand-in: a granted request waits for the controller's answer keyed by its decision, past another's; a controller's refusal and admission's show their word and reason; a controller with no stream yet is waited for; one that never answers leaves the grant and exits 1; a decision that never comes is unsettled at its offset; a lost publish answer is not retried; attaching sends the description whole with the new disk named by its volume and `if`; what is attached already, isn't, or is the boot disk sends nothing; `network attach --address` adds the card with its address, and the forms `vm-placement` refuses are refused before connecting; an answer to a description with a fixed address says where its lease is. A network change sends the network whole from its record, the pool to its responder, a VLAN only when given, `if` the latest grant; a copy's, the LAN with a VLAN, a record with no responder and no change send nothing. `/net` from the address controller's records: networks and leases by key, gone ones left out, trimmed history said, text and JSON escaped | unit |
 | `fx vm` | Each command's type, key and body; a description by flags equal to the fixtures of admission's rule tests and `vm-placement`'s body tests, and one from `-f`; each body those tests refuse refused before connecting; flags a word doesn't take, a missing `--volumes`, sizes and names refused; a card's fixed address by `--network <network>=<address>` equal to `vm-placement`'s body test of fixed addresses, the addresses that test refuses refused, null taken, one address asked twice on one network refused; against `system` in memory: create answered `placed` with its machine; start and stop; reconfigure by size with every disk by its volume and `if`, whole with the latest `if` or `--if`; describe | unit |
+| `fx undo` | Paths, moments and flags, and no send without `--dry-run`; a VM compared by `vm-placement`'s own `undo` on states stepped as its workload steps them, its request's body one that `vm-placement` and `fx vm` read, a card's fixed address kept; a volume deleted, grown or as it was; a network by the address controller's own `undo`, its body read back by its `body::change` and `body::create`; the controllers' states read from postcard as their shell writes them, more bytes or others refused; a request's number and `last` found on a merge log, a refused request still a moment, one not stepped yet said, the first step of all the state it starts with; `fx at`'s held state the same bytes as a snapshot of the stepped workload; text and JSON escaped, `sent` false | unit |
 | A walk against a real cluster | A dev cluster runs a two-stage pipeline and `fx why` walks it back to the source | with M2's cluster in CI (#7), not in slice 1 |
 
 ## Open questions

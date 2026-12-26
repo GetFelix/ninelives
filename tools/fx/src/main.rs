@@ -27,6 +27,7 @@ mod replace;
 mod run;
 mod tokens;
 mod typed;
+mod undo;
 mod vm;
 mod whatif;
 
@@ -609,6 +610,7 @@ fn run(command: Command) -> ExitCode {
         },
         Command::Typed(given) => typed_request(&given),
         Command::VmDescribe(ask) => vm_describe(&ask),
+        Command::Undo(given) => undo_dry_run(&given),
         Command::Run {
             module,
             path,
@@ -1107,6 +1109,36 @@ fn vm_describe(ask: &vm::Describe) -> ExitCode {
                 out(&text, ExitCode::SUCCESS)
             }
             Err(error) => stopped("vm describe", &error, ask.json),
+        }
+    })
+}
+
+fn undo_dry_run(given: &undo::Given) -> ExitCode {
+    if let Err(error) = conn::check_files(&given.conn) {
+        return fail(&error);
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(&format!("start: {error}")),
+    };
+    runtime.block_on(async {
+        let felix = match felix::Felix::connect(&given.conn).await {
+            Ok(felix) => felix,
+            Err(error) => return fail(&format!("{error:#}")),
+        };
+        let control = typed::control(&felix);
+        match undo::dry_run(&control, given).await {
+            Ok(shown) => {
+                let text = match given.json {
+                    true => undo::json(&shown),
+                    false => undo::text(&shown),
+                };
+                out(&text, ExitCode::SUCCESS)
+            }
+            Err(error) => stopped("undo", &format!("{error:#}"), given.json),
         }
     })
 }

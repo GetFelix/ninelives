@@ -300,6 +300,24 @@ fn i10_every_offset_matches_stepping_from_the_start() {
 }
 
 #[test]
+fn held_is_the_state_a_snapshot_of_the_stepped_workload_holds() {
+    let inputs = window_inputs(12);
+    let spec = spec(WINDOW, &["in"]);
+    let mut log = log_with(&spec, &[WINDOW]);
+    put_inputs(&mut log, "in", &inputs);
+    put_whole(&mut log, 0, 3, &mut stepped(WINDOW, "in", &inputs, 4));
+    for target in [0_u64, 3, 7, 11] {
+        let (replayed, held) = run(held(&log, ID, options(Target::Offset(target)))).unwrap();
+        let truth = stepped(WINDOW, "in", &inputs, target as usize + 1)
+            .snapshot()
+            .unwrap()
+            .concat();
+        assert_eq!(held, truth, "input {target}");
+        assert_eq!(replayed.end, target + 1);
+    }
+}
+
+#[test]
 fn i10_whole_and_chunked_snapshots_reach_the_same_state() {
     let inputs = window_inputs(15);
     let spec = spec(WINDOW, &["in"]);

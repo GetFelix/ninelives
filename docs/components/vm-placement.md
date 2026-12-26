@@ -164,6 +164,24 @@ machine that does not fit is listed with its first reason: a missing
 plugin, a missing label, memory, vCPUs, pool or volumes, in that order. For one
 that is quiet, that is the reason.
 
+### Where a VM goes
+
+Two fields of `vm/create@1` and `vm/reconfigure@1` narrow the choice:
+
+- **`machine`** names the one machine it runs on. It goes there, or is refused with
+  that machine's reason: `no_room_on`, or `machine_down` when it has no facts, is
+  quiet or is about to stop. A VM whose volumes are on another machine is refused as
+  `not_named`. Labels in `on` still have to be there.
+- **`spread`**, a name of 1 to 32 of `a-z`, `0-9` and `-`, keeps a group apart: no
+  two VMs of one owner with the same `spread` run on one machine, so losing a
+  machine takes one of them at most. Each machine that runs one is passed over with
+  `runs another VM of spread <name>`. Another owner's `spread` of the same name is
+  their own. An app's copy doesn't count, since it runs beside its original.
+
+Both hold where a VM is placed. Nothing moves a VM yet, so a reconfigure that names
+another machine than its own is refused as `moves`, and one that puts it in a
+`spread` that its owner already has on its machine is refused as `no_room_here`.
+
 **A machine that is off is quiet.** After five minutes without a word from either
 driver nothing new goes there, no VM and no volume. What is there stays: it can be
 changed, stopped and deleted, and the drivers do that when they are back. The time

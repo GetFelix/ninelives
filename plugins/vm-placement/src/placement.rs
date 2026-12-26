@@ -272,6 +272,15 @@ pub enum Refusal {
     /// The machine was heard from lately, or is only about to stop: it may
     /// still run what it has.
     NotQuiet,
+    /// The machine the VM names can't take it, and why.
+    NoRoomOnNamed(String, Reason),
+    /// The machine the VM names has no facts, or is about to stop.
+    NamedDown(String),
+    /// Its volumes are on one machine and it names another.
+    NotNamed(String, String),
+    /// A reconfigure names another machine than the one the VM runs on, and
+    /// nothing moves a VM.
+    Moves(String),
 }
 
 impl std::fmt::Display for Refusal {
@@ -321,6 +330,14 @@ impl std::fmt::Display for Refusal {
             Self::NotQuiet => f.write_str(
                 "it was heard from within five minutes, or is only about to stop, so it may still run what it has",
             ),
+            Self::NoRoomOnNamed(host, r) => write!(f, "it names {host}, which {r}"),
+            Self::NamedDown(host) => {
+                write!(f, "it names {host}, which is off or about to stop")
+            }
+            Self::NotNamed(at, named) => {
+                write!(f, "its volumes are on {at}, and it names {named}")
+            }
+            Self::Moves(host) => write!(f, "it runs on {host}, and nothing moves a VM yet"),
         }
     }
 }
@@ -361,6 +378,10 @@ impl Refusal {
             Self::GivenUp(_) => "given_up",
             Self::NoMachine => "no_machine",
             Self::NotQuiet => "not_quiet",
+            Self::NoRoomOnNamed(..) => "no_room_on",
+            Self::NamedDown(_) => "machine_down",
+            Self::NotNamed(..) => "not_named",
+            Self::Moves(_) => "moves",
         }
     }
 }
@@ -1451,6 +1472,104 @@ impl Placement {
             .is_some_and(|m| m.closed(&self.clocks).is_some())
     }
 
+    /// The machine for a new VM of `owner`'s that needs `need`: the one its
+    /// volumes are on (`fixed`), the one it names, or the best of the others,
+    /// none of which may run another VM of its `spread` (`except` aside).
+    #[allow(clippy::type_complexity)]
+    fn place(
+        &self,
+        fixed: Option<String>,
+        need: Need,
+        owner: &str,
+        ask: &VmAsk,
+        except: Option<&str>,
+    ) -> Result<(String, Vec<(String, Reason)>), (Refusal, Vec<(String, Reason)>)> {
+        let spread = self.spread_on(owner, ask.spread.as_deref(), except);
+        let spread_reason = || Reason::Spread(ask.spread.clone().unwrap_or_default());
+        match (fixed, &ask.machine) {
+            (Some(host), Some(named)) if host != *named => {
+                Err((Refusal::NotNamed(host, named.clone()), Vec::new()))
+            }
+            (Some(host), _) if self.is_closed(&host) => {
+                Err((Refusal::MachineDown(host), Vec::new()))
+            }
+            (Some(host), named) => {
+                let named = named.is_some();
+                let fits = self
+                    .fits_on(&host, Need::default(), need, &ask.on)
+                    .and_then(|()| match spread.contains(&host) {
+                        true => Err(Refusal::NoRoomOn(host.clone(), spread_reason())),
+                        false => Ok(()),
+                    });
+                match fits {
+                    Ok(()) => Ok((host, Vec::new())),
+                    Err(Refusal::NoRoomOn(h, r)) if named => {
+                        Err((Refusal::NoRoomOnNamed(h, r), Vec::new()))
+                    }
+                    Err(r) => Err((r, Vec::new())),
+                }
+            }
+            (None, Some(named)) => {
+                if !self.machines.contains_key(named) || self.is_closed(named) {
+                    return Err((Refusal::NamedDown(named.clone()), Vec::new()));
+                }
+                let fits = match self.fits_on(named, Need::default(), need, &ask.on) {
+                    Err(Refusal::NoRoomOn(h, r)) => Err(Refusal::NoRoomOnNamed(h, r)),
+                    Err(r) => Err(r),
+                    Ok(()) if spread.contains(named) => {
+                        Err(Refusal::NoRoomOnNamed(named.clone(), spread_reason()))
+                    }
+                    Ok(()) => Ok(()),
+                };
+                fits.map(|()| (named.clone(), Vec::new()))
+                    .map_err(|r| (r, Vec::new()))
+            }
+            (None, None) if spread.is_empty() => match self.choose(&self.machines, need, &ask.on) {
+                (Some(host), passed) => Ok((host, passed)),
+                (None, passed) => Err((Refusal::NoRoom, passed)),
+            },
+            (None, None) => {
+                let others: BTreeMap<String, Machine> = (self.machines.iter())
+                    .filter(|(h, _)| !spread.contains(*h))
+                    .map(|(h, m)| (h.clone(), m.clone()))
+                    .collect();
+                let (host, mut passed) = self.choose(&others, need, &ask.on);
+                // Listed by name, as `choose` lists the rest.
+                for h in self.machines.keys().filter(|h| spread.contains(*h)) {
+                    passed.push((h.clone(), spread_reason()));
+                }
+                passed.sort_by(|a, b| a.0.cmp(&b.0));
+                match host {
+                    Some(host) => Ok((host, passed)),
+                    None => Err((Refusal::NoRoom, passed)),
+                }
+            }
+        }
+    }
+
+    /// The machines that run a VM of `owner`'s with this `spread`, besides
+    /// `except`. A copy's VMs don't count: they run beside their originals.
+    fn spread_on(
+        &self,
+        owner: &str,
+        spread: Option<&str>,
+        except: Option<&str>,
+    ) -> BTreeSet<String> {
+        let Some(spread) = spread else {
+            return BTreeSet::new();
+        };
+        (self.vms.iter())
+            .filter(|(name, vm)| {
+                Some(name.as_str()) != except
+                    && vm.owner == owner
+                    && vm.copy.is_none()
+                    && !matches!(vm.phase, Phase::Deleting { .. })
+                    && vm.ask.spread.as_deref() == Some(spread)
+            })
+            .map(|(_, vm)| vm.host.clone())
+            .collect()
+    }
+
     fn choose(
         &self,
         machines: &BTreeMap<String, Machine>,
@@ -1500,19 +1619,9 @@ impl Placement {
             Err(r) => return refused(cause, Of::Vm, name, r, Vec::new()),
         };
         let need = ask.base().plus(self.added(&disks));
-        let (host, passed) = match fixed {
-            Some(host) if self.is_closed(&host) => {
-                let down = Refusal::MachineDown(host);
-                return refused(cause, Of::Vm, name, down, Vec::new());
-            }
-            Some(host) => match self.fits_on(&host, Need::default(), need, &ask.on) {
-                Ok(()) => (host, Vec::new()),
-                Err(r) => return refused(cause, Of::Vm, name, r, Vec::new()),
-            },
-            None => match self.choose(&self.machines, need, &ask.on) {
-                (Some(host), passed) => (host, passed),
-                (None, passed) => return refused(cause, Of::Vm, name, Refusal::NoRoom, passed),
-            },
+        let (host, passed) = match self.place(fixed, need, &by, &ask, None) {
+            Ok(placed) => placed,
+            Err((r, passed)) => return refused(cause, Of::Vm, name, r, passed),
         };
         let mut vm = Vm {
             host: host.clone(),
@@ -1672,6 +1781,15 @@ impl Placement {
             && h != vm.host
         {
             return Err(Refusal::Apart(vm.host.clone(), h));
+        }
+        // Nothing moves a VM: what it names is where it runs.
+        if ask.machine.as_ref().is_some_and(|m| *m != vm.host) {
+            return Err(Refusal::Moves(vm.host.clone()));
+        }
+        if let Some(s) = &ask.spread
+            && (self.spread_on(&vm.owner, Some(s), Some(name))).contains(&vm.host)
+        {
+            return Err(Refusal::NoRoomHere(Reason::Spread(s.clone())));
         }
         let base = Vm {
             ask: ask.clone(),

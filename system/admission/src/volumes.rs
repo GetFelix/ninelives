@@ -1,4 +1,6 @@
-//! Requests about volumes, which `vm-placement` acts on.
+//! Requests about volumes, which `vm-placement` acts on, and an operator's
+//! order to use a copy of a volume of two copies, which `volume-copies` acts
+//! on (storage-replicated.md, `use-copy`).
 
 use felixd_core::admission::{Allowed, Asked, Change, Refusal};
 use nl_vm_placement::body;
@@ -13,9 +15,6 @@ pub(crate) fn create(asked: &Asked) -> Result<Allowed, Refusal> {
     if ask.from.is_some() {
         // It needs a grant on what it copies, whose name has no form yet.
         return Err(not_supported("a volume from a snapshot or a backup"));
-    }
-    if ask.copies != 1 {
-        return Err(not_supported("a volume with two copies"));
     }
     if let Some(image) = &ask.image {
         reads(asked, image)?;
@@ -33,6 +32,44 @@ pub(crate) fn delete(asked: &Asked) -> Result<Allowed, Refusal> {
     named(asked)?;
     body::empty(&asked.request.body).map_err(invalid)?;
     Ok(Change::Delete.into())
+}
+
+/// `ninelives:volume/use-copy@1`: accept the copy on `machine` as the volume
+/// whatever it lacks, when the holder's machine is gone. `confirmed_off` is
+/// the operator's word that the holder's machine is off; volume-copies
+/// refuses the order without it, and while the holder still has its lease.
+pub(crate) const USE_COPY: &str = "ninelives:volume/use-copy@1";
+
+/// Who may give that order: it can undo writes a guest was told were made.
+pub(crate) const USE_COPY_GRANT: &str = "volume.force";
+
+pub(crate) fn use_copy(asked: &Asked) -> Result<Allowed, Refusal> {
+    named(asked)?;
+    let order = asked
+        .request
+        .body
+        .as_object()
+        .filter(|o| o.len() == 2)
+        .and_then(|o| {
+            Some((
+                o.get("machine")?.as_str()?,
+                o.get("confirmed_off")?.as_bool()?,
+            ))
+        });
+    let Some((machine, confirmed_off)) = order else {
+        return Err(invalid(
+            r#"a use-copy order is {"machine", "confirmed_off"}"#,
+        ));
+    };
+    if !body::vm_name_ok(machine) {
+        return Err(invalid("a machine's name is 1 to 64 of a-z, 0-9 and -"));
+    }
+    if !confirmed_off {
+        return Err(invalid(
+            "confirmed_off: the holder's machine has to be off, said by whoever gives the order",
+        ));
+    }
+    known()
 }
 
 fn named(asked: &Asked) -> Result<(), Refusal> {

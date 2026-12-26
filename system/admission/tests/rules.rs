@@ -148,6 +148,11 @@ fn every_type_needs_its_own_grant() {
         ("volume/create", "pgdata", json!({"size_gib": 20})),
         ("volume/grow", "pgdata", json!({"size_gib": 40})),
         ("volume/delete", "pgdata", json!({})),
+        (
+            "volume/use-copy",
+            "pgdata",
+            json!({"machine": "core-2", "confirmed_off": true}),
+        ),
         ("network/create", "office", network()),
         ("network/change", "office", {
             let mut whole = network();
@@ -278,14 +283,19 @@ fn a_vm_request_that_could_not_be_carried_out_is_refused() {
         admission.ask(ANA, "volume/create", "v", from),
         "not_supported"
     );
+    // Two copies are vm-placement's and volume-copies' to make.
     let copies = json!({"size_gib": 20, "copies": 2});
+    assert_eq!(admission.ask(ANA, "volume/create", "v", copies), "ok");
+    let three = json!({"size_gib": 20, "copies": 3});
     assert_eq!(
-        admission.ask(ANA, "volume/create", "v", copies),
-        "not_supported"
+        admission.ask(ANA, "volume/create", "w", three),
+        "invalid_body"
     );
     for rule in TYPES {
-        let its =
-            rule.kind.starts_with("ninelives:vm/") || rule.kind.starts_with("ninelives:volume/");
+        // An order to use a copy is volume-copies' to carry out.
+        let its = (rule.kind.starts_with("ninelives:vm/")
+            || rule.kind.starts_with("ninelives:volume/"))
+            && rule.kind != "ninelives:volume/use-copy@1";
         assert_eq!(its, placement::TYPES.contains(&rule.kind), "{}", rule.kind);
     }
 }
@@ -707,4 +717,36 @@ fn a_backup_needs_its_vms_grant_and_a_schedule_that_can_run() {
         admission.ask(ANA, "backup/now", &long, json!({})),
         "invalid_key"
     );
+}
+
+/// Only an operator with `volume.force` may tell volume-copies to use a copy
+/// that may lack writes, and only saying the holder's machine is off.
+#[test]
+fn using_a_copy_needs_the_force_grant_and_the_operators_word() {
+    let mut admission = Admission::new(&[(ANA, &["volume.force=pg.*"])]);
+    let off = json!({"machine": "core-2", "confirmed_off": true});
+    assert_eq!(
+        admission.ask(ANA, "volume/use-copy", "pgdata", off.clone()),
+        "ok"
+    );
+    assert_eq!(
+        admission.ask(ANA, "volume/use-copy", "web", off.clone()),
+        "no_grant"
+    );
+    assert_eq!(
+        admission.ask(BEN, "volume/use-copy", "pgdata", off.clone()),
+        "no_grant"
+    );
+    for body in [
+        json!({"machine": "core-2", "confirmed_off": false}),
+        json!({"machine": "core-2"}),
+        json!({"machine": "Core 2", "confirmed_off": true}),
+        json!({"machine": "core-2", "confirmed_off": true, "why": "x"}),
+    ] {
+        assert_eq!(
+            admission.ask(ANA, "volume/use-copy", "pgdata", body.clone()),
+            "invalid_body",
+            "{body}"
+        );
+    }
 }

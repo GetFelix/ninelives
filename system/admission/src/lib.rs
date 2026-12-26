@@ -65,6 +65,12 @@ pub const TYPES: &[TypeRule] = &[
     ),
     rule("ninelives:volume/grow@1", "volume.grow", &[], volumes::grow),
     rule(
+        volumes::USE_COPY,
+        volumes::USE_COPY_GRANT,
+        &[],
+        volumes::use_copy,
+    ),
+    rule(
         "ninelives:volume/delete@1",
         "volume.delete",
         &[],

@@ -248,8 +248,8 @@ minutes in place of reports, so a peak shorter than one may be missed.
 4. The two workloads, on felixd's workload contract 0.5. Built and run in felixd's runtime.
    `alerts` starts only on a felixd that has the alarm
    ([proposal](https://github.com/GetFelix/felixd/blob/main/docs/proposals/456-alarm.md)):
-   without it nobody would hear of a machine that is off, so it stops. Left: `vm-placement`'s
-   own workload, which writes what both read, and their place in a cluster.
+   without it nobody would hear of a machine that is off, so it stops. Left: their
+   place in a cluster.
 5. Graphs and `fx top` on real figures.
 6. Messages: a request for each record of `message`. Needs web calls.
 7. `nl-vm-driver`'s metrics port: each VM's slot, vCPUs, disks and network, by the names in

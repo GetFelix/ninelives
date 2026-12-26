@@ -1,5 +1,5 @@
-//! What the VM driver reads from the `desired` cache, as JSON, and what it
-//! writes as a VM's status in its observed entry.
+//! What the VM driver reads from the placement controller's view `desired`,
+//! as JSON, and what it writes as a VM's status in its observed entry.
 //!
 //! Two kinds of desired entry concern it:
 //!

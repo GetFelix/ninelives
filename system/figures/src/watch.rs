@@ -166,7 +166,7 @@ impl Alerts {
         self.rules.insert(name.to_owned(), set);
     }
 
-    /// A record of `sys.figures` that `publisher` appended at `at_ms`, where
+    /// A record of `inputs.figures` that `publisher` appended at `at_ms`, where
     /// `issuer` names the machines.
     pub fn reported(
         &mut self,

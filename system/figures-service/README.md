@@ -2,7 +2,7 @@
 
 Says how busy a machine and its VMs are ([figures.md](../../docs/components/figures.md),
 [#339](https://github.com/GetFelix/ninelives/issues/339)). Every 10 seconds it appends one
-report to the stream `sys.figures`. It writes nothing on the machine, opens no port and
+report to the stream `inputs.figures`. It writes nothing on the machine, opens no port and
 decides nothing. The report itself is in [`figures/`](../figures/), which the workloads
 share. No `unsafe`.
 

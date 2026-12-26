@@ -3,7 +3,7 @@
 //!
 //! - [`read`]: a machine's own counters, from the text the kernel and the
 //!   services give, and the difference of two readings.
-//! - [`report`]: what `nl-figures` writes to `sys.figures` every 10 seconds,
+//! - [`report`]: what `nl-figures` writes to `inputs.figures` every 10 seconds,
 //!   written and read back.
 //! - [`fold`]: the history that graphs are drawn from, in minutes, hours and
 //!   days, folded from reports.

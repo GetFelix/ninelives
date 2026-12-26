@@ -26,7 +26,7 @@ usage: nl-figures --incarnation ID [--data DIR] [--slots DIR]
 From the environment: FELIXD_NODE_ID, the machine's name, and FELIX_BROKERS,
 FELIX_SERVER_NAME, FELIX_AUTH_TENANT, FELIX_AUTH_TOKEN_FILE, FELIX_CA_FILE,
 FELIX_CLIENT_CERT_FILE and FELIX_CLIENT_KEY_FILE as felixd has them.
-FELIX_NAMESPACE is the namespace that sys.figures is in, `system` if not given.";
+FELIX_NAMESPACE is the namespace that inputs.figures is in, `system` if not given.";
 
 #[derive(Debug)]
 pub struct Config {

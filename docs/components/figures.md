@@ -37,7 +37,7 @@ keeps the history that graphs are drawn from, and `alerts` watches the rules.
 ### The report
 
 `nl-figures` runs on every machine. Every 10 seconds it writes one record to the
-stream `sys.figures`, at most 64 KiB:
+stream `inputs.figures` in the namespace `system`, at most 64 KiB:
 
 ```json
 {"format": 1, "machine": "core-2", "incarnation": "0f1e2d3c…", "boot": "2c91a4d8-…", "up_ms": 86410250, "span_ms": 10003, "ago_ms": 0,
@@ -70,7 +70,7 @@ those ports, and its only connection off the machine is to Felix, over mutual TL
 ### `figures`
 
 A system workload ([0019](../decisions/0019-system-programs-namespace.md)). It reads
-`sys.figures`, and where each VM is, which `vm-placement` writes. It takes a report only if
+`inputs.figures`, and where each VM is, which `vm-placement` writes. It takes a report only if
 the publisher that the broker recorded is that machine, and a VM's figures in it only if
 the VM is placed there. It writes its default output, `out`, which is its view as well, with
 the keys below.
@@ -120,7 +120,7 @@ its report takes 17 million of the default 50 million fuel.
 | An operator | Everything | `cache.read` on the keys under `figures/out/` |
 
 A tenant can't read a machine's figures, since they show what the other tenants do.
-`sys.figures` is read by the two workloads and nobody else.
+`inputs.figures` is read by the two workloads and nobody else.
 
 `fx top` shows what is busiest now, and `fx cat /node/core-2/figures` and
 `/vm/shop/figures` the last hour. In Mission Control the graphs on Stats, on a machine's

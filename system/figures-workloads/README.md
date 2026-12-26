@@ -19,7 +19,7 @@ Neither is deployed yet. Their specs, in the namespace `system`:
 
 | | `figures` | `alerts` |
 |---|---|---|
-| Inputs | `sys.figures`, `wl.vm-placement.out` | the same, and `wl.admission.out` |
+| Inputs | `inputs.figures`, `wl.vm-placement.out` | the same, and `wl.admission.out` |
 | Settings | `issuer`, as the issuer's assertions name it | the same |
 | Effects | none | `felixd:time/alarm@0.1.0` |
 | View | `out` | `firing` |
@@ -38,3 +38,8 @@ The tests play two hours of two machines and a VM that moves, with felixd's part
 alarm. They compare what comes out with the library's, and again with a new instance from a
 snapshot after every 37 inputs. Another has 1,000 VMs on 20 machines, within the default
 limit on fuel.
+
+Both were also run by hand on a Felix 0.8.1 broker, on a build of felixd with the alarm, with
+the reports of two running `nl-figures`. The node that held them was killed 8 seconds after
+one of the two stopped. Another took over, and the alert came 30 seconds after the last
+report, as its rule said. `felixd check` found nothing.

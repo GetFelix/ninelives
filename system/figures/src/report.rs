@@ -1,4 +1,4 @@
-//! The record that a machine writes to `sys.figures`.
+//! The record that a machine writes to `inputs.figures`.
 //!
 //! [`Report::write`] is for `nl-figures` and [`Report::read`] for the
 //! workloads. Reading is strict about sizes and lax about what it doesn't
@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 use crate::{Figure, Figures, is_name};
 
 /// The stream of the reports.
-pub const STREAM: &str = "sys.figures";
+pub const STREAM: &str = "inputs.figures";
 /// The last part of the subject that a machine reports as.
 pub const SERVICE: &str = "figures";
 /// The longest report, in bytes.

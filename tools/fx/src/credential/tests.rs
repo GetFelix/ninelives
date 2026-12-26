@@ -16,7 +16,7 @@ use nl_credentials_service::rules::Rules;
 
 use super::*;
 use crate::config::parse as parse_all;
-use crate::controlplane::{Grouping, Policy};
+use crate::controlplane::{DriverLog, Grouping, Policy};
 
 fn env(var: &str) -> Option<String> {
     let value = match var {
@@ -298,6 +298,10 @@ struct Fake {
 }
 
 impl Grants for Fake {
+    fn make_log(&mut self, _: &DriverLog) -> Result<(), String> {
+        panic!("no log is made for a key");
+    }
+
     fn add_rule(&mut self, rule: &Policy) -> Result<(), String> {
         if self.refuses {
             return Err("the control plane refused the grant (403)".to_owned());

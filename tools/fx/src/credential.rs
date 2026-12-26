@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use ninelives_join::felixtoken::{MACHINES_ACTION, MACHINES_ROLE};
 use ninelives_reader::credentials::{Credentials, State, Version};
+use ninelives_reader::settings::Setting as Connection;
 use ninelives_start::credential::{self, Came, Person, Sent};
 use ninelives_start::typed::CONTROL;
 use nl_credentials::cert::{Root, Signer};
@@ -26,7 +27,7 @@ use rustls_pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
-use crate::config::{Command, conn, connection_flags};
+use crate::config::{Command, conn};
 use crate::conn::Conn;
 use crate::controlplane::{CpConn, Grants};
 use crate::render::{escape, escaped};
@@ -135,7 +136,11 @@ pub(crate) fn parse(
                 }
             }
             flag if flag.starts_with('-') => {
-                let Some(flag) = connection_flags().find(|f| *f == flag) else {
+                let Some(flag) = Connection::ALL
+                    .iter()
+                    .map(|s| s.flag())
+                    .find(|f| *f == flag)
+                else {
                     return Err(format!(
                         "unknown flag {:?} for fx credential",
                         escape(arg.as_bytes())

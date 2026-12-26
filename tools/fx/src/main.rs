@@ -18,6 +18,7 @@ mod config;
 mod controlplane;
 mod credential;
 mod grants;
+mod image;
 mod import;
 mod instance;
 mod intake;
@@ -615,6 +616,7 @@ fn run(command: Command) -> ExitCode {
             library::Ask::Start(ask) => library_start(&ask),
         },
         Command::Typed(given) => typed_request(&given),
+        Command::Image(given) => image_library(&given),
         Command::VmDescribe(ask) => vm_describe(&ask),
         Command::QuotaList(ask) => quota_list(&ask),
         Command::Undo(given) => undo_dry_run(&given),
@@ -1092,50 +1094,6 @@ fn refused(wrong: &[String], code: ExitCode) -> ExitCode {
     code
 }
 
-/// Prints why `fx run`, `fx library start`, `fx bind` or `fx unbind` stopped
-/// with nothing settled, escaped, with exit status 1. `request` is the offset it asked
-/// at, on `sys.intake` or `sys.names.in`, if it got that far, so a script can
-/// look for the decision rather than ask twice.
-/// `fx volume` and `fx network`: one typed request, decided and answered in
-/// `system`.
-fn typed_request(given: &typed::Given) -> ExitCode {
-    let command = given.ask.command();
-    if let Err(error) = ready(&given.conn) {
-        return fail(&error);
-    }
-    let runtime = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(runtime) => runtime,
-        Err(error) => return fail(&format!("start: {error}")),
-    };
-    runtime.block_on(async {
-        let (felix, intake) = match ninelives_start::connect(&given.conn).await {
-            Ok(connected) => connected,
-            Err(error) => return fail(&format!("{error:#}")),
-        };
-        let control = typed::control(&felix);
-        match typed::send(&control, &intake, &given.ask, given.wait).await {
-            Ok(done) => {
-                let text = if given.json {
-                    typed::json(&done) + "\n"
-                } else {
-                    typed::text(&done)
-                };
-                out(&text, ExitCode::from(done.code()))
-            }
-            Err(typed::Stopped::Unasked(error)) => fail(&format!("fx {command}: {error:#}")),
-            Err(typed::Stopped::MayHaveAsked { asked_at, why }) => {
-                request_stopped(command, &format!("{why:#}"), Some(asked_at), given.json)
-            }
-            Err(typed::Stopped::Unsettled { request, why }) => {
-                request_stopped(command, &format!("{why:#}"), Some(request), given.json)
-            }
-        }
-    })
-}
-
 /// `fx credential`: a value sealed here and sent, or another request for one,
 /// decided in `system` and then taken by the core machines; or, for `ls`, what
 /// they tell of them.
@@ -1245,10 +1203,103 @@ fn recovery_key(given: &credential::RecoveryKey) -> ExitCode {
     }
 }
 
+/// Prints why `fx run`, `fx library start`, `fx bind` or `fx unbind` stopped
+/// with nothing settled, escaped, with exit status 1. `request` is the offset it asked
+/// at, on `sys.intake` or `sys.names.in`, if it got that far, so a script can
+/// look for the decision rather than ask twice.
+/// `fx volume` and `fx network`: one typed request, decided and answered in
+/// `system`.
+fn typed_request(given: &typed::Given) -> ExitCode {
+    let command = given.ask.command();
+    if let Err(error) = conn::check_files(&given.conn) {
+        return fail(&error);
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(&format!("start: {error}")),
+    };
+    runtime.block_on(async {
+        let (felix, intake) = match ninelives_start::connect(&given.conn).await {
+            Ok(connected) => connected,
+            Err(error) => return fail(&format!("{error:#}")),
+        };
+        let control = typed::control(&felix);
+        match typed::send(&control, &intake, &given.ask, given.wait).await {
+            Ok(done) => {
+                let text = if given.json {
+                    typed::json(&done) + "\n"
+                } else {
+                    typed::text(&done)
+                };
+                out(&text, ExitCode::from(done.code()))
+            }
+            Err(typed::Stopped::Unasked(error)) => fail(&format!("fx {command}: {error:#}")),
+            Err(typed::Stopped::MayHaveAsked { asked_at, why }) => {
+                request_stopped(command, &format!("{why:#}"), Some(asked_at), given.json)
+            }
+            Err(typed::Stopped::Unsettled { request, why }) => {
+                request_stopped(command, &format!("{why:#}"), Some(request), given.json)
+            }
+        }
+    })
+}
+
+/// `fx image`: the library's images, read and asked for in `system`.
+fn image_library(given: &image::Given) -> ExitCode {
+    if let Err(error) = conn::check_files(&given.conn) {
+        return fail(&error);
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(&format!("start: {error}")),
+    };
+    let word = given.ask.word();
+    let say: image::Say = std::sync::Arc::new(|line: &str| {
+        let _ = writeln!(std::io::stderr(), "{line}");
+    });
+    let done =
+        runtime.block_on(async {
+            let connected = ninelives_start::connect(&given.conn).await;
+            let (felix, intake) = connected.map_err(|e| format!("{e:#}"))?;
+            let control = typed::control(&felix);
+            let cluster = image::Cluster {
+                control: &control,
+                intake: &intake,
+                wait: given.wait,
+            };
+            match &given.ask {
+                image::Ask::Upload(upload) => image::upload(&cluster, upload, &say)
+                    .await
+                    .map(|done| image::uploaded(&done, given.json)),
+                image::Ask::List => image::list(&control)
+                    .await
+                    .map(|(images, unread)| match given.json {
+                        true => image::listed_json(&images, unread),
+                        false => image::listed(&images, unread).trim_end().to_owned(),
+                    }),
+                image::Ask::Delete { name, store_ca } => {
+                    image::delete(&cluster, name, store_ca.as_deref())
+                        .await
+                        .map(|id| image::deleted(name, id, given.json))
+                }
+            }
+        });
+    match done {
+        Ok(text) => out(&(text + "\n"), ExitCode::SUCCESS),
+        Err(error) => stopped(&format!("image {word}"), &error, given.json),
+    }
+}
+
 /// `fx vm describe`: a VM's description as a reconfigure names it, read in
 /// the namespace admission runs in.
 fn vm_describe(ask: &vm::Describe) -> ExitCode {
-    if let Err(error) = ready(&ask.conn) {
+    if let Err(error) = conn::check_files(&ask.conn) {
         return fail(&error);
     }
     let runtime = match tokio::runtime::Builder::new_current_thread()

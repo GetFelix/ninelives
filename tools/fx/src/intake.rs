@@ -159,6 +159,7 @@ mod tests {
                 "run.rs",
                 "stop.rs",
                 "library.rs",
+                "image.rs",
                 "intake.rs",
                 "main.rs",
                 "typed.rs",
@@ -168,11 +169,11 @@ mod tests {
                 assert!(!code.contains("ninelives_start"), "{file} names it");
             }
         }
-        // main.rs makes a writer for these four commands alone: fx run, fx
-        // stop, fx library start and the typed requests.
+        // main.rs makes a writer for these six commands alone: fx run, fx
+        // stop, fx library start, the typed requests, fx image and fx credential.
         let main = code(include_str!("main.rs"));
-        assert_eq!(main.matches("ninelives_start").count(), 6);
-        assert_eq!(main.matches("ninelives_start::connect(").count(), 5);
+        assert_eq!(main.matches("ninelives_start").count(), 7);
+        assert_eq!(main.matches("ninelives_start::connect(").count(), 6);
         assert_eq!(main.matches("Submitter::over").count(), 1);
         assert_eq!(main.matches("felix::client(").count(), 1);
         let part = |start: &str, end: &str| {
@@ -192,6 +193,9 @@ mod tests {
         assert!(credential.contains("ninelives_start::connect("));
         assert!(credential.contains("ninelives_start::credential::send("));
         assert_eq!(main.matches("credential_command(").count(), 2);
+        // fx image's too, each about one image.
+        assert!(part("fnimage_library(", "///").contains("ninelives_start::connect("));
+        assert_eq!(main.matches("image_library(").count(), 2);
         // Defined once, and called once: by the library command that starts.
         assert_eq!(main.matches("library_start(").count(), 2);
         assert!(part("Command::Library(", "Command::").contains("Ask::Start(ask)=>library_start("));

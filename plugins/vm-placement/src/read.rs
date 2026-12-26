@@ -117,7 +117,9 @@ pub fn input(e: &Event) -> Option<Input> {
                 });
             }
             "present" => Some(e.status.get("length")?.as_u64()?),
-            "absent" | "deleted" => None,
+            // `lost` was made there and is gone with the machine's disk. There is
+            // no file, so a delete of it is done.
+            "absent" | "deleted" | "lost" => None,
             _ => return None,
         };
         let owner = e

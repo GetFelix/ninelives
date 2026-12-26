@@ -196,6 +196,8 @@ then a machine that did stop is quiet.
 5. **Deleted** (`volume/delete@1`): refused while attached. One with no file
    goes at once; otherwise its entry is deleted, and it is `deleted` once
    storage-local reports it gone.
+6. **Lost.** Its machine came back without it (storage-local.md, L7). It keeps its
+   name, its machine and its VM, which doesn't start. Deleting it is done at once.
 
 A volume made with a VM is marked as made for it until it is detached or
 attached to another VM. Deleting a VM with `volumes: delete` deletes only

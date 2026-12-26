@@ -130,14 +130,17 @@ pub fn volume_wanted(bytes: &[u8]) -> Result<Wanted> {
     })
 }
 
-/// What a volume is on this machine, for its observed entry.
+/// What a volume is on this machine, for its observed entry. `lost` is a volume
+/// that was made here and isn't here now: its file is gone, or its record is.
 pub fn state(seen: &Observed) -> &'static str {
     match &seen.record {
         Some(r) if r.deleted => "deleted",
         Some(r) if r.of_try.as_ref().is_some_and(|t| t.ended) => "ended",
         // A clone whose moment never came: no disk.
         Some(r) if r.of_try.is_some() && seen.file_length != Some(r.length) => "unmade",
+        Some(_) if seen.file_length.is_none() => "lost",
         Some(_) => "present",
+        None if seen.file_length.is_some() => "lost",
         None => "absent",
     }
 }

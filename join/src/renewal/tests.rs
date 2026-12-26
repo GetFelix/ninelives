@@ -172,6 +172,20 @@ fn a_chain_or_key_that_is_not_the_leaf_s_does_not_read() {
     );
 }
 
+/// The image had no such service when the machine joined, so there is nothing
+/// to renew, and an operator is told which service and what to do.
+#[test]
+fn a_service_the_machine_never_joined_with_is_named() {
+    let (_, disk) = World::new(Service::Felixd);
+    let e = read_current(&disk, Service::Tunnel).unwrap_err();
+    assert_eq!(e, Error::NeverJoined(Service::Tunnel));
+    let said = e.to_string();
+    assert!(
+        said.contains("had tunnel,") && said.contains("join again"),
+        "{said}"
+    );
+}
+
 /// DER drops a serial's leading zero bytes.
 #[test]
 fn a_serial_reads_as_16_bytes_however_many_der_left() {

@@ -200,7 +200,9 @@ stop_timeout_s = 135
 rlimits = { nofile = 8192 }
 cgroup = { cpu_weight = 200, memory_min = "0", memory_low = "64M", memory_max = "512M", io_weight = 100, pids_max = 256 }
 
-# The pool (0017): QEMU only, at most 128 arguments, its control, console
+# The pool (0017): QEMU only, at most 192 arguments (nl_vm_qemu::MAX_ARGS,
+# which the largest VM's command line fits: an app's VM with 7 disks and 4
+# NICs has 132), its control, console
 # and app sockets, its disks and firmware variables as files and its taps,
 # KVM opened by each child itself from the pool's group, and nothing else
 # outside /usr. QEMU adds its own `-sandbox on,spawn=deny` inside this.
@@ -208,7 +210,7 @@ cgroup = { cpu_weight = 200, memory_min = "0", memory_low = "64M", memory_max = 
 uids = { first = 400000, count = 64 }
 gid = 1305
 exec = "/usr/bin/qemu-system-x86_64"
-args_max = 128
+args_max = 192
 fds = ["unix", "file", "tun"]
 seccomp = "/usr/lib/ninelives/seccomp/qemu.bpf"
 landlock = { read = ["/usr", "/etc/ld.so.cache"], execute = ["/usr"], devices = ["/dev/kvm", "/dev/null"] }

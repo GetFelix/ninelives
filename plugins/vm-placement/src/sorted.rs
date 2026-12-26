@@ -1,9 +1,9 @@
-//! Reads a map of a snapshot whole, where serde's own way puts in one entry
+//! Reads a map or a set of a snapshot whole, where serde's own way puts in one entry
 //! after the other and looks for the place of each. The entries were written in
 //! their order, so that search is most of what a restore would cost: felixd
 //! gives a restore a limit, and a controller past it could never start again.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::marker::PhantomData;
 
@@ -16,6 +16,15 @@ where
     V: Deserialize<'de>,
 {
     from.deserialize_map(Entries(PhantomData))
+}
+
+/// The same for a set.
+pub(crate) fn set<'de, D, T>(from: D) -> Result<BTreeSet<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de> + Ord,
+{
+    Ok(Vec::deserialize(from)?.into_iter().collect())
 }
 
 struct Entries<K, V>(PhantomData<(K, V)>);

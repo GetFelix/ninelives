@@ -7,8 +7,10 @@
 
 #![deny(unsafe_code)]
 
+pub mod body;
 pub mod controller;
 mod retention;
+pub mod workload;
 
 #[cfg(all(feature = "call", target_os = "linux"))]
 pub mod call;

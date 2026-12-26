@@ -107,7 +107,7 @@ CRATES = {
     "vm_placement": re.compile(r"^plugins/(vm-placement|vm-qemu)/"),
     # NineLives' admission checks each request with the crate that acts on it.
     "admission": re.compile(
-        r"^(system/(admission|figures)|plugins/(ipam|vm-images|vm-placement|vm-qemu)|library|ops)/"
+        r"^(system/(admission|figures)|plugins/(ipam|vm-backup|vm-images|vm-placement|vm-qemu)|library|ops)/"
     ),
     "names": re.compile(r"^system/names/"),
     # The program around the library, with the entries it ships.
@@ -118,7 +118,7 @@ CRATES = {
     "figures_service": re.compile(r"^system/(figures|figures-service|machine-felix)/"),
     "links": re.compile(r"^(system/(credentials|links|views|machine-felix)|plugins/(vm-images|vm-backup))/"),
     "figures_workloads": re.compile(r"^system/(figures|figures-workloads)/"),
-    "controllers": re.compile(r"^(system/controllers|system/tunnel/list|library|plugins/(ipam|vm-images|vm-placement|vm-qemu))/"),
+    "controllers": re.compile(r"^(system/controllers|system/tunnel/list|library|plugins/(ipam|vm-backup|vm-ha|vm-images|vm-placement|vm-qemu|volume-copies))/"),
     "tunnel": re.compile(r"^(system/(credentials|tunnel|machine-felix)|plugins/net-bridge)/"),
     "models": re.compile(r"^system/models/"),
     "volume_copies": re.compile(r"^plugins/volume-copies/"),

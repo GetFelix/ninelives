@@ -2,6 +2,7 @@
 (images/profiles/, docs/components/volumes-partition.md)."""
 import os
 import pathlib
+import re
 import shutil
 import struct
 import subprocess
@@ -201,6 +202,15 @@ class ProfileLists(unittest.TestCase):
                 self.assertFalse(set(services) & users, variant)
         base = ic.tomllib.loads(ic.variant_init_config("production", profile=ic.BASE_PROFILE).decode())
         self.assertNotIn("guest", base)
+
+    def test_the_pool_takes_the_longest_command_line_vm_qemu_writes(self):
+        # vm-qemu checks every command line it writes against MAX_ARGS, and
+        # the pool refuses one over its args_max: the two must be the same.
+        text = (ic.ROOT / "plugins" / "vm-qemu" / "src" / "command.rs").read_text()
+        most = int(re.search(r"^pub const MAX_ARGS: usize = (\d+);$", text, re.M).group(1))
+        config = ic.tomllib.loads(ic.variant_init_config("production", profile=self.compute).decode())
+        pool = next(s for s in config["service"] if s["name"] == "vm-qemu")["children"]
+        self.assertEqual(pool["args_max"], most)
 
     def test_the_responders_lease_is_the_guests(self):
         config = ic.tomllib.loads(ic.variant_init_config("production", profile=self.compute).decode())

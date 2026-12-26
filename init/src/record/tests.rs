@@ -54,6 +54,7 @@ fn the_drop_record_carries_what_the_kernel_reported() {
         uid: [900; 3],
         gid: [900; 3],
         groups: 0,
+        group_ids: [0; crate::privilege::MAX_GROUPS],
         permitted: KEPT,
         effective: 0,
         inheritable: 0,
@@ -326,6 +327,7 @@ fn service_fields_follow_the_machine() {
             "A".repeat(64)
         )
         .as_bytes(),
+        b"nl-issuer provisioning block v1",
     )
     .unwrap();
     let record = Record {

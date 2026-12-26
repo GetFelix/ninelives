@@ -42,7 +42,7 @@ pub const SCAN: u64 = 65_536;
 /// Records read at a time.
 const PAGE: u64 = 256;
 
-/// One accepted decision about an app, from admission's output stream.
+/// One granted decision about an app, from admission's output stream.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Decided {
     /// The decision's offset on admission's output stream.
@@ -54,7 +54,7 @@ pub struct Decided {
     pub body: Value,
 }
 
-/// The accepted app decision a record of admission's output holds, if it
+/// The granted app decision a record of admission's output holds, if it
 /// holds one. A refused request, or a decision about anything but an app,
 /// is passed over.
 pub fn decided(record: &Rec) -> Option<Decided> {
@@ -62,7 +62,9 @@ pub fn decided(record: &Rec) -> Option<Decided> {
         return None;
     };
     let value: Value = serde_json::from_slice(addressed.payload).ok()?;
-    if value.get("outcome")?.as_str()? != "accepted" {
+    // felixd writes a typed request it let through as `granted`
+    // (felixd's records.md); `accepted` is its word for a workload spec.
+    if value.get("outcome")?.as_str()? != "granted" {
         return None;
     }
     let kind = value.get("type")?.as_str()?;

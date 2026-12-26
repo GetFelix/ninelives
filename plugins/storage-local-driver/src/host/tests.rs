@@ -14,10 +14,10 @@ async fn a_machines_volumes_and_nothing_acted_on_without_a_claim() {
     let dir = std::env::temp_dir().join(format!("nl-sl-host-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let plugin = VolumePlugin {
-        volumes: StoreVolumes(Arc::new(Mutex::new(Store::open(&dir, 1 << 20).unwrap()))),
-        host: "pve-2".to_owned(),
-    };
+    let plugin = VolumePlugin::new(
+        StoreVolumes(Arc::new(Mutex::new(Store::open(&dir, 1 << 20).unwrap()))),
+        "pve-2".to_owned(),
+    );
     assert_eq!(plugin.name(), "storage-local");
     let list = Desired::Set {
         version: 3,
@@ -30,6 +30,11 @@ async fn a_machines_volumes_and_nothing_acted_on_without_a_claim() {
             "storage-local.volume.v1a-d0",
             "storage-local.volume.v1a-vars"
         ]
+    );
+    // The machine's room is the store's, whatever is in it.
+    assert_eq!(
+        serde_json::Value::from(plugin.has().await.unwrap()),
+        serde_json::json!({"pool_bytes": 1 << 20})
     );
     let on = plugin.on_host(&keys[0]).await.unwrap();
     assert!(!on.here && !on.fenced);

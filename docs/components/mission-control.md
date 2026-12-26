@@ -313,6 +313,9 @@ what it may ask for from outside the log. It is the newest spec, from the
 records, and the claims in its last 256: each time a machine took it, with the
 machine's own name for itself and who the broker says published it. Both are read when the workload is picked, on a connection of their own. The
 page says when the workload has written more since, and reads again when asked.
+It says that a workload has written nothing yet only when no machine ever took
+it, by the `epochs` cache. A broker that just came up may know no stream of one
+that has records, and the page then says that the read failed.
 
 **Paths.** A page writes a record and a workload the way fx takes them:
 `/proc/stats@41`, `/sys/intake@12`, `/stream/sensors.temp@7`, and `/proc/stats`

@@ -111,6 +111,7 @@ fn a_launchers_report_records_its_drop_then_each_attempt() {
         uid: [1901; 3],
         gid: [1901; 3],
         groups: 0,
+        group_ids: [0; crate::privilege::MAX_GROUPS],
         permitted: 0,
         effective: 0,
         inheritable: 0,

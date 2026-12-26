@@ -11,8 +11,13 @@
 //! nl-test-ceremony approve --state DIR --token HEX --fingerprint HEX
 //! ```
 //!
-//! `request` makes DIR (0700), five root keys and an operator key in it,
-//! and `DIR/request`: the 1 MiB provisioning request for an issuer's config
+//! `request` makes DIR (0700), six root keys and an operator key in it,
+//! and the two 1 MiB provisioning requests an issuer image takes, one for
+//! each of its provisioning partitions: `DIR/request` for the config
+//! partition (`nl-issuer`) and `DIR/people-request` for `ninelives-people`
+//! (`nl-people`). `people-request` writes `DIR/people-request` alone, for a
+//! state that has none: an issuer provisioned before `request` wrote both,
+//! whose `nl-people` is provisioned on its own once its disk has the
 //! partition. `answer` reads the block that issuer printed (its
 //! `$DATA/issuer/block`) and writes `DIR/answer`, the 1 MiB provisioning
 //! answer. `make-token` asks the provisioned issuer, as the operator, for a
@@ -50,12 +55,13 @@ const USAGE: &str = "usage: nl-test-ceremony request --state DIR --issuer-name N
        nl-test-ceremony certify --state DIR --address IP:PORT... --out FILE";
 
 /// The files in the state directory.
-const KEY_FILES: [&str; 7] = [
+const KEY_FILES: [&str; 8] = [
     "issuer-root.key",
     "cluster-root.key",
     "internal-root.key",
     "raft-root.key",
     "storage-root.key",
+    "credentials-root.key",
     "people-root.key",
     "operator.key",
 ];
@@ -327,13 +333,23 @@ fn load_keys(state: &Path) -> Result<Keys, String> {
     let key = |name: &str| -> Result<Key, String> {
         Key::from_pkcs8(&read(&state.join(name), 4096)?).map_err(|e| format!("{name}: {e}"))
     };
-    let [issuer, cluster, internal, raft, storage, people, operator] = KEY_FILES;
+    let [
+        issuer,
+        cluster,
+        internal,
+        raft,
+        storage,
+        credentials,
+        people,
+        operator,
+    ] = KEY_FILES;
     Ok(Keys {
         issuer: key(issuer)?,
         cluster: key(cluster)?,
         internal: key(internal)?,
         raft: key(raft)?,
         storage: key(storage)?,
+        credentials: key(credentials)?,
         people: key(people)?,
         operator: key(operator)?,
     })
@@ -378,6 +394,7 @@ fn request(
         internal,
         raft,
         storage,
+        credentials,
         people,
         operator,
     ] = KEY_FILES;
@@ -387,6 +404,7 @@ fn request(
         (internal, &keys.internal),
         (raft, &keys.raft),
         (storage, &keys.storage),
+        (credentials, &keys.credentials),
         (people, &keys.people),
         (operator, &keys.operator),
     ] {
@@ -394,9 +412,17 @@ fn request(
     }
     write_new(&state.join(OPERATOR_CERT), &certificate)?;
     write_new(&state.join(REQUEST), &partition)?;
+    // The ceremony writes two partitions: nl-people's request goes with the
+    // issuer's (issuer.md, "`nl-people` beside the issuer").
+    let people = ceremony::people_request(&keys, &request, &rng).map_err(|e| e.to_string())?;
+    write_new(
+        &state.join(PEOPLE_REQUEST),
+        &people.write().map_err(|e| e.to_string())?,
+    )?;
     Ok(format!(
-        "the provisioning request for {issuer} is in {}",
-        state.join(REQUEST).display()
+        "the provisioning requests for {issuer} are in {} (ninelives-config) and {} (ninelives-people)",
+        state.join(REQUEST).display(),
+        state.join(PEOPLE_REQUEST).display()
     ))
 }
 

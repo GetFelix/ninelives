@@ -277,6 +277,9 @@ fn a_service_that_may_not_read_data_itself_reads_writes_and_syncs_beneath_it() {
     let mode = |m| fs::set_permissions(&tree.0, fs::Permissions::from_mode(m)).unwrap();
     mode(0o111);
     let data = tree.data();
+    // Asked of `$DATA` itself: the issuer's and nl-people's `make_dirs`.
+    assert!(data.exists("trust").unwrap());
+    assert!(!data.exists("people").unwrap());
     assert!(!data.exists("credentials/broker/tls.pem").unwrap());
     data.write("credentials/broker/tls.pem", b"cert", 0o600)
         .unwrap();
@@ -285,6 +288,25 @@ fn a_service_that_may_not_read_data_itself_reads_writes_and_syncs_beneath_it() {
     data.remove("credentials/broker/tls.pem").unwrap();
     data.sync().unwrap();
     mode(0o700);
+}
+
+#[test]
+fn a_link_is_there_as_a_last_name_and_refused_on_the_way() {
+    let tree = Tree::new();
+    symlink("nowhere", tree.at("trust/issuer.pem")).unwrap();
+    symlink("credentials", tree.at("join/keys")).unwrap();
+    let data = tree.data();
+    assert!(data.exists("trust/issuer.pem").unwrap());
+    assert_eq!(
+        data.exists("join/keys/tls.pem").unwrap_err().raw_os_error(),
+        Some(ELOOP)
+    );
+    fs::write(tree.at("join/role"), b"core").unwrap();
+    assert_eq!(
+        data.exists("join/role/x").unwrap_err().raw_os_error(),
+        Some(ENOTDIR)
+    );
+    assert!(!data.exists("credentials/form/key").unwrap());
 }
 
 #[test]

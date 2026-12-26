@@ -251,6 +251,11 @@ pub(crate) fn compare(c: &Config, a: &Accounts) -> Problems {
             ),
             Some(_) => {}
         }
+        for g in &s.groups {
+            if a.group(*g).is_none() {
+                p.add(&at, format!("group has no gid {g} for its `groups`"));
+            }
+        }
         match a.group(s.gid) {
             None => p.add(&at, format!("group has no gid {}", s.gid)),
             Some(g) if g.name != owner && g.name != STOP && g.name != INSPECT => p.add(

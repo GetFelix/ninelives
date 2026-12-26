@@ -124,14 +124,14 @@ pub(crate) const MAX_INPUTS: u64 = 1_000_000;
 
 pub(crate) const USAGE: &str = "\
 usage: fx why <path>@<offset> [--json] [settings]
-       fx why /vm/<name>[/spec]|/vol/<id>[/spec] [--json] [settings]
+       fx why /vm/<name>[/spec]|/vol/<name>[/spec] [--json] [settings]
        fx ls <path> [--json] [settings]
        fx cat <path> [--last <n>] [--json] [settings]
        fx bind <path> <target> [--root] [--wait-secs <n>] [--json] [settings]
        fx unbind <path> [--root] [--wait-secs <n>] [--json] [settings]
        fx at <offset|time> /proc/<id> inspect [--from-start]
              [--max-inputs <n>] [--json] [settings]
-       fx at <offset|time> /vm/<name>[/spec]|/vol/<id>[/spec]|/node/<id>[/log]
+       fx at <offset|time> /vm/<name>[/spec]|/vol/<name>[/spec]|/node/<id>[/log]
              [--json] [settings]
        fx what-if <module> /proc/<id> [--from <offset|time>]
              [--to <offset|time>] [--calls] [--max-inputs <n>] [--json]
@@ -180,15 +180,18 @@ shows its view and who bound it. fx's own paths answer with no read, and
 work with no name service running. It reads only.
 
 /vm, /vol and /node are computed: /vm/<name> is a VM vm-qemu's desired
-state holds, /vol/<id> a volume storage-local's does, /node/<id> a machine
-in felixd's nodes cache. Under each, state is what was last seen, spec what
-is wanted (VMs and volumes only) and log the records about it. ls lists
-them, cat shows one; at <offset|time> shows a spec as of an offset or time
-on vm-placement's output stream, or a machine's last fact on sys.facts; why
-walks back from the output that set a spec. A spec and its history are read
-in the system namespace, where vm-placement runs; the rest in the namespace
-connected to. A deleted VM or volume has no path, and at before its delete
-still shows it.
+state holds, /vol/<name> a volume vm-placement keeps a record of, /node/<id>
+a machine in felixd's nodes cache. Under each, state is what was last seen,
+spec what is wanted (VMs and volumes only) and log the records about it; a
+volume's are its file's, by the id its record names, and cat /vol/<name>
+shows the record itself: its size, owner, VM, machine, the decision that
+made it, its image, and whether it is being deleted. ls lists them, cat
+shows one; at <offset|time> shows a spec or a volume's record as of an
+offset or time on vm-placement's output stream, or a machine's last fact on
+sys.facts; why walks back from the output that set it. Specs, volumes'
+records and their history are read in the system namespace, where
+vm-placement runs; the rest in the namespace connected to. A deleted VM or
+volume has no path, and at before its delete still shows it.
 
 /lib and /app are computed too. /lib/<publisher>/<entry> is the newest
 version of a library entry, from the library program's view in system;
@@ -319,9 +322,9 @@ Issuer settings, for fx issuer and fx node replace --yes, each required:
   --operator-cert <path>     FX_OPERATOR_CERT your operator certificate, PEM
   --operator-key <path>      FX_OPERATOR_KEY  its PKCS#8 key, private to you
 
-Control plane settings, for fx issuer make-token core|storage, which grants
-the new node's group node.manage over it before making the token, for fx
-issuer remove-operator --yes, which then revokes the operator's Felix
+Control plane settings, for fx issuer make-token, which first grants the new
+node what only it may do (its broker its node, a worker's drivers their claim
+on it), for fx issuer remove-operator --yes, which then revokes the operator's Felix
 principal, and for fx node replace --yes: --control-plane <host:port>
 (FX_CONTROL_PLANE), whose host is the name on its certificate, with
 --tenant, --token-file and --ca-file above, and --cert-file and --key-file
@@ -805,15 +808,14 @@ fn parse_issuer(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result
     if jwks && !matches!(ask, Ask::Keys { .. }) {
         return Err("--jwks is for fx issuer keys".to_owned());
     }
-    let grants = matches!(&ask, Ask::MakeToken { role, .. } if needs_grant(*role))
-        || matches!(&ask, Ask::RemoveOperator(_));
+    let grants = matches!(&ask, Ask::MakeToken { .. } | Ask::RemoveOperator(_));
     if !grants
         && given
             .iter()
             .any(|(f, _)| crate::controlplane::SETTINGS.iter().any(|(c, _)| c == f))
     {
         return Err(
-            "the control plane settings are for fx issuer make-token core|storage and \
+            "the control plane settings are for fx issuer make-token and \
              remove-operator"
                 .to_owned(),
         );
@@ -834,14 +836,6 @@ fn parse_issuer(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result
         conn,
         control_plane,
     })
-}
-
-/// Whether a token for `role` needs its node's grant at the control plane:
-/// a storage or core machine's broker manages its own node (issuer.md, Make
-/// token).
-pub(crate) fn needs_grant(role: ninelives_join::state::Role) -> bool {
-    use ninelives_join::state::Role;
-    !matches!(role, Role::Worker)
 }
 
 /// The issuer settings, from flags given or the environment.
@@ -1344,7 +1338,7 @@ mod tests {
     }
 
     #[test]
-    fn a_storage_or_core_token_takes_the_control_plane_and_no_other_command_does() {
+    fn a_token_takes_the_control_plane_and_no_other_command_does() {
         let cp = [
             "--control-plane",
             "cp.cluster.example:8443",
@@ -1391,17 +1385,22 @@ mod tests {
             panic!()
         };
         assert!(control_plane.is_none());
-        // A worker's token, or any other command, refuses them.
-        for w in [
-            &["make-token", "worker", "w-1", "--out", "/tmp/w.cfg"][..],
-            &["list", "nodes"][..],
-        ] {
+        // A worker's takes them too: its drivers claim it.
+        let mut words = vec!["make-token", "worker", "w-1", "--out", "/tmp/w.cfg"];
+        words.extend_from_slice(&cp);
+        let Command::Issuer { control_plane, .. } = parse(&issuer_args(&words), &none).unwrap()
+        else {
+            panic!()
+        };
+        assert!(control_plane.is_some());
+        // Any other command refuses them.
+        for w in [&["list", "nodes"][..], &["list", "tokens"][..]] {
             let mut words = w.to_vec();
             words.extend_from_slice(&cp);
             assert!(
                 parse(&issuer_args(&words), &none)
                     .unwrap_err()
-                    .contains("make-token core|storage")
+                    .contains("for fx issuer make-token and")
             );
         }
         // In the environment they are for the commands that take them: set,

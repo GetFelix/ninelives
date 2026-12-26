@@ -30,7 +30,9 @@ starts, and `tools/fx/tests/cluster.rs` makes, changes and deletes a network,
 a volume and VMs through fx, with drivers that stand in for one machine and
 no QEMU: a VM from an image by its name, `fx grant` and `fx revoke` for a
 second person, a stop with a time of its own and a forced one, and a disk the
-machine refuses, with its reason in `fx ls /vol`.
+machine refuses, with its reason in `fx ls /vol`. The guide
+[Your first VM](../guides/first-vm.md) is those steps for a person, checked
+against the test's command lines by `scripts/tests/test_first_vm_guide.py`.
 `fx credential` ([below](#fx-credential)) is built and was run against three
 `nl-credentials`.
 `fx what-if` and `fx run` are designed below ([`fx what-if`](#fx-what-if),

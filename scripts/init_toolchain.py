@@ -202,7 +202,7 @@ def vendor_plugins(tools: dict, store: pathlib.Path, root: pathlib.Path | None =
     vendor = store / VENDOR_PLUGINS
     if vendor.exists():
         subprocess.run(["rm", "-rf", "--", str(vendor)], check=True)
-    cmd = ["cargo", "vendor", "--locked", "--versioned-dirs", "--quiet",
+    cmd = ["cargo", "vendor", "--locked", "--versioned-dirs",
            "--manifest-path", str(root / PLUGINS[0] / "Cargo.toml")]
     for c in PLUGINS[1:]:
         cmd += ["--sync", str(root / c / "Cargo.toml")]

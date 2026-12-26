@@ -25,9 +25,23 @@ const RESOURCE: &str = "web";
 const LONGEST: usize = 237;
 /// The most calls and live views one address has.
 const MOST: usize = 32;
-/// The latest a call may be taken up, and the largest body, at most.
+/// The most calls a second from one person, the latest a call may be taken
+/// up, and the largest body: what a gateway allows at most.
+const PER_PERSON_S: u64 = 100;
 const BY_S: u64 = 30;
 const BODY_KIB: u64 = 4096;
+/// The most headers an address passes on beside the gateway's own.
+const HEADERS: usize = 16;
+/// Headers that never go on the log: who the browser is, and where.
+const NEVER: &[&str] = &[
+    "authorization",
+    "cookie",
+    "forwarded",
+    "host",
+    "proxy-authorization",
+    "x-forwarded-for",
+    "x-real-ip",
+];
 
 pub(crate) fn open(asked: &Asked) -> Result<Allowed, Refusal> {
     let host = &asked.request.key;
@@ -43,7 +57,10 @@ pub(crate) fn open(asked: &Asked) -> Result<Allowed, Refusal> {
         .as_object()
         .ok_or_else(|| invalid("the body isn't an object"))?;
     for field in body.keys() {
-        if !["app", "site", "calls", "live", "who", "limits", "pages"].contains(&field.as_str()) {
+        let known = [
+            "app", "site", "calls", "live", "headers", "who", "limits", "pages",
+        ];
+        if !known.contains(&field.as_str()) {
             return Err(invalid(format!("an address has no field {field}")));
         }
     }
@@ -116,6 +133,9 @@ pub(crate) fn open(asked: &Asked) -> Result<Allowed, Refusal> {
     }
     kept.insert("calls".to_owned(), Value::Array(calls));
     kept.insert("live".to_owned(), Value::Array(live));
+    if let Some(headers) = body.get("headers") {
+        kept.insert("headers".to_owned(), headers_ok(headers)?);
+    }
     if let Some(limits) = body.get("limits") {
         kept.insert("limits".to_owned(), limits_ok(limits)?);
     }
@@ -209,7 +229,8 @@ fn limits_ok(limits: &Value) -> Result<Value, Refusal> {
     let mut kept = Map::new();
     for (name, value) in fields {
         let most = match name.as_str() {
-            "per_person_s" => BY_S,
+            "per_person_s" => PER_PERSON_S,
+            "by_s" => BY_S,
             "body_kib" => BODY_KIB,
             _ => return Err(invalid(format!("there is no limit {name}"))),
         };
@@ -220,6 +241,29 @@ fn limits_ok(limits: &Value) -> Result<Value, Refusal> {
         kept.insert(name.clone(), json!(value));
     }
     Ok(Value::Object(kept))
+}
+
+/// Header names in lower case, none of which says who or where the browser is.
+fn headers_ok(headers: &Value) -> Result<Value, Refusal> {
+    let names = headers
+        .as_array()
+        .filter(|names| names.len() <= HEADERS)
+        .ok_or_else(|| invalid(format!("`headers` is a list of at most {HEADERS}")))?;
+    for name in names {
+        let name = name.as_str().unwrap_or_default();
+        let plain = !name.is_empty()
+            && name.len() <= 64
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        if !plain || NEVER.contains(&name) {
+            return Err(invalid(format!(
+                "{name:?} isn't a header an address passes on: names are in lower case, never {}",
+                NEVER.join(", ")
+            )));
+        }
+    }
+    Ok(headers.clone())
 }
 
 fn site_ok(site: &str) -> bool {

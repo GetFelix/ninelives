@@ -671,7 +671,8 @@ fn address() -> Value {
         "calls": [{"path": "/api/", "to": "shop-desk", "what": "getfelix:shop/web@1"}],
         "live": [{"path": "/live/totals/", "program": "shop-desk", "view": "totals"}],
         "who": "anyone",
-        "limits": {"per_person_s": 20, "body_kib": 1024},
+        "headers": ["x-shop-cart"],
+        "limits": {"per_person_s": 20, "by_s": 10, "body_kib": 1024},
     })
 }
 
@@ -694,7 +695,7 @@ fn an_address_reaches_only_its_own_apps_programs() {
         change(&mut body);
         body
     };
-    let cases: [(&str, Value, &str); 12] = [
+    let cases: [(&str, Value, &str); 14] = [
         (
             "shop.example",
             with(&|b| b["calls"][0]["to"] = json!("blog-desk")),
@@ -745,6 +746,16 @@ fn an_address_reaches_only_its_own_apps_programs() {
         (
             "blog.example",
             with(&|b| b["site"] = json!("md5:00")),
+            "invalid_body",
+        ),
+        (
+            "blog.example",
+            with(&|b| b["headers"] = json!(["cookie"])),
+            "invalid_body",
+        ),
+        (
+            "blog.example",
+            with(&|b| b["limits"]["by_s"] = json!(31)),
             "invalid_body",
         ),
         ("10.0.0.1", address(), "invalid_key"),

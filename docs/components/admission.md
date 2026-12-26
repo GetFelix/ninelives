@@ -67,7 +67,7 @@ the other side takes.
 | `library/offer`, `library/withdraw` | `library.offer` | | `nl-library` |
 | `app/start`, `app/stop` | `app.start`, `app.stop` | Those of each item, by its own type | `nl-library` |
 | `alert/set`, `alert/delete` | `alert.set`, `alert.delete` | `node.view` on the machine for a rule about one, and on all of them for `node/*` | `nl-figures` |
-| `web/open`, `web/close` | `web.open` | `app.update` on the app whose programs it names | this module (`web.rs`), as [web-gateway.md](web-gateway.md#opening-an-address) says: only programs of that app, `who` is `anyone` until sign-in, `pages` refused until web software in a VM; a host name another app holds is `exists` |
+| `web/open`, `web/close` | `web.open` | `app.update` on the app whose programs it names | this module (`web.rs`), as [web-gateway.md](web-gateway.md#opening-an-address) says: only programs of that app, headers that never say who or where the browser is, limits within the gateway's, `who` is `anyone` until sign-in, `pages` refused until web software in a VM; a host name another app holds is `exists` |
 
 A grant is a Felix rule of `stream.publish` on `<namespace>.sys/ask.<grant>=<key>`.
 `ask.vm.create=.*` is every VM, and `ask.vm.create=web-.*` each whose name begins

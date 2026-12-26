@@ -71,7 +71,7 @@ class Profiles(unittest.TestCase):
         p = ic.load_profile("compute")
         self.assertEqual(p, {"profile": "compute", "kernel": "compute", "volumes": True, "arch": ["x86_64"],
                              "programs": ["nl-net-bridge", "nl-guest-dhcp", "nl-vm-driver", "nl-storage-local",
-                                          "nl-storage-replicated", "nl-disk-relay", "nl-tunnel"]})
+                                          "nl-storage-replicated", "nl-disk-relay", "nl-backup", "nl-tunnel"]})
         self.assertTrue(ic.kernel_resolved("x86_64", p).exists())
         self.assertEqual(ic.kernel_resolved("x86_64", ic.BASE_PROFILE).name, "qemu-x86_64.config")
 
@@ -240,6 +240,20 @@ class ProfileLists(unittest.TestCase):
             self.assertEqual(int(flag(name, "--vm-driver")), services[peer]["uid"], name)
             self.assertIn(services[name]["run_dir"]["gid"], services[peer]["groups"], name)
         self.assertEqual(flag("disk-relay", "--service"), "/run/ninelives/storage-replicated/attach")
+
+    def test_storage_local_alone_has_images_fetched(self):
+        config = ic.tomllib.loads(ic.variant_init_config("production", profile=self.compute).decode())
+        services = {s["name"]: s for s in config["service"]}
+        backup, store = services["backup"], services["storage-local"]
+
+        def flag(service, flag):
+            return service["exec"][service["exec"].index(flag) + 1]
+        self.assertEqual(flag(store, "--backup"), flag(backup, "--socket"))
+        self.assertEqual(int(flag(backup, "--peer")), store["uid"])
+        self.assertEqual([s["name"] for s in config["service"] if backup["run_dir"]["gid"] in s.get("groups", [])], ["storage-local"])
+        # The bucket is reached by it and not by who has the volumes.
+        self.assertIn("tcp/443", backup["connect"])
+        self.assertEqual(store["connect"], ["udp/5000"])
 
     def test_what_shares_the_volumes_partition_reads_what_the_others_promised(self):
         config = ic.tomllib.loads(ic.variant_init_config("production", profile=self.compute).decode())

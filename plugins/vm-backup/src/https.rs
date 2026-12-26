@@ -74,13 +74,31 @@ impl Tls {
     /// with none, or with one rustls refuses, is refused whole.
     pub fn from_pem(pem: &[u8]) -> Result<Self, TransportError> {
         let mut roots = RootCertStore::empty();
+        Self::add(&mut roots, pem)?;
+        if roots.is_empty() {
+            return Err(TransportError::Roots);
+        }
+        Self::trusting(roots)
+    }
+
+    /// The public certificate authorities, and with them those in `pem`.
+    #[cfg(feature = "host")]
+    pub fn public_and(pem: &[u8]) -> Result<Self, TransportError> {
+        let public = webpki_roots::TLS_SERVER_ROOTS.iter().cloned();
+        let mut roots = RootCertStore::from_iter(public);
+        Self::add(&mut roots, pem)?;
+        Self::trusting(roots)
+    }
+
+    fn add(roots: &mut RootCertStore, pem: &[u8]) -> Result<(), TransportError> {
         for cert in CertificateDer::pem_slice_iter(pem) {
             let cert = cert.map_err(|_| TransportError::Roots)?;
             roots.add(cert).map_err(|_| TransportError::Roots)?;
         }
-        if roots.is_empty() {
-            return Err(TransportError::Roots);
-        }
+        Ok(())
+    }
+
+    fn trusting(roots: RootCertStore) -> Result<Self, TransportError> {
         // rustls marks ring's provider deprecated because ring has no
         // post-quantum key exchange. Classical key exchange is enough here:
         // chunks and manifests are sealed with the repository key before

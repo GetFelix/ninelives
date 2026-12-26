@@ -6,11 +6,12 @@ use std::io::Read as _;
 use std::os::fd::OwnedFd;
 
 use crate::MAX_SPEC;
-use crate::https::Tls;
-use crate::image::{self, Linked};
+use crate::https::{Tls, TransportError};
+use crate::image::{self, ImageError, Linked};
 use crate::repo::{S3Store, system_now};
+use crate::s3::Endpoint;
 use crate::service::{
-    self, Command, Config, MAX_CONFIG_FILE, MAX_SECRET_FILE, StepError, Taken, UsageError,
+    self, Command, Config, MAX_CONFIG_FILE, MAX_SECRET_FILE, StepError, Taken, Told, UsageError,
 };
 
 fn read_limited(mut file: File, max: usize, what: &str) -> Result<Vec<u8>, UsageError> {
@@ -84,17 +85,16 @@ pub fn step(
         },
     };
 
-    let text = read_path(&command.config, MAX_CONFIG_FILE)?;
-    let text =
-        String::from_utf8(text).map_err(|_| UsageError::Args("the config is not UTF-8".into()))?;
-    let config = Config::parse(&text)?;
+    let Told::Config(path) = &command.told else {
+        return Err(UsageError::Args("no --config".into()).into());
+    };
+    let config = read_config(path)?;
     let credentials = Config::credentials(
         &read_path(&config.access_key_file, MAX_SECRET_FILE)?,
         &read_path(&config.secret_key_file, MAX_SECRET_FILE)?,
     )?;
     let key = service::repository_key(&read_path(&config.repository_key_file, MAX_SECRET_FILE)?)?;
-    let tls = Tls::from_pem(&read_path(&config.ca, MAX_CONFIG_FILE.saturating_mul(16))?)
-        .map_err(|e| UsageError::Args(format!("{}: {e}", config.ca)))?;
+    let tls = read_tls(&config.ca, Tls::from_pem)?;
     let store = S3Store {
         endpoint: config.endpoint.clone(),
         credentials,
@@ -104,7 +104,21 @@ pub fn step(
     service::run(&store, &config.prefix, &key, command, taken)
 }
 
-/// `image-fetch`: the config's endpoint and CA only; no key is read.
+fn read_config(path: &str) -> Result<Config, UsageError> {
+    let text = String::from_utf8(read_path(path, MAX_CONFIG_FILE)?)
+        .map_err(|_| UsageError::Args("the config is not UTF-8".into()))?;
+    Config::parse(&text)
+}
+
+fn read_tls(
+    path: &str,
+    of: impl FnOnce(&[u8]) -> Result<Tls, TransportError>,
+) -> Result<Tls, UsageError> {
+    of(&read_path(path, MAX_CONFIG_FILE.saturating_mul(16))?)
+        .map_err(|e| UsageError::Args(format!("{path}: {e}")))
+}
+
+/// `image-fetch`: the bucket and what is trusted, and no key.
 fn image_fetch(
     command: &Command,
     record: &[u8],
@@ -136,14 +150,22 @@ fn image_fetch(
         })
         .ok_or_else(|| UsageError::Args("the link descriptor does not read".into()))?;
     let link = link.as_str();
-    let text = read_path(&command.config, MAX_CONFIG_FILE)?;
-    let text =
-        String::from_utf8(text).map_err(|_| UsageError::Args("the config is not UTF-8".into()))?;
-    let config = Config::parse(&text)?;
-    let tls = Tls::from_pem(&read_path(&config.ca, MAX_CONFIG_FILE.saturating_mul(16))?)
-        .map_err(|e| UsageError::Args(format!("{}: {e}", config.ca)))?;
-    let target = image::link_target(link, &config.endpoint).map_err(StepError::Image)?;
-    let ranges = Linked::new(&tls, &config.endpoint, target, record.object.length);
+    let (endpoint, tls) = match &command.told {
+        Told::Config(path) => {
+            let config = read_config(path)?;
+            (config.endpoint, read_tls(&config.ca, Tls::from_pem)?)
+        }
+        Told::Link(ca) => {
+            let of = Endpoint::of_link(link).ok_or(StepError::Image(ImageError::Link))?;
+            let tls = match ca {
+                Some(ca) => read_tls(ca, Tls::public_and)?,
+                None => Tls::public_and(&[]).map_err(|e| UsageError::Args(e.to_string()))?,
+            };
+            (of, tls)
+        }
+    };
+    let target = image::link_target(link, &endpoint).map_err(StepError::Image)?;
+    let ranges = Linked::new(&tls, &endpoint, target, record.object.length);
     let done = image::fetch(&ranges, &record, &key, out, until).map_err(StepError::Image)?;
     Ok(vec![
         format!("read={}", done.read),

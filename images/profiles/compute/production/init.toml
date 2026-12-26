@@ -130,10 +130,10 @@ name = "storage-local"
 roles = ["worker"]
 phase = 5
 kind = "long-running"
-exec = ["/usr/lib/ninelives/nl-storage-local", "--state", "/var/lib/ninelives/storage-local", "--vm-driver", "1304", "--attach", "/run/ninelives/storage-local/attach", "--promised", "/run/ninelives/storage-local/promised", "--beside", "/run/ninelives/storage-replicated/promised"]
+exec = ["/usr/lib/ninelives/nl-storage-local", "--state", "/var/lib/ninelives/storage-local", "--vm-driver", "1304", "--attach", "/run/ninelives/storage-local/attach", "--promised", "/run/ninelives/storage-local/promised", "--beside", "/run/ninelives/storage-replicated/promised", "--backup", "/run/ninelives/backup/steps"]
 uid = 1306
 gid = 1306
-groups = [1312]
+groups = [1312, 1316]
 state_dir = "storage-local"
 quota = "64M"
 volumes_dir = true
@@ -147,6 +147,27 @@ connect = ["udp/5000"]
 stop_timeout_s = 30
 rlimits = { nofile = 4096 }
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "64M", memory_max = "512M", io_weight = 100, pids_max = 64 }
+
+# nl-backup (vm-backup.md, "`nl-backup`'s socket"): fetches VM images for
+# storage-local, which has no way out of the machine, by links from nl-links.
+# It has no key, no config and no file of its own: a step's come as
+# descriptors over its socket, from storage-local's uid alone. The one service
+# here that asks DNS. Without a config of a repository it makes no backup.
+[[service]]
+name = "backup"
+roles = ["worker"]
+phase = 5
+kind = "long-running"
+exec = ["/usr/lib/ninelives/nl-backup", "serve", "--socket", "/run/ninelives/backup/steps", "--peer", "1306"]
+uid = 1315
+gid = 1315
+run_dir = { mode = 0o750, gid = 1316 }
+seccomp = "/usr/lib/ninelives/seccomp/backup.bpf"
+landlock = { execute = ["/usr/lib"], read = ["/etc/ld.so.cache", "/run/resolv"], write = ["/run/ninelives/backup"] }
+connect = ["tcp/443", "udp/53", "tcp/53"]
+stop_timeout_s = 10
+rlimits = { nofile = 1024 }
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "16M", memory_max = "256M", io_weight = 100, pids_max = 16 }
 
 # storage-replicated's service (storage-replicated.md): this machine's copies
 # of the volumes that are on two machines, beside storage-local's on the

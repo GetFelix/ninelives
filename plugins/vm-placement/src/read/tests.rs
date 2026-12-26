@@ -85,7 +85,9 @@ fn placed() -> Placement {
         cause: crate::Cause {
             stream: "wl.admission.out".to_owned(),
             offset: 1,
+            request: 1,
         },
+        of: crate::Of::Vm,
         name: "web-1".to_owned(),
         action: crate::placement::action("ninelives:vm/create@1", &body).unwrap(),
     });
@@ -95,33 +97,45 @@ fn placed() -> Placement {
 
 const DISK: &str = "storage-local.volume.v1-d0";
 
-#[test]
-fn an_event_from_an_older_claim_is_passed_over() {
-    let mut p = placed();
-    assert!(p.observed("pve-2", b"not json").is_empty());
-    let here = json!({"state": "present", "length": 4096});
-    p.observed("pve-2", &bytes(DISK, 5, here));
-    // An older epoch's gone does not undo the newer present.
-    p.observed("pve-2", &bytes(DISK, 4, json!({"state": "deleted"})));
-    assert_eq!(p.epochs_of("pve-2", DISK), Some(5));
-    assert_eq!(p.volume_length("pve-2", "v1-d0"), Some(4096));
+/// One event, stepped.
+fn observed(p: &mut Placement, resource: &str, epoch: u64, status: serde_json::Value) {
+    p.observed(&event(&bytes(resource, epoch, status)).unwrap());
 }
 
 #[test]
-fn a_machine_speaks_for_itself_only() {
+fn an_event_from_an_older_claim_is_passed_over() {
     let mut p = placed();
     let here = json!({"state": "present", "length": 4096});
-    // pve-1 says it is pve-2, or that pve-2's disk is on it, at an epoch
-    // nothing could follow.
-    p.observed("pve-1", &bytes(DISK, u64::MAX, json!({"state": "deleted"})));
-    let mut other: serde_json::Value =
-        serde_json::from_slice(&bytes(DISK, u64::MAX, here.clone())).unwrap();
-    other["value"]["observed"]["host"] = json!("pve-1");
-    p.observed("pve-1", &serde_json::to_vec(&other).unwrap());
-    assert_eq!(p.epochs_of("pve-1", DISK), None);
+    observed(&mut p, DISK, 5, here.clone());
+    // An older epoch's gone does not undo the newer present.
+    observed(&mut p, DISK, 4, json!({"state": "deleted"}));
+    assert_eq!(p.epoch_of("pve-2", DISK), Some(5));
+    assert_eq!(p.length_of("pve-2", "v1-d0"), Some(4096));
+    // Another machine under its name starts anew.
+    p.forget_epochs("pve-2", "vm-qemu");
+    assert_eq!(p.epoch_of("pve-2", DISK), Some(5));
+    p.forget_epochs("pve-2", "storage-local");
+    observed(&mut p, DISK, 1, here);
+    assert_eq!(p.epoch_of("pve-2", DISK), Some(1));
+}
+
+#[test]
+fn a_machine_speaks_for_what_is_on_it_only() {
+    let mut p = placed();
+    let here = json!({"state": "present", "length": 4096});
+    // pve-1 says that pve-2's disk is on it, at an epoch nothing could follow.
+    let mut other = event(&bytes(DISK, u64::MAX, here.clone())).unwrap();
+    other.host = "pve-1".to_owned();
+    p.observed(&other);
+    assert_eq!(p.epoch_of("pve-1", DISK), None);
+    // Or that pve-2's VM is.
+    let mut other = event(&bytes("vm-qemu.vm.web-1", u64::MAX, json!({"here": true}))).unwrap();
+    other.host = "pve-1".to_owned();
+    p.observed(&other);
+    assert_eq!(p.epoch_of("pve-2", "vm-qemu.vm.web-1"), Some(0));
     // Nor is anything kept of a volume nobody asked for.
-    p.observed("pve-2", &bytes("storage-local.volume.x", 9, here.clone()));
-    assert_eq!(p.epochs_of("pve-2", "storage-local.volume.x"), None);
-    p.observed("pve-2", &bytes(DISK, 5, here));
-    assert_eq!(p.volume_length("pve-2", "v1-d0"), Some(4096));
+    observed(&mut p, "storage-local.volume.x", 9, here.clone());
+    assert_eq!(p.epoch_of("pve-2", "storage-local.volume.x"), None);
+    observed(&mut p, DISK, 5, here);
+    assert_eq!(p.length_of("pve-2", "v1-d0"), Some(4096));
 }

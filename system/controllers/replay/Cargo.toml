@@ -1,0 +1,26 @@
+[package]
+name = "nl-controllers-replay"
+description = "Runs the controllers' workloads in felixd's runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+test = false
+doctest = false
+
+# felixd's runtime at the commit of its tag v0.2.0-preview.5, as fx pins it (a
+# tag can be moved), and what wraps a module into a component there.
+[dev-dependencies]
+felixd-core = { version = "=0.2.0-preview.5", git = "https://github.com/GetFelix/felixd", rev = "cadef78e70eac6259a4e3e287daf0e386d4c4a3e" }
+felixd-runtime = { version = "=0.2.0-preview.5", git = "https://github.com/GetFelix/felixd", rev = "cadef78e70eac6259a4e3e287daf0e386d4c4a3e" }
+nl-ipam = { workspace = true }
+nl-vm-placement = { workspace = true }
+serde_json = { workspace = true }
+wit-component = "=0.262.0"
+
+[lints]
+workspace = true

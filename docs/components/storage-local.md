@@ -8,7 +8,9 @@ Status: design, in review ([#327](https://github.com/GetFelix/ninelives/issues/3
 state directory on the data partition ([0021](../decisions/0021-vm-disks-are-files.md)).
 It takes the `volume` driver's steps (create, grow, delete, snapshot, roll
 back) from felixd's driver runtime, fenced by the claim's epoch, and reports
-each volume on its observed entry. When the VM driver on the same machine
+each volume on its observed entry. It tells the placement controller first how
+many bytes it may promise to volumes
+([vm-placement.md](vm-placement.md#a-machines-drivers)). When the VM driver on the same machine
 starts a VM, it asks `nl-storage-local` for each of the VM's volumes on a
 local socket, and gets the open file back as a descriptor, which the pool
 hands to QEMU. QEMU opens no path, and the VM driver never sees the state

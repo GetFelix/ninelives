@@ -3,21 +3,27 @@
 //! entries, read in log order, so a replay gives the same leases (I3).
 //!
 //! - [`Network`]: a network's subnet, pool and addresses, checked.
+//! - [`body`]: the bodies of the requests about networks, which admission
+//!   checks before the controller reads them.
 //! - [`alloc::Ipam`]: the controller's state and its step: an input record
 //!   in, the lease, refusal and release records it causes out.
 //!
-//! The workload around it, reading the streams and writing
-//! `ipam.leases`, comes with felixd's workload runtime.
+//! - [`controller::Controller`]: the same over the records of the streams it
+//!   reads and writes, which `system/controllers` makes a felixd workload of.
 
 #![deny(unsafe_code)]
 
 pub mod alloc;
+pub mod body;
+pub mod controller;
 
 use std::net::Ipv4Addr;
 use std::ops::RangeInclusive;
 
+use serde::{Deserialize, Serialize};
+
 /// What a network is (volumes-and-networks.md, "Two kinds").
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
     /// VMs on it reach each other and nobody else: a VLAN for now, a
     /// tunnel later.
@@ -37,7 +43,7 @@ pub const LAN_VLAN: u16 = 0;
 pub const TUNNELS: RangeInclusive<u16> = 4096..=u16::MAX;
 
 /// A network (guest-leases.md, "A network"), as its desired entry has it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Network {
     pub kind: Kind,
     pub vlan: u16,

@@ -45,7 +45,8 @@ pub(crate) trait BootOps {
     fn event_log(&mut self, holder: tpm::Holder) -> Result<tpm::Log, i32>;
     /// Step 5: the volumes partition, if the root's disk has one: written
     /// from a template once, then mounted and grown (`volumes::run`).
-    fn volumes(&mut self) -> Result<volumes::Outcome, Failure>;
+    /// Then each service's directory on it (`volumes_dir`).
+    fn volumes(&mut self, dirs: &[volumes::Dir]) -> Result<volumes::Outcome, Failure>;
     /// Step 5: gives `/dev/ptp0`, the hypervisor's clock, to the time
     /// service's group (`ptp`).
     fn ptp_device(&mut self, gid: u32) -> Result<ptp::Device, i32>;
@@ -262,8 +263,10 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
     // whose profile has no such partition has none on its disk and records
     // nothing. Anything else that goes wrong leaves the disk as it is and
     // is `degraded`; an earlier reason stays the reason.
-    if emergency.is_none() && config.is_some() {
-        match ops.volumes() {
+    if emergency.is_none()
+        && let Some(c) = config
+    {
+        match ops.volumes(&volumes::dirs(c)) {
             Ok(volumes::Outcome::Absent) => {}
             Ok(done) => ops.record(&Record {
                 step: Some(volumes::STEP),

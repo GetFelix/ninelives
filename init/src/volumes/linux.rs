@@ -3,11 +3,15 @@
 
 use std::os::fd::OwnedFd;
 
-use rustix::fs::{FileType, Mode, OFlags, ResolveFlags, fstat, fsync, open, openat, openat2};
+use rustix::fs::{
+    FileType, Mode, OFlags, ResolveFlags, fchmod, fchown, fstat, fsync, mkdirat, open, openat,
+    openat2,
+};
 use rustix::io::{Errno, pread, pwrite, write as write_fd};
 use rustix::mount::{MountFlags, mount};
+use rustix::process::{Gid, Uid};
 
-use super::{BLOCK, MADE, MOUNT_DIR, Made, PARTITION, Partition, TEMPLATES, VolumesOps};
+use super::{BLOCK, Dir, MADE, MOUNT_DIR, Made, PARTITION, Partition, TEMPLATES, VolumesOps};
 use crate::data::beneath::{self, Read};
 use crate::data::linux::{io_errno, partitions, root_disks};
 use crate::data::{matching, one_disk};
@@ -180,5 +184,40 @@ impl VolumesOps for Linux<'_> {
         }
         sys::xfs_grow(&fd, blocks, imaxpct).map_err(|e| io_errno(&e).raw_os_error())?;
         Ok(true)
+    }
+
+    fn dir(&mut self, dir: &Dir) -> Result<(), i32> {
+        let errno = Errno::raw_os_error;
+        // A name, not a path: the config's checks hold names to a-z, 0-9
+        // and -, and this holds anyway.
+        if dir.name.is_empty() || dir.name.contains('/') || dir.name.starts_with('.') {
+            return Err(Errno::INVAL.raw_os_error());
+        }
+        let root = open(
+            MOUNT_DIR,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            Mode::empty(),
+        )
+        .map_err(errno)?;
+        match mkdirat(&root, dir.name.as_str(), Mode::from_raw_mode(0o700)) {
+            Ok(()) | Err(Errno::EXIST) => {}
+            Err(e) => return Err(e.raw_os_error()),
+        }
+        let fd = openat2(
+            &root,
+            dir.name.as_str(),
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            Mode::empty(),
+            ResolveFlags::NO_SYMLINKS | ResolveFlags::BENEATH | ResolveFlags::NO_XDEV,
+        )
+        .map_err(errno)?;
+        // Owner first: `fchown` clears the setuid and setgid bits.
+        fchown(
+            &fd,
+            Some(Uid::from_raw(dir.uid)),
+            Some(Gid::from_raw(dir.gid)),
+        )
+        .map_err(errno)?;
+        fchmod(&fd, Mode::from_raw_mode(0o700)).map_err(errno)
     }
 }

@@ -68,7 +68,7 @@ class Profiles(unittest.TestCase):
 
     def test_the_compute_profile(self):
         p = ic.load_profile("compute")
-        self.assertEqual(p, {"profile": "compute", "kernel": "compute", "volumes": True})
+        self.assertEqual(p, {"profile": "compute", "kernel": "compute", "volumes": True, "arch": ["x86_64"]})
         self.assertTrue(ic.kernel_resolved("x86_64", p).exists())
         self.assertEqual(ic.kernel_resolved("x86_64", ic.BASE_PROFILE).name, "qemu-x86_64.config")
 
@@ -130,6 +130,82 @@ class Profiles(unittest.TestCase):
         self.assertEqual(files[ic.TEST_KERNEL_CONFIG], (ic.RESOLVED / "qemu-compute-x86_64.config").read_bytes())
         self.assertEqual(ic.variant_files("test", "x86_64")[ic.TEST_KERNEL_CONFIG],
                          (ic.RESOLVED / "qemu-x86_64.config").read_bytes())
+
+
+class ProfileLists(unittest.TestCase):
+    """images/profiles/<name>/: what a profile's root adds to the image's lists."""
+
+    def setUp(self):
+        self.compute = ic.load_profile("compute")
+        self.target = ic.load_toml(ic.target_path("x86_64"))
+
+    def test_the_compute_root_keeps_qemu_and_base_does_not(self):
+        names = lambda profile: {p["name"] for p in ic.variant_packages("production", profile=profile)}
+        base, compute = names(ic.BASE_PROFILE), names(self.compute)
+        self.assertNotIn("qemu-system-x86", base)
+        self.assertIn("qemu-system-x86", compute)
+        self.assertLessEqual(base, compute)
+        execs = {e["path"] for e in ic.variant_executables("production", self.target, profile=self.compute)}
+        self.assertIn("/usr/bin/qemu-system-x86_64", execs)
+        self.assertNotIn("/usr/bin/qemu-system-x86_64",
+                         {e["path"] for e in ic.variant_executables("production", self.target, profile=ic.BASE_PROFILE)})
+
+    def test_removals_add_the_profiles_and_drop_what_it_keeps(self):
+        removals = ic.load_removals(ic.ROOT / "rootfs" / "removals.toml")
+        base = ic.variant_removals("production", removals, profile=ic.BASE_PROFILE)
+        compute = ic.variant_removals("production", removals, profile=self.compute)
+        self.assertIn("libblkid1", base)
+        self.assertNotIn("libblkid1", compute)
+        self.assertNotIn("ipxe-qemu", base)
+        self.assertIn("ipxe-qemu", compute)
+        kept = {p["name"] for p in ic.variant_packages("production", profile=self.compute)}
+        self.assertFalse(kept & set(compute))
+
+    def test_prune_and_public_keys_are_the_profiles_and_filled_in(self):
+        self.assertEqual(ic.profile_prune(self.target, ic.BASE_PROFILE), [])
+        paths = [p for rule in ic.profile_prune(self.target, self.compute) for p in rule["paths"]]
+        self.assertIn("/usr/lib/x86_64-linux-gnu/qemu", paths)
+        self.assertFalse([p for p in paths if "{" in p])
+        self.assertTrue(all(rule.get("reason") for rule in ic.profile_prune(self.target, self.compute)))
+        base = {k["path"] for k in ic.public_keys(self.target, ic.BASE_PROFILE)}
+        compute = {k["path"] for k in ic.public_keys(self.target, self.compute)}
+        gio = "/usr/lib/x86_64-linux-gnu/libgio-2.0.so.0.8400.4"
+        self.assertNotIn(gio, base)
+        self.assertEqual(compute, base | {gio})
+
+    def test_each_lock_resolves_the_profiles_built_for_it(self):
+        x86 = {p["name"] for p in ic.every_root_package("x86_64")}
+        arm = {p["name"] for p in ic.every_root_package("aarch64")}
+        self.assertIn("qemu-system-x86", x86)
+        self.assertNotIn("qemu-system-x86", arm)
+
+    def test_a_profile_is_refused_on_an_arch_it_is_not_built_for(self):
+        saved = {k: os.environ.get(k) for k in ("NL_PROFILE", "NL_ARCH")}
+        try:
+            os.environ["NL_PROFILE"] = "compute"
+            os.environ["NL_ARCH"] = "aarch64"
+            with self.assertRaises(SystemExit):
+                ic.target_profile()
+            os.environ["NL_ARCH"] = "x86_64"
+            self.assertEqual(ic.target_profile()["profile"], "compute")
+        finally:
+            for k, v in saved.items():
+                os.environ.pop(k, None)
+                if v is not None:
+                    os.environ[k] = v
+
+    def test_a_profiles_list_holds_only_its_table(self):
+        images = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, images)
+        (images / "profiles" / "p").mkdir(parents=True)
+        (images / "profiles" / "p.toml").write_text('profile = "p"\n')
+        (images / "packages.toml").write_text("")
+        (images / "profiles" / "p" / "packages.toml").write_text('[[package]]\nname = "a"\nreason = "r"\n')
+        profile = ic.load_profile("p", images / "profiles")
+        self.assertEqual([p["name"] for p in ic.variant_packages("production", images, profile)], ["a"])
+        (images / "profiles" / "p" / "packages.toml").write_text('[[executable]]\npath = "/x"\n')
+        with self.assertRaises(ValueError):
+            ic.variant_packages("production", images, profile)
 
 
 class Partitions(unittest.TestCase):

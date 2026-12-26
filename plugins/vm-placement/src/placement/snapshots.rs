@@ -14,12 +14,13 @@
 use std::collections::BTreeSet;
 use std::mem;
 
+use nl_quota::Used;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::{
     Answer, Cause, File, Need, Of, Outcome, Output, Phase, Placement, RareVol, Refusal, Step, Vol,
-    Whose,
+    Whose, quota,
 };
 use crate::body::{self, OnAsk};
 use crate::rare::{Few, Rare};
@@ -90,6 +91,9 @@ pub(super) struct Past {
     pub(super) back: Option<Back>,
     /// The snapshot that it was made from.
     pub(super) from: Option<From>,
+    /// The backup's disk that it was made from: its machine writes the disk
+    /// into its file before it is the volume.
+    pub(super) backup: Option<crate::body::BackupAsk>,
 }
 
 impl Past {
@@ -97,6 +101,7 @@ impl Past {
         snaps: Vec::new(),
         back: None,
         from: None,
+        backup: None,
     };
 }
 
@@ -219,6 +224,9 @@ impl Vol {
             let of = json!({"volume": from.volume, "snapshot": from.snapshot});
             entry.insert("from".to_owned(), of);
         }
+        if let Some(b) = &self.rare.past.backup {
+            entry.insert("backup".to_owned(), json!(b));
+        }
         if let Some(ids) = &told.past.snapshots {
             entry.insert("snapshots".to_owned(), json!(ids));
         }
@@ -253,6 +261,8 @@ impl Placement {
             return Err(Refusal::TooManySnapshots);
         }
         let need = Need::volume(v.bytes);
+        let used = v.used();
+        self.within(&v.by, &used, &used.plus(&quota::room(v.bytes)))?;
         self.fits_on(host, Need::default(), need, &BTreeSet::new())?;
         if let Some(v) = self.vol_mut(step, volume) {
             v.rare.past.snaps.push(Snap {
@@ -283,6 +293,7 @@ impl Placement {
             pool_bytes: snap.bytes.saturating_sub(v.bytes),
             ..Need::default()
         };
+        self.within(&v.by, &v.used(), &v.used_at(snap.bytes))?;
         self.fits_on(host, Need::default(), more, &BTreeSet::new())?;
         // The copy's disks are to be of one moment.
         if let Some(copy) = v.attached.as_deref().and_then(|vm| self.being_copied(vm)) {
@@ -382,6 +393,7 @@ impl Placement {
             return Err(Refusal::MachineDown(host));
         }
         let labels = on.map(|on| on.labels.clone()).unwrap_or_default();
+        self.within(&by, &Used::default(), &quota::volume(bytes))?;
         self.fits_on(&host, Need::default(), Need::volume(bytes), &labels)?;
 
         let id = format!("v{:x}", cause.offset);

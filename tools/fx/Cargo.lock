@@ -1051,7 +1051,11 @@ dependencies = [
  "ninelives-start",
  "nl-ipam",
  "nl-library",
+ "nl-links",
  "nl-names",
+ "nl-quota",
+ "nl-vm-backup",
+ "nl-vm-images",
  "nl-vm-import",
  "nl-vm-placement",
  "postcard",
@@ -1090,6 +1094,7 @@ dependencies = [
  "felixd-core",
  "futures-util",
  "nl-names",
+ "nl-quota",
  "rustix",
  "serde_json",
  "tokio",
@@ -1110,9 +1115,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "nl-credentials"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "rustls",
+ "rustls-pki-types",
+ "rustls-webpki",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "nl-ipam"
 version = "0.1.0"
 dependencies = [
+ "nl-quota",
  "serde",
  "serde_json",
 ]
@@ -1127,12 +1145,81 @@ dependencies = [
 ]
 
 [[package]]
+name = "nl-links"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "felix-client",
+ "felixd-core",
+ "nl-credentials",
+ "nl-machine-felix",
+ "nl-views",
+ "nl-vm-backup",
+ "nl-vm-images",
+ "ring",
+ "tokio",
+]
+
+[[package]]
+name = "nl-machine-felix"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "felix-client",
+ "nl-credentials",
+ "rustls-pki-types",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "nl-names"
 version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
  "wit-bindgen",
+]
+
+[[package]]
+name = "nl-quota"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "nl-views"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "felix-client",
+ "felixd-core",
+]
+
+[[package]]
+name = "nl-vm-backup"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.2.17",
+ "nl-vm-images",
+ "ring",
+ "rustix",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+]
+
+[[package]]
+name = "nl-vm-images"
+version = "0.1.0"
+dependencies = [
+ "miniz_oxide",
+ "ring",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1147,6 +1234,7 @@ dependencies = [
 name = "nl-vm-placement"
 version = "0.1.0"
 dependencies = [
+ "nl-quota",
  "nl-vm-qemu",
  "serde",
  "serde_json",

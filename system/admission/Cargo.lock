@@ -664,16 +664,25 @@ version = "0.1.0"
 dependencies = [
  "felixd-core",
  "felixd-runtime",
+ "nl-credentials",
  "nl-figures",
  "nl-ipam",
  "nl-library",
  "nl-ops",
+ "nl-quota",
  "nl-vm-backup",
  "nl-vm-images",
  "nl-vm-placement",
  "serde_json",
  "wit-bindgen",
  "wit-component 0.262.0",
+]
+
+[[package]]
+name = "nl-credentials"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
@@ -690,6 +699,7 @@ dependencies = [
 name = "nl-ipam"
 version = "0.1.0"
 dependencies = [
+ "nl-quota",
  "serde",
  "serde_json",
 ]
@@ -708,6 +718,14 @@ name = "nl-ops"
 version = "0.1.0"
 dependencies = [
  "rustix",
+]
+
+[[package]]
+name = "nl-quota"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -731,6 +749,7 @@ dependencies = [
 name = "nl-vm-placement"
 version = "0.1.0"
 dependencies = [
+ "nl-quota",
  "nl-vm-qemu",
  "serde",
  "serde_json",

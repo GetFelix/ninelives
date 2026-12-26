@@ -1,7 +1,7 @@
 # Mission control
 
 Decisions: [0012](../decisions/0012-mission-control-is-a-dioxus-client.md)
-and [0016](../decisions/0016-mission-control-for-teams.md) (proposed). Code: [tools/mission-control](../../tools/mission-control/).
+and [0016](../decisions/0016-mission-control-for-teams.md). Code: [tools/mission-control](../../tools/mission-control/).
 
 ## What it does
 
@@ -144,17 +144,20 @@ plugin never changes a role by itself.
 ## What it does not do
 
 - It does not fill every page from a cluster yet. The desktop build shows a
-  cluster on Overview, Programs, Names, Requests, Why, the resource tree and the
-  request strip, starts entries from the Library, runs a module of the person's
-  own from Run and stops a program from Programs; every other page says "not available yet" and what it waits for. The web
+  cluster on Overview, Programs, Machines and each machine's page, Names,
+  Requests, Why, Audit (one of its sources), the resource tree and the request
+  strip, starts entries from the Library, runs a module of the person's own from
+  Run and stops a program from Programs;
+  every other page says "not available yet" and what it waits for. The web
   build, and the sample opened from the first screen, show a fixed sample
   cluster and say so.
 - It never runs on a NineLives machine and is never served by one (S1, S7).
 - It does not manage machines in this build. Drain, reboot, power, join
   tokens and revocation are designed in
-  [0014](../decisions/0014-mission-control-manages-machines.md). Machines and
-  each node page preview them (the request, who carries it out, the grants
-  and admission's answer) and send nothing.
+  [0014](../decisions/0014-mission-control-manages-machines.md). The sample's
+  Machines and node pages preview them (the request, who carries it out, the
+  grants and admission's answer) and send nothing. On a cluster those two pages
+  only read, and say that the operations come later.
 - It keeps nothing of its own. Every figure comes from records or the
   metrics a reader is allowed to see, and nothing it shows is cached past the
   page.
@@ -229,6 +232,38 @@ records are certainly waiting: nothing has run it yet, or its merge log has not
 taken them. An input is waiting until the workload has stepped through it, so
 for one with several inputs or effects this includes what is merged and not yet
 stepped.
+
+**Machines on a cluster.** Machines lists every machine with an entry in
+`nodes`, and every machine that stopped reporting (see below). Those that need a
+person come first: stopped reporting, then an entry this build cannot read, then
+one that takes no work because it cannot read its drain mark, then draining. The
+rest follow by name. Each row has its state, the programs whose leases name it
+out of how many it takes, its labels and its version. The filter matches names,
+states, labels and versions, and is part of the page's address. A machine's name
+opens its page.
+
+A machine's page shows what its entry says: version, how many programs it takes
+and how many it counts that it holds, which programs it claims, labels, the
+effects it performs, record level and determinism ABI, cores and memory, and a
+hash that changes when the machine reboots. It says whether the machine is
+marked to drain and whether it has read a drain mark. Below are the programs it
+holds, each linking to Programs, and the virtual machines last seen on it.
+
+What a cluster does not show:
+
+- CPU, memory and disk use, the image version and hardware beyond cores and
+  memory are not recorded.
+- There is no history of leases.
+- An entry carries no time. "Last seen" is when this app last read it, so for
+  a machine lost before the app opened there is none.
+- Drain, reboot, power off and revoke are not offered, and nothing is written.
+
+The pages use the look the feed already takes, so they add no connection and no
+polling. When the list cannot be read, the page says why: being read, out of
+date with the time it was read, refused with the grant it needs
+(`cache.read` on `nodes` and `drains`), or failed. If the look fails before it
+reaches the machines, the page says the programs could not be read. A machine
+that is not in the list gets a page that says so.
 
 **Why on a cluster.** Why follows any record back with the walk `fx why` does,
 from an address such as `/why?from=/proc/stats@41`. The path is the one `fx why`
@@ -439,14 +474,31 @@ page shows the sample tenant's roles and who reaches what, and its changes
 are previews. `src/access.rs` parses `action:object` grants and answers
 "may this person do X on Y, and if not, which grant is missing".
 
-**Audit (planned, not built).** The control plane's `GET /v1/audit` (cluster
-scope, `audit.view:cluster:*`) and NineLives' own records: intake requests
-and admission's answers, machine requests and `nl-ops` outcomes among them (0014),
-`sys.plugins` requests and admission's answers (0015), and the issuer's Admin
-log. `src/audit.rs` merges them into one timeline,
-filters it, and writes the export: JSON Lines or CSV, each led by a manifest
-of sources, sequence ranges, gaps, who exported it and when, and a SHA-256 of
-the records.
+**Audit.** One timeline of who asked for what, with a text filter, source
+filters, "Refused only", a table of what was read, and two exports: JSON Lines
+or CSV, each led by a manifest. The manifest says who exported it and when,
+the range read from each source, any records that are missing or were left
+out, the sources not read, and a SHA-256 of the records. `src/audit.rs` holds
+the merge, the filter and the export.
+
+On a cluster the desktop app reads one source: the requests on `sys.intake`
+and admission's answers. It reads them when the page opens and on "Read
+again", on a connection of its own, and takes the last 2,048 records there. The
+copies of rules and revocations that nodes put there are not listed, unless
+admission refused one. Each row links to Why. The exporter's name is the `sub` claim of the token, or "not
+known" when the token has none. The manifest tells two things apart:
+
+- **Missing** records were trimmed before the read, so Felix no longer has
+  them.
+- Records **not read** are older than the 2,048 limit. Felix still has them.
+
+An answer that may lie before the part of admission's output that was read
+shows as "not known", never as "waiting".
+
+Not built yet: the control plane's `GET /v1/audit` (cluster scope,
+`audit.view:cluster:*`), machine requests and what `nl-ops` did (0014),
+`sys.plugins` requests and their answers (0015), and the issuer's Admin log.
+The page and every export say these were not read. The sample shows all five.
 
 **Views.** A table's filters, columns, sort and the tree's grouping are kept
 in the page's address (`?view=` with the filter terms), so a view is a link.
@@ -455,7 +507,11 @@ in the page's address (`?view=` with the filter terms), so a view is a link.
 through `src/page.rs`. The web build calls the browser's interfaces, because
 the content security policy a host sends with it
 ([`csp.txt`](../../tools/mission-control/csp.txt), 0020) lets no string run as
-code. The desktop and mobile builds use a script in the system's web view.
+code. The desktop and mobile builds use a script in the system's web view for
+the keys. They write the export themselves, to a new file in the person's
+Downloads folder, or in the home directory when there is none, that only the
+person may read, and the page says where it is. The web view could not: the
+window opens no address but the app's own, and a download has another.
 
 **Builds.** `--features web` (the default), `desktop` or `mobile`, built with
 `dx`. Keys: `[` and `]` step the moment, `L` returns to live, `Ctrl K`
@@ -502,7 +558,8 @@ until the reader can check who may read a file there.
 - I8. One tenant at a time: switching tenants drops every record and token of
   the previous tenant before the new tenant's are shown.
 - I9. An audit export holds only records the person read, in sequence order
-  per source, and its manifest names every gap; a CSV cell never starts with
+  per source, and its manifest names every gap, everything a read limit left
+  out and every source not read; a CSV cell never starts with
   `=`, `+`, `-`, `@`, a tab or a carriage return unescaped.
 - I10. A bulk action is one request per selected object, each with its own
   admission verdict shown before sending; machine operations in one bulk
@@ -541,8 +598,16 @@ until the reader can check who may read a file there.
   refresh; mission control re-reads the token's permissions after each
   refresh, so a control greys out within one token lifetime. Until then a
   request is refused by Felix, which is the check that counts.
-- **Audit records were trimmed before they were read.** The export's manifest
-  names the missing range; the export is never presented as complete.
+- **Audit records were trimmed before they were read.** The page and the
+  export's manifest name the missing range; the export is never presented as
+  complete.
+- **There are more requests than the Audit page reads.** The page and the
+  manifest say older ones exist and were not read, apart from any that were
+  trimmed.
+- **The Audit page cannot read the requests.** It says why, or names the grant
+  the token lacks, and shows no records and no export. A broker that just came
+  up may not know the stream yet: that is an error too, never an empty audit.
+  "Read again" tries again.
 - **The answer to a start is lost, or does not come in 30 seconds.** The page
   says that the request may have arrived, or that it stands and may still be
   accepted, and to look under Activity before trying again. It is never sent again by
@@ -653,13 +718,21 @@ not cover yet:
   cases; `node.view:*` does not reach cluster scope; a missing grant is named.
 - I8: a unit test on the session: switching tenants clears the previous
   tenant's state.
-- I9: unit tests in `src/audit.rs`: merge order, gap detection, the manifest
-  hash, and CSV escaping of `=`, `+`, `-`, `@`, tab, carriage return, quotes
-  and newlines.
+- I9: unit tests in `src/audit.rs`: merge order, gap detection with offsets
+  from 0, the manifest for a partial read and for sources not read, the hash,
+  and CSV escaping of `=`, `+`, `-`, `@`, tab, carriage return, quotes and
+  newlines. `src/auditing.rs` tests how a read becomes entries. The reader's
+  `requests` tests cover a window smaller than the stream, a trimmed, empty or
+  missing stream, and an answer outside what was read.
 - I10: unit tests on the bulk plan: one request per row, one set id for
   machine operations, a set refused when together it breaks quorum.
 - I11: a round-trip test on the view encoding.
-- The node page: unit tests in `src/nodeops.rs`. A reboot names the machine,
+- Machines on a cluster: tests in `src/follow/tests.rs` turn a look into the
+  pages' machines (draining, an entry that cannot be read, a lost machine and
+  its leases). Tests in `src/pages/machines/found.rs` hold the order, the counts
+  and the filter, and in `src/pages/node/found.rs` what a machine's page lists.
+  The page script opens both pages in every `?state=`.
+- The sample's node page: unit tests in `src/nodeops.rs`. A reboot names the machine,
   its boot, a deadline and the request id; a lost machine cannot be rebooted
   but can be drained; drains are marks in `drains`; an undrain needs a mark;
   the issuer's commands name the node.

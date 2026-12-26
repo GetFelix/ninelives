@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use super::controller::{Controller, DECISIONS, NotTaken, Read, Settings, To, UPLOAD_MS};
+use super::shown::{self, Shown};
 use super::*;
 use crate::links::{Request, What};
 use crate::parts::count;
@@ -136,7 +137,16 @@ fn an_image_from_its_upload_to_its_end() {
     assert_eq!(l.finish("ben", key, &debian)["word"], "not_theirs");
     assert_eq!(l.finish("ann", key, &entry("x", 2, 1))["word"], "changed");
     assert_eq!(l.finish("ann", "public_other", &debian)["word"], "no_image");
+    let shown = |l: &Log| {
+        let raw = l.view["image/public/debian-13.1"].to_string();
+        Shown::read(raw.as_bytes()).unwrap()
+    };
+    let at = shown(&l);
+    assert_eq!((at.id, at.owner.as_str()), (debian.id, "ann"));
+    assert_eq!(at.bytes, 350 * (MIB + 16));
+    assert_eq!(at.state, shown::State::Uploading("up-1".to_owned()));
     let done = l.finish("ann", key, &debian);
+    assert_eq!(shown(&l).state, shown::State::Uploaded);
     assert_eq!(
         done,
         json!({"format": 1, "request": 906, "image": "public/debian-13.1", "outcome": "uploaded"})

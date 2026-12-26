@@ -94,6 +94,7 @@ pub(crate) const ACTIONS: &[Action] = &[
     in_namespace("image.delete", "image", "images", '_'),
     action("node.reboot", "machine", "machines"),
     action("node.poweroff", "machine", "machines"),
+    action("node.forget", "machine", "machines"),
     action("node.view", "machine", "machines"),
     action("library.offer", "library entry", "library entries"),
     action("app.start", "app", "apps"),
@@ -101,6 +102,7 @@ pub(crate) const ACTIONS: &[Action] = &[
     action("app.update", "app", "apps"),
     action("alert.set", "alert rule", "alert rules"),
     action("alert.delete", "alert rule", "alert rules"),
+    action("quota.set", "quota", "quotas"),
     in_namespace("workload.run", "program", "programs", '.'),
 ];
 

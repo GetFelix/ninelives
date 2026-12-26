@@ -1,5 +1,6 @@
 //! Requests to reboot or power off a machine, which `nl-ops` on that machine
-//! acts on (0014, 0031).
+//! acts on (0014, 0031), and to forget one that never comes back, which
+//! `nl-vm-placement` acts on.
 
 use felixd_core::admission::{Allowed, Asked, Change, Refusal};
 use nl_ops::check::MAX_AHEAD_S;
@@ -10,6 +11,12 @@ use crate::invalid;
 
 /// How long after a request's deadline its machine may take to be back.
 const BACK_S: u64 = 600;
+
+/// When a machine that holds this is back, or has had its time.
+fn back_by(held: &serde_json::Value) -> u64 {
+    let deadline = held.get("deadline").and_then(|d| d.as_u64());
+    deadline.unwrap_or(u64::MAX).saturating_add(BACK_S)
+}
 
 /// `{"boot": "<the boot it is for>", "deadline": <Unix seconds>}`.
 ///
@@ -46,8 +53,7 @@ pub(crate) fn stop(asked: &Asked) -> Result<Allowed, Refusal> {
     }
     let machines = asked.resources.get("node").into_iter().flatten();
     for (other, held) in machines.filter(|(other, _)| *other != key) {
-        let until = held.body.get("deadline").and_then(|d| d.as_u64());
-        let until = until.unwrap_or(u64::MAX).saturating_add(BACK_S);
+        let until = back_by(&held.body);
         if now < until {
             return Err(Refusal::new(
                 "one_at_a_time",
@@ -62,4 +68,24 @@ pub(crate) fn stop(asked: &Asked) -> Result<Allowed, Refusal> {
     let before = before.and_then(|d| d.as_u64()).unwrap_or(0);
     let last = deadline.max(before);
     Ok(Change::Hold(json!({"deadline": last})).into())
+}
+
+/// An empty body. Whether the machine is quiet enough to be gone is
+/// `nl-vm-placement`'s to say, which has heard from it or hasn't.
+pub(crate) fn forget(asked: &Asked) -> Result<Allowed, Refusal> {
+    if !valid_node_id(&asked.request.key) {
+        return Err(Refusal::new("invalid_key", "that isn't a machine's id"));
+    }
+    let body = asked.request.body.as_object();
+    if !body.is_some_and(|body| body.is_empty()) {
+        return Err(invalid("forgetting a machine takes an empty body"));
+    }
+    // What a reboot of it holds stays for its time: nl-vm-placement may yet
+    // refuse this, and a core machine, which it knows nothing of, may be on
+    // its way back.
+    let now = asked.timestamp_micros / 1_000_000;
+    match asked.held() {
+        Some(held) if now >= back_by(&held.body) => Ok(Change::Delete.into()),
+        _ => Ok(Change::Keep.into()),
+    }
 }

@@ -1,7 +1,9 @@
-//! Machines: every machine in the cluster as one dense table, with the
-//! actions 0014 offers on any selection. A bulk action is previewed as one
+//! Machines: every machine in the cluster as one dense table. The sample's
+//! has the actions 0014 offers on any selection, a bulk one previewed as one
 //! request per machine plus admission's verdict on the set (decision 0016,
-//! item 6); nothing is sent in this build.
+//! item 6); nothing is sent in this build. A cluster's is in `found`.
+
+pub(super) mod found;
 
 use dioxus::prelude::*;
 
@@ -9,6 +11,7 @@ use super::PageHead;
 use crate::Route;
 use crate::access::Act;
 use crate::data::{self, Machine};
+use crate::feed::Feed;
 use crate::plan::{self, Op, Verdict};
 use crate::teams::Session;
 use crate::ui::{Panel, Scroll};
@@ -97,6 +100,15 @@ fn act_for(op: Op, id: &str) -> Act {
 
 #[component]
 pub(crate) fn Machines(view: View) -> Element {
+    if use_context::<Feed>().whole {
+        rsx! { Sample { view } }
+    } else {
+        rsx! { found::Machines { view } }
+    }
+}
+
+#[component]
+fn Sample(view: View) -> Element {
     let mut session = use_context::<Signal<Session>>();
     let nav = use_navigator();
     let mut op = use_signal(|| None::<Op>);

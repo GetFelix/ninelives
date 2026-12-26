@@ -15,9 +15,12 @@ use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use nl_storage_local::tries::{MAX_PIECES, Try};
-use nl_storage_local::{ALIGN, Action, Key, Outcome, Record, Step, StepError, Store, VolumeId};
+use nl_storage_local::{
+    ALIGN, Action, Beside, Key, Outcome, Record, Step, StepError, Store, VolumeId,
+};
 
 const MIB: u64 = 1 << 20;
 
@@ -1369,4 +1372,179 @@ fn one_bad_volume_does_not_hide_the_other_tries() {
         .unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].volumes, [(id("c0"), MAX_PIECES)]);
+}
+
+/// Two services that promise from one partition: the store holds itself to
+/// what the other leaves, and says what it has promised itself.
+#[test]
+fn the_room_of_a_partition_that_another_service_promises_from_too() {
+    let dir = TempDir::new();
+    let mut store = Store::open(&dir.0, 20 * MIB).unwrap();
+    store.step(&step("d0", 1, 1, create(4 * MIB))).unwrap();
+    let other = Arc::new(Mutex::new((None, 0)));
+    let seen = other.clone();
+    let beside = Beside::new(move |promised| {
+        let mut other = seen.lock().unwrap();
+        other.1 = promised;
+        Ok(other.0)
+    });
+    store.share(beside).unwrap();
+    assert_eq!(other.lock().unwrap().1, 4 * MIB);
+    // What the other has promised isn't known yet, so nothing new is.
+    assert_eq!(store.capacity().unwrap(), 4 * MIB);
+    assert!(matches!(
+        store.step(&step("d1", 1, 1, create(4 * MIB))),
+        Err(StepError::NoRoom { free: 0, .. })
+    ));
+    assert_eq!(other.lock().unwrap().1, 4 * MIB);
+
+    other.lock().unwrap().0 = Some(8 * MIB);
+    assert_eq!(store.capacity().unwrap(), 12 * MIB);
+    match store.step(&step("d1", 1, 1, create(12 * MIB))) {
+        Err(StepError::NoRoom { need, free }) => assert_eq!((need, free), (12 * MIB, 8 * MIB)),
+        got => panic!("{got:?}"),
+    }
+    store.step(&step("d1", 1, 1, create(8 * MIB))).unwrap();
+    assert_eq!(other.lock().unwrap().1, 12 * MIB);
+    store.step(&step("d1", 1, 2, Action::Delete)).unwrap();
+    assert_eq!(other.lock().unwrap().1, 4 * MIB);
+}
+
+/// A backup reads a snapshot by its own descriptor, at the length the record
+/// has for it, and nothing that isn't a snapshot of the volume.
+#[test]
+fn a_snapshot_opens_to_read_for_a_backup() {
+    let dir = TempDir::new();
+    let mut store = Store::open(&dir.0, 64 * MIB).unwrap();
+    store.step(&step("d0", 1, 1, create(4 * MIB))).unwrap();
+    write_at(&file(&dir, "d0"), MIB, b"before");
+    store
+        .step(&step("d0", 1, 2, Action::Snapshot { name: id("s1") }))
+        .unwrap();
+    write_at(&file(&dir, "d0"), MIB, b"after!");
+    let (fd, length) = store.open_snapshot(&id("d0"), &id("s1")).unwrap();
+    assert_eq!(length, 4 * MIB);
+    let mut read = vec![0; 6];
+    rustix::io::pread(&fd, &mut read, MIB).unwrap();
+    assert_eq!(read, b"before");
+    // Read-only.
+    assert!(rustix::io::pwrite(&fd, b"x", 0).is_err());
+    assert!(matches!(
+        store.open_snapshot(&id("d0"), &id("s2")),
+        Err(StepError::NoSnapshot)
+    ));
+    assert!(matches!(
+        store.open_snapshot(&id("d1"), &id("s1")),
+        Err(StepError::Missing)
+    ));
+    store
+        .step(&step("d0", 1, 3, Action::DeleteSnapshot { name: id("s1") }))
+        .unwrap();
+    assert!(matches!(
+        store.open_snapshot(&id("d0"), &id("s1")),
+        Err(StepError::NoSnapshot)
+    ));
+}
+
+/// A volume made from a backup: the restore writes a file out of the
+/// store's sight, and only that file, at the asked length, becomes the
+/// volume. Without it nothing is made; with a volume already there no file
+/// is begun; and one left by a stop is gone at the next start.
+#[test]
+fn a_restored_file_becomes_the_volume() {
+    let dir = TempDir::new();
+    let mut store = Store::open(&dir.0, 64 * MIB).unwrap();
+    let restored = |length| Action::CreateRestored {
+        length,
+        owner: Some(id("web-1")),
+    };
+    // No restore wrote one: refused, nothing made.
+    assert!(matches!(
+        store.step(&step("r0", 1, 1, restored(4 * MIB))),
+        Err(StepError::Mismatch(_))
+    ));
+    assert!(!file(&dir, "r0").exists());
+
+    let fd = store.restore_target(&id("r0"), 4 * MIB).unwrap();
+    let staged = dir.0.join("volumes").join(".r0.restore");
+    assert_eq!(fs::metadata(&staged).unwrap().len(), 4 * MIB);
+    std::os::unix::fs::FileExt::write_at(&fs::File::from(fd), b"from the backup", MIB).unwrap();
+    // Another length than the file's: refused, the file kept for the right one.
+    assert!(matches!(
+        store.step(&step("r0", 1, 2, restored(8 * MIB))),
+        Err(StepError::Mismatch(_))
+    ));
+    assert!(staged.exists());
+    assert_eq!(
+        store.step(&step("r0", 1, 3, restored(4 * MIB))).unwrap(),
+        Outcome::Applied
+    );
+    assert!(!staged.exists());
+    let bytes = fs::read(file(&dir, "r0")).unwrap();
+    assert_eq!(&bytes[MIB as usize..MIB as usize + 15], b"from the backup");
+    assert_eq!(record(&dir, "r0").length, 4 * MIB);
+    // The same step again is replayed, and the volume is not begun again.
+    assert_eq!(
+        store.step(&step("r0", 1, 3, restored(4 * MIB))).unwrap(),
+        Outcome::Replayed
+    );
+    assert!(matches!(
+        store.restore_target(&id("r0"), 4 * MIB),
+        Err(StepError::Exists { .. })
+    ));
+    // Too long for the room: no file begun.
+    assert!(matches!(
+        store.restore_target(&id("r1"), 128 * MIB),
+        Err(StepError::BadLength | StepError::NoRoom { .. })
+    ));
+    assert!(!dir.0.join("volumes").join(".r1.restore").exists());
+
+    // A restore under way when the program stopped: gone at the next start.
+    drop(store.restore_target(&id("r2"), 4 * MIB).unwrap());
+    drop(store);
+    let mut store = Store::open(&dir.0, 64 * MIB).unwrap();
+    assert!(!dir.0.join("volumes").join(".r2.restore").exists());
+    assert!(matches!(
+        store.step(&step("r2", 1, 1, restored(4 * MIB))),
+        Err(StepError::Mismatch(_))
+    ));
+    // Given up: the file goes.
+    drop(store.restore_target(&id("r3"), 4 * MIB).unwrap());
+    store.abandon_restore(&id("r3")).unwrap();
+    assert!(!dir.0.join("volumes").join(".r3.restore").exists());
+}
+
+/// A restore can write for hours, so its volume's length is promised from the
+/// start, once, and given back when it is given up.
+#[test]
+fn a_restore_is_promised_its_room() {
+    let dir = TempDir::new();
+    let mut store = Store::open(&dir.0, 64 * MIB).unwrap();
+    let owner = || Some(id("web-1"));
+    let other = Action::Create {
+        length: 40 * MIB,
+        owner: id("web-2"),
+    };
+    drop(store.restore_target(&id("r0"), 40 * MIB).unwrap());
+    assert_eq!(store.facts().unwrap().allocated, 40 * MIB);
+    assert!(matches!(
+        store.step(&step("d0", 1, 1, other.clone())),
+        Err(StepError::NoRoom { .. })
+    ));
+    assert!(matches!(
+        store.restore_target(&id("r1"), 40 * MIB),
+        Err(StepError::NoRoom { .. })
+    ));
+    // Begun again, and then the volume: neither is counted twice.
+    drop(store.restore_target(&id("r0"), 40 * MIB).unwrap());
+    let made = Action::CreateRestored {
+        length: 40 * MIB,
+        owner: owner(),
+    };
+    store.step(&step("r0", 1, 1, made)).unwrap();
+    assert_eq!(store.facts().unwrap().allocated, 40 * MIB);
+
+    drop(store.restore_target(&id("r2"), 20 * MIB).unwrap());
+    store.abandon_restore(&id("r2")).unwrap();
+    assert_eq!(store.facts().unwrap().allocated, 40 * MIB);
 }

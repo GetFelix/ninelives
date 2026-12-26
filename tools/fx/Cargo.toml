@@ -44,10 +44,16 @@ postcard = { version = "1.1.3", default-features = false, features = ["use-std"]
 # (names.md). ninelives-reader reads its tree. Natively it is plain Rust over
 # serde_json; its Wasm bindings are for wasm32 only.
 nl-names = { path = "../../system/names" }
+# What a quota is, from the crate that the controllers read it with.
+nl-quota = { path = "../../plugins/quota" }
 # `fx vm import` (docs/components/vm-import.md): the backup's reader and its
 # report. vzdump compresses with zstd or gzip, so both are read, in Rust with
 # no C library.
 nl-vm-import = { path = "../../plugins/vm-import" }
+# `fx image` (docs/components/vm-images.md): reading a qcow2, the requests and
+# records, and sending an image by signed links.
+nl-vm-images = { path = "../../plugins/vm-images", features = ["library"] }
+nl-vm-backup = { path = "../../plugins/vm-backup", features = ["upload"] }
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 ruzstd = { version = "0.9.1", default-features = false, features = ["std", "hash"] }
 # For `fx bind`'s one publish. The version ninelives-reader uses.
@@ -64,6 +70,11 @@ tokio = { version = "1.54.2", default-features = false, features = ["rt", "time"
 ninelives-reader = { path = "../reader", features = ["testing"] }
 # Tests that wait for Felix run on a paused clock.
 tokio = { version = "1.54.2", default-features = false, features = ["test-util"] }
+
+# The bucket that image tests send to.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+nl-vm-backup = { path = "../../plugins/vm-backup", features = ["standin"] }
+nl-links = { path = "../../system/links" }
 
 [lints]
 workspace = true

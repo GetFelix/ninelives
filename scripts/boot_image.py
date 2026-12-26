@@ -436,7 +436,8 @@ def failures(log: str) -> list[tuple[str, str]]:
 KASLR_ON = re.compile(r"\bKASLR enabled\s*$")
 # What both architectures' panic notifiers print (dump_kernel_offset in
 # arch/x86/kernel/setup.c and arch/arm64/kernel/setup.c): the distance the
-# image was moved from its link address, or "disabled" when it was not moved.
+# image was moved from its link address, or "disabled" with KASLR off. 0x0 with
+# KASLR on is one of its slots: the image was moved to where it was linked.
 # x86_64 adds the relocation range after it. The two corrupted boots each end
 # in dm-verity's panic, so each prints one, and K12 wants them to differ.
 KERNEL_OFFSET = re.compile(r"\bKernel Offset: (?:(0x[0-9a-f]+) from 0x[0-9a-f]+\b|(disabled)\s*$)")
@@ -459,7 +460,7 @@ def offset_errors(log: str, arch: str | None, other: str | None = None) -> list[
         return ["the panic never printed the kernel offset (K12)"]
     if len(found) > 1:
         return [f"the kernel printed {len(found)} offsets; one panic prints one (K12)"]
-    if found[0] == "disabled" or int(found[0], 16) == 0:
+    if found[0] == "disabled":
         return ["the panic says the kernel was not moved: KASLR is off (K12)"]
     theirs = [o for o in kernel_offsets(other) if o != "disabled"] if other is not None else []
     if len(theirs) == 1 and int(theirs[0], 16) == int(found[0], 16):

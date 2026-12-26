@@ -40,6 +40,8 @@ pub enum Action {
     Reconfigure(VmAsk),
     Start,
     Stop(StopAsk),
+    /// Off by the ask's way, then on again with the newest spec.
+    Restart(StopAsk),
     Delete(Volumes),
     VolumeCreate(VolumeAsk),
     /// Grow to this many GiB.
@@ -82,11 +84,12 @@ impl Of {
 }
 
 /// The request types this controller acts on.
-pub const TYPES: [&str; 13] = [
+pub const TYPES: [&str; 14] = [
     "ninelives:vm/create@1",
     "ninelives:vm/reconfigure@1",
     "ninelives:vm/start@1",
     "ninelives:vm/stop@1",
+    "ninelives:vm/restart@1",
     "ninelives:vm/delete@1",
     "ninelives:volume/create@1",
     "ninelives:volume/grow@1",
@@ -113,6 +116,7 @@ pub fn action(kind: &str, body: &serde_json::Value) -> Option<Result<Action, Bod
         "ninelives:vm/reconfigure@1" => body::reconfigure(body).map(Action::Reconfigure),
         "ninelives:vm/start@1" => body::start(body).map(|_| Action::Start),
         "ninelives:vm/stop@1" => body::stop(body).map(Action::Stop),
+        "ninelives:vm/restart@1" => body::stop(body).map(Action::Restart),
         "ninelives:vm/delete@1" => body::delete(body).map(|d| Action::Delete(d.volumes)),
         "ninelives:volume/create@1" => body::volume(body).map(Action::VolumeCreate),
         "ninelives:volume/grow@1" => body::grow(body).map(|g| Action::VolumeGrow(g.size_gib)),
@@ -783,6 +787,10 @@ struct Vm {
     /// static one in cloud-init.
     #[serde(default)]
     leases: BTreeMap<u8, ([u8; 6], Ipv4Addr)>,
+    /// How many restarts were asked for. Its entry says so once it is written
+    /// with every disk there, so a restart after an attach takes the new disk.
+    #[serde(default)]
+    restarts: u64,
 }
 
 impl Vm {
@@ -1287,6 +1295,17 @@ impl Placement {
                 }
                 Ok(Outcome::Changed)
             }
+            Action::Restart(ask) => {
+                // One more than the entry the driver started it from: it is
+                // stopped by the ask's way and started again, with what a
+                // reconfigure changed since. A VM that is off is started.
+                if let Some(vm) = self.vm_mut(step, &name) {
+                    vm.on = true;
+                    vm.stop = Some(ask);
+                    vm.restarts = vm.restarts.saturating_add(1);
+                }
+                Ok(Outcome::Changed)
+            }
             Action::Delete(volumes) => {
                 let needed = self.needed(&name).filter(|_| volumes == Volumes::Delete);
                 match needed {
@@ -1661,6 +1680,7 @@ impl Placement {
             stop: None,
             says: None,
             leases: BTreeMap::new(),
+            restarts: 0,
             ask,
         };
         let next_mac = self.cards(&mut vm, &[], &vlans);
@@ -2712,18 +2732,22 @@ fn vm_entry(
         map.insert("cloud_init".to_owned(), told);
     }
     let mut entry = json!({"format": 1, "power": power(vm.on), "spec": spec});
-    set_stop(&mut entry, vm.on, vm.stop);
+    if let (true, Some(map)) = (vm.restarts > 0, entry.as_object_mut()) {
+        map.insert("restarts".to_owned(), vm.restarts.into());
+    }
+    set_stop(&mut entry, vm.stop);
     Ok(entry.to_string())
 }
 
-/// The stop's way and time beside an off power, only when it asked for one
-/// (vm-qemu's reconcile): an ordinary stop's entry stays as every driver
-/// reads it.
-fn set_stop(entry: &mut serde_json::Value, on: bool, stop: Option<StopAsk>) {
+/// The stop's way and time, only when it asked for one (vm-qemu's
+/// reconcile): beside an off power, or beside an on one after a restart, which
+/// is the one time that a VM wanted on has a stop. An ordinary stop's entry
+/// stays as every driver reads it.
+fn set_stop(entry: &mut serde_json::Value, stop: Option<StopAsk>) {
     let Some(map) = entry.as_object_mut() else {
         return;
     };
-    match stop.filter(|s| !on && s.told()) {
+    match stop.filter(|s| s.told()) {
         Some(s) => {
             // Written out here: the ask is in the state too, whose snapshots
             // have no names, so serde must write each of its fields there.
@@ -2751,7 +2775,7 @@ fn with_power(entry: &str, on: bool, stop: Option<StopAsk>) -> Option<String> {
     entry
         .as_object_mut()?
         .insert("power".to_owned(), json!(power(on)));
-    set_stop(&mut entry, on, stop);
+    set_stop(&mut entry, stop);
     Some(entry.to_string())
 }
 

@@ -1613,6 +1613,61 @@ fn firmware_buses_and_a_create_left_off() {
     );
 }
 
+/// `vm/restart@1`: the entry counts the restarts, with the restart's own way
+/// beside it. One asked while a new disk is on its way is written once the disk
+/// is there, so the restart takes it. A VM that is off is started.
+#[test]
+fn a_restart_is_counted_in_the_entry() {
+    let mut p = a_running_vm();
+    let entry = |out: &[Output]| -> Option<serde_json::Value> {
+        desired(out)
+            .into_iter()
+            .find(|(k, _)| *k == "vm-qemu.vm.web-1")
+            .and_then(|(_, v)| v)
+    };
+    let restart =
+        |offset, how: serde_json::Value| decision(offset, "web-1", "ninelives:vm/restart@1", how);
+    let out = p.step(restart(0x20, json!({"how": "clean"})));
+    assert_eq!(answers(&out)[0].outcome, Outcome::Changed);
+    let e = entry(&out).unwrap();
+    assert_eq!(
+        (&e["power"], &e["restarts"], e.get("stop")),
+        (&json!("on"), &json!(1), None)
+    );
+    let e = entry(&p.step(restart(0x21, json!({"how": "forced"})))).unwrap();
+    assert_eq!(
+        (&e["restarts"], &e["stop"]),
+        (&json!(2), &json!({"how": "forced"}))
+    );
+    // A start clears the way, and keeps the count.
+    let e = entry(&p.step(decision(0x22, "web-1", "ninelives:vm/start@1", json!({})))).unwrap();
+    assert_eq!((&e["restarts"], e.get("stop")), (&json!(2), None));
+    // A new disk, then a restart: nothing that says restart until it is there.
+    let disks = json!([{"volume": "web-1-disk0", "boot": true}, {"size_gib": 5}]);
+    p.step(vm(0x23, "web-1", "ninelives:vm/reconfigure@1", 2048, disks));
+    let out = p.step(restart(0x24, json!({"how": "clean", "within_s": 60})));
+    if let Some(e) = entry(&out) {
+        assert_eq!(e["restarts"], json!(2), "{e}");
+    }
+    let e = entry(&p.step(volume("pve-2", "v23-d1", Some(5 << 30), "web-1"))).unwrap();
+    assert_eq!(e["restarts"], json!(3));
+    assert_eq!(e["stop"], json!({"how": "clean", "within_s": 60}));
+    assert_eq!(e["spec"]["disks"].as_array().unwrap().len(), 2);
+    // Off, then restarted: on again.
+    let off = p.step(decision(
+        0x25,
+        "web-1",
+        "ninelives:vm/stop@1",
+        json!({"how": "clean"}),
+    ));
+    assert_eq!(power(&off), [("vm-qemu.vm.web-1", json!("off"))]);
+    let e = entry(&p.step(restart(0x26, json!({"how": "clean"})))).unwrap();
+    assert_eq!((&e["power"], &e["restarts"]), (&json!("on"), &json!(4)));
+    // Its body is a stop's.
+    let bad = action("ninelives:vm/restart@1", &json!({"how": "gently"})).unwrap();
+    assert!(bad.is_err());
+}
+
 /// vm-placement.md, "A machine gone for good": only a quiet machine can be
 /// forgotten. Then its VMs and volumes go at once, a delete that waited for its
 /// drivers ends, nothing is written to them again, and the names are free.

@@ -21,7 +21,8 @@ use rustix::time::{ClockId, clock_gettime};
 
 use crate::names::{Mac, Network, guest_port};
 use crate::rtnl::{
-    self, NLMSG_DONE, NLMSG_ERROR, NTF_STICKY, NUD_NOARP, ParseError, PortFlags, Raw, Reply,
+    self, NLMSG_DONE, NLMSG_ERROR, NTF_STICKY, NUD_NOARP, ParseError, PortFlags, RTM_NEWLINK, Raw,
+    Reply,
 };
 use crate::sys;
 use tunnel::Tunnel;
@@ -188,6 +189,24 @@ impl Netlink {
             max_learned,
             tunnel: None,
         })
+    }
+
+    /// The machine's network cards, by name.
+    pub fn cards(&mut self) -> Result<Vec<String>, Error> {
+        let mut cards: Vec<String> = self
+            .rt
+            .request("list the links", rtnl::dump_links)?
+            .iter()
+            .filter(|(kind, _)| *kind == RTM_NEWLINK)
+            .filter_map(|(_, body)| rtnl::card(body))
+            .collect();
+        cards.sort();
+        Ok(cards)
+    }
+
+    /// The NIC that VLANs go out on from now on, as [`Netlink::open`] takes it.
+    pub fn set_uplink(&mut self, uplink: &str) {
+        self.uplink = Some(uplink.to_owned());
     }
 
     /// Bridges with no uplink, for tests on a kernel without 802.1Q, here

@@ -171,6 +171,7 @@ fn every_type_needs_its_own_grant() {
         ("vm/reconfigure", "db", vm()),
         ("vm/start", "db", json!({})),
         ("vm/stop", "db", json!({"how": "clean"})),
+        ("vm/restart", "db", json!({"how": "clean"})),
         ("vm/delete", "db", json!({"volumes": "keep"})),
         ("volume/create", "pgdata", json!({"size_gib": 20})),
         ("volume/grow", "pgdata", json!({"size_gib": 40})),
@@ -1140,4 +1141,22 @@ fn an_entry_that_ships_is_started() {
     assert_eq!(ids(&started)[1], ("boiler-alert", "running".to_owned()));
     let spec = started[1].accepted().unwrap();
     assert_eq!(spec.owner.as_deref(), Some(ANA));
+}
+
+/// A restart is a stop and then a start: it takes both rights on the VM, and
+/// a stop's body.
+#[test]
+fn a_restart_takes_the_right_to_stop_and_to_start() {
+    let clean = || json!({"how": "clean"});
+    let mut stops = Admission::new(&[(ANA, &["vm.stop=web-.*"])]);
+    assert_eq!(stops.ask(ANA, "vm/restart", "web-1", clean()), "no_grant");
+    let mut starts = Admission::new(&[(ANA, &["vm.start=web-.*"])]);
+    assert_eq!(starts.ask(ANA, "vm/restart", "web-1", clean()), "no_grant");
+    let mut both = Admission::new(&[(ANA, &["vm.stop=web-.*", "vm.start=web-1"])]);
+    assert_eq!(both.ask(ANA, "vm/restart", "web-1", clean()), "ok");
+    assert_eq!(both.ask(ANA, "vm/restart", "web-2", clean()), "no_grant");
+    let forced = json!({"how": "forced", "within_s": 30});
+    assert_eq!(both.ask(ANA, "vm/restart", "web-1", forced), "ok");
+    let long = json!({"how": "clean", "within_s": 3601});
+    assert_eq!(both.ask(ANA, "vm/restart", "web-1", long), "invalid_body");
 }

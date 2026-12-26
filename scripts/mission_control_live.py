@@ -390,8 +390,8 @@ def check(a, stack, work, processes):
     shot("2c-run", "run", "Run")
     shot("2d-cluster", "cluster", "Cluster")
     shot("2e-machines", "machines", "Machines")
-    # The first machine of the list.
-    shot("2f-machine", (545, 330))
+    # The name of the first machine of the list.
+    shot("2f-machine", (447, 329), "node-1")
     shot("2g-audit", "audit", "Audit")
 
     start_entries(a, stack, env, work, admin, follow, processes)

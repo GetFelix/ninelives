@@ -219,7 +219,7 @@ fn net_bridge_holds_a_capability_but_needs_the_data_partition() {
          kind = \"long-running\"\nexec = [\"/usr/lib/ninelives/nl-net-bridge\"]\n\
          uid = 1301\ngid = 1301\nambient = [\"CAP_NET_ADMIN\"]\n\
          seccomp = \"/usr/lib/ninelives/seccomp/net-bridge.bpf\"\n\
-         landlock = {{ write = [\"/run/ninelives/net-bridge\"] }}\nstop_timeout_s = 10\n\
+         landlock = {{ execute = [\"/usr\"], write = [\"/run/ninelives/net-bridge\"] }}\nstop_timeout_s = 10\n\
          cgroup = {{ cpu_weight = 100, memory_min = \"0\", memory_low = \"0\", memory_max = \"64M\", \
          io_weight = 100, pids_max = 8 }}\n",
         crate::config::tests::guest_config()

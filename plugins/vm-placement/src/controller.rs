@@ -18,7 +18,7 @@ use sha2::{Digest as _, Sha256};
 use crate::body::vm_name_ok;
 use crate::pick::Machine;
 use crate::placement::{
-    Answer, Cause, Image, Input, NetAddr, NicOut, Of, Outcome, Output, Placement, where_key,
+    Answer, Cause, FORGET, Image, Input, NetAddr, NicOut, Of, Outcome, Output, Placement, where_key,
 };
 use crate::read::{self, Facts};
 
@@ -131,6 +131,11 @@ pub struct Controller {
     placement: Placement,
     /// The drivers that said what their machine has, by machine and plugin.
     drivers: BTreeMap<String, BTreeMap<String, Driver>>,
+    /// The drivers of machines that are gone for good. Nothing they say counts
+    /// again: a machine that comes back under its name is another one, with
+    /// another incarnation and so other drivers.
+    #[serde(default)]
+    forgotten: BTreeSet<String>,
 }
 
 #[derive(Deserialize)]
@@ -232,6 +237,28 @@ impl Controller {
         let (Some(name), Some(by)) = (decision.key, decision.requester) else {
             return Err(NotTaken::Unreadable("a request without a key or who asked"));
         };
+        if kind == FORGET {
+            let host = name.clone();
+            let out = self.placement.step(Input::Decision {
+                cause: Cause {
+                    stream: read.stream.to_owned(),
+                    offset: read.offset,
+                    request: decision.request,
+                },
+                by,
+                of: Of::Machine,
+                name,
+                action,
+            });
+            let forgotten = out.iter().any(|o| {
+                matches!(o, Output::Answer(a) if matches!(a.outcome, Outcome::Forgotten { .. }))
+            });
+            if forgotten && let Some(drivers) = self.drivers.remove(&host) {
+                self.forgotten
+                    .extend(drivers.into_values().map(|d| d.principal));
+            }
+            return Ok(out);
+        }
         Ok(self.placement.step(Input::Decision {
             cause: Cause {
                 stream: read.stream.to_owned(),
@@ -354,6 +381,9 @@ impl Controller {
         let publisher = read
             .publisher
             .ok_or(NotTaken::Unreadable("nobody knows who published it"))?;
+        if self.forgotten.contains(publisher) {
+            return Err(NotTaken::Unreadable("its machine is gone for good"));
+        }
         let known = |c: &Self| {
             let driver = c.drivers.get(&event.host).and_then(|d| d.get(plugin));
             driver.is_some_and(|d| d.principal == publisher)
@@ -511,6 +541,7 @@ fn answer(a: &Answer) -> Vec<u8> {
         Of::Vm => "vm",
         Of::Volume => "volume",
         Of::Copy => "copy",
+        Of::Machine => "machine",
     };
     said.insert(of.to_owned(), a.name.as_str().into());
     let mut on = |host: &str| said.insert("host".to_owned(), host.into());
@@ -536,6 +567,11 @@ fn answer(a: &Answer) -> Vec<u8> {
         }
         Outcome::Deleting => "deleting",
         Outcome::Deleted => "deleted",
+        Outcome::Forgotten { vms, volumes } => {
+            said.insert("vms".to_owned(), json!(vms));
+            said.insert("volumes".to_owned(), json!(volumes));
+            "forgotten"
+        }
         Outcome::Refused(why) => {
             said.insert("word".to_owned(), why.word().into());
             said.insert("reason".to_owned(), why.to_string().into());

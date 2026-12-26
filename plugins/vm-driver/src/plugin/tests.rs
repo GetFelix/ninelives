@@ -44,6 +44,7 @@ fn seen(qemu: Qemu) -> Seen {
         crashes: 0,
         disks_open: Some(3),
         spec: None,
+        restarted: Some(0),
         stands: false,
         by_guest: false,
         full: false,
@@ -530,4 +531,33 @@ fn a_guest_off_by_itself_waits_for_a_newer_entry() {
         decide(VM, set(3, "on").as_ref(), &crashed, &State::Held, 3, true).1,
         Next::Settled
     );
+}
+
+/// A restart asked for in the entry stops the QEMU that runs from an entry with
+/// fewer; one whose entry the host doesn't know is left running.
+#[test]
+fn a_restart_is_a_power_down_first() {
+    let held = State::Held;
+    let mut value: serde_json::Value = serde_json::from_slice(&spec_json("on", 1)).unwrap();
+    value["restarts"] = 1.into();
+    let asked = Some(desired::Desired::Set {
+        version: 4,
+        value: value.to_string().into_bytes(),
+    });
+    let running = seen(Qemu::Running { version: 3 });
+    assert_eq!(
+        decide(VM, asked.as_ref(), &running, &held, 3, true).1,
+        Next::Step("power-down".to_owned())
+    );
+    for restarted in [Some(1), None] {
+        let seen = Seen {
+            restarted,
+            ..running.clone()
+        };
+        assert_eq!(
+            decide(VM, asked.as_ref(), &seen, &held, 3, true).1,
+            Next::Settled,
+            "{restarted:?}"
+        );
+    }
 }

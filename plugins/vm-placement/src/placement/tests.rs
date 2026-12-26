@@ -1581,3 +1581,143 @@ fn firmware_buses_and_a_create_left_off() {
             .is_err()
     );
 }
+
+/// `vm/restart@1`: the entry counts the restarts, with the restart's own way
+/// beside it. One asked while a new disk is on its way is written once the disk
+/// is there, so the restart takes it. A VM that is off is started.
+#[test]
+fn a_restart_is_counted_in_the_entry() {
+    let mut p = a_running_vm();
+    let entry = |out: &[Output]| -> Option<serde_json::Value> {
+        desired(out)
+            .into_iter()
+            .find(|(k, _)| *k == "vm-qemu.vm.web-1")
+            .and_then(|(_, v)| v)
+    };
+    let restart =
+        |offset, how: serde_json::Value| decision(offset, "web-1", "ninelives:vm/restart@1", how);
+    let out = p.step(restart(0x20, json!({"how": "clean"})));
+    assert_eq!(answers(&out)[0].outcome, Outcome::Changed);
+    let e = entry(&out).unwrap();
+    assert_eq!(
+        (&e["power"], &e["restarts"], e.get("stop")),
+        (&json!("on"), &json!(1), None)
+    );
+    let e = entry(&p.step(restart(0x21, json!({"how": "forced"})))).unwrap();
+    assert_eq!(
+        (&e["restarts"], &e["stop"]),
+        (&json!(2), &json!({"how": "forced"}))
+    );
+    // A start clears the way, and keeps the count.
+    let e = entry(&p.step(decision(0x22, "web-1", "ninelives:vm/start@1", json!({})))).unwrap();
+    assert_eq!((&e["restarts"], e.get("stop")), (&json!(2), None));
+    // A new disk, then a restart: nothing that says restart until it is there.
+    let disks = json!([{"volume": "web-1-disk0", "boot": true}, {"size_gib": 5}]);
+    p.step(vm(0x23, "web-1", "ninelives:vm/reconfigure@1", 2048, disks));
+    let out = p.step(restart(0x24, json!({"how": "clean", "within_s": 60})));
+    if let Some(e) = entry(&out) {
+        assert_eq!(e["restarts"], json!(2), "{e}");
+    }
+    let e = entry(&p.step(volume("pve-2", "v23-d1", Some(5 << 30), "web-1"))).unwrap();
+    assert_eq!(e["restarts"], json!(3));
+    assert_eq!(e["stop"], json!({"how": "clean", "within_s": 60}));
+    assert_eq!(e["spec"]["disks"].as_array().unwrap().len(), 2);
+    // Off, then restarted: on again.
+    let off = p.step(decision(
+        0x25,
+        "web-1",
+        "ninelives:vm/stop@1",
+        json!({"how": "clean"}),
+    ));
+    assert_eq!(power(&off), [("vm-qemu.vm.web-1", json!("off"))]);
+    let e = entry(&p.step(restart(0x26, json!({"how": "clean"})))).unwrap();
+    assert_eq!((&e["power"], &e["restarts"]), (&json!("on"), &json!(4)));
+    // Its body is a stop's.
+    let bad = action("ninelives:vm/restart@1", &json!({"how": "gently"})).unwrap();
+    assert!(bad.is_err());
+}
+
+/// vm-placement.md, "A machine gone for good": only a quiet machine can be
+/// forgotten. Then its VMs and volumes go at once, a delete that waited for its
+/// drivers ends, nothing is written to them again, and the names are free.
+#[test]
+fn a_machine_gone_for_good_takes_what_it_had_with_it() {
+    let mut p = a_running_vm();
+    // web-2 on pve-2 too, whose delete keeps its disk and waits for the driver.
+    p.step(create(2, "web-2", 2048, 10));
+    p.step(volume("pve-2", "v2-vars", Some(crate::VARS_BYTES), "web-2"));
+    p.step(volume("pve-2", "v2-d0", Some(10 << 30), "web-2"));
+    let keep = json!({"volumes": "keep"});
+    let out = p.step(decision(3, "web-2", "ninelives:vm/delete@1", keep));
+    assert_eq!(answers(&out)[0].outcome, Outcome::Deleting);
+    // And a volume of its own there, attached to nothing.
+    let spare = json!({"size_gib": 5, "on": {"machine": "pve-2"}});
+    let out = p.step(decision(0x30, "spare", "ninelives:volume/create@1", spare));
+    assert!(
+        matches!(answers(&out)[0].outcome, Outcome::Made { .. }),
+        "{out:?}"
+    );
+    let forget = |offset| decision(offset, "pve-2", FORGET, json!({}));
+    let refused = |o: Outcome| match o {
+        Outcome::Refused(r) => r.word(),
+        o => panic!("{o:?}"),
+    };
+    // Heard from lately, or never said when: it may still run them.
+    assert_eq!(refused(outcome(&mut p, forget(4))), "not_quiet");
+    let quiet = |p: &mut Placement, ms: u64| {
+        let mut m = machine(16_384);
+        m.heard = PLUGINS.iter().map(|p| ((*p).to_owned(), 0)).collect();
+        p.step(Input::Machine {
+            host: "pve-2".to_owned(),
+            facts: Some(m),
+        });
+        for at in (1..=ms / 150_000).map(|n| n * 150_000) {
+            for plugin in PLUGINS {
+                p.spoke(plugin, at);
+            }
+        }
+    };
+    quiet(&mut p, 300_000);
+    assert_eq!(refused(outcome(&mut p, forget(5))), "not_quiet");
+    quiet(&mut p, 450_000);
+    let out = p.step(forget(6));
+    let all = answers(&out);
+    // The forget says what went, and web-2's own delete ends.
+    assert_eq!(all.len(), 2, "{all:?}");
+    assert_eq!(all[0].of, Of::Machine);
+    assert_eq!(
+        all[0].outcome,
+        Outcome::Forgotten {
+            vms: vec!["web-1".to_owned(), "web-2".to_owned()],
+            volumes: ["spare", "web-1-disk0", "web-2-disk0"]
+                .map(str::to_owned)
+                .to_vec(),
+        }
+    );
+    assert_eq!(
+        (all[1].name.as_str(), &all[1].outcome),
+        ("web-2", &Outcome::Deleted)
+    );
+    // Nothing of them is left to write: web-1's entry and both disks' go.
+    let gone: Vec<_> = desired(&out)
+        .into_iter()
+        .filter(|(_, v)| v.is_none())
+        .map(|(k, _)| k)
+        .collect();
+    for key in ["vm-qemu.vm.web-1", "storage-local.volume.v2-d0"] {
+        assert!(gone.contains(&key), "{key}: {gone:?}");
+    }
+    assert_eq!(p.counts()[0], 1, "pve-1 alone is left");
+    assert_eq!(p.counts()[2..], [0, 0]);
+    // The names are free, and the next web-1 goes where there is a machine.
+    match outcome(&mut p, create(7, "web-1", 2048, 20)) {
+        Outcome::Placed { host } => assert_eq!(host, "pve-1"),
+        o => panic!("{o:?}"),
+    }
+    // Forgotten once is no machine now.
+    assert_eq!(refused(outcome(&mut p, forget(8))), "no_machine");
+    assert_eq!(
+        refused(outcome(&mut p, decision(9, "nope", FORGET, json!({})))),
+        "no_machine"
+    );
+}

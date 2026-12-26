@@ -8,14 +8,19 @@
 //! takes. The image build runs those three (`init filters`, `filters.rs`,
 //! and `init firewall print`); the firewall service only reads the batch
 //! file back with `read_batch`, and `firewall/linux.rs` sends it.
+//!
+//! On a machine that runs VMs the same batch holds a second table for the
+//! frames of guests (`firewall/guests.rs`).
 
 use std::collections::BTreeSet;
 use std::net::IpAddr;
 
-use crate::config::{Config, Kind, METADATA_PORT, Port, Proto, Role, Service};
+use crate::config::{Config, Kind, METADATA_PORT, Net, Port, Proto, Role, Service};
 
 /// The one table, family `inet`, so one ruleset covers IPv4 and IPv6.
 pub(crate) const TABLE: &str = "ninelives";
+
+pub(crate) mod guests;
 
 /// Which services the ruleset is for. PID 1 passes the firewall service
 /// the scope: `FirstBoot` while `$DATA/join/role` does not exist, else the
@@ -42,6 +47,22 @@ pub(crate) enum Verdict {
     Drop,
 }
 
+impl Verdict {
+    fn word(self) -> &'static str {
+        match self {
+            Verdict::Accept => "accept",
+            Verdict::Drop => "drop",
+        }
+    }
+
+    fn code(self) -> u32 {
+        match self {
+            Verdict::Accept => NF_ACCEPT,
+            Verdict::Drop => NF_DROP,
+        }
+    }
+}
+
 /// One comparison a rule makes. Every rule is a list of these, all of
 /// which must hold, then a verdict.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +73,10 @@ pub(crate) enum Match {
     Loopback,
     /// The output interface is loopback: the packet goes to this machine.
     LoopbackOut,
+    /// The input interface's name begins with this.
+    From(&'static str),
+    /// IPv4 from an address in this network.
+    Within(Net),
     /// The socket that sent the packet belongs to this uid.
     SkUid(u32),
     Ipv6,
@@ -71,6 +96,8 @@ pub(crate) struct Rule {
 pub(crate) struct Ruleset {
     pub(crate) input: Vec<Rule>,
     pub(crate) output: Vec<Rule>,
+    /// The guests' table, on a machine that runs VMs.
+    pub(crate) guests: Option<guests::Table>,
 }
 
 pub(crate) const CT_INVALID: u32 = 1;
@@ -106,7 +133,19 @@ pub(crate) fn services(config: &Config, scope: Scope) -> Vec<&Service> {
 pub(crate) fn compile(config: &Config, scope: Scope) -> Ruleset {
     let running = services(config, scope);
 
-    let mut input = vec![
+    // Before anything is accepted: the host takes nothing that comes in on a
+    // guest's device, nor from a guest's address on any other (guest-network.md,
+    // G4). The bridge table drops the first too, for what `inet` never sees.
+    let mut input = Vec::new();
+    if let Some(guest) = &config.guest {
+        for device in guests::DEVICES {
+            input.push(rule(&[Match::From(device)], Verdict::Drop));
+        }
+        for &subnet in &guest.subnets {
+            input.push(rule(&[Match::Within(subnet)], Verdict::Drop));
+        }
+    }
+    input.extend([
         rule(&[Match::CtState(CT_INVALID)], Verdict::Drop),
         rule(
             &[Match::CtState(CT_ESTABLISHED | CT_RELATED)],
@@ -114,7 +153,7 @@ pub(crate) fn compile(config: &Config, scope: Scope) -> Ruleset {
         ),
         // Loopback traffic was filtered on its way out, by its sender's uid.
         rule(&[Match::Loopback], Verdict::Accept),
-    ];
+    ]);
     for t in [ICMPV6_NEIGHBOUR_SOLICIT, ICMPV6_NEIGHBOUR_ADVERT] {
         input.push(rule(&[Match::Ipv6, Match::Icmpv6Type(t)], Verdict::Accept));
     }
@@ -180,7 +219,11 @@ pub(crate) fn compile(config: &Config, scope: Scope) -> Ruleset {
         ));
     }
 
-    Ruleset { input, output }
+    Ruleset {
+        input,
+        output,
+        guests: config.guest.as_ref().map(guests::compile),
+    }
 }
 
 fn rule(matches: &[Match], verdict: Verdict) -> Rule {
@@ -203,6 +246,9 @@ pub(crate) fn render(r: &Ruleset) -> String {
     out.push('\n');
     out.push_str(&chain("output", "output", &r.output));
     out.push_str("}\n");
+    if let Some(table) = &r.guests {
+        out.push_str(&guests::render(table));
+    }
     out
 }
 
@@ -237,6 +283,8 @@ fn show_rule(r: &Rule) -> String {
             }
             Match::Loopback => "iif \"lo\"".to_string(),
             Match::LoopbackOut => "oif \"lo\"".to_string(),
+            Match::From(name) => format!("iifname \"{name}*\""),
+            Match::Within(net) => format!("ip saddr {}", listed(*net)),
             Match::SkUid(uid) => format!("meta skuid {uid}"),
             // nft prints the family only through the match that needs it.
             Match::Ipv6 => continue,
@@ -246,13 +294,7 @@ fn show_rule(r: &Rule) -> String {
             Match::Daddr(IpAddr::V6(a)) => format!("ip6 daddr {a}"),
         });
     }
-    parts.push(
-        match r.verdict {
-            Verdict::Accept => "accept",
-            Verdict::Drop => "drop",
-        }
-        .to_string(),
-    );
+    parts.push(r.verdict.word().to_owned());
     parts.join(" ")
 }
 
@@ -269,6 +311,14 @@ fn icmpv6_name(t: u8) -> String {
         ICMPV6_NEIGHBOUR_ADVERT => "nd-neighbor-advert".to_string(),
         ICMPV6_MLD2_REPORT => "mld2-listener-report".to_string(),
         other => other.to_string(),
+    }
+}
+
+/// A network as nft lists it: one address is written alone.
+fn listed(net: Net) -> String {
+    match net.prefix {
+        32 => net.addr.to_string(),
+        _ => net.to_string(),
     }
 }
 
@@ -290,18 +340,17 @@ const NFT_MSG_NEWTABLE: u16 = 0;
 const NFT_MSG_DELTABLE: u16 = 2;
 const NFT_MSG_NEWCHAIN: u16 = 3;
 const NFT_MSG_NEWRULE: u16 = 6;
+const NFT_MSG_NEWSET: u16 = 9;
 const NFPROTO_INET: u8 = 1;
 const NFPROTO_IPV4: u8 = 2;
+const NFPROTO_BRIDGE: u8 = 7;
 const NFPROTO_IPV6: u8 = 10;
-const NFTA_TABLE_NAME: u16 = 1;
-const NFTA_CHAIN_TABLE: u16 = 1;
 const NFTA_CHAIN_NAME: u16 = 3;
 const NFTA_CHAIN_HOOK: u16 = 4;
 const NFTA_CHAIN_POLICY: u16 = 5;
 const NFTA_CHAIN_TYPE: u16 = 7;
 const NFTA_HOOK_HOOKNUM: u16 = 1;
 const NFTA_HOOK_PRIORITY: u16 = 2;
-const NFTA_RULE_TABLE: u16 = 1;
 const NFTA_RULE_CHAIN: u16 = 2;
 const NFTA_RULE_EXPRESSIONS: u16 = 4;
 const NFTA_LIST_ELEM: u16 = 1;
@@ -311,6 +360,8 @@ const NFTA_META_DREG: u16 = 1;
 const NFTA_META_KEY: u16 = 2;
 const NFT_META_IIF: u32 = 4;
 const NFT_META_OIF: u32 = 5;
+const NFT_META_IIFNAME: u32 = 6;
+const NFT_META_OIFNAME: u32 = 7;
 const NFT_META_SKUID: u32 = 10;
 const NFT_META_NFPROTO: u32 = 15;
 const NFT_META_L4PROTO: u32 = 16;
@@ -326,6 +377,7 @@ const NFTA_PAYLOAD_DREG: u16 = 1;
 const NFTA_PAYLOAD_BASE: u16 = 2;
 const NFTA_PAYLOAD_OFFSET: u16 = 3;
 const NFTA_PAYLOAD_LEN: u16 = 4;
+const NFT_PAYLOAD_LL_HEADER: u32 = 0;
 const NFT_PAYLOAD_NETWORK_HEADER: u32 = 1;
 const NFT_PAYLOAD_TRANSPORT_HEADER: u32 = 2;
 const NFTA_CT_DREG: u16 = 1;
@@ -373,33 +425,22 @@ pub(crate) fn encode(r: &Ruleset, first_seq: u32) -> Result<Batch, TooLarge> {
     };
     b.message(NFNL_MSG_BATCH_BEGIN, 0, 0, NFNL_SUBSYS_NFTABLES, &[])?;
 
-    let table = attr(NFTA_TABLE_NAME, &cstr(TABLE))?;
-    b.nft(NFT_MSG_NEWTABLE, NLM_F_CREATE, &table)?;
-    b.nft(NFT_MSG_DELTABLE, 0, &table)?;
-    b.nft(NFT_MSG_NEWTABLE, NLM_F_CREATE, &table)?;
-
+    b.table(INET)?;
     for (name, hook) in [
         ("input", NF_INET_LOCAL_IN),
         ("forward", NF_INET_FORWARD),
         ("output", NF_INET_LOCAL_OUT),
     ] {
-        let mut a = attr(NFTA_CHAIN_TABLE, &cstr(TABLE))?;
-        a.extend(attr(NFTA_CHAIN_NAME, &cstr(name))?);
-        let mut h = attr(NFTA_HOOK_HOOKNUM, &hook.to_be_bytes())?;
-        h.extend(attr(NFTA_HOOK_PRIORITY, &0u32.to_be_bytes())?);
-        a.extend(nested(NFTA_CHAIN_HOOK, &h)?);
-        a.extend(attr(NFTA_CHAIN_POLICY, &NF_DROP.to_be_bytes())?);
-        a.extend(attr(NFTA_CHAIN_TYPE, &cstr("filter"))?);
-        b.nft(NFT_MSG_NEWCHAIN, NLM_F_CREATE, &a)?;
+        b.chain(INET, name, hook, 0, Verdict::Drop)?;
     }
-
     for (chain, rules) in [("input", &r.input), ("output", &r.output)] {
         for rule in rules {
-            let mut a = attr(NFTA_RULE_TABLE, &cstr(TABLE))?;
-            a.extend(attr(NFTA_RULE_CHAIN, &cstr(chain))?);
-            a.extend(nested(NFTA_RULE_EXPRESSIONS, &expressions(rule)?)?);
-            b.nft(NFT_MSG_NEWRULE, NLM_F_CREATE | NLM_F_APPEND, &a)?;
+            b.rule(INET, chain, &expressions(rule)?)?;
         }
+    }
+
+    if let Some(table) = &r.guests {
+        guests::encode(table, &mut b)?;
     }
 
     b.message(NFNL_MSG_BATCH_END, 0, 0, NFNL_SUBSYS_NFTABLES, &[])?;
@@ -409,6 +450,12 @@ pub(crate) fn encode(r: &Ruleset, first_seq: u32) -> Result<Batch, TooLarge> {
     })
 }
 
+/// A table by its family and name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct In(u8, &'static str);
+
+const INET: In = In(NFPROTO_INET, TABLE);
+
 struct Builder {
     bytes: Vec<u8>,
     seq: u32,
@@ -416,11 +463,44 @@ struct Builder {
 }
 
 impl Builder {
-    /// An nf_tables message, family `inet`, acknowledged.
-    fn nft(&mut self, msg: u16, flags: u16, attrs: &[u8]) -> Result<(), TooLarge> {
+    /// An nf_tables message about `table`, acknowledged. Every such message
+    /// begins with the table's name.
+    fn nft(&mut self, table: In, msg: u16, flags: u16, attrs: &[u8]) -> Result<(), TooLarge> {
         let ty = (NFNL_SUBSYS_NFTABLES << 8) | msg;
         self.acked.push(self.seq);
-        self.message(ty, NLM_F_ACK | flags, NFPROTO_INET, 0, attrs)
+        let mut all = attr(TABLE_ATTR, &cstr(table.1))?;
+        all.extend(attrs);
+        self.message(ty, NLM_F_ACK | flags, table.0, 0, &all)
+    }
+
+    /// `table`, empty, whether it was there or not.
+    fn table(&mut self, table: In) -> Result<(), TooLarge> {
+        self.nft(table, NFT_MSG_NEWTABLE, NLM_F_CREATE, &[])?;
+        self.nft(table, NFT_MSG_DELTABLE, 0, &[])?;
+        self.nft(table, NFT_MSG_NEWTABLE, NLM_F_CREATE, &[])
+    }
+
+    fn chain(
+        &mut self,
+        table: In,
+        name: &str,
+        hook: u32,
+        priority: i32,
+        policy: Verdict,
+    ) -> Result<(), TooLarge> {
+        let mut a = attr(NFTA_CHAIN_NAME, &cstr(name))?;
+        let mut h = attr(NFTA_HOOK_HOOKNUM, &hook.to_be_bytes())?;
+        h.extend(attr(NFTA_HOOK_PRIORITY, &priority.to_be_bytes())?);
+        a.extend(nested(NFTA_CHAIN_HOOK, &h)?);
+        a.extend(attr(NFTA_CHAIN_POLICY, &policy.code().to_be_bytes())?);
+        a.extend(attr(NFTA_CHAIN_TYPE, &cstr("filter"))?);
+        self.nft(table, NFT_MSG_NEWCHAIN, NLM_F_CREATE, &a)
+    }
+
+    fn rule(&mut self, table: In, chain: &str, expressions: &[u8]) -> Result<(), TooLarge> {
+        let mut a = attr(NFTA_RULE_CHAIN, &cstr(chain))?;
+        a.extend(nested(NFTA_RULE_EXPRESSIONS, expressions)?);
+        self.nft(table, NFT_MSG_NEWRULE, NLM_F_CREATE | NLM_F_APPEND, &a)
     }
 
     /// `nlmsghdr`, then `nfgenmsg`, then the attributes. Header fields are
@@ -459,12 +539,7 @@ fn expressions(rule: &Rule) -> Result<Vec<u8>, TooLarge> {
                 ct.extend(attr(NFTA_CT_KEY, &NFT_CT_STATE.to_be_bytes())?);
                 list.extend(expr("ct", &ct)?);
                 // (state & bits) != 0. The state is a host-order u32.
-                let mut bw = attr(NFTA_BITWISE_SREG, &NFT_REG_1.to_be_bytes())?;
-                bw.extend(attr(NFTA_BITWISE_DREG, &NFT_REG_1.to_be_bytes())?);
-                bw.extend(attr(NFTA_BITWISE_LEN, &4u32.to_be_bytes())?);
-                bw.extend(nested(NFTA_BITWISE_MASK, &value(&bits.to_ne_bytes())?)?);
-                bw.extend(nested(NFTA_BITWISE_XOR, &value(&0u32.to_ne_bytes())?)?);
-                list.extend(expr("bitwise", &bw)?);
+                list.extend(masked(bits.to_ne_bytes())?);
                 list.extend(cmp(NFT_CMP_NEQ, &0u32.to_ne_bytes())?);
             }
             Match::Loopback => {
@@ -474,6 +549,12 @@ fn expressions(rule: &Rule) -> Result<Vec<u8>, TooLarge> {
             Match::LoopbackOut => {
                 list.extend(meta(NFT_META_OIF)?);
                 list.extend(cmp(NFT_CMP_EQ, &1u32.to_ne_bytes())?);
+            }
+            Match::From(name) => list.extend(begins(NFT_META_IIFNAME, name)?),
+            Match::Within(net) => {
+                list.extend(meta(NFT_META_NFPROTO)?);
+                list.extend(cmp(NFT_CMP_EQ, &[NFPROTO_IPV4])?);
+                list.extend(within(12, net)?);
             }
             Match::SkUid(uid) => {
                 list.extend(meta(NFT_META_SKUID)?);
@@ -514,18 +595,16 @@ fn expressions(rule: &Rule) -> Result<Vec<u8>, TooLarge> {
             }
         }
     }
-    let code = match rule.verdict {
-        Verdict::Accept => NF_ACCEPT,
-        Verdict::Drop => NF_DROP,
-    };
-    let mut imm = attr(NFTA_IMMEDIATE_DREG, &NFT_REG_VERDICT.to_be_bytes())?;
-    let verdict = nested(
-        NFTA_DATA_VERDICT,
-        &attr(NFTA_VERDICT_CODE, &code.to_be_bytes())?,
-    )?;
-    imm.extend(nested(NFTA_IMMEDIATE_DATA, &verdict)?);
-    list.extend(expr("immediate", &imm)?);
+    list.extend(verdict(rule.verdict)?);
     Ok(list)
+}
+
+fn verdict(verdict: Verdict) -> Result<Vec<u8>, TooLarge> {
+    let mut imm = attr(NFTA_IMMEDIATE_DREG, &NFT_REG_VERDICT.to_be_bytes())?;
+    let code = attr(NFTA_VERDICT_CODE, &verdict.code().to_be_bytes())?;
+    let data = nested(NFTA_DATA_VERDICT, &code)?;
+    imm.extend(nested(NFTA_IMMEDIATE_DATA, &data)?);
+    expr("immediate", &imm)
 }
 
 fn meta(key: u32) -> Result<Vec<u8>, TooLarge> {
@@ -534,8 +613,48 @@ fn meta(key: u32) -> Result<Vec<u8>, TooLarge> {
     expr("meta", &a)
 }
 
+/// The interface name that `key` gives begins with `name`: its first bytes
+/// are compared, without the NUL.
+fn begins(key: u32, name: &str) -> Result<Vec<u8>, TooLarge> {
+    let mut list = meta(key)?;
+    list.extend(cmp(NFT_CMP_EQ, name.as_bytes())?);
+    Ok(list)
+}
+
+/// The IPv4 address `at` bytes into the network header is in `net`. As nft
+/// does, a prefix of whole bytes is compared by itself, and any other after
+/// the bits past it are cleared.
+fn within(at: u32, net: Net) -> Result<Vec<u8>, TooLarge> {
+    let addr = net.addr.octets();
+    let bytes = usize::from(net.prefix / 8);
+    if net.prefix.is_multiple_of(8) {
+        let mut list = payload(NFT_PAYLOAD_NETWORK_HEADER, at, (net.prefix / 8).into())?;
+        list.extend(cmp(NFT_CMP_EQ, addr.get(..bytes).ok_or(TooLarge)?)?);
+        return Ok(list);
+    }
+    let mut list = payload(NFT_PAYLOAD_NETWORK_HEADER, at, 4)?;
+    list.extend(masked(net.mask().to_be_bytes())?);
+    list.extend(cmp(NFT_CMP_EQ, &addr)?);
+    Ok(list)
+}
+
+/// Clears the bits of register 1 that `mask` does not have.
+fn masked(mask: [u8; 4]) -> Result<Vec<u8>, TooLarge> {
+    let mut a = attr(NFTA_BITWISE_SREG, &NFT_REG_1.to_be_bytes())?;
+    a.extend(attr(NFTA_BITWISE_DREG, &NFT_REG_1.to_be_bytes())?);
+    a.extend(attr(NFTA_BITWISE_LEN, &4u32.to_be_bytes())?);
+    a.extend(nested(NFTA_BITWISE_MASK, &value(&mask)?)?);
+    a.extend(nested(NFTA_BITWISE_XOR, &value(&[0; 4])?)?);
+    expr("bitwise", &a)
+}
+
 fn payload(base: u32, offset: u32, len: u32) -> Result<Vec<u8>, TooLarge> {
-    let mut a = attr(NFTA_PAYLOAD_DREG, &NFT_REG_1.to_be_bytes())?;
+    payload_to(NFT_REG_1, base, offset, len)
+}
+
+/// [`payload`] into another register, for a key of several parts.
+fn payload_to(reg: u32, base: u32, offset: u32, len: u32) -> Result<Vec<u8>, TooLarge> {
+    let mut a = attr(NFTA_PAYLOAD_DREG, &reg.to_be_bytes())?;
     a.extend(attr(NFTA_PAYLOAD_BASE, &base.to_be_bytes())?);
     a.extend(attr(NFTA_PAYLOAD_OFFSET, &offset.to_be_bytes())?);
     a.extend(attr(NFTA_PAYLOAD_LEN, &len.to_be_bytes())?);
@@ -595,16 +714,18 @@ pub(crate) const MAX_BATCH: usize = 1 << 20;
 const HEADER: usize = 16 + 4;
 /// The first attribute of every nf_tables message `encode` writes: the
 /// table's name (`NFTA_TABLE_NAME`, `NFTA_CHAIN_TABLE`, `NFTA_RULE_TABLE`,
-/// all type 1).
+/// `NFTA_SET_TABLE`, all type 1).
 const TABLE_ATTR: u16 = 1;
 
 /// A batch file the image build wrote (`filters.rs`), checked before the
 /// loader sends it: whole netlink messages with consecutive sequence
-/// numbers, the batch's begin and end around nf_tables messages, family
-/// `inet`, that only make, delete, or add chains and rules to [`TABLE`],
-/// each asking for an acknowledgement, which is what `encode` writes.
-/// `None` for anything else, so a wrong file can reach no other table or
-/// subsystem, and no reply goes unasked for.
+/// numbers, the batch's begin and end around nf_tables messages, that only
+/// make, delete, or add chains and rules to [`TABLE`] of family `inet`, and
+/// after it perhaps the same and sets to the guests' table of family
+/// `bridge`, each asking for an acknowledgement, which is what `encode`
+/// writes. `None` for anything else, so a wrong file can reach no other table
+/// or subsystem, and no reply goes unasked for. A kernel built for a machine
+/// without VMs has no family `bridge` and refuses the second table.
 pub(crate) fn read_batch(bytes: &[u8]) -> Option<Batch> {
     if bytes.len() > MAX_BATCH {
         return None;
@@ -641,23 +762,30 @@ pub(crate) fn read_batch(bytes: &[u8]) -> Option<Batch> {
     {
         return None;
     }
-    let name = cstr(TABLE);
     let mut acked = Vec::with_capacity(middle.len());
-    for m in middle {
+    let mut table = INET;
+    for (at, m) in middle.iter().enumerate() {
+        if at > 0 && m.get(16) == Some(&guests::TABLE.0) {
+            table = guests::TABLE;
+        }
+        let In(family, name) = table;
+        let name = cstr(name);
         let ty = u16_at(m, 4)?;
         let flags = u16_at(m, 6)?;
         let msg = ty & 0xff;
+        let makes = [
+            NFT_MSG_NEWTABLE,
+            NFT_MSG_DELTABLE,
+            NFT_MSG_NEWCHAIN,
+            NFT_MSG_NEWRULE,
+        ]
+        .contains(&msg)
+            || (msg == NFT_MSG_NEWSET && table == guests::TABLE);
         let ours = ty >> 8 == NFNL_SUBSYS_NFTABLES
-            && [
-                NFT_MSG_NEWTABLE,
-                NFT_MSG_DELTABLE,
-                NFT_MSG_NEWCHAIN,
-                NFT_MSG_NEWRULE,
-            ]
-            .contains(&msg)
+            && makes
             && flags & (NLM_F_REQUEST | NLM_F_ACK) == NLM_F_REQUEST | NLM_F_ACK
             && flags & !(NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_APPEND) == 0
-            && m.get(16) == Some(&NFPROTO_INET)
+            && m.get(16) == Some(&family)
             && usize::from(u16_at(m, HEADER)?) == name.len().checked_add(4)?
             && u16_at(m, HEADER.checked_add(2)?) == Some(TABLE_ATTR)
             && m.get(HEADER.checked_add(4)?..)?.starts_with(&name);

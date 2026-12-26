@@ -144,7 +144,7 @@ tunnel = { is = "decided", since = 2026-12-25, see = ["0032", "docs/experiments/
 home-lan = { is = "decided", since = 2026-12-25, see = ["0032", "docs/experiments/lan-bridge"] }
 address-program = { is = "built", since = 2026-12-25, see = ["plugins/ipam/src", "system/controllers/ipam", "#576"] }
 address-answer = { is = "built", since = 2026-12-24, see = ["plugins/guest-dhcp/src", "#489"] }
-guest-rules = { is = "decided", since = 2026-12-23, see = ["docs/components/guest-network.md", "#346"] }
+guest-rules = { is = "built", since = 2026-12-26, see = ["init/src/firewall/guests.rs", "#346"] }
 router-vm = { is = "decided", since = 2026-12-25, see = ["docs/components/volumes-and-networks.md", "0032"] }
 vm-rules = { is = "proposed", since = 2026-12-19, see = ["#340"] }
 # Plugins
@@ -655,7 +655,7 @@ read = [
 ]
 [[parts.blocks]]
 rows = [
-  { boxes = [{ id = "vm-card", name = "A VM’s card", text = "Can use only the hardware address it was given. The same rule for its network address is designed." }] },
+  { boxes = [{ id = "vm-card", name = "A VM’s card", text = "Can use only the hardware address and the network address it was given." }] },
   { arrows = ["down"] },
   { boxes = [{ id = "bridge", name = "A bridge per network", code = "nl-net-bridge", text = "Made by one small service, the only one that makes them" }] },
   { arrows = ["down", "down", "down"] },

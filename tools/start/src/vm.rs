@@ -4,8 +4,9 @@
 //!
 //! Every disk the VM keeps is named by its volume, never made anew, so a
 //! disk that the description made goes by the name `vm-placement` gave it.
-//! The request names the latest granted request about the VM as `if`, so a
-//! change made in between is not undone unseen.
+//! The request names the latest granted request about the VM as `if`, also
+//! one `vm-placement` refused, so a change made in between is not undone
+//! unseen.
 
 use ninelives_reader::vms::{Described, Disk, RECONFIGURE};
 use serde_json::Value;

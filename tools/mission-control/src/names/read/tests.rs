@@ -104,6 +104,7 @@ fn a_vm_says_what_is_wanted_until_its_driver_has_seen_it() {
     let says = |desired: &str, observed: Option<String>| {
         let of = Resource {
             desired: desired.as_bytes().to_vec(),
+            at: 5,
             observed: observed.map(String::into_bytes),
         };
         let resources = BTreeMap::from([("db".to_string(), of)]);

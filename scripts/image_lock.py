@@ -57,7 +57,9 @@ def suites_for(release: str) -> list[tuple[str, str]]:
 
 def load_pins() -> dict:
     tools = ic.load_toml(ic.IMAGES / "tools.toml")
-    packages = ic.load_toml(ic.IMAGES / "packages.toml")
+    # The root's roots: what any variant of any profile keeps (images/packages.toml
+    # and images/profiles/<name>/packages.toml), so one lock serves every image.
+    packages = {"package": ic.every_root_package()}
     return {"tools": tools, "packages": packages}
 
 
@@ -393,13 +395,12 @@ def check_stub(name: str, lock: dict) -> list[str]:
 
 def check() -> list[str]:
     tools = ic.load_toml(ic.IMAGES / "tools.toml")
-    keep = ic.load_toml(ic.IMAGES / "packages.toml").get("package", [])
     errors = []
     snapshot = tools["debian"]["snapshot"]
     if not SNAPSHOT.fullmatch(snapshot):
         errors.append(f"tools.toml: snapshot {snapshot!r} is not a snapshot.debian.org timestamp")
     for target in ic.DEB_ARCH:
-        errors += check_lock(target, tools, keep)
+        errors += check_lock(target, tools, ic.every_root_package(target))
     # The workflow's container is the pinned bootstrap image, by the same digest.
     ci = (ic.ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     digest = tools["bootstrap"]["image"].split("@", 1)[1]

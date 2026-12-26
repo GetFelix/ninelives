@@ -1,24 +1,28 @@
 //! `/vol` against two in-memory logs: `system`, where vm-placement writes a
-//! record of each volume and its `desired` outputs, and the namespace
-//! connected to, where storage-local's driver writes what it saw.
+//! record of each volume and its `desired` outputs, felixd folds those into
+//! its view, and storage-local's drivers write their events; and the
+//! namespace connected to, where storage-local's driver writes what it saw.
+//! The view, events and entries are in drivers/controller-view's shapes
+//! ([`ninelives_reader::testing::drivers`]).
 
 #![allow(clippy::arithmetic_side_effects)]
 
 use felixd_core::output::{self, Addressed, OutputHeader};
+use ninelives_reader::testing::drivers::{self, put_view, view_entry};
 use ninelives_reader::testing::{MemLog, claim, run};
 use serde_json::Value;
 
-use super::super::tests::{desired_out, event, observed_entry, put};
+use super::super::tests::desired_out;
 use super::super::{json, text};
 use super::*;
 
 const PLACEMENT: &str = "wl.vm-placement.out";
-const EVENTS: &str = "obs.pve-2.storage-local";
+const EVENTS: &str = drivers::VOLUME_EVENTS;
 
 /// As vm-placement writes them (the reader's tests hold its bytes exactly).
 const PG: &str = r#"{"format":1,"id":"v1","length":1073741824,"made":1,"owner":"ann"}"#;
 const DISK: &str = r#"{"format":1,"host":"pve-2","id":"v3-d0","image":"lib/debian","length":21474836480,"made":3,"owner":"ann","vm":"db"}"#;
-const SPARE: &str = r#"{"deleting":true,"format":1,"host":"pve-2","id":"v7","length":540672,"made":7,"owner":"bo"}"#;
+const SPARE: &str = r#"{"deleting":true,"format":1,"host":"pve-2","id":"v7","length":540672,"made":7,"owner":"bo","refused":"the volume's file is still open"}"#;
 /// Fields this build does not know, and an owner with a byte a terminal
 /// would act on.
 const LATER: &str = r#"{"format":1,"id":"v9","length":5,"owner":"bo\u001b[31m","made":9,"copies":2,"snapshots":[]}"#;
@@ -44,6 +48,18 @@ fn volume(step: u64, name: &str, value: &str) -> Vec<u8> {
 fn file_entry() -> Vec<u8> {
     br#"{"format":1,"host":"pve-2","owner":"db","length":21474836480,"image":"lib/debian"}"#
         .to_vec()
+}
+
+/// What storage-local's driver on pve-2 says of a file.
+fn file_event(id: &str) -> Vec<u8> {
+    let status = drivers::volume_status(21_474_836_480, "v3-vars", "pve-2");
+    drivers::event(
+        &format!("storage-local.volume.{id}"),
+        &status,
+        2,
+        3,
+        "pve-2",
+    )
 }
 
 struct Cluster {
@@ -75,20 +91,25 @@ fn cluster() -> Cluster {
     for (at, record) in (0..).zip(records) {
         control.put(PLACEMENT, at, record);
     }
-    put(
+    put_view(
         &mut control,
-        "desired",
         "storage-local.volume.v3-d0",
-        &file_entry(),
+        view_entry(2, &file_entry()),
     );
-    put(
-        &mut log,
-        "observed",
-        "storage-local.volume.v3-d0",
-        &observed_entry("present", "pve-2", 2),
+    let status = drivers::volume_status(21_474_836_480, "v3-vars", "pve-2");
+    log.caches.insert(
+        (
+            "observed".to_owned(),
+            "storage-local.volume.v3-d0".to_owned(),
+        ),
+        drivers::observed(&status, 2, 3, "pve-2"),
     );
-    log.put(EVENTS, 0, event("storage-local.volume.v3-d0", "present"));
-    log.put(EVENTS, 1, event("storage-local.volume.v7", "present"));
+    // Every machine's storage-local driver writes here, in system.
+    let has = br#"{"format":1,"value":{"resource":"storage-local.host.pve-2","observed":{"status":{"pool_bytes":1000000000000,"incarnation":"0123456789abcdef0123456789abcdef"},"acted_on":0,"epoch":1,"host":"pve-2"}}}"#;
+    control.put(EVENTS, 0, has.to_vec());
+    control.put(EVENTS, 1, file_event("v3-d0"));
+    control.put(EVENTS, 2, file_event("v7"));
+    control.put(EVENTS, 3, file_event("v3-d0"));
     Cluster { log, control }
 }
 
@@ -159,7 +180,7 @@ fn ls_vol_lists_each_volumes_latest_record() {
          db-disk0/  attached: 20 GiB, of ann, in VM db on pve-2, made by decision 3, from image lib/debian, id v3-d0\n\
          later/  detached: 5 bytes, of bo\\x1b[31m, in no VM, on no machine yet, made by decision 9, id v9\n\
          pg/  detached: 1 GiB, of ann, in no VM, on no machine yet, made by decision 1, id v1\n\
-         spare/  deleting: 540672 bytes, of bo, in no VM, on pve-2, made by decision 7, id v7\n\
+         spare/  deleting: 540672 bytes, of bo, in no VM, on pve-2, made by decision 7, id v7; its machine refuses: the volume's file is still open\n\
          /vol: 5 from vm-placement's out outputs volume/* on wl.vm-placement.out in system, offsets 0 to 10\n"
     );
     // The same records the reader folds for mission control.
@@ -215,8 +236,8 @@ fn a_volumes_names_point_at_its_files_records_by_id() {
     );
     for line in [
         "\nstate  cache observed key storage-local.volume.v3-d0  (what storage-local's driver last saw)\n",
-        "\nspec  cache desired key storage-local.volume.v3-d0  (what vm-placement wants, from its desired outputs)\n",
-        "\nlog  stream obs.pve-2.storage-local  (the records about storage-local.volume.v3-d0)\n",
+        "\nspec  cache views key vm-placement/desired/storage-local.volume.v3-d0  (what vm-placement wants, from its desired outputs)\n",
+        "\nlog  stream obs.storage-local in system  (the records about storage-local.volume.v3-d0)\n",
         "\n/vol: computed from vm-placement's out output volume/db-disk0 at wl.vm-placement.out@3 in system",
     ] {
         assert!(shown.contains(line), "{shown}");
@@ -258,9 +279,14 @@ fn cat_shows_a_volumes_record_spec_state_and_log() {
     };
     assert_eq!(
         (cache.as_str(), key.as_str()),
-        ("desired", "storage-local.volume.v3-d0")
+        ("views", "vm-placement/desired/storage-local.volume.v3-d0")
     );
     assert_eq!(value.kept, file_entry());
+    assert!(
+        cat::text(&spec).contains("folded from wl.vm-placement.out@2)\n"),
+        "{}",
+        cat::text(&spec)
+    );
     let state = cat_of(&c, "/vol/db-disk0/state").unwrap();
     let cat::Shown::Value { cache, .. } = &state.shown else {
         panic!("a value");
@@ -275,12 +301,12 @@ fn cat_shows_a_volumes_record_spec_state_and_log() {
     };
     assert_eq!(stream.name, EVENTS);
     let offsets: Vec<u64> = records.iter().map(|r| r.offset).collect();
-    assert_eq!(offsets, [0]);
+    assert_eq!(offsets, [1, 3]);
     assert!(cat_of(&c, "/vol").is_err());
 }
 
 #[test]
-fn a_volume_on_no_machine_has_a_record_and_no_spec_state_or_log_yet() {
+fn a_volume_on_no_machine_has_a_record_and_no_spec_state_or_events_yet() {
     let c = cluster();
     let shown = text(&ls_of(&c, "/vol/pg").unwrap());
     assert!(shown.contains("in no VM, on no machine yet"), "{shown}");
@@ -288,7 +314,10 @@ fn a_volume_on_no_machine_has_a_record_and_no_spec_state_or_log_yet() {
         shown.contains("(what vm-placement wants, from its desired outputs, not written yet)"),
         "{shown}"
     );
-    assert!(shown.contains("\nlog  no stream yet"), "{shown}");
+    assert!(
+        shown.contains("\nlog  stream obs.storage-local in system"),
+        "{shown}"
+    );
     assert!(cat_of(&c, "/vol/pg").is_ok());
     let error = cat_of(&c, "/vol/pg/spec").unwrap_err();
     assert!(error.contains("no spec yet"), "{error}");
@@ -298,11 +327,11 @@ fn a_volume_on_no_machine_has_a_record_and_no_spec_state_or_log_yet() {
             .unwrap_err()
             .contains("no state yet")
     );
-    assert!(
-        cat_of(&c, "/vol/pg/log")
-            .unwrap_err()
-            .contains("no log yet")
-    );
+    let log = cat_of(&c, "/vol/pg/log").unwrap();
+    let cat::Shown::Records { records, .. } = &log.shown else {
+        panic!("records");
+    };
+    assert!(records.is_empty());
     let error = why_of(&c, "/vol/pg/spec").unwrap_err();
     assert!(error.contains("on no machine yet"), "{error}");
 }
@@ -389,7 +418,7 @@ fn at_and_why_read_a_volumes_record_and_its_spec_on_vm_placements_stream() {
     let (lead, start) = why_of(&c, "/vol/db-disk0/spec").unwrap();
     assert_eq!(start.offset, 2);
     assert!(
-        lead.contains("its spec, desired key storage-local.volume.v3-d0"),
+        lead.contains("its spec, views key vm-placement/desired/storage-local.volume.v3-d0"),
         "{lead}"
     );
     for refused in ["/vol/db-disk0/state", "/vol/db-disk0/log", "/vol/"] {

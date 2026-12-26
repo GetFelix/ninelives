@@ -17,6 +17,7 @@ mod computed;
 mod config;
 mod controlplane;
 mod import;
+mod instance;
 mod intake;
 mod issuer;
 mod library;
@@ -25,6 +26,7 @@ mod people;
 mod render;
 mod replace;
 mod run;
+mod stop;
 mod tokens;
 mod typed;
 mod vm;
@@ -70,20 +72,25 @@ fn run(command: Command) -> ExitCode {
             conn,
             control_plane,
         } => {
-            // A storage or core token's node grant, written before the
+            // What the new node may do that no other may, written before its
             // token: a grant with no token is no use to anyone, a token with
-            // no grant joins a machine whose broker cannot manage its node.
-            let node_grant = match &ask {
-                issuer::Ask::MakeToken { role, node, .. } if config::needs_grant(*role) => {
-                    Some(controlplane::NodeGrant::new(&conn.name, node))
+            // no grant joins a machine whose broker cannot manage its node,
+            // or whose drivers cannot claim it.
+            let node_grants = match &ask {
+                issuer::Ask::MakeToken { role, node, .. } => {
+                    let tenant = control_plane.as_deref().map(|c| c.tenant.as_str());
+                    match controlplane::NodeGrant::for_token(*role, &conn.name, tenant, node) {
+                        Ok(grants) => grants,
+                        Err(error) => return fail(&error),
+                    }
                 }
-                _ => None,
+                _ => Vec::new(),
             };
             if ask.writes() && !yes {
                 let mut text = issuer::preview(&ask, &conn);
-                if let Some(node_grant) = &node_grant {
+                if !node_grants.is_empty() {
                     text.push_str(&controlplane::preview_grant(
-                        node_grant,
+                        &node_grants,
                         control_plane.as_deref(),
                     ));
                 }
@@ -104,10 +111,10 @@ fn run(command: Command) -> ExitCode {
                 Err(error) => return fail(&error),
             };
             let mut granted = false;
-            if let Some(node_grant) = &node_grant {
+            if !node_grants.is_empty() {
                 let Some(cp) = control_plane.as_deref() else {
                     return fail(
-                        "a storage or core token needs its node's grant at the control plane: give \
+                        "a token needs its node's grant at the control plane: give \
                          --control-plane and its settings; no token was made",
                     );
                 };
@@ -115,10 +122,12 @@ fn run(command: Command) -> ExitCode {
                     Ok(grants) => grants,
                     Err(error) => return fail(&error),
                 };
-                match controlplane::grant(&mut grants, node_grant) {
-                    Ok(()) => granted = true,
-                    Err(error) => return fail(&format!("{error}; no token was made")),
+                for node_grant in &node_grants {
+                    if let Err(error) = controlplane::grant(&mut grants, node_grant) {
+                        return fail(&format!("{error}; no token was made"));
+                    }
                 }
+                granted = true;
             }
             match issuer::run(&mut link, &ask) {
                 Ok(got) => {
@@ -131,8 +140,8 @@ fn run(command: Command) -> ExitCode {
                         j
                     } else {
                         let mut t = String::new();
-                        if let (Some(node_grant), true) = (&node_grant, granted) {
-                            t.push_str(&controlplane::grant_text(node_grant));
+                        if granted {
+                            t.push_str(&controlplane::grant_text(&node_grants));
                         }
                         t.push_str(&issuer::text(&ask, &got));
                         t
@@ -679,6 +688,60 @@ fn run(command: Command) -> ExitCode {
                     }
                     Err(run::Stopped::Unsettled { request, why }) => request_stopped(
                         "run",
+                        &format!("the request at sys.intake:{request}: {why:#}"),
+                        Some(request),
+                        json,
+                    ),
+                }
+            })
+        }
+        Command::Stop {
+            path,
+            wait,
+            json,
+            conn,
+        } => {
+            let id = match at::parse_workload(&path) {
+                Ok(id) => id,
+                Err(_) => return fail("give the workload as /proc/<id>, such as /proc/stats"),
+            };
+            if let Err(error) = conn::check_files(&conn) {
+                return fail(&error);
+            }
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(error) => return fail(&format!("start: {error}")),
+            };
+            runtime.block_on(async {
+                let (felix, intake) = match ninelives_start::connect(&conn).await {
+                    Ok(connected) => connected,
+                    Err(error) => return fail(&format!("{error:#}")),
+                };
+                match stop::stop(&felix, &intake, &id, wait).await {
+                    Ok(answer) => {
+                        let text = if json {
+                            stop::json(&id, &answer) + "\n"
+                        } else {
+                            stop::text(&id, &answer)
+                        };
+                        let rejected = matches!(
+                            answer,
+                            stop::Answer::Asked {
+                                settled: run::Settled::Rejected { .. },
+                                ..
+                            }
+                        );
+                        out(&text, ExitCode::from(u8::from(rejected)))
+                    }
+                    Err(stop::Stopped::Unasked(error)) => fail(&format!("fx stop: {error:#}")),
+                    Err(stop::Stopped::MayHaveAsked { asked_at, why }) => {
+                        request_stopped("stop", &format!("{why:#}"), Some(asked_at), json)
+                    }
+                    Err(stop::Stopped::Unsettled { request, why }) => request_stopped(
+                        "stop",
                         &format!("the request at sys.intake:{request}: {why:#}"),
                         Some(request),
                         json,

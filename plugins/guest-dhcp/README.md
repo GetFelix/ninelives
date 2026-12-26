@@ -11,11 +11,15 @@ NineLives' guest DHCP responder, `nl-guest-dhcp` ([guest-network.md](../../docs/
 | `announce(mac, xid)` | The unsolicited ACK a guest with no DHCP client is pinned by, sent when its port has carrier and every third of the lease time (`announce_every_secs`) |
 
 | `service::responder_tap(socket, vlan)` | The responder's tap on a VLAN, from net-bridge's taps socket |
-| `service::Service`: `add_vlan`, `set_leases`, `carrier`, `turn` | One poll over every VLAN's tap: each frame read and answered on its own VLAN, a frame that does not parse dropped; every lease announced when the VLAN is added, again every third of the lease time, a new lease at once, and every lease on a VLAN when one of its guest ports comes up. The responder's MAC on each VLAN is its own (`02:6e:6c:<vlan>:01`) |
+| `service::Service`: `add_vlan`, `set_leases`, `carrier`, `turn` | One poll over every VLAN's tap: each frame read and answered on its own VLAN, a frame that does not parse dropped; every lease announced when the VLAN is added, again every third of the lease time, a new lease or one with another address at once, and every lease on a VLAN when one of its guest ports comes up and again a second later (`AGAIN_AFTER_CARRIER`: rtnetlink says a port is up before the bridge forwards on it). At most `FRAMES_PER_TURN` (64) frames are read from one VLAN's tap a turn, so one guest's flood can't starve the other VLANs, whose pins would lapse. The responder's MAC on each VLAN is its own (`02:6e:6c:<vlan>:01`) |
 
 | `links::LinkWatch`, `Service::watch_links` | Guest ports getting carrier, from rtnetlink's link changes (no capability): a VLAN whose guest port comes up, as QEMU opens its tap, is announced to at once. A full read at the start, so a port already up is not taken for a new one, and again if the kernel drops changes, with every VLAN announced to |
 
-**Not yet:** leases from Felix (#331's records), and the service in the image.
+| `leases::host_vms`, `nics`, `lease`, `network`, `assemble` | The records, read: a host's VMs and a VM's NICs in vm-placement's view, a NIC's lease and a network in ipam's; each lease put on its network's VLAN with the network's prefix, gateway, DNS servers and responder address. A record that doesn't parse is left out and named; a lease whose network has no record yet waits; one VLAN serves one network, and a MAC once |
+| `source::Reader` | One read of all of it from the two views in `system`, each entry checked against its controller's output record (felixd-driver's `desired::Felix`), and whether something is still being decided |
+| `nl-guest-dhcp` (`src/main.rs`) | The service: `--lease-seconds N [--taps PATH]`, the machine's name and Felix's settings from the environment (`nl_driver_host::felix`). Reads again when the host's entry changes and every 15 seconds (2 while a lease is being decided), and puts each new set into the poll loop between turns: a responder tap from net-bridge for a VLAN new to it, then its leases. A VLAN no longer wanted keeps its tap and serves no lease |
+
+**Not yet:** the service in the image, its token, and a test against a broker.
 
 ```
 cargo test

@@ -109,7 +109,7 @@ fn spec(nics: u8) -> VmSpec {
         nics: (0..nics)
             .map(|i| Nic {
                 mac: Mac::new([0x52, 0x54, 0, 0, 0, i + 1]).unwrap(),
-                vlan: 120 + u16::from(i),
+                vlan: Some(120 + u16::from(i)),
             })
             .collect(),
         firmware: nl_vm_qemu::Firmware::Uefi {
@@ -194,9 +194,9 @@ async fn no_nics_no_requests_and_no_helper_is_an_error() {
 fn both_sides_say_the_same_of_a_tunnel() {
     let nic = |vlan| nl_vm_qemu::Nic {
         mac: nl_vm_qemu::Mac::new([2, 0x4e, 0, 0, 0, 1]).unwrap(),
-        vlan,
+        vlan: Some(vlan),
     };
-    for number in [1, 4094, 4096, u16::MAX] {
+    for number in [0, 1, 4094, 4096, u16::MAX] {
         let network = nl_net_bridge::names::Network::new(number).unwrap();
         assert_eq!(nic(number).mtu(), network.mtu(), "{number}");
     }

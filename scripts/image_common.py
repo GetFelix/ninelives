@@ -25,6 +25,7 @@ import image_seccomp  # noqa: E402  (the services' seccomp profiles)
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 IMAGES = ROOT / "images"
 SHA256 = re.compile(r"[0-9a-f]{64}")
+GIT_COMMIT = re.compile(r"[0-9a-f]{40}")
 
 dearmor = fetch_kernel.dearmor
 valid_signers = fetch_kernel.valid_signers
@@ -54,6 +55,11 @@ ISSUER_DIR = IMAGES / "issuer"
 # Where the issuer variant installs nl-issuer; images/issuer/init.toml and
 # executables.toml name the same path.
 ISSUER_BIN = "/usr/lib/ninelives/nl-issuer"
+# nl-people, the People CA beside the issuer (issuer.md, "`nl-people` beside
+# the issuer"), from the same crate: init-build.sh build --issuer leaves it
+# beside nl-issuer, and the issuer variant installs it from there.
+PEOPLE_BIN = "/usr/lib/ninelives/nl-people"
+PEOPLE_FILE = "nl-people"
 # The join's programs (join/Cargo.toml's bins), built from this commit with
 # the init's pins (scripts/init-build.sh build --join) and installed beside
 # the init in every variant: nl-join (the first-boot join, #5), nl-tpm (the
@@ -68,6 +74,16 @@ JOIN_DIR = "/usr/lib/ninelives"
 # in every variant. images/executables.toml and images/init.toml name the
 # same path.
 NETWORK_BINS = ("nl-network",)
+# The plugins' programs a profile may install (its `programs`), each built
+# from its plugin crate with the init's pins (scripts/init-build.sh build
+# --plugins) into the same directory as the join's, and installed in JOIN_DIR
+# like them. The profile's executables.toml and init.toml name the same paths.
+PROGRAMS = {
+    "nl-net-bridge": "plugins/net-bridge",
+    "nl-guest-dhcp": "plugins/guest-dhcp",
+    "nl-vm-driver": "plugins/vm-driver",
+    "nl-storage-local": "plugins/storage-local-driver",
+}
 # The issuer's seccomp program: allow-all until nl-issuer has a profile of
 # its own in images/seccomp/ (#272). Its user, Landlock and its empty
 # capability set are what hold it until then.
@@ -109,11 +125,14 @@ DEV_SECCOMP = "/usr/lib/ninelives/seccomp/dev-shell.bpf"
 # NL_PROFILE picks it, base if unset. The host parts of plugins come with the
 # plugin bundles; until then a profile names nothing else.
 PROFILES_DIR = IMAGES / "profiles"
-BASE_PROFILE = {"profile": "base", "kernel": None, "volumes": False}
+BASE_PROFILE = {"profile": "base", "kernel": None, "volumes": False, "arch": ["x86_64", "aarch64"], "programs": []}
 PROFILE_NAME = re.compile(r"[a-z][a-z0-9-]{0,30}")
 # The root's templates of the volumes partition's empty XFS, one per size
 # (scripts/volumes_templates.py; init/src/volumes.rs reads them there).
 VOLUMES_DIR = "/usr/lib/ninelives/volumes"
+# Where PID 1 mounts the volumes partition: an empty directory in the root of
+# a profile with volumes (init/src/volumes.rs, MOUNT_DIR).
+VOLUMES_MOUNT = "/var/lib/ninelives-volumes"
 
 
 def load_profile(name: str, profiles: pathlib.Path = PROFILES_DIR) -> dict:
@@ -138,15 +157,48 @@ def load_profile(name: str, profiles: pathlib.Path = PROFILES_DIR) -> dict:
         raise ValueError(f"{path.name}: kernel profile {kernel!r} has no kernel/profiles/{kernel}.toml")
     if not isinstance(data.get("volumes", False), bool):
         raise ValueError(f"{path.name}: volumes is true or false")
+    programs = data.get("programs", [])
+    if not isinstance(programs, list) or set(programs) - set(PROGRAMS) or len(set(programs)) != len(programs):
+        raise ValueError(f"{path.name}: programs lists each of {sorted(PROGRAMS)} it installs at most once")
+    arch = data.get("arch", BASE_PROFILE["arch"])
+    if not isinstance(arch, list) or not arch or set(arch) - set(BASE_PROFILE["arch"]):
+        raise ValueError(f"{path.name}: arch lists the architectures it is built for, of {BASE_PROFILE['arch']}")
     return {**BASE_PROFILE, **data}
 
 
+def profile_dir(profile: dict | None = None, images: pathlib.Path = IMAGES) -> pathlib.Path | None:
+    """images/profiles/<name>/, the lists a profile adds to the image's, if
+    it has any (base never has): init.toml (services, and [guest]),
+    users.toml, production/init.toml and production/users.toml (the
+    production variant's only), packages.toml, executables.toml, removals.toml, prune.toml
+    and public-keys.toml."""
+    profile = profile if profile is not None else target_profile()
+    if profile["profile"] == "base":
+        return None
+    d = images / "profiles" / profile["profile"]
+    return d if d.is_dir() else None
+
+
+def public_keys(target: dict, profile: dict | None = None, images: pathlib.Path = IMAGES) -> list[dict]:
+    """images/public-keys.toml's files, and the profile's own public-keys.toml's:
+    those its packages bring, which the base image doesn't hold."""
+    out = load_for_target(images / "public-keys.toml", target).get("file", [])
+    pdir = profile_dir(profile, images)
+    if pdir is not None and (pdir / "public-keys.toml").exists():
+        out = out + load_for_target(pdir / "public-keys.toml", target).get("file", [])
+    return out
+
+
 def target_profile() -> dict:
-    """The profile of this build: NL_PROFILE, base if unset."""
+    """The profile of this build: NL_PROFILE, base if unset. A profile not
+    built for NL_ARCH is refused."""
     try:
-        return load_profile(os.environ.get("NL_PROFILE") or "base")
+        profile = load_profile(os.environ.get("NL_PROFILE") or "base")
     except ValueError as e:
         raise SystemExit(f"NL_PROFILE: {e}") from None
+    if target_arch() not in profile["arch"]:
+        raise SystemExit(f"NL_PROFILE: {profile['profile']} is built for {profile['arch']}, not {target_arch()}")
+    return profile
 
 
 def volumes_sizes(target: dict) -> tuple[int, int]:
@@ -217,10 +269,12 @@ def fix_issuer_role(config: bytes) -> bytes:
     return b"".join(lines)
 
 
-def variant_init_config(variant: str, images: pathlib.Path = IMAGES) -> bytes:
+def variant_init_config(variant: str, images: pathlib.Path = IMAGES, profile: dict | None = None) -> bytes:
     """The init's config for a variant: images/init.toml, and for the test,
     development and issuer variants their own init.toml after it, which may
-    hold only services. Only the development variant may have a `console`
+    hold only services. Then the profile's (NL_PROFILE's if None), which may
+    hold services and the guests' [guest] table, and for the production
+    variant its production/init.toml. Only the development variant may have a `console`
     service, and it must have exactly one. The issuer variant's machine
     also has the fixed role `issuer`."""
     extra_dir = variant_dir(variant, images)
@@ -233,6 +287,19 @@ def variant_init_config(variant: str, images: pathlib.Path = IMAGES) -> bytes:
         if keys - {"service"}:
             raise ValueError(f"images/{variant}/init.toml may hold only [[service]] tables, not {sorted(keys - {'service'})}")
         config = config.rstrip(b"\n") + b"\n\n" + extra
+    pdir = profile_dir(profile, images)
+    # The profile's own, for every variant ([guest] and services), then its
+    # production/ ones for the production variant only: a joined machine's
+    # services, which need the join's role and values.
+    for f in ([] if pdir is None else [pdir / "init.toml"] + ([pdir / "production" / "init.toml"] if variant == "production" else [])):
+        if not f.exists():
+            continue
+        extra = f.read_bytes()
+        keys = set(tomllib.loads(extra.decode("utf-8")))
+        if keys - {"service", "guest"}:
+            raise ValueError(f"{f.relative_to(images)} may hold only [[service]] and [guest], not {sorted(keys - {'service', 'guest'})}")
+        config = config.rstrip(b"\n") + b"\n\n" + extra
+    config = with_join_env(config)
     consoles = [s.get("name") for s in tomllib.loads(config.decode("utf-8")).get("service", [])
                 if s.get("console", False) is not False]
     if variant != "development" and consoles:
@@ -243,15 +310,44 @@ def variant_init_config(variant: str, images: pathlib.Path = IMAGES) -> bytes:
     return config
 
 
-def variant_users(variant: str, images: pathlib.Path = IMAGES) -> dict:
+JOIN_ENV_FLAG = "--join-env"
+
+
+def with_join_env(config: bytes) -> bytes:
+    """config with the join's `--join-env` as the union of the services'
+    join_env, in byte order, as init check holds it to (init.md, "The
+    config"). A profile's services take names the variant's own may not,
+    so the join's list is written from the whole config. A config whose
+    join takes no --join-env, or with no join, is returned as it is."""
+    services = tomllib.loads(config.decode("utf-8")).get("service", [])
+    joins = [s for s in services if s.get("first_boot")]
+    if len(joins) != 1 or JOIN_ENV_FLAG not in joins[0].get("exec", []):
+        return config
+    exec_ = joins[0]["exec"]
+    old = exec_[exec_.index(JOIN_ENV_FLAG) + 1]
+    names = sorted({n for s in services for n in s.get("join_env", [])}, key=str.encode)
+    new = ",".join(names)
+    if new == old:
+        return config
+    needle = f'"{JOIN_ENV_FLAG}", "{old}"'.encode()
+    if config.count(needle) != 1:
+        raise ValueError(f"the join's {JOIN_ENV_FLAG} list is not written once as {needle.decode()!r}")
+    return config.replace(needle, f'"{JOIN_ENV_FLAG}", "{new}"'.encode())
+
+
+def variant_users(variant: str, images: pathlib.Path = IMAGES, profile: dict | None = None) -> dict:
     """images/users.toml, and for the other variants their
-    own users.toml's users and groups after its own."""
-    extra_dir = variant_dir(variant, images)
+    own users.toml's users and groups after its own, then the profile's,
+    and for the production variant the profile's production/users.toml."""
     users = load_toml(images / "users.toml")
-    if extra_dir is not None:
-        extra = load_toml(extra_dir / "users.toml")
+    pdir = profile_dir(profile, images)
+    pdirs = [] if pdir is None else [pdir] + ([pdir / "production"] if variant == "production" else [])
+    for d in (variant_dir(variant, images), *pdirs):
+        if d is None or not (d / "users.toml").exists():
+            continue
+        extra = load_toml(d / "users.toml")
         if set(extra) - {"user", "group", "uid_range"}:
-            raise ValueError(f"images/{variant}/users.toml may hold only [[user]], [[group]] and [[uid_range]] tables")
+            raise ValueError(f"{d.name}/users.toml may hold only [[user]], [[group]] and [[uid_range]] tables")
         users["user"] = users["user"] + extra.get("user", [])
         users["group"] = users["group"] + extra.get("group", [])
         users["uid_range"] = users.get("uid_range", []) + extra.get("uid_range", [])
@@ -322,10 +418,11 @@ def variant_files(variant: str, arch: str | None = None, resolved: pathlib.Path 
     profile (base if None) and policy.toml's sysctls for arch."""
     check_variant(variant)
     arch = arch or target_arch()
-    config = tomllib.loads(variant_init_config(variant, images).decode("utf-8"))
+    profile = profile if profile is not None else target_profile()
+    config = tomllib.loads(variant_init_config(variant, images, profile).decode("utf-8"))
     files = image_seccomp.programs_for(config, arch, images / "seccomp")
     if variant == "test":
-        kernel_config = kernel_resolved(arch, profile or BASE_PROFILE, resolved)
+        kernel_config = kernel_resolved(arch, profile, resolved)
         files |= {TEST_SECCOMP: ALLOW_ALL, TEST_KERNEL_CONFIG: kernel_config.read_bytes(),
                   TEST_SYSCTLS: policy_sysctls(arch)}
     files |= {"development": {DEV_SECCOMP: ALLOW_ALL}, "issuer": {ISSUER_SECCOMP: ALLOW_ALL}}.get(variant, {})
@@ -343,7 +440,8 @@ def policy_sysctls(arch: str, policy: pathlib.Path = POLICY) -> bytes:
     return "".join(f"{k} = {v}\n" for k, v in sorted(sysctl.items())).encode()
 
 
-def _variant_list(variant: str, name: str, table: str, images: pathlib.Path, target: dict | None) -> list[dict]:
+def _variant_list(variant: str, name: str, table: str, images: pathlib.Path, target: dict | None,
+                  profile: dict | None = None) -> list[dict]:
     """A list from images/NAME, then the development or issuer variant's own
     NAME's, if it has one, each filled in for the target if one is given.
     Only those two add packages and executables: the development shell, and
@@ -357,26 +455,66 @@ def _variant_list(variant: str, name: str, table: str, images: pathlib.Path, tar
         if set(extra) - {table}:
             raise ValueError(f"images/{variant}/{name} may hold only [[{table}]] tables")
         out = out + extra.get(table, [])
+    pdir = profile_dir(profile, images)
+    if pdir is not None and (pdir / name).exists():
+        extra = load(pdir / name)
+        if set(extra) - {table}:
+            raise ValueError(f"{pdir.name}/{name} may hold only [[{table}]] tables")
+        out = out + extra.get(table, [])
     return out
 
 
-def variant_packages(variant: str, images: pathlib.Path = IMAGES) -> list[dict]:
-    """The packages a variant's root keeps: images/packages.toml, and the
-    development shell's."""
-    return _variant_list(variant, "packages.toml", "package", images, None)
+def variant_packages(variant: str, images: pathlib.Path = IMAGES, profile: dict | None = None) -> list[dict]:
+    """The packages a variant's root keeps: images/packages.toml, the
+    development shell's, and the profile's (NL_PROFILE's if None)."""
+    return _variant_list(variant, "packages.toml", "package", images, None, profile)
 
 
-def variant_executables(variant: str, target: dict, images: pathlib.Path = IMAGES) -> list[dict]:
+def all_profiles(images: pathlib.Path = IMAGES) -> list[dict]:
+    """base and every profile in images/profiles/."""
+    names = sorted(p.stem for p in (images / "profiles").glob("*.toml")) if (images / "profiles").is_dir() else []
+    return [dict(BASE_PROFILE)] + [load_profile(n, images / "profiles") for n in names]
+
+
+def every_root_package(arch: str | None = None, images: pathlib.Path = IMAGES) -> list[dict]:
+    """Every package any variant of any profile built for arch (the build's
+    if None) keeps, each name once: the roots that architecture's lock
+    resolves the root's set from."""
+    arch = arch or target_arch()
+    seen: dict[str, dict] = {}
+    for profile in (p for p in all_profiles(images) if arch in p["arch"]):
+        for variant in VARIANTS:
+            for p in variant_packages(variant, images, profile):
+                seen.setdefault(p["name"], p)
+    return list(seen.values())
+
+
+def variant_executables(variant: str, target: dict, images: pathlib.Path = IMAGES, profile: dict | None = None) -> list[dict]:
     """The executables a variant's root may hold, for the target."""
-    return _variant_list(variant, "executables.toml", "executable", images, target)
+    return _variant_list(variant, "executables.toml", "executable", images, target, profile)
 
 
-def variant_removals(variant: str, removals: dict[str, str], images: pathlib.Path = IMAGES) -> dict[str, str]:
-    """rootfs/removals.toml's packages less the ones the variant keeps as
-    its shell: the development image keeps dash, which every other image
-    removes."""
-    kept = {p["name"] for p in variant_packages(variant, images) if p.get("shell") is True}
+def variant_removals(variant: str, removals: dict[str, str], images: pathlib.Path = IMAGES,
+                     profile: dict | None = None) -> dict[str, str]:
+    """rootfs/removals.toml's packages, and the profile's own removals.toml's
+    (what its packages pull in and its root doesn't need), less the ones the
+    variant or the profile keeps: the development image keeps dash, which
+    every other image removes, and the compute image keeps libraries QEMU
+    links that the base image removes."""
+    pdir = profile_dir(profile, images)
+    if pdir is not None and (pdir / "removals.toml").exists():
+        removals = {**removals, **load_removals(pdir / "removals.toml")}
+    kept = {p["name"] for p in variant_packages(variant, images, profile)}
     return {n: r for n, r in removals.items() if n not in kept}
+
+
+def profile_prune(target: dict, profile: dict | None = None, images: pathlib.Path = IMAGES) -> list[dict]:
+    """The profile's own prune.toml: files of its packages its root doesn't
+    need, in rootfs/prune.toml's format."""
+    pdir = profile_dir(profile, images)
+    if pdir is None or not (pdir / "prune.toml").exists():
+        return []
+    return load_for_target(pdir / "prune.toml", target).get("prune", [])
 
 
 def variant_shells(variant: str, target: dict, images: pathlib.Path = IMAGES) -> tuple[set[str], set[str]]:

@@ -258,20 +258,28 @@ fn nl_tpm_signs_for_exactly_the_renewal_helpers() {
     refused(&worker, "core machines only");
     // With no renewal helper there is nothing to sign for.
     let alone = text.replacen("renews = \"felixd\"", "", 1);
-    refused(&alone, "renewal helpers' uids");
+    refused(&alone, "renewal helpers, ``");
+    // Nor for one that runs on no core machine.
+    let elsewhere = text.replacen(
+        "name = \"renew-felixd\"\nroles = [\"core\", \"storage\", \"worker\"]",
+        "name = \"renew-felixd\"\nroles = [\"worker\"]",
+        1,
+    );
+    refused(&elsewhere, "renewal helpers, ``");
 }
 
 /// The network service's two halves (network.md): the applier, and the
 /// parser answering it alone.
 /// Two services with directories of their own: one in `/run` that a
-/// group may enter, one on the volumes partition.
+/// group may enter, one on the volumes partition. Not net-bridge itself,
+/// which needs `[guest]` beside it.
 pub(crate) const DIR_SERVICES: &str = r#"
 [[service]]
 name = "bridge"
 roles = ["worker"]
 phase = 3
 kind = "long-running"
-exec = ["/usr/lib/ninelives/nl-net-bridge"]
+exec = ["/usr/lib/ninelives/nl-bridge"]
 uid = 950
 gid = 950
 seccomp = "/usr/lib/ninelives/seccomp/net-bridge.bpf"
@@ -456,7 +464,10 @@ fn the_network_services_hold_only_their_capabilities() {
         "uid = 912\ngid = 912\nambient = [\"CAP_NET_RAW\"]\n",
         1,
     );
-    refused(&parser, "only the firewall, time and network services");
+    refused(
+        &parser,
+        "only the firewall, time, network and net-bridge services",
+    );
 }
 
 /// The example in init.md is the design's own. It shows felixd alone, whose
@@ -1046,7 +1057,7 @@ fn capabilities_only_for_firewall_time_and_network_and_only_theirs() {
     );
     refused(
         &VALID.replacen(felixd_block(), &felixd_with_cap, 1),
-        "only the firewall, time and network",
+        "only the firewall, time, network and net-bridge",
     );
 }
 
@@ -1912,7 +1923,7 @@ cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "6
 fn a_production_init_refuses_the_sysctl_probe() {
     refused(
         &format!("{VALID}{SYSCTL_PROBE_SERVICE}"),
-        "only the firewall, time and network services may hold capabilities",
+        "only the firewall, time, network and net-bridge services may hold capabilities",
     );
 }
 
@@ -1945,7 +1956,7 @@ fn a_test_image_init_takes_exactly_the_sysctl_probe() {
         let service = SYSCTL_PROBE_SERVICE.replacen(from, to, 1);
         refused(
             &format!("{VALID}{service}"),
-            "only the firewall, time and network services may hold capabilities",
+            "only the firewall, time, network and net-bridge services may hold capabilities",
         );
     }
 }
@@ -2602,4 +2613,41 @@ fn a_role_variant_is_its_service_on_roles_no_other_form_runs_on() {
         ),
         "in both `listen` and `listen_local`",
     );
+}
+
+/// N8: net-bridge makes the devices guests' frames cross, which only the
+/// `[guest]` rules hold; an image with it and without them is refused, by
+/// its name or by the program it runs.
+#[test]
+fn net_bridge_needs_the_guest_rules() {
+    let service = |name: &str| {
+        format!(
+            "\n[[service]]\n\
+             name = \"{name}\"\n\
+             roles = [\"worker\"]\n\
+             phase = 4\n\
+             kind = \"long-running\"\n\
+             exec = [\"/usr/lib/ninelives/nl-net-bridge\"]\n\
+             uid = 1301\n\
+             gid = 1301\n\
+             seccomp = \"/usr/lib/ninelives/seccomp/net-bridge.bpf\"\n\
+             landlock.execute = [\"/usr/lib/ninelives/nl-net-bridge\"]\n\
+             stop_timeout_s = 10\n\
+             cgroup = {{ cpu_weight = 100, memory_min = \"0\", memory_low = \"0\", \
+             memory_max = \"64M\", io_weight = 100, pids_max = 16 }}\n"
+        )
+    };
+    for name in ["net-bridge", "bridges"] {
+        refused(
+            &format!("{VALID}{}", service(name)),
+            "net-bridge makes guests' devices",
+        );
+        let with_rules = format!("{}{}", guest_config(), service(name));
+        if let Err(Problems(found)) = load(with_rules.as_bytes()) {
+            assert!(
+                !found.iter().any(|f| f.contains("net-bridge makes")),
+                "{found:#?}"
+            );
+        }
+    }
 }

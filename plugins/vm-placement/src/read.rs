@@ -101,6 +101,7 @@ pub fn input(e: &Event) -> Option<Input> {
             name: name.to_owned(),
             here,
             why: why(&e.status),
+            guest_off: e.status.get("by").and_then(|b| b.as_str()) == Some("guest"),
         });
     }
     if let Some(part) = e.resource.strip_prefix(COPY) {

@@ -360,10 +360,29 @@ fn a_vm_request_that_could_not_be_carried_out_is_refused() {
     small["memory_mib"] = json!(64);
     assert_eq!(admission.ask(ANA, "vm/create", "db", small), "invalid_body");
     assert_eq!(admission.ask(ANA, "vm/create", "d.b", vm()), "invalid_key");
+    // A forced stop and a stop's own time reach the driver, an hour at most.
     let forced = json!({"how": "forced"});
-    assert_eq!(admission.ask(ANA, "vm/stop", "db", forced), "not_supported");
+    assert_eq!(admission.ask(ANA, "vm/stop", "db", forced), "ok");
     let within = json!({"how": "clean", "within_s": 30});
-    assert_eq!(admission.ask(ANA, "vm/stop", "db", within), "not_supported");
+    assert_eq!(admission.ask(ANA, "vm/stop", "db", within), "ok");
+    let long = json!({"how": "clean", "within_s": 3601});
+    assert_eq!(admission.ask(ANA, "vm/stop", "db", long), "invalid_body");
+    // An imported system's firmware and buses, and a create left off; a
+    // reconfigure has no `start`.
+    let mut import = vm();
+    import["firmware"] = json!("bios");
+    import["start"] = json!(false);
+    import["disks"][0]["bus"] = json!("scsi");
+    assert_eq!(admission.ask(ANA, "vm/create", "imp", import.clone()), "ok");
+    let mut bad = import.clone();
+    bad["disks"][0]["bus"] = json!("ide");
+    assert_eq!(admission.ask(ANA, "vm/create", "imp2", bad), "invalid_body");
+    assert_eq!(
+        admission.ask(ANA, "vm/reconfigure", "imp", import.clone()),
+        "invalid_body"
+    );
+    import.as_object_mut().unwrap().remove("start");
+    assert_eq!(admission.ask(ANA, "vm/reconfigure", "imp", import), "ok");
     let from = json!({"size_gib": 20, "from": "pgdata@monday"});
     assert_eq!(
         admission.ask(ANA, "volume/create", "v", from),

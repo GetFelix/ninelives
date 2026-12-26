@@ -54,7 +54,7 @@ pub const TYPES: &[TypeRule] = &[
         "ninelives:vm/reconfigure@1",
         "vm.reconfigure",
         vms::ALSO,
-        vms::describe,
+        vms::reconfigure,
     ),
     rule(vms::START, "vm.start", &[], vms::start),
     rule(vms::STOP, "vm.stop", &[], vms::stop),

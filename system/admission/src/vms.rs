@@ -1,11 +1,9 @@
 //! Requests about VMs, which `vm-placement` acts on.
 
 use felixd_core::admission::{Allowed, Asked, Change, Refusal};
-use nl_vm_placement::body::{self, How};
+use nl_vm_placement::body;
 
-use crate::{
-    IMAGE_READ, NETWORK_ATTACH, VOLUME_ATTACH, VOLUME_CREATE, invalid, known, not_supported, reads,
-};
+use crate::{IMAGE_READ, NETWORK_ATTACH, VOLUME_ATTACH, VOLUME_CREATE, invalid, known, reads};
 
 pub(crate) const CREATE: &str = "ninelives:vm/create@1";
 pub(crate) const START: &str = "ninelives:vm/start@1";
@@ -21,6 +19,17 @@ pub(crate) const ALSO: &[&str] = &[NETWORK_ATTACH, VOLUME_ATTACH, VOLUME_CREATE,
 pub(crate) fn describe(asked: &Asked) -> Result<Allowed, Refusal> {
     named(asked)?;
     let ask = body::vm(&asked.request.body).map_err(invalid)?;
+    holds_what_it_names(asked, &ask)
+}
+
+/// `reconfigure`: as `create`, without a create's `start`.
+pub(crate) fn reconfigure(asked: &Asked) -> Result<Allowed, Refusal> {
+    named(asked)?;
+    let ask = body::reconfigure(&asked.request.body).map_err(invalid)?;
+    holds_what_it_names(asked, &ask)
+}
+
+fn holds_what_it_names(asked: &Asked, ask: &body::VmAsk) -> Result<Allowed, Refusal> {
     for disk in &ask.disks {
         if let Some(volume) = &disk.volume {
             asked.holds(VOLUME_ATTACH, volume)?;
@@ -47,14 +56,9 @@ pub(crate) fn start(asked: &Asked) -> Result<Allowed, Refusal> {
 
 pub(crate) fn stop(asked: &Asked) -> Result<Allowed, Refusal> {
     named(asked)?;
-    let ask = body::stop(&asked.request.body).map_err(invalid)?;
-    // The driver powers the VM down and ends it after a limit of its own.
-    if ask.how == How::Forced {
-        return Err(not_supported("a forced stop"));
-    }
-    if ask.within_s.is_some() {
-        return Err(not_supported("a limit on how long a stop takes"));
-    }
+    // A forced stop, and a time of its own up to an hour, reach the driver
+    // (vm-placement.md, "A VM's life").
+    body::stop(&asked.request.body).map_err(invalid)?;
     known()
 }
 

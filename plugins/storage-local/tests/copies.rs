@@ -18,6 +18,7 @@ use std::os::unix::fs::{FileExt as _, MetadataExt as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use nl_storage_local::attach::answer;
 use nl_storage_local::attach::wire::{Reason, Reply, Request};
@@ -27,12 +28,16 @@ use nl_storage_local::{Action, Key, Part, Step, StepError, Store, VolumeId};
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
 
-/// An XFS on a sparse file, unmounted at the end.
-struct Xfs(PathBuf);
+/// An XFS on a sparse file, unmounted at the end. One test at a time has one:
+/// starting `mount` copies every open file of the process for a moment, so a
+/// store that another test has just closed could still be held.
+struct Xfs(PathBuf, #[expect(dead_code)] MutexGuard<'static, ()>);
 
 impl Xfs {
     fn new(gib: u64) -> Option<Self> {
+        static ONE: Mutex<()> = Mutex::new(());
         static N: AtomicUsize = AtomicUsize::new(0);
+        let one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
         let n = N.fetch_add(1, Ordering::Relaxed);
         let p = std::env::temp_dir().join(format!("nl-copies-{}-{n}", std::process::id()));
         fs::create_dir_all(p.join("at")).unwrap();
@@ -45,7 +50,7 @@ impl Xfs {
         if ran("mkfs.xfs", &["-q", "-m", "reflink=1", "image"])
             && ran("mount", &["-o", "loop", "image", "at"])
         {
-            return Some(Self(p));
+            return Some(Self(p, one));
         }
         let _ = fs::remove_dir_all(&p);
         assert!(
@@ -367,5 +372,27 @@ fn where_files_cant_be_cloned_it_says_so() {
         Err(StepError::NoClones | StepError::Try(No::Room { .. })) => assert!(!clones),
         Err(StepError::Io(e)) => assert!(!clones, "{e}"),
         Err(e) => panic!("{e}"),
+    }
+}
+
+/// One volume that can't be ended keeps no other from giving its room back.
+#[test]
+fn a_volume_that_cant_be_ended_leaves_the_rest_to_end() {
+    let Some(xfs) = Xfs::new(8) else { return };
+    let mut store = Store::open(&xfs.at(), GIB).unwrap();
+    let all = ["a", "b", "c", "d"];
+    for volume in all {
+        make(&xfs, &mut store, volume);
+    }
+    let p = part(&all);
+    store.ready(&p).unwrap();
+    store.clone_ready(&p).unwrap();
+    for broken in ["t-b", "t-c"] {
+        fs::remove_file(xfs.file(broken)).unwrap();
+        fs::create_dir(xfs.file(broken)).unwrap();
+    }
+    assert!(store.look(100).is_err());
+    for ended in ["t-a", "t-d"] {
+        assert_eq!(fs::metadata(xfs.file(ended)).unwrap().len(), 0, "{ended}");
     }
 }

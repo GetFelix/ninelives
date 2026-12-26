@@ -160,13 +160,14 @@ holes kept, grown to the volume's length (vm-images.md, "A VM names an
 image"). It is refused while the image is not cached for its namespace,
 which the driver answers by having it fetched. Each step
 fenced by its claim's epoch and keyed, its outcome on the action log. The
+observed entry of a volume adds `owner`, `attached` (the epoch it is
+attached at, or none) and `hosts: [<this machine>]`.
+
 A volume of a try has `try`, the copy's name, in its desired entry. It is never created
 from that entry, because an empty disk would look like the real one. When the entry has
 it no longer, the step `keep` takes the mark off, if there is room for the whole promise.
 The observed entry says whose it is too, and its state can be `ended`, emptied for the
-room or because its time was over, or `unmade`. The
-observed entry of a volume adds `owner`, `attached` (the epoch it is
-attached at, or none) and `hosts: [<this machine>]`.
+room or because its time was over, or `unmade`.
 
 ## Invariants
 

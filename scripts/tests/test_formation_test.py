@@ -1,8 +1,10 @@
 """The formation test's pieces (scripts/formation_test.py): its machines and
 their addresses, what it reads from consoles, its checks, and the VM
 supervisor's protocol with a stand-in for qemu."""
+import hashlib
 import json
 import pathlib
+import ssl
 import sys
 import tempfile
 import threading
@@ -15,6 +17,7 @@ SCRIPTS = pathlib.Path(__file__).resolve().parents[1]
 REPO = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 import formation_test as ft  # noqa: E402
+from test_join_test import gpt_disk  # noqa: E402
 
 FP = "0123 4567 89ab cdef 0f1e 2d3c 4b5a 6978"
 
@@ -77,9 +80,12 @@ def good_run(ms: list[ft.Machine]):
             lines += [rec(service="form", state="exited", code=75), rec(service="form", state="exited", code=0)]
             approvals[m.name] = "done"
         consoles[m.name] = console(*lines)
+        # A founder's felixd waits out its backoff after `felixd init`; a
+        # storage machine's joins after it and exchanges.
+        felixd = NO_GRANTS if m.role == "core" else ft.EXCHANGED
         outputs = {ft.BROKER[m.role]: "starting\n" + registered_line(m),
                    "renew-broker": f"nl-renew broker: {ft.EXCHANGED}\n",
-                   "renew-felixd": f"nl-renew felixd: {NO_GRANTS}\n"}
+                   "renew-felixd": f"nl-renew felixd: {felixd}\n"}
         formed = None
         if m.role == "core":
             formed = (ft.EXISTS if made else ft.MADE) + "\n"
@@ -155,6 +161,51 @@ class TheImages(unittest.TestCase):
         for name in (ft.JOIN, ft.FORM, *ft.BROKER.values(), *{h for hs in ft.EXCHANGERS.values() for h in hs}):
             self.assertIn(name, self.services)
 
+    def test_nl_people_is_the_issuer_images_and_serves_on_its_port(self):
+        with (REPO / "images" / "issuer" / "init.toml").open("rb") as f:
+            issuer = {s["name"]: s for s in tomllib.load(f)["service"]}
+        self.assertIn(ft.PEOPLE, issuer)
+        self.assertEqual(issuer[ft.PEOPLE].get("partition_label"), ft.PEOPLE_PARTITION)
+        self.assertEqual(issuer[ft.PEOPLE_SERVE]["listen"], [f"tcp/{ft.PEOPLE_PORT}"])
+
+    def test_only_the_api_and_brokers_client_listeners_read_the_people_bundle(self):
+        # The I7 split the handshakes check: the API takes the bundle, Raft
+        # and the brokers' internal listeners their own roots.
+        readers = {(name, key) for name, s in self.services.items()
+                   for key, value in s.get("env", {}).items() if value.endswith("/trust/client-ca.pem")}
+        self.assertEqual(readers, {("control-plane", "FELIX_CONTROLPLANE_TLS_CLIENT_CA"),
+                                   ("broker", "FELIX_TLS_CLIENT_CA"),
+                                   ("broker-storage", "FELIX_TLS_CLIENT_CA")})
+        cp = self.services["control-plane"]["env"]
+        self.assertTrue(cp["FELIX_CONTROLPLANE_BIND"].endswith(f":{ft.API_PORT}"))
+        self.assertTrue(cp["FELIX_RAFT_BIND_ADDR"].endswith(f":{ft.RAFT_PORT}"))
+        self.assertTrue(cp["FELIX_RAFT_TLS_CA"].endswith("/trust/raft.pem"))
+
+
+class Partitions(unittest.TestCase):
+    def test_a_request_lands_on_its_named_partition_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            disk = pathlib.Path(d) / "disk.raw"
+            gpt_disk(disk, [("ninelives-config", 34, 2048), ("ninelives-people", 2082, 2048)])
+            ft.write_partition(disk, ft.PEOPLE_PARTITION, b"people request")
+            raw = disk.read_bytes()
+            self.assertEqual(raw[2082 * 512:2082 * 512 + 14], b"people request")
+            self.assertFalse(any(raw[2082 * 512 + 14:2082 * 512 + (1 << 20)]))
+            self.assertFalse(any(raw[34 * 512:2082 * 512]))
+
+    def test_no_single_1_mib_partition_of_that_name_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            disk = pathlib.Path(d) / "disk.raw"
+            for parts in ([("ninelives-config", 34, 2048)],
+                          [("ninelives-people", 34, 2047)],
+                          [("ninelives-people", 34, 2048), ("ninelives-people", 2082, 2048)]):
+                gpt_disk(disk, parts)
+                with self.assertRaises(ValueError):
+                    ft.write_partition(disk, ft.PEOPLE_PARTITION, b"x")
+            gpt_disk(disk, [("ninelives-people", 34, 2048)])
+            with self.assertRaises(ValueError):
+                ft.write_partition(disk, ft.PEOPLE_PARTITION, bytes((1 << 20) + 1))
+
 
 class Consoles(unittest.TestCase):
     def test_the_block_is_read_back_from_its_records(self):
@@ -174,6 +225,20 @@ class Consoles(unittest.TestCase):
         # Another service's lines are never read as the block.
         other = [r.replace('"nl-issuer"', '"join"') for r in block_records()]
         self.assertIsNone(ft.block_text(console(*other)))
+
+    def test_nl_peoples_block_is_read_under_its_own_service_and_header(self):
+        people = ["nl-people provisioning block v1", *BLOCK[1:]]
+        lines = [rec(service="nl-people", step="provisioning", line=n, block=text) for n, text in enumerate(people, 1)]
+        recs = console(*block_records(), *lines)
+        self.assertEqual(ft.block_text(recs, ft.PEOPLE, ft.PEOPLE_HEADER), "".join(f"{l}\n" for l in people))
+        self.assertEqual(ft.block_text(recs), "".join(f"{l}\n" for l in BLOCK))
+        # The issuer's block is never read as nl-people's.
+        self.assertIsNone(ft.block_text(console(*block_records()), ft.PEOPLE, ft.PEOPLE_HEADER))
+
+    def test_nl_people_serves_once_its_provisioning_exits_zero(self):
+        done = [rec(service="nl-people", state="exited", code=0), rec(service="nl-people-serve", state="running")]
+        self.assertTrue(ft.provisioned(console(*done), ft.PEOPLE, ft.PEOPLE_SERVE))
+        self.assertFalse(ft.provisioned(console(*done)))
 
     def test_a_held_joins_fingerprint_becomes_approves_digits(self):
         recs = console(rec(service="join", step="approval", fingerprint="ffff " * 7 + "ffff"),
@@ -272,16 +337,14 @@ class Checks(unittest.TestCase):
         self.assertEqual(ft.registered_errors(m, "starting\n"),
                          ["storage-1: broker-storage never registered with the control plane"])
 
-    def test_a_storage_brokers_registration_is_reported_not_checked(self):
+    def test_every_broker_must_register_a_storage_one_included(self):
         ms = ft.machines(1, 1)
         consoles, approvals, data, zeroed = good_run(ms)
         refused = "ERROR registration failed: 403 missing node.manage on node:storage-1 or cluster:*\n"
         data["storage-1"]["outputs"]["broker-storage"] = refused
-        self.assertEqual(ft.verdict(ms, consoles, approvals, data, zeroed), [])
-        self.assertEqual(ft.registration(ms[1], refused), "refused: missing node.manage over its node")
-        self.assertEqual(ft.registration(ms[1], registered_line(ms[1])), "registered at 10.77.0.21:5001")
-        self.assertEqual(ft.registration(ms[1], ""), "not registered")
-        # A founder's broker is checked.
+        self.assertEqual(ft.verdict(ms, consoles, approvals, data, zeroed),
+                         ["storage-1: broker-storage was refused for want of node.manage over its node"])
+        data["storage-1"]["outputs"]["broker-storage"] = registered_line(ms[1])
         data["core-1"]["outputs"]["broker"] = "starting\n"
         self.assertEqual(ft.verdict(ms, consoles, approvals, data, zeroed),
                          ["core-1: broker never registered with the control plane"])
@@ -293,7 +356,9 @@ class Checks(unittest.TestCase):
                          ["core-1: renew-broker never exchanged an assertion for Felix tokens; it last said: refused: retry",
                           "core-1: renew-felixd never exchanged an assertion for Felix tokens; it last said: nothing"])
 
-    def test_only_felixd_may_lack_its_grants(self):
+    def test_only_a_founders_felixd_may_lack_its_grants(self):
+        storage = ft.machines(1, 1)[1]
+        self.assertEqual(len(ft.exchange_errors(storage, {"renew-broker": ft.EXCHANGED, "renew-felixd": NO_GRANTS})), 1)
         m = ft.machines(1, 1)[0]
         self.assertEqual(ft.exchange_errors(m, {"renew-broker": ft.EXCHANGED, "renew-felixd": NO_GRANTS}), [])
         self.assertEqual(len(ft.exchange_errors(m, {"renew-broker": NO_GRANTS, "renew-felixd": NO_GRANTS})), 1)
@@ -311,9 +376,9 @@ class Checks(unittest.TestCase):
         text = "FELIXD_NODE_ID=core-1\nFELIX_BOOTSTRAP_TOKEN=" + "ab" * 32 + "\n"
         self.assertEqual(ft.redacted_env(text), "FELIXD_NODE_ID=core-1\nFELIX_BOOTSTRAP_TOKEN=(redacted)\n")
 
-    def test_what_waits_on_slice_6_is_named(self):
-        self.assertTrue(any("felixd takes its Felix tokens and registers" in w for w in ft.WAITING))
-        self.assertTrue(any("publishes and reads" in w for w in ft.WAITING))
+    def test_only_the_founders_felixd_is_left_waiting(self):
+        self.assertEqual(len(ft.WAITING), 1)
+        self.assertIn("founders' felixd", ft.WAITING[0])
 
 
 class AMachineCannotGrant(unittest.TestCase):
@@ -384,6 +449,65 @@ class AMachineCannotGrant(unittest.TestCase):
         init = (REPO / "images" / "production" / "init.toml").read_text()
         for rel in (ft.MACHINE_REFRESH, ft.MACHINE_CERT, ft.MACHINE_KEY, ft.CLUSTER_CA):
             self.assertIn(f"/var/lib/ninelives/{rel}", init)
+def alert(reason: str) -> ssl.SSLError:
+    e = ssl.SSLError(1, reason.lower())
+    e.reason = reason
+    return e
+
+
+class PeopleHandshakes(unittest.TestCase):
+    def test_the_listeners_are_the_issuers_ports_and_each_founders_api_and_raft(self):
+        ms = ft.machines(3, 2)
+        got = {name: (address, port, takes) for name, address, port, takes, _ in ft.people_listeners(ms)}
+        self.assertEqual(got["issuer (Renew)"], ("10.77.0.2", ft.ISSUER_PORT, False))
+        self.assertEqual(got["nl-people"], ("10.77.0.2", ft.PEOPLE_PORT, False))
+        for m in ms:
+            if m.role == "core":
+                self.assertEqual(got[f"{m.name} control-plane API"], (m.address, ft.API_PORT, True))
+                self.assertEqual(got[f"{m.name} control-plane Raft"], (m.address, ft.RAFT_PORT, False))
+        # Only the API takes it: the storage machines' brokers are QUIC.
+        self.assertEqual(len(got), 2 + 2 * 3)
+        self.assertEqual([n for n, (_, _, takes) in got.items() if takes], [f"core-{i}" + " control-plane API" for i in (1, 2, 3)])
+
+    def test_an_alert_for_the_certificate_is_a_refusal_and_nothing_else_is(self):
+        for reason in ("TLSV1_ALERT_UNKNOWN_CA", "SSLV3_ALERT_BAD_CERTIFICATE", "SSLV3_ALERT_CERTIFICATE_UNKNOWN",
+                       "TLSV1_ALERT_ACCESS_DENIED"):
+            self.assertEqual(ft.outcome(alert(reason), False), "refused", reason)
+        # Not about the certificate: no ALPN, no answer, nothing listening.
+        self.assertTrue(ft.outcome(alert("TLSV1_ALERT_NO_APPLICATION_PROTOCOL"), False).startswith("other"))
+        self.assertTrue(ft.outcome(ConnectionRefusedError(111, "refused"), False).startswith("other"))
+        self.assertTrue(ft.outcome(TimeoutError("timed out"), False).startswith("other"))
+        self.assertEqual(ft.outcome(None, True), "accepted")
+        self.assertTrue(ft.outcome(None, False).startswith("other"))
+
+    def test_i7_holds_only_when_the_api_takes_it_and_every_other_listener_refuses_it(self):
+        good = {"issuer (Renew)": (False, "refused"), "core-1 control-plane API": (True, "accepted"),
+                "core-1 control-plane Raft": (False, "refused")}
+        self.assertEqual(ft.people_errors(good), [])
+        self.assertEqual(ft.people_errors({}), [])
+        bad = dict(good, **{"core-1 control-plane Raft": (False, "accepted")})
+        self.assertEqual(ft.people_errors(bad), ["core-1 control-plane Raft did not refuse the People certificate"
+                                                 " for its CA (accepted): I7"])
+        bad = dict(good, **{"core-1 control-plane API": (True, "refused")})
+        self.assertIn("lacks the People root", ft.people_errors(bad)[0])
+        # A listener that could not be reached shows neither.
+        bad = dict(good, **{"issuer (Renew)": (False, "other: TimeoutError: timed out")})
+        self.assertEqual(len(ft.people_errors(bad)), 1)
+
+    def test_a_partition_is_written_whole_by_name(self):
+        with tempfile.TemporaryDirectory() as d:
+            disk = pathlib.Path(d) / "disk"
+            disk.write_bytes(bytes(4 << 20))
+            part = {"name": ft.PEOPLE_PARTITION, "offset": 1 << 20, "size": 1 << 20}
+            with mock.patch.object(ft.ci, "read_gpt", return_value=[part]):
+                ft.write_partition(disk, ft.PEOPLE_PARTITION, b"NLPEOA01")
+                data = disk.read_bytes()
+                self.assertEqual(data[1 << 20:(1 << 20) + 8], b"NLPEOA01")
+                self.assertFalse(any(data[(1 << 20) + 8:2 << 20]))
+                with self.assertRaises(ValueError):
+                    ft.write_partition(disk, "ninelives-config", b"x")
+                with self.assertRaises(ValueError):
+                    ft.write_partition(disk, ft.PEOPLE_PARTITION, bytes((1 << 20) + 1))
 
 
 class Supervisor(unittest.TestCase):
@@ -431,3 +555,63 @@ class Supervisor(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TheOperatorsSteps(unittest.TestCase):
+    def test_the_cluster_root_is_read_from_the_provisioning_answer(self):
+        body = b"".join(t.to_bytes(2, "big") + len(c).to_bytes(2, "big") + c
+                        for t, c in ((1, b"code"), (ft.ANSWER_CLUSTER_ROOT, b"root-der"), (13, b"people")))
+        head = ft.ANSWER_MAGIC + (1).to_bytes(2, "big") + bytes(2) + len(body).to_bytes(4, "big") + body
+        data = head + hashlib.sha256(head).digest()
+        data += bytes((1 << 20) - len(data))
+        self.assertEqual(ft.framed_records(data, ft.ANSWER_MAGIC)[ft.ANSWER_CLUSTER_ROOT], [b"root-der"])
+        with self.assertRaises(ValueError):
+            ft.framed_records(data, b"NLJOIN01")
+        broken = bytearray(data)
+        broken[20] ^= 1
+        with self.assertRaises(ValueError):
+            ft.framed_records(bytes(broken), ft.ANSWER_MAGIC)
+
+    def test_pem_wraps_at_64(self):
+        text = ft.pem(bytes(100), "CERTIFICATE")
+        lines = text.splitlines()
+        self.assertEqual(lines[0], "-----BEGIN CERTIFICATE-----")
+        self.assertEqual(lines[-1], "-----END CERTIFICATE-----")
+        self.assertEqual([len(x) for x in lines[1:-1]], [64, 64, 8])
+
+    def test_make_tokens_grant_must_be_the_nodes_rule_and_grouping_alone(self):
+        m = ft.machines(1, 1)[1]
+        good = ("granted node.manage over node:storage-1 to role:node-storage-1, and role:node-storage-1 to "
+                f"group:{ft.ISSUER_NAME}#node-storage-1 at the control plane\n"
+                "made storage token " + "ab" * 16 + " for node storage-1; its config is in /x\n")
+        self.assertEqual(ft.grant_errors(m, good), [])
+        self.assertEqual(ft.token_line(good), ("storage", "ab" * 16, "storage-1"))
+        self.assertTrue(ft.grant_errors(m, good.replace("node:storage-1", "cluster:*")))
+        self.assertTrue(ft.grant_errors(m, good + "granted node.manage over node:storage-2 to x\n"))
+        self.assertIn("no grant line", ft.grant_errors(m, "made storage token\n")[0])
+
+    def test_felixctl_is_the_operator_at_the_storage_brokers_and_the_first_control_plane(self):
+        ms = ft.machines(3, 2)
+        env = ft.felixctl_env(ms, "/operator", "formation-check")
+        self.assertEqual(env["FELIX_BROKERS"], "10.77.0.21:5000,10.77.0.22:5000")
+        self.assertEqual(env["FELIX_CONTROLPLANE_URL"], "https://10.77.0.11:8443")
+        self.assertEqual(env["FELIX_SERVER_NAME"], f"broker.{ft.ISSUER_NAME}")
+        self.assertEqual(env["FELIX_NAMESPACE"], "formation-check")
+        for name in ("FELIX_CLIENT_CERT_FILE", "FELIX_CONTROLPLANE_CLIENT_CERT"):
+            self.assertEqual(env[name], "/operator/operator.pem")
+        for value in env.values():
+            self.assertNotIn("eyJ", value)
+
+    def test_every_step_must_hold(self):
+        ms = ft.machines(1, 1)
+        good = {"grants": {"storage-1": []}, "registered": {"storage-1": 200}, "init": 0,
+                "felixd": "written", "record": "read back"}
+        self.assertEqual(ft.operator_errors(ms, good), [])
+        self.assertEqual(len(ft.operator_errors(ms, {})), 5)
+        bad = dict(good, registered={"storage-1": 404}, init="fx cluster init: exit 2", stopped="RuntimeError: x")
+        errors = ft.operator_errors(ms, bad)
+        self.assertEqual(len(errors), 3)
+        self.assertIn("does not answer for its node (404)", errors[1])
+
+    def test_felixctl_is_pinned_by_digest(self):
+        self.assertIn("@sha256:", ft.felixctl_pin())

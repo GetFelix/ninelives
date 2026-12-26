@@ -68,18 +68,18 @@ pub(crate) fn absent(data: &OwnedFd, file: &str) -> bool {
     matches!(open(data, file), Err(Errno::NOENT))
 }
 
-/// `$DATA/<dir>/block`, which the `config_partition` service, whose
+/// `$DATA/<dir>/block`, which a `config_partition` service, whose
 /// `state_dir` is `dir`, writes while it waits for the ceremony: `None` if
-/// there is none, and never shown unless it is in the exact form
-/// `nl-issuer` writes.
+/// there is none, and never shown unless it is in the exact form the
+/// program for that service's partition writes, under its header.
 pub(crate) fn read_block(
     data: &OwnedFd,
-    dir: &str,
+    block: provisioning::Provisions,
 ) -> Result<Option<provisioning::Block>, &'static str> {
-    let path = format!("{dir}/{}", provisioning::FILE);
+    let path = format!("{}/{}", block.dir, provisioning::FILE);
     match read(data, &path, provisioning::FILE_MAX) {
         Ok(None) => Ok(None),
-        Ok(Some(bytes)) => provisioning::parse(&bytes).map(Some),
+        Ok(Some(bytes)) => provisioning::parse(&bytes, block.header).map(Some),
         Err(Read::NotRegular) => Err("block not a regular file"),
         Err(Read::Unreadable) => Err("block unreadable"),
     }

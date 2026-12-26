@@ -19,7 +19,7 @@ async fn running(name: &str) -> (Host, FakeLauncher) {
 }
 
 fn stands(l: &FakeLauncher) -> bool {
-    *l.0.paused.lock().unwrap()
+    !l.0.paused.lock().unwrap().is_empty()
 }
 
 /// How often the guest was let go on.
@@ -156,7 +156,7 @@ async fn a_look_waits_for_the_pause_and_does_not_end_it() {
 #[tokio::test]
 async fn a_guest_that_a_dead_driver_left_standing_goes_on() {
     let (h, l) = running("pause-dead").await;
-    *l.0.paused.lock().unwrap() = true;
+    l.0.paused.lock().unwrap().insert(0);
     let h2 = another_driver(&l, &h.run);
     h2.adopt().await.unwrap();
     h2.see(&spec().id).await.unwrap();

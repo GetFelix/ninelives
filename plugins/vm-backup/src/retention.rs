@@ -7,13 +7,15 @@
 use std::cmp::Reverse;
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 /// The latest time a backup may carry: the last second of the year 9999,
 /// UTC. Bounding times keeps every date calculation below in range.
 pub const MAX_TIME: i64 = 253_402_300_799;
 
 /// How many of each to keep. A backup kept by more than one rule counts for
 /// each, as in restic.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Policy {
     /// The newest this many.
     pub last: u32,
@@ -100,7 +102,7 @@ pub(crate) fn civil(days: i64) -> (i64, i64, i64) {
 /// (year, month, day) to days since 1970-01-01, Howard Hinnant's
 /// days-from-civil: the inverse of [`civil`]. `None` outside 1970 to 9999
 /// or for a day the month does not have.
-#[cfg(all(feature = "host", target_os = "linux"))]
+#[cfg(all(feature = "upload", unix))]
 #[expect(
     clippy::arithmetic_side_effects,
     reason = "every input is range-checked first, so values stay small"

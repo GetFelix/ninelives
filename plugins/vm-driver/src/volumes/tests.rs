@@ -14,6 +14,8 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use felixd_driver::actions::{ActionKey, Verdict};
+use nl_storage_local::Part as Clones;
+use nl_storage_local::attach::wire::{Open, Reason, Request};
 use nl_storage_local::attach::{Service, listen};
 use nl_storage_local::{Action, Key, Step, Store, VolumeId};
 use nl_vm_qemu::{Disk, Source, VmId, VmSpec};
@@ -99,6 +101,7 @@ fn running_with(
     let stopping = stop.clone();
     let thread = std::thread::spawn(move || {
         while !stopping.load(Ordering::Relaxed) {
+            store.look(0).unwrap();
             service
                 .turn(&mut store, Some(Duration::from_millis(20)))
                 .unwrap();
@@ -393,7 +396,10 @@ fn cache_image(store: &mut Store, namespace: &str) -> String {
     let file = fs::File::from(pending.file().try_clone().unwrap());
     std::os::unix::fs::FileExt::write_all_at(&file, &raw, 0).unwrap();
     images
-        .finish(pending, &VolumeId::new(namespace).unwrap())
+        .finish(
+            pending.check().map_err(|(_, e)| e).unwrap(),
+            &VolumeId::new(namespace).unwrap(),
+        )
         .unwrap();
     id.to_string()
 }
@@ -455,4 +461,159 @@ async fn an_image_not_here_or_not_fetched_for_the_namespace_is_refused() {
         "{e:#}"
     );
     assert!(!fenced(&e));
+}
+
+/// A copy's messages as storage-local answers them. Whether this file system
+/// clones is no matter: what is asked before a clone is the same.
+#[tokio::test]
+async fn a_copys_part_goes_to_storage_local_and_a_refusal_comes_back() {
+    let dir = TempDir::new();
+    let run = running(
+        &dir,
+        &[("web-root", "web", 4 * MIB), ("other", "db", 4 * MIB)],
+        None,
+    );
+    let v = &run.volumes;
+    let web = VmId::new("web").unwrap();
+    assert_eq!(v.epoch(&web).await.unwrap(), 0);
+    let id = |id: &str| VolumeId::new(id).unwrap();
+    let mut part = Clones {
+        vm: id("web"),
+        epoch: 0,
+        owner: id("try-web"),
+        copy: id("try"),
+        ends: 900,
+        volumes: vec![(id("other"), id("t-0"))],
+    };
+    assert_eq!(v.ready(&part).await.unwrap(), Some(Reason::Owner));
+    part.volumes = vec![(id("web-root"), id("t-0"))];
+    match v.ready(&part).await.unwrap() {
+        None => assert!(matches!(
+            v.clone_ready(&part).await.unwrap(),
+            None | Some(Reason::NoClones)
+        )),
+        // A machine with a full disk.
+        no => assert_eq!(no, Some(Reason::Room)),
+    }
+    let open = v.ask(Request::Open(Open {
+        vm: id("web"),
+        volume: id("web-root"),
+        epoch: 7,
+        version: 3,
+        read_only: false,
+        direct: false,
+    }));
+    drop(open.await.unwrap());
+    assert_eq!(v.epoch(&web).await.unwrap(), 7);
+    part.volumes[0].1 = id("t-1");
+    assert_eq!(v.ready(&part).await.unwrap(), Some(Reason::InUse));
+    assert!(v.standing().await.unwrap().is_empty());
+}
+
+/// nl-storage-replicated as the VM driver sees it: each request a line of
+/// JSON, an open answered with a socket a disk is offered on.
+fn replicated(dir: &TempDir) -> (PathBuf, Arc<std::sync::Mutex<Vec<serde_json::Value>>>) {
+    use std::io::{BufRead as _, Write as _};
+    let socket = dir.0.join("replicated");
+    let nbd = dir.0.join("v1f-d1.3.nbd");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let disk = std::os::unix::net::UnixListener::bind(&nbd).unwrap();
+    // The disk's socket takes connections and holds them, as the service's.
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        while let Ok((c, _)) = disk.accept() {
+            held.push(c);
+        }
+    });
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = asked.clone();
+    std::thread::spawn(move || {
+        while let Ok((conn, _)) = listener.accept() {
+            let mut line = String::new();
+            std::io::BufReader::new(&conn).read_line(&mut line).unwrap();
+            let ask: serde_json::Value = serde_json::from_str(&line).unwrap();
+            let reply = if ask.get("open").is_some() {
+                serde_json::json!({"opened": {"socket": nbd, "export": "v1f-d1", "length": 8 * MIB}})
+            } else {
+                serde_json::json!("closed")
+            };
+            log.lock().unwrap().push(ask);
+            (&conn).write_all(format!("{reply}\n").as_bytes()).unwrap();
+        }
+    });
+    (socket, asked)
+}
+
+/// A disk of two copies is opened by nl-storage-replicated for its start,
+/// handed to QEMU as a connection, and closed with the VM.
+#[tokio::test]
+async fn a_disk_of_two_copies_is_a_connection_to_its_start() {
+    let dir = TempDir::new();
+    if !direct_works(&dir) {
+        return;
+    }
+    let (socket, asked) = replicated(&dir);
+    let s = running(&dir, &WEB[..2], None);
+    let v = s.volumes.clone().with_replicated(&socket);
+    let mut two = spec();
+    two.disks[1] = Disk {
+        bus: nl_vm_qemu::Bus::Virtio,
+        source: Source::Replicated {
+            volume: "v1f-d1".into(),
+            start: 3,
+        },
+        serial: "data".into(),
+        read_only: false,
+        boot: false,
+    };
+    let vm = two.id.clone();
+    assert_eq!(v.open(&two, 3, 5, &key()).await.unwrap(), Verdict::Done);
+    assert_eq!(v.opened(&vm).await.unwrap(), Some(3));
+    let (vars, disks) = v.fds(&two, 3, 5).await.unwrap();
+    assert!(vars.is_some());
+    let kinds: Vec<rustix::fs::FileType> = disks
+        .iter()
+        .map(|d| rustix::fs::FileType::from_raw_mode(fstat(d).unwrap().st_mode))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            rustix::fs::FileType::RegularFile,
+            rustix::fs::FileType::Socket
+        ]
+    );
+    let uid = fs::metadata(&dir.0).unwrap().uid();
+    assert_eq!(
+        asked.lock().unwrap()[0],
+        serde_json::json!({"open": {"volume": "v1f-d1", "start": 3, "uid": uid}})
+    );
+    drop((vars, disks));
+    assert_eq!(v.close(&vm, 5, &key()).await.unwrap(), Verdict::Done);
+    assert_eq!(
+        asked.lock().unwrap().last().unwrap(),
+        &serde_json::json!({"close": {"volume": "v1f-d1", "start": 3}})
+    );
+    assert_eq!(v.opened(&vm).await.unwrap(), None);
+}
+
+/// A refusal says why, and nothing counts as open.
+#[tokio::test]
+async fn a_disk_of_two_copies_that_is_refused_says_why() {
+    let dir = TempDir::new();
+    let socket = dir.0.join("refusing");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    std::thread::spawn(move || {
+        use std::io::{BufRead as _, Write as _};
+        while let Ok((conn, _)) = listener.accept() {
+            let mut line = String::new();
+            std::io::BufReader::new(&conn).read_line(&mut line).unwrap();
+            (&conn)
+                .write_all(b"{\"refused\":{\"reason\":\"not-newest-start\"}}\n")
+                .unwrap();
+        }
+    });
+    let v = StorageLocal::new(dir.0.join("none")).with_replicated(&socket);
+    let e = v.open_replicated("v1f-d1", 2).await.unwrap_err();
+    assert!(e.to_string().contains("not-newest-start"), "{e:#}");
+    assert!(v.replicas().is_empty());
 }

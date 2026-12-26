@@ -13,11 +13,13 @@
 use std::fmt;
 use std::fmt::Write as _;
 
+use ninelives_join::felixtoken::{MACHINES_ACTION, MACHINES_ROLE, MachineIs, check_tenant};
 use ninelives_join::keys::{SPKI_LEN, SPKI_PREFIX};
 use ninelives_join::wire;
 
 use crate::assertion::base64url;
 use crate::entry::Founder;
+use crate::service::{FELIXD_CORE_GROUP, Service};
 
 /// How long an assertion may live by the tenant's rule, in seconds: the
 /// issuer's own 60 (issuer.md, "Assertions").
@@ -35,6 +37,16 @@ pub const BROKER_GROUP: &str = "broker";
 /// names it `role:felixd.<namespace>.node`, and NineLives leaves
 /// `FELIX_NAMESPACE` at felixd's `default` (felixd-contract.md).
 pub const FELIXD_NODE_ROLE: &str = "role:felixd.default.node";
+/// felixd's node role in `system`, for the core machines' felixd that runs
+/// the system programs (0019).
+pub const SYSTEM_NODE_ROLE: &str = "role:felixd.system.node";
+/// felixd's admission role in `system`, for the same felixd: any of them may
+/// hold admission's lease, and the one that does writes what admission
+/// accepted. The two roles are felixd's to keep on two principals where
+/// another machine's node might not be trusted with admission's rights; here
+/// every node of `system` is a core machine that runs admission when its turn
+/// comes, so one process would hold both credentials anyway.
+pub const SYSTEM_ADMISSION_ROLE: &str = "role:felixd.system.admission";
 /// The role the brokers' group is granted: `node.view` over `cluster:*`,
 /// which a broker's credential needs for the catalog feeds (Felix's
 /// control-plane.md, "Metadata API authorization"). Only the bootstrap can
@@ -60,6 +72,180 @@ const CLUSTER_POLICIES: [(&str, &str); 6] = [
     (OPERATOR_ROLE, "rbac.assignment.manage"),
 ];
 
+/// The namespace the system programs run in (0019).
+const SYSTEM: &str = "system";
+/// The namespace of the VMs' consoles, and of nothing else: Felix's right to
+/// make a stream is over one stream or a whole namespace, so in [`SYSTEM`] a
+/// machine that runs VMs could take the name of any program's stream.
+const CONSOLES: &str = "system-consoles";
+/// The namespace a service's rules are in.
+fn namespace(service: Service) -> &'static str {
+    match service {
+        Service::VmConsole => CONSOLES,
+        _ => SYSTEM,
+    }
+}
+/// A thing's kind, its name in its [`namespace`], and what may be done with it.
+type Rule = (&'static str, &'static str, &'static str);
+/// The machine's own services, each a group of its own (issuer.md,
+/// "Assertions"), granted `role:ninelives.<service>`. What each may do is all
+/// it does: Felix gives no token to a principal with no rights, so these are
+/// here and not left to an operator.
+const SERVICES: [(Service, &[Rule]); 11] = [
+    // credentials.md. It reads the tenant's rules too ([`build`]).
+    (
+        Service::Credentials,
+        &[
+            ("stream", "wl.admission.out", "stream.subscribe"),
+            ("stream", "plg.credentials.says", "stream.publish"),
+            ("stream", "plg.credentials.says", "stream.subscribe"),
+            ("stream", "plg.credentials.ask", "stream.subscribe"),
+            ("stream", "plg.credentials.answer", "stream.publish"),
+            ("stream", "plg.credentials.out", "stream.publish"),
+            ("cache", "credentials", "cache.read"),
+            ("cache", "credentials", "cache.write"),
+        ],
+    ),
+    (
+        Service::Figures,
+        &[("stream", "inputs.figures", "stream.publish")],
+    ),
+    (
+        Service::Tunnel,
+        &[
+            ("stream", "inputs.tunnel", "stream.publish"),
+            ("stream", "wl.tunnel.out", "stream.subscribe"),
+            // The one entry of the view it takes its place in the output
+            // from (tunnel.md, K7).
+            ("cache", "views/tunnel/out/machines", "cache.read"),
+        ],
+    ),
+    // A machine's drivers read what is wanted from vm-placement and say what
+    // is there (vm-placement.md, "A machine's drivers"). Their claims are in
+    // felixd's namespace, by felixd's own role for them ([`felixd_roles`]).
+    (
+        Service::VmQemu,
+        &[
+            (
+                "cache",
+                "views/vm-placement/desired/vm-qemu.*",
+                "cache.read",
+            ),
+            ("stream", "wl.vm-placement.out", "stream.subscribe"),
+            ("stream", "obs.vm-qemu", "stream.publish"),
+        ],
+    ),
+    (
+        Service::StorageLocal,
+        &[
+            (
+                "cache",
+                "views/vm-placement/desired/storage-local.*",
+                "cache.read",
+            ),
+            ("stream", "wl.vm-placement.out", "stream.subscribe"),
+            ("stream", "obs.storage-local", "stream.publish"),
+            // Which image a disk is made from, and a link to read it
+            // (vm-images.md). The answers are sealed to who asked.
+            ("cache", "views/images/out/entry/*", "cache.read"),
+            ("stream", "wl.images.out", "stream.subscribe"),
+            ("stream", "plg.vm.images.links.read", "stream.publish"),
+            ("stream", "plg.vm.images.links.reply", "stream.subscribe"),
+            // The steps of a backup, whose driver is in the same program: it
+            // opens the snapshots (vm-backup.md).
+            ("cache", "views/vm-backup/desired/vm-backup.*", "cache.read"),
+            ("stream", "wl.vm-backup.out", "stream.subscribe"),
+            ("stream", "obs.vm-backup", "stream.publish"),
+        ],
+    ),
+    // What volume-copies wants of this machine's copies. It says what is there
+    // and asks for a change of a record by the same stream, where
+    // volume-copies goes by who wrote (storage-replicated.md).
+    (
+        Service::StorageReplicated,
+        &[
+            (
+                "cache",
+                "views/volume-copies/desired/storage-replicated.*",
+                "cache.read",
+            ),
+            ("stream", "wl.volume-copies.out", "stream.subscribe"),
+            ("stream", "obs.storage-replicated", "stream.publish"),
+        ],
+    ),
+    // Which address each VM has, from what placed it and what gave it one.
+    (
+        Service::GuestDhcp,
+        &[
+            (
+                "cache",
+                "views/vm-placement/desired/vm-qemu.*",
+                "cache.read",
+            ),
+            ("stream", "wl.vm-placement.out", "stream.subscribe"),
+            // `*` is any run of bytes to a broker, and a dot is a dot: these
+            // keys go on with `lease/` and `network/`.
+            ("cache", "views/ipam/out/*", "cache.read"),
+            ("stream", "wl.ipam.out", "stream.subscribe"),
+        ],
+    ),
+    // Everything it does comes from felixd's own roles ([`SYSTEM_NODE_ROLE`],
+    // [`SYSTEM_ADMISSION_ROLE`]), whose rules `felixd init` writes later. Until
+    // then Felix would give it no token, each try would cost an assertion, and
+    // the waits between them grow to an hour. This one read, which the node
+    // role has too, gives it a token from the start, and a refresh brings the
+    // rest within minutes of `felixd init`.
+    (
+        Service::FelixdSystem,
+        &[("stream", "wl.admission.out", "stream.subscribe")],
+    ),
+    // vm-console.md, in a namespace of its own ([`CONSOLES`]). It makes its
+    // VMs' streams. It can't delete one, so what is written of who was at a
+    // console stays. What it reads and writes is its machine's alone, so the
+    // rules for that come with the machine's token (`fx issuer make-token`).
+    (Service::VmConsole, &[("stream", "*", "stream.create")]),
+    // vm-images.md, "Who may read and write". It gets the bucket's key from
+    // `nl-credentials` by an ask, whose answer is sealed to it. Which version
+    // there is to ask for is under `state/`; the sealed values aren't.
+    (
+        Service::Links,
+        &[
+            ("stream", "wl.admission.out", "stream.subscribe"),
+            ("cache", "views/images/out/*", "cache.read"),
+            ("stream", "wl.images.out", "stream.subscribe"),
+            ("stream", "plg.vm.images.links.read", "stream.subscribe"),
+            ("stream", "plg.vm.images.links.reply", "stream.publish"),
+            ("stream", "plg.credentials.ask", "stream.publish"),
+            ("stream", "plg.credentials.answer", "stream.subscribe"),
+            ("cache", "credentials/state/*", "cache.read"),
+        ],
+    ),
+    // It looks at how an app's programs do as a person who may look at
+    // everything does, by felixd's own roles for that ([`felixd_roles`]).
+    // This read, as above, gives it a token before those have rules.
+    (
+        Service::Apps,
+        &[("stream", "wl.admission.out", "stream.subscribe")],
+    ),
+];
+
+/// The roles of felixd's own that a service is given beside its rules: a
+/// driver those that `felixd init --grant-driver` writes the rules of, one for
+/// each plugin it is the driver of, and `apps` those of a person who may look
+/// at everything, in both namespaces that programs run in.
+fn felixd_roles(service: Service) -> &'static [&'static str] {
+    match service {
+        Service::VmQemu => &["role:felixd.default.driver-vm-qemu"],
+        Service::StorageLocal => &[
+            "role:felixd.default.driver-storage-local",
+            "role:felixd.default.driver-vm-backup",
+        ],
+        Service::StorageReplicated => &["role:felixd.default.driver-storage-replicated"],
+        Service::Apps => &["role:felixd.system.viewer", "role:felixd.default.viewer"],
+        _ => &[],
+    }
+}
+
 /// One assertion key, as the seed's inline JWKS carries it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SeedKey {
@@ -75,6 +261,8 @@ pub struct SeedKey {
 pub struct Inputs<'a> {
     /// The tenant's display name: the cluster id (`FELIX_RAFT_CLUSTER_ID`).
     pub display_name: &'a str,
+    /// The tenant itself (`FELIX_AUTH_TENANT`), which its rules' objects name.
+    pub tenant: &'a str,
     /// The cluster's issuer name, the assertions' `iss`.
     pub issuer: &'a str,
     /// The control plane's name, the assertions' `aud`.
@@ -140,6 +328,8 @@ pub fn build(inputs: &Inputs<'_>) -> Result<Vec<u8>, SeedError> {
         return Err(SeedError::Founders);
     }
     let issuer = plain(inputs.issuer)?;
+    let tenant = inputs.tenant;
+    check_tenant(tenant).map_err(|_| SeedError::Value)?;
     let mut keys = Vec::with_capacity(inputs.keys.len());
     for k in inputs.keys {
         let (x, y) = point(&k.spki).ok_or(SeedError::Keys)?;
@@ -161,7 +351,29 @@ pub fn build(inputs: &Inputs<'_>) -> Result<Vec<u8>, SeedError> {
         (group(FELIXD_GROUP), FELIXD_NODE_ROLE.to_owned()),
         (group(BROKER_GROUP), BROKER_ROLE.to_owned()),
         (group(OPERATORS_GROUP), OPERATOR_ROLE.to_owned()),
+        (group(FELIXD_CORE_GROUP), SYSTEM_NODE_ROLE.to_owned()),
+        (
+            group(Service::FelixdSystem.name()),
+            SYSTEM_ADMISSION_ROLE.to_owned(),
+        ),
     ];
+    for (service, rules) in SERVICES {
+        let role = format!("role:ninelives.{}", service.name());
+        let namespace = namespace(service);
+        for (thing, name, action) in rules {
+            policies.push(format!(
+                r#"{{"subject":"{role}","object":"{thing}:{tenant}/{namespace}/{name}","action":"{action}"}}"#
+            ));
+        }
+        groupings.push((group(service.name()), role));
+        for role in felixd_roles(service) {
+            groupings.push((group(service.name()), (*role).to_owned()));
+        }
+    }
+    policies.push(format!(
+        r#"{{"subject":"role:ninelives.{}","object":"tenant:{tenant}","action":"rbac.view"}}"#,
+        Service::Credentials.name(),
+    ));
     for f in inputs.founders {
         let node = plain(&f.node)?;
         if !wire::valid_node_id(node) {
@@ -170,6 +382,10 @@ pub fn build(inputs: &Inputs<'_>) -> Result<Vec<u8>, SeedError> {
         let role = format!("role:node-{node}");
         policies.push(format!(
             r#"{{"subject":"{role}","object":"node:{node}","action":"node.manage"}}"#
+        ));
+        policies.push(format!(
+            r#"{{"subject":"{MACHINES_ROLE}","object":"{}","action":"{MACHINES_ACTION}"}}"#,
+            MachineIs::Core.object(tenant, node),
         ));
         groupings.push((group(&format!("node-{node}")), role));
     }

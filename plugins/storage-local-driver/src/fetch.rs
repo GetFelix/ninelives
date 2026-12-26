@@ -2,8 +2,8 @@
 //! machine"): the image's record, a read link from `nl-links`, an empty file
 //! in the cache, `nl-backup`'s `image-fetch` into it, and the cache's own
 //! check of what came. The record, the link and the step are an
-//! [`ImageSource`]'s, so the order and its checks are tested without Felix,
-//! a bucket or a child process.
+//! [`ImageSource`]'s, so the order and its checks are tested without Felix
+//! or a bucket. [`crate::source`] is the real one.
 //!
 //! The cache keeps a fetched file only if its SHA-256 is the image's id,
 //! whatever the step reported, so a source that lies costs a fetch and
@@ -27,13 +27,16 @@ use ring::rand::SystemRandom;
 
 /// What the fetch reads and runs: each part from outside this process.
 pub trait ImageSource: Send + Sync {
-    /// The image's record, from its desired entry `images/<id>`; `None`
-    /// while it has none.
-    fn record(&self, id: &ImageId) -> impl Future<Output = anyhow::Result<Option<Record>>> + Send;
+    /// The image's record in `namespace`; `None` if there is no such image.
+    fn record(
+        &self,
+        id: &ImageId,
+        namespace: &VolumeId,
+    ) -> impl Future<Output = anyhow::Result<Option<Record>>> + Send;
     /// `nl-links`'s answer to `request`, a read of the image for its
     /// namespace, still sealed to the request's key: [`read`] opens it.
     fn ask(&self, request: Request) -> impl Future<Output = anyhow::Result<Vec<u8>>> + Send;
-    /// Runs `nl-backup image-fetch` with the record, the opened answer and
+    /// Has `nl-backup` do its `image-fetch` with the record, the opened answer and
     /// `out`, the cache's file for the image, as its three descriptors.
     fn fetch(
         &self,
@@ -144,9 +147,15 @@ struct Filling<'a> {
 
 impl Filling<'_> {
     fn finish(mut self, namespace: &VolumeId) -> Result<(), ImageError> {
-        match self.pending.take() {
-            Some(pending) => lock(self.store).images_mut().finish(pending, namespace),
-            None => Err(ImageError::Missing),
+        let pending = self.pending.take().ok_or(ImageError::Missing)?;
+        // Without the store: a look at the copies made for a try can't wait
+        // until a large image is read (0035).
+        match pending.check() {
+            Ok(checked) => lock(self.store).images_mut().finish(checked, namespace),
+            Err((pending, e)) => {
+                self.pending = Some(pending);
+                Err(e)
+            }
         }
     }
 }
@@ -188,7 +197,7 @@ impl<S: ImageSource> Fetcher<S> {
         };
         let record = self
             .source
-            .record(id)
+            .record(id, namespace)
             .await
             .map_err(FetchError::Source)?
             .filter(|r| r.id == *id)

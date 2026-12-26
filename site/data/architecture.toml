@@ -48,7 +48,7 @@ company-sign-in = { is = "decided", since = 2026-12-25, see = ["docs/components/
 operator-key = { is = "built", since = 2026-12-18, see = ["issuer/src/operators.rs", "docs/components/sign-in.md"] }
 sign-in = { is = "decided", since = 2026-12-25, see = ["docs/components/sign-in.md", "#338"] }
 people-tokens = { is = "decided", since = 2026-12-25, see = ["docs/components/sign-in.md", "docs/components/felix-tokens.md"] }
-teams = { is = "proposed", since = 2026-12-19, see = ["0016"] }
+teams = { is = "decided", since = 2026-12-26, see = ["0016"] }
 # The log
 streams = { is = "runs", since = 2026-09-07, see = ["https://github.com/GetFelix/felix/blob/main/docs/projections.md"] }
 caches = { is = "runs", since = 2026-09-15, see = ["https://github.com/GetFelix/felix/blob/main/docs/cache-on-log.md"] }
@@ -77,8 +77,8 @@ name-web = { is = "decided", since = 2026-12-25, see = ["docs/components/web-gat
 intake = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/workloads/admission/README.md", "scripts/mission_control_live.py"] }
 admission = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/workloads/admission/README.md", "scripts/mission_control_live.py"] }
 admit-programs = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/workloads/admission/README.md", "scripts/mission_control_live.py"] }
-admit-vms = { is = "decided", since = 2026-12-25, see = ["0032", "#504"] }
-admit-machines = { is = "decided", since = 2026-12-25, see = ["0031", "0025"] }
+admit-vms = { is = "built", since = 2026-12-26, see = ["system/admission", "docs/components/admission.md", "0032"] }
+admit-machines = { is = "built", since = 2026-12-26, see = ["system/admission", "docs/components/admission.md", "0031"] }
 decisions = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/docs/records.md", "scripts/mission_control_live.py"] }
 scheduler = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/workloads/scheduler/README.md", "https://github.com/GetFelix/felixd/blob/main/crates/felixd/tests/scheduler.rs"] }
 placement = { is = "built", since = 2026-12-25, see = ["plugins/vm-placement", "system/controllers/vm-placement", "docs/components/vm-placement.md"] }
@@ -107,7 +107,7 @@ library-entry = { is = "runs", since = 2026-12-25, see = ["library/entries/getfe
 part-stream = { is = "runs", since = 2026-12-25, see = ["tools/start", "scripts/mission_control_live.py"] }
 part-container = { is = "decided", since = 2026-12-25, see = ["0028", "docs/components/app-runner.md"] }
 part-system = { is = "built", since = 2026-12-24, see = ["plugins/vm-driver", "plugins/vm-qemu"] }
-updates = { is = "built", since = 2026-12-25, see = ["library/src/drive.rs", "docs/components/apps.md"] }
+updates = { is = "built", since = 2026-12-26, see = ["library/src/drive.rs", "system/controllers/apps", "docs/components/apps.md"] }
 web-gateway = { is = "decided", since = 2026-12-25, see = ["docs/components/web-gateway.md", "#548"] }
 web-to-program = { is = "decided", since = 2026-12-25, see = ["0027", "docs/components/web-gateway.md"] }
 web-to-vm = { is = "decided", since = 2026-12-25, see = ["0030"] }
@@ -128,11 +128,11 @@ volume = { is = "decided", since = 2026-12-25, see = ["0032", "docs/components/v
 one-copy = { is = "built", since = 2026-12-23, see = ["plugins/storage-local/src", "0021"] }
 two-copies = { is = "built", since = 2026-12-25, see = ["plugins/storage-replicated/src", "0022"] }
 app-copy = { is = "decided", since = 2026-12-25, see = ["docs/components/copies-and-undo.md", "0035"] }
-password-keeper = { is = "built", since = 2026-12-25, see = ["system/credentials", "docs/components/credentials.md", "0034"] }
+password-keeper = { is = "built", since = 2026-12-25, see = ["system/credentials", "system/credentials-service", "docs/components/credentials.md", "0034"] }
 instant-snapshots = { is = "decided", since = 2026-12-25, see = ["0033", "docs/experiments/instant-snapshots"] }
 images = { is = "built", since = 2026-12-25, see = ["plugins/vm-images/src", "#526"] }
 backup-store = { is = "built", since = 2026-12-24, see = ["plugins/vm-backup/src/repo.rs", "#442"] }
-links = { is = "decided", since = 2026-12-25, see = ["docs/components/vm-images.md", "docs/components/vm-backup.md"] }
+links = { is = "built", since = 2026-12-26, see = ["system/links", "docs/components/vm-images.md", "docs/components/vm-backup.md"] }
 iscsi = { is = "decided", since = 2026-12-25, see = ["docs/components/volumes-and-networks.md", "0032"] }
 nfs = { is = "decided", since = 2026-12-25, see = ["docs/components/volumes-and-networks.md", "0032"] }
 ceph = { is = "decided", since = 2026-12-25, see = ["docs/components/volumes-and-networks.md", "0032"] }
@@ -591,7 +591,7 @@ id = "storage"
 at = "one-copy"
 lane = "do"
 today = "The store for VM disks, the second copy, and image and backup handling are written. No cluster uses them yet."
-records = ["0021", "0022", "0029", "0032", "0033", "0034", "0035"]
+records = ["0021", "0022", "0029", "0032", "0033", "0034", "0035", "0037"]
 read = [
   { name = "Volumes and networks", file = "docs/components/volumes-and-networks.md" },
   { name = "Disks on two machines", file = "docs/components/storage-replicated.md" },
@@ -623,7 +623,7 @@ rows = [
     { id = "backup-store", name = "Backups", code = "nl-backup", text = "Only what changed is sent" },
   ] },
   { arrows = ["down"], label = "ask for a link" },
-  { boxes = [{ id = "links", tone = "out", name = "Links that expire", code = "nl-links", text = "One service will have the store’s key and sign a link for each fetch, so machines that run VMs never hold the key." }] },
+  { boxes = [{ id = "links", tone = "out", name = "Links that expire", code = "nl-links", text = "One service has the store’s key and signs a link for each fetch, so machines that run VMs never hold the key." }] },
 ]
 [[parts.blocks]]
 title = "Passwords for stores and boxes"
@@ -646,7 +646,7 @@ id = "networks"
 at = "bridge"
 lane = "do"
 today = "The code for bridges, VLANs, the tunnel, guest addresses and the guest rules is written, and no cluster uses it yet. The home LAN is designed."
-records = ["0032"]
+records = ["0023", "0032"]
 read = [
   { name = "Volumes and networks", file = "docs/components/volumes-and-networks.md" },
   { name = "What a guest may do", file = "docs/components/guest-network.md" },
@@ -803,7 +803,7 @@ steps = [
 ]
 [[parts.blocks]]
 title = "Kept offline"
-text = "Five root keys: cluster, internal, Raft, issuer and storage. Each does one job, so a worker can’t pass for a core machine. A sixth, for people, comes with sign-in."
+text = "Six root keys: cluster, internal, Raft, issuer, storage and credentials. Each does one job, so a worker can’t pass for a core machine. A seventh, for people, comes with sign-in."
 rows = [
   { boxes = [
     { id = "security-log", name = "Security log", text = "every join and change, signed by the issuer; not on the log yet" },

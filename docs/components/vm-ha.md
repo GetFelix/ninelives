@@ -33,6 +33,8 @@ The network is the other copy's other way to be seen: two copies can both answer
 
 Only machines that hold a current copy of every disk can run the VM without copying, and for 0022 that is the other machine in `hosts`. It prefers that machine even if the lost one is back, because the lost one may have answered writes it never flushed. If that machine has no room, the VM waits and is reported `waiting` with the reason; it is not squeezed onto a machine that would have to copy the disk first.
 
+Among the machines that can take it, one without another VM of its `spread` group (vm-placement.md, "Where a VM goes") comes first, then the one with the most memory left. Where every one has such a VM, it starts there all the same, and its report says `"apart": false`: a group that runs beside itself is better than a VM that doesn't run. A VM that names its `machine` never moves (its grace is a hundred years).
+
 ### A machine that comes back
 
 Its driver finds a higher epoch on its disks, or reads the new placement once it reaches Felix, and drains: stops the VM, removes the port, reports `fenced`. `vm-ha` takes nothing back to it on its own.
@@ -47,6 +49,51 @@ Its driver finds a higher epoch on its disks, or reads the new placement once it
 ## Inputs and outputs
 
 Inputs, in log order: lease changes for machines (from felixd), `vm-placement`'s placements and deletes (one of an older start than a move already made is passed over, and a deleted VM never starts again), providers' capabilities, the volume providers' observed reports (epoch and holder), and the network controller's port moves. Outputs: new `desired` starts, and a record per VM (`moved`, `lost`, `waiting`, `refused`) with its reason, so `fx why` explains each.
+
+### As built: the workload's records
+
+`vm-ha` runs as a felixd workload in `system`
+([`system/controllers/vm-ha`](../../system/controllers/vm-ha/)), and
+`plugins/vm-ha`'s `workload` is what it reads and writes.
+
+| Reads | Key | Value |
+|---|---|---|
+| `wl.vm-placement.out` | `ha/<vm>` | `{"format": 1, "machine", "start", "vcpus", "memory_mib", "disks", "grace_s", "spread"?}`, `spread` the VM's group as `<owner>/<name>`; no value once the VM is deleted |
+| `wl.volume-copies.out` | `volume/<volume>` | `hosts`, the machines with a current copy. Such a volume is fenced; a disk with no record here is not |
+| `wl.ipam.out` | `port/<vm>` | `{"format": 1, "machine"}`: where the VM's port is now |
+| `obs.vm-qemu` | `vm-qemu.host.<host>` | `incarnation`, `vcpus`, `memory_mib`, from that machine's VM driver alone (0009) |
+
+| Writes to `out` | Value |
+|---|---|
+| `port/<vm>` | `{"format": 1, "from", "to"}`: move the port first |
+| `moved/<vm>`, and `start/<volume>` for each disk | `{"format": 1, "number", "machine"}`: the new start, for vm-placement and for volume-copies. A VM's is under `moved/` so that it is never read as a volume's |
+| `report/<vm>` | `{"format": 1, "state"}`: `moving` (with `to`), `moved` (`to`, `start`), `lost` (`disk`), `waiting`, `refused`; a move that put the VM beside another of its spread group has `"apart": false` |
+
+**The lease is the driver's voice.** felixd's leases are kept in its caches,
+not on the log, so a deterministic step can't read them. A machine has its
+lease here while its VM driver is heard from, which driver-host does every
+two minutes, and loses it after three of those, six minutes of the plugin's
+own time, as felixd counts a node gone after three intervals without its
+facts. The plugin's time moves on by what each report is newer than the
+newest before it, at most 150 s a report, as vm-placement's does: so a log
+that was quiet for everyone, or a broker whose clock is far ahead for a
+while, makes no machine that goes on reporting lapse.
+Moving stays safe either way: only a disk whose provider fences the old
+holder lets a VM move. The cost is time: a VM moves some seven minutes after
+its machine went quiet, plus its grace. A shorter report for the drivers
+would shorten it, measured with the kill test.
+
+A deleted VM's keys go with it: its port, its move, its disks' starts
+and its report; volume-copies keeps a volume's newest start in its
+record, so the deleted `start/<volume>` changes nothing there. A deleted
+volume is no copy to move to. A step moves at most 100 VMs, and what each
+machine has promised is counted once a step; with 4,096 VMs on 64 machines,
+one gone and half its VMs waiting for room, the largest step takes about a
+sixth of a step's fuel.
+
+Not built yet: vm-placement writing `ha/<vm>` and taking `moved/<vm>` as
+its own, the network controller moving the port and writing `port/<vm>`, and
+a refused open reaching the step.
 
 ## Test plan
 

@@ -5,7 +5,11 @@
                                         into DIR, each checked against its pin
   init_toolchain.py install --store DIR --prefix DIR
                                         unpack the checked archives into a toolchain
-  init_toolchain.py check               init/rust-toolchain.toml and images/tools.toml
+  init_toolchain.py vendor --store DIR  with the pinned cargo on PATH: the crates of the
+                                        plugins' programs into DIR/vendor-plugins, and
+                                        DIR/vendor-plugins.toml, the config that builds
+                                        from them offline
+  init_toolchain.py check               each crate's rust-toolchain.toml and images/tools.toml
                                         name the same Rust version
 
 The archives are pinned by SHA-256 in images/tools.toml ([rust]) because rustup
@@ -18,6 +22,16 @@ every image), each checked against the checksum there and laid
 out as one cargo directory source, so each build runs with `--locked
 --offline` (docs/components/image.md, "Inputs"). Standard library only: this runs in the
 bootstrap container before anything else is trusted.
+
+The production image's own program and the plugins' (PLUGINS, for a profile's
+`programs`) take felixd's
+driver crates from git, which a directory of .crate files cannot hold, so
+`vendor` has the pinned cargo lay out their crates (`cargo vendor --locked`),
+once the toolchain is installed and checked. Before it runs, every package of
+their Cargo.lock files must be a crates.io package with a checksum, which cargo
+checks each download against, or come from a git source images/tools.toml
+pins ([[plugins.git]]): one repository at one commit, which git checks every
+object against.
 """
 import argparse
 import json
@@ -39,6 +53,11 @@ DIST = "https://static.rust-lang.org/dist"
 # The crates built with these pins, each with its own Cargo.lock and
 # rust-toolchain.toml.
 CRATES = ("init", "issuer", "join", "network")
+# The crates of the programs that aren't in every image, by directory
+# (image_common.PROGRAMS), vendored by `vendor`.
+PLUGINS = ("system/credentials-service", "system/links", "plugins/net-bridge", "plugins/guest-dhcp", "plugins/vm-driver",
+           "plugins/storage-local-driver", "plugins/storage-replicated-driver", "system/tunnel")
+VENDOR_PLUGINS = "vendor-plugins"
 
 
 class PinError(Exception):
@@ -122,6 +141,79 @@ def locked_crates(lock_text: str) -> list[dict]:
     return out
 
 
+def git_pins(tools: dict) -> set[str]:
+    """The git sources the plugins' locks may name, as Cargo.lock spells them."""
+    out = set()
+    for g in tools.get("plugins", {}).get("git", []):
+        url, rev = g.get("url", ""), g.get("rev", "")
+        if set(g) != {"url", "rev"} or not url.startswith("https://") or not ic.GIT_COMMIT.fullmatch(rev):
+            raise PinError(f"tools.toml: [[plugins.git]] needs an https url and a full commit id, not {g}")
+        out.add(f"git+{url}?rev={rev}#{rev}")
+    return out
+
+
+def plugin_sources(lock_text: str, pins: set[str]) -> set[str]:
+    """The git sources of a plugin's Cargo.lock, every one pinned; every
+    other package is the workspace's own or a crates.io one with a checksum."""
+    used = set()
+    for p in tomllib.loads(lock_text).get("package", []):
+        source = p.get("source")
+        if source is None:
+            continue
+        if source.startswith("git+"):
+            if source not in pins:
+                raise PinError(f"Cargo.lock: {p['name']} {p['version']} comes from {source}, "
+                               f"which images/tools.toml does not pin ([[plugins.git]])")
+            used.add(source)
+        elif source != REGISTRY or not ic.SHA256.fullmatch(p.get("checksum", "")):
+            raise PinError(f"Cargo.lock: {p['name']} {p['version']} is not a crates.io package with a checksum")
+    return used
+
+
+def vendor_config(printed: str, used: set[str], vendor: pathlib.Path) -> str:
+    """The config `cargo vendor` printed, checked to replace crates.io and
+    exactly the pinned git sources the locks use with vendor, and nothing
+    else, written back in a fixed order."""
+    config = tomllib.loads(printed)
+    sources = config.get("source", {})
+    if set(config) != {"source"} or sources.get("crates-io") != {"replace-with": "vendored-sources"} \
+            or sources.get("vendored-sources") != {"directory": str(vendor)}:
+        raise PinError(f"cargo vendor printed a config that is not the vendored crates': {printed!r}")
+    git = {k: v for k, v in sources.items() if k not in ("crates-io", "vendored-sources")}
+    want = {}
+    for s in sorted(used):
+        url, rev = s[len("git+"):].split("#", 1)[0].split("?rev=", 1)
+        want[s[:s.index("#")]] = {"git": url, "rev": rev, "replace-with": "vendored-sources"}
+    if git != want:
+        raise PinError(f"cargo vendor replaced {sorted(git)}, the locks use {sorted(want)}")
+    out = ['[source.crates-io]\nreplace-with = "vendored-sources"\n']
+    for key, v in sorted(want.items()):
+        out.append(f'[source."{key}"]\ngit = "{v["git"]}"\nrev = "{v["rev"]}"\nreplace-with = "vendored-sources"\n')
+    out.append(f'[source.vendored-sources]\ndirectory = "{vendor}"\n')
+    return "\n".join(out)
+
+
+def vendor_plugins(tools: dict, store: pathlib.Path, root: pathlib.Path | None = None) -> int:
+    """The plugins' crates into store/vendor-plugins with the cargo on PATH,
+    each lock checked first, and the config to build from them offline."""
+    root = root or ic.ROOT
+    pins = git_pins(tools)
+    used = set()
+    for c in PLUGINS:
+        used |= plugin_sources((root / c / "Cargo.lock").read_text(encoding="utf-8"), pins)
+    vendor = store / VENDOR_PLUGINS
+    if vendor.exists():
+        subprocess.run(["rm", "-rf", "--", str(vendor)], check=True)
+    cmd = ["cargo", "vendor", "--locked", "--versioned-dirs",
+           "--manifest-path", str(root / PLUGINS[0] / "Cargo.toml")]
+    for c in PLUGINS[1:]:
+        cmd += ["--sync", str(root / c / "Cargo.toml")]
+    printed = subprocess.run(cmd + [str(vendor)], check=True, stdout=subprocess.PIPE, text=True).stdout
+    printed = printed[printed.index("[source"):] if "[source" in printed else printed
+    (store / f"{VENDOR_PLUGINS}.toml").write_text(vendor_config(printed, used, vendor), encoding="utf-8")
+    return sum(1 for _ in vendor.iterdir())
+
+
 def unpack_crate(crate: pathlib.Path, vendor: pathlib.Path, name: str, version: str, checksum: str) -> None:
     """Lay one .crate out as a cargo directory source. Cargo checks `package` against Cargo.lock."""
     dest = vendor / f"{name}-{version}"
@@ -172,18 +264,24 @@ def main() -> int:
     i = sub.add_parser("install")
     i.add_argument("--store", type=pathlib.Path, required=True)
     i.add_argument("--prefix", type=pathlib.Path, required=True)
+    v = sub.add_parser("vendor")
+    v.add_argument("--store", type=pathlib.Path, required=True)
     sub.add_parser("check")
     args = parser.parse_args()
     tools = ic.load_toml(ic.IMAGES / "tools.toml")
     arch = ic.target_arch()
     try:
-        errors = [e for c in CRATES for e in check_versions(tools, ic.ROOT / c / "rust-toolchain.toml")]
+        errors = [e for c in CRATES + PLUGINS for e in check_versions(tools, ic.ROOT / c / "rust-toolchain.toml")]
         if args.cmd == "check":
             for e in errors:
                 print(e, file=sys.stderr)
             return 1 if errors else 0
         if errors:
             raise PinError("; ".join(errors))
+        if args.cmd == "vendor":
+            n = vendor_plugins(tools, args.store.resolve())
+            print(f"vendored {n} crates of the plugins' programs into {args.store / VENDOR_PLUGINS}")
+            return 0
         pin = rust_pin(tools, arch)
         if args.cmd == "fetch":
             fetch_toolchain(pin, args.out)

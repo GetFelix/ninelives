@@ -1,12 +1,19 @@
-//! Starts workloads on a NineLives cluster, for `fx` and mission control.
+//! Starts and stops workloads on a NineLives cluster, for `fx` and mission control.
 //!
 //! - [`start()`]: starts an entry of the workload library under a new name.
 //! - [`ready()`]: whether it could, and what is missing. It writes nothing.
 //! - [`reads()`]: the part of it that is about the age of the cluster's felixd,
 //!   for a workload that is no entry.
+//! - [`stop()`](stop::stop): stops a workload.
 //! - [`library`]: the entries of the cluster's own library.
 //! - [`ask()`]: one request on `sys.intake`, and what admission answered.
-//! - [`writes`]: the two things this crate can write, and nothing else (I13
+//! - [`typed`]: one typed request about a volume, a network or a VM, what
+//!   admission decided and what the controller answered.
+//! - [`credential`]: a stored password or key set, ended or deleted, sealed and
+//!   signed on the person's device.
+//! - [`vm`]: attaching and detaching, as a VM's description changed by one
+//!   disk or card.
+//! - [`writes`]: the four things this crate can write, and nothing else (I13
 //!   of docs/components/fx.md).
 //!
 //! It reads through [`ninelives_reader`], so everything here also runs on that
@@ -16,9 +23,13 @@
 #![deny(unsafe_code)]
 
 mod ask;
+pub mod credential;
 pub mod library;
 mod ready;
 mod start;
+pub mod stop;
+pub mod typed;
+pub mod vm;
 pub mod writes;
 
 pub use ask::{
@@ -28,3 +39,7 @@ pub use ask::{
 pub use ready::{Ready, Reason, reads, ready};
 pub use start::{NotStarted, Read, Start, Started, start, start_checked};
 pub use writes::connect;
+
+// The tests make certificates as the credentials' library does.
+#[cfg(test)]
+use nl_credentials::cert;

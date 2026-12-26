@@ -10,7 +10,7 @@ pub mod wire;
 #[cfg(test)]
 mod tests;
 
-use std::io;
+use std::io::{self, Write as _};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::Path;
@@ -351,11 +351,17 @@ pub fn answer(
     }
 }
 
-/// The refusal a device step's error is sent as.
+/// The refusal a device step's error is sent as. What the kernel said doesn't
+/// fit in it, so that goes to this service's own log.
 pub fn reason(e: &Error) -> Reason {
+    if let Error::Kernel { .. } | Error::Reply(_) | Error::Io(_) = e {
+        let _ = writeln!(io::stderr(), "nl-net-bridge: refused: {e}");
+    }
     match e {
         Error::MacInUse => Reason::MacInUse,
         Error::NoUplink(_) => Reason::NoUplink,
+        Error::NoLan => Reason::NoLan,
+        Error::NotGuests(_) => Reason::Mac,
         Error::Machines(_) => Reason::Machines,
         Error::Kernel { .. } | Error::Reply(_) | Error::Io(_) => Reason::Failed,
     }

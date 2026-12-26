@@ -455,25 +455,46 @@ pub(crate) async fn end_of<L: Log>(
     name: &str,
     back: u64,
 ) -> Result<(u64, Vec<Rec>), ReadError> {
+    let (tail, _, records) = end_from(log, name, back).await?;
+    Ok((tail, records))
+}
+
+/// As [`end_of`], with the offset the read began at between the two: later
+/// than asked for when Felix no longer holds that far back.
+pub(crate) async fn end_from<L: Log>(
+    log: &L,
+    name: &str,
+    back: u64,
+) -> Result<(u64, u64, Vec<Rec>), ReadError> {
     let stream = StreamRef::named(name);
     let tail = known_tail(log, &stream).await?.unwrap_or(0);
-    let records = held(log, name, tail.saturating_sub(back), tail).await?;
-    Ok((tail, records))
+    let (from, records) = held_from(log, name, tail.saturating_sub(back), tail).await?;
+    Ok((tail, from, records))
 }
 
 /// The records at `from..end` that Felix still holds.
 async fn held<L: Log>(log: &L, name: &str, from: u64, end: u64) -> Result<Vec<Rec>, ReadError> {
+    Ok(held_from(log, name, from, end).await?.1)
+}
+
+/// [`held`], and the first offset it read, which is `end` when a trim took all.
+async fn held_from<L: Log>(
+    log: &L,
+    name: &str,
+    from: u64,
+    end: u64,
+) -> Result<(u64, Vec<Rec>), ReadError> {
     if from >= end {
-        return Ok(Vec::new());
+        return Ok((from, Vec::new()));
     }
     let stream = StreamRef::named(name);
     match read(log, &stream, from, end).await {
         // A trim took part of it. What is left is what there is.
-        Err(ReadError::Trimmed { oldest }) if oldest >= end => Ok(Vec::new()),
+        Err(ReadError::Trimmed { oldest }) if oldest >= end => Ok((end, Vec::new())),
         Err(ReadError::Trimmed { oldest }) if oldest > from => {
-            read(log, &stream, oldest, end).await
+            Ok((oldest, read(log, &stream, oldest, end).await?))
         }
-        found => found,
+        found => Ok((from, found?)),
     }
 }
 

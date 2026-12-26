@@ -253,7 +253,10 @@ minutes in place of reports, so a peak shorter than one may be missed.
 5. Graphs and `fx top` on real figures.
 6. Messages: a request for each record of `message`. Needs web calls.
 7. `nl-vm-driver`'s metrics port: each VM's slot, vCPUs, disks and network, by the names in
-   the service's `reader::driver`.
+   the service's `reader::driver`. Built (`--metrics 127.0.0.1:PORT`): disks from QMP's
+   `query-blockstats` without the firmware's flash, network from each tap's counters in
+   `/sys/class/net`. Left: its place in the compute image (the port, the driver's filter
+   and Landlock, and `nl-figures`' `--port vm-driver=`), with `nl-figures` there.
 
 ## Open questions
 

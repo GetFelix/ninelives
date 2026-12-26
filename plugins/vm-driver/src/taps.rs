@@ -73,11 +73,13 @@ impl Taps for NetBridge {
         let vm = wire_vm(&spec.id)?;
         let mut taps = Vec::with_capacity(spec.nics.len());
         for (i, nic) in spec.nics.iter().enumerate() {
+            // One with its cable out has nothing behind it.
+            let Some(vlan) = nic.vlan else { continue };
             let what = format!("NIC {i} of {}", spec.id.as_str());
             let request = Request::Tap {
                 vm: vm.clone(),
                 nic: u8::try_from(i).context("NIC index")?,
-                vlan: nic.vlan,
+                vlan,
                 mac: nic.mac.bytes(),
                 epoch,
             };

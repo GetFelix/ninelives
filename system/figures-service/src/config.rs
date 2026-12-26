@@ -4,25 +4,23 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 
-use nl_machine_felix::{Felix, incarnation as id};
+use nl_machine_felix::{Felix, incarnation};
 
 use crate::machine::Places;
 use crate::services::Service;
 
 pub const USAGE: &str = "\
-usage: nl-figures --incarnation ID [--data DIR] [--slots DIR]
+usage: nl-figures [--print] [--data DIR] [--slots DIR]
                   [--port SERVICE=ADDR]...
-       nl-figures --print [--data DIR] [--slots DIR] [--port SERVICE=ADDR]...
 
-  --incarnation ID      which joining of the cluster the machine is by, as its
-                        certificates name it: 32 hex digits
   --data DIR            the data partition, whose size is reported
   --slots DIR           the control group that holds one group for each VM slot
   --port SERVICE=ADDR   a metrics port on loopback, of broker, controlplane,
                         felixd or vm-driver
   --print               write each report to standard output, and none to Felix
 
-From the environment: FELIXD_NODE_ID, the machine's name, and FELIX_BROKERS,
+From the environment: FELIXD_NODE_ID, the machine's name,
+NINELIVES_INCARNATION, which joining of the cluster it is by, and FELIX_BROKERS,
 FELIX_SERVER_NAME, FELIX_AUTH_TENANT, FELIX_AUTH_TOKEN_FILE, FELIX_CA_FILE,
 FELIX_CLIENT_CERT_FILE and FELIX_CLIENT_KEY_FILE as felixd has them.
 FELIX_NAMESPACE is the namespace that inputs.figures is in, `system` if not given.";
@@ -46,7 +44,6 @@ impl Config {
         let mut places = Places::default();
         let mut ports = BTreeMap::new();
         let mut print = false;
-        let mut incarnation = None;
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             let mut value = || args.next().ok_or(format!("{arg} needs a value"));
@@ -59,20 +56,19 @@ impl Config {
                         return Err(format!("two ports for {}", service.name()));
                     }
                 }
-                "--incarnation" => incarnation = Some(id(value()?)?),
                 "--print" => print = true,
                 _ => return Err(format!("no argument is called {arg}")),
             }
-        }
-        // Without it nobody takes its reports (F1).
-        if incarnation.is_none() && !print {
-            return Err("--incarnation is not given".to_owned());
         }
         Ok(Config {
             machine: env("FELIXD_NODE_ID")
                 .filter(|name| !name.is_empty())
                 .ok_or("FELIXD_NODE_ID is not set")?,
-            incarnation: incarnation.unwrap_or_default(),
+            // Without it nobody takes its reports (F1).
+            incarnation: match incarnation(&env) {
+                Err(_) if print => String::new(),
+                id => id?,
+            },
             places,
             ports,
             felix: if print { None } else { Some(Felix::from(env)?) },

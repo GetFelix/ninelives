@@ -87,14 +87,19 @@ With --shell, for the development
 image (images/development/), the serial console is a socket as well as the log:
 once the shell's prompt is on the console, the test types a power-off request
 into the request FIFO, and the init must take it as a stop and power off (S24,
-#98). With --issuer, for the issuer image (images/issuer/), the boot must
-reach the ready line with the config partition opened for provisioning, and
-`nl-issuer provision` must exit 75 and be started again: the image has no
-time client yet, so it waits at the clock (or, once one is there, for the
-ceremony's answer), and `nl-issuer-serve`, which starts only once
-provisioning exits 0, must not start at all; then the power button must end
-in a power-off as with --powerdown (issuer.md, "Provisioning an issuer";
-init.md, "The config partition for provisioning"). With --console the image boots with its serial console on this
+#98). With --issuer, for the issuer image (images/issuer/), the boot runs a
+copy of the image with a ceremony's request on each provisioning partition
+(issuer/src/vectors/boot-request.bin on ninelives-config,
+boot-people-request.bin on ninelives-people) and must reach the ready line
+with each partition opened for its own service; `nl-issuer provision` and
+`nl-people provision` must each exit 75 and be started again, and, where the
+init gave the time service the hypervisor's clock, each must put its own
+block on the console whole, under its own header (without that clock they
+wait at the clock and show none); `nl-issuer-serve` and `nl-people-serve`,
+which start only once provisioning exits 0, must not start at all; then the
+power button must end in a power-off as with --powerdown (issuer.md,
+"Provisioning an issuer" and "`nl-people` beside the issuer"; init.md, "The
+config partition for provisioning"). With --console the image boots with its serial console on this
 terminal, for a person to use the development image's shell; nothing is
 checked, and the run ends when the machine powers off or qemu is killed. With --splash (x86_64) the machine gets a VGA display, still with
 -display none; after the ready line a QMP screendump is written to OUT.png and
@@ -431,7 +436,8 @@ def failures(log: str) -> list[tuple[str, str]]:
 KASLR_ON = re.compile(r"\bKASLR enabled\s*$")
 # What both architectures' panic notifiers print (dump_kernel_offset in
 # arch/x86/kernel/setup.c and arch/arm64/kernel/setup.c): the distance the
-# image was moved from its link address, or "disabled" when it was not moved.
+# image was moved from its link address, or "disabled" with KASLR off. 0x0 with
+# KASLR on is one of its slots: the image was moved to where it was linked.
 # x86_64 adds the relocation range after it. The two corrupted boots each end
 # in dm-verity's panic, so each prints one, and K12 wants them to differ.
 KERNEL_OFFSET = re.compile(r"\bKernel Offset: (?:(0x[0-9a-f]+) from 0x[0-9a-f]+\b|(disabled)\s*$)")
@@ -454,7 +460,7 @@ def offset_errors(log: str, arch: str | None, other: str | None = None) -> list[
         return ["the panic never printed the kernel offset (K12)"]
     if len(found) > 1:
         return [f"the kernel printed {len(found)} offsets; one panic prints one (K12)"]
-    if found[0] == "disabled" or int(found[0], 16) == 0:
+    if found[0] == "disabled":
         return ["the panic says the kernel was not moved: KASLR is off (K12)"]
     theirs = [o for o in kernel_offsets(other) if o != "disabled"] if other is not None else []
     if len(theirs) == 1 and int(theirs[0], 16) == int(found[0], 16):
@@ -784,13 +790,17 @@ TEST_IDS = {CRASH: (1901, 1901), DEAF: (1902, 1902), FS: (1903, 1903), CREDS: (1
 CAP_NET_ADMIN = 1 << 12
 CAP_NET_RAW = 1 << 13
 TEST_CAPS = {SYSCTL: CAP_NET_ADMIN, NETWORK: CAP_NET_ADMIN | CAP_NET_RAW}
+# How many supplementary groups a test service runs with, as its `groups`:
+# probe-deaf is in probe-fs's group, so a launcher sets a service's groups
+# and the inspector finds exactly them on its processes (init.md, "The config").
+TEST_GROUPS = {DEAF: 1}
 
 
-def launcher_drop_expected(uid: int, gid: int, caps: int = 0) -> dict:
+def launcher_drop_expected(uid: int, gid: int, caps: int = 0, groups: int = 0) -> dict:
     return {
         "uid": [uid] * 3,
         "gid": [gid] * 3,
-        "groups": 0,
+        "groups": groups,
         **{key: f"{caps:016x}" for key in ("cap_prm", "cap_inh", "cap_bnd")},
         **{key: "0" * 16 for key in ("cap_eff", "cap_amb")},
         "securebits": LAUNCHER_SECUREBITS,
@@ -881,50 +891,132 @@ def service_records(recs: list[dict], name: str) -> list[dict]:
     return [r for r in recs if r.get("service") == name and "state" in r]
 
 
-# The issuer image's services (images/issuer/init.toml) and what the init
-# records when it opens the config partition for provisioning
-# (init/src/boot_plan.rs, CONFIG_PARTITION).
-PROVISION, SERVE = "nl-issuer", "nl-issuer-serve"
+# The issuer image's provisioning services (images/issuer/init.toml), each
+# with its serving service, the partition it holds and the first line of
+# its block (init/src/provisioning.rs); and what the init records when it
+# opens a partition for one (init/src/boot_plan.rs, CONFIG_PARTITION).
+PROVISIONS = (
+    ("nl-issuer", "nl-issuer-serve", "ninelives-config", "nl-issuer provisioning block v1"),
+    ("nl-people", "nl-people-serve", "ninelives-people", "nl-people provisioning block v1"),
+)
+PROVISION = PROVISIONS[0][0]
 CONFIG_PARTITION = "config partition"
-# nl-issuer's "a restart may help": an unsynchronized clock, or waiting for
-# the ceremony's answer (issuer/src/main.rs).
+# The requests the boot writes on a copy of the image, one for each
+# provisioning partition, so each service reads its own and waits with its
+# block on the console: the test ceremony's, without their zero padding,
+# which the issuer crate's tests hold to requests it reads
+# (the_boot_test_s_request_is_one_*).
+VECTORS = pathlib.Path(__file__).resolve().parent.parent / "issuer" / "src" / "vectors"
+BOOT_REQUESTS = {"ninelives-config": VECTORS / "boot-request.bin",
+                 "ninelives-people": VECTORS / "boot-people-request.bin"}
+PARTITION_BYTES = 1 << 20
+# nl-issuer's and nl-people's "a restart may help": an unsynchronized clock,
+# or waiting for the ceremony's answer (issuer/src/main.rs, people_main.rs).
 TEMPORARY = 75
-# How many of provisioning's exits the boot waits for: the first, and the
-# one after the init started it again.
+# How many of each provisioning service's exits the boot waits for: the
+# first, and the one after the init started it again.
 PROVISION_EXITS = 2
 
 
+def provisioned_copy(image: pathlib.Path, dest: pathlib.Path) -> str:
+    """A copy of the issuer image with each provisioning partition holding
+    its own request, as a ceremony writes them: the config partition the
+    issuer's, ninelives-people nl-people's."""
+    parts = check_image.read_gpt(image)
+    plan = []
+    for label, vector in BOOT_REQUESTS.items():
+        found = [p for p in parts if p["name"] == label]
+        if len(found) != 1 or found[0]["size"] != PARTITION_BYTES:
+            raise SystemExit(f"{image.name}: not one 1 MiB {label} partition")
+        body = vector.read_bytes()
+        if len(body) > PARTITION_BYTES:
+            raise SystemExit(f"{vector.name}: longer than a partition")
+        plan.append((found[0]["offset"], body + bytes(PARTITION_BYTES - len(body))))
+    if subprocess.run(["cp", "--sparse=always", str(image), str(dest)], capture_output=True).returncode != 0:
+        shutil.copyfile(image, dest)
+    with dest.open("r+b") as f:
+        for offset, data in plan:
+            f.seek(offset)
+            f.write(data)
+    return "wrote the boot requests onto " + " and ".join(BOOT_REQUESTS)
+
+
+def block_lines(recs: list[dict], service: str) -> list[tuple[int, str]]:
+    """The lines of service's provisioning block on the console, in order."""
+    return [(r["line"], r["block"]) for r in recs
+            if r.get("service") == service and r.get("step") == "provisioning"
+            and isinstance(r.get("line"), int) and isinstance(r.get("block"), str)]
+
+
+def block_errors(recs: list[dict], service: str, header: str) -> list[str]:
+    """Why service's block is not on the console whole, under its own
+    header: line 1 the header, the lines numbered without a gap, the last
+    the fingerprint. Empty if it is (the first whole one counts)."""
+    shown = block_lines(recs, service)
+    if not shown:
+        return [f"{service}: no provisioning block on the console"]
+    blocks, current = [], []
+    for number, text in shown:
+        if number == 1:
+            current = []
+            blocks.append(current)
+        if blocks:
+            current.append((number, text))
+    for b in blocks:
+        numbers = [n for n, _ in b]
+        if (b[0][1] == header and numbers == list(range(1, len(b) + 1)) and len(b) >= 3
+                and b[-1][1].startswith("fingerprint ")):
+            return []
+    return [f"{service}: its provisioning block is not on the console whole under {header!r}: {shown[:4]}"]
+
+
+def hypervisor_clock(recs: list[dict]) -> bool:
+    """Whether the init gave the time service the hypervisor's clock. Only
+    then can the clock synchronize, and only then does provisioning read
+    its partition: without it each service waits at the clock and writes no
+    block (issuer/src/main.rs, `now`)."""
+    return any(r.get("step") == "ptp device" and r.get("result") == "given" for r in recs)
+
+
 def issuer_settled(log: str) -> bool:
-    """Provisioning has exited PROVISION_EXITS times: the moment the test
-    presses the power button."""
-    exits = [r for r in service_records(init_records(log), PROVISION) if r["state"] == "exited"]
-    return len(exits) >= PROVISION_EXITS
+    """Each provisioning service has exited PROVISION_EXITS times, and, on
+    a machine with the hypervisor's clock, each block is on the console
+    whole: the moment the test presses the power button."""
+    recs = init_records(log)
+    exited = all(len([r for r in service_records(recs, name) if r["state"] == "exited"]) >= PROVISION_EXITS
+                 for name, _, _, _ in PROVISIONS)
+    shown = not hypervisor_clock(recs) or not any(block_errors(recs, name, header)
+                                                  for name, _, _, header in PROVISIONS)
+    return exited and shown
 
 
 def issuer_errors(log: str) -> list[str]:
-    """Why the records do not show provisioning holding the config partition,
-    exiting 75 and being started again, with serving never started; empty if
-    they do."""
+    """Why the records do not show each provisioning service holding its own
+    partition, exiting 75 with its block on the console and being started
+    again, with serving never started; empty if they do."""
     recs = init_records(log)
     errors = []
-    opened = [r for r in recs if r.get("step") == CONFIG_PARTITION]
-    if not opened:
-        errors.append("no config partition record: the init did not open it for provisioning")
-    elif opened[-1].get("result") != "opened":
-        errors.append(f"the config partition was not opened: {opened[-1]}")
-    provision = service_records(recs, PROVISION)
-    exits = [r for r in provision if r["state"] == "exited"]
-    if len(exits) < PROVISION_EXITS:
-        errors.append(f"{PROVISION} exited {len(exits)} times before the stop, not at least {PROVISION_EXITS}")
-    for r in exits:
-        if r.get("machine") != "stopping" and r.get("code") != TEMPORARY:
-            errors.append(f"{PROVISION} exited with {r.get('code', r.get('signal'))}, not {TEMPORARY}: {r}")
-    if exits and not any(r["state"] == "backoff" for r in provision):
-        errors.append(f"{PROVISION} was never waiting to start again after an exit")
-    # The stop records every service it stops, one that never started as
-    # `stopped`; any other state means it ran.
-    if served := [r for r in service_records(recs, SERVE) if r["state"] != "stopped"]:
-        errors.append(f"{SERVE} started before provisioning exited 0: {served[0]}")
+    for name, serve, label, header in PROVISIONS:
+        opened = [r for r in recs if r.get("step", "").startswith(CONFIG_PARTITION) and r.get("service") == name]
+        if not opened:
+            errors.append(f"no config partition record for {name}: the init did not open {label} for it")
+        elif opened[-1].get("result") != "opened":
+            errors.append(f"{label} was not opened for {name}: {opened[-1]}")
+        provision = service_records(recs, name)
+        exits = [r for r in provision if r["state"] == "exited"]
+        if len(exits) < PROVISION_EXITS:
+            errors.append(f"{name} exited {len(exits)} times before the stop, not at least {PROVISION_EXITS}")
+        for r in exits:
+            if r.get("machine") != "stopping" and r.get("code") != TEMPORARY:
+                errors.append(f"{name} exited with {r.get('code', r.get('signal'))}, not {TEMPORARY}: {r}")
+        if exits and not any(r["state"] == "backoff" for r in provision):
+            errors.append(f"{name} was never waiting to start again after an exit")
+        # The stop records every service it stops, one that never started
+        # as `stopped`; any other state means it ran.
+        if served := [r for r in service_records(recs, serve) if r["state"] != "stopped"]:
+            errors.append(f"{serve} started before provisioning exited 0: {served[0]}")
+        if hypervisor_clock(recs):
+            errors += block_errors(recs, name, header)
     errors += [f"the provisioning block was refused: {r}" for r in recs
                if r.get("step") == "provisioning" and "result" in r]
     return errors
@@ -1166,7 +1258,7 @@ def fault_hook_errors(recs: list[dict]) -> list[str]:
         if not drops:
             errors.append(f"{name}'s launcher: no {LAUNCHER_DROP!r} record")
             continue
-        for key, want in launcher_drop_expected(uid, gid, TEST_CAPS.get(name, 0)).items():
+        for key, want in launcher_drop_expected(uid, gid, TEST_CAPS.get(name, 0), TEST_GROUPS.get(name, 0)).items():
             if drops[-1].get(key) != want:
                 errors.append(f"{name}'s launcher: after its drop, {key} is {drops[-1].get(key)!r}, not {want!r}")
     for name in TEST_IDS:
@@ -1878,6 +1970,9 @@ def main() -> int:
             image = work / "corrupt.raw"
             note = corrupt_copy(args.image, image, args.corrupt)
             print(note)
+        elif args.issuer:
+            image = work / "issuer.raw"
+            print(provisioned_copy(args.image, image))
         qmp = work / "qmp.sock" if args.powerdown or args.services or args.issuer or args.splash else None
         shot = work / "screen.ppm" if args.splash else None
         serial = work / "serial.sock" if args.shell else None
@@ -1953,7 +2048,8 @@ def main() -> int:
         errors.append(f"{CRASH} was not waiting after two restarts with {DEAF} running and {FS} and {CREDS} exited "
                       f"within {SERVICES_WAIT}s of the ready line")
     if expect == "issuer" and why == "services not settled":
-        errors.append(f"{PROVISION} did not exit {PROVISION_EXITS} times within {SERVICES_WAIT}s of the ready line")
+        errors.append(f"{' and '.join(p[0] for p in PROVISIONS)} did not each exit {PROVISION_EXITS} times "
+                      f"within {SERVICES_WAIT}s of the ready line")
     if expect == "shell" and why != "powered off":
         errors.append({"no prompt": f"no {SHELL_PROMPT.strip()!r} prompt within {SERVICES_WAIT}s of the ready line",
                        "no power off": f"the VM did not power off within {POWERDOWN_WAIT}s of the request"}.get(why, f"no power-off (stopped: {why})"))

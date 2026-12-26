@@ -67,6 +67,47 @@ requirement = "S24: nl-form makes the cluster tenant under a uid of its own (#6)
 name = "form"
 gid = 1106
 
+# The system programs' felixd (0019), beside the other one on a core machine.
+[[user]]
+name = "felixd-system"
+uid = 1107
+gid = 1107
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "S6, S24: the system programs' felixd, and its renewal helper, under a uid of their own"
+
+[[group]]
+name = "felixd-system"
+gid = 1107
+
+# The credential service (credentials.md): what it holds opens every stored
+# password, so nothing else runs as it but its renewal helper.
+[[user]]
+name = "credentials"
+uid = 1108
+gid = 1108
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "S24: the credential service, and its renewal helper, under a uid of their own (#613)"
+
+[[group]]
+name = "credentials"
+gid = 1108
+
+# What signs links to the bucket (vm-images.md): it holds the bucket's key and
+# the images key in memory, so nothing else runs as it but its renewal helper.
+[[user]]
+name = "links"
+uid = 1109
+gid = 1109
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "S24: nl-links, and its renewal helper, under a uid of their own (#328)"
+
+[[group]]
+name = "links"
+gid = 1109
+
 # nl-tpm (attested-join.md, "Who opens the TPM"), the only process that
 # opens the TPM after the join.
 [[user]]

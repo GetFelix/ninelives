@@ -219,6 +219,48 @@ pub trait Log {
     ) -> Result<Option<u64>, ReadError>;
 }
 
+/// The records of a stream as they come. A stream that is kept in memory can be
+/// read in no other way: Felix has no page and no end of it to give.
+#[allow(async_fn_in_trait)] // As [`Log`].
+pub trait Live {
+    type Records: Records;
+
+    /// From the next record on. It has begun when this returns.
+    async fn follow(&self, stream: &StreamRef) -> Result<Self::Records, ReadError>;
+}
+
+/// See [`Live`].
+#[allow(async_fn_in_trait)] // As [`Log`].
+pub trait Records {
+    /// The next record, whenever that is.
+    async fn next(&mut self) -> Result<Vec<u8>, ReadError>;
+}
+
+/// A borrowed reader reads as the one it borrows, as [`crate::cluster::Caches`]
+/// does, so one reader can stand in for two namespaces' where they are the
+/// same.
+impl<T: Log> Log for &T {
+    async fn page(&self, stream: &StreamRef, from: u64, end: u64) -> Result<Page, ReadError> {
+        (**self).page(stream, from, end).await
+    }
+
+    async fn cache_get(&self, cache: &str, key: &str) -> Result<Option<Vec<u8>>, ReadError> {
+        (**self).cache_get(cache, key).await
+    }
+
+    async fn tail(&self, stream: &StreamRef) -> Result<u64, ReadError> {
+        (**self).tail(stream).await
+    }
+
+    async fn offset_for_time(
+        &self,
+        stream: &StreamRef,
+        micros: u64,
+    ) -> Result<Option<u64>, ReadError> {
+        (**self).offset_for_time(stream, micros).await
+    }
+}
+
 /// Bytes from the log, cut to [`KEEP_BYTES`], with their full length.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Bytes {
@@ -662,6 +704,7 @@ fn response_hop(at: &At, meta: Meta, workload: &str, payload: &[u8]) -> Result<(
     let workload = workload.to_owned();
     let (what, end) = match record {
         ResponseRecord::Response { epoch, response } => {
+            let fired;
             let (outcome, code, body) = match &response.outcome {
                 Outcome::Ok(result) => ("ok", None, Bytes::of(result)),
                 Outcome::Error { code, detail } => {
@@ -671,6 +714,12 @@ fn response_hop(at: &At, meta: Meta, workload: &str, payload: &[u8]) -> Result<(
                 Outcome::Unknown => ("unknown", None, Bytes::of(b"")),
                 Outcome::Backpressure => ("backpressure", None, Bytes::of(b"")),
                 Outcome::Held => ("held", None, Bytes::of(b"")),
+                // An alarm's firing: the workload reads it as this too, with
+                // the time as `now` answers it.
+                Outcome::Fired { at } => {
+                    fired = at.to_be_bytes();
+                    ("ok", None, Bytes::of(&fired))
+                }
             };
             let request = response.request;
             let what = What::Response {

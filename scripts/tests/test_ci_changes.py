@@ -51,7 +51,7 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "plugins/ipam/src/lib.rs"), {"ipam", "controllers", "admission"})
         self.assertEqual(ran("pull_request", "system/controllers/ipam/src/lib.rs"), {"controllers"})
         self.assertEqual(ran("pull_request", "plugins/guest-dhcp/src/lib.rs"), {"guest_dhcp"})
-        self.assertEqual(ran("pull_request", "library/entries/getfelix/latest-value.toml"), {"library", "library_workload", "fx", "mission_control", "admission"})
+        self.assertEqual(ran("pull_request", "library/entries/getfelix/latest-value.toml"), {"library", "library_workload", "fx", "mission_control", "controllers", "admission"})
         self.assertEqual(ran("pull_request", "system/library/src/lib.rs"), {"library_workload"})
         self.assertEqual(ran("pull_request", "system/models/src/ledger.rs"), {"models"})
         self.assertEqual(ran("pull_request", "web/src/site.rs"), {"web"})

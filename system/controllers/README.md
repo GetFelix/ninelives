@@ -7,26 +7,28 @@ admission accepted into what machines should do. What it decides is in its own c
 | Crate | What it is |
 |---|---|
 | `shell` | felixd's workload contract 0.5 around a state: the bindings, the settings and the snapshots. Its `sys` module has the only `unsafe` but for the link section in each workload's own (0005) |
+| `apps` | The updates of apps, step by step ([apps.md](../../docs/components/apps.md)). It is `nl_library::carry` |
 | `ipam` | Networks, and an address for each VM's card ([guest-leases.md](../../docs/components/guest-leases.md)). It is `nl_ipam::controller` |
 | `vm-placement` | VMs and volumes, each on a machine ([vm-placement.md](../../docs/components/vm-placement.md)). It is `nl_vm_placement::controller` |
 | `replay` | The tests, which run the modules in felixd's runtime |
 
 ## Running it
 
-They aren't deployed yet. Their specs, in the namespace `system`, under the ids `ipam` and
-`vm-placement`:
+They aren't deployed yet. Their specs, in the namespace `system`, under the ids `ipam`,
+`vm-placement` and `apps`:
 
-| | `ipam` | `vm-placement` |
-|---|---|---|
-| Inputs | `wl.admission.out`, `wl.vm-placement.out` | `wl.admission.out`, `wl.ipam.out`, `obs.vm-qemu`, `obs.storage-local` |
-| Settings | `lease-seconds`, the responders' lease time, and `vlans`, such as `3000-3999`, which is that without it | `issuer`, as the issuer's assertions name it |
-| Effects | none | none |
-| View | `out` | `desired` |
+| | `ipam` | `vm-placement` | `apps` |
+|---|---|---|---|
+| Inputs | `wl.admission.out`, `wl.vm-placement.out` | `wl.admission.out`, `wl.ipam.out`, `obs.vm-qemu`, `obs.storage-local` | `wl.admission.out` |
+| Settings | `lease-seconds`, the responders' lease time, and `vlans`, such as `3000-3999`, which is that without it | `issuer`, as the issuer's assertions name it | none |
+| Effects | none | none | `ninelives:app/ask@0.1.0`, `ninelives:app/look@0.1.0`, `felixd:time/alarm@0.1.0` |
+| View | `out` | `desired` | `update` |
 
-felixd's own admission lets no workload read its decisions, so both are refused there. With
+felixd's own admission lets no workload read its decisions, so all three are refused there. With
 NineLives' own ([#504](https://github.com/GetFelix/ninelives/issues/504)), whose policy
 shares them, they run. The brokers have to record publishers, as for admission: without
-that `vm-placement` takes no driver's word.
+that `vm-placement` takes no driver's word. `apps` also needs a felixd with the alarm, and the
+service that asks and looks for it, which isn't built.
 
 A restore costs the most fuel of all that either does. With 5,000 VMs and 15,000 volumes it
 is a little over half of what felixd gives by default. Before a cluster has 8,000, set
@@ -37,11 +39,12 @@ no longer be restored from one.
 
 ```sh
 cargo test --workspace
-cargo build --release --target wasm32-unknown-unknown -p nl-ipam-workload -p nl-vm-placement-workload
+cargo build --release --target wasm32-unknown-unknown -p nl-ipam-workload -p nl-vm-placement-workload -p nl-apps-workload
 ```
 
 The tests play a small cluster's requests, and compare what comes out with the controllers' own
 functions, also with a new instance from a snapshot after every record. One runs both with
 drivers that do what they are told: a network and a VM by request, until the VM's machine is
 told to start it and its card has an address, and back to nothing. Two more have 5,000 VMs,
-and check how much of felixd's limits a step, a snapshot and a restore take.
+and check how much of felixd's limits a step, a snapshot and a restore take. `apps` is run with
+200 apps.

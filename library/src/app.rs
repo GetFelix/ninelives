@@ -124,6 +124,13 @@ impl Apps {
             .map(|(name, (_, item))| (name.as_str(), item))
     }
 
+    /// Every program of every app, with its app.
+    pub(crate) fn programs(&self) -> impl Iterator<Item = (&str, &Item)> {
+        self.programs
+            .values()
+            .map(|(app, item)| (app.as_str(), item))
+    }
+
     pub(crate) fn put(&mut self, key: &str, kept: Kept, programs: Vec<Item>) {
         self.apps.insert(key.to_owned(), kept);
         for item in programs {
@@ -211,7 +218,20 @@ impl Apps {
     ) -> Result<Vec<Act>, Refused> {
         let next = request::start(key, body)?;
         let changes = self.changes(key, &next)?;
-        let steps = steps(&next, &changes);
+        self.updated(at, by, key, next, &changes)?;
+        Ok(Vec::new())
+    }
+
+    /// The same for who has read the request, and has its [`Apps::changes`].
+    pub fn updated(
+        &mut self,
+        at: u64,
+        by: &str,
+        key: &str,
+        next: App,
+        changes: &[(String, Change)],
+    ) -> Result<(), Refused> {
+        let steps = steps(&next, changes);
         let Some(kept) = self.apps.get_mut(key) else {
             return no_such(key);
         };
@@ -227,7 +247,7 @@ impl Apps {
                 back: BTreeSet::new(),
             }),
         };
-        Ok(Vec::new())
+        Ok(())
     }
 
     /// An `app/stop@1` request. It ends an update that is under way.

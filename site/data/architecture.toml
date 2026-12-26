@@ -107,7 +107,7 @@ library-entry = { is = "runs", since = 2026-12-25, see = ["library/entries/getfe
 part-stream = { is = "runs", since = 2026-12-25, see = ["tools/start", "scripts/mission_control_live.py"] }
 part-container = { is = "decided", since = 2026-12-25, see = ["0028", "docs/components/app-runner.md"] }
 part-system = { is = "built", since = 2026-12-24, see = ["plugins/vm-driver", "plugins/vm-qemu"] }
-updates = { is = "built", since = 2026-12-25, see = ["library/src/drive.rs", "docs/components/apps.md"] }
+updates = { is = "built", since = 2026-12-26, see = ["library/src/drive.rs", "system/controllers/apps", "docs/components/apps.md"] }
 web-gateway = { is = "decided", since = 2026-12-25, see = ["docs/components/web-gateway.md", "#548"] }
 web-to-program = { is = "decided", since = 2026-12-25, see = ["0027", "docs/components/web-gateway.md"] }
 web-to-vm = { is = "decided", since = 2026-12-25, see = ["0030"] }

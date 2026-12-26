@@ -164,6 +164,16 @@ fn every_type_needs_its_own_grant() {
             "shop",
             app(&[workload("shop-desk", "running")]),
         ),
+        (
+            "app/update",
+            "shop",
+            app(&[workload("shop-search", "running")]),
+        ),
+        (
+            "app/step",
+            "shop",
+            json!({"update": 0, "do": "change", "program": "shop-search"}),
+        ),
         ("app/stop", "shop", json!({})),
         ("alert/set", "busy", alert("node/*")),
         ("alert/delete", "busy", json!({})),
@@ -171,16 +181,23 @@ fn every_type_needs_its_own_grant() {
     assert_eq!(bodies.len(), TYPES.len());
     let mut admission = Admission::anas();
     let mut nobody = Admission::new(&[(ANA, &["vm.create=.*"])]);
-    for (kind, key, body) in bodies {
+    let mut updated = 0;
+    for (kind, key, mut body) in bodies {
+        if kind == "app/step" {
+            body["update"] = json!(updated);
+        }
         assert_eq!(
             nobody.ask(BEN, kind, key, body.clone()),
             "no_grant",
             "{kind}"
         );
         assert_eq!(admission.ask(ANA, kind, key, body), "ok", "{kind}");
+        if kind == "app/update" {
+            updated = admission.offset;
+        }
         // A body with a field that nothing here knows means more than was
         // understood.
-        if kind != "app/start" {
+        if !["app/start", "app/update"].contains(&kind) {
             let body = json!({"surprise": 1});
             let refused = admission.ask(ANA, kind, key, body);
             assert!(refused == "invalid_body", "{kind}: {refused}");
@@ -629,13 +646,240 @@ fn an_app_does_not_take_what_is_there() {
     );
 }
 
+/// The service that asks for `apps`.
+const ASKER: &str = "p:asks";
+
+/// Admission with a shop that Ana runs, and whose steps only the service asks
+/// for. Ben may do all that Ana may.
+fn with_a_shop() -> Admission {
+    let all = TYPES
+        .iter()
+        .flat_map(|t| std::iter::once(&t.grant).chain(t.also));
+    let all: Vec<String> = all
+        .filter(|grant| **grant != "app.step")
+        .map(|grant| format!("{grant}=.*"))
+        .collect();
+    let all: Vec<&str> = all.iter().map(String::as_str).collect();
+    let mut admission = Admission::new(&[(ANA, &all), (BEN, &all), (ASKER, &["app.step=.*"])]);
+    assert_eq!(admission.ask(ANA, "app/start", "shop", shop()), "ok");
+    admission
+}
+
+/// The desk goes, a search and a VM for it come.
+fn next() -> Value {
+    let vm = |key: &str| json!({"type": "ninelives:vm/create@1", "key": key, "body": vm()});
+    let mut next = app(&[
+        vm("shop-db"),
+        workload("shop-search", "running"),
+        vm("shop-index"),
+    ]);
+    next["version"] = json!("2.0.0");
+    next
+}
+
+fn body(step: &str, program: &str) -> Value {
+    json!({"update": 3, "do": step, "program": program})
+}
+
 #[test]
-fn an_update_is_not_decided_yet() {
-    let mut admission = Admission::anas();
+fn an_update_is_accepted_whole_and_done_step_by_step() {
+    let mut admission = with_a_shop();
+    let updated = admission.all(ANA, "app/update", "shop", next());
+    let only = [("app/shop", "ninelives:app/update@1".to_owned())];
+    assert_eq!(ids(&updated), only);
+    assert_eq!(updated[0].request, 3);
+
+    // Nobody but the service, and nothing but the next step.
+    let mut ask = |who: &str, body: Value| admission.all(who, "app/step", "shop", body);
+    let search = body("change", "shop-search");
+    assert_eq!(word(&ask(ANA, search.clone())[0]), "no_grant");
+    assert_eq!(word(&ask(ASKER, body("stop", "shop-desk"))[0]), "not_next");
+    let mut other = search.clone();
+    other["update"] = json!(2);
+    assert_eq!(word(&ask(ASKER, other)[0]), "no_such_update");
+
+    // Each is done as Ana, who asked for the update.
+    let done = ask(ASKER, search.clone());
+    assert_eq!(done[0].requester.as_deref(), Some(ASKER));
+    assert_eq!(ids(&done)[1..], [("shop-search", "running".to_owned())]);
+    assert_eq!(done[1].requester.as_deref(), Some(ANA));
+    assert_eq!(done[1].accepted().unwrap().owner.as_deref(), Some(ANA));
+    assert_eq!(word(&ask(ASKER, search)[0]), "not_next");
+    let done = ask(ASKER, body("change", "shop-index"));
+    let made = ("vm/shop-index", "ninelives:vm/create@1".to_owned());
+    assert_eq!(ids(&done)[1..], [made]);
+    assert_eq!(done[1].requester.as_deref(), Some(ANA));
+    let done = ask(ASKER, body("stop", "shop-desk"));
+    assert_eq!(ids(&done)[1..], [("shop-desk", "stopped".to_owned())]);
+    let done = ask(ASKER, json!({"update": 3, "do": "end"}));
+    assert_eq!(done.len(), 1);
+    assert_eq!(word(&done[0]), "ok");
+
+    // Back to what it was: the VM that is gone is started again, not made.
+    let mut back = shop();
+    back["version"] = json!("1.0.0");
+    let at = admission.all(BEN, "app/update", "shop", back.clone());
+    assert_eq!(word(&at[0]), "not_owner", "{at:?}");
+    let at = admission.all(ANA, "app/update", "shop", back)[0].request;
+    let mut step = |mut asks: Value| {
+        asks["update"] = json!(at);
+        admission.all(ASKER, "app/step", "shop", asks)
+    };
+    let again = step(body("change", "shop-desk"));
+    assert_eq!(ids(&again)[1..], [("shop-desk", "running".to_owned())]);
+    step(body("stop", "shop-search"));
+    step(body("stop", "shop-index"));
+    let back = step(body("back", "shop-index"));
     assert_eq!(
-        admission.ask(ANA, "app/update", "shop", shop()),
-        "unknown_type"
+        ids(&back)[1..],
+        [
+            ("vm/shop-index", "ninelives:vm/create@1".to_owned()),
+            ("vm/shop-index", "ninelives:vm/start@1".to_owned()),
+        ]
     );
+}
+
+#[test]
+fn an_update_is_refused_before_anything_is_done() {
+    let mut admission = with_a_shop();
+    let before = admission.owners.clone();
+    let mut ask = |who: &str, body: Value| {
+        let refused = admission.all(who, "app/update", "shop", body);
+        assert_eq!(refused.len(), 1);
+        assert_eq!(admission.owners, before);
+        (word(&refused[0]), detail(&refused[0]).to_owned())
+    };
+    // What nothing carries out yet: a program that changes while it runs.
+    let mut desk = shop();
+    desk["items"][0]["workload"]["spec"]["module"] = json!("cd".repeat(32));
+    let (word, detail) = ask(ANA, desk);
+    assert_eq!(word, "not_supported");
+    assert!(detail.contains("module of shop-desk"), "{detail}");
+    let mut db = shop();
+    db["items"][1]["body"]["vcpus"] = json!(4);
+    assert_eq!(ask(ANA, db).0, "not_supported");
+    // What its person may not do, and what a step would be refused for.
+    assert_eq!(ask("p:eve", next()).0, "no_grant");
+    assert_eq!(ask(BEN, next()).0, "not_owner");
+    let mut wrong = next();
+    wrong["items"][1]["workload"]["spec"]["output"] = json!("wl.other.out");
+    assert_eq!(ask(ANA, wrong).0, "invalid_spec");
+    let mut none = next();
+    none["entry"] = json!("getfelix/other");
+    assert_eq!(ask(ANA, none).0, "another_entry");
+
+    // A name that somebody took by themselves, also after the update was.
+    let mut admission = with_a_shop();
+    assert_eq!(admission.ask(BEN, "vm/create", "shop-index", vm()), "ok");
+    assert_eq!(admission.ask(ANA, "app/update", "shop", next()), "exists");
+    let mut admission = with_a_shop();
+    assert_eq!(admission.ask(ANA, "app/update", "shop", next()), "ok");
+    assert_eq!(
+        admission.ask(ANA, "app/update", "shop", next()),
+        "update_running"
+    );
+    assert_eq!(admission.ask(BEN, "vm/create", "shop-index", vm()), "ok");
+    let mut step = |step, name| admission.ask(ASKER, "app/step", "shop", body(step, name));
+    assert_eq!(step("change", "shop-search"), "ok");
+    assert_eq!(step("change", "shop-index"), "exists");
+    assert_eq!(step("back", "shop-search"), "ok");
+    assert_eq!(step("end", ""), "invalid_body");
+}
+
+/// `apps` and admission over each other's records: the program asks, admission
+/// decides, and both have the same apps.
+#[test]
+fn apps_carries_an_update_out() {
+    use nl_library::app::State;
+    use nl_library::carry::{Carry, Out, Watched, write_found};
+    use nl_library::drive::Ask;
+
+    // The last is refused a step: Ben has a VM of that name by then.
+    for (ill, taken, version, last) in [
+        ("", false, 2, "done"),
+        ("shop-index", false, 1, "went-back"),
+        ("", true, 1, "went-back"),
+    ] {
+        let mut admission = with_a_shop();
+        let mut apps = Carry::default();
+        let mut offset = 0;
+        let mut waiting: Vec<(u64, u32, Out)> = Vec::new();
+        let mut states = Vec::new();
+        let mut refusals = 0;
+        let mut hear = |apps: &mut Carry, decided: &[Decision], now: u64| {
+            let mut out = Vec::new();
+            for decision in decided {
+                offset += 1;
+                let more = apps.decided(offset, now, &decision.encode()).unwrap();
+                out.extend((0..).zip(more).map(|(i, o)| (offset, i, o)));
+            }
+            out
+        };
+        let mut now = NOW * 1000;
+        let start = Admission::anas().all(ANA, "app/start", "shop", shop());
+        waiting.extend(hear(&mut apps, &start, now));
+        let update = admission.all(ANA, "app/update", "shop", next());
+        waiting.extend(hear(&mut apps, &update, now));
+        if taken {
+            assert_eq!(admission.ask(BEN, "vm/create", "shop-index", vm()), "ok");
+        }
+        while !waiting.is_empty() {
+            let alarm = |(_, _, out): &(u64, u32, Out)| matches!(out, Out::Alarm(_));
+            // The alarm goes off when nothing else is left.
+            let next = waiting.iter().position(|w| !alarm(w));
+            let (at, index, out) = waiting.remove(next.unwrap_or(0));
+            now += 1;
+            let say = |apps: &mut Carry, body: &[u8], now| {
+                let at_answer = 1_000_000 + now;
+                let more = apps.answered(at_answer, now, (at, index), Some(body));
+                let more = more.unwrap();
+                (0..)
+                    .zip(more)
+                    .map(|(i, o)| (at_answer, i, o))
+                    .collect::<Vec<_>>()
+            };
+            match out {
+                Out::Ask(ask) => {
+                    let (key, body) = Ask::read(&ask).unwrap();
+                    let decided = admission.all(ASKER, "app/step", &key, body);
+                    refusals += usize::from(word(&decided[0]) == "exists");
+                    let request = decided[0].request.to_be_bytes();
+                    waiting.extend(say(&mut apps, &request, now));
+                    waiting.extend(hear(&mut apps, &decided, now));
+                }
+                Out::Look(look) => {
+                    let look = Watched::read(&look).unwrap();
+                    let found = look
+                        .programs
+                        .keys()
+                        .map(|name| (name.clone(), (name == ill).then(|| "it is off".to_owned())));
+                    let found = write_found(&found.collect());
+                    waiting.extend(say(&mut apps, &found, now));
+                }
+                Out::Alarm(due) => {
+                    // Each new one takes the place of the last.
+                    if waiting.iter().any(alarm) {
+                        continue;
+                    }
+                    now = now.max(due);
+                    waiting.extend(say(&mut apps, &(due * 1000).to_be_bytes(), now));
+                }
+                Out::Told { app, value } => {
+                    assert_eq!(app, "shop");
+                    let value: Value = serde_json::from_slice(&value).unwrap();
+                    states.push(value["state"].as_str().unwrap().to_owned());
+                }
+            }
+        }
+        assert_eq!(states.last().unwrap(), last);
+        assert_eq!(refusals, usize::from(taken));
+        let held = &admission.owners.resources["app"]["shop"].body;
+        let decided = nl_library::app::Apps::from_kept([("shop", held)]).unwrap();
+        assert_eq!(apps.drive().apps(), &decided);
+        let shop = decided.get("shop").unwrap();
+        assert_eq!(shop.state, State::Running);
+        assert_eq!(shop.app.entry.version.0, version);
+    }
 }
 
 /// An entry of the library as a client starts it: felixd's own checks of the

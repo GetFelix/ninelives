@@ -199,6 +199,12 @@ fn day() -> Vec<Record> {
         ask("app/stop", "shop", json!({})),
         ask("app/start", "shop", app("shop", 3)),
         ask("vm/delete", "db", json!({"volumes": "keep"})),
+        ask("app/update", "shop", app("shop", 4)),
+        ask(
+            "app/step",
+            "shop",
+            json!({"update": 15, "do": "change", "program": "shop-3"}),
+        ),
         ("p:ben", ask("vm/create", "his", vm()).1),
     ]
 }
@@ -221,6 +227,7 @@ fn the_module_decides_as_the_rules_do_from_any_snapshot() {
     assert_eq!(all.iter().filter(|d| refused(d)).count(), 6, "{all:#?}");
     // The app's own, its four programs, and its VM's start the second time.
     assert_eq!([decided[6].len(), decided[13].len()], [5, 6]);
+    assert_eq!([decided[15].len(), decided[16].len()], [1, 2]);
     assert_eq!(module.snapshot().unwrap(), [owners.encode()]);
     for (from, snapshot) in snapshots.iter().enumerate() {
         let mut again = load();
@@ -287,6 +294,17 @@ fn a_large_cluster_stays_within_the_fuel_of_a_step() {
         &ask("app/start", "big", app("big", 31)),
     );
     assert_eq!(whole.len(), 33);
+    // 30 programs go and 30 come, each tried.
+    let mut next = app("big", 61);
+    next["items"].as_array_mut().unwrap().drain(1..31);
+    let update = ask("app/update", "big", next);
+    let decided = run(&mut module, "largest update", &update);
+    let Outcome::Granted { .. } = decided[0].outcome else {
+        panic!("{decided:?}");
+    };
+    let step = json!({"update": decided[0].request, "do": "change", "program": "big-31"});
+    let decided = run(&mut module, "app/step", &ask("app/step", "big", step));
+    assert_eq!(decided.len(), 2, "{decided:?}");
     run(&mut module, "vm/create", &ask("vm/create", "db", vm()));
     let state = module.snapshot().unwrap();
     let state: usize = state.iter().map(Vec::len).sum();

@@ -113,6 +113,8 @@ pub const TYPES: &[TypeRule] = &[
     ),
     rule("ninelives:app/start@1", "app.start", &[], apps::start),
     rule("ninelives:app/stop@1", "app.stop", &[], apps::stop),
+    rule("ninelives:app/update@1", "app.update", &[], apps::update),
+    rule("ninelives:app/step@1", apps::STEP, &[], apps::step),
     rule(
         "ninelives:alert/set@1",
         "alert.set",

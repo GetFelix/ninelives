@@ -6,7 +6,8 @@
 //! it, the programs it ever had included, so the values together are the
 //! [`Apps`] that the requests before made.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 
 use serde_json::{Map, Value, json};
 
@@ -29,6 +30,36 @@ impl Apps {
             "state": state(&kept.state),
             "programs": programs,
         }))
+    }
+
+    /// The same for each app, as one JSON object. Nothing in it is copied, since
+    /// it is all there is.
+    pub(crate) fn write(&self) -> String {
+        let mut programs: BTreeMap<&str, Vec<&Item>> = BTreeMap::new();
+        for (app, item) in self.programs() {
+            programs.entry(app).or_default().push(item);
+        }
+        let mut all = Text::default();
+        for (key, kept) in self.iter() {
+            let mut one = Text::default();
+            one.field("app", |out| app_to(&kept.app, out));
+            one.field("before", |out| match &kept.before {
+                Some(before) => app_to(before, out),
+                None => out.push_str("null"),
+            });
+            one.field("at", |out| out.push_str(&kept.at.to_string()));
+            one.field("by", |out| text_to(&kept.by, out));
+            one.field("state", |out| value_to(&state(&kept.state), out));
+            one.field("programs", |out| {
+                let mut all = Text::default();
+                for item in programs.get(key).into_iter().flatten() {
+                    all.field(item.name(), |out| item_to(item, out));
+                }
+                out.push_str(&all.end());
+            });
+            all.field(key, |out| out.push_str(&one.end()));
+        }
+        all.end()
     }
 
     /// The apps of `kept` that a request about the app `key` with `body` is
@@ -65,19 +96,25 @@ impl Apps {
     pub fn from_kept<'a>(
         kept: impl IntoIterator<Item = (&'a str, &'a Value)>,
     ) -> Result<Apps, Refused> {
+        Apps::read(kept.into_iter().map(|(key, value)| (key, value.clone())))
+    }
+
+    pub(crate) fn read<K: AsRef<str>>(
+        kept: impl IntoIterator<Item = (K, Value)>,
+    ) -> Result<Apps, Refused> {
         let mut apps = Apps::default();
         for (key, value) in kept {
-            let mut fields = Body::new(value)?;
+            let mut fields = Body::of(value)?;
             let before = match fields.value("before")? {
                 Value::Null => None,
-                before => Some(read(&before)?),
+                before => Some(read(before)?),
             };
             let kept = Kept {
-                app: read(&fields.value("app")?)?,
+                app: read(fields.value("app")?)?,
                 before,
                 at: fields.offset("at")?,
                 by: fields.text("by")?,
-                state: read_state(&fields.value("state")?)?,
+                state: read_state(fields.value("state")?)?,
             };
             let Value::Object(programs) = fields.value("programs")? else {
                 return invalid("programs is not an object");
@@ -87,10 +124,72 @@ impl Apps {
                 .into_values()
                 .map(Item::read)
                 .collect::<Result<_, _>>()?;
-            apps.put(key, kept, programs);
+            apps.put(key.as_ref(), kept, programs);
         }
         Ok(apps)
     }
+}
+
+/// A JSON object under way.
+#[derive(Default)]
+pub(crate) struct Text(String);
+
+impl Text {
+    pub(crate) fn field(&mut self, name: &str, value: impl FnOnce(&mut String)) {
+        self.0.push(if self.0.is_empty() { '{' } else { ',' });
+        text_to(name, &mut self.0);
+        self.0.push(':');
+        value(&mut self.0);
+    }
+
+    pub(crate) fn end(mut self) -> String {
+        if self.0.is_empty() {
+            self.0.push('{');
+        }
+        self.0.push('}');
+        self.0
+    }
+}
+
+fn text_to(text: &str, out: &mut String) {
+    value_to(&text.into(), out);
+}
+
+pub(crate) fn value_to(value: &Value, out: &mut String) {
+    // A String takes all that is written.
+    let _ = write!(out, "{value}");
+}
+
+fn app_to(app: &App, out: &mut String) {
+    let mut text = Text::default();
+    text.field("entry", |out| text_to(&app.entry.entry.to_string(), out));
+    text.field("version", |out| {
+        text_to(&app.entry.version.to_string(), out);
+    });
+    text.field("manifest", |out| {
+        text_to(&format!("sha256:{}", app.entry.manifest), out);
+    });
+    text.field("items", |out| {
+        for (n, item) in app.items.iter().enumerate() {
+            out.push(if n == 0 { '[' } else { ',' });
+            item_to(item, out);
+        }
+        out.push_str(if app.items.is_empty() { "[]" } else { "]" });
+    });
+    out.push_str(&text.end());
+}
+
+fn item_to(item: &Item, out: &mut String) {
+    let mut text = Text::default();
+    match item {
+        Item::Workload { request, .. } => text.field("workload", |out| value_to(request, out)),
+        Item::Resource { kind, key, body } => {
+            text.field("type", |out| text_to(kind, out));
+            text.field("key", |out| text_to(key, out));
+            text.field("body", |out| value_to(body, out));
+        }
+    }
+    out.push_str(&text.end());
 }
 
 fn write(app: &App) -> Value {
@@ -102,8 +201,8 @@ fn write(app: &App) -> Value {
     })
 }
 
-fn read(value: &Value) -> Result<App, Refused> {
-    let mut body = Body::new(value)?;
+fn read(value: Value) -> Result<App, Refused> {
+    let mut body = Body::of(value)?;
     let app = App {
         entry: Offer {
             entry: body.entry()?,
@@ -136,17 +235,17 @@ fn state(state: &State) -> Value {
     }
 }
 
-fn read_state(value: &Value) -> Result<State, Refused> {
+fn read_state(value: Value) -> Result<State, Refused> {
     match value.as_str() {
         Some("running") => return Ok(State::Running),
         Some("stopped") => return Ok(State::Stopped),
         Some("halfway") => return Ok(State::Halfway),
         _ => {}
     }
-    let mut update = Body::new(value)?;
+    let mut update = Body::of(value)?;
     let steps = list(update.value("steps")?)?;
-    let steps = steps.iter().map(|step| {
-        let mut step = Body::new(step)?;
+    let steps = steps.into_iter().map(|step| {
+        let mut step = Body::of(step)?;
         let does = step.text("do")?;
         let program = step.text("program")?;
         step.end()?;

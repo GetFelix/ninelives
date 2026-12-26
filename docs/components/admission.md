@@ -33,8 +33,8 @@ felixd's to this one by an upgrade of its module, `felixd run --id admission
 - **Say whether there is room.** Room changes between the decision and the act.
 - **Carry anything out,** or know whether it was.
 - **Keep who holds which grant.** That is Felix's, and a copy of it is on the log.
-- **Decide an app's update.** It changes workloads that run, which felixd takes no
-  request for yet ([apps.md](apps.md#open-questions)).
+- **Decide a change of a program that runs.** An app's update that has one is refused:
+  felixd takes no request for it yet ([apps.md](apps.md#open-questions)).
 - **Quotas.** They are planned here, since it knows who made what
   ([volumes-and-networks.md](volumes-and-networks.md#who-may-do-what)). None is
   built.
@@ -65,7 +65,8 @@ the other side takes.
 | `network/create`, `network/change`, `network/delete` | `network.create`, `network.change`, `network.delete` | `network.lan` for one on the machines' own wire, `network.vlan` to name a VLAN | `nl-ipam` |
 | `node/reboot`, `node/poweroff` | `node.reboot`, `node.poweroff` | | `nl-ops`' checks |
 | `library/offer`, `library/withdraw` | `library.offer` | | `nl-library` |
-| `app/start`, `app/stop` | `app.start`, `app.stop` | Those of each item, by its own type | `nl-library` |
+| `app/start`, `app/stop`, `app/update` | `app.start`, `app.stop`, `app.update` | Those of each item, by its own type | `nl-library` |
+| `app/step` | `app.step`, for the service that asks for [`apps`](apps.md#an-updates-steps) alone | Those of the program's item, of whoever asked for the update | `nl-library` |
 | `alert/set`, `alert/delete` | `alert.set`, `alert.delete` | `node.view` on the machine for a rule about one, and on all of them for `node/*` | `nl-figures` |
 
 A grant is a Felix rule of `stream.publish` on `<namespace>.sys/ask.<grant>=<key>`.
@@ -89,6 +90,13 @@ act on theirs without knowing of apps.
   asked for with a `create` and a `start`: if there was no room for it the first
   time it is made now, and otherwise `vm-placement` answers `exists` to the first
   and does the second.
+
+- `app/update` starts and stops nothing by itself. All that it will do is tried, and
+  undone again, so that it is refused now if a step would be. Then `apps` asks for its
+  steps one by one. Each is taken once, in its order, and only for the update that is
+  under way.
+- A step is decided as whoever asked for the update, with their grants of that moment.
+  Somebody who lost a grant since has the update go back.
 
 ### Refusals
 

@@ -136,7 +136,7 @@ impl BootOps for Fake {
         self.calls.push(Call::TpmDevice(holder));
         self.tpm_device
     }
-    fn volumes(&mut self) -> Result<volumes::Outcome, Failure> {
+    fn volumes(&mut self, _dirs: &[volumes::Dir]) -> Result<volumes::Outcome, Failure> {
         self.calls.push(Call::Volumes);
         self.volumes
     }

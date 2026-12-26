@@ -122,8 +122,7 @@ uses, all in your tenant:
 | Start or stop a program | `stream.publish` on `sys.intake`, as well |
 | Run your own module | `cache.write` on the `modules` cache, as well |
 
-When a grant is missing, the app names it. It writes `stream.read` for the grant
-that Felix calls `stream.subscribe`, so ask for `stream.subscribe`.
+When a grant is missing, the app names it.
 
 ### Check the connection
 
@@ -134,8 +133,8 @@ Press "Check the connection". The app connects and tries to read your programs.
   reason is beside the setting. See [When something is wrong](#when-something-is-wrong).
 
 The next time you start the app, it fills in the settings that worked last, unless a
-variable from the table is set, and checks them without waiting for you. To change them later, press "Connection" in the
-top bar.
+variable from the table is set, and checks them without waiting for you. To change
+them later, press "Connection" in the top bar.
 
 To look around without a cluster, press "Open the sample cluster". It shows made-up
 records, says "Sample data" in the top bar, and sends nothing.
@@ -187,7 +186,8 @@ the programs, machines and requests you see are current.
 loses the cluster, it keeps the last figures on screen and says how old they are:
 "Out of date: these programs, machines and requests were read at" and the time, in
 UTC. Do not rely on those figures until LIVE is back. The app keeps trying to
-connect, so you do not have to press anything.
+connect, so you do not have to press anything. Pressing "LIVE" or "NOT LIVE" opens
+Overview, which says what is out of date.
 
 LIVE does not cover volumes and names. If those cannot be read, their own pages say
 so.
@@ -391,8 +391,9 @@ when, with which filter, which records were read, and a SHA-256 of the records. 
 auditor can use that to check the export against the cluster. If older records are
 gone or were not read, the file says so.
 
-"Download" is meant to save the file. In the desktop app it may save nothing, so
-check that the file is in your downloads folder before you rely on it.
+"Download" saves the file in your Downloads folder, or in your home directory if you
+have no such folder, and says where it is. Only you can read the file. A second
+download gets a name of its own and replaces nothing.
 
 ## When something is wrong
 
@@ -427,9 +428,8 @@ picks the new token up by itself in a few seconds.
 "Your token may not read programs. It needs the grant" and its name. The same
 message can name machines or requests instead of programs.
 
-Send the grant's name to the person who manages access to Felix, and ask for
-`stream.subscribe` where the app says `stream.read`. The rest of the app keeps
-working. If you were starting or stopping something, the app may show Felix's own
+Send the grant's name to the person who manages access to Felix. The rest of the
+app keeps working. If you were starting or stopping something, the app may show Felix's own
 words. The grant for that is `stream.publish` on `sys.intake`.
 
 ### The cluster is slow or gone
@@ -469,8 +469,7 @@ things may not show correctly. Install a newer version of the app.
   say "Not available yet." and what they wait for.
 - It shows the present. You cannot go back to an earlier moment, except record by
   record in Why.
-- Audit reads one source, the requests. The export may not be saved from the desktop
-  app.
+- Audit reads one source, the requests.
 - There is no package for Windows. An app built from source there shows the sample
   cluster only.
 - It does not renew your token or update itself.

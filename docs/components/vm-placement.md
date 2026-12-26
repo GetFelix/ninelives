@@ -190,9 +190,11 @@ another machine than its own is refused as `moves`, and one that puts it in a
 
 A VM whose disks all have two copies is the exception: vm-ha starts it on the other
 machine when its own is lost ([vm-ha.md](vm-ha.md)). One that names its `machine`
-isn't: its `ha/<vm>` record gives it a grace of a hundred years. A `spread` doesn't
-hold there, since a VM that runs beside another of its group is better than one that
-doesn't run.
+isn't: its `ha/<vm>` record gives it a grace of a hundred years. A `spread` is weaker
+there, since a VM that runs beside another of its group is better than one that
+doesn't run: the record names the group (`"spread": "<owner>/<name>"`), vm-ha picks a
+machine without one of it where it has a choice, and its report says `"apart": false`
+where it had none.
 
 **A machine that is off is quiet.** After five minutes without a word from either
 driver nothing new goes there, no VM and no volume. What is there stays: it can be

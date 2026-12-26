@@ -232,7 +232,7 @@ def start_entries(a, stack, env, work, admin, follow, processes):
     # "Hide" folds the requests away from over the program, then its "Stop",
     # which asks first. Its question has the focus, and Tab goes to its button.
     shot("9f-room", (267, 717))
-    shot("9g-stop", (1210, 721))
+    shot("9g-stop", (1210, 765))
     since = time.time()
     run("xdotool", "key", "--delay", "200", "Tab", "Return", env=shot.env)
     follow.wait("no node has what the app stopped", r"boiler-alert@none:stopped", 30, since)

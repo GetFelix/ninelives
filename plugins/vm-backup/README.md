@@ -46,13 +46,13 @@ nl-backup --config PATH [--timeout SECS] STEP
   image-fetch --record-fd FD --link-fd FD --out-fd FD   a VM image by a signed link
 ```
 
-`nl-backup serve --config PATH --socket PATH --peer UID` does the same steps for a service on the machine, each over a connection to its socket ([vm-backup.md](../../docs/components/vm-backup.md#nl-backups-socket)). `call`, with the feature of that name and nothing else, is the caller's side.
+`nl-backup serve [--config PATH] --socket PATH --peer UID` does the same steps for a service on the machine, each a message to its socket ([vm-backup.md](../../docs/components/vm-backup.md#nl-backups-socket)). Without a config it does `image-fetch` alone, from the bucket each link names, which is how the compute image runs it (`backup`). `call`, with the feature of that name and nothing else, is the caller's side.
 
 With `standin`, for tests, there is a bucket on this machine: HTTPS on a port of its own, with certificates that `openssl` makes, and only signed links are let in.
 
 The config is `name value` lines: `endpoint`, `port` (optional), `region`, `bucket`, `prefix`, `ca`, and the paths of three secret files, `access-key-file`, `secret-key-file` and `repository-key-file` (64 hex digits). The config holds no secret itself, so the files can come from whichever secret source the cluster settles on (vm-backup.md, "Keys and credentials").
 
-Not yet: the init service entry and user, and the backup and restore steps' side in storage-local's driver.
+Not yet: the config of a repository on a machine, and the backup and restore steps' side in storage-local's driver.
 
 ```
 cargo test --features standin

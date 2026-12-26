@@ -33,7 +33,7 @@ mod linux {
     use std::sync::Arc;
     use std::sync::mpsc::{Sender, channel};
 
-    use nl_vm_backup::serve::{self, AT_ONCE, Service, listen};
+    use nl_vm_backup::serve::{self, AT_ONCE, Service, open};
     use nl_vm_backup::service::{Command, StepError, USAGE, UsageError};
     use nl_vm_backup::{run, sys};
 
@@ -68,10 +68,9 @@ mod linux {
     fn serve(args: Vec<String>) -> Result<(), String> {
         let args = serve::Args::parse(args).map_err(|e| e.to_string())?;
         let service = Arc::new(Service {
-            listener: listen(Path::new(&args.socket))
-                .map_err(|e| format!("{}: {e}", args.socket))?,
+            socket: open(Path::new(&args.socket)).map_err(|e| format!("{}: {e}", args.socket))?,
             peer: args.peer,
-            config: args.config,
+            told: args.told,
         });
         let (ends, ended) = channel();
         for _ in 0..AT_ONCE {

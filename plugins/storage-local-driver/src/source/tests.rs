@@ -12,7 +12,8 @@ use std::sync::Mutex;
 
 use nl_storage_local::Store;
 use nl_vm_backup::links::{State, Who};
-use nl_vm_backup::serve::{Service, listen};
+use nl_vm_backup::serve::{Service, open};
+use nl_vm_backup::service::Told;
 use nl_vm_backup::standin::{Bucket, Links as Signing};
 use nl_vm_images::blocks::BLOCK;
 use nl_vm_images::library::write_entry;
@@ -87,9 +88,9 @@ async fn an_uploaded_image_comes_into_the_cache() {
     fs::write(&config, bucket.config()).unwrap();
     let socket = dir.join("socket");
     let service = Service {
-        listener: listen(&socket).unwrap(),
+        socket: open(&socket).unwrap(),
         peer: fs::metadata("/proc/self").unwrap().uid(),
-        config: config.to_str().unwrap().to_owned(),
+        told: Told::Config(config.to_str().unwrap().to_owned()),
     };
     std::thread::spawn(move || service.run());
 

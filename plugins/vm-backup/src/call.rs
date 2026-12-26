@@ -4,22 +4,27 @@
 //! the descriptors of the volumes and of the image cache, and no way out to the
 //! bucket.
 //!
-//! One `SOCK_SEQPACKET` connection for a step. The caller sends one message:
-//! the step's command line, its arguments ended by a zero byte each, with the
-//! descriptors beside it. The first of them is 3 on that command line, the
-//! next 4, and so on. `--config` is the service's to say. The answer is a byte,
-//! the exit status that the step's own process would have had, and its
-//! output, in as many messages as it takes, until the service closes.
+//! The socket takes datagrams, one for a step: the step's command line, its
+//! arguments ended by a zero byte each, with descriptors beside it. The first
+//! of them is where the answer goes, one end of a `SOCK_SEQPACKET` pair. The
+//! next is 3 on that command line, then 4, and so on. `--config` is the
+//! service's to say. The answer is a byte, the exit status that the step's own
+//! process would have had, and its output, in as many messages as it takes,
+//! until the service closes.
+//!
+//! A socket that is connected to would need `listen` of the service, which has
+//! TCP sockets too: with `listen` in its seccomp profile, a hostile step could
+//! open a port with it (init.md, "Service profiles").
 
 use std::io;
 use std::mem::MaybeUninit;
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd};
 use std::path::Path;
 
 use rustix::io::Errno;
 use rustix::net::{
     AddressFamily, RecvFlags, SendAncillaryBuffer, SendAncillaryMessage, SendFlags, SocketAddrUnix,
-    SocketFlags, SocketType, connect, recv, sendmsg, socket_with,
+    SocketFlags, SocketType, recv, sendmsg_addr, socket_with, socketpair,
 };
 
 /// The most descriptors of a step: a spec and a VM's disks.
@@ -52,18 +57,35 @@ pub fn call(socket: &Path, args: &[&str], fds: &[BorrowedFd<'_>]) -> io::Result<
     if line.len() > MAX_CALL || fds.len() > MAX_FDS {
         return Err(io::Error::other("the step's command line is too long"));
     }
-    let conn = open(socket)?;
-    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MAX_FDS))];
+    let to = SocketAddrUnix::new(socket)?;
+    let from = socket_with(
+        AddressFamily::UNIX,
+        SocketType::DGRAM,
+        SocketFlags::CLOEXEC,
+        None,
+    )?;
+    let (conn, theirs) = socketpair(
+        AddressFamily::UNIX,
+        SocketType::SEQPACKET,
+        SocketFlags::CLOEXEC,
+        None,
+    )?;
+    let mut beside = vec![theirs.as_fd()];
+    beside.extend_from_slice(fds);
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MAX_FDS + 1))];
     let mut control = SendAncillaryBuffer::new(&mut space);
-    if !fds.is_empty() && !control.push(SendAncillaryMessage::ScmRights(fds)) {
+    if !control.push(SendAncillaryMessage::ScmRights(&beside)) {
         return Err(io::Error::other("no room for the descriptors"));
     }
-    let sent = sendmsg(
-        &conn,
+    let sent = sendmsg_addr(
+        &from,
+        &to,
         &[io::IoSlice::new(&line)],
         &mut control,
         SendFlags::NOSIGNAL,
     )?;
+    // Or the answer's end wouldn't show here.
+    drop(theirs);
     if sent != line.len() {
         return Err(io::Error::other("short send"));
     }
@@ -90,15 +112,4 @@ pub fn call(socket: &Path, args: &[&str], fds: &[BorrowedFd<'_>]) -> io::Result<
         status: *status,
         text: String::from_utf8_lossy(text).into_owned(),
     })
-}
-
-fn open(path: &Path) -> io::Result<OwnedFd> {
-    let conn = socket_with(
-        AddressFamily::UNIX,
-        SocketType::SEQPACKET,
-        SocketFlags::CLOEXEC,
-        None,
-    )?;
-    connect(&conn, &SocketAddrUnix::new(path)?)?;
-    Ok(conn)
 }

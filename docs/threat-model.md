@@ -588,7 +588,7 @@ that is accepted (T117).
 | T117 | A program that runs as the person uses their credentials, or drives the app | X10 | B4 | None: it is the person as far as the computer can tell. What it asked admission for is a record with the principal's name. What it read is not recorded there. | accepted |
 | T118 | Formulas in an exported audit run when it is opened in a spreadsheet | X2 | B4 | A cell that begins with a formula character gets a `'` before it, and is quoted. | Unit tests in `src/audit.rs` |
 | T119 | A backup or export somebody else made attacks `fx vm import` through its readers, or unpacks to something huge | X10 | B4 | The readers are in Rust with no `unsafe`, bounded and fuzzed. Paths in an archive are never used as paths, a disk that points at another file is refused, and a disk's length is checked before a byte is written ([vm-import](components/vm-import.md#security)). | Unit tests and fuzzing |
-| T120 | Mission Control's settings file is changed, so it connects to other brokers, trusts another CA file, and sends them the token | X10 | B4 | Only the person's own account can write the file, and the connect form shows the brokers and the CA file before the person goes on. An attacker who can write it already runs as the person (T117). | accepted |
+| T120 | Mission Control's settings file is changed, so it connects to other brokers, trusts another CA file, and sends them the token | X10 | B4 | Only the person's own account can write the file. The app connects with it when it starts, without asking; the form shows the brokers and the CA file on the first run and under Connection. An attacker who can write it already runs as the person (T117). | accepted |
 
 ### Denial of service
 

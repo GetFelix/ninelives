@@ -1745,6 +1745,45 @@ fn of_two(out: &[Output]) -> Vec<String> {
         .collect()
 }
 
+/// A VM with a disk of two copies that names its machine: it goes there only
+/// where a copy is, and vm-ha never starts it on the other.
+#[test]
+fn a_named_machine_and_a_disk_of_two_copies() {
+    let mut p = cluster();
+    let data = json!({"size_gib": 1, "copies": 2});
+    p.step(decision(1, "data", "ninelives:volume/create@1", data));
+    p.step(copies_of("v1", &["pve-1", "pve-9"], &["pve-1", "pve-9"]));
+    let ask = |offset, machine: Option<&str>| {
+        let mut body = json!({"vcpus": 1, "memory_mib": 1024,
+            "disks": [{"volume": "data", "boot": true}]});
+        if let Some(m) = machine {
+            body["machine"] = json!(m);
+        }
+        decision(offset, "db", "ninelives:vm/create@1", body)
+    };
+    assert_eq!(
+        outcome(&mut p, ask(2, Some("pve-2"))),
+        Outcome::Refused(Refusal::NotWithCopies("data".to_owned()))
+    );
+    let ha = |out: &[Output]| {
+        out.iter().find_map(|o| match o {
+            Output::Ha { ha, .. } => ha.clone(),
+            _ => None,
+        })
+    };
+    let told = ha(&p.step(ask(3, Some("pve-1")))).unwrap();
+    assert_eq!((told.machine.as_str(), told.stays), ("pve-1", true));
+    let grace = |h: &HaOut| -> serde_json::Value {
+        serde_json::from_slice::<serde_json::Value>(&h.write()).unwrap()["grace_s"].clone()
+    };
+    assert_eq!(grace(&told), json!(3_153_600_000_u64));
+    // Named no more, it may be started on the other again.
+    let free = json!({"vcpus": 1, "memory_mib": 1024,
+        "disks": [{"volume": "data", "boot": true}]});
+    let told = ha(&p.step(decision(4, "db", "ninelives:vm/reconfigure@1", free))).unwrap();
+    assert!(!told.stays && grace(&told).is_null());
+}
+
 /// A volume of two copies (0022): volume-copies places it; a VM goes only
 /// where a copy is, starts once its machine's copy is current, is opened
 /// for its start alone, and is told to vm-ha; vm-ha's move takes it to the
@@ -2090,6 +2129,142 @@ fn a_machine_gone_for_good_takes_what_it_had_with_it() {
     assert_eq!(
         refused(outcome(&mut p, decision(9, "nope", FORGET, json!({})))),
         "no_machine"
+    );
+}
+
+/// vm-placement.md, "Where a VM goes": a VM that names its machine goes there
+/// or is refused with that machine's reason; VMs of one owner with one `spread`
+/// go on different machines, and each machine one runs on is passed over.
+#[test]
+fn a_vm_goes_where_it_names_and_a_spread_goes_apart() {
+    let mut p = cluster();
+    let with = |offset, name: &str, by: &str, extra: serde_json::Value| {
+        let mut body = json!({"vcpus": 2, "memory_mib": 1024,
+                              "disks": [{"size_gib": 1, "boot": true}]});
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        Input::Decision {
+            cause: cause(offset),
+            by: by.to_owned(),
+            of: Of::kind("ninelives:vm/create@1"),
+            name: name.to_owned(),
+            action: action("ninelives:vm/create@1", &body).unwrap(),
+        }
+    };
+    let placed = |o: Outcome| match o {
+        Outcome::Placed { host } => host,
+        other => panic!("{other:?}"),
+    };
+    // pve-2 has more room, but it names pve-1.
+    let o = outcome(&mut p, with(1, "a", "ann", json!({"machine": "pve-1"})));
+    assert_eq!(placed(o), "pve-1");
+    assert_eq!(
+        outcome(&mut p, with(2, "b", "ann", json!({"machine": "pve-9"}))),
+        Outcome::Refused(Refusal::NamedDown("pve-9".to_owned()))
+    );
+    let big = with(
+        3,
+        "c",
+        "ann",
+        json!({"machine": "pve-1", "memory_mib": 16_384}),
+    );
+    assert!(matches!(
+        outcome(&mut p, big),
+        Outcome::Refused(Refusal::NoRoomOnNamed(h, Reason::Memory { .. })) if h == "pve-1"
+    ));
+
+    // A spread: one on each machine, then none is left.
+    let web = json!({"spread": "web"});
+    assert_eq!(
+        placed(outcome(&mut p, with(4, "w1", "ann", web.clone()))),
+        "pve-2"
+    );
+    let out = p.step(with(5, "w2", "ann", web.clone()));
+    let a = answers(&out)[0];
+    assert_eq!(
+        a.outcome,
+        Outcome::Placed {
+            host: "pve-1".to_owned()
+        }
+    );
+    assert_eq!(
+        a.passed,
+        [("pve-2".to_owned(), Reason::Spread("web".to_owned()))]
+    );
+    let out = p.step(with(6, "w3", "ann", web.clone()));
+    let a = answers(&out)[0];
+    assert_eq!(a.outcome, Outcome::Refused(Refusal::NoRoom));
+    assert_eq!(a.passed.len(), 2);
+    assert!(
+        a.passed
+            .iter()
+            .all(|(_, r)| *r == Reason::Spread("web".to_owned()))
+    );
+    // Another owner's spread of the same name is its own.
+    assert_eq!(
+        placed(outcome(&mut p, with(7, "x1", "bob", web.clone()))),
+        "pve-2"
+    );
+    // Named and spread: refused when the named machine runs one.
+    let both = json!({"spread": "web", "machine": "pve-2"});
+    assert_eq!(
+        outcome(&mut p, with(8, "w4", "ann", both)),
+        Outcome::Refused(Refusal::NoRoomOnNamed(
+            "pve-2".to_owned(),
+            Reason::Spread("web".to_owned())
+        ))
+    );
+    // Its volumes on one machine, and it names the other.
+    let vol = json!({"size_gib": 1, "on": {"machine": "pve-2"}});
+    let made = outcome(
+        &mut p,
+        decision(9, "data", "ninelives:volume/create@1", vol),
+    );
+    assert!(matches!(made, Outcome::Made { .. }), "{made:?}");
+    let named = with(
+        10,
+        "d",
+        "ann",
+        json!({"machine": "pve-1", "disks": [{"volume": "data", "boot": true}]}),
+    );
+    assert_eq!(
+        outcome(&mut p, named),
+        Outcome::Refused(Refusal::NotNamed("pve-2".to_owned(), "pve-1".to_owned()))
+    );
+
+    // A reconfigure moves nothing, and keeps a spread apart.
+    let again = |offset, extra: serde_json::Value| {
+        let mut body = json!({"vcpus": 2, "memory_mib": 1024,
+                              "disks": [{"volume": "w1-disk0", "boot": true}]});
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        decision(offset, "w1", "ninelives:vm/reconfigure@1", body)
+    };
+    assert_eq!(
+        outcome(&mut p, again(11, json!({"machine": "pve-1"}))),
+        Outcome::Refused(Refusal::Moves("pve-2".to_owned()))
+    );
+    assert_eq!(
+        outcome(
+            &mut p,
+            again(12, json!({"machine": "pve-2", "spread": "web"}))
+        ),
+        Outcome::Changed
+    );
+    // A VM joining a spread that its owner has on its machine already.
+    let a_again = decision(
+        14,
+        "a",
+        "ninelives:vm/reconfigure@1",
+        json!({
+        "vcpus": 2, "memory_mib": 1024, "disks": [{"volume": "a-disk0", "boot": true}],
+        "spread": "web"}),
+    );
+    assert_eq!(
+        outcome(&mut p, a_again),
+        Outcome::Refused(Refusal::NoRoomHere(Reason::Spread("web".to_owned())))
     );
 }
 

@@ -329,6 +329,44 @@ impl Book {
         Some(line)
     }
 
+    /// Takes over what another core machine wrote, for a request that this one
+    /// missed: a value that more than half of the books have, and an end of a
+    /// version that it has itself. A request older than its signer's
+    /// certificate can't be checked any more, and needn't be.
+    ///
+    /// A machine that burnt a version calls it ended too, and has no value
+    /// beside that. It ends nothing here.
+    pub(crate) fn follow(&mut self, line: &Line, books: &Books) -> Option<Line> {
+        let taken = line.entry.taken.as_ref()?;
+        let entry = match self.get(&line.name, line.version) {
+            None if books.in_use(&line.name, line.version) == Some(taken.hash) => {
+                line.entry.clone()
+            }
+            Some(mine) if line.entry.ended && !mine.ended => {
+                let mine = mine.clone();
+                let same = mine.taken.as_ref().is_some_and(|t| t.hash == taken.hash);
+                same.then_some(Entry {
+                    ended: true,
+                    ..mine
+                })?
+            }
+            _ => return None,
+        };
+        self.makes.remove(&(line.name.clone(), line.version));
+        let new = Line {
+            entry,
+            ..line.clone()
+        };
+        self.put(&new);
+        Some(new)
+    }
+
+    /// The versions that wait for a value, and of what kind.
+    pub fn to_draw(&self) -> impl Iterator<Item = (&Name, u32, &Make)> {
+        let wait = self.makes.iter();
+        wait.map(|((name, version), make)| (name, *version, make))
+    }
+
     fn put(&mut self, line: &Line) {
         let versions = self.names.entry(line.name.clone()).or_default();
         versions.insert(line.version, line.entry.clone());
@@ -490,6 +528,8 @@ pub struct Books {
     /// The newest book of each machine that this one knows of. It is kept on
     /// the disk: [`Books::begun`].
     begun: BTreeMap<String, (BookId, u64)>,
+    /// The machines that spoke of their newest book, so they have it.
+    open: BTreeSet<String>,
     said: BTreeMap<(Name, u32), BTreeMap<String, Said>>,
 }
 
@@ -501,6 +541,7 @@ impl Books {
             me: me.node.clone(),
             cores,
             begun: BTreeMap::new(),
+            open: BTreeSet::new(),
             said: BTreeMap::new(),
         };
         books.learn(&me);
@@ -548,6 +589,7 @@ impl Books {
         }
         let book = (new.book, new.since_s);
         self.begun.insert(new.node.clone(), book);
+        self.open.remove(&new.node);
         for said in self.said.values_mut() {
             said.remove(&new.node);
         }
@@ -580,6 +622,7 @@ impl Books {
         if !self.cores.contains(node) || !self.is_newest(node, &speaks.book) {
             return;
         }
+        self.open.insert(node.to_owned());
         for line in lines {
             let version = self.said.entry((line.name.clone(), line.version));
             let said = version.or_default().entry(node.to_owned()).or_insert(Said {
@@ -588,6 +631,77 @@ impl Books {
             });
             said.ended |= line.entry.ended;
         }
+    }
+
+    /// Whether more than half of the core machines have a book. Until then none
+    /// takes anything in: one that still begins its own could learn it from too
+    /// few.
+    pub fn are_enough(&self) -> bool {
+        let open = self.open.intersection(&self.cores).count();
+        is_most(open, self.cores.len())
+    }
+
+    /// The core machines but this one.
+    pub(crate) fn others(&self) -> impl Iterator<Item = &str> {
+        let cores = self.cores.iter().map(String::as_str);
+        cores.filter(|node| *node != self.me)
+    }
+
+    pub(crate) fn write(&self, out: &mut Out) {
+        out.text(&self.me);
+        crate::target::count(out, self.begun.len());
+        for (node, (book, since_s)) in &self.begun {
+            out.text(node).fixed(book).u64(*since_s);
+            out.u8(self.open.contains(node).into());
+        }
+        crate::target::count(out, self.said.len());
+        for ((name, version), said) in &self.said {
+            name.write(out);
+            crate::target::count(out.u32(*version), said.len());
+            for (node, said) in said {
+                out.text(node).u8(said.ended.into());
+                match &said.hash {
+                    Some(hash) => out.u8(1).fixed(hash),
+                    None => out.u8(0),
+                };
+            }
+        }
+    }
+
+    /// What [`Books::write`] wrote, with the machines that are core now.
+    pub(crate) fn read(from: &mut In<'_>, cores: BTreeSet<String>) -> Result<Books, Unreadable> {
+        let mut books = Books {
+            me: from.text()?.to_owned(),
+            cores: BTreeSet::new(),
+            begun: BTreeMap::new(),
+            open: BTreeSet::new(),
+            said: BTreeMap::new(),
+        };
+        for _ in 0..from.u32()? {
+            let node = from.text()?.to_owned();
+            books
+                .begun
+                .insert(node.clone(), (from.fixed()?, from.u64()?));
+            if from.flag()? {
+                books.open.insert(node);
+            }
+        }
+        for _ in 0..from.u32()? {
+            let version = (Name::read_credential(from)?, from.u32()?);
+            let mut all = BTreeMap::new();
+            for _ in 0..from.u32()? {
+                let node = from.text()?.to_owned();
+                let ended = from.flag()?;
+                let hash = match from.flag()? {
+                    true => Some(from.fixed()?),
+                    false => None,
+                };
+                all.insert(node, Said { hash, ended });
+            }
+            books.said.insert(version, all);
+        }
+        books.set_cores(cores);
+        Ok(books)
     }
 
     /// The hash that more than half of the core machines have.

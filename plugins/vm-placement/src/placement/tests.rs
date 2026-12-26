@@ -1348,6 +1348,40 @@ fn a_guest_off_by_itself_is_a_stop_and_a_start_turns_it_on() {
     assert_eq!(power(&out), [("vm-qemu.vm.web-1", json!("off"))]);
 }
 
+/// vm/stop@1's `how` and `within_s` reach the driver beside the off power,
+/// only when asked for: an ordinary stop's entry is as every driver reads
+/// it, and a start takes the stop away.
+#[test]
+fn a_stops_way_and_time_reach_the_driver() {
+    let mut p = a_running_vm();
+    let entry = |out: &[Output]| desired(out)[0].1.clone().unwrap();
+    let stop = |p: &mut Placement, offset, body| {
+        let out = p.step(decision(offset, "web-1", "ninelives:vm/stop@1", body));
+        assert_eq!(answers(&out)[0].outcome, Outcome::Changed);
+        entry(&out)
+    };
+    let e = stop(&mut p, 0x40, json!({"how": "forced"}));
+    assert_eq!(e["power"], "off");
+    assert_eq!(e["stop"], json!({"how": "forced"}));
+    let e = stop(&mut p, 0x41, json!({"how": "clean", "within_s": 30}));
+    assert_eq!(e["stop"], json!({"how": "clean", "within_s": 30}));
+    let e = stop(&mut p, 0x42, json!({"how": "clean"}));
+    assert!(e.get("stop").is_none(), "{e}");
+    stop(&mut p, 0x43, json!({"how": "forced"}));
+    let out = p.step(decision(0x44, "web-1", "ninelives:vm/start@1", json!({})));
+    let e = entry(&out);
+    assert_eq!(e["power"], "on");
+    assert!(e.get("stop").is_none(), "{e}");
+    // An hour at most.
+    let out = p.step(decision(
+        0x45,
+        "web-1",
+        "ninelives:vm/stop@1",
+        json!({"how": "clean", "within_s": 3601}),
+    ));
+    assert!(matches!(answers(&out)[0].outcome, Outcome::Refused(_)));
+}
+
 /// A person names an image, and the machine is told the bytes that the name had
 /// then.
 #[test]

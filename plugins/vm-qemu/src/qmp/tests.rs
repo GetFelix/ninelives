@@ -308,3 +308,26 @@ fn a_real_qemu_greets_a_screen_client() {
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(&greeting, b"RFB 003.008\n");
 }
+
+/// figures.md: a VM's disk counters, without the firmware's flash.
+#[test]
+fn disk_bytes_sum_the_guests_devices() {
+    assert_eq!(
+        Command::QueryBlockstats.line(4),
+        "{\"execute\":\"query-blockstats\",\"id\":4}\n"
+    );
+    let reply = serde_json::json!([
+        {"device": "", "qdev": "/machine/system.flash0", "stats": {"rd_bytes": 4_194_304, "wr_bytes": 0}},
+        {"device": "", "qdev": "/machine/peripheral-anon/device[0]/virtio-backend",
+         "stats": {"rd_bytes": 1000, "wr_bytes": 200, "rd_operations": 3}},
+        {"device": "", "qdev": "/machine/peripheral-anon/device[1]/virtio-backend",
+         "stats": {"rd_bytes": 24, "wr_bytes": 0}},
+    ]);
+    assert_eq!(disk_bytes(&reply), Some((1024, 200)));
+    assert_eq!(disk_bytes(&serde_json::json!([])), Some((0, 0)));
+    assert_eq!(disk_bytes(&serde_json::json!({"rd_bytes": 1})), None);
+    assert_eq!(
+        disk_bytes(&serde_json::json!([{"qdev": "x", "stats": {"rd_bytes": -1, "wr_bytes": 0}}])),
+        None
+    );
+}

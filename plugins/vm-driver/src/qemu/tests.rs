@@ -136,6 +136,11 @@ fn serve_qmp(listener: OwnedFd, qemus: Arc<Qemus>, slot: u16, launcher: FakeLaun
                         });
                         serde_json::json!({"return": {}, "id": id})
                     }
+                    "query-blockstats" => serde_json::json!({"return": [
+                        {"qdev": "/machine/system.flash0", "stats": {"rd_bytes": 4096, "wr_bytes": 0}},
+                        {"qdev": "/machine/peripheral-anon/device[0]/virtio-backend",
+                         "stats": {"rd_bytes": 1000 + u64::from(slot), "wr_bytes": 200}},
+                    ], "id": id}),
                     _ => serde_json::json!({"return": {}, "id": id}),
                 };
                 if writeln!(stream, "{reply}").is_err() {
@@ -1232,6 +1237,23 @@ async fn a_guest_the_driver_holds_is_not_let_go_on_for_a_full_disk() {
     assert!(!h.see(&id).await.unwrap().full);
 }
 
+/// A forced stop kills QEMU at once, and its exit was asked for: no crash,
+/// no power button, and nothing starts it again.
+#[tokio::test]
+async fn a_forced_stop_is_no_crash() {
+    let (h, launcher) = host("force-off");
+    let id = spec().id;
+    h.start(&spec(), 3, 5, &key("start")).await.unwrap();
+    eventually(&h, |q| matches!(q, Qemu::Running { .. })).await;
+    assert_eq!(
+        h.force_off(&id, &key("force-off")).await.unwrap(),
+        Verdict::Done
+    );
+    assert_eq!(*launcher.0.powerdowns.lock().unwrap(), 0);
+    let seen = eventually(&h, |q| matches!(q, Qemu::Exited { asked: true, .. })).await;
+    assert_eq!(seen.crashes, 0);
+}
+
 /// 0017: each start sets its slot's limits from the spec, and the live
 /// launcher writes them into the slot's group before the start is sent.
 #[tokio::test]
@@ -1266,4 +1288,62 @@ async fn each_start_limits_its_slot_from_the_spec() {
     s.memory_mib = 130;
     s.vcpus = 1;
     assert_eq!(Limits::of(&s).memory, (130 + 512 + 9) << 20);
+}
+
+/// figures.md: a running VM's slot and vCPUs, its disks' bytes from QMP and
+/// its taps' from their counters; a stopping one has none.
+#[tokio::test]
+async fn a_running_vms_figures() {
+    let (h, _launcher) = host("figures");
+    let id = spec().id;
+    h.start(&spec(), 3, 5, &key("start")).await.unwrap();
+    eventually(&h, |q| matches!(q, Qemu::Running { .. })).await;
+    let net = h.run.join("net");
+    for (tap, tx, rx) in [("nlt1a2b", "300\n", "40\n"), ("nlt3c", "5\n", "6\n")] {
+        std::fs::create_dir_all(net.join(tap).join("statistics")).unwrap();
+        std::fs::write(net.join(tap).join("statistics/tx_bytes"), tx).unwrap();
+        std::fs::write(net.join(tap).join("statistics/rx_bytes"), rx).unwrap();
+    }
+    // The fake's taps are no tun devices, so the start knows no names and
+    // the VM has no network figures; the file here names two.
+    assert!(!h.dir(&id).join("taps").exists());
+    assert_eq!(h.figures(&net).await[0].network, None);
+    std::fs::write(h.dir(&id).join("taps"), "nlt1a2b\nnlt3c").unwrap();
+    let figures = h.figures(&net).await;
+    let slot = figures[0].slot;
+    assert_eq!(
+        figures,
+        [Figures {
+            vm: id.as_str().to_owned(),
+            slot,
+            vcpus: Some(spec().vcpus),
+            disks: Some((1000 + u64::from(slot), 200)),
+            network: Some((305, 46)),
+        }]
+    );
+    // A name that isn't a tap's, or a counter that can't be read: no
+    // network figures, never a short sum or a path out of the directory.
+    for names in ["../etc\n", "nlt1a2b\nnlt9"] {
+        std::fs::write(h.dir(&id).join("taps"), names).unwrap();
+        assert_eq!(h.figures(&net).await[0].network, None, "{names}");
+    }
+    h.power_down(&id, &key("power-down")).await.unwrap();
+    assert!(h.figures(&net).await.is_empty());
+}
+
+#[test]
+fn a_taps_name_is_net_bridges() {
+    for good in ["nlt0", "nlt0123456789ab"] {
+        assert!(is_tap_name(good), "{good}");
+    }
+    for bad in [
+        "nlt",
+        "eth0",
+        "nlt../x",
+        "nltg",
+        "nlt0123456789abc",
+        "nlb120",
+    ] {
+        assert!(!is_tap_name(bad), "{bad}");
+    }
 }

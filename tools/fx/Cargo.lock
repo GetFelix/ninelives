@@ -1049,10 +1049,13 @@ dependencies = [
  "ninelives-join",
  "ninelives-reader",
  "ninelives-start",
+ "nl-ipam",
  "nl-library",
  "nl-names",
  "nl-vm-console",
  "nl-vm-import",
+ "nl-vm-placement",
+ "postcard",
  "ring",
  "rustix",
  "rustls",
@@ -1107,6 +1110,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nl-ipam"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "nl-library"
 version = "0.1.0"
 dependencies = [
@@ -1134,6 +1145,24 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "ring",
+]
+
+[[package]]
+name = "nl-vm-placement"
+version = "0.1.0"
+dependencies = [
+ "nl-vm-qemu",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+]
+
+[[package]]
+name = "nl-vm-qemu"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "serde_json",
 ]
 
 [[package]]

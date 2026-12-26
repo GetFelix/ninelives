@@ -96,6 +96,15 @@ pub trait Hypervisor: Send + Sync {
         key: &ActionKey,
     ) -> impl Future<Output = Result<Verdict>> + Send;
     fn kill(&self, vm: &VmId, key: &ActionKey) -> impl Future<Output = Result<Verdict>> + Send;
+    /// A forced stop: QEMU killed at once, its exit asked for, not a crash.
+    /// A host that tells no exits apart kills as for a timeout.
+    fn force_off(
+        &self,
+        vm: &VmId,
+        key: &ActionKey,
+    ) -> impl Future<Output = Result<Verdict>> + Send {
+        self.kill(vm, key)
+    }
     fn drain(
         &self,
         vm: &VmId,
@@ -259,6 +268,7 @@ impl<H: Hypervisor> VmPlugin<H> {
             }
             "power-down" => self.host.power_down(id, key).await,
             "kill" => self.host.kill(id, key).await,
+            "force-off" => self.host.force_off(id, key).await,
             "drain" => self.host.drain(id, epoch, key).await,
             other => bail!("no step {other}"),
         }

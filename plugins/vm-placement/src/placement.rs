@@ -48,6 +48,8 @@ pub enum Action {
     Copy(CopyAsk),
     /// A copy that was made for a try is to stay.
     Keep,
+    /// The machine is gone for good: what was on it is deleted at once.
+    Forget,
 }
 
 /// What a request is about. A VM, a volume and a copy may have the same name.
@@ -57,6 +59,8 @@ pub enum Of {
     Volume,
     /// An app's copy, all its VMs together.
     Copy,
+    /// A machine, by its name.
+    Machine,
 }
 
 impl Of {
@@ -64,6 +68,7 @@ impl Of {
     pub fn kind(kind: &str) -> Self {
         match kind {
             "ninelives:vm/copy@1" | "ninelives:vm/keep@1" => Self::Copy,
+            FORGET => Self::Machine,
             kind if kind.starts_with("ninelives:volume/") => Self::Volume,
             _ => Self::Vm,
         }
@@ -88,6 +93,11 @@ pub const TYPES: [&str; 11] = [
     "ninelives:vm/keep@1",
 ];
 
+/// That a machine is gone for good (vm-placement.md, "A machine gone for good").
+/// The controller reads it beside the requests that stop a machine, which are
+/// not this controller's to answer; this one is.
+pub const FORGET: &str = "ninelives:node/forget@1";
+
 /// An accepted decision's type and body, read. `None` for a type that is
 /// not this controller's, which it passes over without an answer.
 pub fn action(kind: &str, body: &serde_json::Value) -> Option<Result<Action, BodyError>> {
@@ -103,6 +113,7 @@ pub fn action(kind: &str, body: &serde_json::Value) -> Option<Result<Action, Bod
         "ninelives:volume/delete@1" => body::empty(body).map(|_| Action::VolumeDelete),
         "ninelives:vm/copy@1" => body::copy(body).map(Action::Copy),
         "ninelives:vm/keep@1" => body::empty(body).map(|_| Action::Keep),
+        FORGET => body::empty(body).map(|_| Action::Forget),
         _ => return None,
     })
 }
@@ -260,6 +271,11 @@ pub enum Refusal {
     OfCopy(String),
     /// The copy was begun and given up, and why. Nothing of it is left.
     GivenUp(String),
+    /// No machine of that name, and nothing on one.
+    NoMachine,
+    /// The machine was heard from lately, or is only about to stop: it may
+    /// still run what it has.
+    NotQuiet,
 }
 
 impl std::fmt::Display for Refusal {
@@ -305,6 +321,10 @@ impl std::fmt::Display for Refusal {
             Self::NotReady(what) => write!(f, "{what} is still being made"),
             Self::OfCopy(what) => write!(f, "{what} is an app's copy's"),
             Self::GivenUp(why) => write!(f, "the copy was given up: {why}"),
+            Self::NoMachine => f.write_str("no such machine"),
+            Self::NotQuiet => f.write_str(
+                "it was heard from within five minutes, or is only about to stop, so it may still run what it has",
+            ),
         }
     }
 }
@@ -343,6 +363,8 @@ impl Refusal {
             Self::NotReady(_) => "not_ready",
             Self::OfCopy(_) => "of_copy",
             Self::GivenUp(_) => "given_up",
+            Self::NoMachine => "no_machine",
+            Self::NotQuiet => "not_quiet",
         }
     }
 }
@@ -374,6 +396,11 @@ pub enum Outcome {
     Deleting,
     /// Every driver reports it gone.
     Deleted,
+    /// The machine is gone for good, and with it these VMs and volumes.
+    Forgotten {
+        vms: Vec<String>,
+        volumes: Vec<String>,
+    },
     Refused(Refusal),
 }
 
@@ -1106,7 +1133,7 @@ impl Placement {
     ) -> Answer {
         let name_ok = match of {
             Of::Volume => body::volume_name_ok(&name),
-            Of::Vm | Of::Copy => body::vm_name_ok(&name),
+            Of::Vm | Of::Copy | Of::Machine => body::vm_name_ok(&name),
         };
         if !name_ok {
             return refused(cause, of, name, Refusal::Name, Vec::new());
@@ -1131,6 +1158,7 @@ impl Placement {
             Action::VolumeDelete => self.volume_delete(&cause, &name, step),
             Action::Copy(ask) => return self.copy(cause, by, name, &ask, step),
             Action::Keep => self.keep_copy(&name, step),
+            Action::Forget => self.forget(&cause, &name, step),
             _ if !self.vms.contains_key(&name) => Err(Refusal::NoSuchVm),
             _ if deleting => Err(Refusal::Deleting),
             _ if cloning => Err(Refusal::NotReady(name.clone())),
@@ -1169,6 +1197,71 @@ impl Placement {
             outcome: outcome.unwrap_or_else(Outcome::Refused),
             passed: Vec::new(),
         }
+    }
+
+    /// The machine `host` is gone for good. It is quiet, so nothing of it is
+    /// heard: its VMs and volumes are deleted here at once, without waiting for
+    /// drivers that will never say so, and their names are free. Its VMs' own
+    /// deletes and its volumes' end as they would have.
+    fn forget(&mut self, cause: &Cause, host: &str, step: &mut Step) -> Result<Outcome, Refusal> {
+        let on = |h: &str| h == host;
+        let vms: Vec<String> = (self.vms.iter())
+            .filter(|(_, v)| on(&v.host))
+            .map(|(n, _)| n.clone())
+            .collect();
+        let vols: Vec<String> = (self.vols.iter())
+            .filter(|(_, v)| v.host.as_deref().is_some_and(on))
+            .map(|(n, _)| n.clone())
+            .collect();
+        match self.machines.get(host) {
+            None if vms.is_empty() && vols.is_empty() => return Err(Refusal::NoMachine),
+            Some(m) if !matches!(m.closed(&self.clocks), Some(Reason::Quiet { .. })) => {
+                return Err(Refusal::NotQuiet);
+            }
+            _ => {}
+        }
+        self.machines.remove(host);
+        // Every volume there goes with the VM it is attached to, or by itself.
+        let mut alone = Vec::new();
+        for name in &vols {
+            let Some(v) = self.vol_mut(step, name) else {
+                continue;
+            };
+            v.file.gone = true;
+            v.file.there = None;
+            match v.attached.clone() {
+                Some(vm) => v.made_for = Some(vm),
+                None if v.deleting.is_none() => alone.push((name.clone(), v.id.clone())),
+                None => {}
+            }
+        }
+        for name in &vms {
+            let live = self
+                .vms
+                .get(name)
+                .is_some_and(|v| !matches!(v.phase, Phase::Deleting { .. }));
+            if live {
+                self.take_off(name, cause, Volumes::Delete, false, step);
+            }
+            if let Some(vm) = self.vm_mut(step, name) {
+                vm.vars_file.gone = true;
+                vm.vars_file.there = None;
+                // A disk that its delete was to keep is on the machine too.
+                if let Phase::Deleting { gone, volumes, .. } = &mut vm.phase {
+                    *gone = true;
+                    *volumes = Volumes::Delete;
+                }
+            }
+        }
+        for (name, id) in &alone {
+            self.touch_vol(step, name);
+            self.vols.remove(name);
+            step.out.push(Output::Desired {
+                key: volume_key(id),
+                value: None,
+            });
+        }
+        Ok(Outcome::Forgotten { vms, volumes: vols })
     }
 
     /// Takes the VM `name` off its machine. Its volumes go once nothing of it is
@@ -2500,7 +2593,7 @@ fn vm_entry(
     if let (true, Some(map)) = (vm.restarts > 0, entry.as_object_mut()) {
         map.insert("restarts".to_owned(), vm.restarts.into());
     }
-    set_stop(&mut entry, vm.on, vm.stop);
+    set_stop(&mut entry, vm.stop);
     Ok(entry.to_string())
 }
 
@@ -2508,7 +2601,7 @@ fn vm_entry(
 /// reconcile): beside an off power, or beside an on one after a restart, which
 /// is the one time that a VM wanted on has a stop. An ordinary stop's entry
 /// stays as every driver reads it.
-fn set_stop(entry: &mut serde_json::Value, _on: bool, stop: Option<StopAsk>) {
+fn set_stop(entry: &mut serde_json::Value, stop: Option<StopAsk>) {
     let Some(map) = entry.as_object_mut() else {
         return;
     };
@@ -2540,7 +2633,7 @@ fn with_power(entry: &str, on: bool, stop: Option<StopAsk>) -> Option<String> {
     entry
         .as_object_mut()?
         .insert("power".to_owned(), json!(power(on)));
-    set_stop(&mut entry, on, stop);
+    set_stop(&mut entry, stop);
     Some(entry.to_string())
 }
 

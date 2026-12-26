@@ -200,6 +200,11 @@ fn request(at: u64, roll: &mut impl FnMut(u64) -> u64) -> Record {
         let body = json!({"boot": "x", "deadline": T / 1000 + at * 10 + 60});
         return asked(at, by, "node/reboot", "b", body);
     }
+    // Late, since a machine that is gone for good isn't heard again.
+    if at > 900 && at.is_multiple_of(20) {
+        let host = ["a", "b", "c"][at as usize / 20 % 3];
+        return asked(at, by, "node/forget", host, json!({}));
+    }
     let mut nics = json!([{"network": "prod"}, {"network": "lab"}]);
     if roll(3) == 0 {
         nics[0]["address"] = json!(format!("10.0.0.{}", 5 + roll(3)));
@@ -275,7 +280,7 @@ fn the_module_writes_what_the_controller_gives_and_goes_on_from_any_snapshot() {
         first.extend(machine(host, 16, 16_384));
     }
     let (mut answers, mut running, mut rejected) = (0, 0, 0);
-    let (mut quiet, mut stops, mut copied, mut fixed) = (0, 0, 0, 0);
+    let (mut quiet, mut stops, mut copied, mut fixed, mut gone) = (0, 0, 0, 0, 0);
     for n in 0..1_200 {
         let mut record = match first.pop_front() {
             Some(first) => first,
@@ -306,6 +311,10 @@ fn the_module_writes_what_the_controller_gives_and_goes_on_from_any_snapshot() {
                 quiet += out.iter().filter(|(.., v)| v.contains("not heard")).count();
                 copied += out.iter().filter(|(.., v)| v.contains("copied")).count();
                 stops += out.iter().filter(|(.., v)| v.contains("about to")).count();
+                gone += out
+                    .iter()
+                    .filter(|(.., v)| v.contains("\"forgotten\""))
+                    .count();
                 fixed += out.iter().filter(|(.., v)| v.contains("/24\"")).count();
                 drivers.told(&out);
                 drivers.lease(&out);
@@ -317,7 +326,7 @@ fn the_module_writes_what_the_controller_gives_and_goes_on_from_any_snapshot() {
         answers > 300 && running > 30 && rejected > 20 && quiet > 5 && stops > 3 && copied > 2,
         "{answers} {running} {rejected} {quiet} {stops} {copied}"
     );
-    assert!(fixed > 10, "{fixed}");
+    assert!(fixed > 10 && gone > 0, "{fixed} {gone}");
     assert_eq!(workload.snapshot().unwrap(), other.snapshot().unwrap());
     let seen: Value = serde_json::from_str(&workload.inspect().unwrap()).unwrap();
     assert_eq!(seen, controller.inspect());

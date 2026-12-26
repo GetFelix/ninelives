@@ -34,9 +34,10 @@ use crate::run::{REPLICATION_FACTOR, read_module};
 
 /// The manifests in the repository's library, which every fx carries. An entry
 /// of anyone else's comes with `--entry`.
-const SHIPPED: [&str; 8] = [
+const SHIPPED: [&str; 9] = [
     include_str!("../../../library/entries/getfelix/check-records.toml"),
     include_str!("../../../library/entries/getfelix/filter-and-route.toml"),
+    include_str!("../../../library/entries/getfelix/join-streams.toml"),
     include_str!("../../../library/entries/getfelix/latest-value.toml"),
     include_str!("../../../library/entries/getfelix/mask-fields.toml"),
     include_str!("../../../library/entries/getfelix/only-changes.toml"),
@@ -496,6 +497,9 @@ pub(crate) fn show_text(kept: &Kept) -> String {
         for ids in &program.one_of {
             let _ = writeln!(out, "  at least one of {} is needed", ids.join(", "));
         }
+        for [given, needed] in &program.then_needs {
+            let _ = writeln!(out, "  {given} needs {needed} too");
+        }
         for [low, high] in &program.ordered {
             let _ = writeln!(out, "  {high} is not less than {low}");
         }
@@ -506,7 +510,13 @@ pub(crate) fn show_text(kept: &Kept) -> String {
 /// What a setting takes.
 fn takes(setting: &Setting) -> String {
     match &setting.kind {
-        Kind::Text => "text".to_owned(),
+        Kind::Text if !setting.choices.is_empty() => {
+            format!("one of {}", setting.choices.join(", "))
+        }
+        Kind::Text => match setting.least {
+            Some(least) => format!("text, {least} characters or more"),
+            None => "text".to_owned(),
+        },
         Kind::Number { min, max, whole } => {
             let what = if *whole { "a whole number" } else { "a number" };
             match (min, max) {

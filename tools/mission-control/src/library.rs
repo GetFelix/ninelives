@@ -16,7 +16,7 @@ pub(crate) mod form;
 
 /// The entries kept in the repository, which come with the app. No cluster
 /// serves any yet.
-const SAMPLE: [&str; 8] = [
+const SAMPLE: [&str; 9] = [
     include_str!("../../../library/entries/getfelix/threshold-alert.toml"),
     include_str!("../../../library/entries/getfelix/rolling-summary.toml"),
     include_str!("../../../library/entries/getfelix/latest-value.toml"),
@@ -25,6 +25,7 @@ const SAMPLE: [&str; 8] = [
     include_str!("../../../library/entries/getfelix/mask-fields.toml"),
     include_str!("../../../library/entries/getfelix/only-changes.toml"),
     include_str!("../../../library/entries/getfelix/remove-duplicates.toml"),
+    include_str!("../../../library/entries/getfelix/join-streams.toml"),
 ];
 
 pub(crate) fn sample() -> Vec<Entry> {
@@ -263,6 +264,15 @@ mod tests {
         sample().into_iter().find(|e| e.id.name == name).unwrap()
     }
 
+    /// An entry as it is before a release has its module.
+    fn unpublished(name: &str) -> Entry {
+        let mut entry = entry(name);
+        for program in &mut entry.programs {
+            program.module = "0".repeat(64);
+        }
+        entry
+    }
+
     fn setting(name: &str, id: &str) -> (String, String) {
         let entry = entry(name);
         let mut of = entry.programs.iter().flat_map(|p| &p.settings);
@@ -294,7 +304,7 @@ mod tests {
 
     #[test]
     fn a_start_that_is_off_names_what_is_missing() {
-        let off = start_off(&entry("mask-fields"));
+        let off = start_off(&unpublished("mask-fields"));
         assert!(off.is_some_and(|w| w.contains("not published")));
         assert_eq!(start_off(&entry("threshold-alert")), None);
     }
@@ -327,7 +337,7 @@ mod tests {
         );
         assert_eq!(gives(&alert), ["Readings", "Alert above or Alert below"]);
         assert_eq!(module(program).map(|m| m.len()), Some(64));
-        let off = entry("mask-fields");
+        let off = unpublished("mask-fields");
         let unpublished = off.programs.first().unwrap();
         assert_eq!(module(unpublished), None, "zeros are no module");
         assert_eq!(audience(&alert), "homes and companies");

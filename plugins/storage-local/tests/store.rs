@@ -1022,8 +1022,8 @@ fn a_volume_is_handed_to_the_vm_it_is_attached_to() {
     ));
 }
 
-/// A volume of `mib` MiB, written full, with the mark of a try. Nothing sets the
-/// mark yet, so its line goes into the record as the store would write it.
+/// A volume of `mib` MiB, written full, with the mark of a try. Its line goes into
+/// the record as [`Store::ready`] writes it, which needs XFS.
 fn of_try(dir: &TempDir, store: &mut Store, volume: &str, copy: &str, ends: u64, mib: u64) {
     make(store, volume, mib);
     fs::write(file(dir, volume), vec![7u8; (mib * MIB) as usize]).unwrap();

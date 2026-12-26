@@ -339,6 +339,14 @@ jobs:
         # The store's tests run on the runner's own filesystem, so they
         # cover O_DIRECT as ext4 serves it (0021).
         run: cargo test --locked
+      - name: copies made for a try, on an XFS of their own
+        # They passed above without checking: mounting takes root, and ext4
+        # can't clone. NL_XFS makes a test that finds no XFS fail.
+        run: |
+          command -v mkfs.xfs || { sudo apt-get update && sudo apt-get install -y xfsprogs; }
+          bin=$(cargo test --locked --test copies --no-run --message-format=json \
+            | jq -r 'select(.profile.test == true and .target.name == "copies") | .executable')
+          sudo NL_XFS=1 "$bin"
       - name: Install cargo-deny
         # Pinned by hash so a changed release asset fails the job instead of running (S21).
         env:

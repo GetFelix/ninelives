@@ -135,6 +135,31 @@ fn decisions() {
     assert_eq!(d(Some(&named), &seen(None)), step("create"));
 }
 
+/// A try's volume is cloned while its copy is made, and nothing else makes it.
+#[test]
+fn a_volume_of_a_try_is_never_made_empty_and_stays_when_it_is_kept() {
+    let with = |of: &str| Desired::Set {
+        version: 3,
+        value: format!(r#"{{"format":1,"host":"pve-2","owner":"web-1","length":8192{of}}}"#)
+            .into_bytes(),
+    };
+    let of_try = with(r#","try":"shop-try""#);
+    assert_eq!(d(Some(&of_try), &seen(None)), Next::Settled);
+    let mut clone = record(8192, "web-1");
+    clone.of_try = Some(nl_storage_local::OfTry {
+        copy: VolumeId::new("shop-try").unwrap(),
+        ends: 9,
+        ended: false,
+    });
+    let made = seen(Some(clone));
+    assert_eq!(d(Some(&of_try), &made), Next::Settled);
+    let gone = Desired::Deleted { version: None };
+    assert_eq!(d(Some(&gone), &made), step("delete"));
+    // The entry of an ordinary volume.
+    assert_eq!(d(Some(&with("")), &made), step("keep"));
+    assert_eq!(d(Some(&with(r#","try":"No Name""#)), &made), Next::Wait);
+}
+
 #[test]
 fn a_store_key_is_from_the_log_alone() {
     let key = |step: &str, v, i| ActionKey {

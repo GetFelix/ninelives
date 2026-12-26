@@ -49,6 +49,8 @@ CRATES = [
     "driver_host",
     "storage_local_driver",
     "storage_replicated_driver",
+    "storage_box",
+    "storage_box_driver",
     "join",
     "fuzz",
     "issuer",
@@ -134,11 +136,13 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "system/figures-workloads/alerts/src/lib.rs"), {"figures_workloads"})
         self.assertEqual(ran("pull_request", "plugins/volume-copies/src/record.rs"), {"volume_copies", "controllers", "fx_cluster", "storage_replicated_driver"})
         self.assertEqual(ran("pull_request", "plugins/vm-ha/src/step.rs"), {"vm_ha", "controllers", "fx_cluster"})
-        self.assertEqual(ran("pull_request", "plugins/storage-replicated/src/gate.rs"), {"storage_replicated", "storage_replicated_driver"})
+        self.assertEqual(ran("pull_request", "plugins/storage-replicated/src/gate.rs"), {"storage_replicated", "storage_replicated_driver", "storage_box", "storage_box_driver"})
+        self.assertEqual(ran("pull_request", "plugins/storage-box/src/nfs.rs"), {"storage_box", "storage_box_driver"})
+        self.assertEqual(ran("pull_request", "plugins/storage-box-driver/src/disks.rs"), {"storage_box_driver"})
         self.assertEqual(ran("pull_request", "security-relay/src/relay.rs"), {"security_relay"})
         self.assertEqual(ran("pull_request", "plugins/vm-driver/src/act.rs"), {"vm_driver"})
         # The VM driver runs on the shared host loop.
-        self.assertEqual(ran("pull_request", "plugins/driver-host/src/lib.rs"), {"driver_host", "vm_driver", "storage_local_driver", "guest_dhcp", "storage_replicated_driver"})
+        self.assertEqual(ran("pull_request", "plugins/driver-host/src/lib.rs"), {"driver_host", "vm_driver", "storage_local_driver", "guest_dhcp", "storage_replicated_driver", "storage_box_driver"})
         self.assertEqual(ran("pull_request", "plugins/storage-local-driver/src/plugin.rs"), {"storage_local_driver", "vm_driver"})
         self.assertEqual(ran("pull_request", "plugins/storage-replicated-driver/src/plugin.rs"), {"storage_replicated_driver"})
         self.assertEqual(ran("pull_request", "scripts/replicated_kill_test.py"), {"storage_replicated_driver"})

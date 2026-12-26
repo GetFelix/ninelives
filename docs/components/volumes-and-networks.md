@@ -370,12 +370,11 @@ where it is, `storage: "nas"`; without that it is on a machine, as in all of the
 Such a volume can be used from every machine that reaches the box, so `apart` never
 applies, and a VM can start again elsewhere with its disk.
 
-Nothing is mounted and no kernel driver is added. For each open volume one jailed QEMU
-storage daemon speaks NFS, iSCSI or Ceph and gives the VM's QEMU a socket, as
-storage-replicated does (0022). It may reach that one box and nothing else.
-The drivers for all three are in the Debian build of the QEMU we pin (10.0.13), in a
-package that no image carries yet. How its password reaches that daemon is in
-[credentials.md](credentials.md#the-first-user-a-storage-box).
+Nothing is mounted and no kernel driver is added. A service of ours speaks NFS and iSCSI
+and gives the VM's QEMU a socket, as storage-replicated does (0022). It is
+[storage-box.md](storage-box.md), which also says why it isn't a QEMU storage daemon, as
+planned first. Ceph would need one and comes later. How a password reaches the service is
+in [credentials.md](credentials.md#the-first-user-a-storage-box).
 
 A box can't tell an old holder from a new one as a file on our own machine can. So a VM
 is started elsewhere only when its old machine is shown to be off, which vm-ha asks for

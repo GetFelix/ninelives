@@ -350,11 +350,10 @@ program's path in its place, so `fx cat /app/receipts/db/state` is
 `fx cat /vm/receipts-db/state`, and says so on stderr. An item named `spec`
 is reached by its own path, since `spec` is the decision.
 
-Admission decides only workload specs today, and the typed decision #504
-adds is not defined in code yet. The reader takes the fields #504 gives a
-decision, spelled as felixd's `Decision` spells its own: `request`,
-`outcome` (`accepted`), and the request's `type`, `key` and `body` quoted
-beside them, the body being what `nl-library`'s `request.rs` checks. That is
+The reader takes felixd's decision about a typed request (#504; felixd's
+records.md): `request`, `outcome` (`granted`, felixd's word for a typed
+request it let through, where a workload spec is `accepted`), and the
+request's `type`, `key` and `body` quoted beside them, the body being what `nl-library`'s `request.rs` checks. That is
 one function, `apps::decided`, to check against admission's format when it
 lands. There is no view of apps yet, so the reader folds admission's last
 65,536 records, and a listing says when the stream holds more than that, or

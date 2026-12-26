@@ -1,6 +1,5 @@
-//! Runs the built modules in felixd's runtime, at the release that fx links:
-//! each writes what its controller gives, does so again from any snapshot, and
-//! stays within felixd's limits in a large cluster.
+//! `ipam`'s module writes what its controller gives, does so again from any
+//! snapshot, and stays within felixd's limits in a large cluster.
 
 #![deny(unsafe_code)]
 #![allow(
@@ -11,80 +10,20 @@
     clippy::arithmetic_side_effects
 )]
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
-use std::process::Command;
+#[path = "../runtime.rs"]
+mod runtime;
+
 use std::sync::OnceLock;
 
-use felixd_core::guest_names::Given;
-use felixd_core::guest_settings::GuestSettings;
-use felixd_runtime::{Compiled, Emit, Input, Limits, LoadError, Runtime, Stepped, Workload};
 use nl_ipam::controller::{Controller, DECISIONS, NotTaken, PLACEMENT, Read, Settings, To};
+use runtime::{Limits, Module, Record, T, Taken, Workload, chance, run, step};
 use serde_json::{Value, json};
 
-/// 2026-12-26 00:00 UTC.
-const T: u64 = 1_798_243_200_000;
 const SET: &[(&str, &str)] = &[("lease-seconds", "600"), ("vlans", "3000-3999")];
 
-/// The runtime with the module, built and compiled once.
-fn built() -> &'static (Runtime, Compiled) {
-    static BUILT: OnceLock<(Runtime, Compiled)> = OnceLock::new();
-    BUILT.get_or_init(|| {
-        let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-        // A target directory of its own, so this build never waits on the one
-        // running the tests.
-        let target = std::env::var_os("CARGO_TARGET_DIR")
-            .map_or_else(|| workspace.join("target"), PathBuf::from)
-            .join("replay-wasm");
-        let status = Command::new(env!("CARGO"))
-            .current_dir(&workspace)
-            .args(["build", "--release", "--quiet", "--locked", "--lib"])
-            .args(["--target", "wasm32-unknown-unknown"])
-            .args(["-p", "nl-ipam-workload"])
-            .arg("--target-dir")
-            .arg(&target)
-            .status()
-            .expect("run cargo to build the module");
-        assert!(status.success(), "building the module failed");
-        let file = "wasm32-unknown-unknown/release/nl_ipam_workload.wasm";
-        let core = std::fs::read(target.join(file)).expect("read the built module");
-        let component = wit_component::ComponentEncoder::default()
-            .module(&core)
-            .expect("a workload module")
-            .validate(true)
-            .encode()
-            .expect("wrap the module as a component");
-        let runtime = Runtime::new().unwrap();
-        let compiled = runtime.compile(&component).unwrap();
-        (runtime, compiled)
-    })
-}
-
-fn load_with(set: &[(&str, &str)]) -> Result<Workload, LoadError> {
-    let (runtime, compiled) = built();
-    let set = set.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned()));
-    let set = GuestSettings::try_from(set.collect::<BTreeMap<_, _>>()).unwrap();
-    let given = Given {
-        settings: set,
-        ..Given::default()
-    };
-    runtime.instantiate(compiled, Limits::default(), &given)
-}
-
-fn restarted(workload: &mut Workload, set: &[(&str, &str)]) -> Workload {
-    let chunks = workload.snapshot().unwrap();
-    let chunks: Vec<&[u8]> = chunks.iter().map(Vec::as_slice).collect();
-    let mut next = load_with(set).unwrap();
-    next.restore(&chunks).unwrap();
-    next
-}
-
-/// One record that the controller reads.
-struct Record {
-    stream: &'static str,
-    at: u64,
-    key: String,
-    payload: String,
+fn module() -> &'static Module {
+    static BUILT: OnceLock<Module> = OnceLock::new();
+    BUILT.get_or_init(|| Module::build("nl-ipam-workload"))
 }
 
 fn asked(at: u64, kind: &str, name: &str, body: Value) -> Record {
@@ -96,6 +35,7 @@ fn asked(at: u64, kind: &str, name: &str, body: Value) -> Record {
         at: T + at,
         key: format!("network/{name}"),
         payload: decision.to_string(),
+        publisher: None,
     }
 }
 
@@ -106,6 +46,7 @@ fn placed(at: u64, vm: &str, nics: Option<Value>) -> Record {
         at: T + at,
         key: format!("nics/{vm}"),
         payload: value.unwrap_or_default(),
+        publisher: None,
     }
 }
 
@@ -119,36 +60,6 @@ fn network(n: u64) -> Value {
 fn card(nic: u64, mac: u64, network: &str) -> Value {
     let [.., a, b, c, d] = mac.to_be_bytes();
     json!({"nic": nic, "mac": format!("02:4e:{a:02x}:{b:02x}:{c:02x}:{d:02x}"), "network": network})
-}
-
-/// A name of an output, a key and a value; or why the record wasn't taken.
-type Taken = Result<Vec<(String, String, String)>, String>;
-
-fn run(workload: &mut Workload, offset: u64, record: &Record) -> Taken {
-    let input = Input {
-        stream: record.stream,
-        incarnation: 0,
-        offset,
-        timestamp_micros: record.at * 1000,
-        key: Some(record.key.as_bytes()),
-        payload: record.payload.as_bytes(),
-        publisher: None,
-        response: None,
-    };
-    let text = |bytes| String::from_utf8(bytes).unwrap();
-    match workload.step(input).unwrap() {
-        Stepped::Rejected { code, detail } => {
-            assert_eq!(code, 1);
-            Err(detail)
-        }
-        Stepped::Outputs(all) => Ok(all
-            .into_iter()
-            .map(|emit| match emit {
-                Emit::Record(o) => (o.name, text(o.key.unwrap()), text(o.payload)),
-                Emit::Request(r) => panic!("it asks for {}", r.kind),
-            })
-            .collect()),
-    }
 }
 
 fn native(controller: &mut Controller, settings: &Settings, offset: u64, r: &Record) -> Taken {
@@ -183,13 +94,7 @@ fn records() -> Vec<Record> {
     for n in 1..=5 {
         all.push(asked(n, "create", &format!("n{n}"), network(n)));
     }
-    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
-    let mut roll = |below: u64| {
-        seed ^= seed << 13;
-        seed ^= seed >> 7;
-        seed ^= seed << 17;
-        seed % below
-    };
+    let mut roll = chance();
     for step in 0..400u64 {
         let at = 10 + step * 18_000;
         let (n, vm) = (1 + roll(6), format!("vm{}", roll(12)));
@@ -232,8 +137,8 @@ fn records() -> Vec<Record> {
 fn the_module_writes_what_the_controller_gives_and_goes_on_from_any_snapshot() {
     let settings = Settings::read(SET.iter().copied()).unwrap();
     let mut controller = Controller::default();
-    let mut workload = load_with(SET).unwrap();
-    let mut other = load_with(SET).unwrap();
+    let mut workload = module().load(SET).unwrap();
+    let mut other = module().load(SET).unwrap();
     let (mut answers, mut leases, mut rejected) = (0, 0, 0);
     for (n, record) in records().iter().enumerate() {
         let n = n as u64;
@@ -241,7 +146,7 @@ fn the_module_writes_what_the_controller_gives_and_goes_on_from_any_snapshot() {
         assert_eq!(run(&mut workload, n, record), want, "record {n}");
         // One that starts again from a snapshot after every record.
         assert_eq!(run(&mut other, n, record), want, "record {n}");
-        other = restarted(&mut other, SET);
+        other = module().restarted(&mut other, SET);
         match want {
             Ok(out) => {
                 answers += out.iter().filter(|(name, ..)| name == "answers").count();
@@ -262,11 +167,11 @@ fn the_module_writes_what_the_controller_gives_and_goes_on_from_any_snapshot() {
 #[test]
 fn settings_are_checked_and_new_ones_hold_after_a_restart() {
     for bad in [&[][..], &[("lease-seconds", "1")], &[("vlan", "7")]] {
-        assert!(load_with(bad).is_err(), "{bad:?}");
+        assert!(module().load(bad).is_err(), "{bad:?}");
     }
-    let mut workload = load_with(SET).unwrap();
+    let mut workload = module().load(SET).unwrap();
     run(&mut workload, 0, &asked(1, "create", "n1", network(1))).unwrap();
-    let mut workload = restarted(
+    let mut workload = module().restarted(
         &mut workload,
         &[("lease-seconds", "600"), ("vlans", "70-79")],
     );
@@ -280,18 +185,12 @@ fn settings_are_checked_and_new_ones_hold_after_a_restart() {
 
 #[test]
 fn another_stream_stops_it() {
-    let mut workload = load_with(SET).unwrap();
-    let input = Input {
+    let mut workload = module().load(SET).unwrap();
+    let record = Record {
         stream: "readings",
-        incarnation: 0,
-        offset: 0,
-        timestamp_micros: T * 1000,
-        key: None,
-        payload: b"{}",
-        publisher: None,
-        response: None,
+        ..placed(0, "x", None)
     };
-    let stopped = workload.step(input).unwrap_err().to_string();
+    let stopped = step(&mut workload, 0, &record).unwrap_err();
     assert!(stopped.contains("ipam doesn't read readings"), "{stopped}");
 }
 
@@ -299,7 +198,10 @@ fn another_stream_stops_it() {
 /// fuel would stop the controller for everybody.
 #[test]
 fn a_large_cluster_stays_far_below_the_limits() {
-    let mut workload = load_with(SET).unwrap();
+    // A third of felixd's default for a snapshot.
+    let mut limits = Limits::default();
+    limits.snapshot_fuel /= 3;
+    let mut workload = module().load_within(limits, SET).unwrap();
     let mut offset = 0;
     let mut most = (0, String::new());
     let mut step = |workload: &mut Workload, record: Record| {
@@ -343,6 +245,7 @@ fn a_large_cluster_stays_far_below_the_limits() {
     let mut body = network(1);
     body.as_object_mut().unwrap().remove("kind");
     step(&mut workload, asked(9_100, "change", "large", body));
+    let mut workload = module().restarted_within(limits, &mut workload, SET);
     // All of them go, and come back once the quarantine is over.
     for vm in 0..5_000u64 {
         let name = format!("vm{vm:04}");

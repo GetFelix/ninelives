@@ -60,9 +60,9 @@ class Outputs(unittest.TestCase):
         # The responder links net-bridge's taps socket messages, and the VM
         # driver asks that socket for its taps.
         self.assertEqual(ran("pull_request", "plugins/net-bridge/src/lib.rs"), {"net_bridge", "guest_dhcp", "vm_driver"})
-        self.assertEqual(ran("pull_request", "plugins/vm-qemu/src/command.rs"), {"vm_qemu", "vm_driver", "vm_placement", "guest_boot"})
+        self.assertEqual(ran("pull_request", "plugins/vm-qemu/src/command.rs"), {"vm_qemu", "vm_driver", "vm_placement", "controllers", "guest_boot"})
         # The placement controller checks the spec it writes with vm-qemu's.
-        self.assertEqual(ran("pull_request", "plugins/vm-placement/src/pick.rs"), {"vm_placement"})
+        self.assertEqual(ran("pull_request", "plugins/vm-placement/src/pick.rs"), {"vm_placement", "controllers"})
         # The name service is a workload of its own, in no image yet; fx and
         # mission control read names by the program's own crate.
         self.assertEqual(ran("pull_request", "system/names/src/decide.rs"), {"names", "fx", "mission_control"})

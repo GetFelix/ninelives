@@ -81,7 +81,7 @@ admit-vms = { is = "decided", since = 2026-12-25, see = ["0032", "#504"] }
 admit-machines = { is = "decided", since = 2026-12-25, see = ["0031", "0025"] }
 decisions = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/docs/records.md", "scripts/mission_control_live.py"] }
 scheduler = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/workloads/scheduler/README.md", "https://github.com/GetFelix/felixd/blob/main/crates/felixd/tests/scheduler.rs"] }
-placement = { is = "built", since = 2026-12-25, see = ["plugins/vm-placement", "docs/components/vm-placement.md"] }
+placement = { is = "built", since = 2026-12-25, see = ["plugins/vm-placement", "system/controllers/vm-placement", "docs/components/vm-placement.md"] }
 addresses = { is = "built", since = 2026-12-25, see = ["plugins/ipam", "system/controllers/ipam", "docs/components/guest-leases.md"] }
 copies = { is = "built", since = 2026-12-25, see = ["plugins/volume-copies", "0022"] }
 restart = { is = "built", since = 2026-12-25, see = ["plugins/vm-ha", "docs/components/vm-ha.md"] }

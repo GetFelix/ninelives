@@ -67,7 +67,7 @@ fn written(Written { to, key, value }: Written) -> Output {
         To::Out => "out",
         To::Answers => "answers",
     };
-    record(name, key, value.map(|v| v.to_string()))
+    record(name, key, value.map(|v| v.to_string().into_bytes()))
 }
 
 /// What felixd calls, and the layout of the snapshots.

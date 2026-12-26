@@ -89,7 +89,7 @@ CRATES = {
     "figures": re.compile(r"^system/figures/"),
     "figures_service": re.compile(r"^system/(figures|figures-service)/"),
     "figures_workloads": re.compile(r"^system/(figures|figures-workloads)/"),
-    "controllers": re.compile(r"^(system/controllers|plugins/ipam)/"),
+    "controllers": re.compile(r"^(system/controllers|plugins/(ipam|vm-placement|vm-qemu))/"),
     "models": re.compile(r"^system/models/"),
     "volume_copies": re.compile(r"^plugins/volume-copies/"),
     "vm_ha": re.compile(r"^plugins/vm-ha/"),

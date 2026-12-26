@@ -1,19 +1,24 @@
 //! The drivers' observed events, as vm-placement reads them from
-//! `obs.<host>.<plugin>`: felixd-driver's `observed::Event`, format 1. Read
-//! with serde_json alone, so the controller links nothing of felixd's host
-//! side and builds for a Wasm workload.
+//! `obs.<plugin>`, one stream for that plugin's drivers on every machine:
+//! felixd-driver's `observed::Event`, format 1. Read with serde_json alone, so
+//! the controller links nothing of felixd's host side and builds for a Wasm
+//! workload.
 //!
 //! A driver that has just lost a resource can still publish one, so per
 //! resource only the event with the highest claim epoch counts, and the
 //! latest of those (driver-workloads.md, "Reporting observed state").
-//! [`Placement`] keeps that epoch per machine, and takes an event only from
-//! the stream of the machine it speaks for.
+//! [`Placement`] keeps that epoch per machine. That an event is from the
+//! machine it speaks for is [`controller`]'s to check.
 //!
 //! [`Placement`]: crate::Placement
+//! [`controller`]: crate::controller
 
-use serde::Deserialize;
+use std::collections::BTreeSet;
 
-use crate::placement::Input;
+use serde::{Deserialize, Serialize};
+
+use crate::body::vm_name_ok;
+use crate::placement::{Input, VM, VOLUME};
 
 /// The format of the records this build reads.
 pub const FORMAT: u32 = 1;
@@ -38,6 +43,9 @@ struct ObservedWire {
     epoch: u64,
     host: String,
 }
+
+/// The most labels a machine has.
+const MAX_LABELS: usize = 64;
 
 /// One observed event.
 #[derive(Debug, Clone, PartialEq)]
@@ -74,7 +82,7 @@ pub fn event(bytes: &[u8]) -> Result<Event, String> {
 /// length and owner or its being gone. `None` for anything else, and for a VM status
 /// that does not say whether anything of it is here.
 pub fn input(e: &Event) -> Option<Input> {
-    if let Some(name) = e.resource.strip_prefix("vm-qemu.vm.") {
+    if let Some(name) = e.resource.strip_prefix(VM) {
         let here = e.status.get("here")?.as_bool()?;
         return Some(Input::Vm {
             host: e.host.clone(),
@@ -82,7 +90,7 @@ pub fn input(e: &Event) -> Option<Input> {
             here,
         });
     }
-    if let Some(id) = e.resource.strip_prefix("storage-local.volume.") {
+    if let Some(id) = e.resource.strip_prefix(VOLUME) {
         let length = match e.status.get("state")?.as_str()? {
             "present" => Some(e.status.get("length")?.as_u64()?),
             "absent" | "deleted" => None,
@@ -101,6 +109,50 @@ pub fn input(e: &Event) -> Option<Input> {
         });
     }
     None
+}
+
+/// What a driver says of the machine it runs on, as the status of its claim on
+/// the machine, `<plugin>.host.<host>`: before anything else, and whenever it
+/// changes. vm-qemu's driver gives what VMs may have and the machine's labels,
+/// storage-local's the size of its pool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Host {
+    /// Which of the machines that had this name: 32 hex digits, from its node
+    /// certificate (0009).
+    pub incarnation: String,
+    pub facts: Facts,
+}
+
+/// The facts of a [`Host`].
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Facts {
+    /// vCPUs VMs may be given, one each.
+    #[serde(default)]
+    pub vcpus: u32,
+    /// MiB VMs may be given, the host's own share already taken out.
+    #[serde(default)]
+    pub memory_mib: u64,
+    #[serde(default)]
+    pub labels: BTreeSet<String>,
+    #[serde(default)]
+    pub pool_bytes: u64,
+}
+
+/// What `plugin`'s driver says of its machine, if the event is that.
+pub fn host(plugin: &str, e: &Event) -> Option<Result<Host, &'static str>> {
+    let of = e.resource.strip_prefix(plugin)?.strip_prefix(".host.")?;
+    if of != e.host {
+        return Some(Err("it is about another machine's claim"));
+    }
+    let incarnation = e.status.get("incarnation").and_then(|i| i.as_str());
+    let facts = Facts::deserialize(&e.status)
+        .ok()
+        .filter(|f| f.labels.len() <= MAX_LABELS && f.labels.iter().all(|l| vm_name_ok(l)));
+    let said = incarnation.zip(facts).map(|(incarnation, facts)| Host {
+        incarnation: incarnation.to_owned(),
+        facts,
+    });
+    Some(said.ok_or("it doesn't say what the machine has"))
 }
 
 #[cfg(test)]

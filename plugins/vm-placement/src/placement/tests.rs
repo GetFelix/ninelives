@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
 
 use serde_json::json;
 
@@ -9,6 +13,7 @@ fn cause(offset: u64) -> Cause {
     Cause {
         stream: "wl.admission.out".to_owned(),
         offset,
+        request: offset,
     }
 }
 
@@ -26,6 +31,7 @@ fn decision(offset: u64, name: &str, kind: &str, body: serde_json::Value) -> Inp
     Input::Decision {
         cause: cause(offset),
         by: "ann".to_owned(),
+        of: Of::kind(kind),
         name: name.to_owned(),
         action: action(kind, &body).unwrap(),
     }
@@ -333,6 +339,7 @@ fn requests_that_cannot_be_acted_on_are_refused() {
     );
     let bad = Input::Decision {
         by: "ann".to_owned(),
+        of: Of::Vm,
         cause: cause(5),
         name: "db".to_owned(),
         action: action("ninelives:vm/create@1", &json!({"vcpus": 0})).unwrap(),
@@ -862,4 +869,259 @@ fn a_disks_serial_is_its_volumes_and_not_its_places() {
         json!([{"volume": disk(0), "boot": true}, {"volume": disk(2)}, {"volume": long}]),
     ));
     assert_eq!(serials(&out), ["disk0", "disk2", "v1-d3"]);
+}
+
+/// What is kept beside the VMs and volumes is what they say, and looking at
+/// all of them finds nothing that the steps left out.
+pub(super) fn whole(p: &Placement) {
+    let mut promised: BTreeMap<String, Promised> = BTreeMap::new();
+    let mut files = BTreeMap::new();
+    let mut lists: BTreeMap<String, Lists> = BTreeMap::new();
+    for (name, vm) in &p.vms {
+        let e = promised.entry(vm.host.clone()).or_default();
+        e.need = e.need.plus(vm.ask.base());
+        e.vms += 1;
+        files.insert(vm.vars.clone(), Whose::Vars(name.clone()));
+        let l = lists.entry(vm.host.clone()).or_default();
+        if !vm.vars_file.gone {
+            l.volumes.insert(vm.vars.clone());
+        }
+        if vm.phase == Phase::Live && vm.written.is_some() {
+            l.vms.insert(name.clone());
+        }
+    }
+    for (name, v) in &p.vols {
+        files.insert(v.id.clone(), Whose::Volume(name.clone()));
+        let Some(host) = &v.host else {
+            continue;
+        };
+        let e = promised.entry(host.clone()).or_default();
+        e.need = e.need.plus(Need::volume(v.bytes));
+        if v.owner.is_some() && !v.file.gone {
+            let l = lists.entry(host.clone()).or_default();
+            l.volumes.insert(v.id.clone());
+        }
+    }
+    assert_eq!(p.promised, promised);
+    assert_eq!(p.files, files);
+    let some = |l: &BTreeMap<String, Lists>| -> Vec<(String, Lists)> {
+        let l = l.iter().filter(|(_, l)| **l != Lists::default());
+        l.map(|(h, l)| (h.clone(), l.clone())).collect()
+    };
+    assert_eq!(some(&p.lists), some(&lists));
+    let mut again = p.clone();
+    let mut step = Step::default();
+    p.vms.keys().for_each(|name| p.touch_vm(&mut step, name));
+    p.vols.keys().for_each(|name| p.touch_vol(&mut step, name));
+    again.settle(&mut step);
+    assert_eq!(step.out, []);
+}
+
+/// Requests of two people, and drivers that do what they are told when they
+/// come to it. No step leaves out what a look at everything would find.
+#[test]
+fn no_step_leaves_anything_out() {
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut roll = move |below: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % below
+    };
+    let mut p = cluster();
+    // What each machine was told last and hasn't done: a VM's or volume's key.
+    let mut told: Vec<(String, Option<serde_json::Value>)> = Vec::new();
+    let mut hosts: BTreeMap<String, String> = BTreeMap::new();
+    let mut counts: BTreeMap<String, u32> = BTreeMap::new();
+    for offset in 0..6_000 {
+        let name = format!("vm{}", roll(6));
+        let volume = format!("d{}", roll(5));
+        let vm = |boot: &str| {
+            let mut disks = match boot {
+                "" => json!([{"size_gib": 1, "boot": true}]),
+                b => json!([{"volume": b, "boot": true}]),
+            };
+            let all = disks.as_array_mut().unwrap();
+            all.push(json!({"volume": volume}));
+            json!({"vcpus": 1, "memory_mib": 512, "disks": disks, "nics": [{"network": "prod"}]})
+        };
+        let plain =
+            json!({"vcpus": 1, "memory_mib": 256, "disks": [{"size_gib": 2, "boot": true}]});
+        let out = match roll(20) {
+            0 | 1 => p.step(decision(offset, &name, "ninelives:vm/create@1", vm(""))),
+            2 => p.step(decision(offset, &name, "ninelives:vm/create@1", plain)),
+            3 => {
+                let body = vm(&format!("{name}-disk0"));
+                p.step(decision(offset, &name, "ninelives:vm/reconfigure@1", body))
+            }
+            4 => {
+                let volumes = if roll(2) == 0 { "keep" } else { "delete" };
+                let body = json!({"volumes": volumes});
+                p.step(decision(offset, &name, "ninelives:vm/delete@1", body))
+            }
+            5 => p.step(decision(offset, &name, "ninelives:vm/start@1", json!({}))),
+            6 => {
+                let body = json!({"how": "clean"});
+                p.step(decision(offset, &name, "ninelives:vm/stop@1", body))
+            }
+            7 | 8 => {
+                let on = ["pve-1", "pve-2"][usize::try_from(roll(2)).unwrap()];
+                let body = match roll(2) {
+                    0 => json!({"size_gib": 1}),
+                    _ => json!({"size_gib": 1, "on": {"machine": on}}),
+                };
+                let mut input = decision(offset, &volume, "ninelives:volume/create@1", body);
+                if let Input::Decision { by, .. } = &mut input
+                    && roll(4) == 0
+                {
+                    *by = "ben".to_owned();
+                }
+                p.step(input)
+            }
+            9 => {
+                let body = json!({"size_gib": 2 + roll(3)});
+                p.step(decision(offset, &volume, "ninelives:volume/grow@1", body))
+            }
+            10 => {
+                let of = [volume, format!("{name}-disk0")];
+                let of = &of[usize::try_from(roll(2)).unwrap()];
+                p.step(decision(offset, of, "ninelives:volume/delete@1", json!({})))
+            }
+            // A driver does one thing it was told, not always the oldest.
+            _ if told.is_empty() => continue,
+            _ => {
+                let at = usize::try_from(roll(told.len().min(4) as u64)).unwrap();
+                let (key, value) = told.remove(at);
+                let host = hosts[&key].clone();
+                let status = match (&value, key.starts_with(VM)) {
+                    (v, true) => json!({"here": v.is_some()}),
+                    (Some(v), false) => {
+                        json!({"state": "present", "length": v["length"], "owner": v["owner"]})
+                    }
+                    (None, false) => json!({"state": "deleted"}),
+                };
+                p.observed(&crate::read::Event {
+                    resource: key,
+                    epoch: 1,
+                    host,
+                    status,
+                })
+            }
+        };
+        whole(&p);
+        for o in out {
+            match o {
+                Output::Desired { key, value } if !key.contains(".host.") => {
+                    let value = value.map(|v| serde_json::from_slice(&v).unwrap());
+                    let host = match (&value, key.strip_prefix(VM)) {
+                        (Some(serde_json::Value::Object(v)), None) => {
+                            Some(v["host"].as_str().unwrap().to_owned())
+                        }
+                        (Some(_), Some(vm)) => p.host_of(vm).map(str::to_owned),
+                        _ => None,
+                    };
+                    if let Some(host) = host {
+                        hosts.insert(key.clone(), host);
+                    }
+                    told.retain(|(k, _)| *k != key);
+                    told.push((key, value));
+                }
+                Output::Answer(a) => {
+                    let what = match a.outcome {
+                        Outcome::Refused(r) => r.word().to_owned(),
+                        Outcome::Placed { .. } => "placed".to_owned(),
+                        other => format!("{other:?}"),
+                    };
+                    *counts.entry(what).or_default() += 1;
+                }
+                _ => {}
+            }
+        }
+    }
+    for what in [
+        "placed",
+        "Changed",
+        "Deleting",
+        "Deleted",
+        "attached",
+        "not_theirs",
+        "apart",
+    ] {
+        assert!(
+            counts.get(what).is_some_and(|n| *n >= 10),
+            "{what}: {counts:?}"
+        );
+    }
+}
+
+/// 0032: a VM and its volumes are one person's.
+#[test]
+fn another_persons_volume_is_refused() {
+    let mut p = cluster();
+    let made = json!({"size_gib": 1});
+    let mut theirs = decision(1, "salaries", "ninelives:volume/create@1", made);
+    if let Input::Decision { by, .. } = &mut theirs {
+        *by = "ben".to_owned();
+    }
+    p.step(theirs);
+    let with = json!([{"size_gib": 1, "boot": true}, {"volume": "salaries"}]);
+    let refused = Outcome::Refused(Refusal::NotTheirs("salaries".to_owned()));
+    let ask = vm(2, "web", "ninelives:vm/create@1", 512, with);
+    assert_eq!(outcome(&mut p, ask), refused);
+    p.step(create(3, "web", 512, 1));
+    let with = json!([{"volume": "web-disk0", "boot": true}, {"volume": "salaries"}]);
+    let mut ask = vm(4, "web", "ninelives:vm/reconfigure@1", 512, with);
+    assert_eq!(outcome(&mut p, ask.clone()), refused);
+    // The VM's owner counts and not who changes it: ben can't hand ann's VM a
+    // disk of ben's.
+    if let Input::Decision { by, .. } = &mut ask {
+        *by = "ben".to_owned();
+    }
+    assert_eq!(outcome(&mut p, ask), refused);
+}
+
+#[test]
+fn a_volume_says_whose_it_is_and_where() {
+    let volumes = |out: Vec<Output>| -> Vec<(String, Option<serde_json::Value>)> {
+        let all = out.into_iter().filter_map(|o| match o {
+            Output::Volume { name, volume } => {
+                let value = volume.map(|v| serde_json::from_slice(&v.write()).unwrap());
+                Some((name, value))
+            }
+            _ => None,
+        });
+        all.collect()
+    };
+    let mut p = cluster();
+    let ask = json!({"size_gib": 1});
+    let out = volumes(p.step(decision(7, "pg", "ninelives:volume/create@1", ask)));
+    let mut pg = json!({"format": 1, "id": "v7", "length": 1u64 << 30, "owner": "ann", "made": 7});
+    assert_eq!(out, [("pg".to_owned(), Some(pg.clone()))]);
+    let with = json!([{"size_gib": 1, "boot": true, "image": "lib/debian"}, {"volume": "pg"}]);
+    let out = volumes(p.step(vm(8, "db", "ninelives:vm/create@1", 512, with)));
+    pg["host"] = json!("pve-2");
+    pg["vm"] = json!("db");
+    let disk = json!({"format": 1, "id": "v8-d0", "length": 1u64 << 30, "owner": "ann",
+        "made": 8, "host": "pve-2", "vm": "db", "image": "lib/debian"});
+    let want = [
+        ("db-disk0".to_owned(), Some(disk)),
+        ("pg".to_owned(), Some(pg.clone())),
+    ];
+    assert_eq!(out, want);
+    // A start says nothing new of a volume, and a report of it neither.
+    let out = p.step(decision(9, "db", "ninelives:vm/start@1", json!({})));
+    assert_eq!(volumes(out), []);
+    assert_eq!(
+        volumes(p.step(volume("pve-2", "v7", Some(1 << 30), "db"))),
+        []
+    );
+    let without = json!([{"volume": "db-disk0", "boot": true}]);
+    let out = volumes(p.step(vm(10, "db", "ninelives:vm/reconfigure@1", 512, without)));
+    pg.as_object_mut().unwrap().remove("vm");
+    assert_eq!(out, [("pg".to_owned(), Some(pg.clone()))]);
+    let out = volumes(p.step(decision(11, "pg", "ninelives:volume/delete@1", json!({}))));
+    pg["deleting"] = json!(true);
+    assert_eq!(out, [("pg".to_owned(), Some(pg))]);
+    let out = volumes(p.step(volume("pve-2", "v7", None, "")));
+    assert_eq!(out, [("pg".to_owned(), None)]);
 }

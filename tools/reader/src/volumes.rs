@@ -39,8 +39,9 @@ pub const NAMESPACE: &str = crate::resources::SYSTEM;
 /// The first part of a volume's output key.
 pub const PREFIX: &str = "volume/";
 
-/// The plugin that holds volumes' files, whose `desired` and `observed`
-/// keys are `storage-local.volume.<id>`.
+/// The plugin that holds volumes' files, whose claim keys, in `observed`,
+/// on its event stream and among `vm-placement`'s `desired` outputs, are
+/// `storage-local.volume.<id>`.
 pub const PLUGIN: &str = "storage-local";
 
 /// How many of the stream's latest records a read folds, or reads back over
@@ -62,19 +63,30 @@ pub fn key(name: &str) -> String {
     format!("{PREFIX}{name}")
 }
 
-/// The `desired` and `observed` key of the file with id `id`.
+/// The claim key of the file with id `id`.
 pub fn file_key(id: &str) -> String {
     format!("{PLUGIN}.volume.{id}")
 }
 
-/// The stream storage-local's driver on `host` writes its events to.
-pub fn events(host: &str) -> String {
-    format!("obs.{host}.{PLUGIN}")
+/// The stream storage-local's drivers on every machine write their events
+/// to, in [`NAMESPACE`].
+pub fn events() -> String {
+    crate::resources::events(PLUGIN)
+}
+
+/// What `vm-placement` wants of the file with id `id`, from its view
+/// `desired` in `control`, its namespace. `None` while the volume is on no
+/// machine, and once its file is deleted.
+pub async fn wanted<C: Log>(
+    control: &C,
+    id: &str,
+) -> Result<Option<crate::resources::Wanted>, ReadError> {
+    crate::resources::wanted(control, WORKLOAD, &file_key(id)).await
 }
 
 /// One volume, as `vm-placement`'s record, format 1, says:
 /// `{"format": 1, "id", "length", "owner", "made", "image"?, "host"?,
-/// "vm"?, "deleting"?}` (`nl_vm_placement::VolumeOut::write`).
+/// "vm"?, "deleting"?, "refused"?}` (`nl_vm_placement::VolumeOut::write`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Volume {
     /// Its file's name, which no other volume ever has.
@@ -93,6 +105,8 @@ pub struct Volume {
     pub vm: Option<String>,
     /// Its delete is under way: it goes once its machine reports so.
     pub deleting: bool,
+    /// What its machine refuses to do for it now, and why. It is tried again.
+    pub refused: Option<String>,
 }
 
 /// Decodes a record. Fields this build does not know are passed over, so a
@@ -124,6 +138,7 @@ pub fn decode(bytes: &[u8]) -> Result<Volume, String> {
             Some(Value::Bool(deleting)) => *deleting,
             Some(_) => return Err("deleting is not true or false".to_owned()),
         },
+        refused: maybe_text(&map, "refused")?,
     })
 }
 
@@ -293,8 +308,7 @@ impl Volumes {
     }
 
     /// How many volumes were left out because their names are no path
-    /// segment: `vm-placement` takes names of up to 80 bytes, a path segment
-    /// up to 64.
+    /// segment. `vm-placement` takes no such name.
     pub fn unnamed(&self) -> usize {
         self.unnamed.len()
     }

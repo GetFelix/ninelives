@@ -13,7 +13,7 @@ same thing for the same record.
 | `check` | Which setting to look at when a connection does not work |
 | `cluster` | Every workload and node, as `felixd ps` shows them; the machines alone for fx's `/node` |
 | `names` | The name service's tree, what a path names in it for one person, and reading it again cheaply |
-| `resources` | Plugins' resources from the `desired` and `observed` caches, for fx's `/vm` and mission control's tree |
+| `resources` | Plugins' resources: what their controller wants from its view in `views`, what their driver saw from `observed`, and which of the drivers' events on `obs.<plugin>` are about one, for fx's `/vm` and mission control's tree |
 | `volumes` | Volumes from `vm-placement`'s record of each on `wl.vm-placement.out`, for fx's `/vol`, folded on from the last look when followed |
 | `networks` | Networks and each card's lease from the address controller's records on `wl.ipam.out`, for fx's `/net` |
 | `vms` | A VM's description as admission last granted it, and its disks by volume, for attaching and detaching |
@@ -51,6 +51,8 @@ cd tools/fx
 cargo test --workspace
 ```
 
-The `testing` feature adds a log in memory for other programs' tests. The
+The `testing` feature adds a log in memory for other programs' tests, and
+(`testing::drivers`) the records vm-placement and its drivers write, in the
+shapes the drivers on felixd's driver runtime write them. The
 design is in [fx.md](../../docs/components/fx.md) and
 [decision 0011](../../docs/decisions/0011-fx-is-a-client.md).

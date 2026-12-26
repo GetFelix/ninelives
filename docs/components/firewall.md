@@ -43,7 +43,9 @@ connect_local = ["tcp/9095"]        # this machine only: out on loopback
 
 A machine that runs VMs also has a `[guest]` table: the networks guests get
 addresses in, the machines' own, and the guests' lease time
-([guest-network.md](guest-network.md#the-rules)).
+([guest-network.md](guest-network.md#the-rules)). In a cluster whose VMs may be on the
+machines' own network, every image has a `[lan]` table with the range set aside for
+them ([guest-network.md](guest-network.md#on-the-machines-own-network)).
 
 The ports here are illustrative; the image's Felix ports come with the
 Felix release it ships ([#6](https://github.com/GetFelix/ninelives/issues/6)).
@@ -69,7 +71,8 @@ Felix release it ships ([#6](https://github.com/GetFelix/ninelives/issues/6)).
 ## The ruleset
 
 One table, `inet ninelives`, so one ruleset covers IPv4 and IPv6, with three
-base chains whose policy is drop. With `[guest]` its input chain begins with
+base chains whose policy is drop. With `[lan]` its input chain begins with the
+rules that drop what comes from guests' MACs and range. With `[guest]` its input chain begins with
 the rules that drop what comes from guests, and a second table, `bridge
 nl-guests`, says what guests may send to each other
 ([guest-network.md](guest-network.md#the-rules)). `init firewall print` shows it as `nft list

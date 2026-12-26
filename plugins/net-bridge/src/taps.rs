@@ -356,6 +356,8 @@ pub fn reason(e: &Error) -> Reason {
     match e {
         Error::MacInUse => Reason::MacInUse,
         Error::NoUplink(_) => Reason::NoUplink,
+        Error::NoLan => Reason::NoLan,
+        Error::NotGuests(_) => Reason::Mac,
         Error::Machines(_) => Reason::Machines,
         Error::Kernel { .. } | Error::Reply(_) | Error::Io(_) => Reason::Failed,
     }

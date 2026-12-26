@@ -32,12 +32,21 @@ copyright file in its verified .deb, for the inventory and the SBOM.
 
 --join DIR (every variant needs it) installs DIR/nl-join, DIR/nl-tpm,
 DIR/nl-renew and DIR/nl-form, built from this commit (scripts/init-build.sh build --join),
+and, for a profile that lists them, its `programs` (scripts/init-build.sh build --plugins),
 and DIR/nl-network (scripts/init-build.sh build --network), in
 /usr/lib/ninelives, as the init is installed.
 
 --issuer (the issuer variant, which needs it) installs FILE, nl-issuer built
 from this commit (scripts/init-build.sh build --issuer), at
-/usr/lib/ninelives/nl-issuer, as the init is installed.
+/usr/lib/ninelives/nl-issuer, as the init is installed, and nl-people, which
+that build leaves beside it, at /usr/lib/ninelives/nl-people.
+
+--volumes-templates DIR (a profile with volumes, which needs it) installs
+DIR's templates of the volumes partition's empty XFS (scripts/volumes_templates.py)
+in /usr/lib/ninelives/volumes, where PID 1 reads them, and the empty
+/var/lib/ninelives-volumes PID 1 mounts the partition at. NL_PROFILE picks the
+profile (base if unset): its name goes into os-release, and the test
+variant's reviewed kernel config is the profile's.
 
 --felixd (test variant only; #51) installs FILE, a felixd built from its
 main branch, in place of the pinned release's, for the nightly test against
@@ -203,12 +212,33 @@ def passwd_group(users: dict) -> tuple[str, str]:
     return passwd, group
 
 
-def os_release(variant: str, commit: str) -> str:
-    return (
+def os_release(variant: str, commit: str, profile: dict | None = None) -> str:
+    text = (
         'NAME="NineLives"\nID=ninelives\nPRETTY_NAME="NineLives"\n'
         f'VARIANT_ID={variant}\nBUILD_ID={commit[:12]}\n'
         'HOME_URL="https://github.com/GetFelix/ninelives"\n'
     )
+    # A profile other than base says so; the base image stays as it was.
+    if profile is not None and profile["profile"] != "base":
+        text += f'NINELIVES_PROFILE={profile["profile"]}\n'
+    return text
+
+
+def volumes_templates(directory: pathlib.Path) -> dict[str, bytes]:
+    """The volumes partition's templates by their path in the root: exactly
+    one file per size from 2^29 to 2^42 bytes, as volumes_templates.py
+    writes them, each starting with its magic."""
+    want = {f"{p}.tpl" for p in range(29, 43)}
+    found = {f.name for f in directory.iterdir()}
+    if found != want:
+        raise SystemExit(f"{directory}: the templates are {sorted(found)}, expected 29.tpl to 42.tpl")
+    out = {}
+    for name in sorted(want, key=lambda n: int(n.split(".")[0])):
+        data = (directory / name).read_bytes()
+        if not data.startswith(b"NLXFS1\0\0"):
+            raise SystemExit(f"{directory / name}: not a template")
+        out[f"{ic.VOLUMES_DIR}/{name}"] = data
+    return out
 
 
 def write_file(root: pathlib.Path, path: str, data: str | bytes, mode: int = 0o444) -> None:
@@ -259,7 +289,9 @@ def main() -> int:
     ap.add_argument("--meta", type=pathlib.Path, required=True)
     ap.add_argument("--felixd", type=pathlib.Path, help="test variant only: this felixd instead of the release's")
     ap.add_argument("--felixd-commit", help="the felixd commit --felixd was built from")
-    ap.add_argument("--issuer", type=pathlib.Path, help="the issuer variant's nl-issuer, which it needs")
+    ap.add_argument("--issuer", type=pathlib.Path, help="the issuer variant's nl-issuer, with nl-people beside it, which it needs")
+    ap.add_argument("--volumes-templates", type=pathlib.Path,
+                    help="the volumes partition's templates, which a profile with volumes needs")
     ap.add_argument("--join", type=pathlib.Path, required=True,
                     help="the directory with nl-join, nl-tpm, nl-renew, nl-form and nl-network, which every variant installs")
     args = ap.parse_args()
@@ -267,6 +299,9 @@ def main() -> int:
         raise SystemExit("--felixd is for the test variant and needs --felixd-commit")
     if (args.issuer is not None) != (args.variant == "issuer"):
         raise SystemExit("--issuer is for the issuer variant, which needs it")
+    profile = ic.target_profile()
+    if (args.volumes_templates is not None) != profile["volumes"]:
+        raise SystemExit("--volumes-templates is for a profile with volumes, which needs it")
     root, store = args.root, args.store
 
     arch = ic.target_arch()
@@ -303,7 +338,8 @@ def main() -> int:
                   "licenses": licenses[n]}
                  for n in sorted(installed)]
     removed = remove_packages(root, keep)
-    prune_files(root, ic.for_arch(ic.load_for_target(ic.ROOT / "rootfs" / "prune.toml", target).get("prune", []), arch))
+    prune_files(root, ic.for_arch(ic.load_for_target(ic.ROOT / "rootfs" / "prune.toml", target).get("prune", [])
+                                  + ic.profile_prune(target), arch))
     write_file(root, "/etc/ld.so.conf", LD_SO_CONF)
     subprocess.run(["ldconfig", "-r", str(root)], check=True)
     for r in RESIDUE:
@@ -347,10 +383,11 @@ def main() -> int:
     origins["/usr/lib/ninelives/init"] = {"type": "file", "mode": INSTALL_MODE, "sha256": hashlib.sha256(init_data).hexdigest(),
                                          "origin": "generated", "package": "ninelives-init"}
     if args.issuer is not None:
-        issuer_data = args.issuer.read_bytes()
-        write_file(root, ic.ISSUER_BIN, issuer_data, INSTALL_MODE)
-        origins[ic.ISSUER_BIN] = {"type": "file", "mode": INSTALL_MODE, "sha256": hashlib.sha256(issuer_data).hexdigest(),
-                                  "origin": "generated", "package": "ninelives-issuer"}
+        for path, source in ((ic.ISSUER_BIN, args.issuer), (ic.PEOPLE_BIN, args.issuer.parent / ic.PEOPLE_FILE)):
+            data = source.read_bytes()
+            write_file(root, path, data, INSTALL_MODE)
+            origins[path] = {"type": "file", "mode": INSTALL_MODE, "sha256": hashlib.sha256(data).hexdigest(),
+                             "origin": "generated", "package": "ninelives-issuer"}
     for name in ic.JOIN_BINS:
         data = (args.join / name).read_bytes()
         path = f"{ic.JOIN_DIR}/{name}"
@@ -363,6 +400,14 @@ def main() -> int:
         write_file(root, path, data, INSTALL_MODE)
         origins[path] = {"type": "file", "mode": INSTALL_MODE, "sha256": hashlib.sha256(data).hexdigest(),
                          "origin": "generated", "package": "ninelives-network"}
+    # The plugins' programs the profile lists (its `programs`), from the
+    # same directory, built from their plugin crates (init-build.sh --plugins).
+    for name in ic.target_profile()["programs"]:
+        data = (args.join / name).read_bytes()
+        path = f"{ic.JOIN_DIR}/{name}"
+        write_file(root, path, data, INSTALL_MODE)
+        origins[path] = {"type": "file", "mode": INSTALL_MODE, "sha256": hashlib.sha256(data).hexdigest(),
+                         "origin": "generated", "package": "ninelives-" + ic.PROGRAMS[name].rsplit("/", 1)[1]}
     # The init's config (docs/components/init.md, "The config"). The init
     # refuses to boot without it. The test variant's services follow the
     # image's own (images/test/).
@@ -375,14 +420,19 @@ def main() -> int:
         origins[path] = {"type": "file", "mode": 0o444, "sha256": hashlib.sha256(data).hexdigest(),
                          "origin": "generated", "package": "ninelives-init"}
 
-    for path, data in ic.variant_files(args.variant).items():
+    for path, data in ic.variant_files(args.variant, profile=profile).items():
         write_file(root, path, data)
         origins[path] = {"type": "file", "mode": 0o444, "sha256": hashlib.sha256(data).hexdigest(),
                          "origin": "generated", "package": "ninelives-image"}
+    if args.volumes_templates is not None:
+        for path, data in volumes_templates(args.volumes_templates).items():
+            write_file(root, path, data)
+            origins[path] = {"type": "file", "mode": 0o444, "sha256": hashlib.sha256(data).hexdigest(),
+                             "origin": "generated", "package": "ninelives-volumes"}
 
     users = ic.variant_users(args.variant)
     passwd, group = passwd_group(users)
-    generated = {"/etc/passwd": passwd, "/etc/group": group, "/etc/nsswitch.conf": NSSWITCH, "/usr/lib/os-release": os_release(args.variant, args.commit)}
+    generated = {"/etc/passwd": passwd, "/etc/group": group, "/etc/nsswitch.conf": NSSWITCH, "/usr/lib/os-release": os_release(args.variant, args.commit, profile)}
     for path, text in generated.items():
         write_file(root, path, text)
         origins[path] = {"type": "file", "mode": 0o444, "sha256": hashlib.sha256(text.encode()).hexdigest(),
@@ -406,12 +456,13 @@ def main() -> int:
         origins[link] = {"type": "symlink", "mode": 0o777, "link": target, "origin": "generated", "package": "ninelives-image"}
     for link, target in TOP_LEVEL_LINKS.items():
         origins[link] = {"type": "symlink", "mode": 0o777, "link": target, "origin": "generated", "package": "ninelives-image"}
-    for mp in MOUNT_POINTS:
+    mount_points = MOUNT_POINTS + ([ic.VOLUMES_MOUNT] if profile["volumes"] else [])
+    for mp in mount_points:
         (root / mp.lstrip("/")).mkdir(parents=True, exist_ok=True)
         origins[mp] = {"type": "dir", "mode": 0o555, "origin": "generated", "package": "ninelives-image"}
 
     normalise(root, args.source_date_epoch)
-    for mp in MOUNT_POINTS:
+    for mp in mount_points:
         os.chmod(root / mp.lstrip("/"), 0o555)
 
     args.meta.mkdir(parents=True, exist_ok=True)

@@ -251,6 +251,7 @@ fn a_rendering_of_another_input_or_writer_is_not_the_snapshots() {
         input_offset: 0,
         output_tail: at,
         outstanding: 0,
+        alarm: None,
     };
     let bytes = tree_of(&[("root:/svc/a", "wrong")]).encode().unwrap();
     log.put(SNAP, 0, snapshot::encode(header, 1, &bytes));

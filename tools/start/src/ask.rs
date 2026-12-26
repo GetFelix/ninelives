@@ -265,7 +265,9 @@ async fn settle<L: Log>(
         })?;
     let at = format!("{}:{decision_at}", decisions.name);
     match decision.outcome {
-        Outcome::Rejected { reason, detail } => {
+        // A request for a workload is refused by felixd's own reasons, which
+        // give no word of a type's rule.
+        Outcome::Rejected { reason, detail, .. } => {
             return Ok(Settled::Rejected {
                 decision: decision_at,
                 reason: reason.to_string(),
@@ -278,6 +280,10 @@ async fn settle<L: Log>(
             json: &json,
             recorded: false,
         })?,
+        Outcome::Granted { .. } | Outcome::Stopped { .. } => bail!(
+            "admission's answer at {at} is not one to a request for a workload; is admission's \
+             module one of this felixd?"
+        ),
     }
     let specs = StreamRef::named(names::SPECS);
     let ((record, json), record_at) = wait_for(log, &specs, from.specs, deadline, |payload| {

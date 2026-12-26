@@ -79,6 +79,7 @@ fn a_record_from_vm_placement_decodes() {
             host: None,
             vm: None,
             deleting: false,
+            refused: None,
         }
     );
     let disk = decode(DISK.as_bytes()).unwrap();
@@ -92,6 +93,11 @@ fn a_record_from_vm_placement_decodes() {
     );
     assert!(!disk.deleting);
     assert!(decode(DELETING.as_bytes()).unwrap().deleting);
+    let waits = MADE.replace("}", r#","refused":"no room"}"#);
+    assert_eq!(
+        decode(waits.as_bytes()).unwrap().refused.as_deref(),
+        Some("no room")
+    );
 }
 
 #[test]
@@ -217,6 +223,31 @@ fn keys_and_streams_are_named_as_the_design_names_them() {
     assert_eq!(stream(), STREAM);
     assert_eq!(key("pg"), "volume/pg");
     assert_eq!(file_key("v7"), "storage-local.volume.v7");
-    assert_eq!(events("h1"), "obs.h1.storage-local");
+    assert_eq!(events(), "obs.storage-local");
     assert_eq!(NAMESPACE, "system");
+}
+
+#[test]
+fn what_is_wanted_of_a_file_is_in_vm_placements_view() {
+    use crate::testing::drivers::{put_view, view_entry, volume_entry};
+    let mut system = MemLog::default();
+    let entry = volume_entry("h1", "v8-vars", 1 << 30);
+    put_view(
+        &mut system,
+        "storage-local.volume.v8-d0",
+        view_entry(9, &entry),
+    );
+    put_view(&mut system, "storage-local.volume.v7", view_entry(4, b""));
+    let found = run(wanted(&system, "v8-d0")).unwrap().unwrap();
+    assert_eq!((found.at, found.value), (9, entry));
+    // Deleted, and never on a machine.
+    assert_eq!(run(wanted(&system, "v7")).unwrap(), None);
+    assert_eq!(run(wanted(&system, "v6")).unwrap(), None);
+    // The old desired cache is not read.
+    let mut old = MemLog::default();
+    old.caches.insert(
+        ("desired".to_owned(), file_key("v8-d0")),
+        b"{\"format\":1}".to_vec(),
+    );
+    assert_eq!(run(wanted(&old, "v8-d0")).unwrap(), None);
 }

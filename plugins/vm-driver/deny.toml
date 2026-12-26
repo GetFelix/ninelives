@@ -3,6 +3,9 @@
 # runs on compute machines only.
 [graph]
 targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+# Its tests run the placement controller and storage-local's driver, which have
+# their own checks.
+exclude-dev = true
 
 [advisories]
 yanked = "deny"

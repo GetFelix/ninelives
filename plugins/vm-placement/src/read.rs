@@ -1,24 +1,38 @@
 //! The drivers' observed events, as vm-placement reads them from
-//! `obs.<host>.<plugin>`: felixd-driver's `observed::Event`, format 1. Read
-//! with serde_json alone, so the controller links nothing of felixd's host
-//! side and builds for a Wasm workload.
+//! `obs.<plugin>`, one stream for that plugin's drivers on every machine:
+//! felixd-driver's `observed::Event`, format 1. Read with serde_json alone, so
+//! the controller links nothing of felixd's host side and builds for a Wasm
+//! workload.
 //!
 //! A driver that has just lost a resource can still publish one, so per
 //! resource only the event with the highest claim epoch counts, and the
 //! latest of those (driver-workloads.md, "Reporting observed state").
-//! [`Placement`] keeps that epoch per machine, and takes an event only from
-//! the stream of the machine it speaks for.
+//! [`Placement`] keeps that epoch per machine. That an event is from the
+//! machine it speaks for is [`controller`]'s to check.
 //!
 //! [`Placement`]: crate::Placement
+//! [`controller`]: crate::controller
 
-use serde::Deserialize;
+use std::collections::BTreeSet;
 
-use crate::placement::Input;
+use serde::{Deserialize, Serialize};
+
+use crate::body::vm_name_ok;
+use crate::placement::{COPY, Input, Said, VM, VOLUME, id_of};
 
 /// The format of the records this build reads.
 pub const FORMAT: u32 = 1;
 /// Longest event read: a status is a few hundred bytes.
 pub const MAX_EVENT: usize = 64 * 1024;
+/// The longest reason taken from a driver, in characters.
+const MAX_WHY: usize = 200;
+
+/// Why a machine doesn't do something, in its driver's words.
+fn why(status: &serde_json::Value) -> Option<String> {
+    let line = |c: char| if c.is_control() { ' ' } else { c };
+    let why = status.get("why")?.as_str()?;
+    Some(why.chars().map(line).take(MAX_WHY).collect())
+}
 
 #[derive(Deserialize)]
 struct Envelope {
@@ -38,6 +52,12 @@ struct ObservedWire {
     epoch: u64,
     host: String,
 }
+
+/// Why a volume that was made on a machine and isn't there now stays so.
+const LOST: &str = "it was made on this machine and isn't there now; delete it, or make another";
+
+/// The most labels a machine has.
+const MAX_LABELS: usize = 64;
 
 /// One observed event.
 #[derive(Debug, Clone, PartialEq)]
@@ -71,21 +91,50 @@ pub fn event(bytes: &[u8]) -> Result<Event, String> {
 }
 
 /// What the controller takes from an event: a VM here or not, a volume's
-/// length and owner or its being gone. `None` for anything else, and for a VM status
+/// length and owner or its being gone, how far a machine is with a copy. `None` for anything else, and for a VM status
 /// that does not say whether anything of it is here.
 pub fn input(e: &Event) -> Option<Input> {
-    if let Some(name) = e.resource.strip_prefix("vm-qemu.vm.") {
+    if let Some(name) = e.resource.strip_prefix(VM) {
         let here = e.status.get("here")?.as_bool()?;
         return Some(Input::Vm {
             host: e.host.clone(),
             name: name.to_owned(),
             here,
+            why: why(&e.status),
+            guest_off: e.status.get("by").and_then(|b| b.as_str()) == Some("guest"),
         });
     }
-    if let Some(id) = e.resource.strip_prefix("storage-local.volume.") {
-        let length = match e.status.get("state")?.as_str()? {
+    if let Some(part) = e.resource.strip_prefix(COPY) {
+        let text = |name: &str| e.status.get(name).and_then(|v| v.as_str());
+        let said = match text("state")? {
+            "new" => Said::New,
+            "ready" => Said::Ready,
+            "cloned" => Said::Cloned,
+            "done" => Said::Done(e.status.get("still_ms")?.as_u64()?),
+            "gave-up" => Said::GaveUp(why(&e.status)?),
+            _ => return None,
+        };
+        return Some(Input::Copied {
+            host: e.host.clone(),
+            id: id_of(&e.host, part)?.to_owned(),
+            said,
+        });
+    }
+    if let Some(id) = e.resource.strip_prefix(VOLUME) {
+        let state = e.status.get("state")?.as_str()?;
+        let length = match state {
+            "ended" | "unmade" => {
+                return Some(Input::Ended {
+                    host: e.host.clone(),
+                    id: id.to_owned(),
+                });
+            }
             "present" => Some(e.status.get("length")?.as_u64()?),
-            "absent" | "deleted" => None,
+            // Nothing that a VM can use. Not gone either: a driver that begins
+            // says so before it knows of the delete, and a volume that is off the
+            // list is let go of with whatever is left of it.
+            "absent" | "lost" => Some(0),
+            "deleted" => None,
             _ => return None,
         };
         let owner = e
@@ -98,9 +147,57 @@ pub fn input(e: &Event) -> Option<Input> {
             id: id.to_owned(),
             length,
             owner,
+            why: match state {
+                "lost" => Some(LOST.to_owned()),
+                _ => why(&e.status),
+            },
         });
     }
     None
+}
+
+/// What a driver says of the machine it runs on, as the status of its claim on
+/// the machine, `<plugin>.host.<host>`: before anything else, and whenever it
+/// changes. vm-qemu's driver gives what VMs may have and the machine's labels,
+/// storage-local's the size of its pool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Host {
+    /// Which of the machines that had this name: 32 hex digits, from its node
+    /// certificate (0009).
+    pub incarnation: String,
+    pub facts: Facts,
+}
+
+/// The facts of a [`Host`].
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Facts {
+    /// vCPUs VMs may be given, one each.
+    #[serde(default)]
+    pub vcpus: u32,
+    /// MiB VMs may be given, the host's own share already taken out.
+    #[serde(default)]
+    pub memory_mib: u64,
+    #[serde(default)]
+    pub labels: BTreeSet<String>,
+    #[serde(default)]
+    pub pool_bytes: u64,
+}
+
+/// What `plugin`'s driver says of its machine, if the event is that.
+pub fn host(plugin: &str, e: &Event) -> Option<Result<Host, &'static str>> {
+    let of = e.resource.strip_prefix(plugin)?.strip_prefix(".host.")?;
+    if of != e.host {
+        return Some(Err("it is about another machine's claim"));
+    }
+    let incarnation = e.status.get("incarnation").and_then(|i| i.as_str());
+    let facts = Facts::deserialize(&e.status)
+        .ok()
+        .filter(|f| f.labels.len() <= MAX_LABELS && f.labels.iter().all(|l| vm_name_ok(l)));
+    let said = incarnation.zip(facts).map(|(incarnation, facts)| Host {
+        incarnation: incarnation.to_owned(),
+        facts,
+    });
+    Some(said.ok_or("it doesn't say what the machine has"))
 }
 
 #[cfg(test)]

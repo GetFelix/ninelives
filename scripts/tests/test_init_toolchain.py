@@ -187,6 +187,71 @@ class Crates(unittest.TestCase):
                                                ic.ROOT / crate / "rust-toolchain.toml"), [])
 
 
+REV = "bfd2f0b88d09bc916353fa59e3db12afa5584ae1"
+FELIXD = f"git+https://github.com/GetFelix/felixd?rev={REV}#{REV}"
+
+
+class Plugins(unittest.TestCase):
+    """The plugins' programs: their locks against tools.toml's git pins, and
+    the config `cargo vendor` prints."""
+
+    def test_the_real_locks_use_only_pinned_sources_and_the_pinned_rust(self):
+        pins = it.git_pins(TOOLS)
+        used = set()
+        for c in it.PLUGINS:
+            used |= it.plugin_sources((ic.ROOT / c / "Cargo.lock").read_text(encoding="utf-8"), pins)
+            self.assertEqual(it.check_versions(TOOLS, ic.ROOT / c / "rust-toolchain.toml"), [], c)
+        self.assertLessEqual(used, pins)
+
+    def test_every_program_a_profile_may_install_is_from_a_vendored_crate(self):
+        self.assertEqual(set(ic.PROGRAMS.values()), set(it.PLUGINS))
+
+    def test_a_git_source_at_another_commit_or_repository_is_refused(self):
+        pins = {FELIXD}
+        for source in (FELIXD.replace(REV, "a" * 40), f"git+https://example.com/felixd?rev={REV}#{REV}",
+                       "git+https://github.com/GetFelix/felixd?branch=main#" + REV):
+            lock = f'[[package]]\nname = "felixd-core"\nversion = "0.2.0"\nsource = "{source}"\n'
+            with self.assertRaisesRegex(it.PinError, "does not pin"):
+                it.plugin_sources(lock, pins)
+        lock = f'[[package]]\nname = "felixd-core"\nversion = "0.2.0"\nsource = "{FELIXD}"\n'
+        self.assertEqual(it.plugin_sources(lock, pins), {FELIXD})
+
+    def test_a_registry_package_without_a_checksum_is_refused(self):
+        lock = f'[[package]]\nname = "x"\nversion = "1.0.0"\nsource = "{it.REGISTRY}"\n'
+        with self.assertRaisesRegex(it.PinError, "checksum"):
+            it.plugin_sources(lock, {FELIXD})
+
+    def test_a_pin_must_be_a_full_commit_over_https(self):
+        for g in ({"url": "https://github.com/GetFelix/felixd", "rev": "main"},
+                  {"url": "http://github.com/GetFelix/felixd", "rev": REV},
+                  {"url": "https://github.com/GetFelix/felixd", "rev": REV, "branch": "main"}):
+            with self.assertRaises(it.PinError):
+                it.git_pins({"plugins": {"git": [g]}})
+        self.assertEqual(it.git_pins({"plugins": {"git": [{"url": "https://github.com/GetFelix/felixd", "rev": REV}]}}),
+                         {FELIXD})
+
+    def printed(self, vendor, extra=""):
+        return ('[source.crates-io]\nreplace-with = "vendored-sources"\n\n'
+                f'[source."git+https://github.com/GetFelix/felixd?rev={REV}"]\n'
+                f'git = "https://github.com/GetFelix/felixd"\nrev = "{REV}"\nreplace-with = "vendored-sources"\n\n'
+                f'[source.vendored-sources]\ndirectory = "{vendor}"\n' + extra)
+
+    def test_the_printed_config_is_checked_and_written_again(self):
+        vendor = pathlib.Path("/w/store/vendor-plugins")
+        out = it.vendor_config(self.printed(vendor), {FELIXD}, vendor)
+        self.assertEqual(ic.tomllib.loads(out), ic.tomllib.loads(self.printed(vendor)))
+
+    def test_a_config_that_replaces_anything_else_is_refused(self):
+        vendor = pathlib.Path("/w/store/vendor-plugins")
+        for printed, used in ((self.printed(vendor), set()),
+                              (self.printed(vendor, '\n[source."git+https://example.com/x?rev=1"]\ngit = "https://example.com/x"\n'
+                                                    'rev = "1"\nreplace-with = "vendored-sources"\n'), {FELIXD}),
+                              (self.printed(pathlib.Path("/elsewhere")), {FELIXD}),
+                              (self.printed(vendor, '\n[net]\noffline = false\n'), {FELIXD})):
+            with self.assertRaises(it.PinError):
+                it.vendor_config(printed, used, vendor)
+
+
 class Bump(unittest.TestCase):
     def gpgv_result(self, stdout: str, rc: int = 0):
         return subprocess.CompletedProcess([], rc, stdout=stdout, stderr="")

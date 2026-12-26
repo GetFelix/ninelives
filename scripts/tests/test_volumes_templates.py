@@ -66,6 +66,13 @@ class Format(unittest.TestCase):
             self.assertIn(want, args)
         self.assertIn("size=256m", " ".join(vt.mkfs_args(pathlib.Path("/t/x"), 4 << 30, UUID)))
 
+    def test_every_size_has_groups_xfs_takes(self):
+        # A group holds at most one block under 1 TiB: 4 TiB needs 5.
+        for p in range(vt.SMALLEST, vt.LARGEST + 1):
+            n = vt.agcount(1 << p)
+            self.assertLessEqual(-(-(1 << p) // n), vt.MAX_AG)
+            self.assertEqual(n, 5 if p == 42 else 4)
+
 
 def tmpfs() -> str | None:
     for d in ("/dev/shm", "/run/user"):

@@ -343,8 +343,8 @@ dependencies = [
 
 [[package]]
 name = "felixd-core"
-version = "0.2.0-preview.2"
-source = "git+https://github.com/GetFelix/felixd?rev=96d471e0a8f15a7cee28f7779db93c304bfee5ad#96d471e0a8f15a7cee28f7779db93c304bfee5ad"
+version = "0.2.0-preview.6"
+source = "git+https://github.com/GetFelix/felixd?rev=3742f7b4611f3e1a0d386aae0b32383fcb2c1558#3742f7b4611f3e1a0d386aae0b32383fcb2c1558"
 dependencies = [
  "serde",
  "serde_json",
@@ -355,8 +355,8 @@ dependencies = [
 
 [[package]]
 name = "felixd-driver"
-version = "0.2.0-preview.2"
-source = "git+https://github.com/GetFelix/felixd?rev=96d471e0a8f15a7cee28f7779db93c304bfee5ad#96d471e0a8f15a7cee28f7779db93c304bfee5ad"
+version = "0.2.0-preview.6"
+source = "git+https://github.com/GetFelix/felixd?rev=3742f7b4611f3e1a0d386aae0b32383fcb2c1558#3742f7b4611f3e1a0d386aae0b32383fcb2c1558"
 dependencies = [
  "anyhow",
  "bytes",
@@ -627,8 +627,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "felix-client",
+ "felix-wire",
  "felixd-core",
  "felixd-driver",
+ "quinn",
+ "rustls",
  "serde_json",
  "tokio",
  "tracing",

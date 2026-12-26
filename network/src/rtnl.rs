@@ -43,6 +43,7 @@ pub const RTMGRP_LINK: u32 = 0x1;
 const IFLA_ADDRESS: u16 = 1;
 const IFLA_IFNAME: u16 = 3;
 const IFLA_MTU: u16 = 4;
+const IFLA_MASTER: u16 = 10;
 const IFLA_LINKINFO: u16 = 18;
 const IFLA_PARENT_DEV_NAME: u16 = 56;
 const IFA_ADDRESS: u16 = 1;
@@ -309,6 +310,10 @@ pub struct Link {
     pub has_parent: bool,
     /// It names a kind (`IFLA_LINKINFO`): something made in software.
     pub has_kind: bool,
+    /// The bridge it is a port of (`IFLA_MASTER`), if any: the NIC that the
+    /// init made a port of `nll0`, on a machine whose guests are on the
+    /// machines' own network.
+    pub master: Option<u32>,
 }
 
 /// One message read from a netlink socket.
@@ -399,6 +404,7 @@ fn parse_link(body: &[u8]) -> Option<Link> {
         mtu: None,
         has_parent: false,
         has_kind: false,
+        master: None,
     };
     for (t, v) in attrs(body.get(16..)?) {
         match t {
@@ -410,6 +416,7 @@ fn parse_link(body: &[u8]) -> Option<Link> {
             IFLA_MTU => link.mtu = v.try_into().ok().map(u32::from_ne_bytes),
             IFLA_PARENT_DEV_NAME => link.has_parent = true,
             IFLA_LINKINFO => link.has_kind = true,
+            IFLA_MASTER => link.master = v.try_into().ok().map(u32::from_ne_bytes),
             _ => {}
         }
     }

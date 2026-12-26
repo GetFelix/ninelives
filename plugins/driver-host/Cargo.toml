@@ -10,15 +10,20 @@ publish = false
 [dependencies]
 anyhow = "1.0.104"
 # felixd's driver runtime, at the commit the drivers pin.
-felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "96d471e0a8f15a7cee28f7779db93c304bfee5ad" }
-felixd-core = { git = "https://github.com/GetFelix/felixd", rev = "96d471e0a8f15a7cee28f7779db93c304bfee5ad" }
+felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "3742f7b4611f3e1a0d386aae0b32383fcb2c1558" }
+felixd-core = { git = "https://github.com/GetFelix/felixd", rev = "3742f7b4611f3e1a0d386aae0b32383fcb2c1558" }
 felix-client = "0.8.1"
+# The broker config with a certificate read again at each handshake
+# (src/felix/tls.rs), on felix-client's own provider and versions.
+felix-wire = "0.8.1"
+quinn = { version = "0.11.12", default-features = false, features = ["rustls-aws-lc-rs"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
+serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 tokio = { version = "1.54.1", features = ["macros", "rt", "sync", "time"] }
 tracing = "0.1.44"
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["test-util"] }
-serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 
 [lints]
 workspace = true

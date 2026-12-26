@@ -21,6 +21,7 @@ fn prod() -> Network {
         dns: vec![ip("10.20.0.2")],
         pool: (ip("10.20.0.10"), ip("10.20.0.12")),
         responder: ip("10.20.0.13"),
+        copy: None,
     }
 }
 
@@ -117,8 +118,32 @@ impl Log {
             Input::Vm {
                 vm: vm.into(),
                 nics,
+                copy: None,
             },
         )
+    }
+}
+
+/// A VM of an app's copy.
+fn of_copy(vm: &str, copy: &str, nics: Vec<NicAsk>) -> Input {
+    Input::Vm {
+        vm: vm.into(),
+        nics: Some(nics),
+        copy: Some(copy.into()),
+    }
+}
+
+fn copy_of(of: &str, copy: &str) -> NetworkRequest {
+    NetworkRequest::Copy {
+        of: of.into(),
+        copy: copy.into(),
+    }
+}
+
+fn on(network: &str, m: u8, address: Option<&str>) -> NicAsk {
+    NicAsk {
+        network: network.into(),
+        ..ask(0, m, address)
     }
 }
 
@@ -628,4 +653,239 @@ fn a_create_never_changes_a_network_and_a_change_never_makes_one() {
         ["network prod written"]
     );
     assert_eq!(l.ipam.networks["prod"].kind, Kind::Private);
+}
+
+#[test]
+fn a_copy_has_its_originals_range_and_addresses_and_no_way_out() {
+    let mut l = Log::new();
+    l.vm(1, "db", Some(vec![on("prod", 1, None)]));
+    l.ask(2, "try-prod", copy_of("prod", "try"));
+    let n = l.ipam.networks["try-prod"].clone();
+    assert_eq!(
+        n,
+        Network {
+            vlan: 4096,
+            gateway: None,
+            copy: Some("try".into()),
+            ..prod()
+        }
+    );
+    assert_eq!(n.check(), Ok(()));
+    // The same address and the same MAC, each on its own network.
+    let out = l.at(
+        3,
+        of_copy("try-db", "try", vec![on("try-prod", 1, Some("10.20.0.10"))]),
+    );
+    assert_eq!(summary(&out), ["try-db/0 10.20.0.10"]);
+    assert!(matches!(&out[0], Outcome::Leased { gateway: None, .. }));
+    // It is as it was made.
+    let out = l.request(4, "try-prod", Some(prod()));
+    assert_eq!(summary(&out), ["network try-prod refused IsCopy"]);
+    // The original can still be changed, its range beside the copy's too.
+    let mut moved = prod();
+    moved.gateway = Some(ip("10.20.0.3"));
+    let out = l.request(5, "prod", Some(moved));
+    assert_eq!(summary(&out)[0], "network prod written");
+    // Another copy of it is a network of its own again.
+    l.ask(6, "two-prod", copy_of("prod", "two"));
+    assert_eq!(l.ipam.networks["two-prod"].vlan, 4097);
+}
+
+#[test]
+fn nobody_gets_into_a_copy_and_nothing_of_it_gets_out() {
+    let mut l = Log::new();
+    l.ask(1, "try-prod", copy_of("prod", "try"));
+    l.ask(1, "two-prod", copy_of("prod", "two"));
+    let out = l.vm(2, "stranger", Some(vec![on("try-prod", 1, None)]));
+    assert_eq!(summary(&out), ["stranger/0 refused OtherCopy"]);
+    for network in ["prod", "two-prod"] {
+        let out = l.at(3, of_copy("try-db", "try", vec![on(network, 2, None)]));
+        assert_eq!(summary(&out), ["try-db/0 refused OtherCopy"]);
+    }
+    // One that waits stays out when something frees up, and comes in once the
+    // copy's network is made.
+    let out = l.at(4, of_copy("new-db", "new", vec![on("new-prod", 2, None)]));
+    assert_eq!(summary(&out), ["new-db/0 refused NoNetwork"]);
+    let out = l.ask(5, "new-prod", copy_of("prod", "new"));
+    assert_eq!(
+        summary(&out),
+        ["network new-prod written", "new-db/0 10.20.0.10"]
+    );
+    // A VM that is no longer the copy's leaves its network.
+    let out = l.vm(6, "new-db", Some(vec![on("new-prod", 2, None)]));
+    assert_eq!(
+        summary(&out),
+        ["new-db/0 released 10.20.0.10", "new-db/0 refused OtherCopy"]
+    );
+}
+
+#[test]
+fn what_is_copied_and_what_is_not() {
+    let mut l = Log::new();
+    let home = Network {
+        kind: Kind::Lan,
+        vlan: 0,
+        ..lab()
+    };
+    let mut body = asked(&home);
+    body.vlan = None;
+    l.ask(1, "home", NetworkRequest::Create(Kind::Lan, body));
+    l.ask(1, "try-prod", copy_of("prod", "try"));
+    for (name, of, why) in [
+        ("x", "home", "NotCopied"),
+        ("x", "try-prod", "NotCopied"),
+        ("x", "none", "NoNetwork"),
+        ("prod", "prod", "Exists"),
+        ("X", "prod", "Name"),
+        // Twice in one copy: the two would share a range and not a wire.
+        ("x", "prod", "Overlap { network: \"try-prod\" }"),
+    ] {
+        let out = l.ask(2, name, copy_of(of, "try"));
+        assert_eq!(summary(&out), [format!("network {name} refused {why}")]);
+    }
+    // A number of a tunnel can't be named, and nobody else's check takes one.
+    let mut body = asked(&lab());
+    body.vlan = Some(4096);
+    let out = l.ask(3, "y", NetworkRequest::Create(Kind::Private, body));
+    assert_eq!(summary(&out), ["network y refused Check(Vlan)"]);
+    let copy = l.ipam.networks["try-prod"].clone();
+    for bad in [
+        Network {
+            gateway: prod().gateway,
+            ..copy.clone()
+        },
+        Network {
+            kind: Kind::Lan,
+            ..copy.clone()
+        },
+    ] {
+        assert!(bad.check().is_err());
+    }
+    let vlan = Network { vlan: 120, ..copy };
+    assert_eq!(vlan.check(), Err(NetworkError::Vlan));
+}
+
+#[test]
+fn a_second_try_right_after_the_first_gets_the_same_addresses() {
+    let mut l = Log::new();
+    let nic = || vec![on("try-prod", 1, Some("10.20.0.10"))];
+    for round in 0..3u16 {
+        l.ask(1, "try-prod", copy_of("prod", "try"));
+        // Not the number whose addresses are still in quarantine.
+        assert_eq!(l.ipam.networks["try-prod"].vlan, 4096 + round);
+        let out = l.at(2, of_copy("try-db", "try", nic()));
+        assert_eq!(summary(&out), ["try-db/0 10.20.0.10"]);
+        l.at(3, of_copy("try-db", "try", vec![]));
+        let out = l.ask(4, "try-prod", NetworkRequest::Delete);
+        assert_eq!(summary(&out), ["network try-prod deleted"]);
+    }
+    // Once the quarantine is over the first number is free again.
+    l.ask(7_200_010, "try-prod", copy_of("prod", "try"));
+    assert_eq!(l.ipam.networks["try-prod"].vlan, 4096);
+}
+
+/// Any history with copies in it: every card is on a network of its own copy
+/// or on none, no copy has a way out, no two networks have a number in
+/// common, and all that isn't a copy's gets the answers it gets without them.
+#[test]
+fn copies_change_nothing_for_the_others() {
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut roll = |below: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % below as u64) as usize
+    };
+    let copies = ["try", "two"];
+    let (mut in_copies, mut kept_out) = (0, 0);
+    for _ in 0..400 {
+        let mut with = Log::new();
+        let mut without = Log::new();
+        for at in 0..60u64 {
+            let at = at * 1_000_000;
+            let copy = copies[roll(2)];
+            let network = |n: usize| ["prod", "lab", "try-prod", "try-lab", "two-prod"][n];
+            let nics = vec![on(network(roll(5)), roll(3) as u8, None)];
+            let vm = ["a", "b"][roll(2)];
+            let of = ["prod", "lab"][roll(2)];
+            let (input, of_a_copy) = match roll(8) {
+                0 | 1 => {
+                    let ask = copy_of(of, copy);
+                    let name = format!("{copy}-{of}");
+                    (Input::Request { name, ask }, true)
+                }
+                2 => {
+                    let name = format!("{copy}-{of}");
+                    let ask = NetworkRequest::Delete;
+                    (Input::Request { name, ask }, true)
+                }
+                3 | 4 => (of_copy(&format!("{copy}-{vm}"), copy, nics), true),
+                5 => {
+                    let ask = match roll(3) {
+                        0 => NetworkRequest::Delete,
+                        1 => NetworkRequest::Change(asked(&lab())),
+                        _ => NetworkRequest::Create(Kind::Private, unnamed(&lab())),
+                    };
+                    let name = "lab".to_owned();
+                    (Input::Request { name, ask }, false)
+                }
+                _ => {
+                    // An ordinary VM, on an ordinary network.
+                    let nics = Some(vec![on(of, roll(3) as u8, None)]);
+                    let (vm, copy) = (vm.to_owned(), None);
+                    (Input::Vm { vm, nics, copy }, false)
+                }
+            };
+            let out = with.at(at, input.clone());
+            kept_out += out
+                .iter()
+                .filter(|o| {
+                    matches!(
+                        o,
+                        Outcome::Refused {
+                            reason: Refusal::OtherCopy,
+                            ..
+                        }
+                    )
+                })
+                .count();
+            let ordinary = |o: &Outcome| match o {
+                Outcome::Leased { vm, .. }
+                | Outcome::Refused { vm, .. }
+                | Outcome::Released { vm, .. } => !vm.contains('-'),
+                Outcome::NetworkEntry { name, .. } | Outcome::NetworkRefused { name, .. } => {
+                    !name.contains('-')
+                }
+            };
+            let seen: Vec<String> = summary(&out.into_iter().filter(ordinary).collect::<Vec<_>>());
+            // The same time for both, so that quarantines end together.
+            let alone = if of_a_copy {
+                let nobody = Input::Vm {
+                    vm: "z".into(),
+                    nics: None,
+                    copy: None,
+                };
+                without.at(at, nobody)
+            } else {
+                without.at(at, input)
+            };
+            assert_eq!(seen, summary(&alone));
+
+            let nets = &with.ipam.networks;
+            let mut numbers: Vec<u16> = nets.values().map(|n| n.vlan).collect();
+            numbers.sort_unstable();
+            numbers.dedup();
+            assert_eq!(numbers.len(), nets.len());
+            for n in nets.values() {
+                assert_eq!(n.check(), Ok(()));
+                assert!(n.copy.is_none() || n.gateway.is_none());
+            }
+            for ((vm, _), h) in &with.ipam.leases {
+                let copy = vm.split_once('-').map(|(c, _)| c);
+                assert_eq!(nets[&h.network].copy.as_deref(), copy);
+                in_copies += usize::from(copy.is_some());
+            }
+        }
+    }
+    assert!(in_copies > 1_000 && kept_out > 1_000);
 }

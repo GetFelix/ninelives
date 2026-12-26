@@ -516,10 +516,26 @@ fn a_workload_that_goes_by_names_is_replayed_under_the_ones_in_force() {
     let json: serde_json::Value = serde_json::from_str(&render::at_json(&replayed)).unwrap();
     assert_eq!(
         json["names"][1],
-        serde_json::json!({"from": 3, "names": {"in": "reads b", "reference": "reads a"}})
+        serde_json::json!({"from": 3,
+            "names": {"in": {"read": "b"}, "reference": {"read": "a"}}})
     );
     // They are said once, though the names changed.
     assert_eq!(json["settings"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn what_a_name_asks_for_is_said() {
+    let model = serde_json::json!({"ask": {"kind": "felixd:http/fetch@0.1.0",
+        "target": "https://models.example/v1/", "credential": "model-key"}});
+    let names = serde_json::json!({"in": {"read": "a"}, "model": model});
+    let mut replayed = at_offset(&named_log(), 0).unwrap();
+    replayed.given[0].1.names = serde_json::from_value(names.clone()).unwrap();
+    let text = render::at_text(&replayed);
+    let said = "names in reads a, model asks felixd:http/fetch@0.1.0 on \
+                https://models.example/v1/ with credential model-key from input 0\n";
+    assert!(text.contains(said), "{text}");
+    let json: serde_json::Value = serde_json::from_str(&render::at_json(&replayed)).unwrap();
+    assert_eq!(json["names"][0]["names"], names);
 }
 
 #[test]

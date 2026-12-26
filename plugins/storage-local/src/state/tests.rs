@@ -11,6 +11,7 @@ fn round_trip() {
         length: 1 << 30,
         deleted: false,
         owner: None,
+        of_try: None,
         attach: 0,
         version: 0,
         attached: false,
@@ -35,6 +36,7 @@ fn keeps_the_newest_keys() {
         length: 4096,
         deleted: false,
         owner: None,
+        of_try: None,
         attach: 0,
         version: 0,
         attached: false,
@@ -96,6 +98,7 @@ fn snapshots_round_trip_and_are_checked() {
         length: 8192,
         deleted: false,
         owner: None,
+        of_try: None,
         attach: 0,
         version: 0,
         attached: false,
@@ -144,6 +147,7 @@ fn owner_and_attach_round_trip() {
         length: 4096,
         deleted: false,
         owner: Some(crate::VolumeId::new("web-1").unwrap()),
+        of_try: None,
         attach: 7,
         version: 12,
         attached: true,
@@ -172,5 +176,35 @@ fn owner_and_attach_round_trip() {
         "epoch 3\nlength 4096\ndeleted no\nowner Web\n",
     ] {
         assert!(Record::decode(bad).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn the_mark_of_a_try() {
+    let text = "epoch 1\nlength 4096\ndeleted no\nowner web-1\ntry shop-try 1798300000 runs\n\
+                attach 2 3 yes\nkey 01a5\n";
+    let r = Record::decode(text).unwrap();
+    assert_eq!(
+        r.of_try,
+        Some(OfTry {
+            copy: VolumeId::new("shop-try").unwrap(),
+            ends: 1_798_300_000,
+            ended: false
+        })
+    );
+    assert_eq!(r.encode(), text);
+    let ended = text.replace("runs", "ended");
+    assert!(Record::decode(&ended).unwrap().of_try.unwrap().ended);
+    for bad in [
+        text.replace("runs", "yes"),
+        text.replace("1798300000", "soon"),
+        text.replace("1798300000", "01798300000"),
+        text.replace("shop-try ", ""),
+        text.replace("attach 2 3 yes\n", "try shop-try 1 runs\n"),
+        text.replace("owner web-1\n", "")
+            .replace("runs\n", "runs\nowner web-1\n"),
+        text.replace("key 01a5", "snapshot s 4096"),
+    ] {
+        assert!(Record::decode(&bad).is_err(), "{bad}");
     }
 }

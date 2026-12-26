@@ -525,8 +525,13 @@ fn says(resource: &resources::Resource) -> String {
         Some(Err(why)) => format!("observed entry unreadable: {}", escape(why.as_bytes())),
         Some(Ok(o)) => {
             let state = o.state().unwrap_or("no state");
+            let lost = if resource.silent {
+                ", which is lost or off: this is what it said last"
+            } else {
+                ""
+            };
             format!(
-                "{} on {} (acted on desired version {})",
+                "{} on {} (acted on desired version {}){lost}",
                 escape(state.as_bytes()),
                 escape(o.host.as_bytes()),
                 o.acted_on

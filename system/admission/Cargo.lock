@@ -664,6 +664,7 @@ version = "0.1.0"
 dependencies = [
  "felixd-core",
  "felixd-runtime",
+ "nl-credentials",
  "nl-figures",
  "nl-ipam",
  "nl-library",
@@ -672,6 +673,13 @@ dependencies = [
  "serde_json",
  "wit-bindgen",
  "wit-component 0.262.0",
+]
+
+[[package]]
+name = "nl-credentials"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

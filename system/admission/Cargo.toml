@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
-description = "NineLives' admission: felixd's, with the rules for requests about VMs, volumes, networks, machines, the library, apps and alerts (#504)"
+description = "NineLives' admission: felixd's, with the rules for requests about VMs, volumes, networks, machines, the library, apps, alerts and credentials (#504)"
 publish = false
 
 # A cdylib for the workload, built for wasm32-unknown-unknown and wrapped as a
@@ -16,6 +16,8 @@ crate-type = ["cdylib", "rlib"]
 # exactly what the controller or the service takes.
 [dependencies]
 felixd-core = { version = "=0.2.0-preview.5", git = "https://github.com/GetFelix/felixd", rev = "9d2855a181eff3b1836d3be53f43a8ce13ee9532" }
+# Only what a request looks like: its crypto library doesn't build here.
+nl-credentials = { path = "../credentials", default-features = false }
 nl-figures = { path = "../figures" }
 nl-ipam = { path = "../../plugins/ipam" }
 nl-library = { path = "../../library" }

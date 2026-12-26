@@ -144,10 +144,12 @@ pub enum Reason {
     NoClones,
     /// The volume is a try's itself.
     OfTry,
+    /// Nobody looks at the room that copies take, so none is made.
+    Unwatched,
 }
 
 impl Reason {
-    const ALL: [Reason; 14] = [
+    const ALL: [Reason; 15] = [
         Reason::NoVolume,
         Reason::Owner,
         Reason::Fenced,
@@ -162,6 +164,7 @@ impl Reason {
         Reason::Room,
         Reason::NoClones,
         Reason::OfTry,
+        Reason::Unwatched,
     ];
 
     fn from_code(code: u8) -> Option<Reason> {
@@ -184,6 +187,7 @@ impl Reason {
             Reason::Room => 11,
             Reason::NoClones => 12,
             Reason::OfTry => 13,
+            Reason::Unwatched => 14,
         }
     }
 }
@@ -205,6 +209,7 @@ impl fmt::Display for Reason {
             Reason::Room => "too little is free on the machine for a try",
             Reason::NoClones => "the machine's volumes are on a file system that can't clone",
             Reason::OfTry => "the volume is a try's itself",
+            Reason::Unwatched => "nobody looks at the room that copies take",
         })
     }
 }

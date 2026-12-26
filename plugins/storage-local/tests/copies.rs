@@ -18,6 +18,7 @@ use std::os::unix::fs::{FileExt as _, MetadataExt as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use nl_storage_local::attach::answer;
 use nl_storage_local::attach::wire::{Reason, Reply, Request};
@@ -27,12 +28,16 @@ use nl_storage_local::{Action, Key, Part, Step, StepError, Store, VolumeId};
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
 
-/// An XFS on a sparse file, unmounted at the end.
-struct Xfs(PathBuf);
+/// An XFS on a sparse file, unmounted at the end. One test at a time has one:
+/// starting `mount` copies every open file of the process for a moment, so a
+/// store that another test has just closed could still be held.
+struct Xfs(PathBuf, #[expect(dead_code)] MutexGuard<'static, ()>);
 
 impl Xfs {
     fn new(gib: u64) -> Option<Self> {
+        static ONE: Mutex<()> = Mutex::new(());
         static N: AtomicUsize = AtomicUsize::new(0);
+        let one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
         let n = N.fetch_add(1, Ordering::Relaxed);
         let p = std::env::temp_dir().join(format!("nl-copies-{}-{n}", std::process::id()));
         fs::create_dir_all(p.join("at")).unwrap();
@@ -45,7 +50,7 @@ impl Xfs {
         if ran("mkfs.xfs", &["-q", "-m", "reflink=1", "image"])
             && ran("mount", &["-o", "loop", "image", "at"])
         {
-            return Some(Self(p));
+            return Some(Self(p, one));
         }
         let _ = fs::remove_dir_all(&p);
         assert!(
@@ -117,6 +122,12 @@ fn part(volumes: &[&str]) -> Part {
     }
 }
 
+/// As it is prepared while something looks.
+fn ready(store: &mut Store, part: &Part) -> Result<(), StepError> {
+    store.look(0).unwrap();
+    store.ready(part)
+}
+
 #[test]
 fn a_clone_is_its_volume_at_that_moment_and_takes_no_room() {
     let Some(xfs) = Xfs::new(8) else { return };
@@ -127,8 +138,8 @@ fn a_clone_is_its_volume_at_that_moment_and_takes_no_room() {
     let (web, root) = (id("web"), id("root"));
     let qemu = store.attach(&root, &web, 5, 1, false, true).unwrap();
     let both = part(&["root", "data"]);
-    store.ready(&both).unwrap();
-    store.ready(&both).unwrap();
+    ready(&mut store, &both).unwrap();
+    ready(&mut store, &both).unwrap();
     // Not a disk yet, for anybody.
     let early = store.attach(&id("t-root"), &id("try-web"), 1, 1, false, false);
     assert!(matches!(early, Err(StepError::Mismatch(_))), "{early:?}");
@@ -152,7 +163,7 @@ fn a_clone_is_its_volume_at_that_moment_and_takes_no_room() {
     // Nobody else's, and never made a second time from another moment.
     let other = store.attach(&id("t-root"), &web, 9, 1, false, false);
     assert!(matches!(other, Err(StepError::Owner)));
-    for again in [store.ready(&both), store.clone_ready(&both)] {
+    for again in [ready(&mut store, &both), store.clone_ready(&both)] {
         assert!(matches!(again, Err(StepError::Exists { .. })), "{again:?}");
     }
     // What the copy writes is its own.
@@ -168,7 +179,7 @@ fn what_is_refused() {
     let mut refused = |change: &dyn Fn(&mut Part)| {
         let mut p = part(&["root"]);
         change(&mut p);
-        store.ready(&p).unwrap_err()
+        ready(&mut store, &p).unwrap_err()
     };
     assert!(matches!(refused(&|p| p.vm = id("db")), StepError::Owner));
     assert!(matches!(
@@ -186,18 +197,18 @@ fn what_is_refused() {
     ));
     // A driver whose claim is over.
     drop(store.attach(&id("root"), &id("web"), 6, 1, true, false));
-    let late = store.ready(&part(&["root"]));
+    let late = ready(&mut store, &part(&["root"]));
     assert!(matches!(late, Err(StepError::Fenced { held: 6 })));
     // Never prepared.
     let mut p = part(&["root"]);
     p.epoch = 6;
     assert!(matches!(store.clone_ready(&p), Err(StepError::Missing)));
-    store.ready(&p).unwrap();
+    ready(&mut store, &p).unwrap();
     store.clone_ready(&p).unwrap();
     // A copy of a copy.
     let mut second = part(&["t-root"]);
     (second.vm, second.copy) = (id("try-web"), id("again"));
-    assert!(matches!(store.ready(&second), Err(StepError::OfTry)));
+    assert!(matches!(ready(&mut store, &second), Err(StepError::OfTry)));
 }
 
 #[test]
@@ -205,7 +216,7 @@ fn a_machine_that_died_before_the_clone_has_no_disk_of_it() {
     let Some(xfs) = Xfs::new(8) else { return };
     let mut store = Store::open(&xfs.at(), 64 * MIB).unwrap();
     make(&xfs, &mut store, "root");
-    store.ready(&part(&["root"])).unwrap();
+    ready(&mut store, &part(&["root"])).unwrap();
     drop(store);
     let mut store = Store::open(&xfs.at(), 64 * MIB).unwrap();
     assert_eq!(store.sweep().unwrap(), 0);
@@ -215,7 +226,7 @@ fn a_machine_that_died_before_the_clone_has_no_disk_of_it() {
     assert!(!xfs.file("t-root").exists());
     // Its name is used up, as any deleted volume's.
     assert!(matches!(
-        store.ready(&part(&["root"])),
+        ready(&mut store, &part(&["root"])),
         Err(StepError::Exists { .. })
     ));
 }
@@ -231,16 +242,16 @@ fn a_vm_that_is_off_is_cloned_while_nobody_has_its_volumes() {
     let (fd, _) = store
         .attach(&id("root"), &id("web"), 5, 1, false, false)
         .unwrap();
-    assert!(matches!(store.ready(&p), Err(StepError::InUse)));
+    assert!(matches!(ready(&mut store, &p), Err(StepError::InUse)));
     drop(fd);
     store.detach(&id("web"), 5).unwrap();
-    store.ready(&p).unwrap();
+    ready(&mut store, &p).unwrap();
     store.clone_ready(&p).unwrap();
     assert!(xfs.file("t-root").metadata().unwrap().len() == 16 * MIB);
     // Attached in between, it is refused again.
     p.volumes[0].1 = id("u-root");
     p.copy = id("other");
-    store.ready(&p).unwrap();
+    ready(&mut store, &p).unwrap();
     store
         .attach(&id("root"), &id("web"), 6, 1, false, false)
         .unwrap();
@@ -255,7 +266,7 @@ fn a_try_stands_still_and_ends_for_room_and_the_rest_stays() {
     let mut store = Store::open(&xfs.at(), 64 * MIB).unwrap();
     make(&xfs, &mut store, "root");
     let p = part(&["root"]);
-    store.ready(&p).unwrap();
+    ready(&mut store, &p).unwrap();
     store.clone_ready(&p).unwrap();
     let look = |store: &mut Store| {
         let v = store.look(50).unwrap();
@@ -288,7 +299,7 @@ fn a_try_stands_still_and_ends_for_room_and_the_rest_stays() {
     assert_eq!(look(&mut store), (vec![], low.clone()));
     let mut other = part(&["root"]);
     (other.copy, other.volumes[0].1) = (id("late"), id("l-root"));
-    let refused = store.ready(&other);
+    let refused = ready(&mut store, &other);
     assert!(matches!(refused, Err(StepError::Try(No::Room { .. }))));
     let sent = answer(&mut store, &Request::Ready(other)).0;
     assert_eq!(sent, Reply::Refused(Reason::Room));
@@ -313,7 +324,7 @@ fn a_try_that_is_kept_is_promised_its_room() {
     make(&xfs, &mut store, "root");
     make(&xfs, &mut store, "data");
     let both = part(&["root", "data"]);
-    store.ready(&both).unwrap();
+    ready(&mut store, &both).unwrap();
     let keep = |store: &mut Store, volume: &str, key: u8| {
         store.step(&Step {
             volume: id(volume),
@@ -346,7 +357,7 @@ fn a_volume_in_too_many_pieces_is_refused_and_a_try_ends_in_time() {
     let mut store = Store::open(&xfs.at(), GIB).unwrap();
     make(&xfs, &mut store, "root");
     let p = part(&["root"]);
-    store.ready(&p).unwrap();
+    ready(&mut store, &p).unwrap();
     store.clone_ready(&p).unwrap();
     assert_eq!(store.look(99).unwrap().end, []);
     assert_eq!(store.look(100).unwrap().end, [(id("try"), Why::Time)]);
@@ -366,7 +377,7 @@ fn a_volume_in_too_many_pieces_is_refused_and_a_try_ends_in_time() {
     f.sync_all().unwrap();
     let mut worn = part(&["worn"]);
     worn.copy = id("other");
-    let no = store.ready(&worn);
+    let no = ready(&mut store, &worn);
     assert!(matches!(no, Err(StepError::Try(No::Pieces { pieces, .. })) if pieces > 20_000));
 }
 
@@ -385,14 +396,37 @@ fn where_files_cant_be_cloned_it_says_so() {
         owner: id("web"),
     };
     step(&mut store, "root", 1, action);
-    let done = store
-        .ready(&part(&["root"]))
-        .and_then(|()| store.clone_ready(&part(&["root"])));
+    let unwatched = store.ready(&part(&["root"]));
+    assert!(matches!(unwatched, Err(StepError::Unwatched)));
+    let done =
+        ready(&mut store, &part(&["root"])).and_then(|()| store.clone_ready(&part(&["root"])));
     let _ = fs::remove_dir_all(&dir);
     match done {
         Ok(()) => assert!(clones),
         Err(StepError::NoClones | StepError::Try(No::Room { .. })) => assert!(!clones),
         Err(StepError::Io(e)) => assert!(!clones, "{e}"),
         Err(e) => panic!("{e}"),
+    }
+}
+
+/// One volume that can't be ended keeps no other from giving its room back.
+#[test]
+fn a_volume_that_cant_be_ended_leaves_the_rest_to_end() {
+    let Some(xfs) = Xfs::new(8) else { return };
+    let mut store = Store::open(&xfs.at(), GIB).unwrap();
+    let all = ["a", "b", "c", "d"];
+    for volume in all {
+        make(&xfs, &mut store, volume);
+    }
+    let p = part(&all);
+    ready(&mut store, &p).unwrap();
+    store.clone_ready(&p).unwrap();
+    for broken in ["t-b", "t-c"] {
+        fs::remove_file(xfs.file(broken)).unwrap();
+        fs::create_dir(xfs.file(broken)).unwrap();
+    }
+    assert!(store.look(100).is_err());
+    for ended in ["t-a", "t-d"] {
+        assert_eq!(fs::metadata(xfs.file(ended)).unwrap().len(), 0, "{ended}");
     }
 }

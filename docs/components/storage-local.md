@@ -74,8 +74,11 @@ which to end. `Store::end_try` ends one volume and is the only place where the s
 takes data away with no step that asks for it. It refuses a volume without the mark
 (K4 in [copies-and-undo.md](copies-and-undo.md)). It writes `ended` to the record and
 empties the file, which gives the room back while a QEMU still has it open. Then the
-driver stops the VM and deletes the volume as always. Nothing makes a marked volume or
-asks the rule yet: that needs clones, so the XFS partition.
+driver stops the VM and deletes the volume as always. `nl-storage-local` looks every
+100 ms while there is such a volume, and prepares a new one only if the last look is less
+than a second old: with nobody looking, it would take the room of the others. The store is
+one's at a time, so nothing that takes seconds is done with it, such as reading a fetched
+image back to check it.
 
 ### The attach socket
 
@@ -161,13 +164,14 @@ holes kept, grown to the volume's length (vm-images.md, "A VM names an
 image"). It is refused while the image is not cached for its namespace,
 which the driver answers by having it fetched. Each step
 fenced by its claim's epoch and keyed, its outcome on the action log. The
+observed entry of a volume adds `owner`, `attached` (the epoch it is
+attached at, or none) and `hosts: [<this machine>]`.
+
 A volume of a try has `try`, the copy's name, in its desired entry. It is never created
 from that entry, because an empty disk would look like the real one. When the entry has
 it no longer, the step `keep` takes the mark off, if there is room for the whole promise.
 The observed entry says whose it is too, and its state can be `ended`, emptied for the
-room or because its time was over, or `unmade`. The
-observed entry of a volume adds `owner`, `attached` (the epoch it is
-attached at, or none) and `hosts: [<this machine>]`.
+room or because its time was over, or `unmade`.
 
 ## Invariants
 

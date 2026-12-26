@@ -7,6 +7,14 @@ license = "MIT"
 description = "ninelives:net-bridge's helper: guest bridges, uplinks and taps over rtnetlink (#330)"
 publish = false
 
+[lib]
+name = "nl_net_bridge"
+path = "src/lib.rs"
+
+[[bin]]
+name = "nl-net-bridge"
+path = "src/main.rs"
+
 # Only rustix: rtnetlink is a raw socket and the tap one ioctl, the one
 # unsafe call, in src/sys.rs (0005).
 [target.'cfg(target_os = "linux")'.dependencies]

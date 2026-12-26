@@ -81,6 +81,8 @@ pub(crate) enum Match {
     Within(Net),
     /// IPv4 to an address in this network.
     Towards(Net),
+    /// From a guest's network card, by its MAC ([`guests::MACS`]).
+    GuestMac,
     /// The packet's mark, which a program without `CAP_NET_ADMIN` or
     /// `CAP_NET_RAW` can't set.
     Mark(u32),
@@ -144,6 +146,14 @@ pub(crate) fn compile(config: &Config, scope: Scope) -> Ruleset {
     // guest's device, nor from a guest's address on any other (guest-network.md,
     // G4). The bridge table drops the first too, for what `inet` never sees.
     let mut input = Vec::new();
+    if let Some(lan) = &config.lan {
+        // Guests that share the machines' network, on whichever machine they are.
+        // The second is for what comes by way of the router, with its MAC.
+        input.push(rule(&[Match::GuestMac], Verdict::Drop));
+        for &range in &lan.guests {
+            input.push(rule(&[Match::Within(range)], Verdict::Drop));
+        }
+    }
     if let Some(guest) = &config.guest {
         for device in guests::DEVICES {
             input.push(rule(&[Match::From(device)], Verdict::Drop));
@@ -256,7 +266,10 @@ pub(crate) fn compile(config: &Config, scope: Scope) -> Ruleset {
     Ruleset {
         input,
         output,
-        guests: config.guest.as_ref().map(guests::compile),
+        guests: config
+            .guest
+            .as_ref()
+            .map(|guest| guests::compile(guest, config.lan.as_ref())),
     }
 }
 
@@ -321,6 +334,7 @@ fn show_rule(r: &Rule) -> String {
             Match::To(name) => format!("oifname \"{name}*\""),
             Match::Within(net) => format!("ip saddr {}", listed(*net)),
             Match::Towards(net) => format!("ip daddr {}", listed(*net)),
+            Match::GuestMac => format!("ether saddr {}", guests::macs()),
             Match::Mark(mark) => format!("meta mark {mark:#010x}"),
             Match::SkUid(uid) => format!("meta skuid {uid}"),
             // nft prints the family only through the match that needs it.
@@ -401,6 +415,7 @@ const NFT_META_IIF: u32 = 4;
 const NFT_META_OIF: u32 = 5;
 const NFT_META_IIFNAME: u32 = 6;
 const NFT_META_OIFNAME: u32 = 7;
+const NFT_META_IIFTYPE: u32 = 8;
 const NFT_META_SKUID: u32 = 10;
 const NFT_META_NFPROTO: u32 = 15;
 const NFT_META_L4PROTO: u32 = 16;
@@ -439,6 +454,7 @@ const NF_INET_LOCAL_OUT: u32 = 3;
 const IPPROTO_TCP: u8 = 6;
 const IPPROTO_UDP: u8 = 17;
 const IPPROTO_ICMPV6: u8 = 58;
+const ARPHRD_ETHER: u16 = 1;
 
 /// The batch, and how many of its messages the kernel acknowledges.
 #[derive(Debug, PartialEq, Eq)]
@@ -600,6 +616,12 @@ fn expressions(rule: &Rule) -> Result<Vec<u8>, TooLarge> {
                 list.extend(meta(NFT_META_NFPROTO)?);
                 list.extend(cmp(NFT_CMP_EQ, &[NFPROTO_IPV4])?);
                 list.extend(within(16, net)?);
+            }
+            Match::GuestMac => {
+                // Only a frame has one: an Ethernet device's, as nft asks too.
+                list.extend(meta(NFT_META_IIFTYPE)?);
+                list.extend(cmp(NFT_CMP_EQ, &ARPHRD_ETHER.to_ne_bytes())?);
+                list.extend(guests::from_macs(NFT_CMP_EQ)?);
             }
             Match::Mark(mark) => {
                 list.extend(meta(NFT_META_MARK)?);

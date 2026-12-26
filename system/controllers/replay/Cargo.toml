@@ -18,6 +18,7 @@ doctest = false
 felixd-core = { version = "=0.2.0-preview.5", git = "https://github.com/GetFelix/felixd", rev = "cadef78e70eac6259a4e3e287daf0e386d4c4a3e" }
 felixd-runtime = { version = "=0.2.0-preview.5", git = "https://github.com/GetFelix/felixd", rev = "cadef78e70eac6259a4e3e287daf0e386d4c4a3e" }
 nl-ipam = { workspace = true }
+nl-tunnel-list = { workspace = true }
 nl-vm-placement = { workspace = true }
 serde_json = { workspace = true }
 wit-component = "=0.262.0"

@@ -196,7 +196,7 @@ fn both_sides_say_the_same_of_a_tunnel() {
         mac: nl_vm_qemu::Mac::new([2, 0x4e, 0, 0, 0, 1]).unwrap(),
         vlan: Some(vlan),
     };
-    for number in [1, 4094, 4096, u16::MAX] {
+    for number in [0, 1, 4094, 4096, u16::MAX] {
         let network = nl_net_bridge::names::Network::new(number).unwrap();
         assert_eq!(nic(number).mtu(), network.mtu(), "{number}");
     }

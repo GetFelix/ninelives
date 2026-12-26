@@ -283,3 +283,29 @@ fn what_is_no_decision_is_passed_over() {
     assert!(Settings::read([("quota", "1")]).is_err());
     assert!(Settings::read([("quota-gib", "0")]).is_err());
 }
+
+/// Passed over means whole: an upload whose day is over then waits for the next
+/// decision, and its record isn't lost.
+#[test]
+fn a_request_of_an_odd_key_ends_no_upload() {
+    let mut l = Log::new("1");
+    l.create("ann", "public.a", &entry("a", 1, 9));
+    l.at_ms += UPLOAD_MS;
+    let id = entry("a", 1, 9).id;
+    // A name that reads as an id would stand for the image that has it.
+    for key in ["public".to_owned(), format!("public.{id}")] {
+        let decision = json!({"format": 1, "request": 1, "requester": "ben", "outcome": "granted",
+            "type": "ninelives:image/delete@1", "key": key, "body": {}});
+        let payload = decision.to_string();
+        let read = Read {
+            stream: DECISIONS,
+            offset: 9,
+            at_ms: l.at_ms,
+            payload: payload.as_bytes(),
+        };
+        let odd = l.c.step(&l.settings, read);
+        assert!(matches!(odd, Err(NotTaken::Unreadable(_))), "{key}");
+    }
+    l.ask("ann", "nothing", "x", json!({}));
+    assert_eq!(l.state("public/a"), "refused");
+}

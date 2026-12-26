@@ -256,10 +256,9 @@ impl Controller {
             .ok()
             .filter(|d: &Decision| d.format == 1)
             .ok_or(NotTaken::Unreadable("it isn't a decision"))?;
-        let mut out = self.late(read.at_ms);
         let kind = decision.kind.as_deref().unwrap_or_default();
         if decision.outcome != "granted" || ![CREATE, FINISH, DELETE].contains(&kind) {
-            return Ok(out);
+            return Ok(self.late(read.at_ms));
         }
         let (Some(at), Some(by)) = (&decision.key, &decision.requester) else {
             return Err(NotTaken::Unreadable("a request without a key or who asked"));
@@ -267,6 +266,8 @@ impl Controller {
         let Some((ns, name)) = key(at) else {
             return Err(NotTaken::Unreadable("its key isn't an image's"));
         };
+        // Only now: a record that isn't taken changes nothing.
+        let mut out = self.late(read.at_ms);
         let path = format!("{ns}/{name}");
         let body = &decision.body;
         let done = match kind {

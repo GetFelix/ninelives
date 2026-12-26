@@ -39,7 +39,7 @@ the machine that starts a VM that names it.
 
 An image has a **name** in a namespace, `public/debian-13`, and an **id**, the SHA-256 of
 its bytes as the VM gets them, in lower-case hex. The name is 1 to 64 of `a-z`, `0-9`, `-`
-and `.`; a namespace has each name once, and the same bytes once. The workload `images`, in
+and `.`, and never one that reads as an id; a namespace has each name once, and the same bytes once. The workload `images`, in
 `system`, keeps two records of each on `wl.images.out`, which is its view `out` too. The
 first says how it stands, under `image/<namespace>/<name>`:
 

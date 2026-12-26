@@ -158,9 +158,11 @@ impl fmt::Display for EntryError {
 
 impl std::error::Error for EntryError {}
 
-/// A label: 1 to 64 of `a-z`, `0-9`, `-`, `.`.
+/// A label: 1 to 64 of `a-z`, `0-9`, `-`, `.`, and not one that reads as an
+/// id: who names an image by its id must not get another that is called so.
 pub fn name_ok(name: &str) -> bool {
     (1..=64).contains(&name.len())
+        && ImageId::parse(name).is_none()
         && name
             .bytes()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-' || c == b'.')

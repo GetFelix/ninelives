@@ -72,11 +72,7 @@ pub fn unbase64(text: &str) -> Option<Vec<u8>> {
         let keep = 4usize.saturating_sub(pad);
         let mut n = 0u32;
         for (k, c) in quad.iter().enumerate() {
-            let v = if k >= keep {
-                0
-            } else {
-                u32::from(six(*c)?)
-            };
+            let v = if k >= keep { 0 } else { u32::from(six(*c)?) };
             n = n << 6 | v;
         }
         let bytes = n.to_be_bytes();

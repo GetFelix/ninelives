@@ -293,12 +293,18 @@ impl Link for Both {
 /// What was turned on, and with which token file.
 type Finalized = std::rc::Rc<std::cell::RefCell<Vec<(PathBuf, String)>>>;
 
-struct FakeFeatures(PathBuf, Finalized);
+struct FakeSetup(PathBuf, Finalized);
 
-impl Features for FakeFeatures {
+impl Setup for FakeSetup {
     fn finalize(&mut self, feature: &str) -> Result<(), String> {
         let turned_on = (self.0.clone(), feature.to_owned());
         self.1.borrow_mut().push(turned_on);
+        Ok(())
+    }
+
+    fn make_stream(&mut self, namespace: &str, stream: &str, like: &str) -> Result<(), String> {
+        let made = (self.0.clone(), format!("{stream} in {namespace} as {like}"));
+        self.1.borrow_mut().push(made);
         Ok(())
     }
 }
@@ -319,8 +325,8 @@ fn run_init(
 ) -> (Result<Ended, String>, Vec<(PathBuf, String)>) {
     let finalized = Finalized::default();
     let mut open = |token: &Path| {
-        let features = FakeFeatures(token.to_owned(), finalized.clone());
-        Ok(Box::new(features) as Box<dyn Features>)
+        let features = FakeSetup(token.to_owned(), finalized.clone());
+        Ok(Box::new(features) as Box<dyn Setup>)
     };
     let kept = Kept {
         store,
@@ -357,6 +363,7 @@ fn a_system_init(dir: &Path) -> Init {
         "ipam.wasm",
         "vm-placement.wasm",
         "images.wasm",
+        "tunnel.wasm",
     ] {
         std::fs::write(programs.join(file), file).unwrap();
     }
@@ -393,10 +400,12 @@ fn a_system_init_names_the_copiers_and_starts_the_programs() {
     let (ended, finalized) = run_init(&c, &init, &store, &mut issuer, &mut felix, &mut runner);
     let ended = ended.unwrap();
     assert_eq!(ended.exit, Exit::Code(0));
-    assert_eq!(ended.last, "felixd run for images");
-    assert_eq!(finalized.len(), 1);
+    assert_eq!(ended.last, "felixd run for tunnel");
+    let (_, made) = finalized.last().unwrap();
+    assert_eq!(made, "inputs.tunnel in system as obs.vm-qemu");
+    assert_eq!(finalized.len(), 2);
     let commands: Vec<_> = runner.ran.iter().map(|(_, args)| args[0].clone()).collect();
-    assert_eq!(commands, ["init", "run", "run", "run"]);
+    assert_eq!(commands, ["init", "run", "run", "run", "run"]);
 
     // The live core machines' principals, as Felix has them: bare hashes.
     let of = |node: &str, incarnation: &str| {
@@ -528,7 +537,8 @@ fn a_system_preview_names_each_program_and_its_hash() {
     let text = preview(&c, &init).unwrap();
     assert!(text.contains("publisher_principal"), "{text}");
     assert!(text.contains("felixd-system"), "{text}");
-    for program in ["ipam", "vm-placement", "images"] {
+    assert!(text.contains("write to for them: inputs.tunnel."), "{text}");
+    for program in ["ipam", "vm-placement", "images", "tunnel"] {
         let file = format!("{program}.wasm");
         let hash = crate::issuer::sha256_hex(file.as_bytes());
         let line = format!("{program} sha256 {hash}");

@@ -1375,7 +1375,9 @@ Decided:
     this list is only for the first copy.
   - *The programs.* `--programs` is a directory with `admission.wasm` and one
     module for each program in fx's table (`cluster/programs.rs`): `ipam`,
-    `vm-placement` and `images`. fx asks for each with `felixd run`, with the inputs,
+    `vm-placement`, `images` and `tunnel`. It first makes the stream that the
+    machines' `nl-tunnel` writes to for `tunnel`, `inputs.tunnel`, as the drivers'
+    `obs.vm-qemu` is, since nothing else makes it. fx asks for each with `felixd run`, with the inputs,
     settings and views in that table, and waits for admission's answer.
     The first can take ten minutes: a core machine's felixd gets the rights
     that `felixd init` gave its role with the next refresh of its token. A

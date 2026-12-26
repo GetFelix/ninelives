@@ -331,7 +331,7 @@ fn a_log_is_kept_as_the_plugins_events_are() {
         like: "obs.vm-qemu".to_owned(),
     };
     let like = br#"{"tenant_id":"cluster","namespace":"default","stream":"obs.vm-qemu","kind":"Stream","shards":1,"replication_factor":3,"retention":{"max_age_seconds":null,"max_size_bytes":null},"consistency":"Quorum","delivery":"AtLeastOnce","durable":true,"routing":"jump_hash","incarnation":1798269414877056}"#;
-    let request = log_request(&log, like).unwrap();
+    let request = stream_request(&log.stream, &log.like, like).unwrap();
     let request: serde_json::Value = serde_json::from_str(&request).unwrap();
     assert_eq!(
         request,
@@ -346,7 +346,7 @@ fn a_log_is_kept_as_the_plugins_events_are() {
             "durable": true,
         })
     );
-    assert!(log_request(&log, b"no").is_err());
+    assert!(stream_request(&log.stream, &log.like, b"no").is_err());
 
     let token = token_file("log");
     let (port, server) = serve_once(b"HTTP/1.1 404 Not Found\r\n\r\n");

@@ -1390,7 +1390,7 @@ fn cluster_command(c: &cluster::Cluster) -> ExitCode {
                     ..c.control_plane.clone()
                 };
                 let cp = controlplane::Https::new(&conn)?;
-                Ok(Box::new(cp) as Box<dyn controlplane::Features>)
+                Ok(Box::new(cp) as Box<dyn controlplane::Setup>)
             };
             let ended = cluster::init(
                 c,

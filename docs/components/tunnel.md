@@ -4,8 +4,8 @@ Status: design, in review ([#585](https://github.com/GetFelix/ninelives/issues/5
 fills in one paragraph of [volumes-and-networks.md](volumes-and-networks.md#the-tunnel),
 which is accepted. The report, the list and both programs are built:
 [`system/tunnel/`](../../system/tunnel/) and the workload in
-[`system/controllers/tunnel/`](../../system/controllers/tunnel/). They are in no image and no
-cluster yet.
+[`system/controllers/tunnel/`](../../system/controllers/tunnel/). `fx cluster init`
+starts the workload.
 
 ## What it does
 

@@ -426,7 +426,7 @@ namespace, and is restarted, which the init's backoff handles. It never
 passes `--grant-trim` (threat model T28).
 
 It runs for `system` first, where `fx cluster init --programs` also starts the
-programs that place VMs and give out addresses
+programs that place VMs, give out addresses and keep the list of the tunnel's machines
 ([fx](fx.md#fx-cluster)), then for `default`. A storage machine has to be up,
 since the streams are made there, and Felix turns a fleet feature on only with
 a broker that has it.

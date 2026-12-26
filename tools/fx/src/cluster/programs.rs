@@ -36,7 +36,7 @@ pub(crate) struct Program {
 }
 
 /// What a cluster's VMs, volumes, networks and images need.
-pub(crate) const PROGRAMS: [Program; 3] = [
+pub(crate) const PROGRAMS: [Program; 4] = [
     Program {
         id: "ipam",
         inputs: &["wl.admission.out", "wl.vm-placement.out"],
@@ -61,9 +61,24 @@ pub(crate) const PROGRAMS: [Program; 3] = [
         settings: &[],
         views: &["out"],
     },
+    // Which machines are in the tunnel that private networks cross machines
+    // through (tunnel.md).
+    Program {
+        id: "tunnel",
+        inputs: &["inputs.tunnel"],
+        settings: &[("issuer", Setting::Issuer)],
+        views: &["out"],
+    },
 ];
 
 impl Program {
+    /// Its inputs that the machines' own services write. Nothing of felixd's
+    /// makes those, and a program waits for each of its inputs.
+    pub(crate) fn said_by_machines(&self) -> impl Iterator<Item = &'static str> {
+        let inputs = self.inputs.iter().copied();
+        inputs.filter(|input| input.starts_with("inputs."))
+    }
+
     pub(crate) fn file(&self, dir: &Path) -> PathBuf {
         dir.join(format!("{}.wasm", self.id))
     }

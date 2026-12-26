@@ -60,7 +60,7 @@ WORKER = ft.Machine("worker-1", "worker", 31)
 DISK_GIB = 12
 VOLUME_GIB = 4
 WORKER_MIB = 4096
-MODULES = ("admission.wasm", "vm-placement.wasm", "ipam.wasm", "images.wasm")
+MODULES = ("admission.wasm", "vm-placement.wasm", "ipam.wasm", "images.wasm", "tunnel.wasm")
 GRANTS = ("network.create", "network.vlan", "network.attach", "volume.create", "volume.attach",
           "vm.create", "vm.start", "vm.stop")
 # The VLAN: the host is its gateway, and the VM has the first of the pool.

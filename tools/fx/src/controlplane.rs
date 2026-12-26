@@ -223,11 +223,14 @@ pub(crate) trait ControlPlane {
     fn revoke(&mut self, principal: &str) -> Result<Revoked, String>;
 }
 
-/// Felix's fleet features (Felix docs/control-plane.md). Tests use a fake.
-pub(crate) trait Features {
-    /// Turns `feature` on for the whole fleet, for good. One that is on
-    /// already stays on.
+/// What `fx cluster init` does at the control plane itself. Tests use a fake.
+pub(crate) trait Setup {
+    /// Turns the fleet feature `feature` on for the whole fleet, for good
+    /// (Felix docs/control-plane.md). One that is on already stays on.
     fn finalize(&mut self, feature: &str) -> Result<(), String>;
+    /// Makes `stream` in `namespace` as its stream `like` is, if it isn't
+    /// there.
+    fn make_stream(&mut self, namespace: &str, stream: &str, like: &str) -> Result<(), String>;
 }
 
 /// The control plane over HTTPS.
@@ -479,11 +482,15 @@ impl ControlPlane for Https {
     }
 }
 
-impl Features for Https {
+impl Setup for Https {
     fn finalize(&mut self, feature: &str) -> Result<(), String> {
         let path = format!("/v1/fleet/features/{feature}/finalize");
         let (status, answer) = self.request("POST", &path, "")?;
         finalized(feature, status, &answer)
+    }
+
+    fn make_stream(&mut self, namespace: &str, stream: &str, like: &str) -> Result<(), String> {
+        self.make_like(namespace, stream, like)
     }
 }
 
@@ -675,30 +682,30 @@ pub(crate) fn added(status: u16, body: &[u8], right: &str) -> Result<(), String>
     }
 }
 
-/// What makes `log`, from what the control plane says of the stream it is
-/// like: the same shards, replicas and retention.
-fn log_request(log: &DriverLog, like: &[u8]) -> Result<String, String> {
-    let Ok(serde_json::Value::Object(mut stream)) = serde_json::from_slice(like) else {
+/// What makes `stream`, from what the control plane says of `like`: the same
+/// shards, replicas and retention.
+fn stream_request(stream: &str, like: &str, said: &[u8]) -> Result<String, String> {
+    let Ok(serde_json::Value::Object(mut made)) = serde_json::from_slice(said) else {
         return Err(format!(
-            "the control plane's answer about {} doesn't read",
-            log.like
+            "the control plane's answer about {like} doesn't read"
         ));
     };
     // Its own, or the control plane's to say.
     for field in ["tenant_id", "namespace", "routing", "incarnation"] {
-        stream.remove(field);
+        made.remove(field);
     }
-    stream.insert("stream".to_owned(), log.stream.clone().into());
-    Ok(serde_json::Value::Object(stream).to_string())
+    made.insert("stream".to_owned(), stream.into());
+    Ok(serde_json::Value::Object(made).to_string())
 }
 
-impl Grants for Https {
-    fn make_log(&mut self, log: &DriverLog) -> Result<(), String> {
+impl Https {
+    /// Makes `stream` in `namespace` as `like` is, which `felixd init` made.
+    fn make_like(&mut self, namespace: &str, stream: &str, like: &str) -> Result<(), String> {
         let streams = format!(
-            "/v1/tenants/{}/namespaces/{FELIXD_NAMESPACE}/streams",
+            "/v1/tenants/{}/namespaces/{namespace}/streams",
             self.conn.tenant
         );
-        let (status, like) = self.request("GET", &format!("{streams}/{}", log.like), "")?;
+        let (status, said) = self.request("GET", &format!("{streams}/{like}"), "")?;
         let refused = |what: &str, status: u16, answer: &[u8]| {
             let shown = answer.get(..answer.len().min(200)).unwrap_or_default();
             Err(format!("{what} ({status}): {}", escape(shown)))
@@ -707,25 +714,31 @@ impl Grants for Https {
             200 => {}
             404 => {
                 return Err(format!(
-                    "the cluster has no stream {} in {FELIXD_NAMESPACE}, so felixd isn't set up \
-                     there: run fx cluster init first",
-                    log.like
+                    "the cluster has no stream {like} in {namespace}, so felixd isn't set up \
+                     there: run fx cluster init first"
                 ));
             }
-            _ => return refused("the control plane didn't say how", status, &like),
+            _ => return refused("the control plane didn't say how", status, &said),
         }
-        let body = log_request(log, &like)?;
+        let body = stream_request(stream, like, &said)?;
         let (status, answer) = self.request("POST", &streams, &body)?;
         match status {
-            // There already: from a machine of this name, whose driver's epochs
-            // go on from it.
+            // There already.
             200..=299 | 409 => Ok(()),
             _ => refused(
-                &format!("the control plane didn't make {}", log.stream),
+                &format!("the control plane didn't make {stream}"),
                 status,
                 &answer,
             ),
         }
+    }
+}
+
+impl Grants for Https {
+    // One that is there already is from a machine of this name, whose driver's
+    // epochs go on from it.
+    fn make_log(&mut self, log: &DriverLog) -> Result<(), String> {
+        self.make_like(FELIXD_NAMESPACE, &log.stream, &log.like)
     }
 
     fn add_rule(&mut self, rule: &Policy) -> Result<(), String> {

@@ -375,6 +375,9 @@ fn Own() -> Element {
                     if let Some(note) = filled.beyond_fx() {
                         p { class: "muted", {note} }
                     }
+                    p {
+                        "The app does not try the module on this computer: the cluster runs it for the first time, and if it does not accept its settings the program shows as failed, with the reason."
+                    }
                     if let Some(last) = last {
                         Answer { last, place }
                     }
@@ -505,7 +508,7 @@ fn Accepted(
                     let _ = e.set_focus(true).await;
                 },
                 span { class: "strong", "{name} was accepted." }
-                " A machine that can run it takes it next."
+                " A machine that can run it takes it next. Whether it runs is on the program's page."
             }
             dl { class: "kv",
                 dt { "Program" }

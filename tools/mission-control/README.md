@@ -8,8 +8,9 @@ what it shows and promises is [docs/components/mission-control.md](../../docs/co
 The desktop app shows a real cluster on Overview, Programs, Names, Requests, Why,
 the resource tree and the request strip, and starts entries of the workload
 library there and stops a program on Programs. Run also runs a WebAssembly
-module of your own: it checks it, shows the request, and sends it as `fx run`
-does. The web build shows a fixed sample cluster (`src/data.rs`), marked
+module of your own: it checks it without compiling it (the app carries no Wasm
+engine, so the cluster is the first to run it), shows the request, and sends it
+as `fx run` does. The web build shows a fixed sample cluster (`src/data.rs`), marked
 "Sample data" in the top bar of every page, and sends nothing. There, Submit on
 Run and Stop on a program show a request and are switched off.
 

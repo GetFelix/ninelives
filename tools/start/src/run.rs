@@ -1,16 +1,15 @@
-//! Runs a module of one's own, for `fx run` and mission control: it compiles
-//! the module as felixd will, checks what admission would not, and asks once.
+//! Runs a module of one's own, for `fx run` and mission control: it checks
+//! what admission would not, and asks once. The caller checks the module
+//! first, as [`crate::contract`] or with a Wasm engine.
 
 use std::time::Duration;
 
 pub use anyhow::Error;
 use anyhow::{Context, Result, anyhow, bail};
 use felixd_core::admission::Request;
-use felixd_core::guest_names::Given;
 use felixd_core::guest_settings;
 use felixd_core::spec::{self, WorkloadSpec, WorkloadState};
 use felixd_core::{module, names};
-use felixd_runtime::Runtime;
 use ninelives_reader::cluster::Caches;
 use ninelives_reader::error::said;
 use ninelives_reader::path::{self, Space, StreamRef};
@@ -24,8 +23,9 @@ use crate::writes::Intake;
 pub use felixd_core::guest_settings::GuestSettings;
 pub use felixd_core::spec::Limits;
 
-/// The felixd release whose felixd-core and felixd-runtime are linked here,
-/// by its tag (Cargo.toml). A test of fx's checks it against Cargo.lock.
+/// The felixd release whose felixd-core is linked here, and whose
+/// felixd-runtime fx links, by its tag (Cargo.toml). A test of fx's checks it
+/// against Cargo.lock.
 pub const LINKED: &str = "0.2.0-preview.5";
 
 /// Replicas of the workload's output and snapshot streams, as `felixd run`
@@ -56,18 +56,6 @@ pub fn size_problem(bytes: u64) -> Option<String> {
     module::size_problem(bytes, MOST_BYTES).map(|why| why.to_string())
 }
 
-/// Compiles `bytes` as felixd-runtime does before it runs them, and returns
-/// the workload contract version they implement.
-pub fn check(runtime: &Runtime, bytes: &[u8]) -> Result<&'static str> {
-    let compiled = runtime.compile(bytes).map_err(|e| anyhow!("{e}"))?;
-    Ok(compiled.contract())
-}
-
-/// The Wasm host felixd runs modules in.
-pub fn host() -> Result<Runtime> {
-    Runtime::new().map_err(|e| anyhow!("start the Wasm host: {e}"))
-}
-
 /// The record level a module on `contract` needs: a node below it does not
 /// know the contract. No effects are bound here, which 0.4 needs a level for,
 /// and no names are given, without which one from 0.6 on does not run.
@@ -81,28 +69,6 @@ pub fn contract_reads(contract: &str, caller: &Caller) -> Result<u32> {
             caller.name
         ),
     }
-}
-
-/// Makes an instance of `module` on `settings` and `limits`, as each node will
-/// and as felixd's own submit does. One that refuses them would be accepted and
-/// then fail on every node.
-pub fn takes(
-    runtime: &Runtime,
-    module: &Module,
-    limits: Limits,
-    settings: &GuestSettings,
-) -> Result<()> {
-    let Module { hash, bytes } = module;
-    let workload = runtime
-        .load_with(bytes, limits, &Given::from(settings.clone()))
-        .map_err(|e| anyhow!("load module {hash}: {e}"))?;
-    if let Some(failure) = workload.failure() {
-        bail!(
-            "module {hash} fails on what it is given: {}",
-            failure.message
-        );
-    }
-    Ok(())
 }
 
 /// Settings from `name=value` texts, as `fx run --set` reads each.

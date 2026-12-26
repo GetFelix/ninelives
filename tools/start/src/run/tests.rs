@@ -21,7 +21,6 @@ use ninelives_reader::testing::{MemLog, run as on_paused_clock};
 use ninelives_reader::walk::{Page, ReadError};
 
 const COUNTER: &[u8] = include_bytes!("../../../fx/tests/fixtures/components/counter.wasm");
-const FAULTY: &[u8] = include_bytes!("../../../fx/tests/fixtures/components/faulty.wasm");
 const JOIN: &[u8] = include_bytes!("../../../fx/tests/fixtures/components/join.wasm");
 const THRESHOLD: &[u8] = include_bytes!("../../../fx/tests/fixtures/components/threshold.wasm");
 
@@ -43,7 +42,7 @@ fn set(each: &[(&str, &str)]) -> GuestSettings {
 }
 
 fn contract(bytes: &[u8]) -> &'static str {
-    check(&host().unwrap(), bytes).unwrap()
+    crate::contract::read(bytes).unwrap()
 }
 
 const ID: &str = "stats";
@@ -314,7 +313,6 @@ fn unasked(cluster: &Cluster, ask: &Ask, module: &Module) -> String {
 }
 
 fn counter() -> Module {
-    contract(COUNTER);
     Module {
         hash: module::hash(COUNTER),
         bytes: COUNTER.to_vec(),
@@ -782,21 +780,14 @@ fn a_long_or_odd_value_is_cut_and_escaped() {
 }
 
 #[test]
-fn a_module_is_refused_for_its_bytes_its_contract_and_its_settings() {
+fn a_module_felixd_does_not_take_by_length_or_contract_is_refused() {
     assert!(size_problem(MOST_BYTES).is_none());
     assert!(size_problem(MOST_BYTES.saturating_add(1)).is_some());
-    let runtime = host().unwrap();
-    assert!(check(&runtime, b"not wasm").is_err());
-    assert!(check(&runtime, b"\0asm\x01\0\0\0").is_err());
     let why = contract_reads(contract(JOIN), &FX).unwrap_err().to_string();
     assert!(
         why.contains("goes by names, and fx run gives none"),
         "{why}"
     );
-    contract(FAULTY);
-    let crossed = set(&[("above", "10"), ("below", "90")]);
-    assert!(takes(&runtime, &threshold(), Limits::default(), &crossed).is_err());
-    assert!(takes(&runtime, &threshold(), Limits::default(), &set(&[])).is_ok());
 }
 
 #[test]

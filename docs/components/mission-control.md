@@ -320,16 +320,22 @@ it writes, and add the module's settings, one `name=value` a line. Under More
 are how often it saves its state, the fuel for one record and the memory it may
 use, filled with felixd's defaults.
 
-Beside the form, **Can it run?** shows what the check found. The module is
-compiled on your computer by felixd's own Wasm host, which says which workload
-contract it is on and whether it takes settings, and is then started once on the
-settings you typed, as each machine will. A module has no list of the settings
-it knows, so running it on them is how a wrong one is found. After that the app
-looks at the cluster: whether admission runs, whether the streams exist, whether
+Beside the form, **Can it run?** shows what the check found. The app reads the
+module without compiling or running it: that it is a valid component, that it
+imports nothing, which workload contract it is on, and whether that contract
+takes settings. The rule and its words are felixd's, and a test of fx's holds
+the two together. Then the app looks at the cluster: whether admission runs, whether the streams exist, whether
 a program of that name already has other settings, inputs or a module, and, for
 a module that needs a recent felixd, whether the machines have it. Every reason
 is listed at once. The check is repeated when the form changes and every ten
 seconds, and Run stays off until it has passed for exactly what is typed.
+
+The app does not compile the module, unlike `fx run`: a desktop app should not
+carry a Wasm engine, and the cluster checks the module anyway. So the cluster is
+the first to run it. A module has no list of the settings it knows, and one it
+does not accept, like anything else only running it would find, shows as a failed
+program with the reason. The page says this before you press Run, and an accepted
+request does not mean the program runs well.
 
 Under it are the request as it will be sent and the `fx run` command for the
 same. `fx run` has no flag for copies or for the fields under More, so when you
@@ -572,9 +578,8 @@ Everything it shows from the log is rendered as text, never as markup, so a
 record cannot inject a page element. The Why page and the record views show
 payloads as escaped text or hex.
 
-The desktop build compiles the module a person chooses, and starts it once, with
-felixd's Wasm host: no imports, and the fuel and memory limits the program would
-have. That is what `fx run` does on the same computer.
+The desktop build parses the module a person chooses, to read its imports and
+exports. It compiles and runs none of it.
 
 For teams (0016): who a person is comes from the tenant's IdP and what they
 may do from Felix's RBAC and admission's grants, so a compromised or buggy
@@ -617,7 +622,8 @@ not cover yet:
 - Run a module: unit tests in `tools/start` hold the checks, the refusals and
   the shown request to what is published, against a cluster in memory. In the
   desktop build, tests in `src/running.rs` cover a module that is too large, not
-  WebAssembly, on a contract the form can't run, or that refuses its settings,
+  WebAssembly, on a contract the form can't run, or given settings its contract
+  does not take,
   the form becoming the request, and what each refusal leaves behind. Tests in
   `src/run.rs` cover the form, one request at a time and the wording of each
   outcome. The page check opens each state of the form by address

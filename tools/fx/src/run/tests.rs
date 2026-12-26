@@ -1,17 +1,18 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use felixd_core::{module, spec};
+use felixd_runtime::Runtime;
+use ninelives_start::contract;
 
 use super::*;
 use crate::at::tests::{COUNTER, FAULTY, JOIN, THRESHOLD, set};
 
 #[test]
 fn a_module_felixd_would_refuse_is_refused_before_connecting() {
-    let runtime = shared::host().unwrap();
-    assert!(shared::check(&runtime, b"\0asm\x01\0\0\0").is_err());
-    assert!(shared::check(&runtime, b"not wasm").is_err());
+    assert!(check(b"\0asm\x01\0\0\0").is_err());
+    assert!(check(b"not wasm").is_err());
     // A component that imports what felixd does not give.
-    assert!(shared::check(&runtime, COUNTER).is_ok() && shared::check(&runtime, FAULTY).is_ok());
+    assert!(check(COUNTER).is_ok() && check(FAULTY).is_ok());
     let dir = std::env::temp_dir().join(format!("fx-run-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let bad = dir.join("bad.wasm");
@@ -59,4 +60,36 @@ fn a_module_is_run_on_its_settings_before_connecting() {
     );
     // One on a contract from before settings takes none.
     assert!(read_configured(&counter, &set(&[("above", "80")])).is_err());
+}
+
+/// Mission control has no Wasm engine, and reads a module with
+/// `ninelives_start::contract` instead.
+#[test]
+fn the_reader_mission_control_uses_agrees_with_felixds_runtime() {
+    let runtime = Runtime::new().unwrap();
+    let both = |bytes: &[u8]| {
+        let compiled = runtime.compile(bytes).map(|c| c.contract());
+        (
+            compiled.map_err(|why| why.to_string()),
+            contract::read(bytes),
+        )
+    };
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/components");
+    let mut seen = 0;
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|e| e == "wasm") {
+            let (felixd, read) = both(&std::fs::read(&path).unwrap());
+            assert_eq!(read.ok(), felixd.ok(), "{path:?}");
+            seen += 1;
+        }
+    }
+    assert!(seen >= 7, "{seen}");
+    for bytes in [&b"not wasm"[..], b"\0asm\x01\0\0\0"] {
+        let (felixd, read) = both(bytes);
+        assert!(felixd.is_err() && read.is_err(), "{felixd:?} {read:?}");
+    }
+    // An empty component: the same words, too.
+    let (felixd, read) = both(b"\0asm\x0d\0\x01\0");
+    assert_eq!(read, felixd);
 }

@@ -1,7 +1,8 @@
 //! Checks a module of one's own and asks a cluster to run it, as the person
 //! using the app. In the desktop build only. With src/starting.rs, the only
-//! file that names `ninelives-start` (I2). The checks and the request are
-//! `fx run`'s: ninelives-start makes and sends both.
+//! file that names `ninelives-start` (I2). The request and the checks against
+//! the cluster are `fx run`'s. The module is read and not compiled, so the
+//! cluster is the first to run it.
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -11,7 +12,7 @@ use dioxus::prelude::*;
 use ninelives_reader::conn::Conn;
 use ninelives_reader::felix::Felix;
 use ninelives_start::run::{self, Ask, Caller, Limits, Stopped, Submitted, Upload};
-use ninelives_start::{Module, Settled};
+use ninelives_start::{Module, Settled, contract};
 
 use crate::connect;
 use crate::follow::cut;
@@ -62,16 +63,12 @@ struct Fit {
 struct Given {
     bytes: Arc<Vec<u8>>,
     settings: String,
-    fuel: String,
-    memory: String,
 }
 
 fn given(filled: &Filled) -> Option<Given> {
     Some(Given {
         bytes: Arc::clone(&filled.module.as_ref()?.bytes),
         settings: filled.settings.clone(),
-        fuel: filled.fuel.clone(),
-        memory: filled.memory.clone(),
     })
 }
 
@@ -87,7 +84,7 @@ fn limits(filled: &Filled) -> Limits {
     limits
 }
 
-/// Compiles the module and makes an instance of it, as `fx run` does.
+/// Reads the module and holds the settings to its contract.
 fn examine(filled: &Filled) -> Examined {
     let mut lines = Vec::new();
     let fit = fit(filled, &mut lines).map_err(|why| sentence(&why));
@@ -102,23 +99,19 @@ fn fit(filled: &Filled, lines: &mut Vec<String>) -> Result<Fit, String> {
     if let Some(why) = run::size_problem(len) {
         return Err(why);
     }
-    let said = |why: ninelives_start::run::Error| format!("{why:#}");
-    let runtime = run::host().map_err(said)?;
-    let contract = run::check(&runtime, &file.bytes)
-        .map_err(|why| format!("this is not a module felixd runs: {why:#}"))?;
+    let contract = contract::read(&file.bytes)
+        .map_err(|why| format!("this is not a module felixd runs: {why}"))?;
     lines.push(format!("Workload contract {contract}."));
-    let reads = run::contract_reads(contract, &CALLER).map_err(said)?;
-    let takes = reads > 0;
-    lines.push(if takes {
-        "It takes settings, and was run on the ones given.".to_string()
+    let reads = run::contract_reads(contract, &CALLER).map_err(|why| format!("{why:#}"))?;
+    lines.push(if contract::takes_settings(contract) {
+        "It takes settings.".to_string()
     } else {
         "It takes no settings.".to_string()
     });
     let settings = run::settings(filled.set_lines())?;
-    let module = Module::new(file.bytes.to_vec());
-    run::takes(&runtime, &module, limits(filled), &settings).map_err(said)?;
+    contract::check_settings(contract, &settings)?;
     Ok(Fit {
-        module: Arc::new(module),
+        module: Arc::new(Module::new(file.bytes.to_vec())),
         reads,
         settings,
     })
@@ -140,13 +133,6 @@ fn ask_of(filled: &Filled, fit: &Fit) -> Result<Ask, String> {
     ask.snapshot_every = snapshot;
     ask.copies = copies;
     Ok(ask)
-}
-
-/// [`examine`] off the thread that draws: compiling takes a while.
-async fn examined(filled: Filled) -> Result<Examined, String> {
-    tokio::task::spawn_blocking(move || examine(&filled))
-        .await
-        .map_err(|why| sentence(&format!("the module could not be checked: {why}")))
 }
 
 /// What is kept between looks.
@@ -186,13 +172,11 @@ async fn once(conn: &Conn, kept: &Kept, filled: Filled) -> Look {
     let last = kept.module.borrow().clone();
     let examined = match last.filter(|(of, _)| *of == key) {
         Some((_, examined)) => examined,
-        None => match examined(filled.clone()).await {
-            Ok(examined) => {
-                kept.module.replace(Some((key, examined.clone())));
-                examined
-            }
-            Err(why) => return Look::Failed(why),
-        },
+        None => {
+            let examined = examine(&filled);
+            kept.module.replace(Some((key, examined.clone())));
+            examined
+        }
     };
     found.module = examined.lines;
     let fit = match examined.fit {
@@ -251,7 +235,7 @@ pub(crate) async fn send(on: connect::Form, filled: Filled) -> Sent {
     let Ok(conn) = crate::live::conn(&on) else {
         return kept("The connection's settings are not complete.".to_string());
     };
-    let fit = match examined(filled.clone()).await.and_then(|e| e.fit) {
+    let fit = match examine(&filled).fit {
         Ok(fit) => fit,
         Err(why) => return kept(why),
     };
@@ -326,6 +310,7 @@ mod tests {
     use crate::run::Module as File;
 
     const JOIN: &[u8] = include_bytes!("../../fx/tests/fixtures/components/join.wasm");
+    const COUNTER: &[u8] = include_bytes!("../../fx/tests/fixtures/components/counter.wasm");
     const THRESHOLD: &[u8] = include_bytes!("../../fx/tests/fixtures/components/threshold.wasm");
 
     fn filled(bytes: &[u8]) -> Filled {
@@ -360,10 +345,16 @@ mod tests {
     }
 
     #[test]
-    fn a_module_is_run_on_the_settings_typed() {
+    fn settings_are_held_to_the_contract_and_not_run() {
         let mut threshold = filled(THRESHOLD);
+        // The module would refuse these together. Only running it says so.
         threshold.settings = "above=10\nbelow=90".to_string();
-        assert!(refused(&threshold).contains("every reading is an alert"));
+        assert!(examine(&threshold).fit.is_ok());
+        threshold.settings = "above".to_string();
+        assert!(!refused(&threshold).is_empty());
+        let mut counter = filled(COUNTER);
+        counter.settings = "above=80".to_string();
+        assert!(refused(&counter).contains("takes none"));
         threshold.settings = "above=80".to_string();
         let examined = examine(&threshold);
         assert!(

@@ -359,7 +359,9 @@ impl Sent {
             Sent::Accepted { .. } => (
                 true,
                 format!("{name} was accepted."),
-                "A machine that can run it takes it next.".to_string(),
+                "A machine that can run it takes it next. Whether it runs is on the program's \
+                 page."
+                    .to_string(),
             ),
             Sent::Refused { reason, detail, .. } => (
                 false,

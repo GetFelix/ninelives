@@ -6,6 +6,7 @@
 //!   for a workload that is no entry.
 //! - [`stop()`](stop::stop): stops a workload.
 //! - [`run`](mod@run): runs a module of one's own, as `fx run`.
+//! - [`contract`]: what such a module says of itself, read without compiling it.
 //! - [`library`]: the entries of the cluster's own library.
 //! - [`ask()`]: one request on `sys.intake`, and what admission answered.
 //! - [`writes`]: the two things this crate can write, and nothing else (I13
@@ -18,6 +19,7 @@
 #![deny(unsafe_code)]
 
 mod ask;
+pub mod contract;
 pub mod library;
 mod ready;
 pub mod run;

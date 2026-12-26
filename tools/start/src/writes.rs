@@ -211,6 +211,7 @@ mod tests {
             seen,
             [
                 "ask.rs",
+                "contract.rs",
                 "lib.rs",
                 "library.rs",
                 "ready.rs",

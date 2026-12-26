@@ -16,7 +16,8 @@ thing and give the same reasons.
 | `Start::never(module)`, `Start::problems()` | What is wrong with the entry or with what was filled in. Needs no cluster |
 | `ready(log, start, module)` | Whether the cluster could start it now, and everything that is missing. Writes nothing, so a page may ask as often as it likes |
 | `start(log, intake, start, module, wait)` | Checks both again, asks once, and waits for admission's decision and the spec record |
-| `run::look(log, ask, module, caller)`, `run::run(log, intake, ask, module, caller, upload)` | A module of one's own, as `fx run`: every reason it would be refused, writing nothing; then the checks again, the upload and one request. `run::check` and `run::takes` compile it and start it on its settings |
+| `run::look(log, ask, module, caller)`, `run::run(log, intake, ask, module, caller, upload)` | A module of one's own, as `fx run`: every reason it would be refused, writing nothing; then the checks again, the upload and one request. The caller checks the module first |
+| `contract::read(bytes)`, `contract::check_settings(contract, settings)` | A module's workload contract, read without compiling it, or why felixd would not load it |
 | `ask(log, intake, module, request, wait, as_asked)` | One request on `sys.intake` and its answer, for a caller that makes its own request |
 
 A `Reason` is a word for programs (`Reason::word`) and a sentence for people
@@ -40,9 +41,9 @@ the machines when the person may not list them; a start goes ahead with those.
   Wasm engine what to run it with, and `start_checked` gives it the cluster's
   copy of the module before anything is asked, as `fx library start` uses both.
 
-`run` compiles with felixd-runtime, so whoever links this crate carries a Wasm
-engine. A library entry's start does not use it: a caller that uploads one
-compiles it first. Changing something that was started is not built.
+Not here: compiling a module. That takes a Wasm engine, which a desktop app
+should not carry, so a caller that uploads one compiles it first. Changing or
+stopping something that was started is not built.
 
 What it returns came from the log and may be hostile. A program escapes it
 before showing it.

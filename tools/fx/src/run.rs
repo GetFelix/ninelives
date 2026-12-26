@@ -7,13 +7,16 @@
 //! reads the rest (I13).
 
 use anyhow::{Context, Result};
+use felixd_core::guest_names::Given;
 use felixd_core::guest_settings::GuestSettings;
 use felixd_core::spec;
+use felixd_runtime::Runtime;
 use ninelives_reader::cluster::Caches;
 use ninelives_reader::walk::Log;
 use ninelives_start::run::{self as shared, Caller, Upload};
 use ninelives_start::writes::Intake;
 
+use crate::at;
 use crate::render::escape;
 
 pub(crate) use ninelives_start::run::{Ask, REPLICATION_FACTOR, Stopped, Submitted};
@@ -32,13 +35,17 @@ pub(crate) fn read_module(path: &str) -> Result<Module> {
     read(path).map(|(module, _)| module)
 }
 
-/// As [`read_module`], for `fx run`: runs the module on `settings` too. Gives
-/// the record level a node needs for the module's contract as well.
+/// As [`read_module`], for `fx run`: runs the module on `settings` too, as
+/// each node will and as felixd's own submit does. One that refuses them would
+/// be accepted and then fail on every node. Gives the record level a node
+/// needs for the module's contract as well.
 pub(crate) fn read_configured(path: &str, settings: &GuestSettings) -> Result<(Module, u32)> {
     let (module, contract) = read(path)?;
     let reads = shared::contract_reads(contract, &CALLER).with_context(|| path.to_owned())?;
-    let runtime = shared::host()?;
-    shared::takes(&runtime, &module, spec::Limits::default(), settings)
+    let runtime = Runtime::new().map_err(|e| anyhow::anyhow!("start the Wasm host: {e}"))?;
+    let Module { hash, bytes } = &module;
+    let given = Given::from(settings.clone());
+    at::instance(&runtime, hash, bytes, spec::Limits::default(), &given)
         .map_err(|why| anyhow::anyhow!("{path}: {}", escape(format!("{why:#}").as_bytes())))?;
     Ok((module, reads))
 }
@@ -52,9 +59,16 @@ fn read(path: &str) -> Result<(Module, &'static str)> {
         anyhow::bail!("{path}: {why}");
     }
     let bytes = std::fs::read(path).with_context(|| format!("read {path}"))?;
-    let contract = shared::check(&shared::host()?, &bytes)
-        .with_context(|| format!("{path} is not a module felixd runs"))?;
+    let contract = check(&bytes).with_context(|| format!("{path} is not a module felixd runs"))?;
     Ok((Module::new(bytes), contract))
+}
+
+/// Compiles `bytes` as felixd-runtime does before it runs them, and returns
+/// the workload contract version they implement.
+pub(crate) fn check(bytes: &[u8]) -> Result<&'static str> {
+    let runtime = Runtime::new().map_err(|e| anyhow::anyhow!("start the Wasm host: {e}"))?;
+    let compiled = runtime.compile(bytes).map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok(compiled.contract())
 }
 
 /// Asks admission to run `module` as `ask.id`, and waits for it to settle.

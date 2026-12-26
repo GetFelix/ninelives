@@ -25,6 +25,7 @@ def main() -> int:
     kernel = ic.load_toml(ic.ROOT / "kernel" / "VERSION")
     tools = ic.load_toml(ic.IMAGES / "tools.toml")
     rust = ic.arch_section(tools["rust"], ic.target_arch())
+    profile = ic.target_profile()
     inv = {
         "commit": args.commit,
         "source_date_epoch": args.source_date_epoch,
@@ -37,7 +38,11 @@ def main() -> int:
             "url": kernel["url"],
             "image_sha256": ic.sha256_file(args.kernel_dir / ic.load_toml(ic.target_path())["kernel_file"]),
             "config_sha256": ic.sha256_file(args.kernel_dir / ".config"),
+            # The kernel profile it was built with (kernel/profiles/), if any.
+            **({"profile": profile["kernel"]} if profile["kernel"] is not None else {}),
         },
+        # The deployment profile (images/profiles/); the base image has none.
+        **({"profile": profile["profile"]} if profile["profile"] != "base" else {}),
         "init": {"sha256": ic.sha256_file(args.init)},
         **({"issuer": {"sha256": ic.sha256_file(args.issuer)}} if args.issuer is not None else {}),
         "join": {name: {"sha256": ic.sha256_file(args.join / name)} for name in ic.JOIN_BINS},

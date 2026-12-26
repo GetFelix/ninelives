@@ -530,7 +530,8 @@ impl Placement {
     }
 
     /// storage-local on `host` has no file for the volume `id` any more, or never
-    /// got all of it. The app's copy is one thing, so the rest goes too.
+    /// got all of it. The app's copy is one thing, so the rest goes too while it is
+    /// a try.
     pub(super) fn ended(&mut self, step: &mut Step, host: &str, id: &str) {
         let vm = match self.files.get(id) {
             Some(Whose::Vars(vm)) => Some(vm),
@@ -544,9 +545,18 @@ impl Placement {
             return;
         };
         let copy = self.copies.get(&of.name).filter(|c| c.id == of.id);
-        if copy.is_some_and(|c| matches!(c.stage, Stage::Made | Stage::Kept)) {
-            let name = of.name.clone();
-            self.end(&name, step);
+        match copy.map(|c| c.stage) {
+            Some(Stage::Made) => {
+                let name = of.name.clone();
+                self.end(&name, step);
+            }
+            // Somebody has kept it, and one machine's word takes nothing of
+            // theirs away: it is a volume that isn't there.
+            Some(Stage::Kept) => {
+                let why = "its machine ended it before it was kept".to_owned();
+                self.reported(step, host, id, Some((0, None)), Some(why));
+            }
+            _ => {}
         }
     }
 

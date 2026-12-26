@@ -336,6 +336,7 @@ impl Controller {
                     released.push(key.clone());
                     (key, None)
                 }
+                Outcome::Vacant { vm, nic } => (lease_key(&vm, nic), None),
             };
             // What a NIC gets in the step that takes its old lease is all that
             // the view needs.

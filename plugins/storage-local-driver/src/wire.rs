@@ -147,7 +147,7 @@ pub fn state(seen: &Observed) -> &'static str {
 
 /// A volume's status for its observed entry (storage-local.md): what it
 /// is, its length, its owner, the epoch it is attached at, and the machine.
-/// `absent` and `deleted` are both gone to the placement controller. A volume of
+/// Only `deleted` is gone to the placement controller. A volume of
 /// a try names its copy, and may be `ended`, emptied for the room, or `unmade`.
 pub fn status(seen: &Observed, host: &str) -> serde_json::Value {
     match &seen.record {

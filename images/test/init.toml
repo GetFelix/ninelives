@@ -115,8 +115,9 @@ kind = "long-running"
 exec = ["/usr/lib/ninelives/init", "probe", "deaf"]
 uid = 1902
 gid = 1902
-# In probe-fs's group too: its launcher sets it, the launcher's read-back
-# and the inspector find exactly it, and no other service has any.
+# In the group of probe-fs's run_dir too: its launcher sets it, the
+# launcher's read-back and the inspector find exactly it, and no other
+# service has any.
 groups = [1903]
 seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
 landlock = { read = ["/usr"], execute = ["/usr"] }
@@ -137,6 +138,8 @@ exec = ["/usr/lib/ninelives/init", "probe", "fs"]
 uid = 1903
 gid = 1903
 state_dir = "probe-fs"
+# A directory in /run with its own group, which probe-deaf is in.
+run_dir = { mode = 0o750, gid = 1903 }
 quota = "16M"
 seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
 landlock = { read = ["/usr", "/var/lib/ninelives/probe-fs"], execute = ["/usr", "/var/lib/ninelives/probe-fs"], write = ["/usr/lib/ninelives", "/var/lib/ninelives/probe-fs"] }

@@ -63,17 +63,27 @@ fn a_vm_and_a_volume_from_their_events() {
         let why = why.unwrap();
         assert!(why.starts_with("no room") && why.len() == MAX_WHY, "{why}");
     }
-    // `lost` was made there, and there is no file of it any more.
-    for state in ["deleted", "absent", "lost"] {
-        let gone = event(&bytes(
+    let input_of = |state: &str| {
+        let bytes = bytes(
             "storage-local.volume.v1a-d0",
             2,
             json!({"state": state, "hosts": ["pve-2"]}),
-        ))
-        .unwrap();
+        );
+        input(&event(&bytes).unwrap())
+    };
+    assert!(matches!(
+        input_of("deleted"),
+        Some(Input::Volume { length: None, .. })
+    ));
+    // Not there, and its delete hasn't been taken: too short for any VM.
+    for state in ["absent", "lost"] {
         assert!(matches!(
-            input(&gone),
-            Some(Input::Volume { length: None, why, .. }) if why.is_some() == (state == "lost")
+            input_of(state),
+            Some(Input::Volume {
+                length: Some(0),
+                why,
+                ..
+            }) if why.is_some() == (state == "lost")
         ));
     }
     assert_eq!(

@@ -663,3 +663,77 @@ fn a_fleet_feature_is_turned_on_by_its_name() {
     let error = cp.finalize("publisher_principal").unwrap_err();
     assert!(error.contains("409: no broker is serving"), "{error}");
 }
+
+#[test]
+fn a_rule_is_removed_by_one_delete_naming_it_whole() {
+    let (port, server) = serve_once(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+    let token = token_file("delete");
+    let mut cp = Https::new(&conn(port, &token)).unwrap();
+    let rule = Policy {
+        subject: "role:web".to_owned(),
+        object: "stream:cluster/system.sys/ask.vm.create=web-.*".to_owned(),
+        action: "stream.publish".to_owned(),
+    };
+    assert_eq!(Rbac::remove(&mut cp, &rule), Ok(()));
+    let request = String::from_utf8(server.join().unwrap()).unwrap();
+    assert!(request.starts_with("DELETE /v1/tenants/cluster/rbac/policies HTTP/1.1\r\n"));
+    assert!(request.contains("\r\nAuthorization: Bearer operator-token\r\n"));
+    assert!(request.ends_with(
+        "\r\n\r\n{\"action\":\"stream.publish\",\"object\":\"stream:cluster/system.sys/ask.vm.create=web-.*\",\"subject\":\"role:web\"}"
+    ));
+}
+
+#[test]
+fn the_rules_are_read_whole_with_no_page() {
+    let (port, server) = serve_once(
+        b"HTTP/1.1 200 OK\r\nContent-Length: 69\r\nConnection: close\r\n\r\n[{\"subject\":\"role:a\",\"object\":\"tenant:cluster\",\"action\":\"rbac.view\"}]",
+    );
+    let token = token_file("list");
+    let mut cp = Https::new(&conn(port, &token)).unwrap();
+    assert_eq!(
+        Rbac::rules(&mut cp),
+        Ok(vec![Policy {
+            subject: "role:a".to_owned(),
+            object: "tenant:cluster".to_owned(),
+            action: "rbac.view".to_owned(),
+        }])
+    );
+    let request = String::from_utf8(server.join().unwrap()).unwrap();
+    assert!(request.starts_with("GET /v1/tenants/cluster/rbac/policies HTTP/1.1\r\n"));
+}
+
+#[test]
+fn rbac_answers_say_who_may_change_rules() {
+    assert_eq!(rbac_answer(204, b"", "add a rule"), Ok(Vec::new()));
+    assert_eq!(rbac_answer(200, b"[]", "list"), Ok(b"[]".to_vec()));
+    let refused = rbac_answer(403, b"insufficient scope", "add a rule").unwrap_err();
+    assert!(refused.contains("only an operator may"));
+    assert!(refused.contains("fx cluster token --audience controlplane"));
+    assert!(
+        rbac_answer(401, b"", "add a rule")
+            .unwrap_err()
+            .contains("ran out")
+    );
+    assert!(
+        rbac_answer(404, b"", "remove a rule")
+            .unwrap_err()
+            .contains("no such rule")
+    );
+    let odd = rbac_answer(500, b"bad\x1b[2J", "add a rule").unwrap_err();
+    assert!(odd.contains("500") && !odd.contains('\u{1b}'));
+}
+
+#[test]
+fn listings_are_read_or_refused_whole() {
+    assert_eq!(
+        groupings_of(br#"[{"user":"abc","role":"role:web"}]"#),
+        Ok(vec![Grouping {
+            user: "abc".to_owned(),
+            role: "role:web".to_owned(),
+        }])
+    );
+    assert!(groupings_of(br#"[{"user":"abc"}]"#).is_err());
+    assert!(rules_of(br#"{"items":[]}"#).is_err());
+    assert!(rules_of(br#"[{"subject":"a","object":"b"}]"#).is_err());
+    assert_eq!(rules_of(b"[]"), Ok(Vec::new()));
+}

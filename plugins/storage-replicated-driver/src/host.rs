@@ -17,14 +17,14 @@ impl<C: Copies + 'static, A: Asks + 'static> HostPlugin for CopiesPlugin<C, A> {
         wire::PLUGIN
     }
 
-    /// The fields volume-copies places by: the quota's bytes, the machine's
+    /// The fields volume-copies places by: the bytes for copies, the machine's
     /// labels, and the plugin; and where the keeper takes sessions.
     async fn has(&self) -> Result<Has> {
         let mut has = Has::new();
-        has.insert("room_bytes".to_owned(), self.copies.room().into());
+        has.insert("room_bytes".to_owned(), self.copies.room()?.into());
         has.insert("labels".to_owned(), self.labels.clone().into());
         has.insert("plugins".to_owned(), vec![wire::PLUGIN].into());
-        if let Some(peer) = self.peer {
+        if let Some(peer) = self.peer.now().await? {
             has.insert("peer".to_owned(), peer.to_string().into());
         }
         Ok(has)
@@ -33,8 +33,13 @@ impl<C: Copies + 'static, A: Asks + 'static> HostPlugin for CopiesPlugin<C, A> {
     fn list(&self, value: &[u8]) -> Result<BTreeSet<String>> {
         Ok(wire::host_volumes(value)?
             .iter()
-            .map(|v| wire::volume_key(v))
+            .map(|v| wire::copy_key(v, &self.host))
             .collect())
+    }
+
+    /// Both machines of a volume follow its one entry.
+    fn desired_key<'a>(&self, key: &'a str) -> &'a str {
+        wire::entry_key(key)
     }
 
     async fn on_host(&self, _key: &str) -> Result<OnHost> {

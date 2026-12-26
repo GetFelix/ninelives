@@ -13,7 +13,8 @@ use serde_json::json;
 
 /// The plugin, whose claims, list and resources this service holds.
 pub const PLUGIN: &str = "storage-replicated";
-/// The key of a volume's entry: `storage-replicated.volume.<volume>`.
+/// The key of a volume's entry: `storage-replicated.volume.<volume>`. A
+/// machine's copy of it is a resource of its own ([`copy_key`]).
 pub const VOLUME: &str = "storage-replicated.volume.";
 /// The resource of a request about a volume.
 pub const ASK: &str = "storage-replicated.ask.";
@@ -68,16 +69,32 @@ pub fn entry(value: &[u8]) -> Result<Read> {
     })
 }
 
-pub fn volume_key(volume: &str) -> String {
-    format!("{VOLUME}{volume}")
+/// The resource that is `host`'s copy of `volume`:
+/// `storage-replicated.volume.<volume>.<host>`. The key names the machine
+/// because its claim does: two machines keep a volume at once, and a claim on
+/// the volume alone would let only one of them follow it. A volume's id has
+/// no dot, and a machine's name may.
+pub fn copy_key(volume: &str, host: &str) -> String {
+    format!("{VOLUME}{volume}.{host}")
 }
 
-/// The volume a resource key is of.
+fn split(resource: &str) -> Option<(&str, &str)> {
+    let (volume, host) = resource.strip_prefix(VOLUME)?.split_once('.')?;
+    (!volume.is_empty() && !host.is_empty()).then_some((volume, host))
+}
+
+/// The volume whose copy a resource key is of.
 pub fn volume(resource: &str) -> Result<&str> {
-    resource
-        .strip_prefix(VOLUME)
-        .filter(|v| !v.is_empty())
-        .with_context(|| format!("{resource} is not a volume's"))
+    split(resource)
+        .map(|(volume, _)| volume)
+        .with_context(|| format!("{resource} is not a volume's copy"))
+}
+
+/// The key of the entry a copy follows, volume-copies' for the volume.
+pub fn entry_key(resource: &str) -> &str {
+    split(resource)
+        .and_then(|(_, host)| resource.strip_suffix(host)?.strip_suffix('.'))
+        .unwrap_or(resource)
 }
 
 /// A request about `volume`, as an event on the plugin's stream from this

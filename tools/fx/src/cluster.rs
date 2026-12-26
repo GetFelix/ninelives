@@ -374,7 +374,7 @@ pub(crate) fn init_args(
     copiers: &[String],
 ) -> Vec<OsString> {
     let mut args = connected("init", c, init, tokens);
-    for plugin in crate::controlplane::DRIVERS {
+    for plugin in crate::controlplane::driver_plugins() {
         args.extend(["--grant-driver".into(), plugin.into()]);
     }
     for copier in copiers {
@@ -456,7 +456,9 @@ pub(crate) fn preview(c: &Cluster, init: &Init) -> Result<String, String> {
         shown(&init.felixd),
         escape(init.namespace.as_bytes()),
         shown(&init.admission),
-        crate::controlplane::DRIVERS.join(" and "),
+        crate::controlplane::driver_plugins()
+            .collect::<Vec<_>>()
+            .join(", "),
     );
     if init.namespace == SYSTEM {
         let _ = writeln!(

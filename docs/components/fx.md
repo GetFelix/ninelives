@@ -1305,11 +1305,13 @@ Decided:
   `rbac.policy.manage` and `rbac.assignment.manage` over a scope holding
   the node, which the seed gives the operator role over `cluster:*`
   ([formation](formation.md#a-storage-machine-joined-after-formation)).
-- **A worker token's grant.** The same, for the two drivers a worker may run:
+- **A worker token's grant.** The same, for the drivers a worker may run:
   `cache.read` and `cache.write` over the claim on that machine, `<id>.<plugin>`
   in felixd's `driver-hosts` and `driver-host-epochs`, for
-  `role:<plugin>-node-<id>`, and that role's grouping for
-  `group:<iss>#<plugin>-node-<id>`. felixd takes a driver's word for the machine
+  `role:<service>-node-<id>`, and that role's grouping for
+  `group:<iss>#<service>-node-<id>`. The services are `vm-qemu`, `storage-local` and
+  `storage-replicated`, each the driver of the plugin of its name, and `storage-local` of
+  `vm-backup` too. felixd takes a driver's word for the machine
   whose claim it holds, so this is what keeps one machine from speaking for
   another. And for `nl-vm-console`, in the same way, the streams of its own VMs'
   consoles in `system-consoles`: `stream.subscribe` over `plg.vm.console.<id>.*.in`,
@@ -1394,8 +1396,8 @@ Decided:
   and felixd starts with an empty environment, so no `FELIX_*` variable of
   the person's changes where it connects or what it trusts. Tokens go as
   files, never on the command line. Of the grant flags only
-  `--grant-driver` is passed, for vm-qemu and storage-local, whose drivers run on
-  every worker with VMs: never `--grant-trim` (threat model T28), and not `--grant-wide-publish`, which
+  `--grant-driver` is passed, for vm-qemu, storage-local, vm-backup and
+  storage-replicated, whose drivers run on every worker with VMs: never `--grant-trim` (threat model T28), and not `--grant-wide-publish`, which
   waits on the lease key (threat model, worker). Its exit is fx's: 0, or
   exit 1 naming felixd's status.
 - **Which felixd and admission.** The operator gives both files, whose whole

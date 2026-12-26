@@ -22,6 +22,10 @@ calls = ["openat", "open", "close", "statx", "newfstatat", "fstat", "lseek", "pr
          "utimensat", "readlink", "readlinkat"]
 
 [[allow]]
+why = "Its own uid, which it gives the disk relay with each open: the relay takes a disk's connection from no other (storage-replicated.md)"
+calls = ["getuid"]
+
+[[allow]]
 why = "A VM's seed and description, handed to QEMU as files"
 calls = ["memfd_create"]
 

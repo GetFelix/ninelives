@@ -1,6 +1,7 @@
 //! The store: one state directory, locked by one process, holding each
 //! volume's file and record.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Read as _, Write as _};
@@ -66,6 +67,15 @@ pub enum Action {
         volume: VolumeId,
         snapshot: VolumeId,
     },
+    /// Make the volume from the file a restore filled ([`Store::restore_target`]),
+    /// for the VM `owner`, or for none yet: one disk of a backup (vm-backup.md, "Restore"),
+    /// written and checked outside the store. Without that file at this
+    /// length it is refused, and nothing is made. Repeating it as
+    /// [`Action::Create`] would is not an error.
+    CreateRestored {
+        length: u64,
+        owner: Option<VolumeId>,
+    },
     /// Grow the volume to this length. Growing to its length is not an
     /// error; shrinking is, since the guest's filesystem may use the end.
     Grow { length: u64 },
@@ -115,6 +125,8 @@ enum Of<'a> {
     Image(&'a ImageId, &'a VolumeId),
     /// The volume's snapshot of this name.
     Snapshot(&'a VolumeId, &'a VolumeId),
+    /// The file a restore wrote.
+    Restored,
 }
 
 /// One driver step (0013): the volume, the fence epoch the driver's lease
@@ -263,7 +275,8 @@ pub struct Facts {
     /// Bytes the store may promise to volumes.
     pub capacity: u64,
     /// Bytes promised: the sum of live volumes' and their snapshots'
-    /// lengths. A try's volumes are promised none (0035).
+    /// lengths, and of those a restore is writing. A try's volumes are promised
+    /// none (0035).
     pub allocated: u64,
     /// Bytes the volumes' files take on disk, which thin volumes keep below
     /// `allocated`.
@@ -322,6 +335,9 @@ pub struct Store {
     any_try: bool,
     /// When the last look was that failed in nothing.
     looked: Option<Instant>,
+    /// The volumes a restore is writing, with their lengths: promised as a
+    /// volume's is, since the restore takes the blocks before there is one.
+    restoring: BTreeMap<VolumeId, u64>,
 }
 
 const DIR_FLAGS: OFlags = OFlags::RDONLY
@@ -342,6 +358,12 @@ fn temp_name(id: &VolumeId) -> String {
 /// A volume's file while a create fills it, before its record.
 fn new_name(id: &VolumeId) -> String {
     format!(".{id}.new")
+}
+
+/// A file a restore is writing, before it is a volume: outside the store's
+/// sight, and gone at the next start if it was never made one.
+fn restore_name(id: &VolumeId) -> String {
+    format!(".{id}.restore")
 }
 
 /// `<volume>@<snapshot>.raw`: `@` is in no id, so the name splits one way.
@@ -431,7 +453,7 @@ impl Store {
         let state = open_dir(&root, "state")?;
         let images = Images::open_dir(&root, image_limit)?;
         fsync(&root)?;
-        let store = Self {
+        let mut store = Self {
             _lock: root,
             volumes,
             snapshots,
@@ -441,6 +463,7 @@ impl Store {
             beside: None,
             low: Vec::new(),
             any_try: true,
+            restoring: BTreeMap::new(),
             looked: None,
         };
         store.finish_creates()?;
@@ -451,8 +474,17 @@ impl Store {
     /// written gets its name; one without a record was promised to nobody and
     /// goes. One volume that can't be finished doesn't hold up the others: it
     /// stays without a file, and is reported so.
-    fn finish_creates(&self) -> Result<(), StepError> {
+    fn finish_creates(&mut self) -> Result<(), StepError> {
         for name in Self::names(&self.volumes)? {
+            // A restore that stopped with this program: begun again whole.
+            if let Some(id) = name
+                .strip_prefix('.')
+                .and_then(|n| n.strip_suffix(".restore"))
+                .and_then(|n| VolumeId::new(n).ok())
+            {
+                let _ = self.abandon_restore(&id);
+                continue;
+            }
             let Some(id) = name
                 .strip_prefix('.')
                 .and_then(|n| n.strip_suffix(".new"))
@@ -555,6 +587,9 @@ impl Store {
                 let of = Of::Snapshot(volume, snapshot);
                 self.create(step, record, *length, owner.as_ref(), of)
             }
+            Action::CreateRestored { length, owner } => {
+                self.create(step, record, *length, owner.as_ref(), Of::Restored)
+            }
             Action::Grow { length } => self.grow(step, record, *length),
             Action::Delete => self.delete(step, record),
             Action::Snapshot { name } => self.snapshot(step, record, name),
@@ -614,10 +649,15 @@ impl Store {
         if self.file_length(&step.volume)?.is_some() {
             return Err(StepError::Unrecorded);
         }
-        self.check_room(length)?;
+        // A restore was promised its room when it began.
+        let promised = match of {
+            Of::Restored => self.restoring.get(&step.volume).copied().unwrap_or(0),
+            _ => 0,
+        };
+        self.check_room(length.saturating_sub(promised))?;
         // Its source first, so a create that is refused for it leaves no file.
         let source = match of {
-            Of::Nothing => None,
+            Of::Nothing | Of::Restored => None,
             Of::Image(id, namespace) => Some(self.images.open(namespace, id)?),
             Of::Snapshot(volume, name) => {
                 let of = self.read_record(volume)?;
@@ -632,7 +672,11 @@ impl Store {
         // own name, so a file under that name always had a record, and one that
         // has none now is never taken for a create's leftover.
         self.remove_new(&step.volume)?;
-        let filled = self.fill(&step.volume, source, length);
+        let filled = if matches!(of, Of::Restored) {
+            self.take_restored(&step.volume, length)
+        } else {
+            self.fill(&step.volume, source, length)
+        };
         if let Err(e) = filled {
             // A copy that stops, on a full disk say, gives its room back.
             self.remove_new(&step.volume)?;
@@ -655,6 +699,81 @@ impl Store {
         let outcome = self.commit(step, Some(fresh), length, false)?;
         self.name_new(&step.volume)?;
         Ok(outcome)
+    }
+
+    /// A new file for a restore to write one disk of a backup into, `length`
+    /// long and empty, in place of one an earlier try left. The volume must
+    /// not exist, and there must be room for it now; the step that makes it
+    /// ([`Action::CreateRestored`]) looks again. The store is not needed while
+    /// the restore writes.
+    pub fn restore_target(&mut self, id: &VolumeId, length: u64) -> Result<OwnedFd, StepError> {
+        self.check_length(length)?;
+        if let Some(r) = self.read_record(id)? {
+            return Err(if r.deleted {
+                StepError::Deleted
+            } else {
+                StepError::Exists { length: r.length }
+            });
+        }
+        if self.file_length(id)?.is_some() {
+            return Err(StepError::Unrecorded);
+        }
+        self.abandon_restore(id)?;
+        self.check_room(length)?;
+        let fd = openat(
+            &self.volumes,
+            restore_name(id),
+            OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            PRIVATE,
+        )?;
+        self.restoring.insert(id.clone(), length);
+        ftruncate(&fd, length)?;
+        Ok(fd)
+    }
+
+    /// Removes what a restore left that never became a volume.
+    pub fn abandon_restore(&mut self, id: &VolumeId) -> Result<(), StepError> {
+        match unlinkat(&self.volumes, restore_name(id), AtFlags::empty()) {
+            Ok(()) => fsync(&self.volumes)?,
+            Err(Errno::NOENT) => {}
+            Err(e) => return Err(e.into()),
+        }
+        self.restoring.remove(id);
+        Ok(())
+    }
+
+    /// Moves a restore's file, flushed and `length` long, to where a create
+    /// fills its file.
+    fn take_restored(&mut self, id: &VolumeId, length: u64) -> Result<(), StepError> {
+        let fd = match openat(
+            &self.volumes,
+            restore_name(id),
+            OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) => {
+                return Err(StepError::Mismatch(format!("{id}: no restored file")));
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let have = regular_length(&fd).map_err(|e| StepError::Mismatch(e.to_string()))?;
+        if have != length {
+            return Err(StepError::Mismatch(format!(
+                "{id}: restored file is {have} bytes, not {length}"
+            )));
+        }
+        fsync(&fd)?;
+        renameat_with(
+            &self.volumes,
+            restore_name(id),
+            &self.volumes,
+            new_name(id),
+            RenameFlags::NOREPLACE,
+        )?;
+        self.restoring.remove(id);
+        fsync(&self.volumes)?;
+        Ok(())
     }
 
     /// A create's file, `length` long: empty, or a copy of an image's or a
@@ -1411,6 +1530,40 @@ impl Store {
         Ok(out)
     }
 
+    /// Opens snapshot `name` of volume `id` to read, with its length: what a
+    /// backup reads, through `nl-backup` (vm-backup.md, B6). The file is the
+    /// one the record names, at the length the record has for it.
+    pub fn open_snapshot(
+        &self,
+        id: &VolumeId,
+        name: &VolumeId,
+    ) -> Result<(OwnedFd, u64), StepError> {
+        let r = Self::live(self.read_record(id)?)?;
+        let Some(&(_, length)) = r.snapshots.iter().find(|(n, _)| n == name) else {
+            return Err(StepError::NoSnapshot);
+        };
+        let fd = match openat(
+            &self.snapshots,
+            snapshot_file(id, name),
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) => {
+                return Err(StepError::Mismatch(format!("{id}@{name}: no file")));
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let have =
+            regular_length(&fd).map_err(|e| StepError::Mismatch(format!("{id}@{name}: {e}")))?;
+        if have != length {
+            return Err(StepError::Mismatch(format!(
+                "{id}@{name}: file is {have} bytes, record {length}"
+            )));
+        }
+        Ok((fd, length))
+    }
+
     /// One volume's record and file.
     pub fn see(&self, id: &VolumeId) -> Result<Observed, StepError> {
         Ok(Observed {
@@ -1496,6 +1649,9 @@ impl Store {
                     facts.written = facts.written.saturating_add(blocks.saturating_mul(512));
                 }
             }
+        }
+        for length in self.restoring.values() {
+            facts.allocated = facts.allocated.saturating_add(*length);
         }
         Ok(facts)
     }

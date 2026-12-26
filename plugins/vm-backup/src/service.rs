@@ -243,6 +243,14 @@ pub enum Step {
         backup: String,
         disks: Vec<(String, i32)>,
     },
+    /// One disk, by its place in the manifest, into a new volume at least
+    /// as long (`restore --into N=FD`): a volume made from a backup.
+    RestoreOne {
+        vm: String,
+        backup: String,
+        disk: usize,
+        fd: i32,
+    },
     /// Whether a backup's manifest is in the bucket: the probe for a backup
     /// whose outcome is unknown (B2: the manifest goes last).
     Has {
@@ -279,6 +287,7 @@ steps:
   check
   back-up --vm VM --backup ID --time SECS --spec-fd FD --disk SERIAL=FD...
   restore --vm VM --backup ID --disk SERIAL=FD...
+  restore --vm VM --backup ID --into N=FD
   has --vm VM --backup ID
   list
   delete --vm VM --backup ID
@@ -322,6 +331,7 @@ impl Command {
         let mut record_fd = None;
         let mut link_fd = None;
         let mut out_fd = None;
+        let mut into = None;
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             let mut value = |name: &str| {
@@ -371,6 +381,10 @@ impl Command {
                 "--out-fd" => {
                     once(&out_fd, "--out-fd")?;
                     out_fd = Some(value("--out-fd")?);
+                }
+                "--into" => {
+                    once(&into, "--into")?;
+                    into = Some(value("--into")?);
                 }
                 "--disk" => {
                     let v = value("--disk")?;
@@ -429,6 +443,9 @@ impl Command {
             unused(vm.is_some(), "--vm")?;
             unused(backup.is_some(), "--backup")?;
         }
+        if step_name != "restore" {
+            unused(into.is_some(), "--into")?;
+        }
         if step_name != "image-fetch" {
             unused(record_fd.is_some(), "--record-fd")?;
             unused(link_fd.is_some(), "--link-fd")?;
@@ -446,10 +463,33 @@ impl Command {
                 vm: id(vm, "--vm")?,
                 backup: id(backup, "--backup")?,
             },
-            "restore" => Step::Restore {
-                vm: id(vm, "--vm")?,
-                backup: id(backup, "--backup")?,
-                disks: checked_disks(disks, None)?,
+            "restore" => match into {
+                None => Step::Restore {
+                    vm: id(vm, "--vm")?,
+                    backup: id(backup, "--backup")?,
+                    disks: checked_disks(disks, None)?,
+                },
+                Some(into) => {
+                    if !disks.is_empty() {
+                        return Err(args_err("restore takes --disk or --into, not both"));
+                    }
+                    let (n, fd) = into
+                        .split_once('=')
+                        .ok_or_else(|| args_err("--into is N=FD"))?;
+                    let disk = n
+                        .parse::<usize>()
+                        .ok()
+                        .filter(|n| *n < MAX_DISKS)
+                        .ok_or_else(|| {
+                            args_err(format!("--into's disk is 0 to {}", MAX_DISKS - 1))
+                        })?;
+                    Step::RestoreOne {
+                        vm: id(vm, "--vm")?,
+                        backup: id(backup, "--backup")?,
+                        disk,
+                        fd: fd_number(fd)?,
+                    }
+                }
             },
             "back-up" => {
                 let spec_fd = fd_number(&spec_fd.ok_or_else(|| args_err("no --spec-fd"))?)?;
@@ -496,6 +536,7 @@ impl Command {
                 .chain(disks.iter().map(|(_, fd)| *fd))
                 .collect(),
             Step::Restore { disks, .. } => disks.iter().map(|(_, fd)| *fd).collect(),
+            Step::RestoreOne { fd, .. } => vec![*fd],
             Step::ImageFetch {
                 record_fd,
                 link_fd,
@@ -650,6 +691,20 @@ pub fn run<S: Store, F: std::os::fd::AsFd>(
                     .map(|d| format!("disk={} {} {}", d.serial, d.length, d.chunks.len())),
             );
             lines
+        }
+        Step::RestoreOne {
+            vm, backup, disk, ..
+        } => {
+            let (_, target) = taken
+                .disks
+                .first()
+                .ok_or_else(|| RepoError::Targets("no target".to_owned()))?;
+            let manifest = repo.restore_one(vm, backup, *disk, target, deadline)?;
+            let d = manifest.disks.get(*disk).ok_or(RepoError::NoBackup)?;
+            vec![
+                format!("time={}", manifest.time),
+                format!("disk={} {} {}", d.serial, d.length, d.chunks.len()),
+            ]
         }
         Step::Has { vm, backup } => match repo.manifest(vm, backup) {
             Ok(m) => vec!["present=yes".to_owned(), format!("time={}", m.time)],

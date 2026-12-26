@@ -23,8 +23,10 @@ use nl_storage_local::images::ImageError;
 use nl_storage_local::{Action, Key, MAX_KEYS, Observed, Record, Step, StepError, Store, VolumeId};
 use nl_vm_images::ImageId;
 
+use crate::backup::Steps;
 use crate::fetch::{FetchError, Fetcher, ImageSource};
-use crate::wire;
+use crate::restore::Restorer;
+use crate::wire::{self, BackupSource};
 
 /// The store's side of a volume's steps.
 pub trait Volumes: Send + Sync {
@@ -49,6 +51,18 @@ pub trait Volumes: Send + Sync {
                 "this machine fetches no images"
             )))
         }
+    }
+    /// Writes one disk of a backup into a new file for the volume, which
+    /// [`Action::CreateRestored`] then makes it. A store with no way to
+    /// reach the backups refuses, so the volume waits.
+    fn restore(
+        &self,
+        volume: &VolumeId,
+        length: u64,
+        from: &BackupSource,
+    ) -> impl Future<Output = Result<(), String>> + Send {
+        let _ = (volume, length, from);
+        async { Err("this machine restores no backups".to_owned()) }
     }
 }
 
@@ -83,13 +97,15 @@ impl Volumes for StoreVolumes {
     }
 }
 
-/// The store with a way to fetch images: what the machine's service runs.
-pub struct ImageVolumes<S> {
+/// The store with a way to fetch images and restore backups: what the
+/// machine's service runs.
+pub struct ImageVolumes<S, B> {
     pub volumes: StoreVolumes,
     pub fetcher: Fetcher<S>,
+    pub restorer: Restorer<B>,
 }
 
-impl<S: ImageSource> Volumes for ImageVolumes<S> {
+impl<S: ImageSource, B: Steps> Volumes for ImageVolumes<S, B> {
     async fn capacity(&self) -> Result<u64> {
         self.volumes.capacity().await
     }
@@ -104,6 +120,15 @@ impl<S: ImageSource> Volumes for ImageVolumes<S> {
 
     async fn fetch(&self, image: &ImageId, namespace: &VolumeId) -> Result<(), FetchError> {
         self.fetcher.fetch(image, namespace).await
+    }
+
+    async fn restore(
+        &self,
+        volume: &VolumeId,
+        length: u64,
+        from: &BackupSource,
+    ) -> Result<(), String> {
+        self.restorer.restore(volume, length, from).await
     }
 }
 
@@ -280,6 +305,10 @@ pub fn decide(
 /// What `step` asks the store to do, for a volume whose record is `has`.
 fn action(step: &str, wanted: wire::Wanted, has: Option<&Record>) -> Option<Action> {
     Some(match step {
+        "create" if wanted.backup.is_some() => Action::CreateRestored {
+            length: wanted.length,
+            owner: wanted.owner,
+        },
         "create" => match (wanted.from, wanted.image) {
             (Some((volume, snapshot)), _) => Action::CreateFromSnapshot {
                 length: wanted.length,
@@ -346,6 +375,15 @@ impl<V: Volumes> VolumePlugin<V> {
                     }
                     _ => bail!("{id}: {step} with no desired entry at version {version}"),
                 };
+                if step == "create"
+                    && let Some(from) = &wanted.backup
+                {
+                    // The disk first, out of the store's sight: only a
+                    // finished restore becomes the volume.
+                    if let Err(why) = self.volumes.restore(id, wanted.length, from).await {
+                        return Ok(Err(format!("its backup: {why}")));
+                    }
+                }
                 let has = self.volumes.see(id).await?.record;
                 match action(step, wanted, has.as_ref()) {
                     Some(action) => action,

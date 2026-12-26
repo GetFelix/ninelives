@@ -8,12 +8,16 @@
 //! - [`host`]: its side of the shared host loop.
 //! - [`plugin`]: the volume plugin: what a volume is, what to report and
 //!   what to do next, and the store's side of each step.
+//! - [`backup`]: the backup steps the `vm-backup` controller asks of this
+//!   machine, through `nl-backup`'s socket.
 
 #![deny(unsafe_code)]
 
+pub mod backup;
 pub mod fetch;
 pub mod host;
 pub mod plugin;
+pub mod restore;
 pub mod service;
 pub mod source;
 pub mod wire;

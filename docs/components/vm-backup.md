@@ -199,6 +199,41 @@ of without an outcome waits a week for it. The driver that runs the
 steps on each machine (the snapshot, the pause, `nl-backup` with its
 descriptors) and restore are not built yet.
 
+### As built: the steps on a machine
+
+Each machine's storage-local program runs the steps
+([`plugins/storage-local-driver`](../../plugins/storage-local-driver/)'s
+`backup`), beside its volumes and on the same store, since only the store
+takes a snapshot and hands out its descriptor (B6). It is a second plugin
+of the same host loop, `vm-backup`: it claims `<host>.vm-backup`, follows
+`vm-backup.host.<host>` in vm-backup's view, and holds each step's claim
+while it runs. `nl-backup` does the work over the socket it serves, so the
+program starts no process and holds none of the bucket's secrets.
+
+1. A step's status says `started`, and nothing more happens until the
+   controller writes its entry again with `go`.
+2. A backup takes a snapshot of every volume of the VM on this machine (its
+   owner is the VM), only while none of them is attached: until the pause of
+   0033 is measured and built, only a stopped VM is backed up, and a running
+   one fails with that reason. `nl-backup back-up` gets the snapshots'
+   descriptors, each disk's serial being its volume's id, a spec that lists
+   the disks and their lengths, and the go's `started_s` as the backup's
+   time. The snapshots are deleted whatever came of it. A prune runs
+   `delete` for each backup it names; a collection runs `collect`.
+3. Its status says how it ended: `backed_up`, `pruned`, `collected`, or
+   `failed` with `nl-backup`'s reason. What a step did is kept in a file per
+   step on the machine, so a restart neither runs it twice nor forgets that
+   it began. One under way when the program stopped ends `unknown`, and the
+   controller waits out its deadline: `nl-backup` may finish it unseen.
+4. Off the list, its file and any snapshot of its name go, and its claim
+   is let go of.
+
+What the machine's storage-local service needs beside its own rights: the
+claims and observed entries of plugin `vm-backup` in the driver caches, read
+of vm-backup's `desired` view in `system`, and publish on `obs.vm-backup`.
+Not built yet: the spec of the VM itself (its CPUs, memory and cards) in the
+backup, and restore.
+
 ### Retention and collection
 
 The controller plans which backups to keep with the policy's `last`,
@@ -243,6 +278,34 @@ and the spec differences from the VM as it is now. `nl-backup` checks every
 chunk's id against its bytes after decrypting and before writing; a missing
 or altered chunk stops the restore and names the chunk, and the new volumes
 are deleted.
+
+**As built: a volume from one disk of a backup.** A restore always makes a
+new volume and never writes over one (#336). It is `volume/create@1` with
+`"backup": {"vm", "id", "disk"}` in place of `image`, `disk` being the disk's
+place in the backup (plan-request-shapes.md, "Restore from a backup"), so
+placement and room are a create's. A VM comes back by restoring each of its
+disks so and making a VM that names the new volumes; restoring in place is
+a stop, a delete that keeps the volumes, and a create with the restored
+ones. On the machine the volume's entry names the backup, and
+`storage-local`:
+
+1. begins a file of the entry's length out of the store's sight
+   (`.<volume>.restore`), refused if the volume exists or there is no room;
+2. has `nl-backup restore --vm VM --backup ID --into N=FD` write the disk
+   into it, each chunk checked against its id (B3), refused when the disk is
+   longer than the volume (a longer volume reads as zeros past the disk);
+3. makes that file the volume with the create step (`CreateRestored`), which
+   flushes it and looks again at its length and the room.
+
+A restore that fails removes its file, and the volume's status says why
+(`its backup: chunk … missing or altered`, `no such backup`, …); it is tried
+again 10 minutes later, until somebody deletes the volume. A file left by a
+restore that stopped with the program goes at its next start. Not yet: the
+backup's record does not carry each disk's length, so a client sizing the
+volume reads the error or the backup's manifest.
+
+It needs `volume.create` on each new volume and `vm.backup` on the backed-up
+VM (vm-placement.md, "A volume's life").
 
 ## Invariants
 

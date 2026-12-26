@@ -78,6 +78,8 @@ the data (3), and Mission Control says so on the machine's page.**
   device, as disk-checksums says; no service gets a capability. The filesystems inside are
   written at first boot into the opened devices from the images the build makes, as the
   volumes partition already is (0033); data.md's open question is answered so.
+- **This is when 0033's checksums come on**, in the 1% it left for them, under the
+  encryption, which ends their false alarms. They aren't turned on before, alone.
 - **One key per machine, for both partitions**, kept only in the kernel once they are open.
 - **Taking a machine out of service destroys the key**, which makes its disks unreadable in
   a moment, without writing them over.
@@ -120,6 +122,10 @@ the data (3), and Mission Control says so on the machine's page.**
   the background. About 17 minutes for 1 TB at 1 GB/s, calculated, not measured.
 - A machine whose TPM refuses after a firmware update needs an operator's request before
   its VMs' disks open again.
+- **A bad block becomes a read error**, never wrong bytes. On a volume of two copies the
+  read is served from the other copy (0022); writing the block again from it isn't
+  designed yet. Mission Control's machine page counts bad blocks and names the volume
+  and its snapshots (disk-checksums, "What it means for the design").
 
 ## Reopen when
 

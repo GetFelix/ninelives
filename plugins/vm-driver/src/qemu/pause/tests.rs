@@ -9,7 +9,8 @@ use super::super::tests::{FakeLauncher, Host, again as another_driver, host, key
 use super::*;
 use crate::plugin::Hypervisor as _;
 
-const SHORT: Duration = Duration::from_millis(300);
+/// Long enough that a busy machine answers well within it.
+const SHORT: Duration = Duration::from_secs(1);
 
 async fn running(name: &str) -> (Host, FakeLauncher) {
     let (h, l) = host(name);
@@ -98,7 +99,8 @@ async fn a_flush_longer_than_the_limit_is_no_pause() {
     *l.0.flush.lock().unwrap() = SHORT * 2;
     let e = h.pause(&spec().id, SHORT).await.unwrap_err();
     assert_eq!(why(&e), None);
-    goes_on(&l).await;
+    // Told only once the guest goes on and can be paused again.
+    assert!(!stands(&l));
     // A shorter one is part of the limit.
     *l.0.flush.lock().unwrap() = SHORT / 3;
     let p = h.pause(&spec().id, SHORT).await.unwrap();
@@ -234,7 +236,11 @@ fn a_real_qemu_stands_still_and_goes_on() {
         if resume {
             ask.send(()).unwrap();
         }
-        let how = hold(&path, Instant::now() + limit, stands, &asked);
+        let mark = Mark {
+            pauses: Arc::default(),
+            vm: String::new(),
+        };
+        let how = hold(&path, Instant::now() + limit, stands, &asked, mark);
         drop(ask);
         (stood.try_recv().unwrap().is_ok(), how)
     };

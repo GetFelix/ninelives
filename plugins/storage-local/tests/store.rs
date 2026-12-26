@@ -70,6 +70,18 @@ fn file(dir: &TempDir, volume: &str) -> PathBuf {
     dir.0.join("volumes").join(format!("{volume}.raw"))
 }
 
+/// Where a create fills the volume's file.
+fn filling(dir: &TempDir, volume: &str) -> PathBuf {
+    dir.0.join("volumes").join(format!(".{volume}.new"))
+}
+
+fn create(length: u64) -> Action {
+    Action::Create {
+        length,
+        owner: id("web-1"),
+    }
+}
+
 fn record(dir: &TempDir, volume: &str) -> Record {
     Record::decode(&fs::read_to_string(dir.0.join("state").join(volume)).unwrap()).unwrap()
 }
@@ -394,9 +406,8 @@ fn crashes_between_acting_and_recording() {
             ))
             .unwrap();
     }
-    // A create that made its file and died: an orphan, which a create
-    // reuses and a sweep removes.
-    fs::write(file(&dir, "d2"), b"left over").unwrap();
+    // A create that filled its file and died before its record.
+    fs::write(filling(&dir, "d2"), b"left over").unwrap();
     // A grow that truncated the file and died before its record.
     fs::OpenOptions::new()
         .write(true)
@@ -430,7 +441,6 @@ fn crashes_between_acting_and_recording() {
         [
             ("d0".to_owned(), Some((4 * MIB, false)), Some(8 * MIB)),
             ("d1".to_owned(), Some((0, true)), Some(4 * MIB)),
-            ("d2".to_owned(), None, Some(9)),
         ]
     );
     // The grown file is not handed to a guest until the grow is repeated.
@@ -448,7 +458,8 @@ fn crashes_between_acting_and_recording() {
         Outcome::Replayed
     );
     assert!(!file(&dir, "d1").exists());
-    // The orphan's create starts from nothing.
+    // The next create starts from nothing.
+    assert!(!filling(&dir, "d2").exists());
     store
         .step(&step(
             "d2",
@@ -462,10 +473,96 @@ fn crashes_between_acting_and_recording() {
         .unwrap();
     assert_eq!(fs::read(file(&dir, "d2")).unwrap()[..9], [0u8; 9]);
     store.step(&step("d2", 1, 2, Action::Delete)).unwrap();
-    fs::write(file(&dir, "d3"), b"x").unwrap();
-    assert_eq!(store.sweep().unwrap(), 2);
-    assert!(!file(&dir, "d3").exists());
+    assert_eq!(store.sweep().unwrap(), 1);
     assert!(!dir.0.join("state").join(".d9.tmp").exists());
+    assert!(file(&dir, "d0").exists());
+}
+
+/// A file with no record is somebody's disk whose record was lost: no step
+/// empties it but a delete of the volume, and no sweep takes it.
+#[test]
+fn a_file_whose_record_was_lost_is_kept() {
+    let dir = TempDir::new();
+    let mut store = Store::open(&dir.0, 64 * MIB).unwrap();
+    store.step(&step("d0", 1, 1, create(4 * MIB))).unwrap();
+    let snapshot = Action::Snapshot { name: id("s1") };
+    store.step(&step("d0", 1, 2, snapshot)).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(file(&dir, "d0"))
+        .unwrap()
+        .write_all(b"a guest's")
+        .unwrap();
+    fs::remove_file(dir.0.join("state").join("d0")).unwrap();
+    drop(store);
+    let mut store = Store::open(&dir.0, 64 * MIB).unwrap();
+    for epoch in [1, 2] {
+        assert!(matches!(
+            store.step(&step("d0", epoch, 3, create(4 * MIB))),
+            Err(StepError::Unrecorded)
+        ));
+    }
+    assert_eq!(store.sweep().unwrap(), 0);
+    assert_eq!(fs::read(file(&dir, "d0")).unwrap()[..9], *b"a guest's");
+    let seen = store.see(&id("d0")).unwrap();
+    assert_eq!((seen.record, seen.file_length), (None, Some(4 * MIB)));
+    // A person who deletes it means it, its snapshots too.
+    store.step(&step("d0", 2, 4, Action::Delete)).unwrap();
+    assert!(!file(&dir, "d0").exists());
+    assert_eq!(fs::read_dir(dir.0.join("snapshots")).unwrap().count(), 0);
+}
+
+/// A create that stopped after its record and before its file had its name is
+/// finished when the store opens, or by the step's repeat.
+#[test]
+fn a_create_that_stopped_after_its_record_is_finished() {
+    let dir = TempDir::new();
+    let mut store = Store::open(&dir.0, 64 * MIB).unwrap();
+    for (volume, how) in [("d0", "open"), ("d1", "repeat")] {
+        store.step(&step(volume, 1, 1, create(4 * MIB))).unwrap();
+        fs::rename(file(&dir, volume), filling(&dir, volume)).unwrap();
+        if how == "open" {
+            drop(store);
+            store = Store::open(&dir.0, 64 * MIB).unwrap();
+        } else {
+            assert_eq!(
+                store.step(&step(volume, 1, 1, create(4 * MIB))).unwrap(),
+                Outcome::Replayed
+            );
+        }
+        assert!(!filling(&dir, volume).exists());
+        assert!(opened(&mut store, volume, false).is_ok());
+    }
+}
+
+/// One record that can't be read keeps its own volume from being used, and
+/// nothing else. Its room stays taken.
+#[test]
+fn a_record_that_can_not_be_read_holds_up_nobody_else() {
+    let dir = TempDir::new();
+    let mut store = Store::open(&dir.0, 12 * MIB).unwrap();
+    store.step(&step("d0", 1, 1, create(4 * MIB))).unwrap();
+    store.step(&step("d1", 1, 1, create(4 * MIB))).unwrap();
+    fs::write(dir.0.join("state").join("d0"), "not a record").unwrap();
+    drop(store);
+    let mut store = Store::open(&dir.0, 12 * MIB).unwrap();
+    assert!(store.see(&id("d0")).is_err());
+    assert!(opened(&mut store, "d0", false).is_err());
+    let seen: Vec<_> = store
+        .probe()
+        .unwrap()
+        .into_iter()
+        .map(|o| o.volume)
+        .collect();
+    assert_eq!(seen, [id("d1")]);
+    assert!(opened(&mut store, "d1", false).is_ok());
+    assert_eq!(store.facts().unwrap().allocated, 8 * MIB);
+    assert!(matches!(
+        store.step(&step("d2", 1, 1, create(8 * MIB))),
+        Err(StepError::NoRoom { .. })
+    ));
+    store.step(&step("d2", 1, 1, create(4 * MIB))).unwrap();
+    assert_eq!(store.sweep().unwrap(), 0);
     assert!(file(&dir, "d0").exists());
 }
 

@@ -26,6 +26,7 @@ pub mod felixtoken;
 pub mod formation;
 pub mod install;
 pub mod keys;
+pub mod leasekeys;
 pub mod partition;
 pub mod pem;
 pub mod records;

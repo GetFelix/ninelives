@@ -179,6 +179,20 @@ fn attach_and_detach_are_changes_of_the_vm() {
             change: Change::DetachNetwork("office".to_owned()),
         }
     );
+    // A card that asks for a fixed address, as vm-placement's body reads one.
+    assert_eq!(
+        ask(
+            "network",
+            &["attach", "office", "db", "--address", "10.20.0.40"]
+        ),
+        Ask::Vm {
+            vm: "db".to_owned(),
+            change: Change::AttachNetwork {
+                network: "office".to_owned(),
+                address: Some(Ipv4Addr::new(10, 20, 0, 40)),
+            },
+        }
+    );
     let given = parsed(
         "volume",
         &["detach", "pgdata", "db", "--wait-secs", "5", "--json"],
@@ -315,6 +329,32 @@ fn what_nobody_would_take_is_refused_before_connecting() {
         ),
         ("network", vec!["delete", "lab", "--lan"]),
         ("network", vec!["attach", "lab", "db", "--serial", "x"]),
+        // The forms vm-placement's body tests refuse as a card's address.
+        (
+            "network",
+            vec!["attach", "lab", "db", "--address", "10.20.0"],
+        ),
+        (
+            "network",
+            vec!["attach", "lab", "db", "--address", "10.20.0.40/24"],
+        ),
+        ("network", vec!["attach", "lab", "db", "--address", ""]),
+        (
+            "network",
+            vec!["attach", "lab", "db", "--address", "fd00::1"],
+        ),
+        (
+            "network",
+            vec!["attach", "lab", "db", "--address", "010.20.0.40"],
+        ),
+        (
+            "network",
+            vec!["detach", "lab", "db", "--address", "10.20.0.40"],
+        ),
+        (
+            "volume",
+            vec!["attach", "pg", "db", "--address", "10.20.0.40"],
+        ),
         ("network", vec!["delete", "lab", "--wait-secs", "0"]),
     ];
     for (of, words) in refused {
@@ -345,19 +385,26 @@ fn out(name: &str, key: &str, value: &Value) -> Vec<u8> {
 }
 
 /// `system` in memory, with VM `db` made at decision 0 with a new boot disk
-/// and `pgdata`, and admission and `vm-placement` answering each request.
+/// and `pgdata`, and admission and `vm-placement` answering each request:
+/// admission grants it at the next offset of `wl.admission.out`, and the
+/// controller answers `answer` at the next of its stream, from 2.
 struct System {
     log: RefCell<MemLog>,
     intake: RefCell<Vec<Value>>,
-    /// The controller's answer to the next request.
-    answer: Value,
+    /// The controller's answer to the next request, or none for `null`.
+    answer: RefCell<Value>,
 }
 
 impl System {
     fn new(answer: Value) -> System {
-        let mut log = MemLog::default();
         let db = json!({"vcpus": 2, "memory_mib": 2048,
             "disks": [{"size_gib": 20, "boot": true}, {"volume": "pgdata"}]});
+        System::with(db, answer)
+    }
+
+    /// As [`System::new`], with `db` made by the description `db`.
+    fn with(db: Value, answer: Value) -> System {
+        let mut log = MemLog::default();
         let made = json!({"format": 1, "request": 0, "id": "vm/db", "outcome": "granted",
             "type": "ninelives:vm/create@1", "key": "db", "body": db});
         log.put(DECIDED, 0, out("out", "vm/db", &made));
@@ -371,10 +418,13 @@ impl System {
             out("out", "volume/db-disk0", &volume("v0-d0")),
         );
         log.put(PLACEMENT, 1, out("out", "volume/pgdata", &volume("v5")));
+        let placed = json!({"format": 1, "request": 0, "vm": "db", "outcome": "placed",
+            "host": "pve-1"});
+        log.put(PLACEMENT, 2, out("answers", "0", &placed));
         System {
             log: RefCell::new(log),
             intake: RefCell::new(vec![json!({})]),
-            answer,
+            answer: RefCell::new(answer),
         }
     }
 }
@@ -412,15 +462,20 @@ impl Requests for System {
         let mut log = self.log.borrow_mut();
         let decision = json!({"format": 1, "request": tail, "id": "x", "outcome": "granted",
             "type": request["type"], "key": request["key"], "body": request["body"]});
-        log.put(DECIDED, 1, out("out", "x", &decision));
+        let next = |log: &MemLog, stream: &str| log.streams.get(stream).map_or(0, Vec::len) as u64;
+        let decided = next(&log, DECIDED);
+        log.put(DECIDED, decided, out("out", "x", &decision));
         let answers = if request["type"].as_str().unwrap().contains("network/") {
             "wl.ipam.out"
         } else {
             PLACEMENT
         };
-        let mut answer = self.answer.clone();
-        answer["request"] = json!(tail);
-        log.put(answers, 2, out("answers", "1", &answer));
+        let mut answer = self.answer.borrow().clone();
+        if !answer.is_null() {
+            answer["request"] = json!(tail);
+            let at = next(&log, answers).max(2);
+            log.put(answers, at, out("answers", &decided.to_string(), &answer));
+        }
         Ok(Published::Written(tail))
     }
 }
@@ -449,8 +504,79 @@ fn attaching_sends_the_description_whole_and_shows_the_answer() {
         "volume attach db: ninelives:vm/reconfigure@1 if 0\n\
          request sys.intake:1 in system\n\
          granted by wl.admission.out:1\n\
-         vm-placement (wl.vm-placement.out:2): changed, from db's next start\n"
+         vm-placement (wl.vm-placement.out:3): changed, from db's next start\n"
     );
+}
+
+/// Sends `words` of `fx volume` to `system`, with `answer` to come.
+fn volume(system: &System, answer: Value, words: &[&str]) -> Result<Done, Stopped> {
+    *system.answer.borrow_mut() = answer;
+    let wait = Duration::from_millis(300);
+    run(send(system, system, &ask("volume", words), wait))
+}
+
+fn refused() -> Value {
+    json!({"format": 1, "vm": "db", "outcome": "refused", "word": "attached",
+        "reason": "logs is attached to web"})
+}
+
+fn vm_changed() -> Value {
+    json!({"format": 1, "vm": "db", "outcome": "changed"})
+}
+
+/// The disks of the last request sent, by volume.
+fn disks_sent(system: &System) -> Vec<String> {
+    let intake = system.intake.borrow();
+    let last = intake.last().unwrap();
+    let disks = last["body"]["disks"].as_array().unwrap();
+    disks
+        .iter()
+        .map(|d| d["volume"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_refused_attach_is_not_what_the_vm_has() {
+    let system = System::new(json!({}));
+    let done = volume(&system, refused(), &["attach", "logs", "db"]).unwrap();
+    assert_eq!(done.code(), 1);
+    // Attaching something else does not send logs along.
+    let done = volume(&system, vm_changed(), &["attach", "tmp", "db"]).unwrap();
+    assert_eq!(done.code(), 0);
+    assert_eq!(disks_sent(&system), ["db-disk0", "pgdata", "tmp"]);
+    // Its `if` is the refused grant's request, the latest granted.
+    assert_eq!(system.intake.borrow()[2]["if"], 1);
+    // logs again is sent, once it is free, and not said to be attached.
+    let done = volume(&system, vm_changed(), &["attach", "logs", "db"]).unwrap();
+    assert_eq!(done.code(), 0);
+    assert_eq!(disks_sent(&system), ["db-disk0", "pgdata", "tmp", "logs"]);
+    assert_eq!(system.intake.borrow()[3]["if"], 2);
+}
+
+#[test]
+fn a_refused_detach_is_not_carried_out_by_the_next_attach() {
+    let system = System::new(json!({}));
+    let done = volume(&system, refused(), &["detach", "pgdata", "db"]).unwrap();
+    assert_eq!(done.code(), 1);
+    volume(&system, vm_changed(), &["attach", "logs", "db"]).unwrap();
+    assert_eq!(disks_sent(&system), ["db-disk0", "pgdata", "logs"]);
+}
+
+#[test]
+fn a_grant_with_no_answer_yet_sends_nothing() {
+    let system = System::new(json!({}));
+    let done = volume(&system, Value::Null, &["attach", "logs", "db"]).unwrap();
+    assert_eq!(done.code(), 1);
+    let Err(Stopped::Unasked(why)) = volume(&system, vm_changed(), &["attach", "tmp", "db"]) else {
+        panic!()
+    };
+    let why = format!("{why}");
+    assert!(
+        why.contains("has not answered") && why.contains("wl.admission.out:1"),
+        "{why}"
+    );
+    assert!(why.contains("nothing was sent"), "{why}");
+    assert_eq!(system.intake.borrow().len(), 2);
 }
 
 #[test]
@@ -480,7 +606,7 @@ fn a_refusal_shows_its_word_and_reason_and_exits_1() {
     assert_eq!(done.code(), 1);
     assert!(
         text(&done).ends_with(
-            "refused by vm-placement (wl.vm-placement.out:2): attached: pgdata is attached to db\n"
+            "refused by vm-placement (wl.vm-placement.out:3): attached: pgdata is attached to db\n"
         ),
         "{}",
         text(&done)
@@ -601,6 +727,25 @@ fn an_answer_says_where_and_what_was_passed_over_escaped() {
     );
     let json: Value = serde_json::from_str(&json(&placed)).unwrap();
     assert_eq!(json["answer"]["host"], "node\\x1b2");
+    // A card that asks for a fixed address: the answer doesn't wait for it,
+    // so it says where to look.
+    let mut fixed = done(Settled::Granted {
+        decision: 9,
+        answer: Some(answer(
+            json!({"format": 1, "outcome": "placed", "host": "node-1"}),
+        )),
+    });
+    fixed.request.body = json!({"nics": [{"network": "office", "address": "10.20.0.40"},
+        {"network": "lab"}]});
+    let shown = text(&fixed);
+    assert!(
+        shown.ends_with(
+            "  10.20.0.40 on office is the address controller's to give: fx ls \
+             /net/office/leases says whether the card has it, or why not\n"
+        ),
+        "{shown}"
+    );
+    assert_eq!(shown.matches(" is the address controller's").count(), 1);
 }
 
 /// `system` in memory with network `lab`, made by the request at 0, as the
@@ -614,7 +759,7 @@ fn with_network(record: &Value) -> System {
     System {
         log: RefCell::new(log),
         intake: RefCell::new(vec![json!({})]),
-        answer: json!({"format": 1, "network": "lab", "outcome": "written"}),
+        answer: RefCell::new(json!({"format": 1, "network": "lab", "outcome": "written"})),
     }
 }
 
@@ -758,7 +903,7 @@ fn a_vm_is_made_and_its_machine_said() {
     assert!(sent[1].get("if").is_none());
     assert!(
         text(&done).ends_with(
-            "vm-placement (wl.vm-placement.out:2): placed, on node-2: its new volumes are made \
+            "vm-placement (wl.vm-placement.out:3): placed, on node-2: its new volumes are made \
              there, and then it starts\n"
         ),
         "{}",
@@ -838,5 +983,112 @@ fn describe_names_every_disk_by_its_volume() {
         run(describe(&system, "web"))
             .unwrap_err()
             .contains("no VM web")
+    );
+}
+
+#[test]
+fn size_whole_and_describe_start_from_what_vm_placement_did_not_refuse() {
+    let system = System::new(json!({}));
+    let size = |vcpus| Ask::Vm {
+        vm: "db".to_owned(),
+        change: Change::Size {
+            vcpus: Some(vcpus),
+            memory_mib: None,
+        },
+    };
+    let wait = Duration::from_millis(300);
+    // Eight vCPUs, refused: no machine has room.
+    *system.answer.borrow_mut() = json!({"format": 1, "vm": "db", "outcome": "refused",
+        "word": "no_room_on", "reason": "pve-1 has 4 vCPUs"});
+    let done = run(send(&system, &system, &size(8), wait)).unwrap();
+    assert_eq!(done.code(), 1);
+    // describe gives the create's description, with the refused grant as
+    // `if`, so sending it back is not refused as changed_since.
+    let (body, decision, seen) = run(describe(&system, "db")).unwrap();
+    assert_eq!((decision, seen), (0, 1));
+    assert_eq!(body["vcpus"], 2);
+    // Memory alone keeps the two vCPUs db has, not the eight refused.
+    *system.answer.borrow_mut() = vm_changed();
+    let memory = Ask::Vm {
+        vm: "db".to_owned(),
+        change: Change::Size {
+            vcpus: None,
+            memory_mib: Some(4096),
+        },
+    };
+    run(send(&system, &system, &memory, wait)).unwrap();
+    let sent = system.intake.borrow().last().cloned().unwrap();
+    assert_eq!(
+        (sent["if"].clone(), sent["body"]["vcpus"].clone()),
+        (json!(1), json!(2))
+    );
+    assert_eq!(sent["body"]["memory_mib"], 4096);
+    // `-f` without `--if` names the latest grant.
+    let whole = Ask::VmWhole {
+        vm: "db".to_owned(),
+        body: body.clone(),
+        seen: None,
+    };
+    run(send(&system, &system, &whole, wait)).unwrap();
+    assert_eq!(system.intake.borrow().last().unwrap()["if"], 2);
+    // While the latest grant has no answer, nothing is sent.
+    *system.answer.borrow_mut() = Value::Null;
+    run(send(&system, &system, &size(6), wait)).unwrap();
+    assert!(
+        run(describe(&system, "db"))
+            .unwrap_err()
+            .contains("has not answered")
+    );
+    let sent = system.intake.borrow().len();
+    assert!(run(send(&system, &system, &whole, wait)).is_err());
+    assert_eq!(system.intake.borrow().len(), sent);
+}
+
+#[test]
+fn describe_of_a_card_with_a_fixed_address_goes_back_through_reconfigure_f() {
+    let db = json!({"vcpus": 2, "memory_mib": 2048,
+        "disks": [{"size_gib": 20, "boot": true}, {"volume": "pgdata"}],
+        "nics": [{"network": "office", "address": "10.0.0.9"}, {"network": "lab"}]});
+    let system = System::with(db, vm_changed());
+    let (body, decision, seen) = run(describe(&system, "db")).unwrap();
+    assert_eq!(
+        body["nics"][0],
+        json!({"network": "office", "address": "10.0.0.9"})
+    );
+    // What `fx vm describe` prints, as `fx vm reconfigure -f` reads it.
+    let printed = crate::vm::described("db", &body, decision, seen, false);
+    let dir = std::env::temp_dir().join(format!("fx-typed-tests-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("db.json");
+    std::fs::write(&path, printed).unwrap();
+    let mut args: Vec<String> = ["reconfigure", "db", "-f", path.to_str().unwrap(), "--if"]
+        .map(str::to_owned)
+        .to_vec();
+    args.push(seen.to_string());
+    args.extend(settings());
+    let Command::Typed(given) = crate::vm::parse(&args, &env).unwrap() else {
+        panic!()
+    };
+    let Ask::VmWhole {
+        body: back,
+        seen: Some(back_seen),
+        ..
+    } = &given.ask
+    else {
+        panic!("{:?}", given.ask)
+    };
+    assert_eq!((back, *back_seen), (&body, seen));
+    let done = run(send(
+        &system,
+        &system,
+        &given.ask,
+        Duration::from_millis(300),
+    ))
+    .unwrap();
+    assert_eq!(done.code(), 0);
+    let sent = system.intake.borrow().last().cloned().unwrap();
+    assert_eq!(
+        (sent["body"].clone(), sent["if"].clone()),
+        (body, json!(seen))
     );
 }

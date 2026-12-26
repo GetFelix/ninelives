@@ -13,7 +13,8 @@
 //! (init.md, "cgroups"), and one that tries what every service's filter
 //! refuses on its launcher, its uid and its state directory (I22, quota
 //! escape), and one that starts a program with values its test host
-//! planted (#265). A production init has no `probe` and answers it
+//! planted (#265), and one that runs PID 1's `nll0` step on a link a
+//! root test names (`lan`). A production init has no `probe` and answers it
 //! with the usage line, as it does any other unknown command; the image
 //! check holds each variant to that.
 //!
@@ -69,6 +70,10 @@ pub(crate) enum Probe {
     Child(pool::Child),
     /// `probe vm`: the VM jail pool's service (#345).
     Vm,
+    /// `probe lan <link>`: PID 1's step that makes `nll0` (`lan`), on the
+    /// link named, as root in a network namespace of the test's own: the
+    /// namespace has no NIC on a device for the step to pick itself.
+    Lan(String),
     /// `probe child vm-escape`: a VM jail's escape probe.
     VmEscape,
     /// The inspector, run as the one service in `nl-inspect`, which sees
@@ -374,6 +379,10 @@ pub(crate) fn parse(args: &[std::ffi::OsString]) -> Option<Probe> {
         [what, rest @ ..] if what == "planted" => planted::parse(rest).map(Probe::Planted),
         [what] if what == "pool" => Some(Probe::Pool),
         [what] if what == "vm" => Some(Probe::Vm),
+        [what, link] if what == "lan" => link
+            .to_str()
+            .filter(|n| !n.is_empty() && n.len() <= 15 && !n.contains(['/', ':']))
+            .map(|n| Probe::Lan(n.to_owned())),
         [what, escape] if what == "child" && escape == "vm-escape" => Some(Probe::VmEscape),
         [what, rest @ ..] if what == "child" => pool::parse_child(rest).map(Probe::Child),
         [what, other] if what == "escalate" => other
@@ -638,6 +647,16 @@ pub(crate) fn run(probe: Probe) -> i32 {
         Probe::Writer => writer::run(),
         Probe::Pool => pool::linux::run_pool(),
         Probe::Vm => vm::linux::run_service(),
+        Probe::Lan(link) => match crate::lan::linux::make_on(&link) {
+            Ok(()) => {
+                println!("init probe: {} made on {link}", crate::lan::BRIDGE);
+                0
+            }
+            Err(f) => {
+                eprintln!("init probe: {}: errno {}", f.step, f.errno);
+                1
+            }
+        },
         Probe::VmEscape => vm::linux::run_escape(),
         Probe::Child(what) => pool::linux::run_child(&what),
     }

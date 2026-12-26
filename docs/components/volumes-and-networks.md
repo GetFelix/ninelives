@@ -128,7 +128,7 @@ place that says which disks a VM has, and one lock against two people editing it
 A disk in `vm/create@1` and `vm/reconfigure@1` is one of two things and never both:
 
 ```json
-"disks": [{"size_gib": 20, "image": "debian/13", "boot": true},
+"disks": [{"size_gib": 20, "image": "public/debian-13", "boot": true},
           {"volume": "pgdata", "serial": "pgdata"}]
 ```
 
@@ -147,7 +147,11 @@ is 1 to 20 characters. Without one it is the volume's name if that fits, else th
 place in the list, since a guest mounts by it.
 
 `fx volume attach pgdata db` and the button in Mission Control read the VM's
-description, add the disk, and send the `reconfigure` with `if`.
+description, add the disk, and send the `reconfigure` with `if`. The description
+is the latest create or reconfigure that admission granted and `vm-placement` did
+not refuse, by its answer keyed by the decision's offset: a refused one left the
+VM as it was. `if` is the latest grant, refused or not. While the latest grant
+has no answer yet, what the VM has is not known, and nothing is sent.
 
 - **It takes effect at the VM's next start** in the first version, and the answer
   says so. The button offers *Attach and restart*. Doing it while the VM runs is
@@ -261,9 +265,10 @@ joins a bridge, `nll0`, and the machine's own address moves onto that.
   what turns it on, in every image of the cluster, those without VMs too. Without it
   there is no LAN. The address controller has the same range as its setting
   `lan-guests`, and refuses a LAN whose `pool` isn't in it.
-- `nl-init` makes `nll0` in phase 0, with the port's MAC, on a machine that runs VMs
-  and whose image has that range. `nl-network` then treats `nll0` as the machine's
-  port.
+- `nl-init` makes `nll0` in early boot, with the port's MAC, on a machine that runs
+  VMs and whose image has that range ([init.md](init.md#boot-as-root), step 7).
+  `nl-network` then treats `nll0` as the machine's port: `--nic any` takes it, and
+  never a bridge's port. *Built.*
 - `nl-net-bridge` makes a guest's port on `nll0` when a card's VLAN is `0`, with
   the same steps as on any other bridge. Without `nll0` it refuses.
 - **A guest doesn't reach a machine of the cluster.** Four fixed rules,
@@ -569,6 +574,7 @@ address on the LAN or the router's (T102), and one that reaches a machine from t
    tunnel.
 4. `/vol` and `/net` in the reader and `fx volume`, `fx network`.
 5. The LAN: `nll0` in the init, `nl-network` on it, the rules, VLAN `0` in net-bridge.
+   All four built.
 6. The switch check for VLANs.
 7. Mission Control: the pages, the picker, the Start form.
 8. Volumes on XFS (0033): the partition, clones in storage-local, snapshots while a VM

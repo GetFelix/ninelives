@@ -6,7 +6,7 @@
 //! what the controllers pick (a machine, MACs, volume ids, VLANs) is never in a
 //! body.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 
 use serde::{Deserialize, Serialize};
@@ -52,7 +52,8 @@ pub struct DiskAsk {
     /// The new volume's name; [`default_name`] when left out.
     #[serde(default)]
     pub name: Option<String>,
-    /// A NineLives image to fill a new volume from (#328), as `namespace/id`.
+    /// A NineLives image to fill a new volume from (#328), as `namespace/name`,
+    /// or `namespace/id`.
     #[serde(default)]
     pub image: Option<String>,
     /// What the guest sees, `/dev/disk/by-id/virtio-<serial>`: 1 to 20 of
@@ -147,6 +148,37 @@ pub struct VmAsk {
     pub on: BTreeSet<String>,
 }
 
+/// The most VMs of one copy: an app has no more programs.
+pub const MAX_COPIED: usize = 32;
+
+/// The body of `vm/copy@1`: all the VMs of an app's copy, since their volumes
+/// are of one moment (copies-and-undo.md). Its key is the copy's name.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CopyAsk {
+    /// When it ends, in seconds since 1970.
+    pub ends: u64,
+    /// Each new VM, by its name.
+    pub vms: BTreeMap<String, CopiedAsk>,
+    /// The network that stands for each of the app's own. A card on any other is
+    /// there with its cable out.
+    #[serde(default)]
+    pub networks: BTreeMap<String, String>,
+}
+
+/// One VM of a copy.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CopiedAsk {
+    /// The VM it is a copy of.
+    pub of: String,
+    /// Less than the original has, where there isn't as much to spare.
+    #[serde(default)]
+    pub vcpus: Option<u16>,
+    #[serde(default)]
+    pub memory_mib: Option<u32>,
+}
+
 /// How a stop is asked for. The first driver powers down and kills after
 /// its own limit whatever this says; it is kept for the one that reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -194,6 +226,27 @@ pub fn vm(value: &serde_json::Value) -> Result<VmAsk, BodyError> {
     Ok(ask)
 }
 
+/// A copy's body, checked.
+pub fn copy(value: &serde_json::Value) -> Result<CopyAsk, BodyError> {
+    let ask: CopyAsk = parse(value)?;
+    if ask.vms.is_empty() || ask.vms.len() > MAX_COPIED {
+        return Err(BodyError::Limit("a copy has 1 to 32 VMs"));
+    }
+    let named = ask
+        .vms
+        .iter()
+        .all(|(name, vm)| name_ok(name) && name_ok(&vm.of));
+    let networks = ask.networks.iter().flat_map(|(of, to)| [of, to]);
+    if !named || !networks.into_iter().all(|n| name_ok(n)) {
+        return Err(BodyError::Limit("a name in it isn't one"));
+    }
+    let of: BTreeSet<&String> = ask.vms.values().map(|vm| &vm.of).collect();
+    if of.len() != ask.vms.len() || ask.networks.len() > MAX_COPIED {
+        return Err(BodyError::Limit("a VM is copied once in a copy"));
+    }
+    Ok(ask)
+}
+
 pub fn stop(value: &serde_json::Value) -> Result<StopAsk, BodyError> {
     parse(value)
 }
@@ -211,7 +264,7 @@ pub fn volume(value: &serde_json::Value) -> Result<VolumeAsk, BodyError> {
     let ask: VolumeAsk = parse(value)?;
     size_ok(ask.size_gib)?;
     if ask.image.as_deref().is_some_and(|i| !image_ok(i)) {
-        return Err(BodyError::Limit("image is not namespace/id"));
+        return Err(BodyError::Limit("image is not namespace/name"));
     }
     if !(1..=2).contains(&ask.copies) {
         return Err(BodyError::Limit("copies is not 1 or 2"));
@@ -272,9 +325,13 @@ pub fn serial_ok(s: &str) -> bool {
     !s.is_empty() && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
+/// An image as `namespace/name` or `namespace/id`. A name is 1 to 64 of `a-z`,
+/// `0-9`, `-` and `.` (vm-images.md), as an id is.
 fn image_ok(i: &str) -> bool {
-    i.split_once('/')
-        .is_some_and(|(n, id)| name_ok(n) && name_ok(id))
+    let of = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'.');
+    i.split_once('/').is_some_and(|(n, name)| {
+        name_ok(n) && (1..=64).contains(&name.len()) && name.bytes().all(of)
+    })
 }
 
 fn size_ok(gib: u32) -> Result<(), BodyError> {
@@ -353,7 +410,7 @@ impl VmAsk {
                 }
             }
             if d.image.as_deref().is_some_and(|i| !image_ok(i)) {
-                return Err(BodyError::Limit("a disk's image is not namespace/id"));
+                return Err(BodyError::Limit("a disk's image is not namespace/name"));
             }
             if d.serial.as_deref().is_some_and(|s| !serial_ok(s)) {
                 return Err(BodyError::Limit(

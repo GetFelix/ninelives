@@ -9,9 +9,10 @@
 
 use std::collections::BTreeMap;
 
-use crate::config::{self, Config, Role, Service};
+use crate::config::{Config, Role, Service};
 use crate::launch;
 use crate::phases::{self, Spec};
+use crate::provisioning;
 use crate::ptp;
 
 /// The most `$DATA/join/role` may hold (init.md, the failure table).
@@ -108,6 +109,12 @@ pub(crate) fn services(config: &'static Config, file: RoleFile) -> (Vec<Spec>, p
     (specs, role)
 }
 
+/// The services that run without the data partition (init.md, the failure
+/// table): the firewall, the clock and the network, none of which needs the
+/// role. Not every service that holds a capability: net-bridge runs on a
+/// joined worker only.
+const WITHOUT_DATA: [&str; 3] = ["firewall", "time", "network"];
+
 /// Without the data partition only the firewall, time and network services
 /// run (init.md, the failure table): from phase 1 up, time and network.
 /// Neither needs the role, which lives on that partition.
@@ -116,11 +123,7 @@ pub(crate) fn without_data(config: &'static Config) -> Vec<Spec> {
         .services
         .iter()
         .filter(|s| s.phase > 0)
-        .filter(|s| {
-            config::CAPABILITIES
-                .iter()
-                .any(|(name, ..)| *name == s.name)
-        })
+        .filter(|s| WITHOUT_DATA.contains(&s.name.as_str()))
         .map(|s| spec(config, s))
         .collect()
 }
@@ -249,7 +252,15 @@ fn spec(config: &'static Config, s: &'static Service) -> Spec {
                 .iter()
                 .any(|t| t.renews.as_deref() == Some(s.name.as_str())),
         first_boot: s.first_boot,
-        provisions: s.config_partition.as_ref().and(s.state_dir.as_deref()),
+        // A `config_partition` service's block, under the header of the
+        // partition it holds; `init check` holds its label to one with a
+        // header.
+        provisions: s
+            .config_partition
+            .as_ref()
+            .and(s.state_dir.as_deref())
+            .zip(s.config_label().and_then(provisioning::header))
+            .map(|(dir, header)| provisioning::Provisions { dir, header }),
     }
 }
 

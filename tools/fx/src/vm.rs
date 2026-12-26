@@ -17,6 +17,7 @@
 
 use std::collections::BTreeSet;
 use std::io::Read as _;
+use std::net::Ipv4Addr;
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
@@ -40,8 +41,8 @@ const MAX_DISKS: usize = 8;
 const MAX_NICS: usize = 4;
 /// Most labels a VM may ask its machine for.
 const MAX_LABELS: usize = 16;
-/// Longest volume name.
-const MAX_VOLUME_NAME: usize = 80;
+/// Longest volume name, as `vm-placement` takes it: a path's segment.
+const MAX_VOLUME_NAME: usize = 64;
 /// Largest file `-f` or `--ssh-key` reads: a description is a request's body,
 /// and a request is a record.
 const MAX_FILE: u64 = 64 << 10;
@@ -405,8 +406,12 @@ fn from_flags(name: &str, flags: &Flags) -> Result<Value, String> {
     body.insert("memory_mib".to_owned(), memory.into());
     body.insert("disks".to_owned(), Value::Array(disks));
     if !flags.networks.is_empty() {
-        let nics = flags.networks.iter().map(|n| json!({"network": n}));
-        body.insert("nics".to_owned(), nics.collect());
+        let nics = flags
+            .networks
+            .iter()
+            .map(|n| nic(n))
+            .collect::<Result<Vec<_>, _>>()?;
+        body.insert("nics".to_owned(), Value::Array(nics));
     }
     if !flags.labels.is_empty() {
         body.insert("on".to_owned(), json!(flags.labels));
@@ -457,6 +462,34 @@ fn ssh_keys(path: &str) -> Result<Vec<String>, String> {
         ));
     }
     Ok(keys)
+}
+
+/// One `--network`: `<network>`, or `<network>=<address>` for a card that
+/// asks for that address on it (volumes-and-networks.md, "Networks").
+fn nic(text: &str) -> Result<Value, String> {
+    let (network, address) = match text.split_once('=') {
+        Some((network, address)) => (network, Some(address)),
+        None => (text, None),
+    };
+    if !valid_id(network) {
+        return Err(format!(
+            "--network {}: {} is not a network's name: 1 to 64 of a-z, 0-9 and '-'",
+            escape(text.as_bytes()),
+            escape(network.as_bytes())
+        ));
+    }
+    let mut card = Map::new();
+    card.insert("network".to_owned(), network.into());
+    if let Some(address) = address {
+        let address = address.parse::<Ipv4Addr>().map_err(|_| {
+            format!(
+                "--network {}: the address is an IPv4 address, such as office=10.20.0.40",
+                escape(text.as_bytes())
+            )
+        })?;
+        card.insert("address".to_owned(), address.to_string().into());
+    }
+    Ok(Value::Object(card))
 }
 
 /// One `--disk`: `new:<size>` or a volume's name, then `,`-separated
@@ -695,15 +728,28 @@ pub(crate) fn check(body: &Value) -> Result<(), String> {
         if nics.len() > MAX_NICS {
             return Err(format!("more than {MAX_NICS} cards"));
         }
+        let mut fixed = BTreeSet::new();
         for (i, nic) in nics.iter().enumerate() {
-            let n = object(nic, &format!("card {i}"), &["network"])?;
-            let ok = n
+            let n = object(nic, &format!("card {i}"), &["network", "address"])?;
+            let network = n
                 .get("network")
                 .and_then(Value::as_str)
-                .is_some_and(valid_id);
-            if !ok {
+                .filter(|n| valid_id(n))
+                .ok_or_else(|| {
+                    format!("card {i}'s network is not a name: 1 to 64 of a-z, 0-9 and '-'")
+                })?;
+            // As serde reads an `Option<Ipv4Addr>`: null, or the address as
+            // a string in its one spelling.
+            let address = match n.get("address") {
+                None | Some(Value::Null) => continue,
+                Some(a) => a
+                    .as_str()
+                    .and_then(|a| a.parse::<Ipv4Addr>().ok())
+                    .ok_or_else(|| format!("card {i}'s address is not an IPv4 address"))?,
+            };
+            if !fixed.insert((network, address)) {
                 return Err(format!(
-                    "card {i}'s network is not a name: 1 to 64 of a-z, 0-9 and '-'"
+                    "two cards ask for {address} on {network}; an address is one card's"
                 ));
             }
         }

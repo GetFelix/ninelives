@@ -42,7 +42,7 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "plugins/storage-local/src/store.rs"), {"storage_local", "vm_driver", "storage_local_driver"})
         # nl-backup fetches images with its record and checks; storage-local
         # keeps them, and the VM driver and storage-local's driver link it.
-        self.assertEqual(ran("pull_request", "plugins/vm-images/src/lib.rs"), {"vm_images", "vm_backup", "storage_local", "vm_driver", "storage_local_driver"})
+        self.assertEqual(ran("pull_request", "plugins/vm-images/src/lib.rs"), {"vm_images", "vm_backup", "storage_local", "vm_driver", "storage_local_driver", "controllers"})
         # fx reads backups with it.
         self.assertEqual(ran("pull_request", "plugins/vm-import/src/vma.rs"), {"vm_import", "fx"})
         self.assertEqual(ran("pull_request", "plugins/vm-console/src/lib.rs"), {"vm_console", "vm_driver"})
@@ -218,7 +218,9 @@ class Compute(unittest.TestCase):
                   "kernel/resolved/qemu-compute-x86_64.config", "scripts/volumes_templates.py", "init/src/volumes.rs",
                   "init/src/volumes/tests.rs", "scripts/image-build.sh", "scripts/check_image.py", "tools/image.sh",
                   "images/tools.toml", "images/budget.toml", "images/debian.lock", "images/profiles/compute/packages.toml",
-                  ".github/workflows/ci.yml"):
+                  "plugins/vm-driver/Cargo.lock", "plugins/net-bridge/rust-toolchain.toml", "scripts/init_toolchain.py",
+                  "scripts/init-build.sh", "scripts/image_inventory.py", "images/seccomp/qemu.toml",
+                  "images/seccomp/vm-qemu.toml", "images/profiles/compute/production/init.toml", ".github/workflows/ci.yml"):
             self.assertTrue({"run", "compute"} <= ran("pull_request", f), f)
 
     def test_others_do_not(self):
@@ -229,11 +231,11 @@ class Compute(unittest.TestCase):
 
     def test_the_jobs_wait_for_it(self):
         ci = (SCRIPTS.parent / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-        for job in ("kernel-compute", "image-compute", "boot-compute"):
+        for job in ("kernel-compute", "programs-compute", "image-compute", "boot-compute"):
             m = re.search(rf"^  {job}:\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)", ci, re.M | re.S)
             self.assertIsNotNone(m, job)
             self.assertIn("if: needs.kernel-changes.outputs.compute == 'true'", m.group(1), job)
-        for job in ("kernel-compute", "image-compute", "boot-compute"):
+        for job in ("kernel-compute", "programs-compute", "image-compute", "boot-compute"):
             self.assertRegex(ci, rf"(?s)\n  ci-ok:\n.*?needs: \[[^\]]*\b{job}\b")
 
 

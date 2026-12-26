@@ -120,7 +120,7 @@ mod tests {
     }
 
     #[test]
-    fn i13_only_run_library_start_bind_and_typed_requests_reach_the_writes() {
+    fn i13_only_run_stop_library_start_bind_and_typed_requests_reach_the_writes() {
         // What names a way to write, and the one file here that may.
         let names = [
             ("felix_client", "intake.rs"),
@@ -131,6 +131,7 @@ mod tests {
             ("ninelives_start::connect(", "main.rs"),
             ("Intake", "run.rs"),
             ("ninelives_start::ask(", "run.rs"),
+            ("ninelives_start::stop", "stop.rs"),
             ("ninelives_start::start(", ""),
             ("ninelives_start::start_checked(", "library.rs"),
             // Only `ninelives-start` itself calls these.
@@ -156,6 +157,7 @@ mod tests {
                 "ask.rs",
                 "bind.rs",
                 "run.rs",
+                "stop.rs",
                 "library.rs",
                 "intake.rs",
                 "main.rs",
@@ -168,8 +170,8 @@ mod tests {
         }
         // main.rs makes a writer for these commands alone.
         let main = code(include_str!("main.rs"));
-        assert_eq!(main.matches("ninelives_start").count(), 4);
-        assert_eq!(main.matches("ninelives_start::connect(").count(), 4);
+        assert_eq!(main.matches("ninelives_start").count(), 5);
+        assert_eq!(main.matches("ninelives_start::connect(").count(), 5);
         assert_eq!(main.matches("Submitter::over").count(), 1);
         assert_eq!(main.matches("felix::client(").count(), 1);
         let part = |start: &str, end: &str| {
@@ -177,6 +179,7 @@ mod tests {
             rest[..rest.find(end).unwrap_or(rest.len())].to_owned()
         };
         assert!(part("Command::Run{", "Command::").contains("ninelives_start::connect("));
+        assert!(part("Command::Stop{", "Command::").contains("ninelives_start::connect("));
         let bind = part("Command::Bind{", "Command::");
         assert!(bind.contains("Submitter::over") && bind.contains("felix::client("));
         assert!(part("fnlibrary_start(", "///").contains("ninelives_start::connect("));

@@ -6,10 +6,11 @@ use std::fs::File;
 use std::io::{self, Read as _, Write as _};
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
+use std::time::Instant;
 
 use rustix::fs::{
-    AtFlags, Dir, FileType, FlockOperation, Mode, OFlags, SeekFrom, copy_file_range, flock, fstat,
-    fsync, ftruncate, mkdirat, openat, renameat, seek, unlinkat,
+    AtFlags, Dir, FileType, FlockOperation, Mode, OFlags, RenameFlags, SeekFrom, copy_file_range,
+    flock, fstat, fsync, ftruncate, mkdirat, openat, renameat, renameat_with, seek, unlinkat,
 };
 use rustix::io::Errno;
 
@@ -136,6 +137,10 @@ pub enum StepError {
     Shrink { length: u64 },
     /// A grow on a volume that was never made.
     Missing,
+    /// A create for a volume that has a file here and no record. The record was
+    /// lost, so the file may be somebody's disk: nothing empties it, and only a
+    /// delete of the volume removes it.
+    Unrecorded,
     /// A create or grow on a volume that was deleted.
     Deleted,
     /// A roll back to a snapshot the volume does not have.
@@ -149,6 +154,9 @@ pub enum StepError {
     NotOfTry,
     /// Too little is free for a try, or a volume is in too many pieces.
     Try(No),
+    /// Nobody has looked at the room lately ([`tries::STALE`]), so nothing
+    /// would end a try in time (0035).
+    Unwatched,
     /// The file system can't clone a file.
     NoClones,
     /// The try the volume was of has ended: only a delete is left.
@@ -182,12 +190,14 @@ impl fmt::Display for StepError {
             Self::InUse => f.write_str("the volume's file is still open"),
             Self::Shrink { length } => write!(f, "would shrink the volume from {length}"),
             Self::Missing => f.write_str("no such volume"),
+            Self::Unrecorded => f.write_str("the volume's file is here and its record is not"),
             Self::Deleted => f.write_str("the volume was deleted"),
             Self::NoSnapshot => f.write_str("no such snapshot"),
             Self::TooManySnapshots => write!(f, "the volume has {MAX_SNAPSHOTS} snapshots"),
             Self::OfTry => f.write_str("the volume is of a try, which is promised no room"),
             Self::NotOfTry => f.write_str("the volume is not of a try"),
             Self::Try(no) => no.fmt(f),
+            Self::Unwatched => f.write_str("nobody looks at the room that copies take"),
             Self::NoClones => f.write_str("the file system can't clone a file"),
             Self::Ended => f.write_str("the try has ended"),
             Self::RollingBack(name) => write!(f, "a roll back to {name} did not finish"),
@@ -268,6 +278,8 @@ pub struct Store {
     low: Vec<VolumeId>,
     /// Whether there may be a try. The look that finds none clears it.
     any_try: bool,
+    /// When the last look was that failed in nothing.
+    looked: Option<Instant>,
 }
 
 const DIR_FLAGS: OFlags = OFlags::RDONLY
@@ -283,6 +295,11 @@ fn file_name(id: &VolumeId) -> String {
 
 fn temp_name(id: &VolumeId) -> String {
     format!(".{id}.tmp")
+}
+
+/// A volume's file while a create fills it, before its record.
+fn new_name(id: &VolumeId) -> String {
+    format!(".{id}.new")
 }
 
 /// `<volume>@<snapshot>.raw`: `@` is in no id, so the name splits one way.
@@ -372,7 +389,7 @@ impl Store {
         let state = open_dir(&root, "state")?;
         let images = Images::open_dir(&root, image_limit)?;
         fsync(&root)?;
-        Ok(Self {
+        let store = Self {
             _lock: root,
             volumes,
             snapshots,
@@ -381,7 +398,58 @@ impl Store {
             capacity,
             low: Vec::new(),
             any_try: true,
-        })
+            looked: None,
+        };
+        store.finish_creates()?;
+        Ok(store)
+    }
+
+    /// Finishes what a crash left of creates. A filled file whose record was
+    /// written gets its name; one without a record was promised to nobody and
+    /// goes. One volume that can't be finished doesn't hold up the others: it
+    /// stays without a file, and is reported so.
+    fn finish_creates(&self) -> Result<(), StepError> {
+        for name in Self::names(&self.volumes)? {
+            let Some(id) = name
+                .strip_prefix('.')
+                .and_then(|n| n.strip_suffix(".new"))
+                .and_then(|n| VolumeId::new(n).ok())
+            else {
+                continue;
+            };
+            let _ = match self.read_record(&id) {
+                Ok(Some(r)) if !r.deleted => self.name_new(&id),
+                Ok(_) => self.remove_new(&id),
+                Err(_) => Ok(()),
+            };
+        }
+        Ok(())
+    }
+
+    /// Gives the file a create has filled its volume's name, if there is one
+    /// waiting, and never takes the place of another file.
+    fn name_new(&self, id: &VolumeId) -> Result<(), StepError> {
+        match renameat_with(
+            &self.volumes,
+            new_name(id),
+            &self.volumes,
+            file_name(id),
+            RenameFlags::NOREPLACE,
+        ) {
+            Ok(()) => fsync(&self.volumes)?,
+            Err(Errno::NOENT) => {}
+            Err(e) => return Err(e.into()),
+        }
+        Ok(())
+    }
+
+    fn remove_new(&self, id: &VolumeId) -> Result<(), StepError> {
+        match unlinkat(&self.volumes, new_name(id), AtFlags::empty()) {
+            Ok(()) => fsync(&self.volumes)?,
+            Err(Errno::NOENT) => {}
+            Err(e) => return Err(e.into()),
+        }
+        Ok(())
     }
 
     /// The machine's image cache.
@@ -407,6 +475,10 @@ impl Store {
             if step.epoch > r.epoch {
                 r.epoch = step.epoch;
                 self.write_record(id, r)?;
+            }
+            // A create that was recorded and not finished.
+            if !r.deleted {
+                self.name_new(id)?;
             }
             if r.keys.contains(&step.key) {
                 // A delete that was recorded and then interrupted before its
@@ -477,6 +549,9 @@ impl Store {
             }
             return self.commit(step, Some(r), length, false);
         }
+        if self.file_length(&step.volume)?.is_some() {
+            return Err(StepError::Unrecorded);
+        }
         self.check_room(length)?;
         // The image first, so a create it refuses leaves no file behind.
         let source = match image {
@@ -489,28 +564,16 @@ impl Store {
             }
             None => None,
         };
-        // No record, so any file here is from a create that failed before
-        // its record was written: it was never promised to anyone. Its
-        // bytes are dropped all the same, so a volume starts empty.
-        let fd = openat(
-            &self.volumes,
-            file_name(&step.volume),
-            OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            PRIVATE,
-        )?;
-        regular_length(&fd).map_err(|e| StepError::Mismatch(e.to_string()))?;
-        if let Some((image, image_length)) = source {
+        // Filled under a name of its own. The record comes before the volume's
+        // own name, so a file under that name always had a record, and one that
+        // has none now is never taken for a create's leftover.
+        self.remove_new(&step.volume)?;
+        let filled = self.fill(&step.volume, source, length);
+        if let Err(e) = filled {
             // A copy that stops, on a full disk say, gives its room back.
-            if let Err(e) = copy_sparse(&image, &fd, image_length) {
-                ftruncate(&fd, 0)?;
-                return Err(e);
-            }
-        } else {
-            ftruncate(&fd, 0)?;
+            self.remove_new(&step.volume)?;
+            return Err(e);
         }
-        ftruncate(&fd, length)?;
-        fsync(&fd)?;
-        fsync(&self.volumes)?;
         let fresh = Record {
             epoch: step.epoch,
             length,
@@ -524,7 +587,31 @@ impl Store {
             rolling: None,
             keys: Default::default(),
         };
-        self.commit(step, Some(fresh), length, false)
+        let outcome = self.commit(step, Some(fresh), length, false)?;
+        self.name_new(&step.volume)?;
+        Ok(outcome)
+    }
+
+    /// A create's file, `length` long: empty, or a copy of an image's.
+    fn fill(
+        &self,
+        id: &VolumeId,
+        source: Option<(OwnedFd, u64)>,
+        length: u64,
+    ) -> Result<(), StepError> {
+        let fd = openat(
+            &self.volumes,
+            new_name(id),
+            OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            PRIVATE,
+        )?;
+        if let Some((image, image_length)) = source {
+            copy_sparse(&image, &fd, image_length)?;
+        }
+        ftruncate(&fd, length)?;
+        fsync(&fd)?;
+        fsync(&self.volumes)?;
+        Ok(())
     }
 
     fn grow(
@@ -580,14 +667,15 @@ impl Store {
         self.unused(&step.volume)?;
         // Record first, then remove: a crash in between leaves a deleted
         // record and files, which a replay of the step or a sweep removes.
-        let snapshots: Vec<VolumeId> = record
-            .as_ref()
-            .map(|r| r.snapshots.iter().map(|(n, _)| n.clone()).collect())
-            .unwrap_or_default();
+        // The files go whatever the record lists, since a volume whose record was
+        // lost can be deleted too.
         let outcome = self.commit(step, record, 0, true)?;
+        self.remove_new(&step.volume)?;
         self.remove_file(&step.volume)?;
-        for name in &snapshots {
-            self.remove_snapshot_file(&step.volume, name)?;
+        for (id, name) in self.snapshot_files()? {
+            if id == step.volume {
+                self.remove_snapshot_file(&id, &name)?;
+            }
         }
         Ok(outcome)
     }
@@ -1224,15 +1312,24 @@ impl Store {
         }
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
-            let record = self.read_record(&id)?;
-            let file_length = self.file_length(&id)?.map(|(length, _)| length);
-            out.push(Observed {
-                volume: id,
-                record,
-                file_length,
-            });
+            // One that can't be read doesn't hide the others: nothing is known
+            // of it, and [`Self::see`] gives its error to who asks for it.
+            match self.see(&id) {
+                Ok(seen) => out.push(seen),
+                Err(StepError::Record(_) | StepError::Mismatch(_)) => {}
+                Err(e) => return Err(e),
+            }
         }
         Ok(out)
+    }
+
+    /// One volume's record and file.
+    pub fn see(&self, id: &VolumeId) -> Result<Observed, StepError> {
+        Ok(Observed {
+            volume: id.clone(),
+            record: self.read_record(id)?,
+            file_length: self.file_length(id)?.map(|(length, _)| length),
+        })
     }
 
     /// The bytes that the store may promise to volumes.
@@ -1253,8 +1350,20 @@ impl Store {
             let Ok(id) = VolumeId::new(&name) else {
                 continue;
             };
-            let Some(r) = self.read_record(&id)? else {
-                continue;
+            let r = match self.read_record(&id) {
+                Ok(Some(r)) => r,
+                Ok(None) => continue,
+                // What was promised isn't known. The file says how long the
+                // volume was, so its room isn't given to another.
+                Err(StepError::Record(_) | StepError::Mismatch(_)) => {
+                    if let Ok(Some((length, blocks))) = self.file_length(&id) {
+                        facts.allocated = facts.allocated.saturating_add(length);
+                        facts.written = facts.written.saturating_add(blocks);
+                    }
+                    facts.volumes = facts.volumes.saturating_add(1);
+                    continue;
+                }
+                Err(e) => return Err(e),
             };
             if r.deleted {
                 continue;
@@ -1283,24 +1392,26 @@ impl Store {
         Ok(facts)
     }
 
-    /// Removes what no record keeps: files of deleted volumes, files a
-    /// create left before its record, and temporary records. Returns how
-    /// many it removed. Safe at any time, since this process runs no step
-    /// while it sweeps.
+    /// Removes what a record says is gone: files of deleted volumes that a
+    /// crash kept, snapshots that a volume's record doesn't list, and temporary
+    /// files. Returns how many it removed. A file with no record, or with one
+    /// that can't be read, stays: its record may have been lost, and then it is
+    /// the only thing left of somebody's disk. Safe at any time, since this
+    /// process runs no step while it sweeps.
     pub fn sweep(&mut self) -> Result<usize, StepError> {
         let mut removed = 0usize;
         for seen in self.probe()? {
-            let keep = seen.record.as_ref().is_some_and(|r| !r.deleted);
-            if seen.file_length.is_some() && !keep {
+            if seen.file_length.is_some() && seen.record.is_some_and(|r| r.deleted) {
                 self.remove_file(&seen.volume)?;
                 removed = removed.saturating_add(1);
             }
         }
         for (id, name) in self.snapshot_files()? {
-            let listed = self
-                .read_record(&id)?
-                .is_some_and(|r| !r.deleted && r.snapshots.iter().any(|(n, _)| *n == name));
-            if !listed {
+            let kept = match self.read_record(&id) {
+                Ok(Some(r)) => !r.deleted && r.snapshots.iter().any(|(n, _)| *n == name),
+                Ok(None) | Err(_) => true,
+            };
+            if !kept {
                 self.remove_snapshot_file(&id, &name)?;
                 removed = removed.saturating_add(1);
             }

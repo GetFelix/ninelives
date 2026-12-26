@@ -18,6 +18,22 @@
 #   the same directory and as the same user: `state_of` (init.md, "Serving
 #   the provisioned state").
 #
+# `nl-people`, the People CA beside the issuer (issuer.md, "`nl-people`
+# beside the issuer"; sign-in.md), the same way at its own uid:
+#
+# - `nl-people` runs `nl-people provision` once a boot. While
+#   $DATA/people/config is absent the init hands it its own provisioning
+#   partition, `ninelives-people` (`partition_label`), on fd 3; never the
+#   config partition, which is nl-issuer's. It exits 75 while it waits,
+#   with its block in $DATA/people/block for the console, and 0 once
+#   provisioned. One partition, one holder (init.md, "The config partition
+#   for provisioning").
+# - `nl-people-serve` runs `nl-people serve` on TCP 7444 from phase 3, as
+#   `nl-people`, in $DATA/people: `state_of`.
+#
+# Neither uid can read the other's directory: each is its own service's,
+# 2750 with group init, files 0600 but the block.
+#
 # Phase 1 is left for chrony (issuer.md: chrony in phase 1). Without a time
 # client the kernel's clock stays unsynchronized, and `nl-issuer provision`
 # exits 75 ("clock: not synchronized yet") before it reads the partition,
@@ -25,11 +41,14 @@
 #
 # The seccomp program, issuer.bpf, is allow-all until nl-issuer has a
 # profile of its own in images/seccomp/ (#272), as image_common.py says;
+# nl-people's services start on the same program until then, as both
+# programs come from one crate and have the same calls;
 # the launcher's fixed prefix and service prefix still stand in front of
-# it. Landlock reads $DATA itself because
-# `nl-issuer` opens it to work beneath it (ninelives_join::data::DataDir),
-# and opening a directory is Landlock's READ_DIR; its other directories
-# are each their owner's, 0700, so ownership keeps them closed.
+# it. Landlock gives each service its own directory under $DATA and
+# nothing else there: ninelives_join::data::DataDir holds $DATA itself as a
+# path only (O_PATH), so neither service may list it, and nl-people's rules
+# keep it out of issuer/ as nl-issuer's keep it out of people/, whatever
+# the file modes say.
 
 [[service]]
 name = "nl-issuer"
@@ -37,13 +56,14 @@ roles = ["issuer"]
 phase = 2
 kind = "once"
 config_partition = "issuer/registry"
+partition_label = "ninelives-config"
 exec = ["/usr/lib/ninelives/nl-issuer", "provision", "--data", "/var/lib/ninelives"]
 uid = 1201
 gid = 1201
 state_dir = "issuer"
 quota = "64M"
 seccomp = "/usr/lib/ninelives/seccomp/issuer.bpf"
-landlock = { read = ["/usr", "/etc", "/var/lib/ninelives"], write = ["/var/lib/ninelives/issuer"], execute = ["/usr"] }
+landlock = { read = ["/usr", "/etc"], write = ["/var/lib/ninelives/issuer"], execute = ["/usr"] }
 stop_timeout_s = 5
 run_timeout_s = 300
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "128M", io_weight = 100, pids_max = 16 }
@@ -58,8 +78,42 @@ uid = 1201
 gid = 1201
 state_of = "nl-issuer"
 seccomp = "/usr/lib/ninelives/seccomp/issuer.bpf"
-landlock = { read = ["/usr", "/etc", "/var/lib/ninelives"], write = ["/var/lib/ninelives/issuer"], execute = ["/usr"] }
+landlock = { read = ["/usr", "/etc"], write = ["/var/lib/ninelives/issuer"], execute = ["/usr"] }
 listen = ["tcp/7443"]
+stop_timeout_s = 10
+rlimits = { nofile = 1024 }
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "256M", io_weight = 100, pids_max = 300 }
+
+[[service]]
+name = "nl-people"
+roles = ["issuer"]
+phase = 2
+kind = "once"
+config_partition = "people/config"
+partition_label = "ninelives-people"
+exec = ["/usr/lib/ninelives/nl-people", "provision", "--data", "/var/lib/ninelives"]
+uid = 1202
+gid = 1202
+state_dir = "people"
+quota = "16M"
+seccomp = "/usr/lib/ninelives/seccomp/issuer.bpf"
+landlock = { read = ["/usr", "/etc"], write = ["/var/lib/ninelives/people"], execute = ["/usr"] }
+stop_timeout_s = 5
+run_timeout_s = 300
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "128M", io_weight = 100, pids_max = 16 }
+
+[[service]]
+name = "nl-people-serve"
+roles = ["issuer"]
+phase = 3
+kind = "long-running"
+exec = ["/usr/lib/ninelives/nl-people", "serve", "--data", "/var/lib/ninelives"]
+uid = 1202
+gid = 1202
+state_of = "nl-people"
+seccomp = "/usr/lib/ninelives/seccomp/issuer.bpf"
+landlock = { read = ["/usr", "/etc"], write = ["/var/lib/ninelives/people"], execute = ["/usr"] }
+listen = ["tcp/7444"]
 stop_timeout_s = 10
 rlimits = { nofile = 1024 }
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "256M", io_weight = 100, pids_max = 300 }

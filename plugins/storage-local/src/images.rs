@@ -443,12 +443,11 @@ impl Images {
         })
     }
 
-    /// Ends a fetch that `image-fetch` reported done: reads the file back,
-    /// and keeps it for `namespace` only if its SHA-256 is the image's id. A
-    /// file that is not is removed, whatever the fetch said. An image held
-    /// already, for another namespace, keeps its file; the fetch only adds
-    /// the namespace.
-    pub fn finish(&mut self, pending: Pending, namespace: &VolumeId) -> Result<(), ImageError> {
+    /// Ends a fetch that `image-fetch` reported done and whose file is the image
+    /// ([`Pending::check`]): keeps it for `namespace`. An image held already, for
+    /// another namespace, keeps its file; the fetch only adds the namespace.
+    pub fn finish(&mut self, checked: Checked, namespace: &VolumeId) -> Result<(), ImageError> {
+        let Checked(pending) = checked;
         let kept = self.keep(&pending, namespace);
         if kept.is_err() {
             // Gone already if it was renamed; otherwise the next fetch
@@ -460,9 +459,6 @@ impl Images {
 
     fn keep(&self, pending: &Pending, namespace: &VolumeId) -> Result<(), ImageError> {
         let name = fetch_name(&pending.id);
-        if !Self::check(&pending.fd, &pending.id, pending.length)? {
-            return Err(ImageError::Checksum);
-        }
         let id = pending.id;
         if self.open_image(&id)?.is_none() {
             fsync(&pending.fd)?;
@@ -488,48 +484,66 @@ impl Images {
         self.remove(&fetch_name(&pending.id))?;
         Ok(())
     }
+}
 
-    /// The file's SHA-256 over its blocks, holes read as zeros without
-    /// reading them, is `id`.
-    fn check(fd: impl AsFd, id: &ImageId, length: u64) -> io::Result<bool> {
-        let (have, _, _) = usage(&fd)?;
-        if have != length {
-            return Ok(false);
+/// A fetched file that is the image it was fetched as.
+#[derive(Debug)]
+pub struct Checked(Pending);
+
+impl Pending {
+    /// Reads the file back: it is kept only if its SHA-256 is the image's id,
+    /// whatever the fetch said. That takes seconds for a large one, so it is done
+    /// without the cache, which others wait for. What isn't the image comes back,
+    /// to be dropped ([`Images::abandon`]).
+    pub fn check(self) -> Result<Checked, (Self, ImageError)> {
+        match is_image(&self.fd, &self.id, self.length) {
+            Ok(true) => Ok(Checked(self)),
+            Ok(false) => Err((self, ImageError::Checksum)),
+            Err(e) => Err((self, e.into())),
         }
-        let mut check = ImageCheck::new(length);
-        let mut buf = vec![0u8; usize::try_from(BLOCK).unwrap_or(0)];
-        let blocks = length.div_ceil(BLOCK);
-        let mut data_at = 0u64;
-        for i in 0..blocks {
-            let start = i.saturating_mul(BLOCK);
-            let len = block_len(length, i);
-            let end = start.saturating_add(len);
-            if data_at < start {
-                data_at = match seek(&fd, SeekFrom::Data(start)) {
-                    Ok(at) => at,
-                    Err(Errno::NXIO) => length,
-                    Err(e) => return Err(e.into()),
-                };
-            }
-            if data_at >= end {
-                check.block(None);
-                continue;
-            }
-            let want = buf
-                .get_mut(..usize::try_from(len).unwrap_or(0))
-                .ok_or_else(|| io::Error::other("block length"))?;
-            let mut got = 0usize;
-            while let Some(rest) = want.get_mut(got..).filter(|r| !r.is_empty()) {
-                let n = pread(&fd, rest, start.saturating_add(got as u64))?;
-                if n == 0 {
-                    return Ok(false);
-                }
-                got = got.saturating_add(n);
-            }
-            check.block(Some(want));
-        }
-        Ok(check.finish(id))
     }
+}
+
+/// The file's SHA-256 over its blocks, holes read as zeros without
+/// reading them, is `id`.
+fn is_image(fd: impl AsFd, id: &ImageId, length: u64) -> io::Result<bool> {
+    let (have, _, _) = usage(&fd)?;
+    if have != length {
+        return Ok(false);
+    }
+    let mut check = ImageCheck::new(length);
+    let mut buf = vec![0u8; usize::try_from(BLOCK).unwrap_or(0)];
+    let blocks = length.div_ceil(BLOCK);
+    let mut data_at = 0u64;
+    for i in 0..blocks {
+        let start = i.saturating_mul(BLOCK);
+        let len = block_len(length, i);
+        let end = start.saturating_add(len);
+        if data_at < start {
+            data_at = match seek(&fd, SeekFrom::Data(start)) {
+                Ok(at) => at,
+                Err(Errno::NXIO) => length,
+                Err(e) => return Err(e.into()),
+            };
+        }
+        if data_at >= end {
+            check.block(None);
+            continue;
+        }
+        let want = buf
+            .get_mut(..usize::try_from(len).unwrap_or(0))
+            .ok_or_else(|| io::Error::other("block length"))?;
+        let mut got = 0usize;
+        while let Some(rest) = want.get_mut(got..).filter(|r| !r.is_empty()) {
+            let n = pread(&fd, rest, start.saturating_add(got as u64))?;
+            if n == 0 {
+                return Ok(false);
+            }
+            got = got.saturating_add(n);
+        }
+        check.block(Some(want));
+    }
+    Ok(check.finish(id))
 }
 
 #[cfg(test)]

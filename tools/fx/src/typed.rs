@@ -48,8 +48,8 @@ use crate::render::{escape, escaped};
 /// The largest volume, in GiB, as `vm-placement` takes it.
 const MAX_GIB: u32 = 65_536;
 
-/// Longest volume name: `<vm>-disk<n>` fits for every VM name.
-const MAX_VOLUME_NAME: usize = 80;
+/// Longest volume name, as `vm-placement` takes it: a path's segment.
+const MAX_VOLUME_NAME: usize = 64;
 
 /// Longest network name.
 const MAX_NETWORK_NAME: usize = 32;
@@ -164,7 +164,7 @@ impl Ask {
             Ask::Vm { change, .. } => match change {
                 Change::AttachVolume { .. } => "volume attach",
                 Change::DetachVolume(_) => "volume detach",
-                Change::AttachNetwork(_) => "network attach",
+                Change::AttachNetwork { .. } => "network attach",
                 Change::DetachNetwork(_) => "network detach",
                 Change::Size { .. } => "vm reconfigure",
             },
@@ -332,7 +332,8 @@ pub(crate) async fn describe<L: Log>(control: &L, vm: &str) -> Result<(Value, u6
     Ok((body, described.decision, described.seen))
 }
 
-/// VM `vm`'s description as admission last granted it, or why there is none.
+/// VM `vm`'s description as admission last granted it and vm-placement did
+/// not refuse it, or why there is none.
 async fn description<L: Log>(control: &L, vm: &str) -> Result<vms::Described, String> {
     Ok(match vms::described(control, vm).await.map_err(read)? {
         Found::There(described) => described,
@@ -348,6 +349,20 @@ async fn description<L: Log>(control: &L, vm: &str) -> Result<vms::Described, St
             return Err(format!(
                 "no description of VM {vm} in wl.admission.out in {CONTROL} from offset {from} \
                  on, and what is before was not read"
+            ));
+        }
+        Found::Unanswered { decision } => {
+            return Err(format!(
+                "vm-placement in {CONTROL} has not answered the decision about VM {vm} at \
+                 wl.admission.out:{decision} yet, so what {vm} has is not known; try again once \
+                 it has"
+            ));
+        }
+        Found::AnswerUnread { decision } => {
+            return Err(format!(
+                "vm-placement's answer to the decision about VM {vm} at \
+                 wl.admission.out:{decision} is further back in wl.vm-placement.out in {CONTROL} \
+                 than was read, so what {vm} has is not known"
             ));
         }
     })
@@ -496,6 +511,13 @@ pub(crate) fn text(done: &Done) -> String {
                     e(&answer.outcome),
                     meaning(done, &answer.json)
                 );
+                for (network, address) in fixed(&r.body) {
+                    let _ = writeln!(
+                        out,
+                        "  {address} on {network} is the address controller's to give: fx ls \
+                         /net/{network}/leases says whether the card has it, or why not"
+                    );
+                }
             }
             for passed in answer
                 .json
@@ -542,6 +564,21 @@ fn meaning(done: &Done, answer: &Value) -> String {
         (Some("deleting"), _) => ", gone once its machine says so".to_owned(),
         _ => String::new(),
     }
+}
+
+/// The cards of a VM's description that ask for a fixed address: the
+/// answer doesn't wait for the address controller, whose lease says whether
+/// each got it (guest-leases.md). Each is printed escaped.
+fn fixed(body: &Value) -> Vec<(String, String)> {
+    let nics = body.get("nics").and_then(Value::as_array);
+    nics.into_iter()
+        .flatten()
+        .filter_map(|nic| {
+            let network = nic.get("network")?.as_str()?;
+            let address = nic.get("address")?.as_str()?;
+            Some((e(network), e(address)))
+        })
+        .collect()
 }
 
 /// [`text`] as one JSON object.
@@ -630,7 +667,9 @@ pub(crate) fn parse(
                     return Err(format!("{flag} given twice"));
                 }
             }
-            flag @ ("--subnet" | "--pool" | "--gateway" | "--vlan") if of == "network" => {
+            flag @ ("--subnet" | "--pool" | "--gateway" | "--vlan" | "--address")
+                if of == "network" =>
+            {
                 let value = value("a value")?;
                 if once.insert(flag.to_owned(), value.into()).is_some() {
                     return Err(format!("{flag} given twice"));
@@ -867,7 +906,12 @@ fn network(
         },
         ["attach", network, vm] => Ask::Vm {
             vm: vm_name(vm)?,
-            change: Change::AttachNetwork(network_name(network)?),
+            change: Change::AttachNetwork {
+                network: network_name(network)?,
+                address: take("--address")
+                    .map(|a| address(&a, "--address"))
+                    .transpose()?,
+            },
         },
         ["detach", network, vm] => Ask::Vm {
             vm: vm_name(vm)?,

@@ -15,10 +15,14 @@ fn every_entry() -> Vec<Entry> {
         _ => panic!(),
     };
     logged.log_key = Some(spki(9));
+    let mut people = logged.clone();
+    people.people_root = Some([0x42; 32]);
     vec![
         testutil::start(),
         // A registry provisioned with a log key names it in Start.
         Entry::Start(logged),
+        // And with the People root, its fingerprint too.
+        Entry::Start(people),
         Entry::TokenMade(made),
         testutil::token_made(2, Role::Core, "c1"),
         Entry::TokenRevoked {
@@ -571,7 +575,8 @@ fn an_intermediate_entry_names_a_ca_a_certificate_and_a_stage() {
     assert!(read(&[1], &[0x30], &[1]).is_ok());
     assert!(read(&[3], &[0x30; MAX_INTERMEDIATE], &[3]).is_ok());
     assert_eq!(read(&[0], &[0x30], &[1]), Err(EntryError::Field(2)));
-    assert_eq!(read(&[5], &[0x30], &[1]), Err(EntryError::Field(2)));
+    assert!(read(&[5], &[0x30], &[1]).is_ok());
+    assert_eq!(read(&[6], &[0x30], &[1]), Err(EntryError::Field(2)));
     assert_eq!(read(&[1], &[], &[1]), Err(EntryError::Field(3)));
     assert_eq!(
         read(&[1], &[0x30; MAX_INTERMEDIATE + 1], &[1]),

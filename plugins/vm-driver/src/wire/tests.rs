@@ -358,3 +358,24 @@ fn an_app_entry_that_does_not_hold() {
     );
     assert!(vm_desired(&id(), 2, both.as_bytes()).is_err());
 }
+
+/// vm/restart@1: the entry counts the restarts asked for, none if it doesn't say.
+#[test]
+fn an_entrys_restarts() {
+    let mut v: serde_json::Value = serde_json::from_str(VM).unwrap();
+    assert_eq!(
+        vm_desired(&id(), 1, v.to_string().as_bytes())
+            .unwrap()
+            .restarts,
+        0
+    );
+    v["restarts"] = 3.into();
+    assert_eq!(
+        vm_desired(&id(), 1, v.to_string().as_bytes())
+            .unwrap()
+            .restarts,
+        3
+    );
+    v["restarts"] = (-1).into();
+    assert!(vm_desired(&id(), 1, v.to_string().as_bytes()).is_err());
+}

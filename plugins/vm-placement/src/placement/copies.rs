@@ -286,6 +286,7 @@ impl Placement {
                 stop: None,
                 says: None,
                 leases: BTreeMap::new(),
+                restarts: 0,
                 start: 0,
             };
             let disks: Vec<Resolved> = volumes.iter().map(resolved).collect();

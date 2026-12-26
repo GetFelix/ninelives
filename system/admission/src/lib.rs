@@ -59,6 +59,8 @@ pub const TYPES: &[TypeRule] = &[
     ),
     rule(vms::START, "vm.start", &[], vms::start),
     rule(vms::STOP, "vm.stop", &[], vms::stop),
+    // A stop and then a start: both rights, no new one.
+    rule(vms::RESTART, "vm.stop", &["vm.start"], vms::restart),
     rule("ninelives:vm/delete@1", "vm.delete", &[], vms::delete),
     rule(
         "ninelives:volume/create@1",

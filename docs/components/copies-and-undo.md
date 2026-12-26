@@ -71,12 +71,12 @@ all were cloned. `vm-placement` asks for these steps, since it is the one that w
 the drivers are to do. An app on one machine needs no word from another, and its pause is
 a few milliseconds.
 
-A machine's part is an entry in `vm-placement`'s view, `vm-qemu.copy.<copy>.<host>`,
+A machine's part is an entry in `vm-placement`'s view, `vm-qemu.copy.<id>.<host>`,
 which the VM driver follows and claims as it does a VM's:
 
 ```json
-{"format": 1, "copy": "shop-try", "ends": 1798300000, "do": "clone",
- "vms": [{"vm": "shop-db", "as": "shop-try-db", "volumes": [["pgdata", "9121-0"]]}]}
+{"format": 1, "copy": "c2f1", "ends": 1798300000, "do": "clone",
+ "vms": [{"vm": "shop-db", "as": "shop-try-db", "volumes": [["v1a-d1", "v2f1-c1"]]}]}
 ```
 
 | `do` | The machine | Then says |
@@ -161,7 +161,7 @@ copy is the update that the real one gets, which is the point.
 | Needs | From |
 |---|---|
 | A workload that starts from another's state at an offset, with empty inputs | felixd. It restores a snapshot already. New is a spec that names whose |
-| A pause that the driver ends by itself and a part of a copy to do, on every machine. Built in `plugins/vm-driver`; `vm-placement` writes no such part yet | vm-qemu's driver |
+| A pause that the driver ends by itself and a part of a copy to do, on every machine. Built, and `vm-placement` tells the machines ([a copy's life](vm-placement.md#a-copys-life)) | vm-qemu's driver |
 | Clones with the mark, and the look at the room (built: `ready`, `clone` and `low` on the [attach socket](storage-local.md#the-attach-socket)) | `nl-storage-local` |
 | A range twice, for a network marked as a copy's | The address controller |
 | `apps` as a running program | 0025 |

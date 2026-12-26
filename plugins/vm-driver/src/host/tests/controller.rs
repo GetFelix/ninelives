@@ -43,6 +43,7 @@ impl Vms {
 
     fn clones(&self, ask: &copy::Ask) -> Result<(), StepError> {
         let mut store = self.store.as_ref().unwrap().lock().unwrap();
+        store.look(0)?;
         for part in &ask.vms {
             let id = |vm: &VmId| VolumeId::new(vm.as_str()).unwrap();
             let part = Part {

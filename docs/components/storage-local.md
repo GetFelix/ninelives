@@ -94,7 +94,7 @@ Messages are one datagram each, fixed fields, little-endian, as the pool's
 | `open` (1) | driver | VM id, volume id (each a `u8` length and bytes), epoch (`u64`), the VM's desired version (`u64`), mode (`u8`: 0 read-write, 1 read-only), direct (`u8`) |
 | `close` (2) | driver | VM id, epoch |
 | `opened` (3) | storage-local | length (`u64`); the file as `SCM_RIGHTS` |
-| `refused` (4) | storage-local | reason (`u8`): no such volume, another VM's, fenced, in use, not ready (a roll back or a length mismatch), the request's layout, failed (storage-local's own state could not be read or written; tried again), no such image here (7), the image not fetched for that namespace (8), and for a copy: the clone is there already (9), too many pieces (10), too little free (11), a file system that can't clone (12), a try's own volume (13) |
+| `refused` (4) | storage-local | reason (`u8`): no such volume, another VM's, fenced, in use, not ready (a roll back or a length mismatch), the request's layout, failed (storage-local's own state could not be read or written; tried again), no such image here (7), the image not fetched for that namespace (8), and for a copy: the clone is there already (9), too many pieces (10), too little free (11), a file system that can't clone (12), a try's own volume (13), nobody looks at the room (14) |
 | `closed` (5) | storage-local | (empty) |
 | `list` (6) | driver | A volume id to go on after, or empty for the start |
 | `attached` (7) | storage-local | Up to 16 volumes attached here, by volume id: VM id, volume id, epoch, version each; and whether there are more (`u8`) |

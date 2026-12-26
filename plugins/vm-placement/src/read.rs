@@ -129,9 +129,11 @@ pub fn input(e: &Event) -> Option<Input> {
                 });
             }
             "present" => Some(e.status.get("length")?.as_u64()?),
-            // `lost` was made there and is gone with the machine's disk. There is
-            // no file, so a delete of it is done.
-            "absent" | "deleted" | "lost" => None,
+            // Nothing that a VM can use. Not gone either: a driver that begins
+            // says so before it knows of the delete, and a volume that is off the
+            // list is let go of with whatever is left of it.
+            "absent" | "lost" => Some(0),
+            "deleted" => None,
             _ => return None,
         };
         let owner = e

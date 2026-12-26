@@ -165,6 +165,7 @@ fn summary(out: &[Outcome]) -> Vec<String> {
             Outcome::Released {
                 vm, nic, address, ..
             } => format!("{vm}/{nic} released {address}"),
+            Outcome::Vacant { vm, nic } => format!("{vm}/{nic} vacant"),
             Outcome::NetworkEntry { name, network, .. } => {
                 format!(
                     "network {name} {}",
@@ -1008,7 +1009,8 @@ fn copies_change_nothing_for_the_others() {
             let ordinary = |o: &Outcome| match o {
                 Outcome::Leased { vm, .. }
                 | Outcome::Refused { vm, .. }
-                | Outcome::Released { vm, .. } => !vm.contains('-'),
+                | Outcome::Released { vm, .. }
+                | Outcome::Vacant { vm, .. } => !vm.contains('-'),
                 Outcome::NetworkEntry { name, .. } | Outcome::NetworkRefused { name, .. } => {
                     !name.contains('-')
                 }
@@ -1071,7 +1073,8 @@ fn many_that_wait_have_their_turn_at_the_next_records() {
     };
     assert_eq!(l.request(2, "big", Some(big)).len(), 101);
     // One that is gone meanwhile has no turn.
-    assert_eq!(l.vm(3, &vm(150), None).len(), 100);
+    let out = summary(&l.vm(3, &vm(150), None));
+    assert_eq!((out.len(), out[0].as_str()), (101, "vm150/0 vacant"));
     assert_eq!(l.vm(4, "other", None).len(), 100);
     let last = l.vm(5, "other", None);
     assert_eq!(last.len(), 99);
@@ -1238,6 +1241,9 @@ fn a_card_keeps_its_address_when_its_place_changes() {
             address,
             ..
         },
+        // What was written of its old place goes, or it would name the address
+        // for good.
+        Outcome::Vacant { nic: 1, .. },
     ] = &out[..]
     else {
         panic!("{out:?}");

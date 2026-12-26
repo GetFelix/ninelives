@@ -42,7 +42,7 @@ All read in the workload's merge order.
 | Networks (`network/<name>` on `wl.ipam.out`) | The VLAN of each NineLives network, and whose copy it is, if it is one's. A card has the number its network has now |
 | Images (`image/<namespace>/<name>` on `wl.images.out`) | The id and length of each image, whether it is uploaded, and whether it is a disk's ([vm-images.md](vm-images.md#an-images-record)) |
 | A machine's facts (`obs.vm-qemu`, `obs.storage-local`) | What each driver says of its machine, [below](#a-machines-drivers) |
-| storage-local's observed volumes (`obs.storage-local`) | A volume on a machine at a length, handed to its `owner` (`present`), or gone (`absent`, `deleted`); or one of a copy that storage-local ended (`ended`), or never got all of (`unmade`) |
+| storage-local's observed volumes (`obs.storage-local`) | A volume on a machine at a length, handed to its `owner` (`present`), or gone (`deleted`); or one of a copy that storage-local ended (`ended`), or never got all of (`unmade`). `absent` and `lost` are none of these: nothing that a VM can use, and its delete not yet taken |
 | vm-qemu's observed VMs (`obs.vm-qemu`) | Whether anything of a VM is left on a machine (`here`: a QEMU, a fence, open volumes), why it isn't as asked (`why`), and how far the machine is with its part of a copy |
 
 Its one setting is `issuer`, the name of the cluster's issuer as its assertions
@@ -198,7 +198,8 @@ then a machine that did stop is quiet.
    goes at once; otherwise its entry is deleted, and it is `deleted` once
    storage-local reports it gone.
 6. **Lost.** Its machine came back without it (storage-local.md, L7). It keeps its
-   name, its machine and its VM, which doesn't start. Deleting it is done at once.
+   name, its machine and its VM, which doesn't start. Deleting it takes what is left
+   of it, if anything is.
 
 A volume made with a VM is marked as made for it until it is detached or
 attached to another VM. Deleting a VM with `volumes: delete` deletes only

@@ -214,6 +214,52 @@ fn a_vlan_left_part_way_is_finished() {
     };
 }
 
+/// The machine's own network: its bridge is the init's, with the machine's
+/// address, and stays as it is.
+#[test]
+fn a_port_on_the_machines_own_network() {
+    let Some(()) = in_netns(|| {
+        let mut nl = Netlink::open("eth9", MAX_LEARNED).unwrap();
+        let lan = Network::new(0).unwrap();
+        let guest = Mac::new([0x02, 0x4e, 0, 0, 0, 1]).unwrap();
+        let got = nl.guest_port(lan, guest);
+        assert!(matches!(got, Err(Error::NoLan)), "{got:?}");
+        assert!(matches!(nl.responder_port(lan), Err(Error::NoLan)));
+
+        nl.request("make a bridge", |s| rtnl::new_bridge(s, "nll0", 16))
+            .unwrap();
+        read("ip", &["addr", "add", "192.0.2.9/24", "dev", "nll0"]);
+        let before = read("ip", &["-d", "-j", "addr", "show", "nll0"]);
+        let (name, _tap) = nl.guest_port(lan, guest).unwrap();
+        assert!(name.starts_with("nla") && crate::names::is_guest_port(&name));
+        let link = read("ip", &["-d", "-j", "link", "show", &name]);
+        assert!(link.contains("\"master\":\"nll0\""), "{link}");
+        assert!(link.contains("\"locked\":true"), "{link}");
+        let _responder = nl.responder_port(lan).unwrap();
+        let link = read("ip", &["-d", "-j", "link", "show", "nld0"]);
+        assert!(link.contains("\"master\":\"nll0\""), "{link}");
+        // Still down, as it was, and no way out was made beside it.
+        let after = read("ip", &["-d", "-j", "addr", "show", "nll0"]);
+        let plain = |s: &str| {
+            let at = s.find("\"operstate\"").unwrap();
+            let addresses = s.find("\"addr_info\"").unwrap();
+            (s[..at].to_owned(), s[addresses..].to_owned())
+        };
+        assert_eq!(plain(&after), plain(&before));
+        let links = read("ip", &["-j", "link", "show"]);
+        assert!(
+            !links.contains("nlu0") && !links.contains("nlb0"),
+            "{links}"
+        );
+
+        // The other machines wouldn't know this one for a guest's.
+        let got = nl.guest_port(lan, mac(1));
+        assert!(matches!(got, Err(Error::NotGuests(_))), "{got:?}");
+    }) else {
+        return;
+    };
+}
+
 #[test]
 fn no_uplink_no_port() {
     let Some(()) = in_netns(|| {

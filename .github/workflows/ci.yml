@@ -1705,6 +1705,7 @@ jobs:
       join: ${{ steps.diff.outputs.join }}
       fuzz: ${{ steps.diff.outputs.fuzz }}
       issuer: ${{ steps.diff.outputs.issuer }}
+      sources: ${{ steps.diff.outputs.sources }}
       guest_boot: ${{ steps.diff.outputs.guest_boot }}
       epoch: ${{ steps.diff.outputs.epoch }}
     steps:
@@ -4100,6 +4101,50 @@ jobs:
           path: ${{ runner.temp }}/boot/out/
           if-no-files-found: warn
 
+  # The source of what the image ships from other projects (S12, #100): every
+  # Debian source package of the root, the kernel and the components, checked
+  # against the pins and packed as the release publishes it. One archive for
+  # both architectures and every variant. It builds nothing and runs nothing it
+  # downloads, and needs no other job's output but the epoch.
+  image-sources:
+    permissions:
+      contents: read
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.sources == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Fetch every pinned source
+        run: python3 -I scripts/image_sources.py fetch --store "$RUNNER_TEMP/sources/store"
+      - name: Pack the archive
+        run: |
+          python3 -I scripts/image_sources.py pack --store "$RUNNER_TEMP/sources/store" --commit "$GITHUB_SHA" \
+            --source-date-epoch "$SOURCE_DATE_EPOCH" --out "$RUNNER_TEMP/sources/out/ninelives-dev-${GITHUB_SHA:0:12}.source.tar"
+      # What the release workflow runs before it publishes: the finished file
+      # against the pins, and its own SHA256SUMS read by sha256sum.
+      - name: Check the archive
+        run: |
+          cd "$RUNNER_TEMP/sources/out"
+          archive=$(echo ./*.source.tar)
+          python3 -I "$GITHUB_WORKSPACE/scripts/image_sources.py" check "$archive" | tee -a "$GITHUB_STEP_SUMMARY"
+          mkdir "$RUNNER_TEMP/unpacked"
+          tar -xf "$archive" -C "$RUNNER_TEMP/unpacked" --strip-components=1
+          cd "$RUNNER_TEMP/unpacked"
+          sha256sum --check --strict --quiet SHA256SUMS
+      # Kept for builds of main, the ones that are released, as the store is.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: success() && github.event_name == 'push'
+        with:
+          name: image-source
+          path: ${{ runner.temp }}/sources/out/
+          if-no-files-found: error
+          compression-level: 0
+
   # The one check main requires, so a job added later is covered without
   # changing the ruleset. A job skipped by its own condition counts as passed.
   # Every pull request reports each output's size against the target
@@ -4181,7 +4226,7 @@ jobs:
   ci-ok:
     name: CI ok
     if: always()
-    needs: [lint, python, rebuild, init, init-aarch64, fx, mission-control, mission-control-pages, storage-local, ops, vm-backup, ipam, vm-images, vm-import, vm-runner, vm-console, net-bridge, guest-dhcp, network, library, web, vm-qemu, guest-boot, security-relay, vm-driver, vm-placement, names, credentials, figures, figures-service, models, volume-copies, vm-ha, storage-replicated, driver-host, storage-local-driver, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, formation, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
+    needs: [lint, python, rebuild, image-sources, init, init-aarch64, fx, mission-control, mission-control-pages, storage-local, ops, vm-backup, ipam, vm-images, vm-import, vm-runner, vm-console, net-bridge, guest-dhcp, network, library, web, vm-qemu, guest-boot, security-relay, vm-driver, vm-placement, names, credentials, figures, figures-service, models, volume-copies, vm-ha, storage-replicated, driver-host, storage-local-driver, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, formation, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
     runs-on: ubuntu-26.04
     steps:
       - run: |

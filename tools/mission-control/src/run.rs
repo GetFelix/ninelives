@@ -237,6 +237,9 @@ pub(crate) struct Form {
     pub(crate) named: bool,
     /// Counts the files chosen: one that is read late is dropped.
     pub(crate) picked: u32,
+    /// The file the name was last suggested from, by that count. The name's
+    /// field is made anew when this changes, so typing must not change it.
+    pub(crate) suggested: u32,
     /// The fields the person has been in.
     pub(crate) seen: BTreeSet<&'static str>,
 }
@@ -258,6 +261,7 @@ impl Form {
         }
         if !self.named {
             self.filled.name = suggested(&file);
+            self.suggested = picked;
         }
         let read = read.and_then(|bytes| {
             let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
@@ -270,6 +274,12 @@ impl Form {
             }
             Err(why) => self.file_fault = Some(why),
         }
+    }
+
+    /// The person typed in the name's field. Emptied, it takes a file's again.
+    pub(crate) fn type_name(&mut self, text: String) {
+        self.named = !text.is_empty();
+        self.filled.name = text;
     }
 
     /// The problem to show beside the field at `place`, if it is time to.
@@ -627,10 +637,13 @@ mod tests {
         let picked = form.pick();
         form.read(picked, "stats.wasm".to_string(), Ok(vec![1]));
         assert_eq!(form.filled.name, "stats");
-        form.named = true;
+        assert_eq!(form.suggested, picked);
+        // Another number here would make the field anew under a person typing.
+        form.type_name("t".to_string());
+        assert_eq!(form.suggested, picked);
         let picked = form.pick();
         form.read(picked, "other.wasm".to_string(), Ok(vec![1]));
-        assert_eq!(form.filled.name, "stats");
+        assert_eq!(form.filled.name, "t");
     }
 
     #[test]

@@ -34,6 +34,19 @@ enum Strip {
 #[derive(Clone, Copy)]
 struct TreeOpen(Signal<bool>);
 
+/// The title of the page on screen. A link changes the page and leaves the
+/// focus where it was, so a screen reader is told the title.
+#[derive(Clone, Copy)]
+pub(crate) struct Opened(pub(crate) Signal<String>);
+
+#[component]
+fn Said() -> Element {
+    let Opened(title) = use_context();
+    rsx! {
+        p { class: "sr", role: "status", "{title}" }
+    }
+}
+
 fn icon(which: Item) -> Element {
     let attrs = |inner: Element| {
         rsx! {
@@ -250,6 +263,25 @@ pub(crate) fn Shell() -> Element {
     let mut strip = use_signal(|| Strip::Auto);
     let mut search_open = use_signal(|| false);
     use_context_provider(|| TreeOpen(tree_open));
+    let opened = use_signal(String::new);
+    use_context_provider(|| Opened(opened));
+    let mut page = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    let mut console = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    // Another page opens at its top, not as far down as the last one was. Wide
+    // windows scroll the page, and a phone scrolls the whole console.
+    use_effect(use_reactive((&nav::path(&route),), move |_| {
+        spawn(async move {
+            let (page, console) = (page.peek().clone(), console.peek().clone());
+            // Failing to scroll leaves the page where it was.
+            if let Some(page) = page {
+                let top = dioxus::html::geometry::PixelsVector2D::zero();
+                let _ = page.scroll(top, ScrollBehavior::Instant).await;
+            }
+            if let Some(console) = console {
+                let _ = console.scroll_to(ScrollBehavior::Instant).await;
+            }
+        });
+    }));
 
     // Keys: [ and ] step the timeline, L goes back to live, Ctrl K jumps to
     // the search box. They work wherever focus is, except while typing.
@@ -470,6 +502,7 @@ pub(crate) fn Shell() -> Element {
     rsx! {
         div {
             class: "console",
+            onmounted: move |e| console.set(Some(e.data())),
             "data-tree": if tree_open() { "open" } else { "closed" },
             "data-strip": match strip() {
                 Strip::Auto => "auto",
@@ -478,6 +511,20 @@ pub(crate) fn Shell() -> Element {
             },
             "data-search": if search_open() { "open" } else { "closed" },
             header { class: "top",
+                // The first stop of the Tab key, seen only then: past the top
+                // bar, the entries and the tree.
+                button {
+                    class: "btn skip",
+                    onclick: move |_| async move {
+                        let main = page.peek().clone();
+                        if let Some(main) = main {
+                            // Failing to focus leaves the focus where it was.
+                            let _ = main.set_focus(true).await;
+                        }
+                    },
+                    "Skip to the page"
+                }
+                Said {}
                 Link { class: "brand", to: Route::Overview {},
                     img {
                         class: "logo logo-dark",
@@ -970,7 +1017,12 @@ pub(crate) fn Shell() -> Element {
                     }
                 }
             }
-            main { class: "page",
+            main {
+                class: "page",
+                // Not a stop of the Tab key: only the button in the top bar
+                // brings the focus here.
+                tabindex: "-1",
+                onmounted: move |e| page.set(Some(e.data())),
                 if let Some(row) = tabs {
                     nav { class: "page-tabs", "aria-label": row.label,
                         div { class: "tabbar",

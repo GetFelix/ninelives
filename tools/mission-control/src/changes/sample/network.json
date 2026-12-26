@@ -1,0 +1,13 @@
+{
+  "body": {
+    "kind": "private",
+    "pool": [
+      "10.30.0.100",
+      "10.30.0.199"
+    ],
+    "subnet": "10.30.0.0/24"
+  },
+  "format": 2,
+  "key": "printers",
+  "type": "ninelives:network/create@1"
+}

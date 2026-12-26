@@ -1,0 +1,8 @@
+{
+  "body": {
+    "size_gib": 100
+  },
+  "format": 2,
+  "key": "invoices",
+  "type": "ninelives:volume/create@1"
+}

@@ -4,11 +4,9 @@ Starts a workload on a NineLives cluster and says what became of it, and
 sends the typed requests that make volumes, networks and VMs, attach them
 and change them. It holds what a start may write to Felix, what is checked before, and the wait
 for admission's answer and the controller's. It is a library on the user's own computer:
-[`fx`](../fx/) uses it for `fx run` and `fx library start`, and mission
-control's desktop app uses it for the same two things, running a module of your
-own and starting an entry of the
-[workload library](../../docs/workload-library.md), so both start the same
-thing and give the same reasons.
+[`fx`](../fx/) uses it for `fx run`, `fx library start`, `fx volume`, `fx network`
+and `fx vm`, and mission control's desktop app for its forms that do the same, so
+both ask for the same thing and give the same reasons.
 
 | Call | Does |
 |---|---|
@@ -21,6 +19,12 @@ thing and give the same reasons.
 | `contract::read(bytes)`, `contract::check_settings(contract, settings)` | A module's workload contract, read without compiling it, or why felixd would not load it |
 | `ask(log, intake, module, request, wait, as_asked)` | One request on `sys.intake` and its answer, for a caller that makes its own request |
 | `typed::send(control, intake, request, wait)` | One typed request on `sys.intake` in `system`, admission's decision, and the answer of the controller that carries it out (`vm-placement` or `ipam`), keyed by the decision's offset; a refusal's word and reason |
+| `Request::shown()` | The request as it is published, laid out for a person to read |
+| `Answer::host()`, `Answer::passed()` | The machine the controller chose, and those it passed over with why |
+| `given` | What a person gives, checked before anything is sent: names, sizes, addresses. And the requests made of it: `volume_create`, `Network::body`, `vm_start`, `vm_stop`. A message names what was given, `fx`'s flag or a form's field |
+| `describe::described(name, flags, keys)`, `describe::check(body)` | A VM's description from flags as `fx vm create` takes them, and whether `vm-placement` takes one |
+| `vm::changed(control, vm, change)` | Reads the VM's description and makes the request below of it |
+| `restart::attach(control, drivers, intake, asked, waits, tell)` | A volume attached to a VM that runs: a stop, the attach once the VM is seen off, and a start once its entry has the disk. It ends at the first step that is refused, not answered or not seen, and says which |
 | `vm::reconfigure(vm, described, disks, change)` | The `ninelives:vm/reconfigure@1` that attaches or detaches one volume or network, or sets another number of vCPUs or MiB: the VM's description whole, each disk by its volume, with `if` |
 | `vm::by_volume(described, disks)` | The description as a reconfigure names it, every disk by its volume, for `fx vm describe` |
 

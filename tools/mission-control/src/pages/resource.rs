@@ -4,11 +4,20 @@
 //! are what the declaration lists. An action is previewed as its request and
 //! admission's grant check; nothing is sent in this build.
 //!
-//! These draw the sample. A cluster's volumes have pages of their own.
+//! These draw the sample. A cluster's virtual machines, volumes and networks
+//! have pages of their own, one module each, and `make` and `change` are the
+//! forms that ask for them.
 
+mod change;
+mod make;
+mod networks;
+mod shared;
+mod vms;
 mod volumes;
 
 use dioxus::prelude::*;
+
+pub(super) use make::Make;
 
 use super::PageHead;
 use crate::Route;
@@ -128,8 +137,12 @@ pub(crate) fn Resources(noun: String) -> Element {
     if use_context::<Feed>().whole {
         rsx! { SampleList { noun } }
     } else {
-        // A cluster's shell opens these pages for volumes alone.
-        rsx! { volumes::Volumes {} }
+        // A cluster's shell opens these pages for these three alone.
+        match noun.as_str() {
+            "vm" => rsx! { vms::Vms {} },
+            "network" => rsx! { networks::Networks {} },
+            _ => rsx! { volumes::Volumes {} },
+        }
     }
 }
 
@@ -138,7 +151,14 @@ pub(crate) fn Resource(noun: String, name: String) -> Element {
     if use_context::<Feed>().whole {
         rsx! { SampleOne { noun, name } }
     } else {
-        rsx! { volumes::Volume { name } }
+        rsx! {
+            // The key closes what was opened on the page of another one.
+            match noun.as_str() {
+                "vm" => rsx! { vms::One { key: "{name}", name } },
+                "network" => rsx! { networks::One { key: "{name}", name } },
+                _ => rsx! { volumes::Volume { key: "{name}", name } },
+            }
+        }
     }
 }
 

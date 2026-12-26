@@ -104,6 +104,19 @@ PAGES = [
     ("/run", "/run?state=run-denied", "run-denied-own"),
     ("/run", "/run?state=run-accepted", "run-accepted-own"),
     ("/run/:noun", "/run/vm", "run-vm"),
+    # The forms that make a resource on a cluster, and what becomes of the
+    # request (src/changes.rs).
+    ("/run/:noun", "/run/volume?state=ready", "make-volume"),
+    ("/run/:noun", "/run/network?state=ready", "make-network"),
+    ("/run/:noun", "/run/vm?state=ready", "make-vm"),
+    ("/run/:noun", "/run/vm?state=ask-filled", "make-vm-filled"),
+    ("/run/:noun", "/run/volume?state=ask-volume-asking", "make-volume-asking"),
+    ("/run/:noun", "/run/volume?state=ask-volume-made", "make-volume-made"),
+    ("/run/:noun", "/run/network?state=ask-network-made", "make-network-made"),
+    ("/run/:noun", "/run/network?state=ask-network-refused", "make-network-refused"),
+    ("/run/:noun", "/run/vm?state=ask-vm-refused", "make-vm-refused"),
+    ("/run/:noun", "/run/vm?state=ask-vm-maybe", "make-vm-maybe"),
+    ("/run/:noun", "/run/vm?state=ask-vm-made", "make-vm-made"),
     ("/activity", "/activity", "activity"),
     ("/stats", "/stats", "stats"),
     ("/machines?:view", "/machines", "machines"),
@@ -175,7 +188,49 @@ PAGES = [
     ("/r/:noun/:name", "/r/volume/ledger?state=stale", "volume-stale"),
     ("/r/:noun/:name", "/r/volume/ledger?state=refused", "volume-refused"),
     ("/r/:noun/:name", "/r/volume/ledger?state=failed", "volume-failed"),
-    ("/r/:noun", "/r/network?state=ready", "networks-not-yet"),
+    ("/r/:noun", "/r/vm?state=ready", "vms-ready"),
+    ("/r/:noun", "/r/vm?state=empty", "vms-empty"),
+    ("/r/:noun", "/r/vm?state=loading", "vms-loading"),
+    ("/r/:noun", "/r/vm?state=stale", "vms-stale"),
+    ("/r/:noun", "/r/vm?state=refused", "vms-refused"),
+    ("/r/:noun", "/r/vm?state=failed", "vms-failed"),
+    ("/r/:noun/:name", "/r/vm/db?state=ready", "vm-ready"),
+    ("/r/:noun/:name", "/r/vm/ci?state=ready", "vm-ready-machine-down"),
+    ("/r/:noun/:name", "/r/vm/files?state=ready", "vm-ready-problem"),
+    ("/r/:noun/:name", "/r/vm/batch?state=ready", "vm-ready-stopped"),
+    ("/r/:noun/:name", "/r/vm/legacy?state=ready", "vm-ready-unreadable"),
+    ("/r/:noun/:name", "/r/vm/no-such-vm?state=ready", "vm-ready-unknown"),
+    # What is opened from a page, and what becomes of it (src/changes.rs).
+    ("/r/:noun/:name", "/r/vm/db?state=ask-stop", "vm-stop"),
+    ("/r/:noun/:name", "/r/vm/batch?state=ask-start", "vm-start"),
+    ("/r/:noun/:name", "/r/vm/db?state=ask-attach", "vm-attach"),
+    ("/r/:noun/:name", "/r/vm/db?state=ask-restart", "vm-attach-restart"),
+    ("/r/:noun/:name", "/r/vm/db?state=ask-detach", "vm-detach"),
+    ("/r/:noun/:name", "/r/vm/db?state=ask-attached", "vm-attached"),
+    ("/r/:noun/:name", "/r/vm/db?state=ask-restarting", "vm-restarting"),
+    ("/r/:noun/:name", "/r/vm/db?state=ask-halted", "vm-halted"),
+    ("/r/:noun/:name", "/r/volume/reports?state=ask-attach", "volume-attach"),
+    ("/r/:noun/:name", "/r/vm/db?state=empty", "vm-empty"),
+    ("/r/:noun/:name", "/r/vm/db?state=loading", "vm-loading"),
+    ("/r/:noun/:name", "/r/vm/db?state=stale", "vm-stale"),
+    ("/r/:noun/:name", "/r/vm/db?state=refused", "vm-refused"),
+    ("/r/:noun/:name", "/r/vm/db?state=failed", "vm-failed"),
+    ("/r/:noun", "/r/network?state=ready", "networks-ready"),
+    ("/r/:noun", "/r/network?state=empty", "networks-empty"),
+    ("/r/:noun", "/r/network?state=loading", "networks-loading"),
+    ("/r/:noun", "/r/network?state=stale", "networks-stale"),
+    ("/r/:noun", "/r/network?state=refused", "networks-refused"),
+    ("/r/:noun", "/r/network?state=failed", "networks-failed"),
+    ("/r/:noun/:name", "/r/network/backend?state=ready", "network-ready"),
+    ("/r/:noun/:name", "/r/network/house?state=ready", "network-ready-lan"),
+    ("/r/:noun/:name", "/r/network/vault?state=ready", "network-ready-tunnel"),
+    ("/r/:noun/:name", "/r/network/older?state=ready", "network-ready-unreadable"),
+    ("/r/:noun/:name", "/r/network/no-such-network?state=ready", "network-ready-unknown"),
+    ("/r/:noun/:name", "/r/network/backend?state=empty", "network-empty"),
+    ("/r/:noun/:name", "/r/network/backend?state=loading", "network-loading"),
+    ("/r/:noun/:name", "/r/network/backend?state=stale", "network-stale"),
+    ("/r/:noun/:name", "/r/network/backend?state=refused", "network-refused"),
+    ("/r/:noun/:name", "/r/network/backend?state=failed", "network-failed"),
     ("/library?:find", "/library?state=ready", "library-ready"),
     ("/run", "/run?state=ready", "run-ready"),
     ("/activity", "/activity?state=ready", "activity-ready"),
@@ -220,10 +275,8 @@ ENTRY_OF = {
     "/access": "Access",
     "/names/:..path": None,
 }
-# A plugin's resources have an entry for each noun. Of a cluster's, only volumes
-# are read yet, so the other entries are not there.
+# A plugin's resources have an entry for each noun.
 NOUNS = {"vm": "Virtual machines", "volume": "Volumes", "network": "Networks"}
-LIVE_NOUNS = ["volume"]
 
 # A laptop, a small window beside something else, and a phone.
 SIZES = [(1440, 900), (1024, 768), (390, 844)]
@@ -495,10 +548,7 @@ def entry_due(route: str, address: str) -> str | None:
     if route in TABS:
         return TABS[route][0]
     if route.startswith("/r/"):
-        noun = address.split("/")[2].split("?")[0]
-        if "state=" in address and noun not in LIVE_NOUNS:
-            return None
-        return NOUNS[noun]
+        return NOUNS[address.split("/")[2].split("?")[0]]
     return ENTRY_OF[route]
 
 
@@ -528,7 +578,7 @@ def outside(entries: list) -> list[str]:
 # Text only the whole sample may show, and workloads that a list which was
 # empty, refused or never read cannot name.
 SAMPLE_ONLY = ["14:05:00", "REPLAY", "Effect time", "13:52", "CPU in use", "temp-alerts @",
-               "pgdata", "192.168.1."]
+               "pgdata", "192.168.1.", "build-runner"]
 SAMPLE_WORKLOADS = ["temp-alerts", "cam-dedupe", "ingest-sensors", "line-4-vision"]
 
 
@@ -543,8 +593,9 @@ def state_problems(address: str, text: str, moment: str) -> list[str]:
     # The Run form's states are drawn over the whole sample (src/run.rs).
     if state.startswith("run-"):
         return []
-    # How a start stands, on a cluster that answers (src/start.rs).
-    if state.startswith("start-"):
+    # How a start (src/start.rs) or a change of a resource (src/changes.rs)
+    # stands, on a cluster that answers.
+    if state.startswith(("start-", "ask-")):
         state = "ready"
     wrong = [t for t in SAMPLE_ONLY if t in text]
     if state not in ("ready", "stale"):

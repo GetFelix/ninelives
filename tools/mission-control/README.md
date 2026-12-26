@@ -5,13 +5,16 @@ desktop app and on a phone, built with [Dioxus 0.7](https://dioxuslabs.com/learn
 Why it is built this way is [decision 0012](../../docs/decisions/0012-mission-control-is-a-dioxus-client.md);
 what it shows and promises is [docs/components/mission-control.md](../../docs/components/mission-control.md).
 
-The desktop app shows a real cluster on Overview, Programs, Machines, Volumes, Names,
+The desktop app shows a real cluster on Overview, Programs, Machines, Virtual machines, Volumes, Networks, Names,
 Requests, Why, Audit (requests only), the resource tree and the request strip.
 Machines and each machine's page only read: draining and the other operations
 come later.
-Volumes and each volume's page only read too. They show what the cluster's
-records hold, which is not yet the room used, snapshots or history. A cluster's
-virtual machines have no page of their own yet, and its networks are not shown.
+Virtual machines, Volumes, Networks and the page of each one show
+what the cluster's records hold, which is not yet the CPU, memory and room used,
+snapshots, a console or history.
+On them you make a virtual machine, a volume or a network, start and stop a virtual
+machine, and attach and detach a volume. Deleting, growing, reconfiguring, undo and
+the console are done with `fx`.
 The app starts entries of the workload library there and stops a
 program on Programs. Run also runs a WebAssembly
 module of your own: it checks it without compiling it (the app carries no Wasm
@@ -63,8 +66,8 @@ the token instead.
 | Cluster, under Machines | Which machines are up and what each runs, at any past moment |
 | Capacity, under Machines | How much room is left, and what happens if a machine is lost |
 | Node (`/machines/<id>`) | One machine: summary, programs, drains, hardware and its requests; each operation previewed as the exact request, who carries it out, the grants it needs and admission's answer with the quorum check; issuer actions in the desktop and mobile builds only. On a cluster: the machine's facts, the programs it holds and the virtual machines last seen on it |
-| A plugin's resources (`/r/<noun>`, `/r/<noun>/<name>`) | Drawn from the plugin's declarations ([docs/plugins.md](../../docs/plugins.md#fx-and-mission-control)): the list with its declared columns, and a resource's page with its declared sections, each drawn by a widget (fields, table, rows, history, why, console), and its actions previewed as a request and admission's grant check. The sample has VMs, volumes and networks, in one group of the sidebar, Infrastructure. Each links to the others it is attached to; VMs also sit under their host in the tree. On a cluster: its volumes only, those needing attention first, read only |
-| Create (`/run/<noun>`) | A create wizard on Run: steps from the plugin's create action, fields from its request schema, then the request and admission's answer: the grant, the name, the image and whether a machine serving the plugin has room |
+| A plugin's resources (`/r/<noun>`, `/r/<noun>/<name>`) | Drawn from the plugin's declarations ([docs/plugins.md](../../docs/plugins.md#fx-and-mission-control)): the list with its declared columns, and a resource's page with its declared sections, each drawn by a widget (fields, table, rows, history, why, console), and its actions previewed as a request and admission's grant check. The sample has VMs, volumes and networks, in one group of the sidebar, Infrastructure. Each links to the others it is attached to; VMs also sit under their host in the tree. On a cluster: its virtual machines, volumes and networks, from their controllers' records, those needing attention first, with Start, Stop, Attach and Detach. Each of those opens a form with the request and the `fx` command, and then shows admission's answer and the controller's |
+| Create (`/run/<noun>`) | A create wizard on Run: steps from the plugin's create action, fields from its request schema, then the request and admission's answer: the grant, the name, the image and whether a machine serving the plugin has room. On a cluster: one form each for a virtual machine, a volume and a network, sent as `fx vm create`, `fx volume create` and `fx network create` send it |
 | Access | The tenant's roles and who holds them, what you can do and which grant you lack, and how sign-in works |
 | Audit, under Activity | The control plane's audit log and NineLives' records in one timeline, exported as CSV or JSON Lines with a manifest of what was read. On a cluster it reads only the requests on `sys.intake` and admission's answers, and says so |
 
@@ -149,6 +152,15 @@ Xcode and has not been built yet.
 - `src/volumes.rs`: the sample's volumes, and the states a volume can be in.
   `src/volumes/kept.rs` is what a cluster's records say of them, and `src/volumes/read.rs`
   takes it from the reader, in the desktop build only.
+- `src/vms.rs`: a cluster's virtual machines, how each stands, and what of them was
+  not read. `src/vms/read.rs` takes them from the reader, in the desktop build only.
+- `src/networks.rs`: the sample's networks and leases. `src/networks/kept.rs` is what a
+  cluster's records say of them, and `src/networks/read.rs` takes it from the reader, in
+  the desktop build only.
+- `src/changes.rs`: what a person asks for about a virtual machine, a volume or a network, one at
+  a time, and what became of it. `src/changes/form.rs` is what is filled in and `src/changes/said.rs`
+  what the page says of each outcome. `src/changing.rs` makes the requests and asks the
+  cluster, in the desktop build only. The forms are `src/pages/resource/make.rs` and `change.rs`.
 - `src/trail.rs`: what Why shows, and a workload's last records. `src/walk.rs` reads it from a cluster, in the
   desktop build only.
 - `src/library.rs`: the workload library's entries in the pages' words. `nl-library` reads and checks them. `src/library/find.rs` groups and searches them. `src/library/form.rs` is what a person fills in to start one, `src/start.rs` what became of it, and `src/starting.rs` asks the cluster, in the desktop build only.

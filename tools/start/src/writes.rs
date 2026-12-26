@@ -251,9 +251,12 @@ mod tests {
             [
                 "ask.rs",
                 "contract.rs",
+                "describe.rs",
+                "given.rs",
                 "lib.rs",
                 "library.rs",
                 "ready.rs",
+                "restart.rs",
                 "run.rs",
                 "start.rs",
                 "stop.rs",

@@ -1,54 +1,22 @@
-//! A cluster's volumes, from the records of them. It reads only.
+//! A cluster's volumes, from the records of them.
 
 use dioxus::prelude::*;
 
+use super::change::{Came, Opened, Opening, Opens, Picks, use_opening};
 use super::link;
+use super::shared::{Led, Machines, OnMachine, WhyByFx, size};
 use crate::Route;
-use crate::data::thousands;
-use crate::feed::{Feed, Host, Place, Read};
+use crate::changes::{Ask, Noun};
+use crate::feed::Feed;
 use crate::pages::PageHead;
 use crate::plugins::dot;
 use crate::ui::{Panel, ReadNotice, Scroll};
-use crate::volumes::kept::{Entry, Kept, NAMESPACE, Record};
+use crate::vms::{self, Vm};
+use crate::volumes::kept::{Entry, Kept, Record};
 
 /// Said once on each of these pages.
 const MISSING: &str = "Not available yet: the room a volume uses, its snapshots, the VM it was \
     made for, its history, and whether a VM it was detached from still has it open.";
-
-/// The machines, as they were last read.
-#[derive(Default)]
-struct Machines {
-    /// They were read. Until then nothing is known of any.
-    read: bool,
-    all: Vec<String>,
-    /// Those that do not report.
-    down: Vec<String>,
-}
-
-impl Machines {
-    fn of(read: &Read<Vec<Host>>) -> Machines {
-        let Some(hosts) = read.value() else {
-            return Machines::default();
-        };
-        let lost = hosts.iter().filter(|m| m.lost);
-        Machines {
-            read: true,
-            all: hosts.iter().map(|m| m.id.clone()).collect(),
-            down: lost.map(|m| m.id.clone()).collect(),
-        }
-    }
-
-    /// Whether the machines were read and `host` is not one of them, which
-    /// does not say that it is down.
-    fn unlisted(&self, host: Option<&str>) -> bool {
-        self.read && !self.lists(host)
-    }
-
-    /// Whether `host` is none, or one of the machines that were read.
-    fn lists(&self, host: Option<&str>) -> bool {
-        host.is_none_or(|host| self.all.iter().any(|id| id == host))
-    }
-}
 
 /// How a volume stands: its rank, the lowest needing a person most, its dot
 /// and its word.
@@ -118,26 +86,9 @@ fn summary(all: &[Entry], machines: &Machines) -> String {
     out
 }
 
-/// A length in the largest unit that gives it in full.
-fn size(bytes: u64) -> String {
-    for (unit, name) in [(1 << 30, "GiB"), (1 << 20, "MiB")] {
-        if bytes >= unit && bytes.is_multiple_of(unit) {
-            let n = bytes.checked_div(unit).unwrap_or(0);
-            return format!("{} {name}", thousands(n));
-        }
-    }
-    format!("{} bytes", thousands(bytes))
-}
-
 /// The decision that made it, as fx writes it.
 fn decision(record: &Record) -> String {
     format!("/proc/admission@{}", record.made)
-}
-
-/// Whether Why finds that decision. It reads the namespace connected to, and
-/// in another one the same offset is another decision.
-fn why_reads(place: &Place) -> bool {
-    matches!(place, Place::Cluster { namespace, .. } if namespace == NAMESPACE)
 }
 
 /// The volumes and the machines, with what to say of each read. The machines'
@@ -177,12 +128,6 @@ fn Notes(left_out: Vec<String>, machines_read: bool) -> Element {
     }
 }
 
-/// The VM's place in the tree of names, as a virtual machine has no page on a
-/// cluster yet.
-fn vm(name: &str) -> Route {
-    Route::names(&format!("/vm/{name}"))
-}
-
 #[component]
 pub(super) fn Volumes() -> Element {
     let look = look(&use_context::<Feed>());
@@ -198,7 +143,13 @@ pub(super) fn Volumes() -> Element {
     let problems = all.iter().any(|e| problem(e).is_some());
     let nothing_read = look.volumes.is_some() && all.is_empty() && !kept.left_out().is_empty();
     rsx! {
-        PageHead { title: "Volumes".to_string(), lede }
+        PageHead {
+            title: "Volumes".to_string(),
+            lede,
+            actions: rsx! {
+                Link { class: "btn", to: Route::Create { noun: "volume".to_string() }, "Make one" }
+            },
+        }
         for notice in look.notices.iter() {
             ReadNotice { key: "{notice.title}", notice: Some(notice.clone()) }
         }
@@ -237,7 +188,7 @@ pub(super) fn Volumes() -> Element {
                                         td { OnMachine { host: r.host.clone(), unlisted: machines.unlisted(r.host.as_deref()) } }
                                         td {
                                             if let Some(name) = &r.vm {
-                                                Link { class: "mono", to: vm(name), "{name}" }
+                                                Link { class: "mono", to: link("vm", name), "{name}" }
                                             } else {
                                                 span { class: "muted", "no VM" }
                                             }
@@ -266,37 +217,80 @@ pub(super) fn Volumes() -> Element {
     }
 }
 
-/// A link to the machine a volume is on.
-#[component]
-fn OnMachine(#[props(!optional)] host: Option<String>, unlisted: bool) -> Element {
-    let Some(host) = host else {
-        return rsx! {
-            span { class: "muted", "none yet" }
-        };
-    };
-    rsx! {
-        Link { class: "mono", to: Route::Node { id: host.clone() }, "{host}" }
-        if unlisted {
-            span { class: "muted", " (not listed)" }
+/// What can be asked for a volume: to give it to a VM, or to take it back from
+/// the one that has it.
+fn hand(name: &str, record: &Record) -> Option<(Ask, &'static str)> {
+    let volume = name.to_string();
+    match (&record.vm, record.deleting) {
+        (_, true) => None,
+        (Some(vm), _) => {
+            let vm = vm.clone();
+            Some((Ask::Detach { volume, vm }, "Detach"))
         }
+        (None, _) => Some((
+            Ask::Attach {
+                volume,
+                vm: String::new(),
+                serial: String::new(),
+                restart: false,
+            },
+            "Attach",
+        )),
+    }
+}
+
+/// The VMs that can have a volume that is on `host`, and those wanted on.
+#[component]
+fn Changes(record: Record, opening: Opening) -> Element {
+    let feed = use_context::<Feed>();
+    let (placed, runs) = (feed.placed.read(), feed.runs.read());
+    let all = vms::joined(placed.value(), runs.value());
+    let near = |vm: &&Vm| {
+        let host = record.host.as_deref();
+        host.is_none() || vm.host().is_none() || vm.host() == host
+    };
+    let on = |vm: &&Vm| {
+        let wants = vm.run.as_ref().and_then(vms::Run::wants);
+        wants.is_some_and(|w| w.on)
+    };
+    let named = |vm: &Vm| vm.name.clone();
+    let picks = Picks {
+        names: all.iter().filter(near).map(named).collect(),
+        whole: placed.current()
+            && runs.current()
+            && vms::left_out(placed.value(), runs.value()).is_empty(),
+    };
+    let running = all.iter().filter(on).map(named).collect();
+    rsx! {
+        Opened { opening, noun: Noun::Volume, picks, running }
     }
 }
 
 #[component]
 pub(super) fn Volume(name: String) -> Element {
     let look = look(&use_context::<Feed>());
-    let place = use_context::<Place>();
-    let back = rsx! {
-        Link { class: "btn", to: Route::Resources { noun: "volume".to_string() }, "All volumes" }
-    };
     let kept = look.volumes.clone().unwrap_or_default();
     let found = kept.volumes.iter().find(|e| e.name == name).cloned();
+    let opening = use_opening(Noun::Volume, &name);
+    let ask = found
+        .as_ref()
+        .and_then(|e| hand(&name, e.record.as_ref().ok()?));
+    let back = rsx! {
+        if let Some((ask, label)) = ask {
+            Opens { opening, ask, label }
+        }
+        Link { class: "btn", to: Route::Resources { noun: "volume".to_string() }, "All volumes" }
+    };
     let (machines, stale) = (&look.machines, look.volumes_stale);
     rsx! {
         PageHead { title: name.clone(), lede: "One volume.".to_string(), actions: back }
         for notice in look.notices.iter() {
             ReadNotice { key: "{notice.title}", notice: Some(notice.clone()) }
         }
+        if let Some(Entry { record: Ok(r), .. }) = &found {
+            Changes { record: r.clone(), opening }
+        }
+        Came { noun: Noun::Volume, name: name.clone() }
         match &found {
             None if look.volumes.is_none() => rsx! {},
             None => rsx! {
@@ -346,7 +340,7 @@ pub(super) fn Volume(name: String) -> Element {
                         dt { "Attached to" }
                         dd {
                             if let Some(name) = &r.vm {
-                                Link { class: "mono", to: vm(name), "{name}" }
+                                Link { class: "mono", to: link("vm", name), "{name}" }
                             } else {
                                 "no VM"
                             }
@@ -358,23 +352,12 @@ pub(super) fn Volume(name: String) -> Element {
                         dt { "File" }
                         dd { class: "mono", "{r.id}" }
                         dt { "Decision" }
-                        dd { class: "mono",
-                            if why_reads(&place) {
-                                Link { to: Route::Why { from: decision(r) }, "{decision(r)}" }
-                            } else {
-                                "{decision(r)} in {NAMESPACE}"
-                            }
-                        }
+                        dd { Led { from: decision(r) } }
                     }
                     if machines.unlisted(r.host.as_deref()) {
                         p { class: "note", "{machine(r)} is not in the list of machines, so whether it is up is not known." }
                     }
-                    if !why_reads(&place) {
-                        p { class: "note",
-                            "In a terminal, this follows the decision that made it: "
-                            code { class: "mono", "fx why {decision(r)} --namespace {NAMESPACE}" }
-                        }
-                    }
+                    WhyByFx { from: decision(r) }
                 }
             },
         }
@@ -389,7 +372,7 @@ pub(super) fn Volume(name: String) -> Element {
 mod tests {
     use super::*;
     use crate::data;
-    use crate::feed::Problem;
+    use crate::feed::{Problem, Read};
     use crate::volumes::kept;
 
     fn read() -> Machines {
@@ -402,6 +385,17 @@ mod tests {
     fn named(name: &str) -> Entry {
         let all = kept::sample().volumes;
         all.into_iter().find(|e| e.name == name).unwrap()
+    }
+
+    #[test]
+    fn a_volume_is_given_or_taken_back_and_neither_once_it_goes() {
+        let label = |name: &str| {
+            let entry = named(name);
+            hand(name, &entry.record.unwrap()).map(|(_, label)| label)
+        };
+        assert_eq!(label("reports"), Some("Attach"));
+        assert_eq!(label("ledger"), Some("Detach"));
+        assert_eq!(label("attic"), None);
     }
 
     #[test]
@@ -474,26 +468,6 @@ mod tests {
         for name in ["ci-data", "attic", "cold-store"] {
             assert_eq!(problem(&named(name)), None, "{name}");
         }
-    }
-
-    #[test]
-    fn a_size_is_given_in_full() {
-        assert_eq!(size(200 << 30), "200 GiB");
-        assert_eq!(size(3 << 29), "1,536 MiB");
-        assert_eq!(size((1 << 30) + 1), "1,073,741,825 bytes");
-        assert_eq!(size(0), "0 bytes");
-    }
-
-    #[test]
-    fn a_decision_leads_to_why_only_where_why_reads_it() {
-        let on = |namespace: &str| Place::Cluster {
-            name: "lab".to_string(),
-            tenant: "acme".to_string(),
-            namespace: namespace.to_string(),
-        };
-        assert!(why_reads(&on(NAMESPACE)));
-        assert!(!why_reads(&on("default")));
-        assert!(!why_reads(&Place::Sample));
         let record = named("ledger").record.unwrap();
         assert_eq!(decision(&record), "/proc/admission@230");
     }

@@ -64,6 +64,15 @@ pub struct Request {
 impl Request {
     /// The request as it is published.
     pub fn encode(&self) -> Vec<u8> {
+        self.value().to_string().into_bytes()
+    }
+
+    /// The same, laid out for a person.
+    pub fn shown(&self) -> String {
+        format!("{:#}", self.value())
+    }
+
+    fn value(&self) -> Value {
         let mut fields = Map::new();
         fields.insert("format".to_owned(), FORMAT.into());
         fields.insert("type".to_owned(), self.kind.as_str().into());
@@ -72,7 +81,7 @@ impl Request {
             fields.insert("if".to_owned(), seen.into());
         }
         fields.insert("body".to_owned(), self.body.clone());
-        Value::Object(fields).to_string().into_bytes()
+        Value::Object(fields)
     }
 }
 
@@ -101,6 +110,27 @@ pub struct Answer {
     pub reason: Option<String>,
     /// The answer whole, with what this build does not read.
     pub json: Value,
+}
+
+impl Answer {
+    /// The machine it is about, if it names one.
+    pub fn host(&self) -> Option<&str> {
+        self.json.get("host").and_then(Value::as_str)
+    }
+
+    /// The machines that could not take it, each with why.
+    pub fn passed(&self) -> Vec<(&str, &str)> {
+        let all = self.json.get("passed").and_then(Value::as_array);
+        all.into_iter()
+            .flatten()
+            .map(|p| {
+                (
+                    p.get("host").and_then(Value::as_str).unwrap_or(""),
+                    p.get("reason").and_then(Value::as_str).unwrap_or(""),
+                )
+            })
+            .collect()
+    }
 }
 
 /// How a request was settled.

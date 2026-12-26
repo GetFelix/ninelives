@@ -1,0 +1,27 @@
+{
+  "body": {
+    "disks": [
+      {
+        "boot": true,
+        "serial": "disk0",
+        "volume": "ledger"
+      },
+      {
+        "volume": "reports"
+      }
+    ],
+    "memory_mib": 8192,
+    "nics": [
+      {
+        "network": "backend"
+      },
+      {
+        "network": "house"
+      }
+    ],
+    "vcpus": 4
+  },
+  "format": 2,
+  "key": "db",
+  "type": "ninelives:vm/reconfigure@1"
+}

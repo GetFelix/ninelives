@@ -9,10 +9,12 @@
 
 use std::net::Ipv4Addr;
 
-use ninelives_reader::vms::{Described, Disk, RECONFIGURE};
+use ninelives_reader::vms::{self, Described, Disk, Found, RECONFIGURE};
+use ninelives_reader::volumes::Volumes;
+use ninelives_reader::walk::{Log, ReadError};
 use serde_json::Value;
 
-use crate::typed::Request;
+use crate::typed::{CONTROL, Request};
 
 /// One disk or card more or less.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -143,6 +145,43 @@ pub fn reconfigure(
         key: vm.to_owned(),
         seen: Some(described.seen),
         body,
+    })
+}
+
+/// The `reconfigure` of VM `vm` that makes `change`, from what admission
+/// last granted of it, read in `control`.
+pub async fn changed<L: Log>(control: &L, vm: &str, change: &Change) -> Result<Request, String> {
+    let described = description(control, vm).await?;
+    let volumes = Volumes::read(control).await.map_err(read)?;
+    let disks = vms::disks(&described, &volumes)?;
+    reconfigure(vm, &described, &disks, change)
+}
+
+/// What a read in [`CONTROL`] that failed says.
+pub fn read(e: ReadError) -> String {
+    format!("read in {CONTROL}: {:#}", ninelives_reader::error::said(e))
+}
+
+/// VM `vm`'s description as admission last granted it, or why there is none.
+pub async fn description<L: Log>(control: &L, vm: &str) -> Result<vms::Described, String> {
+    Ok(match vms::described(control, vm).await.map_err(read)? {
+        Found::There(described) => described,
+        Found::Deleted { decision } => {
+            return Err(format!(
+                "VM {vm} was deleted by the decision at wl.admission.out:{decision} in {CONTROL}"
+            ));
+        }
+        Found::Never => {
+            return Err(format!(
+                "there is no VM {vm}: admission in {CONTROL} granted none, or vm-placement refused it"
+            ));
+        }
+        Found::Unread { from } => {
+            return Err(format!(
+                "no description of VM {vm} in wl.admission.out in {CONTROL} from offset {from} \
+                 on, and what is before was not read"
+            ));
+        }
     })
 }
 

@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+use ninelives_start::describe::check;
+
 use super::*;
 
 fn env(_: &str) -> Option<String> {
@@ -181,47 +183,6 @@ fn create_from_a_file_sends_it_whole() {
     let not_json = file("not.json", "vcpus = 2");
     assert!(given(&["create", "web", "-f", not_json.to_str().unwrap()]).is_err());
     assert!(given(&["create", "web", "-f", "/no/such/file.json"]).is_err());
-}
-
-/// The bodies vm-placement's body tests refuse (body/tests.rs,
-/// `vm_qemus_limits_and_unknown_fields_are_refused`), each refused here too.
-#[test]
-fn what_vm_placement_refuses_is_refused_here() {
-    let with = |f: &dyn Fn(&mut Value)| {
-        let mut v = placements();
-        f(&mut v);
-        check(&v)
-    };
-    type Edit = Box<dyn Fn(&mut Value)>;
-    let edits: Vec<Edit> = vec![
-        Box::new(|v| v["vcpus"] = json!(65)),
-        Box::new(|v| v["memory_mib"] = json!(129)),
-        Box::new(|v| v["disks"][1]["boot"] = json!(true)),
-        Box::new(|v| v["disks"][0]["size_gib"] = json!(0)),
-        Box::new(|v| v["disks"][0]["image"] = json!("debian")),
-        Box::new(|v| v["nics"][0]["network"] = json!("Prod")),
-        Box::new(|v| {
-            v["disks"] = json!([{"size_gib": 1, "boot": true}, {"size_gib": 1}, {"size_gib": 1},
-            {"size_gib": 1}, {"size_gib": 1}, {"size_gib": 1}, {"size_gib": 1}, {"size_gib": 1}]);
-        }),
-        Box::new(|v| v["nics"][0]["vlan"] = json!(120)),
-        Box::new(|v| v["host"] = json!("pve-2")),
-        Box::new(|v| v["cloud_init"]["networks"] = json!([{"dhcp": true}])),
-    ];
-    for (i, edit) in edits.iter().enumerate() {
-        assert!(with(edit.as_ref()).is_err(), "edit {i}");
-    }
-    for disks in [
-        json!([{"size_gib": 1, "volume": "pgdata", "boot": true}]),
-        json!([{"boot": true}]),
-        json!([{"volume": "pgdata", "image": "library/debian", "boot": true}]),
-        json!([{"volume": "PG", "boot": true}]),
-        json!([{"size_gib": 1, "boot": true}, {"volume": "pg"}, {"volume": "pg"}]),
-        json!([{"size_gib": 1, "name": "pg", "boot": true}, {"volume": "pg"}]),
-        json!([{"size_gib": 1, "boot": true, "serial": "cloud_init"}]),
-    ] {
-        assert!(with(&|v| v["disks"] = disks.clone()).is_err(), "{disks}");
-    }
 }
 
 /// The cards of vm-placement's body test of fixed addresses (body/tests.rs,

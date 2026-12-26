@@ -1437,7 +1437,9 @@ nothing else.
 
 What `fx run` and `fx library start` check, ask and wait for is in
 [`tools/start`](../../tools/start/), which mission control uses too, so
-both start the same thing. Compiling a module and running it on its settings is
+both start the same thing. The requests of `fx volume`, `fx network` and `fx vm`, and
+what is checked before they are sent, are there too, for mission control's forms.
+Compiling a module and running it on its settings is
 fx's alone: mission control's Run page reads it without compiling it, with the
 rule `ninelives-start` shares, and leaves the first run to the cluster, because a
 desktop app should not carry a Wasm engine.

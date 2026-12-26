@@ -86,7 +86,7 @@ addresses = { is = "built", since = 2026-12-25, see = ["plugins/ipam", "docs/com
 copies = { is = "built", since = 2026-12-25, see = ["plugins/volume-copies", "0022"] }
 restart = { is = "built", since = 2026-12-25, see = ["plugins/vm-ha", "docs/components/vm-ha.md"] }
 backups = { is = "built", since = 2026-12-25, see = ["plugins/vm-backup/src/controller.rs", "docs/components/vm-backup.md"] }
-apps-library = { is = "built", since = 2026-12-25, see = ["library/src/drive.rs", "library/src/state.rs"] }
+apps-library = { is = "built", since = 2026-12-25, see = ["library/src/drive.rs", "library/src/state.rs", "system/library"] }
 figures = { is = "built", since = 2026-12-25, see = ["system/figures", "system/figures-service"] }
 core-only = { is = "decided", since = 2026-12-23, see = ["0019", "0018"] }
 # Programs
@@ -103,7 +103,7 @@ rust-kit = { is = "decided", since = 2026-12-25, see = ["https://github.com/GetF
 own-names = { is = "built", since = 2026-12-25, see = ["0026", "https://github.com/GetFelix/felixd/blob/main/crates/core/src/guest_names.rs"] }
 effects = { is = "decided", since = 2026-12-25, see = ["0027", "https://github.com/GetFelix/felixd/blob/main/docs/proposals/455-web-calls.md"] }
 # Apps
-library-entry = { is = "runs", since = 2026-12-25, see = ["library/entries/getfelix", "scripts/mission_control_live.py"], news = "Four workloads can be started from the library." }
+library-entry = { is = "runs", since = 2026-12-25, see = ["library/entries/getfelix", "scripts/mission_control_live.py"], news = "All nine workloads in the library can be started." }
 part-stream = { is = "runs", since = 2026-12-25, see = ["tools/start", "scripts/mission_control_live.py"] }
 part-container = { is = "decided", since = 2026-12-25, see = ["0028", "docs/components/app-runner.md"] }
 part-system = { is = "built", since = 2026-12-24, see = ["plugins/vm-driver", "plugins/vm-qemu"] }
@@ -503,7 +503,7 @@ rows = [
 id = "apps"
 at = "web-gateway"
 lane = "ask"
-today = "Eight library entries are written and four can be started, each as one program. Apps made of several programs come later, and so does opening one to a browser."
+today = "All nine library entries can be started, each as one program. Apps made of several programs come later, and so does opening one to a browser."
 records = ["0024", "0025", "0027", "0030"]
 read = [
   { name = "The workload library", file = "docs/workload-library.md" },

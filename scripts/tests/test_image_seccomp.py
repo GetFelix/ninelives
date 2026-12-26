@@ -65,7 +65,8 @@ class Tables(unittest.TestCase):
 class Profiles(unittest.TestCase):
     def test_every_profile_compiles_for_both_architectures_and_checks(self):
         names = sp.profile_names()
-        self.assertEqual(names, ["felix-broker", "felix-controlplane", "felixd", "form", "join", "network", "network-parse", "renew", "tpm", "vm-escape"])
+        self.assertEqual(names, ["felix-broker", "felix-controlplane", "felixd", "form", "guest-dhcp", "join", "net-bridge",
+                                 "network", "network-parse", "qemu", "renew", "storage-local", "tpm", "vm-escape", "vm-qemu"])
         for name in names:
             for arch in sp.ARCHES:
                 data = sp.compile_profile(name, arch)
@@ -312,6 +313,26 @@ class Listeners(unittest.TestCase):
         # Any other family beside it, or a family under a mask, can listen on TCP.
         for args in ("[{ arg = 0, in = [1, 2] }]", "[{ arg = 0, mask = 0xff, in = [1] }]",
                      "[{ arg = 1, in = [1] }]"):
+            (self.profiles / "unix.toml").write_text(
+                f'program = "u"\n[[allow]]\nwhy = "u"\ncalls = ["socket"]\nargs = {args}\n'
+                '[[allow]]\nwhy = "u"\ncalls = ["bind", "listen", "accept4"]\n')
+            with self.assertRaisesRegex(ValueError, "allows listen, but the service lists no TCP port"):
+                sp.programs_for(config, "x86_64", self.profiles)
+
+    def test_netlink_and_datagram_sockets_take_no_port(self):
+        # net-bridge's case: netlink and Unix sockets, and the drivers': QUIC's
+        # UDP held to SOCK_DGRAM beside Unix ones. Neither can listen on TCP.
+        config = {"service": [{"name": "svc", "seccomp": f"{sp.INSTALL_DIR}/unix.bpf"}]}
+        for args in ("[{ arg = 0, in = [1, 16] }]",
+                     "[{ arg = 0, in = [2, 10] }, { arg = 1, mask = 0xf, in = [2] }]"):
+            (self.profiles / "unix.toml").write_text(
+                f'program = "u"\n[[allow]]\nwhy = "u"\ncalls = ["socket"]\nargs = {args}\n'
+                '[[allow]]\nwhy = "u"\ncalls = ["bind", "listen", "accept4"]\n')
+            self.assertIn(f"{sp.INSTALL_DIR}/unix.bpf", sp.programs_for(config, "x86_64", self.profiles), args)
+        # A stream type, or no condition on the type, can.
+        for args in ("[{ arg = 0, in = [2, 10] }, { arg = 1, mask = 0xf, in = [1] }]",
+                     "[{ arg = 0, in = [2, 10] }, { arg = 1, mask = 0xf, in = [1, 2] }]",
+                     "[{ arg = 0, in = [2, 10] }]"):
             (self.profiles / "unix.toml").write_text(
                 f'program = "u"\n[[allow]]\nwhy = "u"\ncalls = ["socket"]\nargs = {args}\n'
                 '[[allow]]\nwhy = "u"\ncalls = ["bind", "listen", "accept4"]\n')

@@ -43,13 +43,17 @@ const CGROUP_ROOT: &str = "/sys/fs/cgroup";
 /// the most each may hold (init.md, "Programs it starts" and "What each
 /// service keeps"). Everything else holds none. The firewall holds its
 /// capability during early boot only, so it must be phase 0.
-pub(crate) const CAPABILITIES: [(&str, u8, &[&str]); 3] = [
+pub(crate) const CAPABILITIES: [(&str, u8, &[&str]); 4] = [
     ("firewall", 0, &["CAP_NET_ADMIN"]),
     ("time", 1, &["CAP_SYS_TIME"]),
     // The DHCP applier (network.md): `CAP_NET_RAW` only until its packet
     // sockets are open, which it drops itself; no port to bind, so no
     // `CAP_NET_BIND_SERVICE`. Its parser holds nothing.
     ("network", 1, &["CAP_NET_ADMIN", "CAP_NET_RAW"]),
+    // net-bridge's helper on a compute machine (net-bridge.md): bridges,
+    // VLANs, the tunnel's port and taps. It opens /dev/net/tun as its
+    // group's (`group_devices`); creating a tap still needs the capability.
+    ("net-bridge", 4, &["CAP_NET_ADMIN"]),
 ];
 
 /// Directories on the data partition that belong to the init and the join
@@ -1308,6 +1312,15 @@ fn check(c: &Config, p: &mut Problems) {
     check_network(c, p);
 }
 
+/// The guests' network helper, by its name or by the program it runs, so a
+/// service of another name that runs it counts too.
+fn is_net_bridge(s: &Service) -> bool {
+    s.name == "net-bridge"
+        || s.exec
+            .first()
+            .is_some_and(|e| e.rsplit('/').next() == Some("nl-net-bridge"))
+}
+
 /// The packet filter's inputs (firewall.md): who connects where (S18), what
 /// is open to other machines (S7), and who reaches cloud metadata.
 fn check_network(c: &Config, p: &mut Problems) {
@@ -1353,6 +1366,18 @@ fn check_network(c: &Config, p: &mut Problems) {
                     format!("{range} is no part of a network that `guest.machines` lists"),
                 );
             }
+        }
+    }
+    // net-bridge makes the bridges, VLANs and taps that guests' frames cross,
+    // and only the guests' table (`[guest]`) keeps those frames in their
+    // place: without it a guest would reach every machine and service on the
+    // network the machine is on, and its own host.
+    if c.guest.is_none() {
+        for s in c.services.iter().filter(|s| is_net_bridge(s)) {
+            p.add(
+                &format!("service {}", s.name),
+                "net-bridge makes guests' devices, so the image needs the `[guest]` rules",
+            );
         }
     }
     // Each port with the service that listens on it, and the service whose
@@ -1902,7 +1927,7 @@ fn check_ambient(s: &Service, at: &str, p: &mut Problems) {
     let Some((_, phase, allowed)) = entry else {
         p.add(
             at,
-            "only the firewall, time and network services may hold capabilities",
+            "only the firewall, time, network and net-bridge services may hold capabilities",
         );
         return;
     };
@@ -1978,8 +2003,9 @@ fn check_landlock(s: &Service, at: &str, p: &mut Problems) {
 }
 
 /// `nl-tpm` (attested-join.md, "Who opens the TPM"): a long-running service
-/// on core machines whose `--callers` are exactly the renewal helpers'
-/// uids, so the config stays the one place the list is written.
+/// on core machines whose `--callers` are exactly the uids of the renewal
+/// helpers that run there, so the config stays the one place the list is
+/// written. A helper of the workers' services alone has nothing it signs.
 fn check_signer(c: &Config, s: &Service, at: &str, p: &mut Problems) {
     if s.first_boot || s.kind != Kind::LongRunning || s.roles != [Role::Core] {
         p.add(at, "nl-tpm is a long-running service on core machines only");
@@ -1987,7 +2013,7 @@ fn check_signer(c: &Config, s: &Service, at: &str, p: &mut Problems) {
     let mut helpers: Vec<u32> = c
         .services
         .iter()
-        .filter(|h| h.renews.is_some())
+        .filter(|h| h.renews.is_some() && h.roles.iter().any(|r| s.roles.contains(r)))
         .map(|h| h.uid)
         .collect();
     helpers.sort_unstable();
@@ -2014,7 +2040,7 @@ fn check_signer(c: &Config, s: &Service, at: &str, p: &mut Problems) {
         p.add(
             at,
             format!(
-                "nl-tpm's `--callers` must be the renewal helpers' uids, `{}`",
+                "nl-tpm's `--callers` must be the uids of its machines' renewal helpers, `{}`",
                 want.join(",")
             ),
         );

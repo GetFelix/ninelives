@@ -126,6 +126,8 @@ fn run_states() {
     assert_eq!(st("paused"), RunState::Paused);
     assert_eq!(st("shutdown"), RunState::Shutdown);
     assert_eq!(st("guest-panicked"), RunState::Failed);
+    assert_eq!(st("internal-error"), RunState::Failed);
+    assert_eq!(st("io-error"), RunState::IoError);
     assert_eq!(st("prelaunch"), RunState::Other("prelaunch".to_owned()));
     assert!(RunState::from_status(&serde_json::json!({})).is_err());
 }

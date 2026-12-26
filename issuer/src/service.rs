@@ -136,14 +136,16 @@ impl Service {
 
     /// The group that only this service of the machine `node` is in, for a
     /// right over what is that machine's alone: a broker over its node, a
-    /// driver over its claim on its machine. Only a broker's begins with
-    /// `node-`, so no machine's name turns a driver's group into another
-    /// machine's broker's.
+    /// driver over its claim on its machine, `vm-console` over the consoles of
+    /// its VMs. Only a broker's begins with `node-`, so no machine's name turns
+    /// another service's group into another machine's broker's.
     #[must_use]
     pub fn node_group(self, node: &str) -> Option<String> {
         match self {
             Service::Broker => Some(format!("node-{node}")),
-            Service::VmQemu | Service::StorageLocal => Some(format!("{}-node-{node}", self.name())),
+            Service::VmQemu | Service::StorageLocal | Service::VmConsole => {
+                Some(format!("{}-node-{node}", self.name()))
+            }
             Service::Felixd
             | Service::ControlPlane
             | Service::StorageReplicated
@@ -152,7 +154,6 @@ impl Service {
             | Service::Tunnel
             | Service::GuestDhcp
             | Service::FelixdSystem
-            | Service::VmConsole
             | Service::Links
             | Service::Apps => None,
         }

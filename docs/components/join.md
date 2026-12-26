@@ -1006,10 +1006,12 @@ so formation grants felixd's node role to `group:<iss>#felixd` once, and the
 operator's token command grants `node.manage` over `node:<id>` to
 `group:<iss>#node-<id>`, through a role of that node's own, when it creates
 a storage or core token ([formation](formation.md#a-storage-machine-joined-after-formation)).
-A worker's two drivers have the same need: felixd takes a driver's word for the
+A worker's `nl-vm-console` and its two drivers have the same need. What people type
+at a VM's console is for the machine that runs the VM. And felixd takes a driver's word for the
 machine whose claim it holds, `<id>.vm-qemu` or `<id>.storage-local`, so no
-machine may hold another's. A driver is in the group of its service, and in
-`<service>-node-<id>`, to which the token command grants that one claim. Only a
+machine may hold another's. Each is in the group of its service, and in
+`<service>-node-<id>`, to which the token command grants that one claim, or the
+console streams that begin with the machine's id. Only a
 broker's group begins with `node-`, so a machine called `w1-vm-qemu` shares none
 with the driver of `w1`.
 

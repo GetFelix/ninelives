@@ -179,22 +179,14 @@ const SERVICES: [(Service, &[Rule]); 10] = [
         Service::FelixdSystem,
         &[("stream", "wl.admission.out", "stream.subscribe")],
     ),
-    // vm-console.md, in a namespace of its own ([`CONSOLES`]). Felix has no
-    // rule for the VMs of one machine alone, so each of these reaches every
-    // VM's console. It makes a VM's two streams, and can't delete one, so
-    // what `sessions` says of who was at a console stays.
-    (
-        Service::VmConsole,
-        &[
-            ("stream", "plg.vm.console.*.in", "stream.subscribe"),
-            ("stream", "plg.vm.console.*.out", "stream.publish"),
-            ("stream", "plg.vm.console.sessions", "stream.publish"),
-            ("stream", "plg.vm.console.sessions", "stream.subscribe"),
-            ("stream", "*", "stream.create"),
-        ],
-    ),
+    // vm-console.md, in a namespace of its own ([`CONSOLES`]). It makes its
+    // VMs' streams. It can't delete one, so what is written of who was at a
+    // console stays. What it reads and writes is its machine's alone, so the
+    // rules for that come with the machine's token (`fx issuer make-token`).
+    (Service::VmConsole, &[("stream", "*", "stream.create")]),
     // vm-images.md, "Who may read and write". It gets the bucket's key from
-    // `nl-credentials` by an ask, whose answer is sealed to it.
+    // `nl-credentials` by an ask, whose answer is sealed to it. Which version
+    // there is to ask for is under `state/`; the sealed values aren't.
     (
         Service::Links,
         &[
@@ -205,6 +197,7 @@ const SERVICES: [(Service, &[Rule]); 10] = [
             ("stream", "plg.vm.images.links.reply", "stream.publish"),
             ("stream", "plg.credentials.ask", "stream.publish"),
             ("stream", "plg.credentials.answer", "stream.subscribe"),
+            ("cache", "credentials/state/*", "cache.read"),
         ],
     ),
     // It looks at how an app's programs do as a person who may look at

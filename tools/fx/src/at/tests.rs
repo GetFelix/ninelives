@@ -9,6 +9,7 @@
 use felixd_core::merge::{self, Entry};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use felixd_core::alarm::Alarm;
 use felixd_core::class::ErrorClass;
 use felixd_core::guest_names::GuestNames;
 use felixd_core::guest_settings::GuestSettings;
@@ -19,6 +20,8 @@ use felixd_core::response::{self, Outcome, Response};
 use felixd_core::snapshot::{ChunkRef, SnapshotHeader};
 use felixd_core::spec::{Effects, Limits, Upgrade, WorkloadState};
 use felixd_core::trim::Trim;
+
+use felixd_runtime::Workload;
 
 use super::*;
 use crate::render;
@@ -204,6 +207,7 @@ pub(crate) fn put_whole(log: &mut MemLog, offset: u64, input: u64, workload: &mu
         input_offset: input,
         output_tail: 0,
         outstanding: 0,
+        alarm: None,
     };
     log.put(
         &names::snapshot_stream(ID),
@@ -220,13 +224,31 @@ pub(crate) fn put_chunked(
     input: u64,
     workload: &mut Workload,
 ) -> u64 {
-    put_chunked_on(log, names::snapshot_stream(ID), offset, input, workload)
+    put_chunked_on(
+        log,
+        names::snapshot_stream(ID),
+        (offset, None),
+        input,
+        workload,
+    )
+}
+
+/// As [`put_chunked`], taken with `alarm` set.
+pub(crate) fn put_alarmed(
+    log: &mut MemLog,
+    offset: u64,
+    input: u64,
+    workload: &mut Workload,
+    alarm: Alarm,
+) -> u64 {
+    let stream = names::snapshot_stream(ID);
+    put_chunked_on(log, stream, (offset, Some(alarm)), input, workload)
 }
 
 /// As felixd archives a snapshot: whole again on the archive, and stamped.
 pub(crate) fn put_archived(log: &mut MemLog, input: u64, workload: &mut Workload) {
     let stream = names::archive_stream(ID);
-    let next = put_chunked_on(log, stream.clone(), 0, input, workload);
+    let next = put_chunked_on(log, stream.clone(), (0, None), input, workload);
     let stamp = snapshot::encode_stamp(1, input, BASE + input);
     log.put(&stream, next, stamp);
 }
@@ -234,7 +256,7 @@ pub(crate) fn put_archived(log: &mut MemLog, input: u64, workload: &mut Workload
 fn put_chunked_on(
     log: &mut MemLog,
     stream: String,
-    offset: u64,
+    (offset, alarm): (u64, Option<Alarm>),
     input: u64,
     workload: &mut Workload,
 ) -> u64 {
@@ -255,11 +277,13 @@ fn put_chunked_on(
                 input_offset: input,
                 output_tail: 0,
                 outstanding: 0,
+                alarm,
             },
             epoch: 1,
         },
         chunks: refs,
         abi: None,
+        addresses: Vec::new(),
     };
     log.put(&stream, next, snapshot::encode_manifest(&manifest));
     next + 1
@@ -470,6 +494,13 @@ fn named_records(stream: &str) -> Vec<Vec<u8>> {
     (0..3).map(record).collect()
 }
 
+/// Hands the state of `from` to `next`, as a node does at an upgrade.
+fn hand(from: &mut Workload, next: &mut Workload) {
+    let state = from.snapshot().unwrap();
+    let state: Vec<&[u8]> = state.iter().map(Vec::as_slice).collect();
+    next.restore(&state).unwrap();
+}
+
 /// Runs [`named_log`] as its owner did, handing each step to `each`.
 pub(crate) fn as_named(mut each: impl FnMut(u64, &mut Workload, Input<'_>)) {
     let spec = named_spec();
@@ -480,7 +511,7 @@ pub(crate) fn as_named(mut each: impl FnMut(u64, &mut Workload, Input<'_>)) {
         let at = n as u64;
         if at == 3 {
             let mut next = load(at).unwrap();
-            hand_over(&mut owner, &mut next, at).unwrap();
+            hand(&mut owner, &mut next);
             owner = next;
         }
         let stream = ["a", "b"][usize::from(input)];
@@ -746,6 +777,56 @@ fn an_archived_snapshot_is_where_the_snapshot_stream_no_longer_reaches() {
         let late = at_offset(&log, 10).unwrap();
         assert_eq!(late.start.snapshot().map(|h| h.input_offset), Some(9));
     }
+}
+
+/// An archive keeps its chunks in the `chunks` cache, by keyed addresses.
+#[test]
+fn i11_an_archive_whose_chunks_are_in_the_cache_is_read_and_checked() {
+    let inputs = vec![Vec::new(); 6];
+    let mut log = log_with(&spec(COUNTER, &["in"]), &[COUNTER]);
+    put_inputs(&mut log, "in", &inputs);
+    let state = stepped(COUNTER, "in", &inputs, 4).snapshot().unwrap();
+    let addresses: Vec<[u8; 32]> = (0..state.len()).map(|n| [n as u8 + 1; 32]).collect();
+    let key = |address: &[u8; 32]| -> (String, String) {
+        let hex = address.iter().map(|b| format!("{b:02x}")).collect();
+        (names::CHUNKS.to_owned(), hex)
+    };
+    let mut refs = Vec::new();
+    for (chunk, address) in state.iter().zip(&addresses) {
+        log.caches.insert(key(address), chunk.clone());
+        refs.push(ChunkRef {
+            sha256: snapshot::sha256(chunk),
+            offset: 0,
+        });
+    }
+    let manifest = Manifest {
+        taken: Taken {
+            header: SnapshotHeader {
+                input_offset: 3,
+                output_tail: 0,
+                outstanding: 0,
+                alarm: None,
+            },
+            epoch: 1,
+        },
+        chunks: refs,
+        abi: None,
+        addresses: addresses.clone(),
+    };
+    let archive = names::archive_stream(ID);
+    // Its stream no longer holds the records before it, and needs none.
+    log.put(&archive, 9, snapshot::encode_manifest(&manifest));
+    let replayed = at_offset(&log, 5).unwrap();
+    assert_eq!(replayed.start.snapshot().map(|h| h.input_offset), Some(3));
+    assert_eq!(replayed.state, r#"{"count":6}"#);
+
+    let first = key(&addresses[0]);
+    log.caches.insert(first.clone(), b"another".to_vec());
+    let error = at_offset(&log, 5).unwrap_err().to_string();
+    assert!(error.contains("is not the one the snapshot"), "{error}");
+    log.caches.remove(&first);
+    let error = at_offset(&log, 5).unwrap_err().to_string();
+    assert!(error.ends_with("is not in the chunks cache"), "{error}");
 }
 
 #[test]
@@ -1130,16 +1211,6 @@ fn settings_a_module_does_not_take_stop_the_replay() {
 }
 
 #[test]
-fn an_upgrade_carries_the_outstanding_requests() {
-    let runtime = Runtime::new().unwrap();
-    let mut before = runtime.load(FAULTY, Limits::default()).unwrap();
-    before.set_outstanding(3);
-    let mut next = runtime.load(FAULTY, Limits::default()).unwrap();
-    hand_over(&mut before, &mut next, 7).unwrap();
-    assert_eq!(next.outstanding(), 3);
-}
-
-#[test]
 fn upgrades_reached_together_switch_through_each_module_in_turn() {
     // Input 11 is skipped, so both upgrades are due at input 12. The first
     // module cannot restore a counter's state, and felixd says so instead of
@@ -1226,9 +1297,9 @@ fn may_ship(pinned: &str) -> bool {
 #[test]
 fn i9_the_images_are_at_most_one_felixd_behind_fx() {
     assert!(may_ship(LINKED));
-    assert!(may_ship("0.2.0-preview.4"));
-    assert!(!may_ship("0.2.0-preview.3"));
-    assert!(!may_ship("0.2.0-preview.6"));
+    assert!(may_ship("0.2.0-preview.5"));
+    assert!(!may_ship("0.2.0-preview.4"));
+    assert!(!may_ship("0.2.0-preview.7"));
 }
 
 #[test]

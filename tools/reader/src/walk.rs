@@ -687,6 +687,7 @@ fn response_hop(at: &At, meta: Meta, workload: &str, payload: &[u8]) -> Result<(
     let workload = workload.to_owned();
     let (what, end) = match record {
         ResponseRecord::Response { epoch, response } => {
+            let fired;
             let (outcome, code, body) = match &response.outcome {
                 Outcome::Ok(result) => ("ok", None, Bytes::of(result)),
                 Outcome::Error { code, detail } => {
@@ -696,6 +697,12 @@ fn response_hop(at: &At, meta: Meta, workload: &str, payload: &[u8]) -> Result<(
                 Outcome::Unknown => ("unknown", None, Bytes::of(b"")),
                 Outcome::Backpressure => ("backpressure", None, Bytes::of(b"")),
                 Outcome::Held => ("held", None, Bytes::of(b"")),
+                // An alarm's firing: the workload reads it as this too, with
+                // the time as `now` answers it.
+                Outcome::Fired { at } => {
+                    fired = at.to_be_bytes();
+                    ("ok", None, Bytes::of(&fired))
+                }
             };
             let request = response.request;
             let what = What::Response {

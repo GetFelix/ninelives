@@ -17,8 +17,8 @@ anyhow = "1.0.104"
 # desired tracker and the reconcile loop (felixd docs/driver-workloads.md).
 # A commit on felixd's main (felixd PR 474, controllers' views), until a felixd
 # tag holds it.
-felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "bfd2f0b88d09bc916353fa59e3db12afa5584ae1" }
-felixd-core = { git = "https://github.com/GetFelix/felixd", rev = "bfd2f0b88d09bc916353fa59e3db12afa5584ae1" }
+felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "3742f7b4611f3e1a0d386aae0b32383fcb2c1558" }
+felixd-core = { git = "https://github.com/GetFelix/felixd", rev = "3742f7b4611f3e1a0d386aae0b32383fcb2c1558" }
 # The client felixd-driver links, for the host loop's connection, at the
 # version felixd's main pins.
 felix-client = "0.8.1"
@@ -38,7 +38,7 @@ rustix = { version = "1.1.6", default-features = false, features = ["std", "fs",
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
-tokio = { version = "1.54.1", features = ["macros", "net", "rt", "sync", "time"] }
+tokio = { version = "1.54.1", features = ["macros", "net", "rt", "signal", "sync", "time"] }
 tracing = "0.1.44"
 # The service's log lines, to stderr for the init (tracing's own).
 tracing-subscriber = { version = "0.3.20", default-features = false, features = ["fmt", "std"] }
@@ -50,7 +50,7 @@ nl-vm-placement = { path = "../vm-placement" }
 nl-storage-local-driver = { path = "../storage-local-driver" }
 # Paused time, for the host loop's waits.
 tokio = { version = "1.54.1", features = ["test-util"] }
-felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "bfd2f0b88d09bc916353fa59e3db12afa5584ae1", features = ["test-util"] }
+felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "3742f7b4611f3e1a0d386aae0b32383fcb2c1558", features = ["test-util"] }
 
 [lints]
 workspace = true

@@ -27,11 +27,11 @@ serde_json = { version = "1.0.157", default-features = false, features = ["std"]
 wit-bindgen = { version = "=0.63.0", default-features = false, features = ["macros", "realloc"] }
 
 # The replay tests run the built module in felixd's runtime, at the commit of
-# felixd's tag v0.2.0-preview.5, as fx pins it (a tag can be moved), and wrap
+# felixd's tag v0.2.0-preview.6, as fx pins it (a tag can be moved), and wrap
 # the core module into a component with wit-component, at felixd's version.
 [dev-dependencies]
-felixd-core = { version = "=0.2.0-preview.5", git = "https://github.com/GetFelix/felixd", rev = "cadef78e70eac6259a4e3e287daf0e386d4c4a3e" }
-felixd-runtime = { version = "=0.2.0-preview.5", git = "https://github.com/GetFelix/felixd", rev = "cadef78e70eac6259a4e3e287daf0e386d4c4a3e" }
+felixd-core = { version = "=0.2.0-preview.6", git = "https://github.com/GetFelix/felixd", rev = "3742f7b4611f3e1a0d386aae0b32383fcb2c1558" }
+felixd-runtime = { version = "=0.2.0-preview.6", git = "https://github.com/GetFelix/felixd", rev = "3742f7b4611f3e1a0d386aae0b32383fcb2c1558" }
 wit-component = "=0.262.0"
 
 [lints]

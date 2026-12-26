@@ -85,19 +85,19 @@ gid = 1307
 # between the VM driver's console socket and Felix, under a uid of its own.
 [[user]]
 name = "vm-console"
-uid = 1308
-gid = 1308
+uid = 1309
+gid = 1309
 home = "/nonexistent"
 shell = "/usr/sbin/nologin"
 requirement = "S24: the console proxy, which carries what people type into VMs, under a uid of its own and no capability"
 
 [[group]]
 name = "vm-console"
-gid = 1308
+gid = 1309
 
 # The group of /run/ninelives/vm-qemu: the console proxy is in it, and may
 # pass through that directory to the console socket only (0710), never
 # list it or enter a VM's own directory.
 [[group]]
 name = "vm-qemu-console"
-gid = 1309
+gid = 1310

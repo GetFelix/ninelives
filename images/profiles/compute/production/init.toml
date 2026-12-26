@@ -78,8 +78,8 @@ kind = "long-running"
 renews = "vm-console"
 on_launcher_loss = "reboot"
 exec = ["/usr/lib/ninelives/nl-renew", "vm-console", "--data", "/var/lib/ninelives"]
-uid = 1308
-gid = 1308
+uid = 1309
+gid = 1309
 join_env = ["FELIX_AUTH_TENANT", "FELIX_CONTROLPLANE_URL", "NINELIVES_ATTESTED", "NINELIVES_ISSUERS", "NINELIVES_ISSUER_NAME"]
 seccomp = "/usr/lib/ninelives/seccomp/renew.bpf"
 landlock = { read = ["/var/lib/ninelives/trust"], execute = ["/usr"], write = ["/var/lib/ninelives/credentials/vm-console"] }
@@ -166,13 +166,13 @@ name = "vm-qemu"
 roles = ["worker"]
 phase = 6
 kind = "long-running"
-exec = ["/usr/lib/ninelives/nl-vm-driver", "--state", "/var/lib/ninelives/vm-qemu", "--slots", "64", "--children", "/sys/fs/cgroup/ninelives/system/vm-qemu/children", "--run", "/run/ninelives/vm-qemu", "--storage", "/run/ninelives/storage-local/attach", "--taps", "/run/ninelives/net-bridge/taps", "--console-proxy", "1308"]
+exec = ["/usr/lib/ninelives/nl-vm-driver", "--state", "/var/lib/ninelives/vm-qemu", "--slots", "64", "--children", "/sys/fs/cgroup/ninelives/system/vm-qemu/children", "--run", "/run/ninelives/vm-qemu", "--storage", "/run/ninelives/storage-local/attach", "--taps", "/run/ninelives/net-bridge/taps", "--console-proxy", "1309"]
 uid = 1304
 gid = 1304
 groups = [1302, 1307]
 state_dir = "vm-qemu"
 quota = "256M"
-run_dir = { mode = 0o710, gid = 1309 }
+run_dir = { mode = 0o710, gid = 1310 }
 env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CA_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_AUTH_TOKEN_FILE = "/var/lib/ninelives/credentials/vm-qemu/token.jwt", FELIX_CLIENT_CERT_FILE = "/var/lib/ninelives/credentials/vm-qemu/client.pem", FELIX_CLIENT_KEY_FILE = "/var/lib/ninelives/credentials/vm-qemu/client.key" }
 join_env = ["FELIXD_NODE_ID", "FELIX_AUTH_TENANT", "FELIX_BROKERS", "FELIX_SERVER_NAME", "NINELIVES_INCARNATION"]
 seccomp = "/usr/lib/ninelives/seccomp/vm-qemu.bpf"
@@ -210,9 +210,9 @@ roles = ["worker"]
 phase = 7
 kind = "long-running"
 exec = ["/usr/lib/ninelives/nl-vm-console", "--socket", "/run/ninelives/vm-qemu/console", "--namespace", "system"]
-uid = 1308
-gid = 1308
-groups = [1309]
+uid = 1309
+gid = 1309
+groups = [1310]
 env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CA_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_AUTH_TOKEN_FILE = "/var/lib/ninelives/credentials/vm-console/token.jwt", FELIX_CLIENT_CERT_FILE = "/var/lib/ninelives/credentials/vm-console/client.pem", FELIX_CLIENT_KEY_FILE = "/var/lib/ninelives/credentials/vm-console/client.key" }
 join_env = ["FELIXD_NODE_ID", "FELIX_AUTH_TENANT", "FELIX_BROKERS", "FELIX_SERVER_NAME"]
 seccomp = "/usr/lib/ninelives/seccomp/vm-console.bpf"

@@ -240,6 +240,16 @@ What each part is for:
   the kernel reads back exactly those; `init check` refuses 0, `init_gid`,
   `nl-stop`'s, `nl-inspect`'s, the service's own gid, one listed twice,
   more than four, and a gid no service has. A pool's slots get none.
+- `group_devices = ["/dev/net/tun"]`, on a service or its
+  `[service.children]`, lists devices the kernel makes `root:root 0600`
+  that the service, or each child of its pool, opens: `/dev/kvm` for the VM
+  driver's pool, so each QEMU opens it in its slot and the driver never
+  holds it (0017), and `/dev/net/tun` for net-bridge. PID 1 gives each to
+  the service's gid, or the pool's, `root` still the owner, 0660, at step
+  5. Only `/dev/kvm`, `/dev/net/tun`, `/dev/vhost-net` and
+  `/dev/vhost-vsock` can be given; `init check` refuses any other, one
+  listed twice, one the same sandbox's Landlock `devices` does not list,
+  and a device given to two groups.
 - `volumes_dir = true` asks for `/var/lib/ninelives-volumes/<name>`, the
   service's own directory on the volumes partition, 0700 and the service's,
   made at step 5 once the partition is mounted and grown. An image with no
@@ -626,6 +636,14 @@ and reads only the kernel, the read-only root and directory entries on
    other source. It gets no launcher (its record says why), the clock is
    never marked synchronized, and the join waits, fail closed (S15,
    [#59](https://github.com/GetFelix/ninelives/issues/59)).
+   Each device a service or a pool lists in `group_devices` goes to its
+   group, with or without the data partition: opened `O_PATH` without
+   following a link, checked to be the character device with the number
+   the kernel gives it (KVM 10:232, tun 10:200, vhost-net 10:238,
+   vhost-vsock 10:241), its group set while its mode is still 0600, then
+   0660. Each is recorded (`device`, the path as `action`: `given` or
+   `absent`) and none stops boot or makes it `degraded`: a machine with no
+   KVM has no `/dev/kvm`, and a child whose sandbox names it fails to start.
 6. The cgroup tree, every limit written, ownership set
    ([cgroups](#cgroups)), and the init moved into `ninelives/init`. Before
    the limits, the init enables the iocost controller on the root's disk

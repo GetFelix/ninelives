@@ -175,7 +175,6 @@ fn request(at: u64, roll: &mut impl FnMut(u64) -> u64) -> Record {
     if roll(3) == 0 {
         nics[0]["address"] = json!(format!("10.0.0.{}", 5 + roll(3)));
     }
-    let firmware = ["uefi", "bios"][at as usize % 2];
     let bus = ["virtio", "scsi", "sata"][at as usize % 3];
     match roll(14) {
         0..=2 => {

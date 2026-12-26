@@ -63,7 +63,7 @@ impl StoreVolumes {
 
 impl Volumes for StoreVolumes {
     async fn capacity(&self) -> Result<u64> {
-        Ok(self.store().capacity())
+        self.store().capacity().map_err(|e| anyhow!("{e}"))
     }
 
     async fn see(&self, volume: &VolumeId) -> Result<Observed> {

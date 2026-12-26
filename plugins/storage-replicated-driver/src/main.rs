@@ -28,8 +28,9 @@ use nl_storage_replicated::store::Store;
 use nl_storage_replicated_driver::book::Book;
 use nl_storage_replicated_driver::disks::{self, Disks};
 use nl_storage_replicated_driver::keeper;
-use nl_storage_replicated_driver::plugin::{Asks, Copies, CopiesPlugin};
-use nl_storage_replicated_driver::service::{Args, USAGE};
+use nl_storage_replicated_driver::plugin::{Asks, Copies, CopiesPlugin, Peer};
+use nl_storage_replicated_driver::room::{Room, of_partition};
+use nl_storage_replicated_driver::service::{Advertise, Args, RoomFlag, USAGE};
 use nl_storage_replicated_driver::tls::TlsKeepers;
 use nl_storage_replicated_driver::wire;
 use nl_volume_copies::Ask;
@@ -37,10 +38,10 @@ use nl_volume_copies::Ask;
 /// How long after the host loop failed it starts again.
 const AGAIN: Duration = Duration::from_secs(5);
 
-/// The store, and the quota it reports.
+/// The store, and the room it may promise from.
 struct StoreCopies {
     store: Arc<Store>,
-    room: u64,
+    room: Room,
 }
 
 impl Copies for StoreCopies {
@@ -54,16 +55,20 @@ impl Copies for StoreCopies {
         self.store.has_failed(volume)
     }
     fn make(&self, volume: &str, length: u64) -> Result<String> {
+        self.room.take(self.store.promised()?, length)?;
         Ok(self.store.make(volume, length)?)
     }
     fn adopt(&self, volume: &str, length: u64) -> Result<()> {
         Ok(self.store.adopt(volume, length)?)
     }
     fn delete(&self, volume: &str) -> Result<()> {
-        Ok(self.store.delete(volume)?)
+        self.store.delete(volume)?;
+        // The room is back. If this can't be said now, the next report does.
+        let _ = self.room();
+        Ok(())
     }
-    fn room(&self) -> u64 {
-        self.room
+    fn room(&self) -> Result<u64> {
+        self.room.now(self.store.promised()?)
     }
 }
 
@@ -127,15 +132,21 @@ fn main() -> ExitCode {
         Ok(s) => Arc::new(s),
         Err(e) => return fail("the copies", &e),
     };
-    match store.on_disk() {
-        Ok(found) => say(&format!(
-            "copies at {}: {} found, {} bytes of room",
-            args.root.display(),
-            found.len(),
-            args.room
-        )),
+    // Said before anything here can fail for a while, since storage-local
+    // promises nothing until it is.
+    let copies = match room(&args).and_then(|room| {
+        let store = store.clone();
+        let copies = StoreCopies { store, room };
+        let (found, bytes) = (copies.store.on_disk()?.len(), copies.room()?);
+        say(&format!(
+            "copies at {}: {found} found, {bytes} bytes of room",
+            args.root.display()
+        ));
+        Ok(copies)
+    }) {
+        Ok(copies) => copies,
         Err(e) => return fail("the copies", &e),
-    }
+    };
     let listener = match TcpListener::bind(args.listen) {
         Ok(l) => l,
         Err(e) => return fail(&format!("listening on {}", args.listen), &e),
@@ -162,14 +173,14 @@ fn main() -> ExitCode {
         Ok(r) => r,
         Err(e) => return fail("tokio", &e),
     };
-    runtime.block_on(run(args, node, felix, (store, book), (keeper, attach)))
+    runtime.block_on(run(args, node, felix, (copies, book), (keeper, attach)))
 }
 
 async fn run(
     args: Args,
     node: Node,
     felix: Felix,
-    (store, book): (Arc<Store>, Arc<Book>),
+    (copies, book): (StoreCopies, Arc<Book>),
     (keeper, attach): (
         std::thread::JoinHandle<std::io::Result<()>>,
         Option<(UnixListener, u32)>,
@@ -192,7 +203,7 @@ async fn run(
     let attached = attach.map(|(listener, uid)| {
         let disks = Arc::new(Disks::new(
             node.host.clone(),
-            (book.clone(), store.clone()),
+            (book.clone(), copies.store.clone()),
             (
                 Arc::new(asks.clone()),
                 Arc::new(TlsKeepers {
@@ -205,14 +216,15 @@ async fn run(
         std::thread::spawn(move || disks::serve(&listener, uid, &disks))
     });
     let plugin = Arc::new(CopiesPlugin {
-        copies: StoreCopies {
-            store,
-            room: args.room,
-        },
+        copies,
         asks,
         host: node.host.clone(),
         labels: args.labels.clone(),
-        peer: args.advertise,
+        peer: match args.advertise {
+            None => Peer::None,
+            Some(Advertise::At(address)) => Peer::At(address),
+            Some(Advertise::Own) => Peer::Own(felix.clone(), args.listen.port()),
+        },
         book,
     });
     let config = Config {
@@ -254,6 +266,21 @@ async fn run(
         }
         tokio::time::sleep(AGAIN).await;
     }
+}
+
+/// What copies may take, as the flags say.
+fn room(args: &Args) -> Result<Room> {
+    Ok(match &args.room {
+        RoomFlag::Bytes(bytes) => Room::Given(*bytes),
+        RoomFlag::Beside { own, other } => {
+            let on =
+                rustix::fs::statvfs(&args.root).with_context(|| args.root.display().to_string())?;
+            Room::Shared {
+                shared: nl_driver_host::room::Room::new(own.clone(), vec![other.clone()]),
+                total: of_partition(on.f_blocks.saturating_mul(on.f_frsize)),
+            }
+        }
+    })
 }
 
 /// This run's own id: the kernel's random UUID, new each time it starts.

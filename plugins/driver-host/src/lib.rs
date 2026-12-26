@@ -46,6 +46,7 @@
 
 pub mod felix;
 mod reasons;
+pub mod room;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;

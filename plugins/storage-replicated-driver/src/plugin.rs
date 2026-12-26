@@ -15,6 +15,7 @@
 //! from the record itself: an accepted `made` puts the copy in it.
 
 use std::future::Future;
+use std::net::SocketAddr;
 
 use anyhow::{Context as _, Result, anyhow};
 use felixd_driver::actions::{ActionKey, Intent, Verdict};
@@ -39,8 +40,8 @@ pub trait Copies: Send + Sync {
     /// Keeps the copy found on disk, at the record's length.
     fn adopt(&self, volume: &str, length: u64) -> Result<()>;
     fn delete(&self, volume: &str) -> Result<()>;
-    /// The bytes the plugin's quota gives copies on this machine.
-    fn room(&self) -> u64;
+    /// The bytes that copies may take on this machine.
+    fn room(&self) -> Result<u64>;
 }
 
 /// Where the service's requests go: its events, on the plugin's stream.
@@ -56,13 +57,33 @@ pub struct Seen {
     pub failed: bool,
 }
 
+/// Where the other machines reach this machine's keeper.
+#[derive(Clone, Debug)]
+pub enum Peer {
+    /// Nowhere: no copy here can be kept for another machine.
+    None,
+    At(SocketAddr),
+    /// At the address by which it reaches the brokers now, on this port.
+    Own(nl_driver_host::felix::Felix, u16),
+}
+
+impl Peer {
+    pub async fn now(&self) -> Result<Option<SocketAddr>> {
+        Ok(match self {
+            Peer::None => None,
+            Peer::At(address) => Some(*address),
+            Peer::Own(felix, port) => Some((felix.own_address().await?, *port).into()),
+        })
+    }
+}
+
 pub struct CopiesPlugin<C, A> {
     pub copies: C,
     pub asks: A,
     pub host: String,
     pub labels: Vec<String>,
     /// Where the other machines reach this machine's keeper.
-    pub peer: Option<std::net::SocketAddr>,
+    pub peer: Peer,
     /// Each volume's holder as its record says, for the keeper.
     pub book: std::sync::Arc<crate::book::Book>,
 }

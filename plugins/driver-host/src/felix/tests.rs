@@ -84,3 +84,18 @@ fn the_node() {
     assert!(Node::from_env(env("m1", "0123456789ABCDEF0123456789abcdef")).is_err());
     assert!(Node::from_env(env("m1", "0123")).is_err());
 }
+
+#[tokio::test]
+async fn the_address_others_reach_it_by() {
+    let with = |brokers: &'static str| {
+        let mut all = ALL.to_vec();
+        all[0] = ("FELIX_BROKERS", brokers);
+        Felix::from_env(env(&all)).unwrap()
+    };
+    // Loopback is nobody else's way here.
+    assert!(with("127.0.0.1:5000").own_address().await.is_err());
+    // A host with no route at all has none, and one with a route says it.
+    if let Ok(own) = with("127.0.0.1:5000,192.0.2.1:5000").own_address().await {
+        assert!(!own.is_loopback() && !own.is_unspecified(), "{own}");
+    }
+}

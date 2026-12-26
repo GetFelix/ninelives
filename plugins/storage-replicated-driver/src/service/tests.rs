@@ -24,7 +24,7 @@ fn flags() {
         Args {
             state: "/s".into(),
             root: ROOT.into(),
-            room: 100,
+            room: RoomFlag::Bytes(100),
             labels: vec!["rack=b".to_owned(), "site=x".to_owned()],
             namespace: NAMESPACE.to_owned(),
             listen: "[::]:7439".parse().unwrap(),
@@ -52,7 +52,7 @@ fn flags() {
         (a.listen, a.advertise, a.data),
         (
             "10.0.0.2:9000".parse().unwrap(),
-            Some("10.0.0.2:9000".parse().unwrap()),
+            Some(Advertise::At("10.0.0.2:9000".parse().unwrap())),
             "/d".into()
         )
     );
@@ -71,11 +71,43 @@ fn flags() {
         (a.vm_driver, a.attach, a.disks),
         (Some(7), crate::disks::ATTACH.into(), "/d".into())
     );
+    let a = args(&[
+        "--state",
+        "/s",
+        "--promised",
+        "/run/a",
+        "--beside",
+        "/run/b",
+        "--advertise",
+        "own",
+    ])
+    .unwrap();
+    assert_eq!(
+        (a.room, a.advertise),
+        (
+            RoomFlag::Beside {
+                own: "/run/a".into(),
+                other: "/run/b".into()
+            },
+            Some(Advertise::Own)
+        )
+    );
     for bad in [
         &["--state", "/s"][..],
         &["--room-bytes", "1"],
         &["--state", "s", "--room-bytes", "1"],
         &["--state", "/s", "--room-bytes", "x"],
+        &["--state", "/s", "--promised", "/a"],
+        &[
+            "--state",
+            "/s",
+            "--room-bytes",
+            "1",
+            "--promised",
+            "/a",
+            "--beside",
+            "/b",
+        ],
         &["--state", "/s", "--room-bytes", "1", "--label", "rack"],
         &["--state", "/s", "--state", "/t", "--room-bytes", "1"],
         &["--state", "/s", "--room-bytes", "1", "--other", "1"],

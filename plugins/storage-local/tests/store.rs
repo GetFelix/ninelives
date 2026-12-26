@@ -15,9 +15,12 @@ use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use nl_storage_local::tries::{MAX_PIECES, Try};
-use nl_storage_local::{ALIGN, Action, Key, Outcome, Record, Step, StepError, Store, VolumeId};
+use nl_storage_local::{
+    ALIGN, Action, Beside, Key, Outcome, Record, Step, StepError, Store, VolumeId,
+};
 
 const MIB: u64 = 1 << 20;
 
@@ -1369,4 +1372,40 @@ fn one_bad_volume_does_not_hide_the_other_tries() {
         .unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].volumes, [(id("c0"), MAX_PIECES)]);
+}
+
+/// Two services that promise from one partition: the store holds itself to
+/// what the other leaves, and says what it has promised itself.
+#[test]
+fn the_room_of_a_partition_that_another_service_promises_from_too() {
+    let dir = TempDir::new();
+    let mut store = Store::open(&dir.0, 20 * MIB).unwrap();
+    store.step(&step("d0", 1, 1, create(4 * MIB))).unwrap();
+    let other = Arc::new(Mutex::new((None, 0)));
+    let seen = other.clone();
+    let beside = Beside::new(move |promised| {
+        let mut other = seen.lock().unwrap();
+        other.1 = promised;
+        Ok(other.0)
+    });
+    store.share(beside).unwrap();
+    assert_eq!(other.lock().unwrap().1, 4 * MIB);
+    // What the other has promised isn't known yet, so nothing new is.
+    assert_eq!(store.capacity().unwrap(), 4 * MIB);
+    assert!(matches!(
+        store.step(&step("d1", 1, 1, create(4 * MIB))),
+        Err(StepError::NoRoom { free: 0, .. })
+    ));
+    assert_eq!(other.lock().unwrap().1, 4 * MIB);
+
+    other.lock().unwrap().0 = Some(8 * MIB);
+    assert_eq!(store.capacity().unwrap(), 12 * MIB);
+    match store.step(&step("d1", 1, 1, create(12 * MIB))) {
+        Err(StepError::NoRoom { need, free }) => assert_eq!((need, free), (12 * MIB, 8 * MIB)),
+        got => panic!("{got:?}"),
+    }
+    store.step(&step("d1", 1, 1, create(8 * MIB))).unwrap();
+    assert_eq!(other.lock().unwrap().1, 12 * MIB);
+    store.step(&step("d1", 1, 2, Action::Delete)).unwrap();
+    assert_eq!(other.lock().unwrap().1, 4 * MIB);
 }

@@ -3,16 +3,17 @@
 //! environment the join writes, as the other drivers have them.
 //!
 //! ```text
-//! nl-storage-replicated --state DIR --room-bytes N [--root DIR]
+//! nl-storage-replicated --state DIR [--root DIR]
+//!                       (--room-bytes N | --promised FILE --beside FILE)
 //!                       [--label KEY=VALUE ...] [--namespace NS]
-//!                       [--listen ADDR:PORT] [--advertise ADDR:PORT] [--data DIR]
+//!                       [--listen ADDR:PORT] [--advertise ADDR:PORT|own] [--data DIR]
 //!                       [--vm-driver UID [--attach SOCKET] [--disks DIR]]
 //! ```
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-pub const USAGE: &str = "usage: nl-storage-replicated --state DIR --room-bytes N [--root DIR] [--label KEY=VALUE ...] [--namespace NS] [--listen ADDR:PORT] [--advertise ADDR:PORT] [--data DIR] [--vm-driver UID [--attach SOCKET] [--disks DIR]]
+pub const USAGE: &str = "usage: nl-storage-replicated --state DIR [--root DIR] (--room-bytes N | --promised FILE --beside FILE) [--label KEY=VALUE ...] [--namespace NS] [--listen ADDR:PORT] [--advertise ADDR:PORT|own] [--data DIR] [--vm-driver UID [--attach SOCKET] [--disks DIR]]
 From the environment: FELIXD_NODE_ID, NINELIVES_INCARNATION, and FELIX_BROKERS, FELIX_SERVER_NAME, FELIX_AUTH_TENANT, FELIX_AUTH_TOKEN_FILE and FELIX_CA_FILE (FELIX_CLIENT_CERT_FILE and FELIX_CLIENT_KEY_FILE together, if given).";
 
 /// The copies' directory on the volumes partition (volumes-partition.md),
@@ -24,12 +25,29 @@ pub const NAMESPACE: &str = "default";
 pub const MAX_LABELS: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RoomFlag {
+    /// `--room-bytes`: the machine's operator says, as for a thin pool.
+    Bytes(u64),
+    /// `--promised` and `--beside`: what storage-local leaves. Each says in
+    /// its file how much it has promised (`nl_driver_host::room`).
+    Beside { own: PathBuf, other: PathBuf },
+}
+
+/// `--advertise`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Advertise {
+    At(SocketAddr),
+    /// `own`: the address by which this machine reaches the brokers, at the
+    /// keeper's port. An image can't name a machine's address.
+    Own,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Args {
     pub state: PathBuf,
     pub root: PathBuf,
-    /// The plugin's quota: what copies may take of the partition. The
-    /// machine's operator says, as for a thin pool.
-    pub room: u64,
+    /// What copies may take of the partition.
+    pub room: RoomFlag,
     /// `site=` and `rack=` among them place a volume's two copies apart.
     pub labels: Vec<String>,
     pub namespace: String,
@@ -37,7 +55,7 @@ pub struct Args {
     pub listen: SocketAddr,
     /// Where the other machines reach the keeper, as volume-copies tells
     /// the holders. With none, no copy here can be kept for another machine.
-    pub advertise: Option<SocketAddr>,
+    pub advertise: Option<Advertise>,
     /// The machine's data directory, with the storage peer certificate
     /// under `credentials/storage-replicated/` and the roots under `trust/`.
     pub data: PathBuf,
@@ -55,6 +73,7 @@ impl Args {
         let (mut state, mut root, mut room, mut namespace) = (None, None, None, None);
         let (mut listen, mut advertise, mut data) = (None, None, None);
         let (mut vm_driver, mut attach, mut disks) = (None, None, None);
+        let (mut promised, mut beside) = (None, None);
         let mut labels: Vec<String> = Vec::new();
         let mut it = argv.iter();
         while let Some(flag) = it.next() {
@@ -70,6 +89,8 @@ impl Args {
                 "--state" => once(&mut state)?,
                 "--root" => once(&mut root)?,
                 "--room-bytes" => once(&mut room)?,
+                "--promised" => once(&mut promised)?,
+                "--beside" => once(&mut beside)?,
                 "--namespace" => once(&mut namespace)?,
                 "--listen" => once(&mut listen)?,
                 "--advertise" => once(&mut advertise)?,
@@ -100,10 +121,17 @@ impl Args {
                 Err(format!("{name} {v}: an absolute path"))
             }
         };
-        let room = room.ok_or("--room-bytes is needed")?;
-        let room = room
-            .parse::<u64>()
-            .map_err(|_| format!("--room-bytes {room}: a number of bytes"))?;
+        let room = match (room, promised, beside) {
+            (Some(room), None, None) => RoomFlag::Bytes(
+                room.parse::<u64>()
+                    .map_err(|_| format!("--room-bytes {room}: a number of bytes"))?,
+            ),
+            (None, Some(own), Some(other)) => RoomFlag::Beside {
+                own: path("--promised", Some(own))?,
+                other: path("--beside", Some(other))?,
+            },
+            _ => return Err("--room-bytes, or --promised and --beside, is needed".to_owned()),
+        };
         let namespace = namespace.unwrap_or_else(|| NAMESPACE.to_owned());
         let ok = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.';
         if namespace.is_empty() || namespace.len() > 128 || !namespace.bytes().all(ok) {
@@ -119,8 +147,9 @@ impl Args {
         };
         let advertise = match advertise {
             None => None,
+            Some(a) if a == "own" => Some(Advertise::Own),
             Some(a) => match a.parse::<SocketAddr>() {
-                Ok(a) if !a.ip().is_unspecified() && a.port() != 0 => Some(a),
+                Ok(a) if !a.ip().is_unspecified() && a.port() != 0 => Some(Advertise::At(a)),
                 _ => {
                     return Err(format!(
                         "--advertise {a}: the ADDR:PORT other machines reach"

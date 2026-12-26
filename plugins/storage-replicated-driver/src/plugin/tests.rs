@@ -139,8 +139,8 @@ impl Copies for &Fake {
         self.copies.lock().unwrap().remove(volume);
         Ok(())
     }
-    fn room(&self) -> u64 {
-        1 << 40
+    fn room(&self) -> Result<u64> {
+        Ok(1 << 40)
     }
 }
 
@@ -171,7 +171,7 @@ async fn copies_are_made_told_kept_and_deleted() {
         asks: &fake,
         host: "b".to_owned(),
         labels: vec!["rack=1".to_owned()],
-        peer: Some("10.0.0.2:7439".parse().unwrap()),
+        peer: Peer::At("10.0.0.2:7439".parse().unwrap()),
         book: std::sync::Arc::default(),
     };
     let r = "storage-replicated.volume.v1";
@@ -282,7 +282,7 @@ async fn the_machine_says_its_room_labels_and_plugin() {
         asks: fake,
         host: "b".to_owned(),
         labels: vec!["rack=1".to_owned()],
-        peer: Some("10.0.0.2:7439".parse().unwrap()),
+        peer: Peer::At("10.0.0.2:7439".parse().unwrap()),
         book: std::sync::Arc::default(),
     };
     let has = serde_json::Value::from(plugin.has().await.unwrap());

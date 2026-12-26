@@ -16,10 +16,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use felix_client::Client;
 use nl_driver_host::felix::{Felix, Node};
+use nl_driver_host::room::Room;
 use nl_driver_host::{Config, SYSTEM, placement};
 use nl_storage_local::attach::{Service, listen};
 use nl_storage_local::tries::LOOK;
-use nl_storage_local::{DEFAULT_IMAGE_LIMIT, Store};
+use nl_storage_local::{Beside, DEFAULT_IMAGE_LIMIT, Store};
 use nl_storage_local_driver::fetch::Fetcher;
 use nl_storage_local_driver::plugin::{ImageVolumes, StoreVolumes, VolumePlugin, Volumes};
 use nl_storage_local_driver::service::{Args, USAGE, sizes};
@@ -66,6 +67,16 @@ fn main() -> ExitCode {
         }
         Err(e) => return fail("the store", &e),
     };
+    // Said before anything here can fail for a while, since storage-replicated
+    // promises nothing until it is. The images' limit is taken from the start.
+    if let Some((own, other)) = args.shared.clone() {
+        let room = Room::new(own, vec![other]);
+        let beside = Beside::new(move |volumes| room.say(volumes.saturating_add(image_limit)));
+        let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Err(e) = store.share(beside) {
+            return fail("the partition's room", &e);
+        }
+    }
     say(&format!(
         "store at {}: {capacity} bytes for volumes, {image_limit} for images",
         args.root.display()

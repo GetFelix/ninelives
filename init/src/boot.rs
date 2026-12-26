@@ -38,6 +38,7 @@ use crate::runtime;
 use crate::select::{self, JoinEnv, RoleFile};
 use crate::sys::{self, Forked};
 use crate::tpm;
+use crate::volumes;
 use crate::watchdog::{self, linux::Watchdog};
 
 pub(crate) struct Booted {
@@ -327,6 +328,15 @@ impl BootOps for Linux {
 
     fn tpm_device(&mut self, access: tpm::Access) -> Result<tpm::Device, i32> {
         tpm::linux::give_device(access).map_err(Errno::raw_os_error)
+    }
+
+    fn volumes(&mut self, dirs: &[volumes::Dir]) -> Result<volumes::Outcome, Failure> {
+        volumes::run(
+            &mut volumes::linux::Linux {
+                data: self.data.as_ref(),
+            },
+            dirs,
+        )
     }
 
     fn ptp_device(&mut self, gid: u32) -> Result<ptp::Device, i32> {

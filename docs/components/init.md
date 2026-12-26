@@ -178,6 +178,9 @@ metadata = []                       # cloud metadata addresses; firewall.md
 # machines = ["10.77.0.0/20"]       # the machines' own networks, which no guest reaches
 # lease_s = 600                     # the guests' DHCP lease
 
+# [lan]                             # in every image, if VMs may be on the machines' network
+# guests = ["10.77.12.0/22"]        # the range set aside there for them
+
 [[mount]]                           # anything beyond the fixed early mounts
 target = "/tmp"
 fstype = "tmpfs"
@@ -222,6 +225,18 @@ What each part is for:
   service's state ([Serving the provisioned state](#serving-the-provisioned-state)),
   and a role variant, which is another service on other roles
   ([Role variants](#role-variants)).
+- `run_dir = { mode = 0o750, gid = N }` asks for `/run/ninelives/<name>`, the
+  service's own directory for its sockets, made at step 5 with the others in
+  `/run`: owned by the service's uid, with group `gid` and mode `mode`. The
+  group is who besides the service may enter it, such as the one peer a
+  socket serves, whose uid the service checks again with `SO_PEERCRED`.
+  `mode` is `0o700`, `0o750` or `0o755`; `gid` is not 0, `init_gid`,
+  `nl-stop`'s or `nl-inspect`'s; and `tpm` and `network`, whose directories
+  the init makes by name, may not ask for one.
+- `volumes_dir = true` asks for `/var/lib/ninelives-volumes/<name>`, the
+  service's own directory on the volumes partition, 0700 and the service's,
+  made at step 5 once the partition is mounted and grown. An image with no
+  volumes partition makes none, and the service finds its directory missing.
 - `env` names files, not secrets. felixd presents the client certificate that
   `FELIX_CLIENT_CERT_FILE` and `FELIX_CLIENT_KEY_FILE` name
   ([contract](../felixd-contract.md#running-it)).
@@ -307,7 +322,7 @@ What each part is for:
 - `connect`, `listen` and `metadata` (true only on the join) are the
   service's lines in the packet filter, and `machine.metadata` the cloud
   metadata addresses only the join may reach. The firewall service builds
-  its ruleset from them ([firewall.md](firewall.md)), and from `[guest]` what
+  its ruleset from them ([firewall.md](firewall.md)), and from `[guest]` and `[lan]` what
   a VM's network card may send
   ([guest-network.md](guest-network.md#the-rules)). `listen_local` lists
   ports a service binds for this machine alone, such as a metrics
@@ -572,6 +587,26 @@ and reads only the kernel, the read-only root and directory entries on
    each is recorded (`tpm device`, `event log`) and neither stops boot or
    makes it `degraded`
    ([attested-join.md](attested-join.md#how-the-join-reaches-the-tpm)).
+   Then the volumes partition, on an image whose profile has one (the
+   compute image): the partition named `ninelives-volumes` on the root's
+   disk, opened with `O_EXCL`. Its first block and `$DATA/init/volumes-made`
+   decide ([volumes-partition.md](volumes-partition.md#on-the-machine)):
+   the marker with no `made` is written over from the largest template in
+   `/usr/lib/ninelives/volumes` that fits, in V2's order, then `made` is
+   written and synced; a good XFS superblock gets `made` if it lacks it.
+   Then it is mounted at `/var/lib/ninelives-volumes` (`xfs`, `nosuid`,
+   `nodev`, `noexec`) and grown to the partition with
+   `XFS_IOC_FSGROWFSDATA`. The record says `made`, `mounted`, and whether
+   it grew. Anything else (the marker after `made`, the marker with
+   `$DATA` unreadable, any other first block, a partition under 512 MiB, a
+   bad template, a failed write, mount or grow) leaves the disk as it is,
+   is recorded with its step (`volumes: ...`) and makes the machine
+   `degraded`. A disk with no such partition records nothing. Once it is
+   mounted and grown, each `volumes_dir` service gets its directory there,
+   made if missing beneath the mount without following a link, then given
+   to the service, 0700 (`volumes: directory`, `degraded` if it fails). Each
+   `run_dir` service's directory in `/run` is made with the init's own
+   there, as they are.
    With a `time` service in the config, and with or without the data
    partition, `/dev/ptp0` goes to the time service's group, `root` owner,
    0440, when sysfs names it the KVM clock (`KVM virtual PTP`) and its

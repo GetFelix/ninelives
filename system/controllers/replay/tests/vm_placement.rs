@@ -156,7 +156,10 @@ fn request(at: u64, roll: &mut impl FnMut(u64) -> u64) -> Record {
         let body = json!({"boot": "x", "deadline": T / 1000 + at * 10 + 60});
         return asked(at, by, "node/reboot", "b", body);
     }
-    let nics = json!([{"network": "prod"}, {"network": "lab"}]);
+    let mut nics = json!([{"network": "prod"}, {"network": "lab"}]);
+    if roll(3) == 0 {
+        nics[0]["address"] = json!(format!("10.0.0.{}", 5 + roll(3)));
+    }
     match roll(12) {
         0..=2 => {
             let body = json!({"vcpus": 1 + roll(4), "memory_mib": 1024, "nics": nics,
@@ -368,10 +371,21 @@ fn a_network_and_a_vm_by_request() {
     let data = system.get("vm-placement out", "volume/data").unwrap();
     assert_eq!((&data["vm"], &data["host"]), (&json!("web"), &json!("a")));
 
+    // The same VM with an address of its own, outside the pool.
+    let web = json!({"vcpus": 1, "memory_mib": 1024,
+        "nics": [{"network": "prod", "address": "10.7.0.5"}],
+        "disks": [{"volume": "web-disk0", "boot": true}, {"volume": "data"}]});
+    system.put(asked(4, "p:ann", "vm/reconfigure", "web", web));
+    let now = system.get("ipam out", "lease/web/0").unwrap();
+    assert_eq!(
+        (&now["address"], &now["mac"]),
+        (&json!("10.7.0.5"), &lease["mac"])
+    );
+
     let body = json!({"volumes": "delete"});
-    system.put(asked(4, "p:ann", "vm/delete", "web", body));
-    system.put(asked(5, "p:ann", "volume/delete", "data", json!({})));
-    system.put(asked(6, "p:ann", "network/delete", "prod", json!({})));
+    system.put(asked(5, "p:ann", "vm/delete", "web", body));
+    system.put(asked(6, "p:ann", "volume/delete", "data", json!({})));
+    system.put(asked(7, "p:ann", "network/delete", "prod", json!({})));
     let left: Vec<_> = system
         .seen
         .iter()

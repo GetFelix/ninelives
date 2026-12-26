@@ -23,6 +23,14 @@ raw = 782681702
 [x86_64.compute]
 uki = 8233574
 esp_files = 8233574
+# The compute root holds QEMU for the VM driver's pool (qemu-system-x86_64,
+# 29 MB, and the libraries it links: capstone 9.3 MB, OpenSSL's libcrypto
+# 6.5 MB, GLib 3.9 MB and smaller ones), OVMF's code and variable store
+# (4.2 MB) and the volumes templates (2.9 MB). Its first build with all of
+# them, 216227840 bytes of root and 845172736 raw, plus 20%. The two
+# volumes partitions are left out of raw, as in check_image.
+root_erofs = 259473408
+raw = 1014207283
 
 # The first aarch64 build's sizes (erofs 40906752, UKI and ESP files 10970624,
 # raw 490754048) plus 20 percent. The UKI is larger than x86_64's because the

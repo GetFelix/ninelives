@@ -23,6 +23,7 @@ use crate::config::{self, Config, Machine, Service};
 use crate::config_partition;
 use crate::console::{self, Console};
 use crate::data;
+use crate::devices;
 use crate::iocost;
 use crate::launch::{self, Up};
 use crate::launcher;
@@ -324,6 +325,10 @@ impl BootOps for Linux {
             self.console.write(&crate::fault::credential_record(got));
         }
         made
+    }
+
+    fn device(&mut self, give: devices::Give) -> Result<devices::Given, i32> {
+        devices::linux::give(give).map_err(Errno::raw_os_error)
     }
 
     fn tpm_device(&mut self, access: tpm::Access) -> Result<tpm::Device, i32> {

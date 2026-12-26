@@ -46,8 +46,12 @@ pub const DECISIONS: &str = "wl.admission.out";
 pub const PLACEMENT: &str = "wl.vm-placement.out";
 /// The backup drivers' events, one stream for every machine.
 pub const OBSERVED: &str = "obs.vm-backup";
-/// The plugin's name, which its drivers' principals and claim keys carry.
+/// The plugin's name, which its claim keys carry.
 pub const PLUGIN: &str = "vm-backup";
+/// The service whose program runs the backup steps on a machine: they need
+/// the volume store's snapshots, so storage-local's driver runs them, and
+/// its principal is the one that reports them.
+pub const SERVICE: &str = "storage-local";
 
 /// The longest record read.
 pub const MAX_RECORD: usize = 64 * 1024;
@@ -562,15 +566,16 @@ pub fn vm_name_ok(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// Felix's name for the backup driver on a machine: the SHA-256 in hex of
-/// the issuer's name, `|` and the service's subject (0009). Nothing for a
-/// machine or an incarnation that isn't written as one.
+/// Felix's name for the service that runs the backup steps on a machine,
+/// [`SERVICE`]: the SHA-256 in hex of the issuer's name, `|` and the
+/// service's subject (0009). Nothing for a machine or an incarnation that
+/// isn't written as one.
 pub fn principal(issuer: &str, host: &str, incarnation: &str) -> Option<String> {
     let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
     if !vm_name_ok(host) || incarnation.len() != 32 || !incarnation.bytes().all(hex) {
         return None;
     }
-    let subject = format!("{issuer}|nl/{host}/{incarnation}/{PLUGIN}");
+    let subject = format!("{issuer}|nl/{host}/{incarnation}/{SERVICE}");
     let mut out = String::with_capacity(64);
     for b in Sha256::digest(subject.as_bytes()) {
         // Writing to a String can't fail.

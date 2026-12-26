@@ -160,7 +160,9 @@ machine each VM is on, and `obs.vm-backup`, the backup drivers' events. A
 driver first says what its machine is, as the status of its claim
 `vm-backup.host.<host>` with the machine's incarnation; its events count
 only from the principal that gives (0009), and a step's only from the
-machine it was asked of, under the newest claim epoch heard. It writes:
+machine it was asked of, under the newest claim epoch heard. The steps run
+in storage-local's program on each machine, which holds the snapshots, so
+that principal is storage-local's service's. It writes:
 
 | Output | Key | Value |
 |---|---|---|

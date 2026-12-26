@@ -94,9 +94,17 @@ pub struct Look {
     pub key: String,
     /// The version whose rules say when each is healthy.
     pub entry: Offer,
-    /// Each program, and the request under which it is to run. What it did
-    /// before that says nothing about the change.
-    pub programs: BTreeMap<String, u64>,
+    pub programs: BTreeMap<String, Program>,
+}
+
+/// A program to look at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Program {
+    /// Whether it is a VM, and else a workload. The two may have one name.
+    pub vm: bool,
+    /// The request under which it is to run. What it did before that says
+    /// nothing about the change.
+    pub under: u64,
 }
 
 /// What one input comes to.
@@ -290,7 +298,7 @@ impl Drive {
                     n,
                     key: key.clone(),
                     entry: kept.app.entry.clone(),
-                    programs: going.changed.clone(),
+                    programs: going.programs(&kept.app.items),
                 }));
             }
             told.push((key.clone(), going.tell(kept.at, update)));
@@ -490,6 +498,20 @@ impl Going {
     /// Whether all that was changed is healthy, and stays so.
     fn well(&self) -> bool {
         self.changed.is_empty() || self.well >= LOOKS
+    }
+
+    /// The changed programs, as `items` has them.
+    fn programs(&self, items: &[Item]) -> BTreeMap<String, Program> {
+        let vm = |name: &String| {
+            let mut of = items.iter().filter(|item| item.name() == name);
+            of.any(|item| matches!(item, Item::Resource { .. }))
+        };
+        let all = self.changed.iter();
+        all.map(|(name, &under)| {
+            let vm = vm(name);
+            (name.clone(), Program { vm, under })
+        })
+        .collect()
     }
 
     fn wants_a_look(&self) -> bool {

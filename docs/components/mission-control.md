@@ -655,7 +655,7 @@ For teams (0016): who a person is comes from the tenant's IdP and what they
 may do from Felix's RBAC and admission's grants, so a compromised or buggy
 mission control can do no more than the person's own token. The threats it
 adds are on the client, in the threat model's section on
-[the person's computer](../threat-model.md#the-persons-computer) (T110 to
+[the person's computer](../threat-model.md#the-computer-of-the-person) (T110 to
 T120). In short:
 
 - **A malicious script in the page** could press the person's buttons. The

@@ -6,7 +6,7 @@ answers ([CONTRIBUTING.md](../CONTRIBUTING.md#component-designs)), and every
 mitigation names the [requirement](requirements.md) that checks it.
 
 It also covers the two programs people run on their own computers, `fx` and
-Mission Control ([below](#the-persons-computer)). The rest of
+Mission Control ([below](#the-computer-of-the-person)). The rest of
 this page covers the image and the machine: the kernel, the init, the
 services it starts, how a machine joins, how the image is built, signed,
 booted and updated. Felix and felixd are in scope as components the image
@@ -566,7 +566,7 @@ against them ([0015](decisions/0015-plugins.md)).
 | T55 | Firmware or bootloader implants, cold-boot memory reads | X7 | B1 | None | accepted (hardware and firmware are trusted) |
 | T56 | Read another service's or workload's memory through CPU flaws | X2, X3 | B2, B3 | Current microcode, kernel mitigations on | gap: S17 |
 
-### The person's computer
+### The computer of the person
 
 `fx` and Mission Control run on a person's own computer, as that person. Mission
 Control reads the log by the person's Felix grants and asks admission, so the

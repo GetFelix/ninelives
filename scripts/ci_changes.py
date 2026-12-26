@@ -28,6 +28,9 @@ Prints one `name=value` line per output of the `kernel-changes` job, for
 - `guest_boot`: the guest boot test (#329): a Debian cloud image booted
   with the seed vm-qemu builds. vm-qemu, its guest image pin, the test's
   scripts, and boot-run.sh and the boot set it prepares qemu from.
+- `fx_cluster`: fx's volumes, networks and VMs on a broker
+  (scripts/fx_e2e.py): fx and what it reads with, the two controllers and
+  their crates, admission, the script, and the felix and felixd pins.
 
 Anything but a pull request runs everything. `lint` and `python` always
 run and are not listed.
@@ -81,7 +84,7 @@ CRATES_COMMON = re.compile(r"^(\.github/workflows/ci\.yml|scripts/check_unsafe\.
 # files outside them its tests read.
 CRATES = {
     "init": re.compile(r"^(init/|images/|docs/components/init\.md$)"),
-    "fx": re.compile(r"^(tools/(fx|reader|start)/|join/|library/|system/names/|system/controllers/README\.md$|plugins/(vm-import|vm-placement|ipam|quota|vm-qemu)/|images/components\.toml$)"),
+    "fx": re.compile(r"^(tools/(fx|reader|start)/|join/|library/|system/(names|links|views|machine-felix)/|system/controllers/README\.md$|plugins/(vm-import|vm-images|vm-backup|vm-placement|ipam|quota|vm-qemu)/|images/components\.toml$)"),
     "mission_control": re.compile(
         r"^(tools/(mission-control|reader|start)/|system/names/|library/|plugins/quota/|tools/fx/Cargo\.toml$|scripts/mission_control_(pages|live)\.py$|images/(components|tools)\.toml$|\.github/workflows/mission-control\.yml$)"),
     "storage_local": re.compile(r"^plugins/(storage-local|vm-images)/"),
@@ -139,6 +142,12 @@ GUEST_BOOT = re.compile(
     r"^(plugins/vm-qemu/|scripts/(guest_boot\.py|boot-run\.sh|bootstrap\.sh|image_lock\.py|fetch_image\.py)$|"
     r"tools/guest-boot\.sh$|images/(tools\.toml|debian\.lock)$)")
 
+# What the fx cluster test runs: fx, the controllers' workloads and the crates
+# they decide with, NineLives' admission, its script, and the pins it fetches.
+FX_CLUSTER = re.compile(
+    r"^(tools/(fx|reader|start)/|system/(controllers|admission|tunnel/list)/|plugins/(ipam|quota|vm-placement|vm-qemu|vm-images)/|"
+    r"scripts/fx_e2e\.py$|images/(components|tools)\.toml$)")
+
 # The source archive's inputs, and what it is made with.
 SOURCES = re.compile(
     r"^(images/(components\.toml|debian[-a-z0-9]*\.lock)$|kernel/(VERSION$|resolved/)|"
@@ -173,6 +182,7 @@ def outputs(event: str, files: list[str]) -> dict[str, str]:
     out["compute"] = run and (full or touched(COMPUTE))
     out["sources"] = common or touched(SOURCES)
     out["guest_boot"] = common or touched(GUEST_BOOT)
+    out["fx_cluster"] = common or touched(FX_CLUSTER)
     return {k: (str(v).lower() if isinstance(v, bool) else v) for k, v in out.items()}
 
 

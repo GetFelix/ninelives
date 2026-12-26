@@ -40,6 +40,7 @@ mod teams;
 mod trail;
 mod ui;
 mod view;
+mod vms;
 mod volumes;
 #[cfg(all(feature = "desktop", unix))]
 mod walk;

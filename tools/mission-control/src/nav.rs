@@ -459,7 +459,11 @@ mod tests {
             noun: "volume".to_string(),
         };
         assert_eq!(named("volumes", &plugins::live()), Some(volumes));
-        assert_eq!(named("networks", &plugins::live()), None);
+        let networks = Route::Resources {
+            noun: "network".to_string(),
+        };
+        assert_eq!(named("networks", &plugins::live()), Some(networks));
+        assert_eq!(named("records", &plugins::live()), None);
     }
 
     #[test]

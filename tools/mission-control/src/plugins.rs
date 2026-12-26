@@ -372,11 +372,11 @@ pub(crate) fn sample() -> Vec<Plugin> {
     ]
 }
 
-/// The plugins whose resources a cluster's pages show. Only volumes are read
-/// from one yet.
+/// The plugins whose resources a cluster's pages show: the first-party ones,
+/// whose records are read.
 pub(crate) fn live() -> Vec<Plugin> {
     let mut all = sample();
-    all.retain(|p| p.kinds.iter().any(|k| k.kind == VOLUME));
+    all.retain(|p| p.enabled);
     all
 }
 
@@ -761,13 +761,13 @@ mod tests {
                 vec!["Virtual machines", "Volumes", "Networks"]
             )]
         );
-        // A cluster's has the one kind that is read from it.
+        // A cluster's has the same ones.
         let plugins = live();
         let groups = nav_groups(&plugins);
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].0, "Infrastructure");
         let kinds: Vec<&str> = groups[0].1.iter().map(|k| k.noun).collect();
-        assert_eq!(kinds, ["volume"]);
+        assert_eq!(kinds, ["vm", "volume", "network"]);
     }
 
     #[test]

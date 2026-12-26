@@ -42,6 +42,109 @@ pub const SCAN: u64 = 65_536;
 /// Records read at a time.
 const PAGE: u64 = 256;
 
+/// Where a VM is, as `vm-placement`'s record of it, format 1, says:
+/// `{"format": 1, "host", "owner", "made", "refused"?}` (vm-placement.md,
+/// "Outputs"). [`Volumes`] folds these with the volumes' records.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Placed {
+    /// The machine it is on. It is placed when it is made, and stays there.
+    pub host: String,
+    /// Who asked for it.
+    pub owner: String,
+    /// The offset of the decision that made it.
+    pub made: u64,
+    /// What its machine refuses to do for it now, and why. It is tried again.
+    pub refused: Option<String>,
+}
+
+/// Decodes a VM's record. Fields this build does not know are passed over.
+pub fn placed(bytes: &[u8]) -> Result<Placed, String> {
+    let value: Value = serde_json::from_slice(bytes).map_err(|e| format!("not JSON: {e}"))?;
+    let Value::Object(map) = value else {
+        return Err("not a JSON object".to_owned());
+    };
+    match map.get("format").and_then(Value::as_u64) {
+        Some(1) => {}
+        Some(other) => {
+            return Err(format!(
+                "format {other}, not 1, the VM records this build reads"
+            ));
+        }
+        None => return Err("no format".to_owned()),
+    }
+    Ok(Placed {
+        host: volumes::text(&map, "host")?,
+        owner: volumes::text(&map, "owner")?,
+        made: volumes::number(&map, "made")?,
+        refused: volumes::maybe_text(&map, "refused")?,
+    })
+}
+
+/// What `vm-placement` wants of a VM: its entry in the view `desired`, as
+/// [`crate::resources::Resource::desired`] holds it (`wire::vm_desired` of
+/// plugins/vm-driver reads the same). It is written once the VM's volumes are
+/// there, and again when a change of them is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Wanted {
+    pub on: bool,
+    pub vcpus: u64,
+    pub memory_mib: u64,
+    pub disks: Vec<WantedDisk>,
+    /// The MAC of each network card.
+    pub cards: Vec<String>,
+}
+
+/// A disk of [`Wanted`], by its volume's id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WantedDisk {
+    pub id: String,
+    pub serial: Option<String>,
+    pub boot: bool,
+    pub read_only: bool,
+}
+
+/// Decodes a VM's desired entry. What is not read here, such as the
+/// cloud-init a person gave, is passed over.
+pub fn wanted(bytes: &[u8]) -> Result<Wanted, String> {
+    let value: Value = serde_json::from_slice(bytes).map_err(|e| format!("not JSON: {e}"))?;
+    if value.get("format").and_then(Value::as_u64) != Some(1) {
+        return Err("not format 1, the VM entries this build reads".to_owned());
+    }
+    let on = match value.get("power").and_then(Value::as_str) {
+        Some("on") => true,
+        Some("off") => false,
+        _ => return Err("power is neither on nor off".to_owned()),
+    };
+    let spec = value
+        .get("spec")
+        .and_then(Value::as_object)
+        .ok_or("no spec")?;
+    let list = |field: &str| spec.get(field).and_then(Value::as_array);
+    let flag = |of: &Value, field: &str| of.get(field).and_then(Value::as_bool) == Some(true);
+    let disk = |disk: &Value| {
+        let text = |field: &str| disk.get(field).and_then(Value::as_str).map(str::to_owned);
+        Ok(WantedDisk {
+            id: text("volume").ok_or("a disk has no volume")?,
+            serial: text("serial"),
+            boot: flag(disk, "boot"),
+            read_only: flag(disk, "read_only"),
+        })
+    };
+    let disks: Result<_, String> = list("disks")
+        .ok_or("no list of disks")?
+        .iter()
+        .map(disk)
+        .collect();
+    let mac = |nic: &Value| nic.get("mac").and_then(Value::as_str).map(str::to_owned);
+    Ok(Wanted {
+        on,
+        vcpus: volumes::number(spec, "vcpus")?,
+        memory_mib: volumes::number(spec, "memory_mib")?,
+        disks: disks?,
+        cards: list("nics").into_iter().flatten().filter_map(mac).collect(),
+    })
+}
+
 /// A VM's description.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Described {

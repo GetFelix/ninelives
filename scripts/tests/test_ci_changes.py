@@ -128,7 +128,7 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "system/figures/src/fold.rs"), {"figures", "figures_service", "figures_workloads", "admission"})
         # fx's test holds the programs it starts to their specs there.
         self.assertIn("fx", ran("pull_request", "system/controllers/README.md"))
-        self.assertEqual(ran("pull_request", "system/admission/src/vms.rs"), {"admission", "fx_cluster"})
+        self.assertEqual(ran("pull_request", "system/admission/src/vms.rs"), {"admission", "fx_cluster", "fx"})
         self.assertEqual(ran("pull_request", "system/credentials-service/Cargo.lock"), {"credentials_service", "fx", "run"})
         self.assertEqual(ran("pull_request", "system/figures-service/src/port.rs"), {"figures_service"})
         self.assertEqual(ran("pull_request", "system/links/src/ask.rs"), {"links", "fx"})

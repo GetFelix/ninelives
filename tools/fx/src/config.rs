@@ -116,6 +116,10 @@ pub(crate) enum Command {
     RecoveryKey(Box<crate::credential::RecoveryKey>),
     /// `fx quota ls`: what each person has and may have. It reads only.
     QuotaList(Box<crate::quota::List>),
+    /// `fx volume snapshots <volume>`: a volume's snapshots, read.
+    VolumeSnapshots(Box<crate::typed::Snapshots>),
+    /// `fx backup list [<vm>]`: the backup controller's records, read.
+    BackupList(Box<crate::backup::List>),
     /// `fx undo --dry-run`: what putting a VM, a network or a volume back
     /// would do. It reads only.
     Undo(Box<crate::undo::Given>),
@@ -174,7 +178,8 @@ usage: fx why <path>@<offset> [--json] [settings]
              [--module <file>] [--copies <n>] [--wait-secs <n>] [--json]
              [settings]
        fx volume create <name> --size <GiB> [--copies 1|2]
-             [--image <namespace>/<name>]
+             [--image <namespace>/<name>|--from <volume>/<snapshot>
+              |--from-backup <vm>/<backup>[/<disk>]]
              [--machine <id>] [--label <label>]... [--wait-secs <n>] [--json]
              [settings]
        fx volume grow <name> --size <GiB> [--wait-secs <n>] [--json] [settings]
@@ -184,6 +189,9 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx volume attach <volume> <vm> [--serial <serial>] [--wait-secs <n>]
              [--json] [settings]
        fx volume detach <volume> <vm> [--wait-secs <n>] [--json] [settings]
+       fx volume snapshot|rollback|delete-snapshot <volume> <snapshot>
+             [--wait-secs <n>] [--json] [settings]
+       fx volume snapshots <volume> [--json] [settings]
        fx network create <name> [--private|--lan] --subnet <cidr>
              --pool <first>-<last> [--gateway <ip>] [--dns <ip>]...
              [--vlan <n>] [--wait-secs <n>] [--json] [settings]
@@ -201,7 +209,7 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx quota ls [--json] [settings]
        fx vm create <name> --vcpus <n> --memory <size> --disk <disk>...
              [--image <namespace>/<name>] [--network <network>[=<ip>]]...
-             [--label <label>]...
+             [--label <label>]... [--machine <id>] [--spread <group>]
              [--user <name> [--ssh-key <file>]... [--host-name <name>]]
              [--wait-secs <n>] [--json] [settings]
        fx vm create <name> -f <vm.json> [--wait-secs <n>] [--json] [settings]
@@ -214,9 +222,17 @@ usage: fx why <path>@<offset> [--json] [settings]
              [settings]
        fx vm reconfigure <name> [--vcpus <n>] [--memory <size>]
              [--wait-secs <n>] [--json] [settings]
+       fx vm reconfigure <name> [--machine <id>] [--spread <group>]
+             [--wait-secs <n>] [--json] [settings]
        fx vm reconfigure <name> -f <vm.json> [--if <request>] [--wait-secs <n>]
              [--json] [settings]
        fx vm describe <name> [--json] [settings]
+       fx backup now <vm> [--wait-secs <n>] [--json] [settings]
+       fx backup schedule <vm> --every <n>h|<n>d|<n>w [--keep-last <n>]
+             [--keep-daily <n>] [--keep-weekly <n>] [--keep-monthly <n>]
+             [--wait-secs <n>] [--json] [settings]
+       fx backup schedule <vm> --off [--wait-secs <n>] [--json] [settings]
+       fx backup list [<vm>] [--json] [settings]
        fx undo /vm/<name>|/net/<name>|/vol/<name> --to <time|request|last>
              --dry-run [--max-inputs <n>] [--json] [settings]
        fx image upload <file> --name <name> [--kind disk|iso] [--sha256 <hex>]
@@ -286,7 +302,11 @@ offset or time on vm-placement's output stream, or a machine's last fact on
 sys.facts; why walks back from the output that set it. Specs, volumes'
 records and their history are read in the system namespace, where
 vm-placement runs; the rest in the namespace connected to. A deleted VM or
-volume has no path, and at before its delete still shows it.
+volume has no path, and at before its delete still shows it. A VM that
+vm-placement placed and whose machine refuses something for it, such as
+its disk, has no desired state until that is done: ls /vm lists it from
+vm-placement's record with its state and the machine's reason, and cat
+/vm/<name> shows that record for any VM.
 
 /net/<name> is a network the address controller keeps a record of, in
 system: ls /net lists each with its kind, VLAN, range and pool, cat
@@ -384,7 +404,13 @@ and its VM can start on either. A volume only grows. attach and detach read
 the VM's description as admission last granted it and send it whole, with
 one disk or card more or less, as a reconfigure that names the latest
 request about the VM, so a change someone made in between is refused, not
-undone. A VM sees the change from its next start. network create makes a
+undone. A VM sees the change from its next start. volume snapshot takes a
+snapshot of a volume while no VM has it open, rollback puts the volume back
+to one, and delete-snapshot deletes one; each is answered at once, and the
+volume's record says when its machine has done it, which volume snapshots
+reads: its snapshots, the oldest first, and a roll back under way. volume
+create --from <volume>/<snapshot> makes a new volume from one, on that
+volume's machine, at least as large as the snapshot. network create makes a
 --private network (the default) or the one --lan, on the machines' own
 network, whose --pool you set aside in the home's router. network change
 reads the network's record from the address controller and sends it whole
@@ -423,13 +449,16 @@ that says boot boots, or else the first, and --image fills it, so it has to
 be new. --memory is in MiB, or with M, MiB, G or GiB, such as 2GiB. --user,
 --ssh-key (a public key file) and --host-name are told to cloud-init. -f
 gives the description whole as JSON, the body of ninelives:vm/create@1, in
-place of the flags. Everything vm-placement would refuse of a description by
-itself is refused before sending. start and stop turn a VM on and off: stop
+place of the flags. --machine names the one machine it runs on, and --spread
+a group of yours whose VMs run on different machines. Everything
+vm-placement would refuse of a description by itself is refused before
+sending. start and stop turn a VM on and off: stop
 powers it down and ends it after the driver's own limit. delete takes it off
 its machine and says what becomes of its volumes, kept for another VM or
-deleted with it. reconfigure changes its --vcpus or --memory, or sends a
-description whole with -f, as describe prints it, every disk named by its
-volume; the VM sees it from its next start. describe prints that
+deleted with it. reconfigure changes its --vcpus or --memory, or its
+--machine or --spread (a VM isn't moved, so --machine can name only the one
+it is on), or sends a description whole with -f, as describe prints it,
+every disk named by its volume; the VM sees it from its next start. describe prints that
 description, and on standard error the --if to send it back with, so a change
 someone made in between is refused, not undone.
 
@@ -603,6 +632,7 @@ pub(crate) fn parse(
         Some("image") => return crate::image::parse(args.as_slice(), env),
         Some("quota") => return crate::quota::parse(args.as_slice(), env),
         Some(of @ ("volume" | "network")) => return crate::typed::parse(of, args.as_slice(), env),
+        Some("backup") => return crate::backup::parse(args.as_slice(), env),
         Some("vm") => {
             if args.as_slice().iter().any(|a| a == "-h" || a == "--help") {
                 return Ok(Command::Help);

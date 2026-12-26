@@ -156,7 +156,7 @@ pub struct BackupAsk {
 }
 
 /// The most disks a backup has, as a VM has (vm-qemu).
-const MAX_BACKUP_DISKS: u8 = 8;
+pub const MAX_BACKUP_DISKS: u8 = 8;
 
 /// The body of `volume/grow@1`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

@@ -38,7 +38,7 @@ All read in the workload's merge order.
 
 | Input | Read as |
 |---|---|
-| Admission's decisions (`wl.admission.out`) | Granted `ninelives:vm/create@1`, `reconfigure@1`, `start@1`, `stop@1` and `delete@1`, with the VM's name (the decision's `key`), and `ninelives:volume/create@1`, `grow@1` and `delete@1`, with the volume's name; and of an app's copy `vm/copy@1` and `vm/keep@1`, with the copy's name; each with its body. `ninelives:node/reboot@1` and `poweroff@1`, with the machine's name and a deadline. Other types are passed over. A body that does not read is refused with its reason |
+| Admission's decisions (`wl.admission.out`) | Granted `ninelives:vm/create@1`, `reconfigure@1`, `start@1`, `stop@1`, `restart@1` and `delete@1`, with the VM's name (the decision's `key`), and `ninelives:volume/create@1`, `grow@1` and `delete@1`, with the volume's name; and of an app's copy `vm/copy@1` and `vm/keep@1`, with the copy's name; each with its body. `ninelives:node/reboot@1` and `poweroff@1`, with the machine's name and a deadline. Other types are passed over. A body that does not read is refused with its reason |
 | Networks (`network/<name>` on `wl.ipam.out`) | The VLAN of each NineLives network, and whose copy it is, if it is one's. A card has the number its network has now |
 | Images (`image/<namespace>/<name>` on `wl.images.out`) | The id and length of each image, whether it is uploaded, and whether it is a disk's ([vm-images.md](vm-images.md#an-images-record)) |
 | A machine's facts (`obs.vm-qemu`, `obs.storage-local`) | What each driver says of its machine, [below](#a-machines-drivers) |
@@ -231,6 +231,13 @@ the volumes made for it; the rest are detached.
    guest that powers itself off is a stop too: vm-qemu reports it
    (`"by": "guest"`), its entry is written off, and a start turns it on
    again. Until then the driver doesn't start it, as it would a crash.
+   **A restart** (`vm/restart@1`, a stop's body) adds one to the entry's
+   `restarts`, with the restart's `stop` beside it, and turns the VM on.
+   vm-qemu stops a QEMU started from an entry with fewer, by that way, and
+   starts it again with the entry's spec, so a restart is how a running VM
+   takes a reconfigure. One asked while a reconfigure's new disk is on its
+   way is written once the disk is there, so the restart takes it. A VM that
+   is off is started. Admission asks for `vm.stop` and `vm.start` on the VM.
 4. **Reconfigure.** The whole body again, every disk it keeps named by its
    volume. A disk left out is detached, never deleted; a new one is made for
    it; an existing one is attached. A disk grows by its volume's own

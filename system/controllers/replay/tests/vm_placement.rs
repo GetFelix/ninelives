@@ -207,7 +207,9 @@ fn request(at: u64, roll: &mut impl FnMut(u64) -> u64) -> Record {
                 json!({"how": "forced"}),
                 json!({"how": "clean", "within_s": 30}),
             ];
-            asked(at, by, "vm/stop", &vm, how[at as usize % how.len()].clone())
+            // A stop, or a restart with the same ways.
+            let kind = ["vm/stop", "vm/restart"][(at / 3) as usize % 2];
+            asked(at, by, kind, &vm, how[at as usize % how.len()].clone())
         }
         8 | 9 => asked(at, by, "volume/create", &volume, json!({"size_gib": 3})),
         10 => asked(

@@ -480,6 +480,11 @@ send("the network sends as a", N, data("10.20.0.5", "10.20.0.6", to=b, frm=a))
 send("the network sends to a again", N, data("10.20.0.6", "10.20.0.5", to=a, frm=n))
 send("the network answers as a DHCP server", N, reply(5, frm=n, src="10.20.0.2"))
 send("the network asks for an address", N, ask(n))
+send("the network answers a's ARP", N, eth(a, n, 0x806, struct.pack("!HHBBH6s4s6s4s", 1, 0x800, 6, 4, 2, n, ip("10.20.0.6"), a, ip("10.20.0.5"))))
+send("a router there sends IPv6 to all", N, eth(ALL, n, 0x86dd, b"\x60" + bytes(39)))
+odd = bytearray(data("10.20.0.6", "10.20.0.5", to=a, frm=n))
+odd[14] = 0x55
+send("the network sends a IP of no known version", N, bytes(odd))
 pins = nft("list", "set", "bridge", "nl-guests", "pins").split("elements = {")[1]
 for pin in pins.split("}")[0].split(","):
     pin, left = pin.strip().split(" expires ")
@@ -538,6 +543,9 @@ fn a_guest_sends_from_its_own_address_and_to_no_machine() {
          the network sends to a again: a\n\
          the network answers as a DHCP server: nobody\n\
          the network asks for an address: a, b\n\
+         the network answers a's ARP: a\n\
+         a router there sends IPv6 to all: nobody\n\
+         the network sends a IP of no known version: nobody\n\
          pinned: \"nlt00000000000a\" . 02:4e:00:00:00:0a . 10.20.0.5 for its time\n\
          a asks for the host's MAC, with no rules: b, network, responder, and a an answer\n"
     );

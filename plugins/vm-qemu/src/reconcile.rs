@@ -16,12 +16,15 @@
 //!    never moved backwards.
 //! 4. Otherwise the driver moves QEMU toward the desired power state:
 //!    starts it once its volumes are open, powers it down through ACPI
-//!    and kills it only when it has not gone in [`STOP_GRACE`], and
+//!    and kills it only when it has not gone in [`STOP_GRACE_MS`] or the
+//!    stop's own time, kills it at once for a forced stop, and
 //!    restarts it after a crash with a growing wait. A running VM whose
 //!    entry now has another spec (a disk attached or detached, more
 //!    memory) runs on as it is: the change takes effect at its next start,
 //!    as volumes-and-networks.md and `fx` say, and nothing powers it down
-//!    for it. A newer entry with the same spec changes nothing either.
+//!    for it. A newer entry with the same spec changes nothing either. A guest
+//!    that powered itself off is no crash, and stays off until an entry
+//!    newer than any the driver acted on asks for it.
 
 use crate::spec::VmSpec;
 
@@ -41,12 +44,37 @@ pub enum Power {
     Off,
 }
 
+/// How a stop is asked for: `vm/stop@1`'s `how` and `within_s`, as the
+/// entry carries them. The default is the power button and
+/// [`STOP_GRACE_MS`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Stop {
+    /// Pull the plug: no power button, QEMU killed at once.
+    pub forced: bool,
+    /// The guest's time to power down, in place of [`STOP_GRACE_MS`].
+    pub within_ms: Option<u64>,
+}
+
+impl Stop {
+    /// How long a powering-down guest gets before QEMU is killed.
+    #[must_use]
+    pub fn grace_ms(self) -> u64 {
+        if self.forced {
+            0
+        } else {
+            self.within_ms.unwrap_or(STOP_GRACE_MS)
+        }
+    }
+}
+
 /// The VM's desired entry, with its cache version.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Desired {
     pub version: u64,
     pub power: Power,
     pub spec: VmSpec,
+    /// How it is stopped, when `power` is off.
+    pub stop: Stop,
 }
 
 /// The claim on the VM, as felixd-driver reports it.
@@ -91,6 +119,9 @@ pub struct History {
     /// Whether storage-local has passed the VM's volumes, open, for the
     /// desired version.
     pub disks_open: bool,
+    /// Its guest powered itself off, and no entry newer than any acted on
+    /// asks for it on since: it stays off, as a guest's own stop.
+    pub guest_off: bool,
 }
 
 /// The next step for one VM.
@@ -108,6 +139,9 @@ pub enum Step {
     PowerDown(Why),
     /// Kill QEMU: it did not power down or start in time.
     Kill(Why),
+    /// Kill QEMU at once, as a stop: a forced stop pulls the plug, and the
+    /// exit counts as asked for, not as a crash.
+    ForceOff(Why),
     /// Another holder has the VM: stop QEMU, close its volumes and port,
     /// record the outcome and report `fenced`.
     Drain,
@@ -125,7 +159,7 @@ pub enum Why {
     /// only after a second read finds the entry still gone
     /// (driver-workloads.md, "When the cache is behind").
     Deleted,
-    /// It did not power down in [`STOP_GRACE_MS`].
+    /// It did not power down in [`STOP_GRACE_MS`], or the stop's own time.
     StopTimeout,
     /// Its control socket did not answer in [`START_TIMEOUT_MS`].
     StartTimeout,
@@ -141,6 +175,7 @@ impl Step {
             Self::Start { .. } => "start",
             Self::PowerDown(_) => "power-down",
             Self::Kill(_) => "kill",
+            Self::ForceOff(_) => "force-off",
             Self::Drain => "drain",
             Self::Release => "release",
         }
@@ -181,10 +216,16 @@ pub fn next(
         Some(d) if d.power == Power::Off => Some(Why::Off),
         Some(_) => None,
     };
+    // The stop's own way and time while it is wanted off; a deleted VM's,
+    // or one wanted on again meanwhile, is the default.
+    let stop = match desired {
+        Some(d) if d.power == Power::Off => d.stop,
+        _ => Stop::default(),
+    };
     match (off_reason, desired, qemu) {
         // Stopping, whatever is wanted next: wait it out, then kill.
         (_, _, Qemu::Stopping { since }) => {
-            let deadline = since.saturating_add(STOP_GRACE_MS);
+            let deadline = since.saturating_add(stop.grace_ms());
             if now >= deadline {
                 Step::Kill(Why::StopTimeout)
             } else {
@@ -202,13 +243,17 @@ pub fn next(
                 Step::WaitUntil(deadline)
             }
         }
-        // Wanted off or gone.
+        // Wanted off or gone: the power button, or the plug.
+        (Some(why), _, Qemu::Running { .. }) if stop.forced => Step::ForceOff(why),
         (Some(why), _, Qemu::Running { .. }) => Step::PowerDown(why),
         (Some(Why::Deleted), _, Qemu::Absent | Qemu::Exited { .. }) => Step::Release,
         (Some(_), _, _) => Step::Nothing,
         // Wanted on, and running: with this spec or an older one, which
         // stays until its next start.
         (None, Some(_), Qemu::Running { .. }) => Step::Nothing,
+        // Its guest powered it off: no crash, and not started again for the
+        // entry the driver had acted on when it did (F6).
+        (None, Some(_), Qemu::Absent | Qemu::Exited { .. }) if history.guest_off => Step::Nothing,
         // A crash: the loop counts it in `history.crashes`; one it has not
         // counted yet waits as the first.
         (None, Some(d), Qemu::Exited { at, asked: false }) => {

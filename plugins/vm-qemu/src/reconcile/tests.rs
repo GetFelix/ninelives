@@ -25,6 +25,7 @@ fn desired(version: u64, power: Power) -> Desired {
             cloud_init: None,
             app: None,
         },
+        stop: Stop::default(),
     }
 }
 
@@ -33,6 +34,7 @@ fn ready() -> History {
         acted: 0,
         crashes: 0,
         disks_open: true,
+        guest_off: false,
     }
 }
 
@@ -348,4 +350,102 @@ fn step_names() {
     assert_eq!(Step::Drain.name(), "drain");
     assert_eq!(Step::OpenDisks { version: 1 }.name(), "open-disks");
     assert_eq!(Step::PowerDown(Why::Off).name(), "power-down");
+}
+
+/// F6: a guest that powers itself off is not started again for the entry
+/// the driver had acted on; a newer one starts it, and one that asks for it
+/// off changes nothing.
+#[test]
+fn a_guest_that_powered_itself_off_stays_off_until_asked_again() {
+    let d = desired(3, Power::On);
+    let off = Qemu::Exited {
+        at: NOW,
+        asked: true,
+    };
+    let held = History {
+        guest_off: true,
+        ..ready()
+    };
+    for now in [NOW, NOW + MAX_BACKOFF_MS + 1] {
+        assert_eq!(next(Some(&d), off, held, Claim::Held, now), Step::Nothing);
+    }
+    assert_eq!(
+        next(Some(&desired(3, Power::Off)), off, held, Claim::Held, NOW),
+        Step::Nothing
+    );
+    // The loop says no hold once an entry newer than any acted on comes.
+    let again = desired(4, Power::On);
+    assert_eq!(
+        next(Some(&again), off, ready(), Claim::Held, NOW),
+        Step::Start {
+            version: 4,
+            spec: Box::new(again.spec.clone())
+        }
+    );
+    // Deleted meanwhile: released as any stopped VM.
+    assert_eq!(next(None, off, held, Claim::Held, NOW), Step::Release);
+}
+
+/// vm/stop@1's `how` and `within_s`: a forced stop pulls the plug at once,
+/// and a clean one waits the stop's own time, not the default's.
+#[test]
+fn a_stop_takes_its_own_way_and_time() {
+    let running = Qemu::Running { version: 1 };
+    let forced = Desired {
+        stop: Stop {
+            forced: true,
+            within_ms: None,
+        },
+        ..desired(2, Power::Off)
+    };
+    assert_eq!(
+        next(Some(&forced), running, ready(), Claim::Held, NOW),
+        Step::ForceOff(Why::Off)
+    );
+    assert_eq!(Step::ForceOff(Why::Off).name(), "force-off");
+    // Powering down already when the forced stop comes: killed now.
+    let stopping = Qemu::Stopping { since: NOW - 1 };
+    assert_eq!(
+        next(Some(&forced), stopping, ready(), Claim::Held, NOW),
+        Step::Kill(Why::StopTimeout)
+    );
+    // Its own time: 30 s, then the kill.
+    let within = Desired {
+        stop: Stop {
+            forced: false,
+            within_ms: Some(30_000),
+        },
+        ..desired(2, Power::Off)
+    };
+    assert_eq!(
+        next(Some(&within), running, ready(), Claim::Held, NOW),
+        Step::PowerDown(Why::Off)
+    );
+    let stopping = Qemu::Stopping { since: NOW };
+    assert_eq!(
+        next(Some(&within), stopping, ready(), Claim::Held, NOW),
+        Step::WaitUntil(NOW + 30_000)
+    );
+    assert_eq!(
+        next(Some(&within), stopping, ready(), Claim::Held, NOW + 30_000),
+        Step::Kill(Why::StopTimeout)
+    );
+    // Wanted on again meanwhile, or deleted: the default's time.
+    let on = Desired {
+        stop: within.stop,
+        ..desired(3, Power::On)
+    };
+    assert_eq!(
+        next(Some(&on), stopping, ready(), Claim::Held, NOW),
+        Step::WaitUntil(NOW + STOP_GRACE_MS)
+    );
+    assert_eq!(
+        next(None, stopping, ready(), Claim::Held, NOW),
+        Step::WaitUntil(NOW + STOP_GRACE_MS)
+    );
+    // A deleted VM is never forced: the power button first.
+    assert_eq!(
+        next(None, running, ready(), Claim::Held, NOW),
+        Step::PowerDown(Why::Deleted)
+    );
 }

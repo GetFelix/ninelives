@@ -35,6 +35,8 @@ pub(super) struct Qemus {
     channels: Mutex<Vec<OwnedFd>>,
     /// Every QMP command, by name, in order.
     pub(super) commands: Mutex<Vec<String>>,
+    /// Each start's limits, in order.
+    limits: Mutex<Vec<Limits>>,
     /// Slots whose cgroup still holds a process with no launcher to say
     /// so: left out of `busy` (#473).
     orphans: Mutex<Vec<u16>>,
@@ -149,9 +151,11 @@ impl Launcher for FakeLauncher {
         &self,
         args: Vec<String>,
         mut fds: Vec<OwnedFd>,
+        limits: Limits,
         note: Note,
         pick: Pick,
     ) -> Result<(u16, oneshot::Receiver<Exit>), PoolError> {
+        self.0.limits.lock().unwrap().push(limits);
         let busy = self.0.busy.lock().unwrap().clone();
         let slot = match &pick {
             Pick::Slot(s) if busy.contains(s) => return Err(PoolError::Full),
@@ -1187,6 +1191,30 @@ async fn at_shutdown_every_guest_gets_the_power_button_and_nothing_starts() {
     assert!(h.shut_down().await.is_empty());
 }
 
+/// F6: QEMU that exits 0 with nobody asking had its guest power off. It is
+/// no crash, and reads as stopped by its guest.
+#[tokio::test]
+async fn a_guest_that_powers_itself_off_is_no_crash() {
+    let (h, launcher) = host("guest-off");
+    h.start(&spec(), 3, 5, &key("start")).await.unwrap();
+    eventually(&h, |q| matches!(q, Qemu::Running { .. })).await;
+    launcher.exit(0, Exit::Code(0));
+    let seen = eventually(&h, |q| matches!(q, Qemu::Exited { .. })).await;
+    assert!(
+        matches!(seen.qemu, Qemu::Exited { asked: true, .. }),
+        "{:?}",
+        seen.qemu
+    );
+    assert!(seen.by_guest);
+    assert_eq!(seen.crashes, 0);
+    // Started again later, then a crash: that one counts, and isn't the guest's.
+    h.start(&spec(), 4, 5, &key("start")).await.unwrap();
+    launcher.exit(0, Exit::Code(1));
+    let seen = eventually(&h, |q| matches!(q, Qemu::Exited { asked: false, .. })).await;
+    assert!(!seen.by_guest);
+    assert_eq!(seen.crashes, 1);
+}
+
 /// A stop leaves QEMU's state as it is, so a guest that the driver holds still
 /// reads as held for a full disk. It isn't let go on.
 #[tokio::test]
@@ -1202,4 +1230,57 @@ async fn a_guest_the_driver_holds_is_not_let_go_on_for_a_full_disk() {
     assert!(!conts.iter().any(|c| c == "cont"), "{conts:?}");
     h.stands.lock().unwrap().clear();
     assert!(!h.see(&id).await.unwrap().full);
+}
+
+/// A forced stop kills QEMU at once, and its exit was asked for: no crash,
+/// no power button, and nothing starts it again.
+#[tokio::test]
+async fn a_forced_stop_is_no_crash() {
+    let (h, launcher) = host("force-off");
+    let id = spec().id;
+    h.start(&spec(), 3, 5, &key("start")).await.unwrap();
+    eventually(&h, |q| matches!(q, Qemu::Running { .. })).await;
+    assert_eq!(
+        h.force_off(&id, &key("force-off")).await.unwrap(),
+        Verdict::Done
+    );
+    assert_eq!(*launcher.0.powerdowns.lock().unwrap(), 0);
+    let seen = eventually(&h, |q| matches!(q, Qemu::Exited { asked: true, .. })).await;
+    assert_eq!(seen.crashes, 0);
+}
+
+/// 0017: each start sets its slot's limits from the spec, and the live
+/// launcher writes them into the slot's group before the start is sent.
+#[tokio::test]
+async fn each_start_limits_its_slot_from_the_spec() {
+    let (h, launcher) = host("limits");
+    let mut s = spec();
+    s.vcpus = 4;
+    s.memory_mib = 2048;
+    h.start(&s, 1, 1, &key("start")).await.unwrap();
+    let limits = launcher.0.limits.lock().unwrap().clone();
+    // 2048 + 512 + 128 MiB, 5 CPUs' worth of each period, 256 + 4 threads.
+    assert_eq!(
+        limits,
+        [Limits {
+            memory: 2688 << 20,
+            cpu_quota_us: 500_000,
+            pids: 260
+        }]
+    );
+    let dir = std::env::temp_dir().join(format!("nl-vm-driver-limits-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("7")).unwrap();
+    limits[0].write(&dir, 7).unwrap();
+    let read = |f: &str| std::fs::read_to_string(dir.join("7").join(f)).unwrap();
+    assert_eq!(read("memory.max"), (2688u64 << 20).to_string());
+    assert_eq!(read("cpu.max"), "500000 100000");
+    assert_eq!(read("pids.max"), "260");
+    // A slot with no group: the error names the file.
+    let e = limits[0].write(&dir, 8).unwrap_err();
+    assert!(e.to_string().contains("8/memory.max"), "{e}");
+    std::fs::remove_dir_all(&dir).unwrap();
+    // A small guest's memory still gets QEMU's own beside it, rounded up.
+    s.memory_mib = 130;
+    s.vcpus = 1;
+    assert_eq!(Limits::of(&s).memory, (130 + 512 + 9) << 20);
 }

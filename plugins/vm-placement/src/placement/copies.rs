@@ -282,6 +282,8 @@ impl Placement {
                 written: None,
                 copy: Some(of_copy),
                 refused: None,
+                guest_off: false,
+                stop: None,
                 says: None,
                 start: 0,
             };

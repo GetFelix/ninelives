@@ -30,7 +30,7 @@ pub(crate) const MAX_FDS: usize = 16;
 /// The most arguments a pool may allow one child.
 pub(crate) const MAX_ARGS: u32 = 512;
 
-const POOL_KEYS: [&str; 12] = [
+const POOL_KEYS: [&str; 13] = [
     "uids",
     "gid",
     "exec",
@@ -43,6 +43,7 @@ const POOL_KEYS: [&str; 12] = [
     "oom_score_adj",
     "ceiling",
     "state_quota",
+    "group_devices",
 ];
 
 /// What a start may pass as an fd, checked with `fstat` against the kind.
@@ -91,6 +92,9 @@ pub(crate) struct Pool {
     /// When set, each slot gets `$DATA/children/<service>/<slot>/`, owned by
     /// its uid, as its own ext4 project with this quota in bytes.
     pub(crate) state_quota: Option<u64>,
+    /// `group_devices = ["/dev/kvm"]`: devices PID 1 gives the pool's gid,
+    /// 0660, so each child opens them itself (`devices`).
+    pub(crate) group_devices: Vec<String>,
 }
 
 impl Pool {
@@ -131,6 +135,7 @@ pub(super) fn parse(t: &Table, at: &str, p: &mut Problems) -> Option<Pool> {
     let state_quota = f
         .string("state_quota", false, p)
         .and_then(|q| parse_size(&q, &f.at("state_quota"), p));
+    let group_devices = f.strings("group_devices", false, p).unwrap_or_default();
     Some(Pool {
         first_uid: first_uid?,
         count: count?,
@@ -145,6 +150,7 @@ pub(super) fn parse(t: &Table, at: &str, p: &mut Problems) -> Option<Pool> {
         oom_score_adj,
         ceiling: ceiling?,
         state_quota,
+        group_devices,
     })
 }
 
@@ -250,6 +256,7 @@ pub(super) fn check(s: &Service, pool: &Pool, at: &str, p: &mut Problems) {
     }
 
     check_path(&pool.exec, &format!("{at}.exec"), p);
+    super::check_group_devices(&pool.group_devices, &pool.landlock.devices, at, p);
     check_path(&pool.seccomp, &format!("{at}.seccomp"), p);
     if !(1..=MAX_ARGS).contains(&pool.args_max) {
         p.add(at, format!("`args_max` must be 1 to {MAX_ARGS}"));

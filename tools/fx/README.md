@@ -135,7 +135,7 @@ fx ls /node
 fx cat /node/node-a/log
 ```
 
-list the VMs in vm-qemu's desired state and the machines in felixd's `nodes`
+list the VMs in vm-placement's view of what is wanted and the machines in felixd's `nodes`
 cache, and show one's `state`, `spec` or `log`; show a VM's spec as it was at
 a time, from `vm-placement`'s outputs, also for a VM deleted since; and walk
 back from the output that set it to the request (fx.md, [Computed

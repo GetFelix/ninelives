@@ -6,7 +6,7 @@
 //! what the controllers pick (a machine, MACs, volume ids, VLANs) is never in a
 //! body.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 
 use serde::{Deserialize, Serialize};
@@ -147,6 +147,37 @@ pub struct VmAsk {
     pub on: BTreeSet<String>,
 }
 
+/// The most VMs of one copy: an app has no more programs.
+pub const MAX_COPIED: usize = 32;
+
+/// The body of `vm/copy@1`: all the VMs of an app's copy, since their volumes
+/// are of one moment (copies-and-undo.md). Its key is the copy's name.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CopyAsk {
+    /// When it ends, in seconds since 1970.
+    pub ends: u64,
+    /// Each new VM, by its name.
+    pub vms: BTreeMap<String, CopiedAsk>,
+    /// The network that stands for each of the app's own. A card on any other is
+    /// there with its cable out.
+    #[serde(default)]
+    pub networks: BTreeMap<String, String>,
+}
+
+/// One VM of a copy.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CopiedAsk {
+    /// The VM it is a copy of.
+    pub of: String,
+    /// Less than the original has, where there isn't as much to spare.
+    #[serde(default)]
+    pub vcpus: Option<u16>,
+    #[serde(default)]
+    pub memory_mib: Option<u32>,
+}
+
 /// How a stop is asked for. The first driver powers down and kills after
 /// its own limit whatever this says; it is kept for the one that reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -191,6 +222,27 @@ fn parse<'a, T: Deserialize<'a>>(value: &'a serde_json::Value) -> Result<T, Body
 pub fn vm(value: &serde_json::Value) -> Result<VmAsk, BodyError> {
     let ask: VmAsk = parse(value)?;
     ask.check()?;
+    Ok(ask)
+}
+
+/// A copy's body, checked.
+pub fn copy(value: &serde_json::Value) -> Result<CopyAsk, BodyError> {
+    let ask: CopyAsk = parse(value)?;
+    if ask.vms.is_empty() || ask.vms.len() > MAX_COPIED {
+        return Err(BodyError::Limit("a copy has 1 to 32 VMs"));
+    }
+    let named = ask
+        .vms
+        .iter()
+        .all(|(name, vm)| name_ok(name) && name_ok(&vm.of));
+    let networks = ask.networks.iter().flat_map(|(of, to)| [of, to]);
+    if !named || !networks.into_iter().all(|n| name_ok(n)) {
+        return Err(BodyError::Limit("a name in it isn't one"));
+    }
+    let of: BTreeSet<&String> = ask.vms.values().map(|vm| &vm.of).collect();
+    if of.len() != ask.vms.len() || ask.networks.len() > MAX_COPIED {
+        return Err(BodyError::Limit("a VM is copied once in a copy"));
+    }
     Ok(ask)
 }
 

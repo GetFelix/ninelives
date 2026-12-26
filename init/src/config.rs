@@ -405,9 +405,13 @@ pub(crate) struct Service {
     /// mounted (volumes-partition.md).
     pub(crate) volumes_dir: bool,
     /// `groups = [N, ...]`: supplementary groups the service runs with, at
-    /// most [`crate::privilege::MAX_GROUPS`], so it can enter another
-    /// service's `run_dir` (init.md, "The config").
+    /// most [`crate::privilege::MAX_GROUPS`], each the group of another
+    /// service's `run_dir`, so it can enter that directory (init.md, "The
+    /// config").
     pub(crate) groups: Vec<u32>,
+    /// `group_devices = ["/dev/net/tun"]`: devices PID 1 gives the
+    /// service's gid, 0660, before any service runs (`devices`).
+    pub(crate) group_devices: Vec<String>,
 }
 
 impl Service {
@@ -787,7 +791,7 @@ fn parse_mount(t: &Table, i: usize, p: &mut Problems) -> Option<MountEntry> {
     })
 }
 
-const SERVICE_KEYS: [&str; 36] = [
+const SERVICE_KEYS: [&str; 37] = [
     "name",
     "roles",
     "phase",
@@ -824,6 +828,7 @@ const SERVICE_KEYS: [&str; 36] = [
     "run_dir",
     "volumes_dir",
     "groups",
+    "group_devices",
 ];
 
 fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
@@ -892,6 +897,7 @@ fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
         .and_then(|r| parse_run_dir(r, &f.at("run_dir"), p));
     let volumes_dir = f.boolean("volumes_dir", p).unwrap_or(false);
     let groups = parse_groups(&f, p);
+    let group_devices = f.strings("group_devices", false, p).unwrap_or_default();
     let reboot_on_loss = match f.string("on_launcher_loss", false, p).as_deref() {
         Some("reboot") => true,
         Some("fail") | None => false,
@@ -941,7 +947,41 @@ fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
         run_dir,
         volumes_dir,
         groups: groups?,
+        group_devices,
     })
+}
+
+/// `group_devices`, a service's or a pool's: each a device PID 1 may give
+/// (`devices::KNOWN`), once, and in the same sandbox's Landlock `devices`,
+/// since a device the sandbox cannot open needs no group.
+pub(crate) fn check_group_devices(
+    list: &[String],
+    landlock: &[String],
+    at: &str,
+    p: &mut Problems,
+) {
+    let mut seen = BTreeSet::new();
+    for d in list {
+        if crate::devices::known(d).is_none() {
+            let known: Vec<&str> = crate::devices::KNOWN.iter().map(|k| k.0).collect();
+            p.add(
+                at,
+                format!(
+                    "`group_devices` has {d}, which is not one of {}",
+                    known.join(", ")
+                ),
+            );
+        }
+        if !seen.insert(d.as_str()) {
+            p.add(at, format!("`group_devices` has {d} twice"));
+        }
+        if !landlock.contains(d) {
+            p.add(
+                at,
+                format!("`group_devices` has {d}, which its Landlock `devices` does not list"),
+            );
+        }
+    }
 }
 
 /// `groups`: gids, as numbers. Absent is none.
@@ -1205,6 +1245,37 @@ fn check(c: &Config, p: &mut Problems) {
     }
     if c.services.iter().filter(|s| s.console).count() > 1 {
         p.add("services", "more than one `console` service");
+    }
+    // A device goes to one group: a second would open it to both.
+    let mut given = BTreeSet::new();
+    for s in &c.services {
+        let pool = s.children.iter().flat_map(|c| c.group_devices.iter());
+        for d in s.group_devices.iter().chain(pool) {
+            if !given.insert(d.as_str()) {
+                p.add(
+                    &format!("service {}", s.name),
+                    format!("`group_devices` has {d}, which another service or pool is given"),
+                );
+            }
+        }
+    }
+    // Nor does it go to a group that lets other services in: one with a
+    // `run_dir` that others enter gives that a group of its own.
+    for s in &c.services {
+        let pool = s.children.iter().map(|p| (&p.group_devices, p.gid));
+        for (devices, gid) in std::iter::once((&s.group_devices, s.gid)).chain(pool) {
+            if !devices.is_empty()
+                && let Some(o) = c.services.iter().find(|o| o.groups.contains(&gid))
+            {
+                p.add(
+                    &format!("service {}", s.name),
+                    format!(
+                        "`group_devices` go to {gid}, which {} has in its `groups`",
+                        o.name
+                    ),
+                );
+            }
+        }
     }
     // One partition, one holder: the join on a cluster machine, or each
     // provisioning service on an issuer, each with its own label.
@@ -1496,6 +1567,7 @@ fn check_service(c: &Config, s: &Service, p: &mut Problems) {
             format!("`groups` lists more than {}", crate::privilege::MAX_GROUPS),
         );
     }
+    check_group_devices(&s.group_devices, &s.landlock.devices, at, p);
     let mut seen = BTreeSet::new();
     for g in &s.groups {
         if [0, c.machine.init_gid, STOP_GID, INSPECT_GID].contains(g) {
@@ -1510,9 +1582,19 @@ fn check_service(c: &Config, s: &Service, p: &mut Problems) {
                 format!("`groups` has {g} twice, or the service's own gid"),
             );
         }
-        // Another service's own group: the one it lets in to its directory.
-        if !c.services.iter().any(|o| o.gid == *g) {
-            p.add(at, format!("`groups` has {g}, which is no service's gid"));
+        // The group another service gives its `run_dir`: groups are for
+        // entering such a directory, and for nothing else, so a service
+        // never runs in a group a device or another service's files are
+        // given to.
+        if !c
+            .services
+            .iter()
+            .any(|o| o.name != s.name && o.run_dir.is_some_and(|d| d.gid == *g))
+        {
+            p.add(
+                at,
+                format!("`groups` has {g}, which no other service's `run_dir` has"),
+            );
         }
     }
     if let Some(dir) = s.run_dir {

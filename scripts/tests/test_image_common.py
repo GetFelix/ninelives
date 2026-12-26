@@ -292,8 +292,8 @@ class Variants(unittest.TestCase):
 
     # The production image's own services (#5, #6): the join, then Felix,
     # felixd, their renewal helpers and nl-tpm.
-    PRODUCTION = ["join", "nl-tpm", "renew-controlplane", "renew-broker", "renew-felixd", "control-plane", "form", "broker",
-                  "broker-storage", "felixd"]
+    PRODUCTION = ["join", "nl-tpm", "renew-controlplane", "renew-broker", "renew-felixd",
+                  "renew-felixd-system", "control-plane", "form", "broker", "broker-storage", "felixd", "felixd-system"]
 
     def test_production_adds_the_join_and_felix(self):
         config = ic.tomllib.loads(ic.variant_init_config("production").decode())

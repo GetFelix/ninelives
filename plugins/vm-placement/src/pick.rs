@@ -71,7 +71,7 @@ impl Clocks {
         clock.now
     }
 
-    fn now(&self, plugin: &str) -> u64 {
+    pub(crate) fn now(&self, plugin: &str) -> u64 {
         self.drivers.get(plugin).map_or(0, |c| c.now)
     }
 }

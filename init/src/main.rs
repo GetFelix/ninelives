@@ -21,6 +21,7 @@ mod clock_watch;
 mod config;
 mod config_partition;
 mod data;
+mod devices;
 mod event_loop;
 #[cfg(feature = "test-image")]
 mod fault;

@@ -8,10 +8,16 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 
-use crate::{Figure, Figures};
+use crate::{Figure, Figures, is_name};
 
+/// The stream of the reports.
+pub const STREAM: &str = "sys.figures";
+/// The last part of the subject that a machine reports as.
+pub const SERVICE: &str = "figures";
 /// The longest report, in bytes.
 pub const MAX: usize = 64 << 10;
 /// How long ago a report's span may have ended when it is appended.
@@ -68,6 +74,9 @@ impl fmt::Display for Refused {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Report {
     pub machine: String,
+    /// Which joining of the cluster this machine is by, as its certificates
+    /// name it (0009): 16 bytes in hex.
+    pub incarnation: String,
     /// The kernel's id of this boot.
     pub boot: String,
     /// How long the machine had been up when the span ended.
@@ -101,6 +110,7 @@ impl Report {
         let mut out = Map::new();
         out.insert("format".to_owned(), 1.into());
         out.insert("machine".to_owned(), self.machine.clone().into());
+        out.insert("incarnation".to_owned(), self.incarnation.clone().into());
         out.insert("boot".to_owned(), self.boot.clone().into());
         out.insert("up_ms".to_owned(), self.up_ms.into());
         out.insert("span_ms".to_owned(), self.span_ms.into());
@@ -136,6 +146,7 @@ impl Report {
         }
         let mut report = Report {
             machine: text("machine")?,
+            incarnation: text("incarnation")?,
             boot: text("boot")?,
             up_ms,
             span_ms,
@@ -155,18 +166,21 @@ impl Report {
         Ok(report)
     }
 
-    /// Reads a record that the machine `publisher` appended, and leaves out
-    /// each VM that `placed` doesn't have on it (F1).
+    /// Reads a record that `publisher` appended, and refuses it unless that is
+    /// the machine it is about, as `issuer` names it (F1). Leaves out each VM
+    /// that `placed` doesn't have on that machine.
     pub fn take(
         raw: &[u8],
+        issuer: &str,
         publisher: &str,
-        placed: impl Fn(&str) -> bool,
+        placed: impl Fn(&str, &str) -> bool,
     ) -> Result<Report, Refused> {
         let mut report = Report::read(raw)?;
-        if report.machine != publisher {
+        if principal(issuer, &report.machine, &report.incarnation).as_deref() != Some(publisher) {
             return Err(Refused::Machine);
         }
-        report.vms.retain(|name, _| placed(name));
+        let machine = &report.machine;
+        report.vms.retain(|name, _| placed(machine, name));
         Ok(report)
     }
 
@@ -176,8 +190,22 @@ impl Report {
     }
 }
 
+/// Felix's name for `nl-figures` on a machine: the SHA-256 in hex of the
+/// issuer's name, `|` and the service's subject (0009). Nothing for a machine or
+/// an incarnation that isn't written as one, since a `/` in either would name
+/// something else.
+pub fn principal(issuer: &str, machine: &str, incarnation: &str) -> Option<String> {
+    let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+    if !is_name(machine) || incarnation.len() != 32 || !incarnation.bytes().all(hex) {
+        return None;
+    }
+    let subject = format!("{issuer}|nl/{machine}/{incarnation}/{SERVICE}");
+    let hash = Sha256::digest(subject.as_bytes());
+    Some(hash.iter().map(|b| format!("{b:02x}")).collect())
+}
+
 /// Counts the reports of one machine, and passes over what is too many.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Flood {
     minute: u64,
     seen: u32,
@@ -197,7 +225,7 @@ impl Flood {
 
 /// Passes over what one machine sends again. A machine whose answer from Felix
 /// was lost can't know whether its report is on the log.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Repeats {
     boot: String,
     up_ms: u64,

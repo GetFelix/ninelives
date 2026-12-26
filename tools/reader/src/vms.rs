@@ -1,0 +1,232 @@
+//! A VM's description, as admission last granted it, and the volumes its
+//! disks are (volumes-and-networks.md, "Attaching").
+//!
+//! What a VM has is in its description, whole: the body of the latest
+//! granted `ninelives:vm/create@1` or `vm/reconfigure@1` about it. Attaching
+//! and detaching send that body again, changed, as a `reconfigure` with `if`
+//! set to the latest granted request about the VM, so admission refuses it
+//! as `changed_since` when someone changed the VM in between. Admission and
+//! `vm-placement` run in `system` (0019), so both are read there.
+//!
+//! A reconfigure names every disk the VM keeps by its volume. A disk the
+//! description makes new has the name `vm-placement` gave it, which is in
+//! its record of the volume: the volume whose id is `v<hex>-d<i>`, from the
+//! offset of the decision and the disk's place in the list
+//! (vm-placement.md, "Outputs").
+//!
+//! felixd-core at the release this crate pins knows no `granted` decision,
+//! so decisions are read as JSON, as [`crate::apps`] reads them.
+
+use felixd_core::{names, output};
+use serde_json::{Map, Value};
+
+use crate::path::StreamRef;
+use crate::volumes::Volumes;
+use crate::walk::{self, Log, ReadError, Rec};
+
+/// The types that set a VM's description.
+pub const CREATE: &str = "ninelives:vm/create@1";
+pub const RECONFIGURE: &str = "ninelives:vm/reconfigure@1";
+/// The type that deletes it.
+pub const DELETE: &str = "ninelives:vm/delete@1";
+
+/// How many of admission's latest records a look reads back over. A VM last
+/// changed further back is not found; the look says so.
+pub const SCAN: u64 = 65_536;
+
+/// Records read at a time.
+const PAGE: u64 = 256;
+
+/// A VM's description.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Described {
+    /// The body of the create or reconfigure, whole.
+    pub body: Value,
+    /// That decision's offset on `wl.admission.out`.
+    pub decision: u64,
+    /// The `request` of the latest granted decision about the VM, of any
+    /// type: what a change of it names as `if`.
+    pub seen: u64,
+}
+
+/// What a look for a VM's description found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Found {
+    There(Described),
+    /// Its latest granted decision deletes it, at this offset.
+    Deleted {
+        decision: u64,
+    },
+    /// No granted decision about it, from the stream's first record.
+    Never,
+    /// None from this offset on, and nothing before is read: the look read
+    /// back [`SCAN`] records, or Felix had trimmed the rest.
+    Unread {
+        from: u64,
+    },
+}
+
+/// A granted decision about a VM, read.
+struct Granted {
+    kind: String,
+    request: u64,
+    body: Value,
+}
+
+/// The granted decision about VM `vm` that `record` holds, if it holds one.
+fn granted(record: &Rec, vm: &str) -> Option<Granted> {
+    let output::Record::Output(_, addressed) = output::decode(&record.payload).ok()? else {
+        return None;
+    };
+    if addressed.name != "out" {
+        return None;
+    }
+    let value: Value = serde_json::from_slice(addressed.payload).ok()?;
+    if value.get("format")?.as_u64()? != 1 || value.get("outcome")?.as_str()? != "granted" {
+        return None;
+    }
+    let kind = value.get("type")?.as_str()?;
+    if !kind.starts_with("ninelives:vm/") || value.get("key")?.as_str()? != vm {
+        return None;
+    }
+    Some(Granted {
+        kind: kind.to_owned(),
+        request: value.get("request")?.as_u64()?,
+        body: value.get("body").cloned().unwrap_or(Value::Null),
+    })
+}
+
+/// VM `vm`'s description, read back from the end of admission's decisions in
+/// `control`, the namespace admission and `vm-placement` run in.
+pub async fn described<C: Log>(control: &C, vm: &str) -> Result<Found, ReadError> {
+    let stream = StreamRef::named(&names::output_stream(names::ADMISSION));
+    let Some(tail) = walk::known_tail(control, &stream).await? else {
+        return Ok(Found::Never);
+    };
+    let floor = tail.saturating_sub(SCAN);
+    let mut seen = None;
+    let mut hi = tail;
+    while hi > floor {
+        let lo = hi.saturating_sub(PAGE).max(floor);
+        let (records, trimmed) = match walk::read(control, &stream, lo, hi).await {
+            Ok(records) => (records, None),
+            Err(ReadError::Trimmed { oldest }) if oldest >= hi => {
+                return Ok(Found::Unread { from: oldest });
+            }
+            Err(ReadError::Trimmed { oldest }) if oldest > lo => {
+                let records = walk::read(control, &stream, oldest, hi).await?;
+                (records, Some(oldest))
+            }
+            Err(e) => return Err(e),
+        };
+        for record in records.iter().rev() {
+            let Some(granted) = granted(record, vm) else {
+                continue;
+            };
+            let seen = *seen.get_or_insert(granted.request);
+            match granted.kind.as_str() {
+                CREATE | RECONFIGURE => {
+                    return Ok(Found::There(Described {
+                        body: granted.body,
+                        decision: record.offset,
+                        seen,
+                    }));
+                }
+                // What is granted about the name after a delete is refused
+                // by vm-placement, as there is no VM.
+                DELETE => {
+                    return Ok(Found::Deleted {
+                        decision: record.offset,
+                    });
+                }
+                _ => {}
+            }
+        }
+        if let Some(oldest) = trimmed {
+            return Ok(Found::Unread { from: oldest });
+        }
+        hi = lo;
+    }
+    if floor > 0 {
+        return Ok(Found::Unread { from: floor });
+    }
+    Ok(Found::Never)
+}
+
+/// One of a VM's disks, by its volume, as a reconfigure names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Disk {
+    pub volume: String,
+    pub serial: Option<String>,
+    pub boot: bool,
+    pub read_only: bool,
+}
+
+impl Disk {
+    /// The disk as a request's body has it: what is not asked for is left out.
+    pub fn json(&self) -> Value {
+        let mut fields = Map::new();
+        fields.insert("volume".to_owned(), self.volume.as_str().into());
+        if let Some(serial) = &self.serial {
+            fields.insert("serial".to_owned(), serial.as_str().into());
+        }
+        if self.boot {
+            fields.insert("boot".to_owned(), true.into());
+        }
+        if self.read_only {
+            fields.insert("read_only".to_owned(), true.into());
+        }
+        Value::Object(fields)
+    }
+}
+
+/// The disks of `described`, each by its volume: the one it names, or the
+/// one `vm-placement` made for it, found in `volumes`. Says which disk has no
+/// volume yet, as one whose VM found no room.
+pub fn disks(described: &Described, volumes: &Volumes) -> Result<Vec<Disk>, String> {
+    let list = described
+        .body
+        .get("disks")
+        .and_then(Value::as_array)
+        .ok_or("the description has no list of disks")?;
+    let flag = |disk: &Value, field: &str| disk.get(field).and_then(Value::as_bool) == Some(true);
+    let mut disks = Vec::with_capacity(list.len());
+    for (i, disk) in list.iter().enumerate() {
+        let volume = match disk.get("volume").and_then(Value::as_str) {
+            Some(volume) => volume.to_owned(),
+            None => {
+                let id = format!("v{:x}-d{i}", described.decision);
+                let made = volumes.volumes.iter().find(|(_, found)| {
+                    found
+                        .volume
+                        .as_ref()
+                        .is_ok_and(|v| v.id == id && !v.deleting)
+                });
+                match made {
+                    Some((name, _)) => name.clone(),
+                    None => {
+                        return Err(format!(
+                            "disk {i} of the description at wl.admission.out:{} has no volume \
+                             (id {id}) in vm-placement's records: it was not made, or it is \
+                             further back than they were read",
+                            described.decision
+                        ));
+                    }
+                }
+            }
+        };
+        disks.push(Disk {
+            volume,
+            serial: disk
+                .get("serial")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            boot: flag(disk, "boot"),
+            read_only: flag(disk, "read_only"),
+        });
+    }
+    Ok(disks)
+}
+
+#[cfg(test)]
+mod tests;

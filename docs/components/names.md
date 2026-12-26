@@ -200,12 +200,13 @@ writes as an `entry` output too, at most 1,024 names, once the cache exists.
 
 ### Computed paths
 
-Built for `/vm`, `/vol`, `/node`, `/lib` and `/app`
+Built for `/vm`, `/vol`, `/node`, `/net`, `/lib` and `/app`
 ([#505](https://github.com/GetFelix/ninelives/issues/505), [fx's computed
-paths](fx.md#computed-paths)). `/net` stays reserved and not built: no
-record it would read exists yet ([Not yet](#not-yet)). `/lib` and `/app`
-are built against the formats their accepted designs give, and nothing on
-main writes those records yet, so on a cluster today they are empty.
+paths](fx.md#computed-paths)). `/net` reads the address controller's records
+on `wl.ipam.out` in `system` (guest-leases.md), as `/vol` reads
+`vm-placement`'s. `/net`, `/lib` and `/app` are built against the formats
+their designs give, and nothing on main writes those records yet, so on a
+cluster today they are empty.
 
 **A kind's directory.** A resource kind gets a top-level directory from its
 plugin's declaration ([plugins.md](../plugins.md#what-a-declaration-says)):
@@ -383,12 +384,11 @@ The rest of #505, and why each waits:
 - **storage-replicated's volumes** (0022) join `/vol` through vm-placement's
   record of each volume, which would then name the plugin that holds its
   copies; `state`, `spec` and `log` would follow that plugin's keys.
-- **`/net`.** vm-placement takes each network's VLAN from a `network/<name>`
-  record, but nothing on main writes one, names its stream or cache, or
-  defines a request that makes one (that is the IPAM controller's,
-  [#331](https://github.com/GetFelix/ninelives/issues/331), not built). A network is not a driver resource either: no `desired` key, no
-  driver. `/net/<name>` reads that record once it exists; until then there is
-  nothing to compute it from.
+- **`/net`'s records** are written by the address controller's workload
+  ([#331](https://github.com/GetFelix/ninelives/issues/331)), which is in
+  review: `network/<name>` and `lease/<vm>/<card>` outputs on `wl.ipam.out`
+  in `system`. A network is not a driver resource: no `desired` key, no
+  driver. `fx at` is not built for `/net`.
 - **Nothing writes `/lib`'s or `/app`'s records yet.** The `library`
   program that keeps the view needs felixd's settings and typed requests
   (library.md), and admission decides no app requests until #504. Both are

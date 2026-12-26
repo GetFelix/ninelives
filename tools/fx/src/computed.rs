@@ -1,6 +1,6 @@
 //! #505's computed paths that are built: `/vm` and `/node` here, `/vol` in
-//! [`volumes`], `/lib` in [`library`] and `/app` in [`apps`] (names.md,
-//! "Computed paths").
+//! [`volumes`], `/net` in [`networks`], `/lib` in [`library`] and `/app` in
+//! [`apps`] (names.md, "Computed paths").
 //! They are computed from felixd's caches and streams, never bound, and need
 //! no name service.
 //!
@@ -57,6 +57,7 @@ const PAGE: u64 = 256;
 
 pub(crate) mod apps;
 pub(crate) mod library;
+pub(crate) mod networks;
 pub(crate) mod volumes;
 
 /// A path under any built computed directory.
@@ -66,6 +67,8 @@ pub(crate) enum Asked {
     Resource(Path),
     /// Under `/vol`.
     Vol(volumes::Path),
+    /// Under `/net`.
+    Net(networks::Path),
     /// Under `/lib`.
     Lib(library::Path),
     /// Under `/app`.
@@ -79,6 +82,7 @@ impl Asked {
         match self {
             Asked::Resource(path) => path.control(),
             Asked::Vol(_) => Some(ninelives_reader::volumes::NAMESPACE),
+            Asked::Net(_) => Some(ninelives_reader::networks::NAMESPACE),
             Asked::Lib(_) => Some(ninelives_reader::library::NAMESPACE),
             Asked::App(_) => None,
         }
@@ -89,6 +93,7 @@ impl Asked {
         match self {
             Asked::Resource(path) => &path.text,
             Asked::Vol(path) => &path.text,
+            Asked::Net(path) => &path.text,
             Asked::Lib(path) => &path.text,
             Asked::App(path) => &path.text,
         }
@@ -99,6 +104,7 @@ impl Asked {
         match self {
             Asked::Resource(path) => path.dir.top(),
             Asked::Vol(_) => volumes::TOP,
+            Asked::Net(_) => networks::TOP,
             Asked::Lib(_) => library::TOP,
             Asked::App(_) => apps::TOP,
         }
@@ -113,6 +119,9 @@ pub(crate) fn asked(text: &str) -> Option<Result<Asked, String>> {
     }
     if let Some(path) = volumes::parse(text) {
         return Some(path.map(Asked::Vol));
+    }
+    if let Some(path) = networks::parse(text) {
+        return Some(path.map(Asked::Net));
     }
     if let Some(path) = library::parse(text) {
         return Some(path.map(Asked::Lib));
@@ -131,6 +140,7 @@ pub(crate) async fn ls_any<L: Log + Caches, C: Log + Caches>(
     match asked {
         Asked::Resource(path) => ls(log, control, path).await,
         Asked::Vol(path) => volumes::ls(log, control, path).await,
+        Asked::Net(path) => networks::ls(control, path).await,
         Asked::Lib(path) => library::ls(control, path).await,
         Asked::App(path) => apps::ls(log, path).await,
     }
@@ -146,6 +156,7 @@ pub(crate) async fn cat_any<L: Log, C: Log>(
     match asked {
         Asked::Resource(path) => cat(log, control, path, last).await,
         Asked::Vol(path) => volumes::cat(log, control, path, last).await,
+        Asked::Net(path) => networks::cat(control, path).await,
         Asked::Lib(path) => library::cat(control, path).await,
         Asked::App(path) => apps::cat(log, path).await,
     }
@@ -161,6 +172,7 @@ pub(crate) async fn at_any<L: Log, C: Log>(
     match asked {
         Asked::Resource(path) => at(log, control, path, target).await,
         Asked::Vol(path) => volumes::at(control, path, target).await,
+        Asked::Net(path) => networks::at(path),
         Asked::Lib(path) => library::at(control, path, target).await,
         Asked::App(path) => apps::at(log, path, target).await,
     }
@@ -176,6 +188,7 @@ pub(crate) async fn why_any<L: Log, C: Log>(
     match asked {
         Asked::Resource(path) => why_from(log, control, path).await,
         Asked::Vol(path) => volumes::why_from(control, path).await,
+        Asked::Net(path) => networks::why_from(control, path).await,
         Asked::Lib(path) => library::why_from(control, path).await,
         Asked::App(path) => apps::why_from(log, path).await,
     }
@@ -219,6 +232,7 @@ impl Dir {
 pub(crate) fn built(top: &str) -> bool {
     top == NODE
         || top == volumes::TOP
+        || top == networks::TOP
         || top == library::TOP
         || top == apps::TOP
         || resources::kind_in(top).is_some()

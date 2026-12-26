@@ -229,10 +229,9 @@ fn paths_under_vm_and_node_are_parsed_and_others_are_not_computed_here() {
         "{error}"
     );
     assert!(matches!(asked("/vol/pg"), Some(Ok(Asked::Vol(_)))));
+    assert!(matches!(asked("/net/office"), Some(Ok(Asked::Net(_)))));
     assert!(built("vm") && built("vol") && built("node") && built("lib") && built("app"));
-    for not_built in ["net", "proc"] {
-        assert!(!built(not_built), "{not_built}");
-    }
+    assert!(built("net") && !built("proc"));
 }
 
 #[test]

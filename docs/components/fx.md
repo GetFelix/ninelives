@@ -29,7 +29,7 @@ own Felix tokens and `felixd init` after formation, are built
 ([`fx cluster`](#fx-cluster)), with the operator's client certificate from
 `nl-people` ([sign-in](sign-in.md#operators-certificates)), which is not in
 the issuer image yet. `fx grant`, `fx revoke` and `fx grant list`, the grants
-admission reads, are built ([`fx grant` and `fx revoke`](#fx-grant-and-fx-revoke)).
+admission reads and `vm.console`, are built ([`fx grant` and `fx revoke`](#fx-grant-and-fx-revoke)).
 
 ## What it does
 
@@ -127,7 +127,7 @@ refused. A path names exactly one stream.
 | `fx issuer remove-operator <name>` | The issuer's answer | With `--yes`, Remove operator at the issuer, then `refresh-tokens/revoke` for `op/<name>` at the control plane | [`fx cluster`](#fx-cluster) |
 | `fx cluster token --audience controlplane\|broker` | An assertion from the issuer, Felix's exchange or refresh | The operator's own token files, on their computer | [`fx cluster`](#fx-cluster) |
 | `fx cluster init` | What `fx cluster token` reads, for both audiences | Nothing itself: with `--yes`, it runs `felixd init`, which creates the namespace, its caches and grants and admission's spec | [`fx cluster`](#fx-cluster) |
-| `fx grant <who> <grant> <name-pattern>`, `fx revoke <who> <grant> <name-pattern>` | The tenant's rules and role assignments, at the control plane | With `--yes`, one Felix rule added or removed there: `stream.publish` on `system.sys/ask.<grant>=<name-pattern>` | [`fx grant`](#fx-grant-and-fx-revoke) |
+| `fx grant <who> <grant> <name-pattern>`, `fx revoke <who> <grant> <name-pattern>` | The tenant's rules and role assignments, at the control plane | With `--yes`, one Felix rule added or removed there: `stream.publish` on `system.sys/ask.<grant>=<name-pattern>`; for `vm.console`, three: publish on the VM's console `in` streams, subscribe on its `out` streams and read vm-placement's record of it | [`fx grant`](#fx-grant-and-fx-revoke) |
 | `fx grant list [<who>]` | The same | Nothing | [`fx grant`](#fx-grant-and-fx-revoke) |
 | `fx node replace <id> --role <role> --reason <text>` | The steps of [replacing a compromised machine](replace-compromised.md) for that role; with `--yes`, the machine's record at the issuer | Nothing; with `--yes --cut-off`, Revoke node at the issuer, and with `--control-plane` `refresh-tokens/revoke` for each of the machine's principals, for a worker or storage machine | replace-compromised.md, slices 2 and 3 |
 | `fx vm import <backup or export> --dry-run` | A Proxmox backup, or an `.ova` or `.ovf`, on this computer, and no cluster | Nothing | [vm-import.md](vm-import.md) |
@@ -1406,8 +1406,8 @@ operator gives a person a grant after their first sign-in, by the principal
 
 | Command | What it does |
 |---|---|
-| `fx grant <who> <grant> <name-pattern>` | Adds the rule below, unless it is there already, and says what `<who>` now holds of that grant, and for a role who is assigned it |
-| `fx revoke <who> <grant> <name-pattern>` | Removes that rule and no other, and says whose sessions Felix ended and what `<who>` still holds of that grant |
+| `fx grant <who> <grant> <name-pattern>` | Adds the rule below (for `vm.console`, the three), those not there already, and says what `<who>` now holds of that grant, and for a role who is assigned it |
+| `fx revoke <who> <grant> <name-pattern>` | Removes that rule (for `vm.console`, the three, or those of them there) and no other, and says whose sessions Felix ended and what `<who>` still holds of that grant |
 | `fx grant list [<who>]` | Every grant in the tenant, or those `<who>` holds, by its own rules and through its roles |
 
 Without `--yes`, `fx grant` and `fx revoke` print the rule and send nothing.
@@ -1432,13 +1432,74 @@ p, <who>, stream:<tenant>/system.sys/ask.<grant>=<name-pattern>, stream.publish
 `fx grant role:team-web volume.attach pgdata` writes
 `stream:cluster/system.sys/ask.volume.attach=pgdata` for the role.
 
+**`vm.console`.** Opening a VM's console is not a request admission
+decides: the console's bytes go through Felix, and Felix's brokers decide
+who may publish on a VM's console `in` stream and subscribe to its `out`
+stream. Each machine has its own streams for the VMs it runs, named with
+the machine, in the namespace `system-consoles`, and `fx vm console` finds
+the VM's machine in vm-placement's record of it
+([VM console](vm-console.md#the-session-streams-person-to-proxy), as the
+branch `console/per-machine` has it). So `vm.console` is three Felix rules,
+written together and removed together:
+
+```
+p, <who>, stream:<tenant>/system-consoles/plg.vm.console.*.<vm>.in, stream.publish
+p, <who>, stream:<tenant>/system-consoles/plg.vm.console.*.<vm>.out, stream.subscribe
+p, <who>, cache:<tenant>/system/views/vm-placement/out/vm/<vm>, cache.read
+```
+
+The machine part is `*`: the grant holds for the VM on whichever machine
+runs it, and a VM that moves needs no new grant. `fx grant role:team-web
+vm.console web-.*` writes all three for `web-*`. Any of them alone, or two,
+is a grant the person shouldn't have in part: the `in` rule without the
+`out` rule opens and types into a console the person can't read, the `out`
+rule without the `in` rule reads what every session of that VM shows, and
+without the third `fx vm console` can't find the VM's machine. `fx grant`
+adds whichever are missing and `fx revoke` removes whichever are there, so
+either repairs a grant in part; `fx grant list` shows the three as one grant
+and a part as such, saying which rules it lacks and what that leaves. If the
+control plane goes away between writes, fx says the grant is partly there
+and to run the same command again. The names are in one place in fx
+(`grants::console`), from vm-console.md on `console/per-machine`. The
+proxy's own rights (subscribe on its machine's `in` streams, publish on
+their `out` and on its `sessions`, all by its machine's name) are never read
+as a grant.
+
+Felix's brokers match a token's stream grants with felix-authz's
+`wildcard_match`, not `keyMatch2`: `*` is any run of characters and every
+other character, `.` included, is itself. They match a cache grant's key as
+the whole key, or as a literal start followed by one `*` at its end
+(`allows_cache_keys`). So `vm.console` takes a VM's whole name, or the start
+of one followed by `.*` (`.*` alone is every VM), which fx writes as that
+start and `*` in all three rules, so they reach the same VMs, the ones
+admission's reading of the pattern reaches. Anything else is refused: `.*`
+anywhere but the end (the record's key couldn't say it), a `.` outside it
+(the brokers read it as a dot, which no VM's name holds; names are
+lowercase letters, digits and `-`), `_`, and a start longer than a VM's
+name. The prefix and suffix of each name are literal around the machine
+and the VM part, so a grant reaches only the console streams of the VMs it
+names, in `system-consoles`, and their records: not a machine's `sessions`,
+not the other direction's stream, not another namespace's or tenant's, not
+a VM's cards or volumes in vm-placement's output, and not the view's
+cursor. A `*` could match a stream name with more dots in it, but neither a
+machine's name nor a VM's has one, so no such stream is a console's. Tests
+check this against copies of `wildcard_match` and `allows_cache_keys`, over
+VM and machine names made to look like the streams' parts (`in`, `out`,
+`sessions`, `web-in`, a machine named like a VM).
+
+A `vm.console` grant counts from the person's next Felix token: at its
+refresh, within 15 minutes, or their next sign-in. A revoke ends their
+sessions at once, as for any rule.
+
 **Who.** A person's principal, the 64 hex digits `fx login` prints (Felix's
 `sha256(iss|sub)`), or `role:<name>`. Admission follows a principal's role
 assignments, and theirs, as Felix does. An identity provider's group,
 `group:<iss>#<name>`, is refused: admission can't tell who is in a group and
 counts no grant a group holds, so such a rule would look like a grant and be
 none. A role that a group is assigned reaches only the principals assigned
-it directly, and `fx grant` says so.
+it directly, and `fx grant` says so. Felix's brokers do count a group's
+`vm.console`, but fx refuses a group for it too: removing a group's rule
+makes Felix end every session in the tenant.
 
 **Grants.** Only those admission's rules ask for: `vm.create`,
 `vm.reconfigure`, `vm.start`, `vm.stop`, `vm.delete`, `volume.create`,
@@ -1446,7 +1507,8 @@ it directly, and `fx grant` says so.
 `network.change`, `network.delete`, `network.attach`, `network.lan`,
 `network.vlan`, `image.read`, `image.upload`, `image.delete`,
 `node.reboot`, `node.poweroff`, `node.view`, `library.offer`, `app.start`,
-`app.stop`, `app.update`, `alert.set`, `alert.delete` and `workload.run`. Any other name reaches nothing admission
+`app.stop`, `app.update`, `alert.set`, `alert.delete` and `workload.run`, and
+`vm.console` (above). Any other name reaches nothing admission
 checks, so it is refused with the names of the same kind. No grant's rule on
 every name reaches another grant's (admission's A7), which a test checks
 over the whole list.
@@ -1469,7 +1531,7 @@ rule about all machines.
 
 Decided:
 
-- **Read first, then write.** `fx grant` reads the rules and writes the rule
+- **Read first, then write.** `fx grant` reads the rules and writes a rule
   only if it is not there, so a second run writes nothing. Felix keeps every
   copy it is given; a copy would grant nothing more, and a revoke would
   remove all of them.
@@ -1825,7 +1887,7 @@ answered by I2.
 | `fx volume`, `fx network` | Each command's type, key and body; what nobody would take refused before connecting; against `system` in memory with admission and a controller stand-in: a granted request waits for the controller's answer keyed by its decision, past another's; a controller's refusal and admission's show their word and reason; a controller with no stream yet is waited for; one that never answers leaves the grant and exits 1; a decision that never comes is unsettled at its offset; a lost publish answer is not retried; attaching sends the description whole with the new disk named by its volume and `if`; what is attached already, isn't, or is the boot disk sends nothing; `network attach --address` adds the card with its address, and the forms `vm-placement` refuses are refused before connecting; an answer to a description with a fixed address says where its lease is. A network change sends the network whole from its record, the pool to its responder, a VLAN only when given, `if` the latest grant; a copy's, the LAN with a VLAN, a record with no responder and no change send nothing. `/net` from the address controller's records: networks and leases by key, gone ones left out, trimmed history said, text and JSON escaped | unit |
 | `fx vm` | Each command's type, key and body; a description by flags equal to the fixtures of admission's rule tests and `vm-placement`'s body tests, and one from `-f`; each body those tests refuse refused before connecting; flags a word doesn't take, a missing `--volumes`, sizes and names refused; a card's fixed address by `--network <network>=<address>` equal to `vm-placement`'s body test of fixed addresses, the addresses that test refuses refused, null taken, one address asked twice on one network refused; against `system` in memory: create answered `placed` with its machine; start and stop; reconfigure by size with every disk by its volume and `if`, whole with the latest `if` or `--if`; describe | unit |
 | `fx undo` | Paths, moments and flags, and no send without `--dry-run`; a VM compared by `vm-placement`'s own `undo` on states stepped as its workload steps them, its request's body one that `vm-placement` and `fx vm` read, a card's fixed address kept; a volume deleted, grown or as it was; a network by the address controller's own `undo`, its body read back by its `body::change` and `body::create`; the controllers' states read from postcard as their shell writes them, more bytes or others refused; a request's number and `last` found on a merge log, a refused request still a moment, one not stepped yet said, the first step of all the state it starts with; `fx at`'s held state the same bytes as a snapshot of the stepped workload; text and JSON escaped, `sent` false | unit |
-| `fx grant`, `fx revoke` | The exact rule for one name, a pattern, a role, an image and a program; against felixd's `keyMatch2`, what is written reaches the keys admission asks about and no other grant's or namespace's; every grant admission asks for is known and none reaches another; refused: groups, unknown grants, `*` not after `.`, `/`, `:` and regular expression syntax, empty and long patterns, a namespaced grant with no `.`; against an in-memory control plane: a grant written once, then not again; a revoke removes that rule and no other, ends the sessions Felix ends, and names what is still held through roles; a revoke of a rule not held sends nothing; one a group reaches is refused with nothing sent; a 403 says only an operator may; list, by subject and through roles, with rules fx can't read escaped; the HTTPS calls' paths and bodies | unit |
+| `fx grant`, `fx revoke` | The exact rule for one name, a pattern, a role, an image and a program; against felixd's `keyMatch2`, what is written reaches the keys admission asks about and no other grant's or namespace's; every grant admission asks for is known and none reaches another; refused: groups, unknown grants, `*` not after `.`, `/`, `:` and regular expression syntax, empty and long patterns, a namespaced grant with no `.`; against an in-memory control plane: a grant written once, then not again; a revoke removes that rule and no other, ends the sessions Felix ends, and names what is still held through roles; a revoke of a rule not held sends nothing; one a group reaches is refused with nothing sent; a 403 says only an operator may; list, by subject and through roles, with rules fx can't read escaped; the HTTPS calls' paths and bodies. `vm.console`: the three rules exact, for a name and patterns, each read back as its part alone; against copies of felix-authz's `wildcard_match` and `allows_cache_keys`, the stream rules reach their direction's streams of exactly the VMs admission's reading of the pattern reaches, on every machine, and the record rule those VMs' records, over VM and machine names made to look like the names' parts, and never the other direction, a machine's `sessions`, another namespace, tenant or cache, a VM's cards or volumes, the view's cursor, or a watch of every VM's record but by `.*`; refused: `.*` but at the end, a `.` outside it, `_`, a start longer than a VM's name, a group; a grant writes all three, then none, and fills a part; one cut short says it is partly there, the list says what it lacks, and a second run finishes it; a revoke removes all three, or those there, in that order and no other rule, and a group reaching it sends nothing; list shows the three as one, a part with the rules it lacks, a rule fx wouldn't write as not counted, and never the proxy's own rights or the old names in `system` | unit |
 | A walk against a real cluster | A dev cluster runs a two-stage pipeline and `fx why` walks it back to the source | with M2's cluster in CI (#7), not in slice 1 |
 
 ## Open questions

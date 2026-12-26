@@ -2538,6 +2538,41 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
 
+  # The plugins' programs the compute image installs (compute.toml,
+  # `programs`): built in the init's container with its pinned toolchain from
+  # their own Cargo.lock files, whose crates the pinned cargo vendors first,
+  # each checked against its checksum or the commit images/tools.toml pins
+  # (init_toolchain.py vendor); the build itself is offline.
+  programs-compute:
+    permissions:
+      contents: read
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.compute == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    container:
+      image: debian@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 # trixie-20261104-slim
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Build tools, toolchain and the plugins' crates from the pins
+        run: scripts/init-build.sh prepare --work /__w/_temp/init --plugins
+      - name: Build nl-net-bridge, nl-guest-dhcp, nl-vm-driver and nl-storage-local
+        run: scripts/init-build.sh build --work /__w/_temp/init --plugins
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: programs-compute-x86_64
+          path: |
+            /__w/_temp/init/out/nl-net-bridge
+            /__w/_temp/init/out/nl-guest-dhcp
+            /__w/_temp/init/out/nl-vm-driver
+            /__w/_temp/init/out/nl-storage-local
+          if-no-files-found: error
+
   # The compute image (NL_PROFILE=compute): the production variant with the
   # compute kernel, the volumes partition holding its marker, the empty
   # partition after it and the templates in the root, held to the same
@@ -2545,7 +2580,7 @@ jobs:
   image-compute:
     permissions:
       contents: read
-    needs: [kernel-changes, kernel-compute, init-binary]
+    needs: [kernel-changes, kernel-compute, init-binary, programs-compute]
     if: needs.kernel-changes.outputs.compute == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -2565,6 +2600,12 @@ jobs:
         with:
           name: join-x86_64
           path: ${{ runner.temp }}/image/join
+      # The profile's programs go beside the join's, where image_stage.py
+      # takes them from.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: programs-compute-x86_64
+          path: ${{ runner.temp }}/image/join
       - name: Allow unprivileged user namespaces
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Build and check the image
@@ -2574,6 +2615,7 @@ jobs:
           NL_PROFILE: compute
         run: |
           chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network"
+          chmod +x "$RUNNER_TEMP/image/join/nl-net-bridge" "$RUNNER_TEMP/image/join/nl-guest-dhcp" "$RUNNER_TEMP/image/join/nl-vm-driver" "$RUNNER_TEMP/image/join/nl-storage-local"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work" --base "$RUNNER_TEMP/base"
       - name: Hand the build's files to the runner user
@@ -4569,7 +4611,7 @@ jobs:
   ci-ok:
     name: CI ok
     if: always()
-    needs: [lint, python, rebuild, image-sources, init, init-aarch64, fx, mission-control, mission-control-pages, storage-local, ops, vm-backup, ipam, vm-images, vm-import, vm-import-fuzz, vm-runner, vm-console, net-bridge, guest-dhcp, network, library, web, vm-qemu, guest-boot, security-relay, vm-driver, vm-placement, names, library-workload, credentials, figures, figures-service, figures-workloads, controllers, models, volume-copies, vm-ha, storage-replicated, driver-host, storage-local-driver, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-compute, image-compute, boot-compute, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, formation, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
+    needs: [lint, python, rebuild, image-sources, init, init-aarch64, fx, mission-control, mission-control-pages, storage-local, ops, vm-backup, ipam, vm-images, vm-import, vm-import-fuzz, vm-runner, vm-console, net-bridge, guest-dhcp, network, library, web, vm-qemu, guest-boot, security-relay, vm-driver, vm-placement, names, library-workload, credentials, figures, figures-service, figures-workloads, controllers, models, volume-copies, vm-ha, storage-replicated, driver-host, storage-local-driver, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-compute, programs-compute, image-compute, boot-compute, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, formation, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
     runs-on: ubuntu-26.04
     steps:
       - run: |

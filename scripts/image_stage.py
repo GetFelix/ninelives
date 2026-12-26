@@ -32,6 +32,7 @@ copyright file in its verified .deb, for the inventory and the SBOM.
 
 --join DIR (every variant needs it) installs DIR/nl-join, DIR/nl-tpm,
 DIR/nl-renew and DIR/nl-form, built from this commit (scripts/init-build.sh build --join),
+and, for a profile that lists them, its `programs` (scripts/init-build.sh build --plugins),
 and DIR/nl-network (scripts/init-build.sh build --network), in
 /usr/lib/ninelives, as the init is installed.
 
@@ -397,6 +398,14 @@ def main() -> int:
         write_file(root, path, data, INSTALL_MODE)
         origins[path] = {"type": "file", "mode": INSTALL_MODE, "sha256": hashlib.sha256(data).hexdigest(),
                          "origin": "generated", "package": "ninelives-network"}
+    # The plugins' programs the profile lists (its `programs`), from the
+    # same directory, built from their plugin crates (init-build.sh --plugins).
+    for name in ic.target_profile()["programs"]:
+        data = (args.join / name).read_bytes()
+        path = f"{ic.JOIN_DIR}/{name}"
+        write_file(root, path, data, INSTALL_MODE)
+        origins[path] = {"type": "file", "mode": INSTALL_MODE, "sha256": hashlib.sha256(data).hexdigest(),
+                         "origin": "generated", "package": "ninelives-" + ic.PROGRAMS[name].rsplit("/", 1)[1]}
     # The init's config (docs/components/init.md, "The config"). The init
     # refuses to boot without it. The test variant's services follow the
     # image's own (images/test/).

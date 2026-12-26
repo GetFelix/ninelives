@@ -236,3 +236,33 @@ requirement = "S1"
 path = "/usr/lib/{triplet}/libzstd.so.1.5.7"
 origin = "libzstd1"
 requirement = "S1"
+
+# The plugins' programs (compute.toml, `programs`), built from this commit.
+# Each reads what other machines and guests send, so its libraries are pinned.
+[[executable]]
+path = "/usr/lib/ninelives/nl-net-bridge"
+origin = "ninelives-net-bridge (this commit)"
+arches = ["x86_64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6", "{ld_so}"]
+
+[[executable]]
+path = "/usr/lib/ninelives/nl-guest-dhcp"
+origin = "ninelives-guest-dhcp (this commit)"
+arches = ["x86_64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6", "{ld_so}"]
+
+[[executable]]
+path = "/usr/lib/ninelives/nl-vm-driver"
+origin = "ninelives-vm-driver (this commit)"
+arches = ["x86_64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6", "{ld_so}"]
+
+[[executable]]
+path = "/usr/lib/ninelives/nl-storage-local"
+origin = "ninelives-storage-local-driver (this commit)"
+arches = ["x86_64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6", "{ld_so}"]

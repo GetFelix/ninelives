@@ -478,25 +478,25 @@ class Checks(unittest.TestCase):
 
     def issuer_parts(self):
         sz = {p["name"]: p["size"] for p in self.parts()} | {"ninelives-people": 1 << 20}
-        return [{"name": n, "type": t, "size": sz[n]} for n, t in ci.gpt_partitions("x86_64", "issuer")]
+        return [{"name": n, "type": t, "size": sz[n]} for n, t in ci.gpt_partitions("x86_64", variant="issuer")]
 
     def test_the_issuer_image_has_nl_people_s_partition_after_the_config_partition(self):
-        names = [n for n, _ in ci.gpt_partitions("x86_64", "issuer")]
+        names = [n for n, _ in ci.gpt_partitions("x86_64", variant="issuer")]
         self.assertEqual(names[5:], ["ninelives-config", "ninelives-people", "ninelives-data"])
-        self.assertEqual(ci.check_gpt(self.issuer_parts(), self.GPT_SIZES, True, "x86_64", "issuer"), [])
+        self.assertEqual(ci.check_gpt(self.issuer_parts(), self.GPT_SIZES, True, "x86_64", variant="issuer"), [])
         # Its own type, not the config partition's.
-        types = dict(ci.gpt_partitions("x86_64", "issuer"))
+        types = dict(ci.gpt_partitions("x86_64", variant="issuer"))
         self.assertNotEqual(types["ninelives-people"], types["ninelives-config"])
         # Only the issuer image has it.
         for variant in ("production", "test", "development"):
-            self.assertNotIn("ninelives-people", [n for n, _ in ci.gpt_partitions("x86_64", variant)])
-        self.assertTrue(ci.check_gpt(self.issuer_parts(), self.GPT_SIZES, True, "x86_64", "production"))
-        self.assertTrue(ci.check_gpt(self.parts(), self.GPT_SIZES, True, "x86_64", "issuer"))
+            self.assertNotIn("ninelives-people", [n for n, _ in ci.gpt_partitions("x86_64", variant=variant)])
+        self.assertTrue(ci.check_gpt(self.issuer_parts(), self.GPT_SIZES, True, "x86_64", variant="production"))
+        self.assertTrue(ci.check_gpt(self.parts(), self.GPT_SIZES, True, "x86_64", variant="issuer"))
 
     def test_nl_people_s_partition_is_1_mib(self):
         parts = [{**p, "size": 2 << 20} if p["name"] == "ninelives-people" else p for p in self.issuer_parts()]
         self.assertTrue(any("ninelives-people" in o
-                            for o in ci.check_gpt(parts, self.GPT_SIZES, True, "x86_64", "issuer")))
+                            for o in ci.check_gpt(parts, self.GPT_SIZES, True, "x86_64", variant="issuer")))
 
     SPLASH = b"BM splash"
 

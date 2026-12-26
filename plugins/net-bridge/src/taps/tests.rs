@@ -19,9 +19,10 @@ use rustix::net::{
     SendFlags, SocketAddrUnix, SocketFlags, SocketType, connect, recvmsg, sendmsg, socket_with,
 };
 
-use super::wire::{LayoutError, Reason, Reply, Request, VmId};
+use super::wire::{LayoutError, MAX_MACHINES, MAX_MACHINES_MESSAGE, Reason, Reply, Request, VmId};
 use super::{Epochs, Peer, Service, answer, listen};
 use crate::devices::{MAX_LEARNED, Netlink};
+use crate::wg::{Key, Machine};
 
 struct TempDir(PathBuf);
 
@@ -78,6 +79,13 @@ fn in_netns(f: impl FnOnce() + Send + 'static) {
     .unwrap();
 }
 
+fn machine(n: u8) -> Machine {
+    Machine {
+        key: Key([n; 32]),
+        address: [10, 9, 0, n].into(),
+    }
+}
+
 #[test]
 fn messages_round_trip_and_hold_their_layout() {
     for r in [
@@ -87,6 +95,10 @@ fn messages_round_trip_and_hold_their_layout() {
             epoch: 3,
         },
         Request::Responder { vlan: 1 },
+        Request::Responder { vlan: u16::MAX },
+        Request::Key,
+        Request::Machines(vec![]),
+        Request::Machines(vec![machine(1), machine(2)]),
     ] {
         assert_eq!(Request::decode(&r.encode()), Ok(r));
     }
@@ -96,7 +108,9 @@ fn messages_round_trip_and_hold_their_layout() {
         },
         Reply::Closed,
         Reply::Refused(Reason::Fenced),
-        Reply::Refused(Reason::Failed),
+        Reply::Refused(Reason::Machines),
+        Reply::Public(Key([7; 32])),
+        Reply::Reached,
     ] {
         assert_eq!(Reply::decode(&r.encode()), Ok(r));
     }
@@ -116,14 +130,28 @@ fn messages_round_trip_and_hold_their_layout() {
     assert_eq!(Reply::Refused(Reason::NotYours).encode(), [4, 6]);
     for bad in [
         &[][..],
-        &[9],
+        &[7, 0],
+        &[9, 1],
+        &[11],
         &[6, 1],
         &[6, 1, 0, 0],
         &[2, 1, b'-', 0, 0, 0, 0, 0, 0, 0, 0],
     ] {
         assert!(Request::decode(bad).is_err(), "{bad:?}");
     }
-    assert_eq!(Reply::decode(&[4, 8]), Err(LayoutError("unknown refusal")));
+    let mut want = vec![9];
+    want.extend([1; 32]);
+    want.extend([10, 9, 0, 1]);
+    assert_eq!(Request::Machines(vec![machine(1)]).encode(), want);
+    let most = Request::Machines(vec![machine(1); MAX_MACHINES]).encode();
+    assert_eq!(most.len(), MAX_MACHINES_MESSAGE);
+    assert!(Request::decode(&most).is_ok());
+    let over = Request::Machines(vec![machine(1); MAX_MACHINES + 1]).encode();
+    assert_eq!(
+        Request::decode(&over),
+        Err(LayoutError("too many machines"))
+    );
+    assert_eq!(Reply::decode(&[4, 9]), Err(LayoutError("unknown refusal")));
     assert!(Reply::decode(&[3, 16, b'x']).is_err());
 }
 
@@ -300,6 +328,60 @@ fn the_responder_gets_its_tap_and_nothing_else() {
         );
         // And nothing it asked for raised a VM's fence.
         assert_eq!(epochs.held(&vm("web-1")).unwrap(), 0);
+    });
+}
+
+/// The most machines there can be, in one datagram. A tunnel needs WireGuard,
+/// so where the kernel has none each request is refused as failed.
+#[test]
+fn the_tunnel_service_sets_the_machines_and_nothing_else() {
+    in_netns(|| {
+        let dir = TempDir::new();
+        let uid = dir.uid();
+        let path = dir.0.join("taps");
+        let mut nl = Netlink::standalone(MAX_LEARNED).unwrap();
+        let mut epochs = Epochs::open(&dir.0).unwrap();
+        let mut service = Service::new(listen(&path).unwrap(), uid + 1, uid + 2).with_tunnel(uid);
+        let client = Client::connect(&path);
+        let mut ask = |request: &Request| {
+            client.send(&request.encode());
+            for _ in 0..2 {
+                let wait = Some(Duration::from_millis(200));
+                service.turn(&mut nl, &mut epochs, wait).unwrap();
+            }
+            client.recv().unwrap().0
+        };
+        assert_eq!(
+            ask(&tap("web-1", 5000, 1, 1)),
+            Reply::Refused(Reason::NotYours)
+        );
+        let responder = Request::Responder { vlan: 5000 };
+        assert_eq!(ask(&responder), Reply::Refused(Reason::NotYours));
+        match ask(&Request::Key) {
+            Reply::Public(key) => assert_ne!(key, Key([0; 32])),
+            other => {
+                assert!(std::env::var_os("NL_NETNS_REQUIRED").is_none(), "{other:?}");
+                assert_eq!(other, Reply::Refused(Reason::Failed));
+                return;
+            }
+        }
+        let most: Vec<Machine> = (0..1024u16)
+            .map(|n| {
+                let [hi, lo] = n.to_be_bytes();
+                let mut key = [7; 32];
+                key[..2].copy_from_slice(&[hi, lo]);
+                Machine {
+                    key: Key(key),
+                    address: [10, 10, hi, lo].into(),
+                }
+            })
+            .collect();
+        assert_eq!(ask(&Request::Machines(most.clone())), Reply::Reached);
+        let twice = vec![most[1], most[1]];
+        assert_eq!(
+            ask(&Request::Machines(twice)),
+            Reply::Refused(Reason::Machines)
+        );
     });
 }
 

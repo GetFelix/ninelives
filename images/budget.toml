@@ -16,6 +16,14 @@ uki = 7018971
 esp_files = 7018971
 raw = 782681702
 
+# The compute profile's kernel (KVM, bridges, XFS) makes a larger UKI: the
+# first compute build's, 6861312 bytes on x86_64, plus 20%. A kernel update
+# grows both images' UKIs alike; it raises these and the base limits in the
+# same reviewed change, as for any limit.
+[x86_64.compute]
+uki = 8233574
+esp_files = 8233574
+
 # The first aarch64 build's sizes (erofs 40906752, UKI and ESP files 10970624,
 # raw 490754048) plus 20 percent. The UKI is larger than x86_64's because the
 # arm64 kernel image is not compressed.

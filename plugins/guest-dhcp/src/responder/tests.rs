@@ -61,6 +61,21 @@ fn ip_dst(f: &[u8]) -> Ipv4Addr {
     Ipv4Addr::new(f[30], f[31], f[32], f[33])
 }
 
+/// For a guest whose network card can't say it.
+#[test]
+fn a_lease_on_a_tunnel_says_how_much_fits() {
+    let d = request(WEB, WEB, Kind::Discover, 7, Ipv4Addr::UNSPECIFIED, &[]);
+    let f = responder().answer(&d).unwrap().unwrap();
+    assert_eq!(option(&f, 26), None);
+    let f = responder()
+        .with_mtu(Some(1370))
+        .answer(&d)
+        .unwrap()
+        .unwrap();
+    assert_eq!(option(&f, 26).unwrap(), 1370u16.to_be_bytes());
+    assert!(checksums_hold(&f));
+}
+
 #[test]
 fn a_discover_gets_its_lease_offered_to_its_mac() {
     let r = responder();

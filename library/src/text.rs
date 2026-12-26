@@ -88,6 +88,11 @@ pub(crate) fn is_pointer(text: &str) -> bool {
     text.starts_with('/') && escapes && !text.chars().any(char::is_control)
 }
 
+/// `bytes` as lower case hex digits.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

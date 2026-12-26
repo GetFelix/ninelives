@@ -24,6 +24,11 @@
 # (init-build.sh build --issuer). Every variant's build phase needs --join
 # DIR, the directory with nl-join, nl-tpm, nl-renew and nl-form
 # (init-build.sh build --join) and nl-network (init-build.sh build --network).
+# NL_PROFILE picks the deployment profile, base (if unset) or one in
+# images/profiles/ (docs/plugins.md, "Deployment profiles"); --kernel must
+# then be the kernel built with the profile's kernel profile. A profile with
+# volumes gets the volumes partition's templates, made here on a tmpfs of
+# its own (scripts/volumes_templates.py).
 # COMMIT and SOURCE_DATE_EPOCH come from the environment (the container has no git).
 # NL_FAKETIME_DAYS=N runs the build phase N days ahead of the real clock.
 # NL_BUILD_UID=N is the unprivileged user's id (default 1000).
@@ -39,6 +44,9 @@ export PYTHONDONTWRITEBYTECODE=1
 kernel_dir="" init_bin="" out="" work=/work felixd_args=() issuer_args=() join_args=()
 variant=${NL_VARIANT:-production}
 [[ $variant == production || $variant == test || $variant == development || $variant == issuer ]] || { echo "NL_VARIANT must be production, test, development or issuer, not $variant" >&2; exit 2; }
+profile=${NL_PROFILE:-base}
+[[ $profile =~ ^[a-z][a-z0-9-]{0,30}$ ]] || { echo "NL_PROFILE must be a profile's name, not $profile" >&2; exit 2; }
+export NL_PROFILE=$profile
 while [[ $# -gt 0 ]]; do
   case $1 in
     --kernel) kernel_dir=$2; shift 2 ;;
@@ -106,6 +114,10 @@ Components: main
 Architectures: $deb_arch
 Signed-By: $keyring
 SRC
+}
+
+profile_key() { # profile_key KEY: one setting of NL_PROFILE's profile; needs python3
+  python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import image_common as ic; print(ic.target_profile()[sys.argv[2]])' "$repo/scripts" "$1"
 }
 
 load_pins() { # needs python3, so after the bootstrap
@@ -206,6 +218,7 @@ if python3 -I -c 'import socket,sys; socket.create_connection(("1.1.1.1", 53), t
   exit 1
 fi
 load_pins
+profile_key profile >/dev/null
 # The outputs are read by whoever copies them out, a user other than this one
 # (veritysetup writes its hash tree 0600).
 trap 'chmod -R a+rX "$out"' EXIT
@@ -268,10 +281,31 @@ PYTHONPATH=$mkosi_dir python3 -B -m mkosi \
   build
 root=$work/mkosi-out/ninelives
 
-python3 -I "$repo/scripts/image_stage.py" --root "$root" --store "$store" --init "$init_bin" \
-  --commit "$COMMIT" --source-date-epoch "$SOURCE_DATE_EPOCH" --meta "$meta" --variant "$variant" "${felixd_args[@]}" "${issuer_args[@]}" "${join_args[@]}"
+# The volumes partition's templates (docs/components/volumes-partition.md):
+# mkfs.xfs on a sparse file, which has to be on a tmpfs, mounted in a mount
+# namespace of this step's own, as its root (mount needs that). The UUID
+# comes from the target's disk seed.
+volumes_args=()
+if [[ $(profile_key volumes) == True ]]; then
+  templates=$work/volumes-templates
+  rm -rf "$templates" "$work/volumes-tmpfs"
+  mkdir -p "$work/volumes-tmpfs"
+  vol_uuid=$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import image_assemble as a, image_common as ic
+t = ic.load_toml(ic.target_path()); print(a.derived_uuid(t["disk_seed"], t["architecture"], "volumes"))' "$repo/scripts")
+  # shellcheck disable=SC2016 # the inner shell expands it
+  unshare --user --map-root-user --mount -- sh -c 'mount -t tmpfs -o size=1g,mode=0700 tmpfs "$1" && shift && exec "$@"' \
+    volumes "$work/volumes-tmpfs" python3 -I "$repo/scripts/volumes_templates.py" --out "$templates" --work "$work/volumes-tmpfs" \
+    --source-date-epoch "$SOURCE_DATE_EPOCH" --uuid "$vol_uuid"
+  rmdir "$work/volumes-tmpfs"
+  volumes_args=(--volumes-templates "$templates")
+fi
 
+python3 -I "$repo/scripts/image_stage.py" --root "$root" --store "$store" --init "$init_bin" \
+  --commit "$COMMIT" --source-date-epoch "$SOURCE_DATE_EPOCH" --meta "$meta" --variant "$variant" "${felixd_args[@]}" "${issuer_args[@]}" "${join_args[@]}" "${volumes_args[@]}"
+
+# The base image's name is as it always was; a profile's carries it.
 name=ninelives-dev-${COMMIT:0:12}-$variant-$NL_ARCH
+[[ $profile == base ]] || name=ninelives-dev-${COMMIT:0:12}-$profile-$variant-$NL_ARCH
 kernel_version=$(toml "$repo/kernel/VERSION" version)
 python3 -I "$repo/scripts/image_assemble.py" --root "$root" --kernel "$kernel_dir/$(toml "$repo/images/qemu-$NL_ARCH/target.toml" kernel_file)" --kernel-version "$kernel_version" \
   --commit "$COMMIT" --source-date-epoch "$SOURCE_DATE_EPOCH" --out "$out" --name "$name" --variant "$variant"

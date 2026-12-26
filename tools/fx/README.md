@@ -94,8 +94,9 @@ fx library start getfelix/threshold-alert --as boiler --set above=80 --set for=3
 ```
 
 list the [workload library](../../docs/workload-library.md), ready-made
-workloads that need settings and no code; show what one reads and the
-settings it takes; and start one as the new app `boiler`. `--in in=readings`
+workloads that need settings and no code, as the cluster keeps it, or as fx was
+built with it when no cluster is given or it keeps none; show what one reads and
+the settings it takes; and start one as the new app `boiler`. `--in in=readings`
 would read stream `readings`; without it the app gets a new stream, which
 `start` prints, since records go there. An operator has to grant whoever sends
 them publish on it. `start` first checks that the cluster can run the entry,

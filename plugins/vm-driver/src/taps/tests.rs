@@ -159,7 +159,7 @@ async fn a_fenced_refusal_is_fenced_and_others_are_errors() {
         Request::Tap { nic: 0, .. } => opened(),
         Request::Tap { .. } => Reply::Refused(Reason::Fenced),
         Request::Close { .. } => Reply::Refused(Reason::Fenced),
-        Request::Responder { .. } => Reply::Refused(Reason::NotYours),
+        _ => Reply::Refused(Reason::NotYours),
     });
     let e = nb.open(&spec(2), 3).await.unwrap_err();
     assert!(
@@ -187,4 +187,17 @@ async fn no_nics_no_requests_and_no_helper_is_an_error() {
     let nb = NetBridge::new(dir.0.join("nothing-here"));
     assert!(nb.open(&spec(0), 1).await.unwrap().is_empty());
     assert!(nb.open(&spec(1), 1).await.is_err());
+}
+
+/// What the network card tells the guest is what the tunnel takes.
+#[test]
+fn both_sides_say_the_same_of_a_tunnel() {
+    let nic = |vlan| nl_vm_qemu::Nic {
+        mac: nl_vm_qemu::Mac::new([2, 0x4e, 0, 0, 0, 1]).unwrap(),
+        vlan,
+    };
+    for number in [1, 4094, 4096, u16::MAX] {
+        let network = nl_net_bridge::names::Network::new(number).unwrap();
+        assert_eq!(nic(number).mtu(), network.mtu(), "{number}");
+    }
 }

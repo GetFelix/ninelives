@@ -296,6 +296,7 @@ virtio devices needs:
 | `SCHED_CORE` (and `SCHED_SMT` on aarch64) | The VM driver gives each VM's vCPU threads a core scheduling cookie (`prctl(PR_SCHED_CORE)`), so two tenants never share a core's SMT threads at once. Turning SMT off on machines with more than one tenant was the other answer; it costs every machine its second thread whether or not it shares |
 | `MITIGATION_VMSCAPE` (x86_64), `ARM64_ERRATUM_834220` (aarch64) | The VMSCAPE mitigation and the Cortex-A57 KVM erratum, which only a KVM host builds |
 | `XFS_FS` | The volumes partition ([0033](../decisions/0033-vm-volumes-on-xfs.md), [volumes-partition.md](volumes-partition.md)): a snapshot, a copy or a volume from an image is a clone of an open file, which needs no capability. Without its v4 format, case-folding, quotas, ACLs, realtime device, online repair and debugging. `EXPORTFS` comes with it |
+| `AIO` | A VM's disks are opened with `O_DIRECT` and served with native AIO ([0021](../decisions/0021-vm-disks-are-files.md)). Without it QEMU falls back to a pool of threads, and says so only in its output. QEMU's is the one seccomp profile that allows the `io_*` calls |
 
 | Off | Why |
 |---|---|

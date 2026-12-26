@@ -195,6 +195,10 @@ impl Controller {
             Some("ninelives:network/change@1") => {
                 body::change(&decision.body).map(NetworkRequest::Change)
             }
+            // Only as a part of an app's copy, which admission asks for.
+            Some("ninelives:network/copy@1") => {
+                body::copy(&decision.body).map(|(of, copy)| NetworkRequest::Copy { of, copy })
+            }
             Some("ninelives:network/delete@1") => Ok(NetworkRequest::Delete),
             _ => return Ok(Vec::new()),
         };
@@ -332,6 +336,7 @@ impl Controller {
                     released.push(key.clone());
                     (key, None)
                 }
+                Outcome::Vacant { vm, nic } => (lease_key(&vm, nic), None),
             };
             // What a NIC gets in the step that takes its old lease is all that
             // the view needs.
@@ -472,7 +477,7 @@ impl fmt::Display for NetworkRefusal {
                 Ok(())
             }
             Self::LanTaken { network } => write!(f, "the cluster has a LAN already, {network}"),
-            Self::InUse { vm, nic } => write!(f, "card {nic} of {vm} has an address on it"),
+            Self::InUse { vm, nic } => write!(f, "card {nic} of {vm} is on it"),
             Self::NoNetwork => f.write_str("no such network"),
             Self::HasVlan => f.write_str(
                 "it has a VLAN now, and goes through the tunnel again only if it is deleted and made anew",

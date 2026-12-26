@@ -405,8 +405,9 @@ pub(crate) struct Service {
     /// mounted (volumes-partition.md).
     pub(crate) volumes_dir: bool,
     /// `groups = [N, ...]`: supplementary groups the service runs with, at
-    /// most [`crate::privilege::MAX_GROUPS`], so it can enter another
-    /// service's `run_dir` (init.md, "The config").
+    /// most [`crate::privilege::MAX_GROUPS`], each the group of another
+    /// service's `run_dir`, so it can enter that directory (init.md, "The
+    /// config").
     pub(crate) groups: Vec<u32>,
 }
 
@@ -1510,9 +1511,19 @@ fn check_service(c: &Config, s: &Service, p: &mut Problems) {
                 format!("`groups` has {g} twice, or the service's own gid"),
             );
         }
-        // Another service's own group: the one it lets in to its directory.
-        if !c.services.iter().any(|o| o.gid == *g) {
-            p.add(at, format!("`groups` has {g}, which is no service's gid"));
+        // The group another service gives its `run_dir`: groups are for
+        // entering such a directory, and for nothing else, so a service
+        // never runs in a group a device or another service's files are
+        // given to.
+        if !c
+            .services
+            .iter()
+            .any(|o| o.name != s.name && o.run_dir.is_some_and(|d| d.gid == *g))
+        {
+            p.add(
+                at,
+                format!("`groups` has {g}, which no other service's `run_dir` has"),
+            );
         }
     }
     if let Some(dir) = s.run_dir {

@@ -1,4 +1,5 @@
-//! From a host name to a certificate, by RFC 8555 with HTTP-01.
+//! From a host name to a certificate, by RFC 8555 with HTTP-01, or DNS-01 for
+//! a host the internet can't reach.
 
 use std::time::Duration;
 
@@ -6,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::authority::{Answer, is_base64url};
 use super::key::{Key, base64url};
-use super::{Error, chain, shown};
+use super::{Error, chain, dns, shown};
 use crate::host;
 
 /// What an order does to the world outside this module.
@@ -18,6 +19,18 @@ pub trait World {
     fn publish(&mut self, token: &str, answer: &str) -> Result<(), Error>;
     /// Takes it back. It isn't secret, so failing to costs nothing.
     fn withdraw(&mut self, token: &str);
+    /// Has the TXT record `name` hold `value` ([`super::dns`]), and comes back
+    /// once resolvers find it. A machine that can't has no DNS-01.
+    fn publish_record(&mut self, name: &str, value: &str) -> Result<(), Error> {
+        let _ = (name, value);
+        Err(Error::Machine(
+            "this machine sets no DNS records".to_owned(),
+        ))
+    }
+    /// Takes the record back. It isn't secret either.
+    fn withdraw_record(&mut self, name: &str) {
+        let _ = name;
+    }
     fn wait(&mut self, time: Duration);
     /// Seconds since the Unix epoch.
     fn now(&self) -> u64;
@@ -30,6 +43,25 @@ pub struct Choice {
     /// The address of the terms that a person agreed to. If the authority names
     /// others, nothing is asked of it until someone has.
     pub terms: Option<String>,
+}
+
+/// How a name is shown to be ours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Proof {
+    /// A file on port 80 of every edge machine (8.3).
+    #[default]
+    File,
+    /// A TXT record, for a host the internet can't reach (8.4).
+    Record,
+}
+
+impl Proof {
+    fn challenge(self) -> &'static str {
+        match self {
+            Proof::File => "http-01",
+            Proof::Record => "dns-01",
+        }
+    }
 }
 
 /// How long an order may wait for the authority in all.
@@ -48,6 +80,18 @@ pub fn obtain<W: World>(
     account: &Key,
     host: &str,
     key: &Key,
+) -> Result<Vec<Vec<u8>>, Error> {
+    obtain_by(world, choice, account, host, key, Proof::File)
+}
+
+/// [`obtain`], showing the name by `proof`.
+pub fn obtain_by<W: World>(
+    world: &mut W,
+    choice: &Choice,
+    account: &Key,
+    host: &str,
+    key: &Key,
+    proof: Proof,
 ) -> Result<Vec<Vec<u8>>, Error> {
     if !host::valid(host) {
         return Err(Error::Answer("no certificate can be for this name"));
@@ -69,6 +113,7 @@ pub fn obtain<W: World>(
         account: None,
         nonce: None,
         patience: PATIENCE,
+        proof,
     };
 
     // The same request finds the account if there is one (7.3.1).
@@ -124,6 +169,7 @@ struct Talk<'a, W> {
     nonce: Option<String>,
     /// Seconds left to wait.
     patience: u64,
+    proof: Proof,
 }
 
 impl<W: World> Talk<'_, W> {
@@ -173,23 +219,39 @@ impl<W: World> Talk<'_, W> {
             return Err(Error::Answer("a question about another name"));
         }
         let challenges = asked.get("challenges").and_then(Value::as_array);
+        let wanted = self.proof.challenge();
         let challenge = challenges
             .and_then(|all| {
                 all.iter()
-                    .find(|c| c.get("type").and_then(Value::as_str) == Some("http-01"))
+                    .find(|c| c.get("type").and_then(Value::as_str) == Some(wanted))
             })
-            .ok_or(Error::Answer("this name can't be shown over port 80"))?;
+            .ok_or(Error::Answer(match self.proof {
+                Proof::File => "this name can't be shown over port 80",
+                Proof::Record => "this name can't be shown by a DNS record",
+            }))?;
         let token = text(challenge, "token")?;
         // It becomes part of a path and of a record.
         if !(16..=256).contains(&token.len()) || !is_base64url(&token) {
             return Err(Error::Answer("a token isn't one"));
         }
         let challenge = text(challenge, "url")?;
-        self.world
-            .publish(&token, &self.key.authorization(&token))?;
-        let done = self.answered(&challenge, url);
-        self.world.withdraw(&token);
-        done
+        let authorization = self.key.authorization(&token);
+        match self.proof {
+            Proof::File => {
+                self.world.publish(&token, &authorization)?;
+                let done = self.answered(&challenge, url);
+                self.world.withdraw(&token);
+                done
+            }
+            Proof::Record => {
+                let name = dns::name(host);
+                self.world
+                    .publish_record(&name, &dns::value(&authorization))?;
+                let done = self.answered(&challenge, url);
+                self.world.withdraw_record(&name);
+                done
+            }
+        }
     }
 
     fn answered(&mut self, challenge: &str, authorization: &str) -> Result<(), Error> {

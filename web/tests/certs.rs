@@ -16,9 +16,10 @@ use std::time::Duration;
 use nl_web::certs::Error;
 use nl_web::certs::authority::Answer;
 use nl_web::certs::chain;
+use nl_web::certs::dns;
 use nl_web::certs::kept::{Certificate, Kept};
 use nl_web::certs::key::Key;
-use nl_web::certs::order::{Choice, World, obtain};
+use nl_web::certs::order::{Choice, Proof, World, obtain, obtain_by};
 use serde_json::{Value, json};
 
 const HOST: &str = "desk.nl.example";
@@ -37,6 +38,9 @@ struct Fake {
     asked: Vec<(String, Value)>,
     published: Vec<String>,
     live: Vec<String>,
+    /// DNS-01's records: each one set, and those still there.
+    records: Vec<(String, String)>,
+    live_records: Vec<String>,
     waited: u64,
 }
 
@@ -79,6 +83,14 @@ impl World for Fake {
     }
     fn withdraw(&mut self, token: &str) {
         self.live.retain(|t| t != token);
+    }
+    fn publish_record(&mut self, name: &str, value: &str) -> Result<(), Error> {
+        self.records.push((name.to_owned(), value.to_owned()));
+        self.live_records.push(name.to_owned());
+        Ok(())
+    }
+    fn withdraw_record(&mut self, name: &str) {
+        self.live_records.retain(|n| n != name);
     }
     fn wait(&mut self, time: Duration) {
         self.waited += time.as_secs();
@@ -187,6 +199,89 @@ fn it_asks_in_order_and_checks_what_it_gets() {
     assert!(fake.published[0].starts_with(&format!("{TOKEN}.")));
     // 2 s after each question, and what it asked for.
     assert_eq!(fake.waited, 2 + 2 + 7 + 2);
+}
+
+/// DNS-01, for a host the internet can't reach: the record holds the
+/// SHA-256 of the answer, the record's challenge is the one answered, and
+/// the record is taken back.
+#[test]
+fn a_name_can_be_shown_by_a_dns_record() {
+    let mut fake = Fake {
+        answers: begun()
+            .into_iter()
+            .chain([
+                ("/authz", answer(200, question("pending"))),
+                ("/no", answer(200, json!({"status": "processing"}))),
+                ("/authz", answer(200, question("valid"))),
+                ("/order/9", answer(200, order("invalid"))),
+            ])
+            .collect(),
+        ..Fake::default()
+    };
+    let choice = Choice {
+        directory: "https://ca.example/dir".into(),
+        terms: Some("https://ca.example/terms-2".into()),
+    };
+    let (account, key) = (Key::make().expect("a key"), Key::make().expect("a key"));
+    let result = obtain_by(&mut fake, &choice, &account, HOST, &key, Proof::Record);
+    assert!(matches!(result, Err(Error::Refused { .. })), "{result:?}");
+    assert_eq!(fake.answers.len(), 0, "every answer was asked for");
+    let value = dns::value(&account.authorization(TOKEN));
+    assert_eq!(
+        fake.records,
+        [(format!("_acme-challenge.{HOST}"), value.clone())]
+    );
+    assert_eq!(value.len(), 43);
+    assert!(fake.live_records.is_empty(), "no record stays");
+    assert!(fake.published.is_empty(), "nothing on port 80");
+
+    // A machine that sets no records has no DNS-01, and an authority that
+    // offers no DNS-01 can't be shown one.
+    struct Plain(Fake);
+    impl World for Plain {
+        fn send(&mut self, m: &str, u: &str, b: Option<&str>) -> Result<Answer, Error> {
+            self.0.send(m, u, b)
+        }
+        fn publish(&mut self, t: &str, a: &str) -> Result<(), Error> {
+            self.0.publish(t, a)
+        }
+        fn withdraw(&mut self, t: &str) {
+            self.0.withdraw(t);
+        }
+        fn wait(&mut self, time: Duration) {
+            self.0.wait(time);
+        }
+        fn now(&self) -> u64 {
+            NOW
+        }
+    }
+    let mut plain = Plain(Fake {
+        answers: begun()
+            .into_iter()
+            .chain([("/authz", answer(200, question("pending")))])
+            .collect(),
+        ..Fake::default()
+    });
+    let refused = obtain_by(&mut plain, &choice, &account, HOST, &key, Proof::Record);
+    assert_eq!(
+        refused,
+        Err(Error::Machine("this machine sets no DNS records".into()))
+    );
+    let mut only_files = question("pending");
+    only_files["challenges"] =
+        json!([{"type": "http-01", "url": "https://ca.example/chall", "token": TOKEN}]);
+    let mut fake = Fake {
+        answers: begun()
+            .into_iter()
+            .chain([("/authz", answer(200, only_files))])
+            .collect(),
+        ..Fake::default()
+    };
+    let refused = obtain_by(&mut fake, &choice, &account, HOST, &key, Proof::Record);
+    assert_eq!(
+        refused,
+        Err(Error::Answer("this name can't be shown by a DNS record"))
+    );
 }
 
 #[test]

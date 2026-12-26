@@ -1,17 +1,21 @@
 //! `nl-web-certs`: a certificate for each open address, from an authority that
-//! speaks ACME (RFC 8555), over HTTP-01.
+//! speaks ACME (RFC 8555), over HTTP-01, or DNS-01 for a host the internet
+//! can't reach.
 //!
 //! - [`key`]: the keys, which never leave the machine, and what is signed with
 //!   them.
 //! - [`authority`]: one request to the authority over HTTPS.
 //! - [`order`]: from a host name to a certificate.
 //! - [`chain`]: what the authority sent, checked before anything uses it.
+//! - [`dns`]: DNS-01's record, and which records the DNS provider's workload
+//!   may set.
 //! - [`kept`]: keys and certificates on the machine's disk.
 //! - [`plan`]: which name is due, and when to try again.
 //! - [`port80`]: what port 80 answers.
 
 pub mod authority;
 pub mod chain;
+pub mod dns;
 pub mod kept;
 pub mod key;
 pub mod order;

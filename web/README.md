@@ -8,7 +8,8 @@ The web gateway ([web-gateway.md](../docs/components/web-gateway.md), [#548](htt
 | `files::answer(site, method, target, if_none_match)` | A browser's request to a file: status, headers, body |
 | `live::View`, `live::Follower` | A program's view, and each page that follows it as server-sent events |
 | `headers` | What every answer carries |
-| `certs::order::obtain` | A checked certificate for a host name, from an authority that speaks ACME, over HTTP-01 |
+| `certs::order::obtain` | A checked certificate for a host name, from an authority that speaks ACME, over HTTP-01; `obtain_by` with `Proof::Record` shows the name by DNS-01 instead |
+| `certs::dns` | DNS-01's record, which observed records the DNS provider's workload may act on (`read`), and what it sends Cloudflare (`cloudflare`) |
 | `certs::kept` | Keys and certificates on disk |
 | `certs::plan` | Which name is due, and when a failure is tried again |
 | `certs::port80` | What port 80 answers |

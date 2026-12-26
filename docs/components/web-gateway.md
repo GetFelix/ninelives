@@ -261,7 +261,11 @@ gets certificates by ACME.
 - **DNS-01**, for a host that the internet can't reach: the machine writes the
   record it needs as an observed record, and a small workload for the DNS
   provider sets it by a web call. It is what makes a certificate possible for a
-  name inside a home.
+  name inside a home. Any machine may write observed records, so the workload
+  sets nothing but `_acme-challenge.<host>` for an open address, holding a
+  challenge's 43 characters, and deletes it once withdrawn. The provider's token
+  is felixd-http's credential for the provider's address, so it is never on the
+  log. Cloudflare is the first provider.
 - It asks again when a third of the life is left, at a time chosen at random in
   that day, and orders at most 5 an hour. A name that fails is tried again after 10
   minutes, then after twice as long each time, up to a day. It uses the authority's test service
@@ -363,7 +367,8 @@ says so before it is sent.
 5. The `edge` profile and image.
 6. Sign-in, after #338.
 7. `pages`, after sign-in.
-8. DNS-01, after web calls.
+8. DNS-01, after web calls: the order and the record's checks first
+   (`certs::dns`), then the provider's workload, on requests with answers.
 
 ## Open questions
 

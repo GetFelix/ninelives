@@ -188,6 +188,11 @@ fn a_scheduled_vm_is_backed_up_on_its_machine_and_recorded() {
     assert_eq!(go["state"], "go");
 
     let out = log.report(T0 + 60_000, "h1", &step, 1, "backed_up");
+    // The step is forgotten, and so is its go.
+    assert_eq!(
+        find(&out, To::Out, &format!("step/{step}")).unwrap().value,
+        None
+    );
     let rec = json_of(find(&out, To::Out, &format!("backup/web/{step}")).unwrap());
     assert_eq!(rec["time"], (T0 + 2000) / 1000);
     let gone = find(&out, To::Desired, &format!("vm-backup.step.{step}")).unwrap();
@@ -254,8 +259,8 @@ fn only_the_machines_own_driver_speaks_for_it_and_its_steps() {
 
     log.driver(T0, "h1");
     log.driver(T0, "h2");
-    log.decision(T0, body::NOW, "web", json!({}));
-    let out = log.placed(T0, "web", Some("h1"));
+    log.placed(T0, "web", Some("h1"));
+    let out = log.decision(T0, body::NOW, "web", json!({}));
     let step = asked(&out);
     // h2's driver can't report h1's step, and its event says nothing.
     let out = log.report(T0 + 1000, "h2", &step, 1, "started");
@@ -281,17 +286,17 @@ fn only_the_machines_own_driver_speaks_for_it_and_its_steps() {
 fn a_start_after_the_step_was_given_up_is_refused() {
     let mut log = Log::new();
     log.driver(T0, "h1");
+    let out = log.placed(T0, "web", Some("h1"));
+    assert!(out.is_empty());
     let out = log.decision(T0, body::NOW, "web", json!({}));
     assert_eq!(
         json_of(find(&out, To::Answers, &log.offset.to_string()).unwrap())["outcome"],
         "asked"
     );
-    let out = log.placed(T0, "web", Some("h1"));
     let step = asked(&out);
     // Never started within the 24 hours: given up, and off the machine's list.
     let out = log.driver(T0 + 25 * HOUR, "h1");
-    let state = json_of(find(&out, To::Out, &format!("step/{step}")).unwrap());
-    assert_eq!(state["state"], "given_up");
+    assert!(find(&out, To::Out, &format!("step/{step}")).is_none());
     assert_eq!(
         find(&out, To::Desired, "vm-backup.host.h1").unwrap().value,
         None
@@ -367,4 +372,70 @@ fn settings_need_the_issuer_and_nothing_else() {
         Settings::read([("issuer", "x")]).unwrap().issuer,
         "x".to_owned()
     );
+}
+
+fn outcome(log: &mut Log, kind: &str, vm: &str, body: Value) -> String {
+    let out = log.decision(T0, kind, vm, body);
+    let answer = json_of(find(&out, To::Answers, &log.offset.to_string()).unwrap());
+    answer["outcome"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn every_request_is_answered_and_none_can_grow_the_state_for_ever() {
+    let mut log = Log::new();
+    log.driver(T0, "h1");
+    // No VM of that name, a body that doesn't read, a name that isn't one.
+    assert_eq!(outcome(&mut log, body::NOW, "ghost", json!({})), "no_vm");
+    assert_eq!(
+        outcome(&mut log, body::NOW, "web", json!({"x": 1})),
+        "invalid"
+    );
+    let bad = json!({"every_s": 60, "keep": {"last": 1}});
+    assert_eq!(outcome(&mut log, body::SCHEDULE, "web", bad), "invalid");
+    assert_eq!(outcome(&mut log, body::SCHEDULE, "Web", daily()), "invalid");
+    // Schedules stop at MAX_SCHEDULES; changing or taking one away still goes.
+    for n in 0..MAX_SCHEDULES {
+        assert_eq!(
+            outcome(&mut log, body::SCHEDULE, &format!("vm{n}"), daily()),
+            "scheduled"
+        );
+    }
+    assert_eq!(
+        outcome(&mut log, body::SCHEDULE, "one-more", daily()),
+        "too_many"
+    );
+    assert_eq!(
+        outcome(&mut log, body::SCHEDULE, "vm7", daily()),
+        "scheduled"
+    );
+    let off = json!({"off": true});
+    assert_eq!(outcome(&mut log, body::SCHEDULE, "vm7", off), "unscheduled");
+    assert_eq!(
+        outcome(&mut log, body::SCHEDULE, "one-more", daily()),
+        "scheduled"
+    );
+}
+
+#[test]
+fn one_record_asks_for_at_most_a_hundred_steps() {
+    let mut log = Log::new();
+    log.driver(T0, "h1");
+    for n in 0..150 {
+        let vm = format!("vm{n}");
+        log.placed(T0, &vm, Some("h1"));
+        let out = log.decision(T0, body::SCHEDULE, &vm, daily());
+        let step = asked(&out);
+        log.report(T0 + 1000, "h1", &step, 1, "started");
+        log.report(T0 + 2000, "h1", &step, 1, "backed_up");
+    }
+    // A day later all 150 are due at once.
+    let steps = |out: &[Written]| {
+        out.iter()
+            .filter(|w| w.key.starts_with("vm-backup.step.") && w.value.is_some())
+            .count()
+    };
+    let out = log.driver(T0 + 25 * HOUR, "h1");
+    assert_eq!(steps(&out), 100);
+    let out = log.driver(T0 + 25 * HOUR + 1000, "h1");
+    assert_eq!(steps(&out), 50);
 }

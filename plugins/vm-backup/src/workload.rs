@@ -17,14 +17,14 @@
 //! |---|---|---|
 //! | `desired` | `vm-backup.host.<host>` | `{"format": 1, "steps": [...]}`, the steps that machine's driver runs |
 //! | `desired` | `vm-backup.step.<step>` | `{"format": 1, "host", "what", "deadline_s"}` |
-//! | `out` | `step/<step>` | `{"format": 1, "state": "go" \| "refused" \| "given_up"}` |
+//! | `out` | `step/<step>` | `{"format": 1, "state": "go" \| "refused"}`, taken out once the step is forgotten |
 //! | `out` | `backup/<vm>/<backup>` | `{"format": 1, "vm", "backup", "time"}`; gone once pruned |
 //! | `out` | `schedule/<vm>` | `{"format": 1, "every_s", "keep"}`; gone once taken away |
-//! | `answers` | the request's offset | `{"format": 1, "request", "vm", "outcome"}` |
+//! | `answers` | the request's offset | `{"format": 1, "request", "vm", "outcome"}`: `scheduled`, `unscheduled`, `asked`, `no_vm`, `too_many` or `invalid` |
 //!
 //! A step's driver reports `started` and waits for `step/<step>` to say
-//! `go` before it sends anything to the bucket: a report that comes after
-//! the step was given up gets `refused`, and the step does nothing
+//! `go` before it sends anything to the bucket. No `go`, a `refused`, or the
+//! step off its machine's list means that it does not begin
 //! (vm-backup.md, "Retention and collection").
 //!
 //! [`controller`]: crate::controller
@@ -52,6 +52,9 @@ pub const PLUGIN: &str = "vm-backup";
 
 /// The longest record read.
 pub const MAX_RECORD: usize = 64 * 1024;
+/// The most VMs with a schedule: past it a new one is answered `too_many`,
+/// so nobody can grow the state past what a snapshot holds.
+pub const MAX_SCHEDULES: usize = 8192;
 /// The format of the events this build reads.
 const EVENT_FORMAT: u32 = 1;
 
@@ -137,6 +140,8 @@ pub struct Workload {
     listed: BTreeMap<String, BTreeSet<String>>,
     /// Each machine's driver, by the principal it said its machine with.
     drivers: BTreeMap<String, String>,
+    /// The steps with a `step/<step>` record.
+    stated: BTreeSet<String>,
 }
 
 #[derive(Deserialize)]
@@ -209,7 +214,7 @@ impl Workload {
             return Err(NotTaken::Unreadable("it is over 64 KiB"));
         }
         let (input, also) = match read.stream {
-            DECISIONS => decided(read)?,
+            DECISIONS => self.decided(read)?,
             PLACEMENT => (placed(read)?, Also::Nothing),
             OBSERVED => self.observed(settings, read)?,
             stream => return Err(NotTaken::Input(stream.to_owned())),
@@ -261,6 +266,7 @@ impl Workload {
             Also::Started(step) => {
                 if !refused.contains(step.as_str()) && self.controller.is_live(&step) {
                     written.push(step_state(&step, "go"));
+                    self.stated.insert(step);
                 }
             }
         }
@@ -288,8 +294,12 @@ impl Workload {
                 });
                 self.steps.insert(step, host);
             }
-            Output::Refuse { step } => written.push(step_state(&step, "refused")),
-            Output::GaveUp { step } => written.push(step_state(&step, "given_up")),
+            Output::Refuse { step } => {
+                written.push(step_state(&step, "refused"));
+                self.stated.insert(step);
+            }
+            // It leaves its machine's list in this step, which says enough.
+            Output::GaveUp { .. } => {}
             Output::Recorded { vm, backup, time } => written.push(Written {
                 to: To::Out,
                 key: format!("backup/{vm}/{backup}"),
@@ -313,7 +323,26 @@ impl Workload {
     /// forgotten.
     fn list(&mut self, written: &mut Vec<Written>) {
         let controller = &self.controller;
-        self.steps.retain(|step, _| controller.knows(step));
+        let mut forgotten = Vec::new();
+        self.steps.retain(|step, _| {
+            let keep = controller.knows(step);
+            if !keep {
+                forgotten.push(step.clone());
+            }
+            keep
+        });
+        // Nothing of a forgotten step stays in the view that every restart
+        // reads.
+        for step in forgotten {
+            if !self.stated.remove(&step) {
+                continue;
+            }
+            written.push(Written {
+                to: To::Out,
+                key: format!("step/{step}"),
+                value: None,
+            });
+        }
         let steps = &self.steps;
         self.epochs.retain(|step, _| steps.contains_key(step));
         let mut now: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -419,48 +448,63 @@ impl Workload {
 
 const ANOTHER: &str = "it isn't from that machine's driver";
 
-/// A decision of admission's. Only a granted request about backups is for
-/// this controller; any other is the log's time.
-fn decided(read: Read) -> Result<(Input, Also), NotTaken> {
-    let decision: Decision = serde_json::from_slice(read.payload)
-        .ok()
-        .filter(|d: &Decision| d.format == 1)
-        .ok_or(NotTaken::Unreadable("it isn't a decision"))?;
-    let kind = decision.kind.as_deref().unwrap_or_default();
-    if decision.outcome != "granted" || (kind != body::SCHEDULE && kind != body::NOW) {
-        return Ok((Input::Tick, Also::Nothing));
-    }
-    let vm = decision
-        .key
-        .filter(|k| vm_name_ok(k))
-        .ok_or(NotTaken::Unreadable("a request without a VM's name"))?;
-    if kind == body::NOW {
-        body::now(&decision.body).map_err(NotTaken::Unreadable)?;
-        let also = Also::Answer {
+impl Workload {
+    /// A decision of admission's. Only a granted request about backups is
+    /// for this controller, and each such request gets an answer; any other
+    /// decision is the log's time.
+    fn decided(&self, read: Read) -> Result<(Input, Also), NotTaken> {
+        let decision: Decision = serde_json::from_slice(read.payload)
+            .ok()
+            .filter(|d: &Decision| d.format == 1)
+            .ok_or(NotTaken::Unreadable("it isn't a decision"))?;
+        let kind = decision.kind.as_deref().unwrap_or_default();
+        if decision.outcome != "granted" || (kind != body::SCHEDULE && kind != body::NOW) {
+            return Ok((Input::Tick, Also::Nothing));
+        }
+        let vm = decision.key.unwrap_or_default();
+        let answer = |outcome: &'static str| Also::Answer {
             request: decision.request,
             vm: vm.clone(),
-            outcome: "asked",
+            outcome,
         };
-        return Ok((Input::Now { vm }, also));
+        if !vm_name_ok(&vm) {
+            return Ok((Input::Tick, answer("invalid")));
+        }
+        if kind == body::NOW {
+            if body::now(&decision.body).is_err() {
+                return Ok((Input::Tick, answer("invalid")));
+            }
+            // A name with no VM would wait in the state for ever.
+            if !self.controller.is_placed(&vm) {
+                return Ok((Input::Tick, answer("no_vm")));
+            }
+            return Ok((Input::Now { vm: vm.clone() }, answer("asked")));
+        }
+        let Ok(schedule) = body::schedule(&decision.body) else {
+            return Ok((Input::Tick, answer("invalid")));
+        };
+        let (has, count) = self.controller.schedules(&vm);
+        if schedule.is_some() && !has && count >= MAX_SCHEDULES {
+            return Ok((Input::Tick, answer("too_many")));
+        }
+        let value = schedule.map(|s| {
+            bytes(
+                &json!({"format": 1, "every_s": s.every_s, "keep": {"last": s.keep.last,
+                "daily": s.keep.daily, "weekly": s.keep.weekly, "monthly": s.keep.monthly}}),
+            )
+        });
+        Ok((
+            Input::Schedule {
+                vm: vm.clone(),
+                schedule,
+            },
+            Also::Schedule {
+                request: decision.request,
+                vm,
+                value,
+            },
+        ))
     }
-    let schedule = body::schedule(&decision.body).map_err(NotTaken::Unreadable)?;
-    let value = schedule.map(|s| {
-        bytes(
-            &json!({"format": 1, "every_s": s.every_s, "keep": {"last": s.keep.last,
-            "daily": s.keep.daily, "weekly": s.keep.weekly, "monthly": s.keep.monthly}}),
-        )
-    });
-    Ok((
-        Input::Schedule {
-            vm: vm.clone(),
-            schedule,
-        },
-        Also::Schedule {
-            request: decision.request,
-            vm,
-            value,
-        },
-    ))
 }
 
 /// What vm-placement says of a VM: where it is, or that it is gone.

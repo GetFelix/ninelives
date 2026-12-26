@@ -18,7 +18,10 @@ use nl_vm_images::ImageId;
 use crate::id::{Key, VolumeId};
 use crate::images::{ImageError, Images};
 use crate::state::{MAX_SNAPSHOTS, Record, RecordError};
-use crate::tries::{MAX_PIECES, Try};
+use crate::tries::{MAX_PIECES, No, Try};
+
+mod copies;
+pub use copies::{MAX_CLONES, Part, RATE};
 
 /// A volume's length must be a whole number of these, so QEMU can read and
 /// write it with `O_DIRECT` on any disk the data partition sits on.
@@ -84,6 +87,11 @@ pub enum Action {
     /// its own epochs and the old owner is refused outright. Handing it to
     /// its owner is not an error.
     Hand { owner: VolumeId },
+    /// Make a try's volume an ordinary one, which is promised its whole length
+    /// from then on (0035): it needs that much room, and is no longer ended for
+    /// it. One that has ended can't be kept. Keeping an ordinary one is not an
+    /// error.
+    Keep,
 }
 
 /// One driver step (0013): the volume, the fence epoch the driver's lease
@@ -139,6 +147,10 @@ pub enum StepError {
     OfTry,
     /// The volume is not of a try, so it is never ended for room.
     NotOfTry,
+    /// Too little is free for a try, or a volume is in too many pieces.
+    Try(No),
+    /// The file system can't clone a file.
+    NoClones,
     /// The try the volume was of has ended: only a delete is left.
     Ended,
     /// A roll back to this snapshot did not finish, so the volume's file may
@@ -175,6 +187,8 @@ impl fmt::Display for StepError {
             Self::TooManySnapshots => write!(f, "the volume has {MAX_SNAPSHOTS} snapshots"),
             Self::OfTry => f.write_str("the volume is of a try, which is promised no room"),
             Self::NotOfTry => f.write_str("the volume is not of a try"),
+            Self::Try(no) => no.fmt(f),
+            Self::NoClones => f.write_str("the file system can't clone a file"),
             Self::Ended => f.write_str("the try has ended"),
             Self::RollingBack(name) => write!(f, "a roll back to {name} did not finish"),
             Self::Mismatch(what) => write!(f, "volume file: {what}"),
@@ -250,6 +264,10 @@ pub struct Store {
     state: OwnedFd,
     images: Images,
     capacity: u64,
+    /// The copies that the last look wants to stand still.
+    low: Vec<VolumeId>,
+    /// Whether there may be a try. The look that finds none clears it.
+    any_try: bool,
 }
 
 const DIR_FLAGS: OFlags = OFlags::RDONLY
@@ -361,6 +379,8 @@ impl Store {
             state,
             images,
             capacity,
+            low: Vec::new(),
+            any_try: true,
         })
     }
 
@@ -412,6 +432,7 @@ impl Store {
             Action::RollBack { name } => self.roll_back(step, record, name),
             Action::DeleteSnapshot { name } => self.delete_snapshot(step, record, name),
             Action::Hand { owner } => self.hand(step, record, owner),
+            Action::Keep => self.keep(step, record),
         }
     }
 
@@ -585,6 +606,21 @@ impl Store {
             r.attach = 0;
             r.version = 0;
             r.attached = false;
+        }
+        let length = r.length;
+        self.commit(step, Some(r), length, false)
+    }
+
+    fn keep(&mut self, step: &Step, record: Option<Record>) -> Result<Outcome, StepError> {
+        let mut r = Self::live(record)?;
+        if let Some(of) = &r.of_try {
+            if of.ended {
+                return Err(StepError::Ended);
+            }
+            // One whose clone was never made is no disk.
+            self.open_volume_file(&step.volume, r.length)?;
+            self.check_room(r.length)?;
+            r.of_try = None;
         }
         let length = r.length;
         self.commit(step, Some(r), length, false)

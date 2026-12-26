@@ -13,6 +13,11 @@
 //! | `list` (6) | driver | a volume id to go on after, or empty for the start |
 //! | `attached` (7) | storage-local | count (`u8`, at most [`MAX_LIST`]), then per volume its VM id, volume id, epoch (`u64`) and version (`u64`); then more (`u8`) |
 //! | `open-image` (8) | driver | VM id, image id (32 bytes), the image's namespace (an id); answered `opened` with the cached image read-only, or `refused` |
+//! | `ready` (9) | driver | a [`Part`] of a copy: VM id, epoch (`u64`), the clones' VM id, the copy's id, when it ends (`u64`, seconds since 1970), count (`u8`, at most [`MAX_CLONES`]), then per volume its id and its clone's; answered `done` once all that takes long is done, or `refused` |
+//! | `clone` (10) | driver | the same part, with its VM standing still; answered `done` once the clones are there |
+//! | `done` (11) | storage-local | (empty) |
+//! | `low` (12) | driver | (empty); answered with the copies that have to stand still, for want of room |
+//! | `stand` (13) | storage-local | count (`u8`, at most [`MAX_LIST`]), then per copy its id |
 //!
 //! Little-endian; one message per `SOCK_SEQPACKET` datagram of at most
 //! [`MAX_MESSAGE`] bytes. A field outside its range, a short message or a
@@ -22,7 +27,7 @@ use std::fmt;
 
 use nl_vm_images::ImageId;
 
-use crate::VolumeId;
+use crate::{MAX_CLONES, Part, VolumeId};
 
 /// The largest datagram either side sends or accepts. An `attached` reply
 /// at its fullest is 1 + 1 + 16 × (2 × 65 + 16) + 1 bytes.
@@ -38,6 +43,11 @@ const CLOSED: u8 = 5;
 const LIST: u8 = 6;
 const ATTACHED: u8 = 7;
 const OPEN_IMAGE: u8 = 8;
+const READY: u8 = 9;
+const CLONE: u8 = 10;
+const DONE: u8 = 11;
+const LOW: u8 = 12;
+const STAND: u8 = 13;
 
 /// What the driver asks.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +65,13 @@ pub enum Request {
         image: ImageId,
         namespace: VolumeId,
     },
+    /// Prepare a VM's part of a copy made for a try, while the VM runs
+    /// (copies-and-undo.md).
+    Ready(Part),
+    /// Make its clones, with the VM standing still.
+    Clone(Part),
+    /// Which copies have to stand still, for want of room (0035).
+    Low,
 }
 
 /// The body of an `open`.
@@ -87,6 +104,8 @@ pub enum Reply {
     Refused(Reason),
     Closed,
     Attached { entries: Vec<Entry>, more: bool },
+    Done,
+    Stand(Vec<VolumeId>),
 }
 
 /// Why a request was refused: the order is the code.
@@ -112,10 +131,20 @@ pub enum Reason {
     NoImage,
     /// The image is cached, but was not fetched for that namespace.
     ImageNamespace,
+    /// The clone is there already, or its id is another volume's.
+    Exists,
+    /// A volume is in too many pieces to be cloned for a try (0035).
+    Pieces,
+    /// Too little is free on the machine for a try.
+    Room,
+    /// The volumes' file system can't clone a file.
+    NoClones,
+    /// The volume is a try's itself.
+    OfTry,
 }
 
 impl Reason {
-    const ALL: [Reason; 9] = [
+    const ALL: [Reason; 14] = [
         Reason::NoVolume,
         Reason::Owner,
         Reason::Fenced,
@@ -125,6 +154,11 @@ impl Reason {
         Reason::Failed,
         Reason::NoImage,
         Reason::ImageNamespace,
+        Reason::Exists,
+        Reason::Pieces,
+        Reason::Room,
+        Reason::NoClones,
+        Reason::OfTry,
     ];
 
     fn from_code(code: u8) -> Option<Reason> {
@@ -142,6 +176,11 @@ impl Reason {
             Reason::Failed => 6,
             Reason::NoImage => 7,
             Reason::ImageNamespace => 8,
+            Reason::Exists => 9,
+            Reason::Pieces => 10,
+            Reason::Room => 11,
+            Reason::NoClones => 12,
+            Reason::OfTry => 13,
         }
     }
 }
@@ -158,6 +197,11 @@ impl fmt::Display for Reason {
             Reason::Failed => "storage-local could not read or write its state",
             Reason::NoImage => "the image is not on this machine",
             Reason::ImageNamespace => "the image was not fetched for that namespace",
+            Reason::Exists => "the clone is there already",
+            Reason::Pieces => "a volume is in too many pieces to be copied for a try",
+            Reason::Room => "too little is free on the machine for a try",
+            Reason::NoClones => "the machine's volumes are on a file system that can't clone",
+            Reason::OfTry => "the volume is a try's itself",
         })
     }
 }
@@ -208,6 +252,9 @@ impl Request {
                 out.extend_from_slice(image.bytes());
                 put_id(&mut out, namespace);
             }
+            Request::Ready(part) => put_part(&mut out, READY, part),
+            Request::Clone(part) => put_part(&mut out, CLONE, part),
+            Request::Low => out.push(LOW),
         }
         out
     }
@@ -235,6 +282,9 @@ impl Request {
                 image: r.image()?,
                 namespace: r.id()?,
             },
+            READY => Request::Ready(r.part()?),
+            CLONE => Request::Clone(r.part()?),
+            LOW => Request::Low,
             _ => return Err(LayoutError("unknown request type")),
         };
         r.end()?;
@@ -267,6 +317,15 @@ impl Reply {
                 }
                 out.push(u8::from(*more || entries.len() > MAX_LIST));
             }
+            Reply::Done => out.push(DONE),
+            Reply::Stand(copies) => {
+                out.push(STAND);
+                let count = copies.len().min(MAX_LIST);
+                out.push(u8::try_from(count).unwrap_or(0));
+                for copy in copies.iter().take(count) {
+                    put_id(&mut out, copy);
+                }
+            }
         }
         out
     }
@@ -298,6 +357,14 @@ impl Reply {
                     more: r.flag()?,
                 }
             }
+            DONE => Reply::Done,
+            STAND => {
+                let count = usize::from(r.u8()?);
+                if count > MAX_LIST {
+                    return Err(LayoutError("too many copies"));
+                }
+                Reply::Stand((0..count).map(|_| r.id()).collect::<Result<_, _>>()?)
+            }
             _ => return Err(LayoutError("unknown reply type")),
         };
         r.end()?;
@@ -310,6 +377,22 @@ fn put_id(out: &mut Vec<u8>, id: &VolumeId) {
     // A VolumeId is at most 64 bytes, so its length always fits.
     out.push(u8::try_from(s.len()).unwrap_or(0));
     out.extend_from_slice(s);
+}
+
+/// A [`Part`] with more volumes than one may have is cut, and the service then
+/// refuses its count of clones: [`crate::Store::ready`] never sees it.
+fn put_part(out: &mut Vec<u8>, kind: u8, part: &Part) {
+    out.push(kind);
+    put_id(out, &part.vm);
+    out.extend_from_slice(&part.epoch.to_le_bytes());
+    put_id(out, &part.owner);
+    put_id(out, &part.copy);
+    out.extend_from_slice(&part.ends.to_le_bytes());
+    out.push(u8::try_from(part.volumes.len()).unwrap_or(u8::MAX));
+    for (from, to) in part.volumes.iter().take(MAX_CLONES) {
+        put_id(out, from);
+        put_id(out, to);
+    }
 }
 
 struct Reader<'a>(&'a [u8]);
@@ -359,6 +442,27 @@ impl Reader<'_> {
             .try_into()
             .map_err(|_| LayoutError("short message"))?;
         Ok(ImageId::from_digest(b))
+    }
+
+    fn part(&mut self) -> Result<Part, LayoutError> {
+        let (vm, epoch) = (self.id()?, self.u64()?);
+        let (owner, copy, ends) = (self.id()?, self.id()?, self.u64()?);
+        let count = usize::from(self.u8()?);
+        if count == 0 || count > MAX_CLONES {
+            return Err(LayoutError("no volume or too many"));
+        }
+        let mut volumes = Vec::with_capacity(count);
+        for _ in 0..count {
+            volumes.push((self.id()?, self.id()?));
+        }
+        Ok(Part {
+            vm,
+            epoch,
+            owner,
+            copy,
+            ends,
+            volumes,
+        })
     }
 
     fn end(&self) -> Result<(), LayoutError> {

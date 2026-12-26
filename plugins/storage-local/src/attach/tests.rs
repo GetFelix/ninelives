@@ -170,6 +170,18 @@ fn ask(
     client.recv().unwrap()
 }
 
+fn part(volumes: usize) -> crate::Part {
+    let long = |c: &str| id(&c.repeat(64));
+    crate::Part {
+        vm: long("v"),
+        epoch: u64::MAX,
+        owner: long("o"),
+        copy: long("c"),
+        ends: 7,
+        volumes: vec![(long("f"), long("t")); volumes],
+    }
+}
+
 #[test]
 fn messages_round_trip() {
     let requests = [
@@ -195,6 +207,9 @@ fn messages_round_trip() {
             image: nl_vm_images::ImageId::from_digest([7; 32]),
             namespace: id("acme"),
         },
+        Request::Ready(part(1)),
+        Request::Clone(part(crate::MAX_CLONES)),
+        Request::Low,
     ];
     for r in requests {
         assert_eq!(Request::decode(&r.encode()), Ok(r));
@@ -216,6 +231,9 @@ fn messages_round_trip() {
             entries: (0..16).map(entry).collect(),
             more: true,
         },
+        Reply::Done,
+        Reply::Stand(vec![]),
+        Reply::Stand((0..16).map(|n| id(&format!("try-{n}"))).collect()),
     ]
     .into_iter()
     .chain(
@@ -229,6 +247,11 @@ fn messages_round_trip() {
             Reason::Failed,
             Reason::NoImage,
             Reason::ImageNamespace,
+            Reason::Exists,
+            Reason::Pieces,
+            Reason::Room,
+            Reason::NoClones,
+            Reason::OfTry,
         ]
         .map(Reply::Refused),
     );
@@ -306,11 +329,11 @@ fn bad_messages_are_layout_errors() {
     for b in &bad {
         assert!(Request::decode(b).is_err(), "{b:?}");
     }
-    for b in [vec![4, 9], vec![7, 17], vec![7, 0], vec![5, 0], vec![3, 0]] {
+    for b in [vec![4, 14], vec![7, 17], vec![7, 0], vec![5, 0], vec![3, 0]] {
         assert!(Reply::decode(&b).is_err(), "{b:?}");
     }
     assert_eq!(
-        Request::decode(&[9]),
+        Request::decode(&[14]),
         Err(LayoutError("unknown request type"))
     );
     // An image id is 32 bytes.
@@ -572,4 +595,12 @@ fn wait_says_when_a_request_is_waiting_without_the_store() {
     assert!(service.wait(Some(Duration::from_secs(5))).unwrap());
     service.turn(&mut store, Some(Duration::ZERO)).unwrap();
     assert!(client.recv().is_some());
+}
+
+#[test]
+fn a_part_of_a_copy_has_one_volume_at_least_and_not_too_many() {
+    for n in [0, crate::MAX_CLONES + 1] {
+        assert!(Request::decode(&Request::Ready(part(n)).encode()).is_err());
+    }
+    assert!(Request::Clone(part(crate::MAX_CLONES)).encode().len() <= super::wire::MAX_MESSAGE);
 }

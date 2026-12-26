@@ -456,7 +456,10 @@ fn the_network_services_hold_only_their_capabilities() {
         "uid = 912\ngid = 912\nambient = [\"CAP_NET_RAW\"]\n",
         1,
     );
-    refused(&parser, "only the firewall, time and network services");
+    refused(
+        &parser,
+        "only the firewall, time, network and net-bridge services",
+    );
 }
 
 /// The example in init.md is the design's own. It shows felixd alone, whose
@@ -1020,7 +1023,7 @@ fn capabilities_only_for_firewall_time_and_network_and_only_theirs() {
     );
     refused(
         &VALID.replacen(felixd_block(), &felixd_with_cap, 1),
-        "only the firewall, time and network",
+        "only the firewall, time, network and net-bridge",
     );
 }
 
@@ -1886,7 +1889,7 @@ cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "6
 fn a_production_init_refuses_the_sysctl_probe() {
     refused(
         &format!("{VALID}{SYSCTL_PROBE_SERVICE}"),
-        "only the firewall, time and network services may hold capabilities",
+        "only the firewall, time, network and net-bridge services may hold capabilities",
     );
 }
 
@@ -1919,7 +1922,7 @@ fn a_test_image_init_takes_exactly_the_sysctl_probe() {
         let service = SYSCTL_PROBE_SERVICE.replacen(from, to, 1);
         refused(
             &format!("{VALID}{service}"),
-            "only the firewall, time and network services may hold capabilities",
+            "only the firewall, time, network and net-bridge services may hold capabilities",
         );
     }
 }

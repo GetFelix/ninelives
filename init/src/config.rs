@@ -1815,7 +1815,7 @@ fn check_ambient(s: &Service, at: &str, p: &mut Problems) {
     let Some((_, phase, allowed)) = entry else {
         p.add(
             at,
-            "only the firewall, time and network services may hold capabilities",
+            "only the firewall, time, network and net-bridge services may hold capabilities",
         );
         return;
     };

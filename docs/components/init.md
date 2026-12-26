@@ -2610,6 +2610,7 @@ set as its service, in permitted and inheritable only.
 |---|---|---|---|
 | firewall | own | `CAP_NET_ADMIN`, ambient, during early boot only | Loading the packet filter needs it. It runs once, before the drop, and exits before any other service starts. |
 | time (chronyd) | `time` | `CAP_SYS_TIME`, ambient | Setting the clock has no unprivileged path. chronyd's `-U` lets it start non-root. Its one source, the hypervisor's clock `/dev/ptp0`, is its group's, read-only, from boot step 5. |
+| net-bridge (compute image) | `net-bridge` | `CAP_NET_ADMIN`, ambient | Making bridges, VLANs, the tunnel's port and taps, and their forwarding entries, has no unprivileged path. It opens `/dev/net/tun` as its gid's (`group_devices`), holds no other capability, takes nothing from the join, and makes no IPv4 or IPv6 socket (its seccomp profile). |
 | network-parse, the DHCP parser | `network-parse` (912) | none | It handles packets from the network, so it holds nothing. `init check` holds its `--caller`, the one uid it answers, to the applier's uid. |
 | network, the DHCP applier | `network` (911) | `CAP_NET_ADMIN`, ambient; `CAP_NET_RAW` only until it has opened one packet socket per NIC, then dropped by the applier itself | Configuring addresses and routes needs `CAP_NET_ADMIN`, and sending before there is an address needs a packet socket. It keeps its packet sockets rather than passing them to the parser (network.md), and binds no port, so it needs no `CAP_NET_BIND_SERVICE`. |
 | join | `nl-join` | none | |

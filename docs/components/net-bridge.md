@@ -54,6 +54,13 @@ refuses every VLAN with `no uplink`; the machines' own network and the
 tunnel's networks still work. There is no configuration file: every value
 is the image's, and the command line is where `init.toml` reviews it.
 
+The compute image runs it as the `net-bridge` service (`images/profiles/compute/production/init.toml`)
+with no `--uplink` yet: the NIC a VLAN goes out on is the machine's, which
+one image can't name for every machine, so its VLANs are refused `no
+uplink` and private networks go through the tunnel until a machine's own
+config can name it.
+
+
 ### Devices
 
 As [guest-network.md](guest-network.md) names them: `nlb<vlan>` the bridge,

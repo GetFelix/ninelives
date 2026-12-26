@@ -147,7 +147,11 @@ is 1 to 20 characters. Without one it is the volume's name if that fits, else th
 place in the list, since a guest mounts by it.
 
 `fx volume attach pgdata db` and the button in Mission Control read the VM's
-description, add the disk, and send the `reconfigure` with `if`.
+description, add the disk, and send the `reconfigure` with `if`. The description
+is the latest create or reconfigure that admission granted and `vm-placement` did
+not refuse, by its answer keyed by the decision's offset: a refused one left the
+VM as it was. `if` is the latest grant, refused or not. While the latest grant
+has no answer yet, what the VM has is not known, and nothing is sent.
 
 - **It takes effect at the VM's next start** in the first version, and the answer
   says so. The button offers *Attach and restart*. Doing it while the VM runs is

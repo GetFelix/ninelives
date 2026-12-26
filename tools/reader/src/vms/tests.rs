@@ -42,8 +42,18 @@ fn description() -> Value {
     ], "nics": [{"network": "office"}]})
 }
 
+/// `vm-placement`'s answer at `at` to the decision at `decision`.
+fn answer(log: &mut MemLog, at: u64, decision: u64, outcome: &str) {
+    let mut value = json!({"format": 1, "request": 0, "vm": "db", "outcome": outcome});
+    if outcome == "refused" {
+        value["word"] = "attached".into();
+        value["reason"] = "pgdata is attached to web".into();
+    }
+    log.put(PLACEMENT, at, out("answers", &decision.to_string(), &value));
+}
+
 /// Admission's decisions: db made at 1, another VM's in between, db started,
-/// a refusal, and db stopped.
+/// a refusal, and db stopped; and vm-placement's answers to the VMs' ones.
 fn decisions() -> MemLog {
     let mut log = MemLog::default();
     log.put(DECIDED, 0, claim(1, None, "node-a"));
@@ -68,25 +78,149 @@ fn decisions() -> MemLog {
         6,
         granted(15, "ninelives:vm/stop@1", "db", json!({"how": "clean"})),
     );
+    answer(&mut log, 0, 1, "placed");
+    answer(&mut log, 1, 2, "placed");
+    answer(&mut log, 2, 3, "changed");
+    answer(&mut log, 3, 5, "changed");
+    answer(&mut log, 4, 6, "changed");
     log
+}
+
+/// [`decisions`] with a reconfigure of db at 7, its body `{"vcpus": 4}`.
+fn reconfigured() -> MemLog {
+    let mut log = decisions();
+    log.put(
+        DECIDED,
+        7,
+        granted(16, RECONFIGURE, "db", json!({"vcpus": 4})),
+    );
+    log
+}
+
+fn there(log: &MemLog) -> Described {
+    match run(described(log, "db")).unwrap() {
+        Found::There(described) => described,
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]
 fn the_description_is_the_latest_create_and_seen_the_latest_grant() {
-    let log = decisions();
-    let Found::There(made) = run(described(&log, "db")).unwrap() else {
-        panic!()
-    };
+    let made = there(&decisions());
     assert_eq!(made.body, description());
     assert_eq!((made.decision, made.seen), (1, 15));
-    // A reconfigure after it takes its place.
+    // A reconfigure after it takes its place once vm-placement carried it
+    // out.
+    let mut log = reconfigured();
+    answer(&mut log, 5, 7, "changed");
+    let now = there(&log);
+    assert_eq!(
+        (now.body, now.decision, now.seen),
+        (json!({"vcpus": 4}), 7, 16)
+    );
+}
+
+#[test]
+fn a_refused_attach_leaves_the_vm_as_it_was() {
+    // The reconfigure that attached a volume was granted, and vm-placement
+    // refused it: db has what its create gave it, and a change of it still
+    // names the refused grant as `if`.
+    let mut log = reconfigured();
+    answer(&mut log, 5, 7, "refused");
+    let was = there(&log);
+    assert_eq!((was.body, was.decision, was.seen), (description(), 1, 16));
+    // Another attach after it, refused too, changes nothing either.
+    log.put(
+        DECIDED,
+        8,
+        granted(17, RECONFIGURE, "db", json!({"vcpus": 8})),
+    );
+    answer(&mut log, 6, 8, "refused");
+    let was = there(&log);
+    assert_eq!((was.body, was.decision, was.seen), (description(), 1, 17));
+    // The same attach again, once carried out, is what db has.
+    log.put(
+        DECIDED,
+        9,
+        granted(18, RECONFIGURE, "db", json!({"vcpus": 4})),
+    );
+    answer(&mut log, 7, 9, "changed");
+    let now = there(&log);
+    assert_eq!(
+        (now.body, now.decision, now.seen),
+        (json!({"vcpus": 4}), 9, 18)
+    );
+}
+
+#[test]
+fn a_refused_delete_or_second_create_leaves_the_vm_as_it_was() {
+    let mut log = reconfigured();
+    answer(&mut log, 5, 7, "changed");
+    log.put(
+        DECIDED,
+        8,
+        granted(17, DELETE, "db", json!({"volumes": "keep"})),
+    );
+    answer(&mut log, 6, 8, "refused");
+    let still = there(&log);
+    assert_eq!((still.decision, still.seen), (7, 17));
+    log.put(DECIDED, 9, granted(18, CREATE, "db", json!({"vcpus": 1})));
+    answer(&mut log, 7, 9, "refused");
+    let still = there(&log);
+    assert_eq!(
+        (still.body, still.decision, still.seen),
+        (json!({"vcpus": 4}), 7, 18)
+    );
+}
+
+#[test]
+fn a_grant_with_no_answer_yet_is_said() {
+    // vm-placement has answered nothing after the reconfigure's decision.
+    let log = reconfigured();
+    assert_eq!(
+        run(described(&log, "db")).unwrap(),
+        Found::Unanswered { decision: 7 }
+    );
+    // Nor when it answered a later decision's first, nor when it has no
+    // stream at all.
+    let mut log = reconfigured();
+    log.put(DECIDED, 8, granted(17, CREATE, "web2", json!({"vcpus": 1})));
+    answer(&mut log, 5, 8, "placed");
+    assert_eq!(
+        run(described(&log, "db")).unwrap(),
+        Found::Unanswered { decision: 7 }
+    );
+    let mut log = reconfigured();
+    log.streams.remove(PLACEMENT);
+    assert_eq!(
+        run(described(&log, "db")).unwrap(),
+        Found::Unanswered { decision: 7 }
+    );
+    // A delete's `deleted`, which comes once a machine says so, is no sign
+    // that later decisions were answered.
     let mut log = decisions();
-    let changed = json!({"vcpus": 4});
-    log.put(DECIDED, 7, granted(16, RECONFIGURE, "db", changed.clone()));
-    let Found::There(now) = run(described(&log, "db")).unwrap() else {
-        panic!()
-    };
-    assert_eq!((now.body, now.decision, now.seen), (changed, 7, 16));
+    log.put(DECIDED, 7, granted(16, DELETE, "web", json!({})));
+    answer(&mut log, 5, 7, "deleting");
+    log.put(
+        DECIDED,
+        8,
+        granted(17, RECONFIGURE, "db", json!({"vcpus": 4})),
+    );
+    answer(&mut log, 6, 8, "changed");
+    answer(&mut log, 7, 2, "deleted");
+    assert_eq!(there(&log).decision, 8);
+}
+
+#[test]
+fn an_answer_further_back_than_was_read_is_said() {
+    let mut log = reconfigured();
+    answer(&mut log, 5, 7, "changed");
+    log.floors.insert(PLACEMENT.to_owned(), 6);
+    answer(&mut log, 6, 2, "deleted");
+    assert_eq!(
+        run(described(&log, "db")).unwrap(),
+        Found::AnswerUnread { decision: 7 }
+    );
 }
 
 #[test]
@@ -97,6 +231,7 @@ fn a_deleted_vm_and_one_never_made_say_so() {
         7,
         granted(16, DELETE, "db", json!({"volumes": "keep"})),
     );
+    answer(&mut log, 5, 7, "deleting");
     assert_eq!(
         run(described(&log, "db")).unwrap(),
         Found::Deleted { decision: 7 }

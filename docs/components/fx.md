@@ -927,17 +927,28 @@ waits for it.
 
 **Attaching** has no request of its own: what a VM has is its description.
 fx reads the latest granted `vm/create@1` or `vm/reconfigure@1` about the VM
-from admission's last 65,536 records, and `vm-placement`'s records of the
-volumes. A reconfigure names every disk the VM keeps by its volume, so a
+from admission's last 65,536 records that `vm-placement` did not refuse, and
+`vm-placement`'s records of the volumes. A grant is admission's word only:
+`vm-placement` can still refuse it (`attached`, `no_room_on`, `exists`, …),
+and then the VM is as it was. So fx reads `vm-placement`'s answer to each
+grant, under `answers` on `wl.vm-placement.out` keyed by the decision's
+offset, and passes over a refused create, reconfigure or delete to the one
+before it. A refused attach is not sent along with the next one, the same
+attach is sent again once the volume is free, and a refused change of
+someone else's is not carried out unseen. When `vm-placement` has not
+answered the latest grant yet, or its answer is further back than its last
+65,536 records, what the VM has is not known: fx says so and sends nothing.
+A reconfigure names every disk the VM keeps by its volume, so a
 disk the description made new is named as `vm-placement` named it: the
 volume whose id is `v<hex>-d<i>`, from that decision's offset and the disk's
 place. fx adds or takes out the one disk or card and sends the description
-whole, with `if` the latest granted request about the VM. Someone who
-changed the VM in between makes admission refuse it as `changed_since`, so
-nothing they did is undone unseen. fx refuses before sending when the VM was
-deleted or never made, a disk has no volume yet, the volume or the network is
-attached already or isn't, or the disk is the VM's boot disk. A VM sees the
-change at its next start in the first version, and the answer says so.
+whole, with `if` the latest granted request about the VM, refused or not.
+Someone who changed the VM in between makes admission refuse it as
+`changed_since`, so nothing they did is undone unseen. fx refuses before
+sending when the VM was deleted or never made, a disk has no volume yet, the
+volume or the network is attached already or isn't, or the disk is the VM's
+boot disk. A VM sees the change at its next start in the first version, and
+the answer says so.
 
 **Refusals.** Admission's say felixd's `reason` and, where a type's rule
 said no, its `word`, such as `changed_since` or `invalid_body`, with the
@@ -1510,7 +1521,7 @@ answered by I2.
 | `fx library` | The entries fx carries are those in `library/entries/`; those of a cluster's view are listed and started instead, a withdrawn one is not, one of another format is said, and without a library, or without the grant, fx's own are used and it says why; flags; every problem at once by its flag; an entry and a module from files; text and JSON, escaped. In `ninelives-start`, against an in-memory cluster with an admission stand-in: each reason a cluster is not ready, with nothing written; the request is the library's own item; accepted, rejected, not decided and passed over; a lost answer not retried; a leader move waited out; settings dropped by an older admission and by an older machine | unit |
 | I13, `fx cluster` | No module but `cluster.rs` starts a process, and it starts one; `felixd init` gets files and flags only, an empty environment, no grant flag but the drivers'; a token run exchanges, then refreshes at once; a token with 10 minutes left is used as it is; a refused refresh starts a new chain; a refresh whose answer was lost is set aside and never sent again; one never sent is kept; a refused exchange writes nothing; token directories open to others and shared token files are refused; removing an operator removes them at `nl-people` and revokes `op/<name>` after the issuer, also when a list holds them no more, revokes when `nl-people` cannot be reached, and asks neither when the issuer refused; the client certificate is asked for, held while it has 10 minutes left, refused and not kept when it is for another key or too short, and `--cert-file` and `FX_CERT_FILE` are never used | unit |
 | I13 | The two writing adapters' sources have only the four writes. In fx, only `run.rs`, `stop.rs` and `library.rs` reach `ninelives-start`'s asking, only `typed.rs` its typed requests and only `bind.rs` the names request; in `ninelives-start`, only `ask.rs` calls the first two writes and only `typed.rs` the typed request, and the check before a start cannot; a module that imports or is not a component is refused with nothing written; against an in-memory log with an admission stand-in: an accepted request records its spec, a rejected one prints the reason escaped, a decision that never comes ends at the wait, a lost publish answer is not retried, a refused conditional write is retried at the new tail, an accepted spec that differs is reported | unit |
-| `fx volume`, `fx network` | Each command's type, key and body; what nobody would take refused before connecting; against `system` in memory with admission and a controller stand-in: a granted request waits for the controller's answer keyed by its decision, past another's; a controller's refusal and admission's show their word and reason; a controller with no stream yet is waited for; one that never answers leaves the grant and exits 1; a decision that never comes is unsettled at its offset; a lost publish answer is not retried; attaching sends the description whole with the new disk named by its volume and `if`; what is attached already, isn't, or is the boot disk sends nothing. `/net` from the address controller's records: networks and leases by key, gone ones left out, trimmed history said, text and JSON escaped | unit |
+| `fx volume`, `fx network` | Each command's type, key and body; what nobody would take refused before connecting; against `system` in memory with admission and a controller stand-in: a granted request waits for the controller's answer keyed by its decision, past another's; a controller's refusal and admission's show their word and reason; a controller with no stream yet is waited for; one that never answers leaves the grant and exits 1; a decision that never comes is unsettled at its offset; a lost publish answer is not retried; attaching sends the description whole with the new disk named by its volume and `if`; what is attached already, isn't, or is the boot disk sends nothing; a grant `vm-placement` refused is not what the VM has (a refused attach, then another; the same one again; a refused detach and delete; a second create), `if` is still the latest grant, and one it has not answered yet, or whose answer is further back than read, sends nothing. `/net` from the address controller's records: networks and leases by key, gone ones left out, trimmed history said, text and JSON escaped | unit |
 | A walk against a real cluster | A dev cluster runs a two-stage pipeline and `fx why` walks it back to the source | with M2's cluster in CI (#7), not in slice 1 |
 
 ## Open questions

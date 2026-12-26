@@ -227,6 +227,20 @@ async fn changed<L: Log>(control: &L, vm: &str, change: &Change) -> Result<Reque
                  on, and what is before was not read"
             ));
         }
+        Found::Unanswered { decision } => {
+            return Err(format!(
+                "vm-placement in {CONTROL} has not answered the decision about VM {vm} at \
+                 wl.admission.out:{decision} yet, so what {vm} has is not known; try again once \
+                 it has"
+            ));
+        }
+        Found::AnswerUnread { decision } => {
+            return Err(format!(
+                "vm-placement's answer to the decision about VM {vm} at \
+                 wl.admission.out:{decision} is further back in wl.vm-placement.out in {CONTROL} \
+                 than was read, so what {vm} has is not known"
+            ));
+        }
     };
     let volumes = Volumes::read(control).await.map_err(read)?;
     let disks = vms::disks(&described, &volumes)?;

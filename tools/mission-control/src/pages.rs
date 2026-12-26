@@ -148,3 +148,27 @@ fn PageHead(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The pages of a plugin's resources are drawn from the sample, so on a
+    /// cluster another page has to stand in for each.
+    #[test]
+    fn a_cluster_shows_no_volume_or_network_of_the_sample() {
+        for noun in ["vm", "volume", "network"] {
+            let noun = noun.to_string();
+            let list = Route::Resources { noun: noun.clone() };
+            let one = Route::Resource {
+                noun: noun.clone(),
+                name: "pgdata".to_string(),
+            };
+            for route in [list, one, Route::Create { noun }] {
+                let (title, why) = waits(&route).unwrap();
+                assert_eq!(title, "Resources", "{route:?}");
+                assert!(why.contains("not managed by a cluster yet"));
+            }
+        }
+    }
+}

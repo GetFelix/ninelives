@@ -44,6 +44,8 @@
 
 #![deny(unsafe_code)]
 
+pub mod felix;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::io::Write as _;

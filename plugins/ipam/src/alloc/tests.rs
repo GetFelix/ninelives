@@ -25,6 +25,10 @@ fn prod() -> Network {
     }
 }
 
+/// What the machines' images set aside on their own network: ranges that its
+/// router gives nobody.
+const LAN: [&str; 3] = ["192.168.1.192/26", "192.168.2.192/26", "10.30.0.0/24"];
+
 /// Another private network, on 10.30.0.0/24 and VLAN 121.
 fn lab() -> Network {
     Network {
@@ -75,6 +79,7 @@ impl Log {
             ipam: Ipam::new(7_200_000),
             offset: 0,
         };
+        l.ipam.set_lan(&LAN.map(|r| Range::read(r).unwrap()));
         l.request(0, "prod", Some(prod()));
         l
     }
@@ -620,6 +625,121 @@ fn one_lan_without_a_vlan_and_no_overlapping_ranges() {
         summary(&l.ask(6, "home", NetworkRequest::Create(Kind::Lan, tagged))),
         ["network home refused LanVlan"]
     );
+}
+
+/// A machine knows a guest on its own network by the range it is from, so
+/// nobody gets an address there from outside it.
+#[test]
+fn a_guest_on_the_lan_has_an_address_of_the_range_set_aside() {
+    let mut l = Log::new();
+    let mut home = asked(&lab());
+    home.subnet = ip("192.168.1.0");
+    home.gateway = Some(ip("192.168.1.1"));
+    home.dns = vec![];
+    home.vlan = None;
+    let create = |first, last| {
+        let pool = (ip(first), ip(last));
+        NetworkRequest::Create(
+            Kind::Lan,
+            NetworkAsk {
+                pool,
+                ..home.clone()
+            },
+        )
+    };
+    let outside = NetworkRefusal::LanRange {
+        ranges: LAN.map(|r| Range::read(r).unwrap()).to_vec(),
+    };
+    for (first, last) in [
+        ("192.168.1.191", "192.168.1.200"),
+        ("192.168.1.100", "192.168.1.120"),
+        ("192.168.1.10", "192.168.1.254"),
+    ] {
+        let out = l.ask(1, "home", create(first, last));
+        let [Outcome::NetworkRefused { reason, .. }] = &out[..] else {
+            panic!("{out:?}")
+        };
+        assert_eq!(reason, &outside);
+    }
+    l.ask(1, "home", create("192.168.1.192", "192.168.1.199"));
+    let fixed = |n, a| vec![on("home", n, Some(a))];
+    let vm = |l: &mut Log, vm: &str, n, a| summary(&l.vm(2, vm, Some(fixed(n, a))));
+    // Outside the pool, though in the network and in the range.
+    assert_eq!(vm(&mut l, "a", 1, "192.168.1.9"), ["a/0 refused NotInPool"]);
+    assert_eq!(
+        vm(&mut l, "b", 2, "192.168.1.200"),
+        ["b/0 refused NotInPool"]
+    );
+    assert_eq!(
+        vm(&mut l, "c", 3, "192.168.1.199"),
+        ["c/0 refused Infrastructure"]
+    );
+    assert_eq!(vm(&mut l, "d", 4, "192.168.1.195"), ["d/0 192.168.1.195"]);
+    // The pool grows, and who waited for that has an address.
+    let wider = |first, last| {
+        let pool = (ip(first), ip(last));
+        NetworkRequest::Change(NetworkAsk {
+            pool,
+            ..home.clone()
+        })
+    };
+    let out = summary(&l.ask(3, "home", wider("192.168.1.192", "192.168.1.209")));
+    assert_eq!(out[0], "network home refused InUse { vm: \"d\", nic: 0 }");
+    l.vm(4, "d", None);
+    let out = summary(&l.ask(5, "home", wider("192.168.1.192", "192.168.1.209")));
+    assert_eq!(
+        out,
+        [
+            "network home written",
+            "b/0 192.168.1.200",
+            "c/0 192.168.1.199"
+        ]
+    );
+    // A pool that leaves out a fixed address isn't taken, as one that leaves
+    // out any other.
+    let out = summary(&l.ask(6, "home", wider("192.168.1.201", "192.168.1.209")));
+    assert_eq!(out, ["network home refused InUse { vm: \"b\", nic: 0 }"]);
+}
+
+/// Without a range no machine takes a guest there. What there is stays until
+/// it is deleted.
+#[test]
+fn a_cluster_that_sets_no_range_aside_has_no_lan() {
+    let mut l = Log::new();
+    let mut home = asked(&lab());
+    home.vlan = None;
+    let create = NetworkRequest::Create(Kind::Lan, home.clone());
+    l.ask(1, "home", create.clone());
+    l.vm(2, "a", Some(vec![on("home", 1, None)]));
+    l.ipam.set_lan(&[]);
+    let out = summary(&l.ask(3, "home", NetworkRequest::Change(home)));
+    assert_eq!(out, ["network home refused NoLan"]);
+    assert!(l.ipam.network("home").is_some());
+    assert_eq!(l.ipam.nics("a"), [0]);
+    l.vm(4, "a", None);
+    let out = summary(&l.ask(5, "home", NetworkRequest::Delete));
+    assert_eq!(out, ["network home deleted"]);
+    let out = summary(&l.ask(6, "home", create));
+    assert_eq!(out, ["network home refused NoLan"]);
+}
+
+#[test]
+fn a_range_has_one_spelling() {
+    for ok in ["192.168.1.192/26", "10.0.0.0/8", "10.1.2.3/32"] {
+        assert_eq!(Range::read(ok).unwrap().to_string(), ok);
+    }
+    for bad in [
+        "",
+        "10.0.0.0",
+        "10.0.0.1/24",
+        "0.0.0.0/0",
+        "10.0.0.0/33",
+        "10.0.0.0/+8",
+        " 10.0.0.0/8",
+        "::/64",
+    ] {
+        assert_eq!(Range::read(bad), None, "{bad}");
+    }
 }
 
 /// Create and change have grants of their own (volumes-and-networks.md), so

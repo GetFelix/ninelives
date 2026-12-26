@@ -219,6 +219,31 @@ pub trait Log {
     ) -> Result<Option<u64>, ReadError>;
 }
 
+/// A borrowed reader reads as the one it borrows, as [`crate::cluster::Caches`]
+/// does, so one reader can stand in for two namespaces' where they are the
+/// same.
+impl<T: Log> Log for &T {
+    async fn page(&self, stream: &StreamRef, from: u64, end: u64) -> Result<Page, ReadError> {
+        (**self).page(stream, from, end).await
+    }
+
+    async fn cache_get(&self, cache: &str, key: &str) -> Result<Option<Vec<u8>>, ReadError> {
+        (**self).cache_get(cache, key).await
+    }
+
+    async fn tail(&self, stream: &StreamRef) -> Result<u64, ReadError> {
+        (**self).tail(stream).await
+    }
+
+    async fn offset_for_time(
+        &self,
+        stream: &StreamRef,
+        micros: u64,
+    ) -> Result<Option<u64>, ReadError> {
+        (**self).offset_for_time(stream, micros).await
+    }
+}
+
 /// Bytes from the log, cut to [`KEEP_BYTES`], with their full length.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Bytes {

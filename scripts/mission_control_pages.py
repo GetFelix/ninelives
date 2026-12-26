@@ -114,7 +114,15 @@ PAGES = [
     ("/r/:noun", "/r/volume", "volumes"),
     ("/r/:noun", "/r/network", "networks"),
     ("/r/:noun/:name", "/r/vm/build-runner", "vm"),
-    ("/r/:noun/:name", "/r/volume/win-test-root", "volume"),
+    ("/r/:noun/:name", "/r/volume/pgdata", "volume"),
+    ("/r/:noun/:name", "/r/volume/old-wiki", "volume-free"),
+    ("/r/:noun/:name", "/r/volume/archive", "volume-not-placed"),
+    ("/r/:noun/:name", "/r/volume/scratch", "volume-detaching"),
+    ("/r/:noun/:name", "/r/volume/ci-cache-disk1", "volume-machine-down"),
+    ("/r/:noun/:name", "/r/network/lab", "network"),
+    ("/r/:noun/:name", "/r/network/office", "network-lan"),
+    ("/r/:noun/:name", "/r/network/plant", "network-cut-off"),
+    ("/r/:noun/:name", "/r/network/shop", "network-tunnel"),
     ("/r/:noun/:name", "/r/vm/no-such-vm", "vm-unknown"),
     ("/names/:..path", "/names", "names"),
     ("/names/:..path", "/names/plant/temperature", "names-directory"),
@@ -148,6 +156,9 @@ PAGES = [
     ("/machines/:id", "/machines/worker-3?state=refused", "machine-refused"),
     ("/machines/:id", "/machines/worker-3?state=failed", "machine-failed"),
     ("/cluster", "/cluster?state=ready", "cluster-not-yet"),
+    ("/r/:noun", "/r/volume?state=ready", "volumes-not-yet"),
+    ("/r/:noun", "/r/network?state=ready", "networks-not-yet"),
+    ("/r/:noun/:name", "/r/volume/pgdata?state=ready", "volume-not-yet"),
     ("/library?:find", "/library?state=ready", "library-ready"),
     ("/run", "/run?state=ready", "run-ready"),
     ("/activity", "/activity?state=ready", "activity-ready"),
@@ -192,7 +203,8 @@ ENTRY_OF = {
     "/access": "Access",
     "/names/:..path": None,
 }
-# A plugin's resources have an entry for each noun.
+# A plugin's resources have an entry for each noun. A cluster has no plugins
+# yet, and so none of these entries.
 NOUNS = {"vm": "Virtual machines", "volume": "Volumes", "network": "Networks"}
 
 # A laptop, a small window beside something else, and a phone.
@@ -465,6 +477,8 @@ def entry_due(route: str, address: str) -> str | None:
     if route in TABS:
         return TABS[route][0]
     if route.startswith("/r/"):
+        if "state=" in address:
+            return None
         return NOUNS[address.split("/")[2]]
     return ENTRY_OF[route]
 
@@ -494,7 +508,8 @@ def outside(entries: list) -> list[str]:
 
 # Text only the whole sample may show, and workloads that a list which was
 # empty, refused or never read cannot name.
-SAMPLE_ONLY = ["14:05:00", "REPLAY", "Effect time", "13:52", "CPU in use", "temp-alerts @"]
+SAMPLE_ONLY = ["14:05:00", "REPLAY", "Effect time", "13:52", "CPU in use", "temp-alerts @",
+               "pgdata", "192.168.1."]
 SAMPLE_WORKLOADS = ["temp-alerts", "cam-dedupe", "ingest-sensors", "line-4-vision"]
 
 

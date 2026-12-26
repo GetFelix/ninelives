@@ -472,6 +472,28 @@ pub(crate) fn xfs_grow(fd: impl AsFd, blocks: u64, imaxpct: u32) -> io::Result<(
     Ok(())
 }
 
+/// `EXT4_IOC_RESIZE_FS`, `_IOW('f', 16, __u64)` in the generic encoding.
+const EXT4_IOC_RESIZE_FS: libc::Ioctl = 0x4008_6610;
+
+/// Grows the ext4 file system open on `fd` to `blocks`; one that has them
+/// already is left as it is. The kernel journals each group it adds, so a
+/// power cut leaves a file system between the old size and the new.
+pub(crate) fn ext4_grow(fd: impl AsFd, blocks: u64) -> io::Result<()> {
+    // SAFETY: the request reads one `__u64` from the pointer, which is valid
+    // for the call. The descriptor is borrowed for the call.
+    let rc = unsafe {
+        libc::ioctl(
+            fd.as_fd().as_raw_fd(),
+            EXT4_IOC_RESIZE_FS,
+            &raw const blocks,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// `FS_XFLAG_PROJINHERIT`: what is created in the directory takes its
 /// project id.
 const FS_XFLAG_PROJINHERIT: u32 = 0x200;

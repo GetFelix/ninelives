@@ -108,7 +108,7 @@ fn both_partitions_grow_to_the_disk() {
         let sectors = gib * GIB;
         let plan = plan(&head, sectors).unwrap().unwrap();
         let mut disk = Disk::new(&head, sectors);
-        write(&mut disk, &plan).unwrap();
+        write(&mut disk, &plan.table).unwrap();
         let now = places(&disk.head);
         let (v, s) = (&now[1], &now[2]);
         assert_eq!(now[0], places(&head)[0]);
@@ -133,7 +133,7 @@ fn the_copy_at_the_end_is_the_same_table() {
     let (head, _) = image(512);
     let sectors = 20 * GIB;
     let mut disk = Disk::new(&head, sectors);
-    write(&mut disk, &plan(&head, sectors).unwrap().unwrap()).unwrap();
+    write(&mut disk, &plan(&head, sectors).unwrap().unwrap().table).unwrap();
     let (entries, header) = disk.tail.split_at(ENTRIES);
     assert_eq!(super::sectors(&disk.head, 34, ENTRIES), Some(entries));
     let mut unsummed = header[..HEADER].to_vec();
@@ -155,10 +155,10 @@ fn a_cut_after_any_write_leaves_a_table_that_holds() {
     let sectors = 20 * GIB;
     let plan = plan(&head, sectors).unwrap().unwrap();
     let pieces = [
-        &plan.backup[0],
-        &plan.backup[1],
-        &plan.entries,
-        &plan.header,
+        &plan.table.backup[0],
+        &plan.table.backup[1],
+        &plan.table.entries,
+        &plan.table.header,
     ];
     let mut disk = Disk::new(&head, sectors);
     for piece in pieces {
@@ -172,7 +172,7 @@ fn a_cut_after_any_write_leaves_a_table_that_holds() {
 
     // Each step is on the disk before the next.
     let mut disk = Disk::new(&head, sectors);
-    write(&mut disk, &plan).unwrap();
+    write(&mut disk, &plan.table).unwrap();
     assert_eq!(disk.syncs, [2, 3, 4]);
     assert_eq!(disk.writes[3], (512, 512));
 }
@@ -181,18 +181,18 @@ fn a_cut_after_any_write_leaves_a_table_that_holds() {
 fn a_disk_that_grew_again_before_the_file_system_was_made() {
     let (head, _) = image(512);
     let mut disk = Disk::new(&head, 20 * GIB);
-    write(&mut disk, &plan(&head, 20 * GIB).unwrap().unwrap()).unwrap();
+    write(&mut disk, &plan(&head, 20 * GIB).unwrap().unwrap().table).unwrap();
     let again = plan(&disk.head, 30 * GIB).unwrap().unwrap();
     // Back to the first place: the entries in use aren't written over.
     assert_eq!(
         (
-            again.entries.at,
-            plan(&head, 20 * GIB).unwrap().unwrap().entries.at
+            again.table.entries.at,
+            plan(&head, 20 * GIB).unwrap().unwrap().table.entries.at
         ),
         (1024, 34 * 512)
     );
     let mut larger = Disk::new(&disk.head, 30 * GIB);
-    write(&mut larger, &again).unwrap();
+    write(&mut larger, &again.table).unwrap();
     assert_eq!(plan(&larger.head, 30 * GIB), Ok(None));
 }
 
@@ -253,4 +253,59 @@ fn a_table_whose_checksums_do_not_hold_is_refused() {
 #[test]
 fn the_checksum_is_the_one_gpt_uses() {
     assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+}
+
+/// An image whose last partition is the data partition, `mib` large.
+pub(crate) fn data_image(mib: u64) -> (Vec<u8>, u64) {
+    let (mut head, _) = image(512);
+    let (first, end) = (700 * MIB, (700 + mib) * MIB);
+    let e = &mut head[1024..];
+    e[..ENTRIES].fill(0);
+    entry(e, 2048, first - 1, "ninelives-config");
+    entry(&mut e[6 * ENTRY..], first, end - 1, "ninelives-data");
+    sum(&mut head);
+    (head, end + ENTRY_SECTORS + 1)
+}
+
+#[test]
+fn the_data_partition_grows_where_it_is_the_last() {
+    let (head, image_sectors) = data_image(128);
+    let of = |head: &[u8], disk| plan_last(head, disk, "ninelives-data").unwrap();
+    // On a disk as large as the image there is nothing to write.
+    let (span, table) = of(&head, image_sectors).unwrap();
+    assert_eq!((span.number, span.length), (7, 128 << 20));
+    assert_eq!(table, None);
+
+    let mut disk = Disk::new(&head, 20 * GIB);
+    let (span, table) = of(&head, 20 * GIB).unwrap();
+    write(&mut disk, &table.unwrap()).unwrap();
+    let now = places(&disk.head);
+    assert_eq!(now[0], places(&head)[0]);
+    assert_eq!((now[1].1, now[1].2), (700 * MIB, 20 * GIB - MIB - 1));
+    assert_eq!(span.start, 700 * MIB * 512);
+    assert_eq!(span.length, (20 * GIB - 701 * MIB) * 512);
+    // The next boot reads the same size and writes nothing; a disk that was
+    // made larger since is used too.
+    assert_eq!(of(&disk.head, 20 * GIB), Some((span, None)));
+    let (larger, table) = of(&disk.head, 30 * GIB).unwrap();
+    assert!(table.is_some() && larger.length == span.length + 10 * GIB * 512);
+}
+
+#[test]
+fn a_data_partition_with_others_behind_it_stays() {
+    let (head, _) = image(512);
+    assert_eq!(plan_last(&head, 20 * GIB, "ninelives-data"), Ok(None));
+    let (head, _) = data_image(128);
+    assert_eq!(plan_last(&head, 20 * GIB, "ninelives-dat"), Ok(None));
+    // A disk that ends inside it isn't this table's.
+    assert_eq!(
+        plan_last(&head, 800 * MIB, "ninelives-data"),
+        Err(Bad("size"))
+    );
+    let mut damaged = head;
+    damaged[1024] ^= 1;
+    assert_eq!(
+        plan_last(&damaged, 20 * GIB, "ninelives-data"),
+        Err(Bad("entries"))
+    );
 }

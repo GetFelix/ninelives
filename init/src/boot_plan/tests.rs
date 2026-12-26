@@ -73,6 +73,7 @@ struct Fake {
     device: Result<devices::Given, i32>,
     event_log: Result<tpm::Log, i32>,
     volumes: Result<volumes::Outcome, Failure>,
+    grow_data: Result<bool, Failure>,
 }
 
 impl Default for Fake {
@@ -106,6 +107,7 @@ impl Default for Fake {
             device: Ok(devices::Given::Given),
             event_log: Ok(tpm::Log::Copied),
             volumes: Ok(volumes::Outcome::Absent),
+            grow_data: Ok(false),
         }
     }
 }
@@ -149,6 +151,11 @@ impl BootOps for Fake {
     fn tpm_device(&mut self, holder: tpm::Access) -> Result<tpm::Device, i32> {
         self.calls.push(Call::TpmDevice(holder));
         self.tpm_device
+    }
+    fn grow_data(&mut self, machine: &Machine) -> Result<bool, Failure> {
+        assert!(self.calls.contains(&Call::MountData) && self.fail_data.is_none());
+        assert_eq!(machine.data_partition, "ninelives-data");
+        self.grow_data
     }
     fn volumes(&mut self, _dirs: &[volumes::Dir]) -> Result<volumes::Outcome, Failure> {
         self.calls.push(Call::Volumes);
@@ -2226,6 +2233,33 @@ fn volume_records(calls: &[Call]) -> Vec<Record> {
 /// Step 5's volumes partition: on an image without it nothing is recorded;
 /// a write or a mount is recorded and boot goes on; any failure is
 /// recorded and `degraded`, and boot still goes on to the services.
+#[test]
+fn a_grown_data_partition_is_recorded_and_its_failure_stops_nothing() {
+    let full = Failure {
+        step: data::grow::STEP,
+        errno: 28,
+    };
+    for (grow_data, result, error) in [(Ok(true), Some("grown"), None), (Err(full), None, Some(28))]
+    {
+        let mut fake = Fake {
+            grow_data,
+            ..Fake::default()
+        };
+        let planned = run(&mut fake);
+        let records: Vec<_> = fake
+            .calls
+            .iter()
+            .filter_map(|c| match c {
+                Call::Record(r) if r.step == Some(data::grow::STEP) => Some(r),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(records.len(), 1);
+        assert_eq!((records[0].result, records[0].error), (result, error));
+        assert_eq!(planned.degraded, None);
+    }
+}
+
 #[test]
 fn the_volumes_partition_is_recorded_and_its_failure_is_degraded() {
     let mut fake = Fake::default();

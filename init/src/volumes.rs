@@ -505,7 +505,7 @@ fn fit<O: VolumesOps>(ops: &mut O, length: u64) -> Result<u64, Failure> {
     let Some(plan) = table::plan(&head, sectors).map_err(|_| fail(EUCLEAN))? else {
         return Ok(length);
     };
-    table::write(&mut disk, &plan).map_err(fail)?;
+    table::write(&mut disk, &plan.table).map_err(fail)?;
     ops.resized(&mut disk, &plan).map_err(fail)?;
     Ok(plan.volumes.length)
 }

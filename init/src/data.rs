@@ -365,6 +365,7 @@ pub(crate) fn dir_step(dir: &Dir, stage: Stage) -> &'static str {
 
 #[cfg(target_os = "linux")]
 pub(crate) mod beneath;
+pub(crate) mod grow;
 #[cfg(all(target_os = "linux", not(test)))]
 pub(crate) mod linux;
 

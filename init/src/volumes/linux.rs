@@ -1,7 +1,7 @@
 //! The system calls behind `volumes::run`: the partition on the root's disk,
 //! `$DATA`'s `made`, the templates in the root, the mount and the grow.
 
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
 use rustix::fs::{
     FileType, Mode, OFlags, ResolveFlags, fchmod, fchown, fstat, fsync, mkdirat, open, openat,
@@ -21,6 +21,12 @@ use crate::sys;
 
 /// The partition, open on its block device.
 pub(crate) struct Device(OwnedFd);
+
+impl AsFd for Device {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
 
 impl Partition for Device {
     fn write_at(&mut self, at: u64, bytes: &[u8]) -> Result<(), i32> {
@@ -61,6 +67,32 @@ fn read_from_start(from: &Device, to: &mut [u8]) -> Result<(), i32> {
         }
     }
     Ok(())
+}
+
+/// The root's disk, open for reading and writing, and its size in sectors.
+pub(crate) fn whole_disk() -> Result<(Device, u64), i32> {
+    let disks = root_disks().map_err(Errno::raw_os_error)?;
+    let disk = one_disk(&disks).ok_or(Errno::NODEV.raw_os_error())?;
+    // Not O_EXCL: the root and `$DATA` are mounted from its partitions.
+    let fd = open(
+        format!("/dev/{disk}"),
+        OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        Mode::empty(),
+    )
+    .map_err(Errno::raw_os_error)?;
+    let st = fstat(&fd).map_err(Errno::raw_os_error)?;
+    if FileType::from_raw_mode(st.st_mode) != FileType::BlockDevice {
+        return Err(Errno::NOTBLK.raw_os_error());
+    }
+    let length = sys::block_size(&fd).map_err(|e| io_errno(&e).raw_os_error())?;
+    Ok((Device(fd), length.checked_div(512).unwrap_or(0)))
+}
+
+/// The disk's first [`table::HEAD`] bytes.
+pub(crate) fn disk_head(disk: &Device) -> Result<Vec<u8>, i32> {
+    let mut head = vec![0u8; table::HEAD];
+    read_from_start(disk, &mut head)?;
+    Ok(head)
 }
 
 /// The ops, over `$DATA` once it is open.
@@ -104,27 +136,11 @@ impl VolumesOps for Linux<'_> {
     }
 
     fn disk(&mut self) -> Result<(Device, u64), i32> {
-        let disks = root_disks().map_err(Errno::raw_os_error)?;
-        let disk = one_disk(&disks).ok_or(Errno::NODEV.raw_os_error())?;
-        // Not O_EXCL: the root and `$DATA` are mounted from its partitions.
-        let fd = open(
-            format!("/dev/{disk}"),
-            OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-            Mode::empty(),
-        )
-        .map_err(Errno::raw_os_error)?;
-        let st = fstat(&fd).map_err(Errno::raw_os_error)?;
-        if FileType::from_raw_mode(st.st_mode) != FileType::BlockDevice {
-            return Err(Errno::NOTBLK.raw_os_error());
-        }
-        let length = sys::block_size(&fd).map_err(|e| io_errno(&e).raw_os_error())?;
-        Ok((Device(fd), length.checked_div(512).unwrap_or(0)))
+        whole_disk()
     }
 
     fn head(&mut self, disk: &mut Device) -> Result<Vec<u8>, i32> {
-        let mut head = vec![0u8; table::HEAD];
-        read_from_start(disk, &mut head)?;
-        Ok(head)
+        disk_head(disk)
     }
 
     fn resized(&mut self, disk: &mut Device, plan: &table::Plan) -> Result<(), i32> {

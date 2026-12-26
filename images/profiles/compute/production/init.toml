@@ -1,0 +1,121 @@
+# The compute profile's services, after the production variant's and the
+# profile's [guest] (docs/plugins.md, "Deployment profiles"): what a
+# joined worker that runs VMs runs beyond every machine's services. Each
+# program is the profile's own (compute.toml, `programs`). The guest DHCP
+# responder's --lease-seconds is ../init.toml's lease_s.
+#
+# Order: net-bridge first, which makes the taps; storage-local and the
+# guest DHCP responder next; the VM driver last, which uses all three.
+# The three that reach Felix take the machine's name and Felix's settings
+# from the join and their certificate and token from their own credential
+# directory, which the join and their renewal helper write; until the
+# join has run and a broker answers they exit and are started again.
+
+# net-bridge's helper (net-bridge.md): the bridges, the VLANs, the tunnel's
+# port and each VM's taps, on its socket in /run/ninelives/net-bridge,
+# whose group lets in the VM driver and the responder; it drops any other
+# uid. The only one with CAP_NET_ADMIN, and /dev/net/tun is its gid's
+# alone. No --uplink yet: the NIC a VLAN goes out on is the machine's, so
+# a VLAN is refused `no uplink` and private networks go through the tunnel.
+[[service]]
+name = "net-bridge"
+roles = ["worker"]
+phase = 4
+kind = "long-running"
+exec = ["/usr/lib/ninelives/nl-net-bridge", "--taps", "/run/ninelives/net-bridge/taps", "--epochs", "/run/ninelives/net-bridge/epochs", "--driver", "1304", "--responder", "1303"]
+uid = 1301
+gid = 1301
+ambient = ["CAP_NET_ADMIN"]
+seccomp = "/usr/lib/ninelives/seccomp/net-bridge.bpf"
+landlock = { write = ["/run/ninelives/net-bridge"], devices = ["/dev/net/tun"] }
+run_dir = { mode = 0o750, gid = 1302 }
+group_devices = ["/dev/net/tun"]
+stop_timeout_s = 10
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "16M", memory_max = "64M", io_weight = 100, pids_max = 8 }
+
+# storage-local's driver and store (storage-local's README): volumes as
+# files in its directory on the volumes partition, handed to the VM driver
+# over its attach socket, which drops any other uid.
+[[service]]
+name = "storage-local"
+roles = ["worker"]
+phase = 5
+kind = "long-running"
+exec = ["/usr/lib/ninelives/nl-storage-local", "--state", "/var/lib/ninelives/storage-local", "--vm-driver", "1304", "--attach", "/run/ninelives/storage-local/attach"]
+uid = 1306
+gid = 1306
+state_dir = "storage-local"
+quota = "64M"
+volumes_dir = true
+run_dir = { mode = 0o750, gid = 1307 }
+env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CA_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_AUTH_TOKEN_FILE = "/var/lib/ninelives/credentials/storage-local/token.jwt", FELIX_CLIENT_CERT_FILE = "/var/lib/ninelives/credentials/storage-local/client.pem", FELIX_CLIENT_KEY_FILE = "/var/lib/ninelives/credentials/storage-local/client.key" }
+join_env = ["FELIXD_NODE_ID", "FELIX_AUTH_TENANT", "FELIX_BROKERS", "FELIX_SERVER_NAME", "NINELIVES_INCARNATION"]
+seccomp = "/usr/lib/ninelives/seccomp/storage-local.bpf"
+landlock = { read = ["/etc/ld.so.cache", "/var/lib/ninelives/trust", "/var/lib/ninelives/credentials/storage-local"], write = ["/var/lib/ninelives/storage-local", "/var/lib/ninelives-volumes/storage-local", "/run/ninelives/storage-local"] }
+connect = ["udp/5000"]
+stop_timeout_s = 30
+rlimits = { nofile = 4096 }
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "64M", memory_max = "512M", io_weight = 100, pids_max = 64 }
+
+# The guest DHCP responder (guest-network.md): leases from vm-placement's
+# and ipam's views, served on one tap per VLAN that net-bridge makes it.
+[[service]]
+name = "guest-dhcp"
+roles = ["worker"]
+phase = 5
+kind = "long-running"
+exec = ["/usr/lib/ninelives/nl-guest-dhcp", "--lease-seconds", "600", "--taps", "/run/ninelives/net-bridge/taps"]
+uid = 1303
+gid = 1303
+groups = [1302]
+env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CA_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_AUTH_TOKEN_FILE = "/var/lib/ninelives/credentials/guest-dhcp/token.jwt", FELIX_CLIENT_CERT_FILE = "/var/lib/ninelives/credentials/guest-dhcp/client.pem", FELIX_CLIENT_KEY_FILE = "/var/lib/ninelives/credentials/guest-dhcp/client.key" }
+join_env = ["FELIXD_NODE_ID", "FELIX_AUTH_TENANT", "FELIX_BROKERS", "FELIX_SERVER_NAME"]
+seccomp = "/usr/lib/ninelives/seccomp/guest-dhcp.bpf"
+landlock = { read = ["/etc/ld.so.cache", "/var/lib/ninelives/trust", "/var/lib/ninelives/credentials/guest-dhcp"] }
+connect = ["udp/5000"]
+stop_timeout_s = 10
+rlimits = { nofile = 4096 }
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "32M", memory_max = "256M", io_weight = 100, pids_max = 64 }
+
+# The VM driver (vm-driver's README, "The service"): VMs from vm-placement's
+# desired state, each QEMU a child in one of its pool's 64 slots, at the
+# slot's own uid, with its disks and taps passed in as fds. It reads what
+# the machine has from /proc/meminfo, the online processors and its pool's
+# memory ceiling, and keeps each VM's sockets in its directory in /run.
+[[service]]
+name = "vm-qemu"
+roles = ["worker"]
+phase = 6
+kind = "long-running"
+exec = ["/usr/lib/ninelives/nl-vm-driver", "--state", "/var/lib/ninelives/vm-qemu", "--slots", "64", "--children", "/sys/fs/cgroup/ninelives/system/vm-qemu/children", "--run", "/run/ninelives/vm-qemu", "--storage", "/run/ninelives/storage-local/attach", "--taps", "/run/ninelives/net-bridge/taps"]
+uid = 1304
+gid = 1304
+groups = [1302, 1307]
+state_dir = "vm-qemu"
+quota = "256M"
+run_dir = { mode = 0o700, gid = 1304 }
+env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CA_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_AUTH_TOKEN_FILE = "/var/lib/ninelives/credentials/vm-qemu/token.jwt", FELIX_CLIENT_CERT_FILE = "/var/lib/ninelives/credentials/vm-qemu/client.pem", FELIX_CLIENT_KEY_FILE = "/var/lib/ninelives/credentials/vm-qemu/client.key" }
+join_env = ["FELIXD_NODE_ID", "FELIX_AUTH_TENANT", "FELIX_BROKERS", "FELIX_SERVER_NAME", "NINELIVES_INCARNATION"]
+seccomp = "/usr/lib/ninelives/seccomp/vm-qemu.bpf"
+landlock = { read = ["/etc/ld.so.cache", "/proc", "/sys/devices/system/cpu", "/usr/share/OVMF", "/var/lib/ninelives/trust", "/var/lib/ninelives/credentials/vm-qemu"], write = ["/var/lib/ninelives/vm-qemu", "/run/ninelives/vm-qemu", "/sys/fs/cgroup/ninelives/system/vm-qemu/children"] }
+connect = ["udp/5000"]
+stop_timeout_s = 135
+rlimits = { nofile = 8192 }
+cgroup = { cpu_weight = 200, memory_min = "0", memory_low = "64M", memory_max = "512M", io_weight = 100, pids_max = 256 }
+
+# The pool (0017): QEMU only, at most 128 arguments, its control, console
+# and app sockets, its disks and firmware variables as files and its taps,
+# KVM opened by each child itself from the pool's group, and nothing else
+# outside /usr. QEMU adds its own `-sandbox on,spawn=deny` inside this.
+[service.children]
+uids = { first = 400000, count = 64 }
+gid = 1305
+exec = "/usr/bin/qemu-system-x86_64"
+args_max = 128
+fds = ["unix", "file", "tun"]
+seccomp = "/usr/lib/ninelives/seccomp/qemu.bpf"
+landlock = { read = ["/usr", "/etc/ld.so.cache"], execute = ["/usr"], devices = ["/dev/kvm", "/dev/null"] }
+group_devices = ["/dev/kvm"]
+rlimits = { nofile = 1024, core = 0 }
+oom_score_adj = 500
+ceiling = { memory_max = "1024G", cpu_weight = 100, pids_max = 16384 }

@@ -42,13 +42,17 @@ const CGROUP_ROOT: &str = "/sys/fs/cgroup";
 /// the most each may hold (init.md, "Programs it starts" and "What each
 /// service keeps"). Everything else holds none. The firewall holds its
 /// capability during early boot only, so it must be phase 0.
-pub(crate) const CAPABILITIES: [(&str, u8, &[&str]); 3] = [
+pub(crate) const CAPABILITIES: [(&str, u8, &[&str]); 4] = [
     ("firewall", 0, &["CAP_NET_ADMIN"]),
     ("time", 1, &["CAP_SYS_TIME"]),
     // The DHCP applier (network.md): `CAP_NET_RAW` only until its packet
     // sockets are open, which it drops itself; no port to bind, so no
     // `CAP_NET_BIND_SERVICE`. Its parser holds nothing.
     ("network", 1, &["CAP_NET_ADMIN", "CAP_NET_RAW"]),
+    // net-bridge's helper on a compute machine (net-bridge.md): bridges,
+    // VLANs, the tunnel's port and taps. It opens /dev/net/tun as its
+    // group's (`group_devices`); creating a tap still needs the capability.
+    ("net-bridge", 4, &["CAP_NET_ADMIN"]),
 ];
 
 /// Directories on the data partition that belong to the init and the join

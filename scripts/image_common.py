@@ -164,7 +164,8 @@ def load_profile(name: str, profiles: pathlib.Path = PROFILES_DIR) -> dict:
 def profile_dir(profile: dict | None = None, images: pathlib.Path = IMAGES) -> pathlib.Path | None:
     """images/profiles/<name>/, the lists a profile adds to the image's, if
     it has any (base never has): init.toml (services, and [guest]),
-    users.toml, packages.toml, executables.toml, removals.toml, prune.toml
+    users.toml, production/init.toml and production/users.toml (the
+    production variant's only), packages.toml, executables.toml, removals.toml, prune.toml
     and public-keys.toml."""
     profile = profile if profile is not None else target_profile()
     if profile["profile"] == "base":
@@ -267,7 +268,8 @@ def variant_init_config(variant: str, images: pathlib.Path = IMAGES, profile: di
     """The init's config for a variant: images/init.toml, and for the test,
     development and issuer variants their own init.toml after it, which may
     hold only services. Then the profile's (NL_PROFILE's if None), which may
-    hold services and the guests' [guest] table. Only the development variant may have a `console`
+    hold services and the guests' [guest] table, and for the production
+    variant its production/init.toml. Only the development variant may have a `console`
     service, and it must have exactly one. The issuer variant's machine
     also has the fixed role `issuer`."""
     extra_dir = variant_dir(variant, images)
@@ -281,12 +283,18 @@ def variant_init_config(variant: str, images: pathlib.Path = IMAGES, profile: di
             raise ValueError(f"images/{variant}/init.toml may hold only [[service]] tables, not {sorted(keys - {'service'})}")
         config = config.rstrip(b"\n") + b"\n\n" + extra
     pdir = profile_dir(profile, images)
-    if pdir is not None and (pdir / "init.toml").exists():
-        extra = (pdir / "init.toml").read_bytes()
+    # The profile's own, for every variant ([guest] and services), then its
+    # production/ ones for the production variant only: a joined machine's
+    # services, which need the join's role and values.
+    for f in ([] if pdir is None else [pdir / "init.toml"] + ([pdir / "production" / "init.toml"] if variant == "production" else [])):
+        if not f.exists():
+            continue
+        extra = f.read_bytes()
         keys = set(tomllib.loads(extra.decode("utf-8")))
         if keys - {"service", "guest"}:
-            raise ValueError(f"{pdir.name}/init.toml may hold only [[service]] and [guest], not {sorted(keys - {'service', 'guest'})}")
+            raise ValueError(f"{f.relative_to(images)} may hold only [[service]] and [guest], not {sorted(keys - {'service', 'guest'})}")
         config = config.rstrip(b"\n") + b"\n\n" + extra
+    config = with_join_env(config)
     consoles = [s.get("name") for s in tomllib.loads(config.decode("utf-8")).get("service", [])
                 if s.get("console", False) is not False]
     if variant != "development" and consoles:
@@ -297,12 +305,39 @@ def variant_init_config(variant: str, images: pathlib.Path = IMAGES, profile: di
     return config
 
 
+JOIN_ENV_FLAG = "--join-env"
+
+
+def with_join_env(config: bytes) -> bytes:
+    """config with the join's `--join-env` as the union of the services'
+    join_env, in byte order, as init check holds it to (init.md, "The
+    config"). A profile's services take names the variant's own may not,
+    so the join's list is written from the whole config. A config whose
+    join takes no --join-env, or with no join, is returned as it is."""
+    services = tomllib.loads(config.decode("utf-8")).get("service", [])
+    joins = [s for s in services if s.get("first_boot")]
+    if len(joins) != 1 or JOIN_ENV_FLAG not in joins[0].get("exec", []):
+        return config
+    exec_ = joins[0]["exec"]
+    old = exec_[exec_.index(JOIN_ENV_FLAG) + 1]
+    names = sorted({n for s in services for n in s.get("join_env", [])}, key=str.encode)
+    new = ",".join(names)
+    if new == old:
+        return config
+    needle = f'"{JOIN_ENV_FLAG}", "{old}"'.encode()
+    if config.count(needle) != 1:
+        raise ValueError(f"the join's {JOIN_ENV_FLAG} list is not written once as {needle.decode()!r}")
+    return config.replace(needle, f'"{JOIN_ENV_FLAG}", "{new}"'.encode())
+
+
 def variant_users(variant: str, images: pathlib.Path = IMAGES, profile: dict | None = None) -> dict:
     """images/users.toml, and for the other variants their
-    own users.toml's users and groups after its own, then the profile's."""
+    own users.toml's users and groups after its own, then the profile's,
+    and for the production variant the profile's production/users.toml."""
     users = load_toml(images / "users.toml")
     pdir = profile_dir(profile, images)
-    for d in (variant_dir(variant, images), pdir):
+    pdirs = [] if pdir is None else [pdir] + ([pdir / "production"] if variant == "production" else [])
+    for d in (variant_dir(variant, images), *pdirs):
         if d is None or not (d / "users.toml").exists():
             continue
         extra = load_toml(d / "users.toml")

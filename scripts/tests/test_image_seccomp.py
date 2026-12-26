@@ -199,6 +199,22 @@ class Profiles(unittest.TestCase):
             for call in ("wait4", "waitid", "dup3", "kill", "pidfd_send_signal", "clone", "pidfd_open"):
                 self.assertEqual(run(data, t[call]), DENY, call)
 
+    def test_qemus_ioctls_by_command(self):
+        KVM_RUN, KVM_CREATE_VM, TUNGETIFF, TUNSETOFFLOAD, BLKSSZGET = 0xAE80, 0xAE01, 0x800454D2, 0x400454D0, 0x1268
+        TUNSETIFF, TUNSETQUEUE, VHOST_SET_OWNER, BLKDISCARD = 0x400454CA, 0x400454D9, 0xAF01, 0x1277
+        for arch in sp.ARCHES:
+            t = sp.load_tables()[arch]
+            data = sp.compile_profile("qemu", arch)
+            for cmd in (KVM_RUN, KVM_CREATE_VM, 0xC008AE67, TUNGETIFF, TUNSETOFFLOAD, BLKSSZGET, FIONBIO):
+                self.assertEqual(run(data, t["ioctl"], (3, cmd)), ALLOW, hex(cmd))
+            # Making or joining a tap, vhost, discards on a device, a terminal's
+            # size: none is QEMU's to do in a slot.
+            for cmd in (TUNSETIFF, TUNSETQUEUE, VHOST_SET_OWNER, BLKDISCARD, TIOCGWINSZ, 0xAF00 | 0xAE):
+                self.assertEqual(run(data, t["ioctl"], (3, cmd)), DENY, hex(cmd))
+            # The whole 64 bits are compared, KVM's type included.
+            self.assertEqual(run(data, t["ioctl"], (3, KVM_RUN | 1 << 32)), DENY)
+            self.assertEqual(run(data, t["ioctl"], (3, TUNGETIFF | 1 << 32)), DENY)
+
     def test_the_brokers_prctl_options(self):
         t = sp.load_tables()["x86_64"]
         data = sp.compile_profile("felix-broker", "x86_64")

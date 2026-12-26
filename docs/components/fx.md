@@ -725,7 +725,7 @@ before writing, or a write Felix refused.
 `fx stop /proc/<id> [--wait-secs n]` asks admission to stop workload `<id>`,
 and waits for its decision as `fx run` does. To admission a stop is a request
 like any other, with the workload's spec and the state `stopped` (felixd's
-[`Request`](https://github.com/GetFelix/felixd/blob/v0.2.0-preview.5/crates/core/src/admission.rs)).
+[`Request`](https://github.com/GetFelix/felixd/blob/v0.2.0-preview.6/crates/core/src/admission.rs)).
 
 1. Read the workload's entry in `workloads`. One that says `stopped` is done:
    nothing is asked, and the exit status is 0.
@@ -748,7 +748,7 @@ and a workload whose latest spec record names no decision. An operator wrote
 that one past admission, as `felixd run --upgrade-at` does. Admission refuses a
 request that has upgrades or skips, also to stop, and leaving them out would
 lose what the workload's history ran under. An operator stops it, as felixd's
-[operating guide](https://github.com/GetFelix/felixd/blob/v0.2.0-preview.5/docs/operating.md) says.
+[operating guide](https://github.com/GetFelix/felixd/blob/v0.2.0-preview.6/docs/operating.md) says.
 
 **A change at the same time.** If admission accepts another change between
 steps 2 and 3, the stop wins and that change is lost: the workload is stopped

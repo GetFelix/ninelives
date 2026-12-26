@@ -96,6 +96,28 @@ impl Felix {
     }
 }
 
+/// Which machine a service runs on: `FELIXD_NODE_ID`, its name as the
+/// placement controller uses it, and `NINELIVES_INCARNATION`, its 32 hex
+/// digits, both from the environment the join writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Node {
+    pub host: String,
+    pub incarnation: String,
+}
+
+impl Node {
+    pub fn from_env(env: impl Fn(&str) -> Option<String>) -> Result<Node, String> {
+        let env = |key: &str| env(key).filter(|v| !v.is_empty());
+        let host = env("FELIXD_NODE_ID").ok_or("FELIXD_NODE_ID is not set")?;
+        let incarnation = env("NINELIVES_INCARNATION").ok_or("NINELIVES_INCARNATION is not set")?;
+        let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+        if incarnation.len() != 32 || !incarnation.bytes().all(hex) {
+            return Err("NINELIVES_INCARNATION is not 32 of 0 to 9 and a to f".to_owned());
+        }
+        Ok(Node { host, incarnation })
+    }
+}
+
 /// The token file, read again each time Felix asks for a token.
 struct TokenFile(PathBuf);
 

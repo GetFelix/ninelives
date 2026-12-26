@@ -68,3 +68,19 @@ fn a_token_file() {
     assert!(read_token(&dir.join("none")).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_node() {
+    let env = |host: &'static str, inc: &'static str| {
+        move |k: &str| match k {
+            "FELIXD_NODE_ID" => Some(host.to_owned()),
+            "NINELIVES_INCARNATION" => Some(inc.to_owned()),
+            _ => None,
+        }
+    };
+    let n = Node::from_env(env("m1", "0123456789abcdef0123456789abcdef")).unwrap();
+    assert_eq!(n.host, "m1");
+    assert!(Node::from_env(env("", "0123456789abcdef0123456789abcdef")).is_err());
+    assert!(Node::from_env(env("m1", "0123456789ABCDEF0123456789abcdef")).is_err());
+    assert!(Node::from_env(env("m1", "0123")).is_err());
+}

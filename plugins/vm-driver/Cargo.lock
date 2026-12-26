@@ -747,6 +747,7 @@ dependencies = [
  "felix-client",
  "felixd-core",
  "felixd-driver",
+ "futures-util",
  "nl-driver-host",
  "nl-net-bridge",
  "nl-storage-local",

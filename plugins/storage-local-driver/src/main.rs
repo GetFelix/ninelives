@@ -52,7 +52,15 @@ fn main() -> ExitCode {
     let (capacity, image_limit) =
         sizes(total, args.capacity, args.image_limit, DEFAULT_IMAGE_LIMIT);
     let store = match Store::open_with_images(&args.root, capacity, image_limit) {
-        Ok(s) => Arc::new(Mutex::new(s)),
+        Ok(mut s) => {
+            // What a crash kept of deletes: their room was given back already.
+            match s.sweep() {
+                Ok(0) => {}
+                Ok(n) => say(&format!("removed {n} files that were deleted before")),
+                Err(e) => say(&format!("removing what was deleted before: {e}")),
+            }
+            Arc::new(Mutex::new(s))
+        }
         Err(e) => return fail("the store", &e),
     };
     say(&format!(
@@ -75,10 +83,7 @@ fn main() -> ExitCode {
         Ok(r) => r,
         Err(e) => return fail("tokio", &e),
     };
-    let plugin = Arc::new(VolumePlugin {
-        volumes: StoreVolumes(store),
-        host: node.host.clone(),
-    });
+    let plugin = Arc::new(VolumePlugin::new(StoreVolumes(store), node.host.clone()));
     runtime.block_on(run(args, node, felix, plugin, attached))
 }
 

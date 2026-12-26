@@ -92,7 +92,18 @@ fn fill(pending: &Pending, raw: &[u8], record: &Record) {
 fn fetched(images: &mut Images, raw: &[u8], record: &Record, namespace: &str) {
     let pending = images.begin(record).unwrap();
     fill(&pending, raw, record);
-    images.finish(pending, &ns(namespace)).unwrap();
+    finish(images, pending, namespace).unwrap();
+}
+
+/// As a fetch ends: checked, and kept or dropped.
+fn finish(images: &mut Images, pending: Pending, namespace: &str) -> Result<(), ImageError> {
+    match pending.check() {
+        Ok(checked) => images.finish(checked, &ns(namespace)),
+        Err((pending, e)) => {
+            images.abandon(pending)?;
+            Err(e)
+        }
+    }
 }
 
 fn read_all(fd: impl AsFd) -> Vec<u8> {
@@ -161,7 +172,7 @@ fn bytes_that_are_not_the_image_are_not_kept() {
     let pending = images.begin(&record).unwrap();
     fill(&pending, &raw, &record);
     assert!(matches!(
-        images.finish(pending, &ns("acme")),
+        finish(&mut images, pending, "acme"),
         Err(ImageError::Checksum)
     ));
     assert_eq!(images.held(&ns("acme"), &record.id).unwrap(), None);
@@ -171,7 +182,7 @@ fn bytes_that_are_not_the_image_are_not_kept() {
     // A fetch that wrote nothing is an image of zeros, which this is not.
     let pending = images.begin(&record).unwrap();
     assert!(matches!(
-        images.finish(pending, &ns("acme")),
+        finish(&mut images, pending, "acme"),
         Err(ImageError::Checksum)
     ));
 }
@@ -234,11 +245,11 @@ fn an_image_has_one_fetch_at_a_time() {
     fill(&first, &raw, &record);
     // A second one neither empties the first's file nor holds it open.
     assert!(matches!(images.begin(&record), Err(ImageError::Fetching)));
-    images.finish(first, &ns("acme")).unwrap();
+    finish(&mut images, first, "acme").unwrap();
     // Ended, whichever way, the next may begin.
     let bad = images.begin(&record).unwrap();
     assert!(matches!(
-        images.finish(bad, &ns("beta")),
+        finish(&mut images, bad, "beta"),
         Err(ImageError::Checksum)
     ));
     let dropped = images.begin(&record).unwrap();

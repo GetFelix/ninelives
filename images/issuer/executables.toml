@@ -17,3 +17,20 @@ origin = "ninelives-issuer (this commit)"
 arches = ["aarch64"]
 requirement = "S1, S4"
 needed = ["libgcc_s.so.1", "libc.so.6"]
+
+# nl-people, the People CA beside the issuer (issuer.md, "`nl-people`
+# beside the issuer"), from the same crate, built with it
+# (scripts/init-build.sh build --issuer), with the same libraries.
+[[executable]]
+path = "/usr/lib/ninelives/nl-people"
+origin = "ninelives-issuer (this commit)"
+arches = ["x86_64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libc.so.6", "{ld_so}"]
+
+[[executable]]
+path = "/usr/lib/ninelives/nl-people"
+origin = "ninelives-issuer (this commit)"
+arches = ["aarch64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libc.so.6"]

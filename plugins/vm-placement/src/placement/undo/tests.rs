@@ -50,6 +50,7 @@ impl Cluster {
         self.p.step(Input::Network {
             name: name.to_owned(),
             vlan,
+            copy: None,
         });
     }
 
@@ -630,7 +631,12 @@ fn what_differs_is_what_was_listed() {
                         network: network.clone()
                     })
                 );
-                assert!(*vlan == old.1.1 || u.left.contains(&Left::NetworkChanged(network)));
+                // A card whose network was gone for a while is on it again.
+                assert!(
+                    *vlan == old.1.1
+                        || old.1.1.is_none()
+                        || u.left.contains(&Left::NetworkChanged(network))
+                );
             }
             let ids = |p: &Placement| -> BTreeSet<String> {
                 p.vols.values().map(|v| v.id.clone()).collect()

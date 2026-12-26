@@ -2223,8 +2223,8 @@ jobs:
       - name: Build the test image's init
         run: scripts/init-build.sh build --work /__w/_temp/init --test-image
       # The same toolchain and the crates of issuer/Cargo.lock, which
-      # prepare fetched with the init's: nl-issuer, for the issuer image.
-      - name: Build nl-issuer
+      # prepare fetched with the init's: nl-issuer and nl-people, for the issuer image.
+      - name: Build nl-issuer and nl-people
         run: scripts/init-build.sh build --work /__w/_temp/init --issuer
       # nl-join, nl-tpm, nl-renew and nl-form from join/Cargo.lock, which prepare
       # fetched too, for every image (#5).
@@ -2249,7 +2249,9 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: issuer-x86_64
-          path: /__w/_temp/init/out/nl-issuer
+          path: |
+            /__w/_temp/init/out/nl-issuer
+            /__w/_temp/init/out/nl-people
           if-no-files-found: error
       - id: join
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -2388,8 +2390,8 @@ jobs:
           printf '#!/bin/sh\nexec env -u LD_PRELOAD -u FAKETIME /__w/_temp/init-other/rust/bin/rustc "$@"\n' > "$RUNNER_TEMP/real-clock-rustc"
           chmod +x "$RUNNER_TEMP/real-clock-rustc"
           RUSTC="$RUNNER_TEMP/real-clock-rustc" scripts/init-build.sh build --work /__w/_temp/init-other
-      # nl-issuer the same way, so image-compare holds it to the same check.
-      - name: Build nl-issuer, one job, cargo 400 days ahead
+      # nl-issuer and nl-people the same way, so image-compare holds them to the same check.
+      - name: Build nl-issuer and nl-people, one job, cargo 400 days ahead
         timeout-minutes: 20
         working-directory: other/checkout
         run: |
@@ -2420,7 +2422,9 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: issuer-x86_64-rebuild
-          path: /__w/_temp/init-other/out/nl-issuer
+          path: |
+            /__w/_temp/init-other/out/nl-issuer
+            /__w/_temp/init-other/out/nl-people
           if-no-files-found: error
       - id: join
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -3579,7 +3583,7 @@ jobs:
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
           NL_VARIANT: issuer
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/issuer/nl-issuer" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network"
+          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/issuer/nl-issuer" "$RUNNER_TEMP/image/issuer/nl-people" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
             --issuer "$RUNNER_TEMP/image/issuer/nl-issuer" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
@@ -3599,10 +3603,12 @@ jobs:
           path: ${{ runner.temp }}/image/out/
           if-no-files-found: ignore
 
-  # The issuer image in qemu: the init opens the config partition for
-  # provisioning, `nl-issuer provision` exits 75 and is started again (no
-  # time client yet, so it waits at the clock), serving never starts, and
-  # the power button powers the machine off.
+  # The issuer image in qemu, from a copy with a request on each
+  # provisioning partition: the init opens ninelives-config for
+  # `nl-issuer provision` and ninelives-people for `nl-people provision`,
+  # each exits 75 and is started again (with the hypervisor's clock, each
+  # with its own block on the console), serving never starts, and the power
+  # button powers the machine off.
   boot-issuer:
     permissions:
       contents: read
@@ -3681,8 +3687,8 @@ jobs:
       # image's init, for image-test-aarch64 only.
       - name: Build the test image's init
         run: scripts/init-build.sh build --work /__w/_temp/init --test-image
-      # As on x86_64: nl-issuer, for image-issuer-aarch64.
-      - name: Build nl-issuer
+      # As on x86_64: nl-issuer and nl-people, for image-issuer-aarch64.
+      - name: Build nl-issuer and nl-people
         run: scripts/init-build.sh build --work /__w/_temp/init --issuer
       # nl-join, nl-tpm, nl-renew and nl-form from join/Cargo.lock, which prepare
       # fetched too, for every image (#5).
@@ -3707,7 +3713,9 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: issuer-aarch64
-          path: /__w/_temp/init/out/nl-issuer
+          path: |
+            /__w/_temp/init/out/nl-issuer
+            /__w/_temp/init/out/nl-people
           if-no-files-found: error
       - id: join
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -3836,8 +3844,8 @@ jobs:
           printf '#!/bin/sh\nexec env -u LD_PRELOAD -u FAKETIME /__w/_temp/init-other/rust/bin/rustc "$@"\n' > "$RUNNER_TEMP/real-clock-rustc"
           chmod +x "$RUNNER_TEMP/real-clock-rustc"
           RUSTC="$RUNNER_TEMP/real-clock-rustc" scripts/init-build.sh build --work /__w/_temp/init-other
-      # nl-issuer the same way, so image-compare holds it to the same check.
-      - name: Build nl-issuer, one job, cargo 400 days ahead
+      # nl-issuer and nl-people the same way, so image-compare holds them to the same check.
+      - name: Build nl-issuer and nl-people, one job, cargo 400 days ahead
         timeout-minutes: 20
         working-directory: other/checkout
         run: |
@@ -3868,7 +3876,9 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: issuer-aarch64-rebuild
-          path: /__w/_temp/init-other/out/nl-issuer
+          path: |
+            /__w/_temp/init-other/out/nl-issuer
+            /__w/_temp/init-other/out/nl-people
           if-no-files-found: error
       - id: join
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -4477,7 +4487,7 @@ jobs:
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
           NL_VARIANT: issuer
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/issuer/nl-issuer" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network"
+          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/issuer/nl-issuer" "$RUNNER_TEMP/image/issuer/nl-people" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
             --issuer "$RUNNER_TEMP/image/issuer/nl-issuer" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"

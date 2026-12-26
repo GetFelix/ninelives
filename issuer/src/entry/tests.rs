@@ -575,7 +575,8 @@ fn an_intermediate_entry_names_a_ca_a_certificate_and_a_stage() {
     assert!(read(&[1], &[0x30], &[1]).is_ok());
     assert!(read(&[3], &[0x30; MAX_INTERMEDIATE], &[3]).is_ok());
     assert_eq!(read(&[0], &[0x30], &[1]), Err(EntryError::Field(2)));
-    assert_eq!(read(&[5], &[0x30], &[1]), Err(EntryError::Field(2)));
+    assert!(read(&[5], &[0x30], &[1]).is_ok());
+    assert_eq!(read(&[6], &[0x30], &[1]), Err(EntryError::Field(2)));
     assert_eq!(read(&[1], &[], &[1]), Err(EntryError::Field(3)));
     assert_eq!(
         read(&[1], &[0x30; MAX_INTERMEDIATE + 1], &[1]),

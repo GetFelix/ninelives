@@ -228,7 +228,7 @@ fn answers() -> Vec<Answer> {
                     not_after: 1_900_000_000_000,
                 })
                 .collect(),
-            next: Some(vec![4]),
+            next: Some(vec![5]),
         }),
         page(Page {
             rows: vec![next_key_row(Ca::Internal)],
@@ -1019,7 +1019,7 @@ fn an_intermediate_step_takes_a_certificate_only_to_prepare() {
         );
     }
     assert_eq!(cmd(0, 1, None).unwrap_err(), MessageError::BadCa(0));
-    assert_eq!(cmd(5, 1, None).unwrap_err(), MessageError::BadCa(5));
+    assert_eq!(cmd(6, 1, None).unwrap_err(), MessageError::BadCa(6));
     assert_eq!(cmd(1, 0, None).unwrap_err(), MessageError::BadStep(0));
     assert_eq!(cmd(1, 5, None).unwrap_err(), MessageError::BadStep(5));
     assert!(matches!(
@@ -1061,7 +1061,7 @@ fn a_next_key_row_holds_a_ca_and_a_p256_key() {
         panic!("not a next key");
     };
     assert!(read(&[3], &spki).is_ok());
-    assert_eq!(read(&[5], &spki).unwrap_err(), MessageError::BadRow);
+    assert_eq!(read(&[6], &spki).unwrap_err(), MessageError::BadRow);
     let mut bad = spki;
     bad[0] ^= 1;
     assert_eq!(read(&[3], &bad).unwrap_err(), MessageError::BadRow);

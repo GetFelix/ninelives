@@ -158,8 +158,8 @@ again with the next number. Nothing is encrypted with a made key before that poi
 Each `nl-credentials` makes a P-256 key at its first start and keeps it in its own
 directory. To be believed, a key needs a signature: core machines get an eighth
 certificate kind, **credentials**, under a root of its own (DNS = node id, client only,
-24 hours), and publish `{node, incarnation, sealing key, time}` signed with it at each
-renewal. A client takes only statements that chain to that root and are under a day old.
+24 hours; `trust/credentials.pem` on every machine), and publish
+`{node, incarnation, sealing key, time}` signed with it at each renewal. A client takes only statements that chain to that root and are under a day old.
 A revoked core machine drops out by itself.
 
 **A core machine joins or is replaced:** another one opens each data key and seals it to
@@ -342,21 +342,17 @@ For a core machine the list is every credential.
 
 1. The sealed value, the signature, the book's rules and the ask as a library, with
    tests. Needs nothing.
-2. The certificate kind, in the issuer and the join.
+2. The certificate kind, in the issuer, the join and the renewal. Built, with the
+   certificate and the token that the service reaches Felix with.
 3. `nl-credentials`, and the requests (admission's typed requests).
 4. `nl-links` takes its keys from here, which lets backups leave a test cluster.
 5. The storage service and iSCSI (#586).
 
 ## Open questions
 
-- **Which certificate signs an ask.** Every machine has a felixd client certificate, so
-  that kind says nothing about the role. Workers alone hold the storage peer's (0029),
-  which is for one other service. The clean answer is one more kind for plugin services,
-  or a name in the felixd kind for each.
-
-- **Its own root, or the Raft root,** which only core machines have today and which
-  costs no new step in the ceremony. A leaf for this would then have to be refused by
-  every Raft listener.
+- **Which certificate signs an ask.** Pick: the one that the asking service reaches Felix
+  with. It names the machine and the service, and each such service has a kind of its own
+  in the join's table. The storage service and `nl-links` get theirs when they are built.
 - **Programs that set credentials.** A pipeline has no person's certificate. It would
   need a kind of its own from `nl-people`, or an operator who does it.
 - **A password that containers of one app share** ([app-runner.md](app-runner.md)). A

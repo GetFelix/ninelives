@@ -262,7 +262,7 @@ impl<D: Disk> Registry<D> {
             len: 0,
             poisoned: false,
         };
-        registry.commit(&Entry::Start(start))?;
+        registry.commit(&Entry::Start(Box::new(start)))?;
         Ok(registry)
     }
 

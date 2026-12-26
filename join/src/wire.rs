@@ -50,7 +50,7 @@ pub const MAX_EVENT_LOG: usize = 32 * 1024;
 pub const MAX_FRAME: usize = 64 * 1024;
 
 const TAG_TYPE: u16 = 1;
-const LAST_TAG: u16 = 13;
+const LAST_TAG: u16 = 14;
 /// Issued's tag for a founding core member's bootstrap seed
 /// (formation.md, "The seed").
 const TAG_SEED: u16 = 12;
@@ -63,6 +63,8 @@ const TAG_STORAGE_ROOT: u16 = 11;
 /// Issued's People root (sign-in.md), after the seed: optional, from an
 /// issuer provisioned with it.
 const TAG_PEOPLE_ROOT: u16 = 13;
+/// Issued's credentials root (0034), last.
+const TAG_CREDENTIALS_ROOT: u16 = 14;
 /// Renewed's one repeatable tag: one record per kind's certificates.
 const TAG_RENEWED_CERTS: u16 = 2;
 
@@ -149,11 +151,19 @@ pub enum Kind {
     ControlPlaneRaft,
     /// The link between a VM disk's two copies (0029).
     StoragePeer,
+    /// What a core machine signs its statements on credentials with (0034).
+    Credentials,
+    /// How the service that keeps credentials reaches Felix.
+    CredentialsClient,
+    /// How the service that reports a machine's figures reaches Felix.
+    FiguresClient,
+    /// How the service that keeps the tunnel's peers reaches Felix.
+    TunnelClient,
 }
 
 impl Kind {
     /// Every kind, in wire order.
-    pub const ALL: [Kind; 7] = [
+    pub const ALL: [Kind; 11] = [
         Kind::FelixdClient,
         Kind::BrokerTls,
         Kind::BrokerInternal,
@@ -161,6 +171,10 @@ impl Kind {
         Kind::ControlPlaneApi,
         Kind::ControlPlaneRaft,
         Kind::StoragePeer,
+        Kind::Credentials,
+        Kind::CredentialsClient,
+        Kind::FiguresClient,
+        Kind::TunnelClient,
     ];
 
     /// The kind with this wire value.
@@ -180,6 +194,10 @@ impl Kind {
             Kind::ControlPlaneApi => 5,
             Kind::ControlPlaneRaft => 6,
             Kind::StoragePeer => 7,
+            Kind::Credentials => 8,
+            Kind::CredentialsClient => 9,
+            Kind::FiguresClient => 10,
+            Kind::TunnelClient => 11,
         }
     }
 }
@@ -260,6 +278,8 @@ pub struct Issued {
     pub raft_root: Vec<u8>,
     /// The storage CA's root, in DER (0029).
     pub storage_root: Vec<u8>,
+    /// The credentials CA's root, in DER (0034).
+    pub credentials_root: Vec<u8>,
     /// One entry per kind, kinds strictly increasing.
     pub certs: Vec<IssuedCert>,
     /// `join/env`'s values, names strictly increasing.
@@ -1070,6 +1090,7 @@ impl Message {
                 TAG_STORAGE_ROOT,
                 TAG_SEED,
                 TAG_PEOPLE_ROOT,
+                TAG_CREDENTIALS_ROOT,
             ],
             TYPE_RENEW => &[2, 3, 4],
             TYPE_RENEWED | TYPE_ASSERTION => &[2, 3],
@@ -1469,6 +1490,10 @@ fn encode_issued(body: &mut Vec<u8>, issued: &Issued) -> Result<(), MessageError
         }
         records::push(body, TAG_PEOPLE_ROOT, people)?;
     }
+    if !cert_len_ok(&issued.credentials_root) {
+        return Err(MessageError::BadCert);
+    }
+    records::push(body, TAG_CREDENTIALS_ROOT, &issued.credentials_root)?;
     Ok(())
 }
 
@@ -1546,6 +1571,7 @@ fn decode_issued(records: &[records::Record<'_>]) -> Result<Message, MessageErro
         .any(|r| r.tag == TAG_PEOPLE_ROOT)
         .then(|| root(TAG_PEOPLE_ROOT))
         .transpose()?;
+    let credentials_root = root(TAG_CREDENTIALS_ROOT)?;
 
     Ok(Message::Issued(Box::new(Issued {
         node_id,
@@ -1556,6 +1582,7 @@ fn decode_issued(records: &[records::Record<'_>]) -> Result<Message, MessageErro
         internal_root,
         raft_root,
         storage_root,
+        credentials_root,
         certs,
         env,
         seed,

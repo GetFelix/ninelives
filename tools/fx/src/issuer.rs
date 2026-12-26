@@ -613,6 +613,7 @@ fn ca(c: Ca) -> &'static str {
         Ca::Internal => "internal",
         Ca::Raft => "raft",
         Ca::Storage => "storage",
+        Ca::Credentials => "credentials",
     }
 }
 

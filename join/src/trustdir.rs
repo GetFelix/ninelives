@@ -7,7 +7,7 @@
 //!
 //! ```text
 //! trust/g<generation>/issuer.pem, cluster.pem, internal.pem, raft.pem,
-//!                  storage.pem
+//!                  storage.pem, credentials.pem
 //! trust/g<generation>/set        the set itself, as installed
 //! trust/current -> g<generation>
 //! trust-inbox/<service>/<name>   at most one set per renewal helper

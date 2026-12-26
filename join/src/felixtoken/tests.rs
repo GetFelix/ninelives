@@ -215,6 +215,99 @@ fn a_garbled_token_counts_as_long_expired() {
     assert!(dead(&disk, service, &mut watch, at(NOW + 601)).unwrap());
 }
 
+const HELPED: [TokenService; 3] = [
+    TokenService::Credentials,
+    TokenService::Figures,
+    TokenService::Tunnel,
+];
+
+/// A service that only reads its token has it refreshed before it runs out.
+#[test]
+fn a_token_its_service_does_not_refresh_is_refreshed_in_time() {
+    for service in HELPED {
+        let token = jwt(&format!(r#"{{"exp":{}}}"#, NOW + 900));
+        let disk = disk_with(service, Some(&token), Some(b"id.secret\n"));
+        let mut watch = Watch::default();
+        let mut at = |secs| need(&disk, service, &mut watch, at(secs)).unwrap();
+        assert_eq!(at(NOW), Need::Nothing);
+        assert_eq!(at(NOW + 599), Need::Nothing);
+        for late in [600, 899, 900, 90_000] {
+            assert_eq!(at(NOW + late), Need::Refresh(b"id.secret".to_vec()));
+        }
+        // One whose `exp` doesn't read is refreshed at once.
+        let disk = disk_with(service, Some(b"x"), Some(b"id.secret"));
+        let read = need(&disk, service, &mut Watch::default(), Duration::ZERO);
+        assert_eq!(read, Ok(Need::Refresh(b"id.secret".to_vec())));
+    }
+}
+
+#[test]
+fn a_new_chain_is_needed_without_a_pair() {
+    let token = jwt(&format!(r#"{{"exp":{}}}"#, NOW));
+    for (t, r) in [
+        (None, None),
+        (Some(&token[..]), None),
+        (None, Some(&b"id.secret"[..])),
+        (Some(&token[..]), Some(&b"nosecret"[..])),
+        (Some(&token[..]), Some(&b""[..])),
+    ] {
+        let disk = disk_with(TokenService::Tunnel, t, r);
+        let needs = need(
+            &disk,
+            TokenService::Tunnel,
+            &mut Watch::default(),
+            at(NOW + 1),
+        );
+        assert_eq!(needs, Ok(Need::Exchange));
+    }
+}
+
+/// The helper never spends the refresh token of a service that does.
+#[test]
+fn a_service_that_refreshes_its_own_gets_a_new_chain_or_nothing() {
+    for service in [TokenService::Broker, TokenService::Felixd] {
+        let token = jwt(&format!(r#"{{"exp":{NOW}}}"#));
+        let disk = disk_with(service, Some(&token), Some(b"id.secret"));
+        let mut watch = Watch::default();
+        for (secs, needs) in [
+            (NOW - 1, Need::Nothing),
+            (NOW + 599, Need::Nothing),
+            (NOW + 601, Need::Exchange),
+        ] {
+            assert_eq!(need(&disk, service, &mut watch, at(secs)), Ok(needs));
+        }
+    }
+}
+
+#[test]
+fn a_refresh_carries_the_token_and_the_audience_only() {
+    let request = refresh_request("cp:8443", "cluster", b"id.se-_", TokenService::Figures);
+    let body = r#"{"refresh_token":"id.se-_","audience":"felix-broker"}"#;
+    assert_eq!(
+        String::from_utf8(request.unwrap()).unwrap(),
+        format!(
+            "POST /v1/tenants/cluster/token/refresh HTTP/1.1\r\nHost: cp:8443\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    );
+    for bad in [&b"id"[..], b"i.d\"", b"a.b.c", b""] {
+        assert!(refresh_request("cp", "t", bad, TokenService::Figures).is_err());
+    }
+}
+
+#[test]
+fn only_a_refusal_ends_a_chain() {
+    let status = |s| Error::Status(s, String::new());
+    // Felix 0.8.1 answers 403 for a refresh token that was spent.
+    for ended in [400, 401, 403] {
+        assert!(status(ended).ends_the_chain());
+    }
+    for other in [408, 429, 500, 503] {
+        assert!(!status(other).ends_the_chain());
+    }
+    assert!(!Error::BadAnswer("no length").ends_the_chain());
+}
+
 #[test]
 fn the_requests_are_exact() {
     assert_eq!(
@@ -453,6 +546,13 @@ fn the_services_and_their_files() {
         Some(TokenService::Felixd)
     );
     assert_eq!(TokenService::from_name("control-plane"), None);
+    for service in HELPED {
+        assert_eq!(TokenService::from_name(service.dir()), Some(service));
+        assert_eq!(service.audience(), "felix-broker");
+        // Its kind is one that its renewal service holds.
+        let renewed = crate::renewal::Service::from_name(service.dir()).unwrap();
+        assert!(renewed.kinds().contains(&service.presents()));
+    }
     assert_eq!(TokenService::Broker.audience(), "felix-controlplane");
     assert_eq!(TokenService::Felixd.audience(), "felix-broker");
 }

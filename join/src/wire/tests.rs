@@ -129,6 +129,7 @@ fn issued() -> Issued {
         internal_root: vec![0x30, 3],
         raft_root: vec![0x30],
         storage_root: vec![0x30, 5],
+        credentials_root: vec![0x30, 9],
         certs: vec![
             IssuedCert {
                 kind: Kind::FelixdClient,
@@ -277,8 +278,8 @@ fn the_type_comes_first_and_must_be_known() {
     }
     assert_eq!(err(&records(&[(1, &[5])])), MessageError::Missing(2));
     assert_eq!(
-        err(&records(&[(1, &[1]), (14, &[])])),
-        MessageError::Record(RecordError::UnknownTag(14))
+        err(&records(&[(1, &[1]), (15, &[])])),
+        MessageError::Record(RecordError::UnknownTag(15))
     );
     assert_eq!(
         err(&records(&[(1, &[1]), (5, &[])])),
@@ -336,15 +337,15 @@ fn kinds_are_known_increasing_and_not_empty() {
             (4, kinds),
         ]))
     };
-    assert!(challenge(&[1, 2, 3, 4, 5, 6, 7]).is_ok());
+    assert!(challenge(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]).is_ok());
     assert!(challenge(&[2, 5]).is_ok());
     assert_eq!(
         challenge(&[]).unwrap_err(),
         MessageError::WrongLength { tag: 4, length: 0 }
     );
     assert_eq!(
-        challenge(&[1, 2, 3, 4, 5, 6, 7, 7]).unwrap_err(),
-        MessageError::WrongLength { tag: 4, length: 8 }
+        challenge(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 11]).unwrap_err(),
+        MessageError::WrongLength { tag: 4, length: 12 }
     );
     assert_eq!(
         challenge(&[2, 1]).unwrap_err(),
@@ -355,7 +356,7 @@ fn kinds_are_known_increasing_and_not_empty() {
         MessageError::KindsOutOfOrder
     );
     assert_eq!(challenge(&[0]).unwrap_err(), MessageError::BadKind(0));
-    assert_eq!(challenge(&[1, 8]).unwrap_err(), MessageError::BadKind(8));
+    assert_eq!(challenge(&[1, 12]).unwrap_err(), MessageError::BadKind(12));
     assert!(matches!(
         Message::Challenge {
             nonce: [0; 32],
@@ -563,12 +564,12 @@ fn a_proof_with_bad_entries_is_refused_both_ways() {
     );
     let body = records(&[(1, &[4]), (2, &proof_content(&[not_p256]))]);
     assert_eq!(err(&body), MessageError::BadKey);
-    // An unknown kind, a short entry, seven entries.
+    // An unknown kind, a short entry, more entries than kinds.
     let mut unknown = proof_content(&[a]);
-    *unknown.first_mut().unwrap() = 9;
+    *unknown.first_mut().unwrap() = 12;
     assert_eq!(
         err(&records(&[(1, &[4]), (2, &unknown)])),
-        MessageError::BadKind(9)
+        MessageError::BadKind(12)
     );
     let mut short = proof_content(&[a]);
     short.pop();
@@ -576,9 +577,11 @@ fn a_proof_with_bad_entries_is_refused_both_ways() {
         err(&records(&[(1, &[4]), (2, &short)])),
         MessageError::WrongLength { tag: 2, .. }
     ));
-    let eight: Vec<u8> = (0..8).flat_map(|_| proof_content(&[a])).collect();
+    let many: Vec<u8> = (0..=Kind::ALL.len())
+        .flat_map(|_| proof_content(&[a]))
+        .collect();
     assert!(matches!(
-        err(&records(&[(1, &[4]), (2, &eight)])),
+        err(&records(&[(1, &[4]), (2, &many)])),
         MessageError::WrongLength { tag: 2, .. }
     ));
     assert_eq!(err(&records(&[(1, &[4])])), MessageError::Missing(2));
@@ -593,8 +596,8 @@ fn a_proof_for_every_kind_fits_a_frame() {
     }
     .encode()
     .unwrap();
-    // Seven entries of 156 bytes, with the frame's headers.
-    assert!(frame.len() < 1200);
+    // Eleven entries of 156 bytes, with the frame's headers.
+    assert!(frame.len() < 1800);
 }
 
 fn issued_body(i: &Issued) -> Vec<u8> {
@@ -630,24 +633,25 @@ fn issued_matches_the_hand_written_layout() {
         (10, b"FELIX_BROKERS=a=b, c"),
         (11, &[0x30, 5]),
         (13, &[0x30, 7, 7]),
+        (14, &[0x30, 9]),
     ]);
     assert_eq!(issued_body(&i), expected);
     assert_eq!(decode_issued_ok(&expected), i);
 }
 
 #[test]
-fn issued_s_people_root_is_optional_last_and_a_certificate_s_length() {
+fn issued_s_people_root_is_optional_and_a_certificate_s_length() {
     // An issuer provisioned before it sends none: tag 13 is absent.
     let mut i = issued();
     i.people_root = None;
     let b = issued_body(&i);
     assert_eq!(decode_issued_ok(&b), i);
-    // With a seed, it still comes last.
+    // With a seed, it comes after it, and before the credentials root.
     let mut i = issued();
     i.seed = Some(b"{}".to_vec());
     let b = issued_body(&i);
     assert_eq!(decode_issued_ok(&b), i);
-    assert!(b.ends_with(&[0, 13, 0, 3, 0x30, 7, 7]));
+    assert!(b.ends_with(&[0, 13, 0, 3, 0x30, 7, 7, 0, 14, 0, 2, 0x30, 9]));
     // Empty or too long is refused both ways.
     for bad in [Vec::new(), vec![0x30; MAX_CERT + 1]] {
         let mut i = issued();
@@ -658,13 +662,14 @@ fn issued_s_people_root_is_optional_last_and_a_certificate_s_length() {
         );
     }
     let mut b = issued_body(&issued());
-    let tail = b.len() - 7;
+    let tail = b.len() - 13;
     b.truncate(tail);
     b.extend_from_slice(&[0, 13, 0, 0]);
     assert_eq!(err(&b), MessageError::WrongLength { tag: 13, length: 0 });
     // Twice, or before the storage root, is not Issued.
     let mut b = issued_body(&issued());
-    b.extend_from_slice(&[0, 13, 0, 1, 0x30]);
+    b.truncate(b.len() - 6);
+    b.extend_from_slice(&[0, 13, 0, 1, 0x30, 0, 14, 0, 2, 0x30, 9]);
     assert!(Message::decode(&b).is_err());
     let expected = records(&[
         (1, &[5]),
@@ -678,6 +683,7 @@ fn issued_s_people_root_is_optional_last_and_a_certificate_s_length() {
         (9, &[1, 0, 1, 0x30, 0x30]),
         (13, &[0x30, 7, 7]),
         (11, &[0x30, 5]),
+        (14, &[0x30, 9]),
     ]);
     assert!(Message::decode(&expected).is_err());
 }
@@ -811,8 +817,8 @@ fn issued_needs_every_single_field_once() {
     let mut lean = issued();
     lean.people_root = None;
     let good = issued_body(&lean);
-    let recs = records::split(&good, 11, &[9, 10]).unwrap();
-    for tag in (2..=9u16).chain([11]) {
+    let recs = records::split(&good, 14, &[9, 10]).unwrap();
+    for tag in (2..=9u16).chain([11, 14]) {
         let kept: Vec<(u16, &[u8])> = recs
             .iter()
             .filter(|r| r.tag != tag)
@@ -820,7 +826,7 @@ fn issued_needs_every_single_field_once() {
             .collect();
         assert_eq!(err(&records(&kept)), MessageError::Missing(tag), "{tag}");
     }
-    for tag in (2..=8u16).chain([11]) {
+    for tag in (2..=8u16).chain([11, 14]) {
         let mut doubled: Vec<(u16, &[u8])> = Vec::new();
         for r in &recs {
             doubled.push((r.tag, r.content));
@@ -842,20 +848,23 @@ fn issued_carries_a_seed_as_tag_12_of_printable_ascii() {
     i.people_root = None;
     i.seed = Some(br#"{"display_name":"lab"}"#.to_vec());
     let b = issued_body(&i);
-    let recs = records::split(&b, 12, &[9, 10]).unwrap();
-    let last = recs.last().unwrap();
-    assert_eq!(
-        (last.tag, last.content),
-        (12, &br#"{"display_name":"lab"}"#[..])
-    );
+    let recs = records::split(&b, 14, &[9, 10]).unwrap();
+    let seed = recs.iter().find(|r| r.tag == 12).unwrap();
+    assert_eq!(seed.content, br#"{"display_name":"lab"}"#);
     assert_eq!(decode_issued_ok(&b), i);
     // The longest, then one past it, empty, and a byte that is not
     // printable, on both sides.
     i.seed = Some(vec![b'x'; MAX_SEED]);
     assert_eq!(decode_issued_ok(&issued_body(&i)), i);
-    // Pushed after the last record, so without the People root.
+    // Pushed before the credentials root, and without the People root.
     let mut lean = issued();
     lean.people_root = None;
+    let with_seed = |seed: &[u8]| {
+        let mut body = issued_body(&lean);
+        let tail = body.split_off(body.len() - 6);
+        records::push(&mut body, 12, seed).unwrap();
+        [body, tail].concat()
+    };
     for bad in [
         vec![b'x'; MAX_SEED + 1],
         Vec::new(),
@@ -868,15 +877,8 @@ fn issued_carries_a_seed_as_tag_12_of_printable_ascii() {
             Message::Issued(Box::new(i)).encode().unwrap_err(),
             MessageError::BadSeed
         );
-        let mut body = issued_body(&lean);
-        if !bad.is_empty() && bad.len() <= usize::from(u16::MAX) {
-            records::push(&mut body, 12, &bad).unwrap();
-            assert_eq!(err(&body), MessageError::BadSeed);
-        }
+        assert_eq!(err(&with_seed(&bad)), MessageError::BadSeed);
     }
-    let mut body = issued_body(&lean);
-    records::push(&mut body, 12, &[]).unwrap();
-    assert_eq!(err(&body), MessageError::BadSeed);
     // Tag 12 is no other message's.
     assert!(matches!(
         err(&records(&[(1, &[6]), (2, &[1; 32]), (12, b"x")])),
@@ -1009,10 +1011,10 @@ fn a_renew_names_one_to_three_kinds_in_order_with_a_signature_each() {
     );
     assert_eq!(err(&renew_body(&[not_p256])), MessageError::BadKey);
     let (mut unknown, sig) = renew_contents(&[a]);
-    *unknown.first_mut().unwrap() = 9;
+    *unknown.first_mut().unwrap() = 12;
     assert_eq!(
         err(&records(&[(1, &[8]), (2, &unknown), (3, &sig)])),
-        MessageError::BadKind(9)
+        MessageError::BadKind(12)
     );
 }
 

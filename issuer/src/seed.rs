@@ -13,11 +13,13 @@
 use std::fmt;
 use std::fmt::Write as _;
 
+use ninelives_join::felixtoken::check_tenant;
 use ninelives_join::keys::{SPKI_LEN, SPKI_PREFIX};
 use ninelives_join::wire;
 
 use crate::assertion::base64url;
 use crate::entry::Founder;
+use crate::service::Service;
 
 /// How long an assertion may live by the tenant's rule, in seconds: the
 /// issuer's own 60 (issuer.md, "Assertions").
@@ -60,6 +62,33 @@ const CLUSTER_POLICIES: [(&str, &str); 6] = [
     (OPERATOR_ROLE, "rbac.assignment.manage"),
 ];
 
+/// The namespace the system programs run in (0019).
+const SYSTEM: &str = "system";
+/// A thing's kind, its name in [`SYSTEM`], and what may be done with it.
+type Rule = (&'static str, &'static str, &'static str);
+/// The machine's own services, each a group of its own (issuer.md,
+/// "Assertions"), granted `role:ninelives.<service>`. What each may do is all
+/// it does: Felix gives no token to a principal with no rights, so these are
+/// here and not left to an operator. `nl-credentials` gets its rules with its
+/// streams.
+const SERVICES: [(Service, &[Rule]); 3] = [
+    (Service::Credentials, &[]),
+    (
+        Service::Figures,
+        &[("stream", "inputs.figures", "stream.publish")],
+    ),
+    (
+        Service::Tunnel,
+        &[
+            ("stream", "inputs.tunnel", "stream.publish"),
+            ("stream", "wl.tunnel.out", "stream.subscribe"),
+            // The one entry of the view it takes its place in the output
+            // from (tunnel.md, K7).
+            ("cache", "views/tunnel/out/machines", "cache.read"),
+        ],
+    ),
+];
+
 /// One assertion key, as the seed's inline JWKS carries it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SeedKey {
@@ -75,6 +104,8 @@ pub struct SeedKey {
 pub struct Inputs<'a> {
     /// The tenant's display name: the cluster id (`FELIX_RAFT_CLUSTER_ID`).
     pub display_name: &'a str,
+    /// The tenant itself (`FELIX_AUTH_TENANT`), which its rules' objects name.
+    pub tenant: &'a str,
     /// The cluster's issuer name, the assertions' `iss`.
     pub issuer: &'a str,
     /// The control plane's name, the assertions' `aud`.
@@ -140,6 +171,8 @@ pub fn build(inputs: &Inputs<'_>) -> Result<Vec<u8>, SeedError> {
         return Err(SeedError::Founders);
     }
     let issuer = plain(inputs.issuer)?;
+    let tenant = inputs.tenant;
+    check_tenant(tenant).map_err(|_| SeedError::Value)?;
     let mut keys = Vec::with_capacity(inputs.keys.len());
     for k in inputs.keys {
         let (x, y) = point(&k.spki).ok_or(SeedError::Keys)?;
@@ -162,6 +195,15 @@ pub fn build(inputs: &Inputs<'_>) -> Result<Vec<u8>, SeedError> {
         (group(BROKER_GROUP), BROKER_ROLE.to_owned()),
         (group(OPERATORS_GROUP), OPERATOR_ROLE.to_owned()),
     ];
+    for (service, rules) in SERVICES {
+        let role = format!("role:ninelives.{}", service.name());
+        for (thing, name, action) in rules {
+            policies.push(format!(
+                r#"{{"subject":"{role}","object":"{thing}:{tenant}/{SYSTEM}/{name}","action":"{action}"}}"#
+            ));
+        }
+        groupings.push((group(service.name()), role));
+    }
     for f in inputs.founders {
         let node = plain(&f.node)?;
         if !wire::valid_node_id(node) {

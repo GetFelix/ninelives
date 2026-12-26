@@ -16,9 +16,10 @@ update path is a signed single-purpose updater, built in M4
 
 ## Why
 
-Every machine holds five roots in `$DATA/trust/`: issuer, cluster, internal,
-Raft and storage
-([0029](../decisions/0029-storage-peer-certificates.md)), one file each, written by the join and writable by nothing
+Every machine holds six roots in `$DATA/trust/`: issuer, cluster, internal,
+Raft, storage
+([0029](../decisions/0029-storage-peer-certificates.md)) and credentials
+([0034](../decisions/0034-credentials-are-sealed-to-the-core-machines.md)), one file each, written by the join and writable by nothing
 afterwards (0008 step 5). That keeps a network-facing renewal helper from
 widening what its service trusts, but it makes replacing a root a cluster
 rebuild. A machine on a new root and one still on the old reject each other
@@ -37,7 +38,7 @@ that fails the one time it is needed.
   seccomp filter has no `socket`, and its Landlock rule set gives it
   reading and removing files in its inbox (below) and writing only under
   `$DATA/trust/`.
-- **Signed by the offline issuer root.** A root set is the five roots, each
+- **Signed by the offline issuer root.** A root set is the six roots, each
   file holding one or two certificates, with a generation number. It is
   installed only if it is signed by the issuer root that the installed set
   names as the signer of the next one. The issuer root has no online
@@ -112,8 +113,9 @@ authorizations are:
 | 6 | Internal roots, one or two |
 | 7 | Raft roots, one or two |
 | 8 | Storage roots, one or two ([0029](../decisions/0029-storage-peer-certificates.md)) |
-| 9 | The SubjectPublicKeyInfo of the issuer root that must sign the next generation |
-| 10 | The 64-byte P-256 signature, by the key tag 9 of the installed set names, over `ninelives trust-set v1\0` and every byte before it |
+| 9 | Credentials roots, one or two ([0034](../decisions/0034-credentials-are-sealed-to-the-core-machines.md)) |
+| 10 | The SubjectPublicKeyInfo of the issuer root that must sign the next generation |
+| 11 | The 64-byte P-256 signature, by the key tag 10 of the installed set names, over `ninelives trust-set v1\0` and every byte before it |
 
 A set is 1 to 16 KiB on the wire. The domain string keeps a signed set from
 reading as an operator list or a break-glass authorization, and the other

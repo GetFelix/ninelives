@@ -93,10 +93,7 @@ fn with_no_name_service_the_root_lists_the_built_ins_and_other_paths_say_so() {
     assert!(shown.contains("\nvol/  computed (#505)\n"), "{shown}");
     assert!(shown.contains("\nlib/  computed (#505)\n"), "{shown}");
     assert!(shown.contains("\napp/  computed (#505)\n"), "{shown}");
-    assert!(
-        shown.contains("\nnet/  computed, not built yet (#505)\n"),
-        "{shown}"
-    );
+    assert!(shown.contains("\nnet/  computed (#505)\n"), "{shown}");
     assert!(shown.ends_with("the name service isn't running, so only the built-ins are listed\n"));
     for path in ["/svc/", "/svc/orders"] {
         let error = ls_of(&log, alice(), path).unwrap_err();
@@ -239,7 +236,7 @@ fn json_at_the_root_with_no_name_service_says_it_is_not_running() {
         json!({"name": "app", "path": "/app/", "kind": "computed", "built": true})
     );
     let net = entries.iter().find(|e| e["name"] == "net").unwrap();
-    assert_eq!(net["built"], false);
+    assert_eq!(net["built"], true);
     let vm = entries.iter().find(|e| e["name"] == "vm").unwrap();
     assert_eq!(vm["built"], true);
 }

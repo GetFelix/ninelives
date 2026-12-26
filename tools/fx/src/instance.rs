@@ -114,6 +114,15 @@ impl Instance {
         self.workload.limits()
     }
 
+    /// The state whole, as the module lays out its snapshots.
+    pub(crate) fn snapshot(&mut self) -> Result<Vec<u8>> {
+        let chunks = self
+            .workload
+            .snapshot()
+            .map_err(|e| anyhow!("snapshot: {e}"))?;
+        Ok(chunks.concat())
+    }
+
     /// The state as JSON.
     pub(crate) fn inspect(&mut self) -> Result<String> {
         self.workload.inspect().map_err(|e| anyhow!("inspect: {e}"))

@@ -246,7 +246,159 @@ fn a_store_key_is_from_the_log_alone() {
     assert_ne!(a, store_key(&key("grow", 3, 9)).unwrap());
     assert_ne!(a, store_key(&key("create", 3, 10)).unwrap());
     assert_eq!(a.hex().len(), 34);
-    assert!(store_key(&key("snapshot", 3, 9)).is_err());
+    assert!(store_key(&key("shrink", 3, 9)).is_err());
+}
+
+/// The entry of a volume of 8192 bytes with `more` in it.
+fn with(version: u64, more: &str) -> Desired {
+    Desired::Set {
+        version,
+        value: format!(r#"{{"format":1,"host":"pve-2","owner":"web-1","length":8192{more}}}"#)
+            .into_bytes(),
+    }
+}
+
+#[test]
+fn snapshots_are_taken_and_deleted_as_the_entry_says() {
+    let name = |s: &str| VolumeId::new(s).unwrap();
+    let two = with(3, r#","snapshots":["snap-1","snap-2"]"#);
+    let mut r = record(8192, "web-1");
+    r.snapshots = vec![(name("snap-1"), 8192), (name("b-7-1"), 8192)];
+    assert_eq!(d(Some(&two), &seen(Some(r.clone()))), step("snapshot"));
+    // Not while something writes to it.
+    r.attached = true;
+    assert_eq!(d(Some(&two), &seen(Some(r.clone()))), Next::Settled);
+    r.attached = false;
+    // Before it is handed to another VM, or grown.
+    r.owner = Some(name("db"));
+    r.length = 4096;
+    assert_eq!(d(Some(&two), &seen(Some(r.clone()))), step("snapshot"));
+    // After a grow that a crash cut short: its file isn't what its record says.
+    let mut half = seen(Some(r));
+    half.file_length = Some(6144);
+    half.record.as_mut().unwrap().owner = Some(name("web-1"));
+    assert_eq!(d(Some(&two), &half), step("grow"));
+
+    // One that is asked for no more goes, and a backup's own stays.
+    let mut r = record(8192, "web-1");
+    r.snapshots = vec![(name("b-7-1"), 8192), (name("snap-1"), 8192)];
+    let none = with(3, r#","snapshots":[]"#);
+    assert_eq!(
+        d(Some(&none), &seen(Some(r.clone()))),
+        step("delete-snapshot")
+    );
+    // An entry that says nothing of them takes none away.
+    assert_eq!(d(Some(&with(3, "")), &seen(Some(r.clone()))), Next::Settled);
+    r.snapshots.pop();
+    assert_eq!(d(Some(&none), &seen(Some(r))), Next::Settled);
+}
+
+#[test]
+fn a_roll_back_is_done_once() {
+    let name = |s: &str| VolumeId::new(s).unwrap();
+    let back = with(
+        3,
+        r#","snapshots":["snap-1","snap-2"],"roll_back":{"to":"snap-1","number":12}"#,
+    );
+    let mut r = record(8192, "web-1");
+    r.snapshots = vec![(name("snap-1"), 8192)];
+    r.rolled = 5;
+    // Before the snapshot that was asked for after it.
+    assert_eq!(d(Some(&back), &seen(Some(r.clone()))), step("roll-back"));
+    // One that a crash cut short is done again, and touched by nothing else.
+    r.rolling = Some(name("snap-1"));
+    r.rolled = 12;
+    assert_eq!(d(Some(&back), &seen(Some(r.clone()))), step("roll-back"));
+    assert_eq!(d(Some(&with(3, "")), &seen(Some(r.clone()))), Next::Wait);
+    r.rolling = None;
+    assert_eq!(d(Some(&back), &seen(Some(r))), step("snapshot"));
+}
+
+#[tokio::test]
+async fn snapshots_on_a_real_store() {
+    let dir = temp("snapshots");
+    let store = Store::open(&dir, 1 << 30).unwrap();
+    let volumes = StoreVolumes(Arc::new(Mutex::new(store)));
+    let plugin = VolumePlugin::new(volumes, "pve-2".to_owned());
+    let file = dir.join("volumes").join("v1a-d0.raw");
+    let read = || std::fs::read(&file).unwrap()[..3].to_vec();
+    let write = |what: &[u8; 3]| {
+        use std::os::unix::fs::FileExt as _;
+        let file = std::fs::File::options().write(true).open(&file).unwrap();
+        file.write_all_at(what, 0).unwrap();
+    };
+    // Takes the steps that the entry needs, as the loop does.
+    let mut intent = 10;
+    let mut settle = async |desired: &Desired, version: u64| {
+        let mut steps = Vec::new();
+        loop {
+            let seen = plugin.see(RES).await.unwrap();
+            let Next::Step(s) = d(Some(desired), &seen) else {
+                return steps;
+            };
+            intent += 1;
+            let k = key(&s, version, intent);
+            let did = plugin.act(RES, &s, Some(desired), version, 5, &k).await;
+            assert_eq!(did.unwrap(), Verdict::Done, "{s}");
+            steps.push(s);
+        }
+    };
+    assert_eq!(settle(&with(3, ""), 3).await, ["create"]);
+    write(b"one");
+    let taken = with(4, r#","snapshots":["snap-1"]"#);
+    assert_eq!(settle(&taken, 4).await, ["snapshot"]);
+    write(b"two");
+    let back = with(
+        5,
+        r#","snapshots":["snap-1"],"roll_back":{"to":"snap-1","number":7}"#,
+    );
+    assert_eq!(settle(&back, 5).await, ["roll-back"]);
+    assert_eq!(read(), b"one");
+    // Asked for in every entry from then on, and not done again.
+    write(b"two");
+    let both = r#","snapshots":["snap-1","snap-2"],"roll_back":{"to":"snap-1","number":7}"#;
+    assert_eq!(settle(&with(6, both), 6).await, ["snapshot"]);
+    assert_eq!(read(), b"two");
+    let less = r#","snapshots":["snap-2"],"roll_back":{"to":"snap-1","number":7}"#;
+    assert_eq!(settle(&with(7, less), 7).await, ["delete-snapshot"]);
+    let seen = plugin.see(RES).await.unwrap();
+    let status = plugin.status(&seen);
+    assert_eq!(status["snapshots"], serde_json::json!(["snap-2"]));
+    assert_eq!(status["rolled"], 7);
+
+    // Another volume from it, which no VM has yet, and then one has.
+    let other = "storage-local.volume.v2";
+    let from = |owner: &str| {
+        Desired::Set {
+        version: 8,
+        value: format!(
+            r#"{{"format":1,"host":"pve-2","length":16384{owner},"from":{{"volume":"v1a-d0","snapshot":"snap-2"}}}}"#
+        )
+        .into_bytes(),
+    }
+    };
+    for (owner, s) in [("", "create"), (r#","owner":"db""#, "hand")] {
+        let k = ActionKey {
+            resource: other.to_owned(),
+            ..key(s, 8, 90)
+        };
+        let desired = from(owner);
+        let seen = plugin.see(other).await.unwrap();
+        assert_eq!(
+            decide(other, Some(&desired), &seen, &State::Held, "pve-2", true),
+            step(s)
+        );
+        let did = plugin.act(other, s, Some(&desired), 8, 5, &k).await;
+        assert_eq!(did.unwrap(), Verdict::Done);
+        let seen = plugin.see(other).await.unwrap();
+        assert_eq!(
+            decide(other, Some(&desired), &seen, &State::Held, "pve-2", true),
+            Next::Settled
+        );
+    }
+    let copy = std::fs::read(dir.join("volumes").join("v2.raw")).unwrap();
+    assert_eq!((&copy[..3], copy.len()), (&b"two"[..], 16_384));
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 fn temp(name: &str) -> std::path::PathBuf {

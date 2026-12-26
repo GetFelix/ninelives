@@ -23,6 +23,7 @@ enum Call {
     CtrlAltDelOff,
     SetHostname(String),
     LoopbackUp,
+    LanBridge,
     NoCoreDumps,
     RaiseNofile(u64),
     OpenWatchdog(u32),
@@ -50,6 +51,8 @@ struct Fake {
     fail_cad: bool,
     fail_hostname: bool,
     fail_loopback: bool,
+    /// What making `nll0` gives.
+    lan: Result<&'static str, Failure>,
     fail_core: bool,
     fail_nofile: bool,
     iocost: Result<iocost::Enabled, i32>,
@@ -70,6 +73,7 @@ struct Fake {
     device: Result<devices::Given, i32>,
     event_log: Result<tpm::Log, i32>,
     volumes: Result<volumes::Outcome, Failure>,
+    grow_data: Result<bool, Failure>,
 }
 
 impl Default for Fake {
@@ -86,6 +90,7 @@ impl Default for Fake {
             fail_cad: false,
             fail_hostname: false,
             fail_loopback: false,
+            lan: Ok("enp1s0"),
             fail_core: false,
             fail_nofile: false,
             iocost: Ok(iocost::Enabled::On),
@@ -102,6 +107,7 @@ impl Default for Fake {
             device: Ok(devices::Given::Given),
             event_log: Ok(tpm::Log::Copied),
             volumes: Ok(volumes::Outcome::Absent),
+            grow_data: Ok(false),
         }
     }
 }
@@ -145,6 +151,11 @@ impl BootOps for Fake {
     fn tpm_device(&mut self, holder: tpm::Access) -> Result<tpm::Device, i32> {
         self.calls.push(Call::TpmDevice(holder));
         self.tpm_device
+    }
+    fn grow_data(&mut self, machine: &Machine) -> Result<bool, Failure> {
+        assert!(self.calls.contains(&Call::MountData) && self.fail_data.is_none());
+        assert_eq!(machine.data_partition, "ninelives-data");
+        self.grow_data
     }
     fn volumes(&mut self, _dirs: &[volumes::Dir]) -> Result<volumes::Outcome, Failure> {
         self.calls.push(Call::Volumes);
@@ -204,6 +215,10 @@ impl BootOps for Fake {
     fn loopback_up(&mut self) -> Result<(), i32> {
         self.calls.push(Call::LoopbackUp);
         if self.fail_loopback { Err(19) } else { Ok(()) }
+    }
+    fn lan_bridge(&mut self) -> Result<String, Failure> {
+        self.calls.push(Call::LanBridge);
+        self.lan.map(str::to_owned)
     }
     fn no_core_dumps(&mut self) -> Result<(), i32> {
         self.calls.push(Call::NoCoreDumps);
@@ -804,7 +819,7 @@ fn with_services() -> &'static [u8] {
              uid = {uid}\n\
              gid = {uid}\n\
              seccomp = \"/usr/lib/ninelives/seccomp/{name}.bpf\"\n\
-             landlock = {{ read = [\"/usr\"] }}\n\
+             landlock = {{ execute = [\"/usr\"], read = [\"/usr\"] }}\n\
              stop_timeout_s = 10\n\
              rlimits = {{ nofile = {nofile} }}\n\
              cgroup = {{ cpu_weight = 100, memory_min = \"0\", memory_low = \"0\", \
@@ -859,6 +874,99 @@ fn the_host_name_and_loopback_come_after_the_configs_mounts() {
     let host = position(&fake.calls, &Call::SetHostname("ninelives".to_owned()));
     let lo = position(&fake.calls, &Call::LoopbackUp);
     assert!(tmp < host && host < lo);
+}
+
+/// The image's config on a machine that runs guests, some of them on the
+/// machines' own network.
+fn with_lan(lan: bool) -> &'static [u8] {
+    let mut text = format!(
+        "{}\n[guest]\nsubnets = [\"10.20.0.0/16\"]\nmachines = [\"10.77.0.0/20\"]\nlease_s = 600\n",
+        std::str::from_utf8(IMAGE_CONFIG).unwrap()
+    );
+    if lan {
+        text.push_str("\n[lan]\nguests = [\"10.77.12.0/22\"]\n");
+    }
+    Box::leak(text.into_bytes().into_boxed_slice())
+}
+
+#[test]
+fn nll0_is_made_after_loopback_and_before_the_launchers_and_says_its_port() {
+    let mut fake = Fake {
+        config: Ok(with_lan(true)),
+        ..Fake::default()
+    };
+    let planned = run(&mut fake);
+    assert_eq!(planned.emergency, None);
+    assert_eq!(planned.degraded, None);
+    let lo = position(&fake.calls, &Call::LoopbackUp);
+    let lan = position(&fake.calls, &Call::LanBridge);
+    let launcher = fake
+        .calls
+        .iter()
+        .position(|c| matches!(c, Call::Launcher(_)))
+        .unwrap();
+    assert!(lo < lan && lan < launcher);
+    assert!(fake.calls.contains(&Call::Record(Box::new(Record {
+        step: Some(lan::STEP),
+        action: Some("enp1s0"),
+        result: Some("made"),
+        ..Record::new(MachineState::Booting)
+    }))));
+}
+
+#[test]
+fn without_both_lan_and_guest_there_is_no_nll0() {
+    for config in [IMAGE_CONFIG, with_lan(false)] {
+        let mut fake = Fake {
+            config: Ok(config),
+            ..Fake::default()
+        };
+        run(&mut fake);
+        assert!(!fake.calls.contains(&Call::LanBridge));
+    }
+    // A core machine or an issuer of such a cluster has `[lan]` alone.
+    let text = format!(
+        "{}\n[lan]\nguests = [\"10.77.12.0/22\"]\n",
+        std::str::from_utf8(IMAGE_CONFIG).unwrap()
+    );
+    let mut fake = Fake {
+        config: Ok(Box::leak(text.into_bytes().into_boxed_slice())),
+        ..Fake::default()
+    };
+    assert_eq!(emergency(&mut fake), None);
+    assert!(!fake.calls.contains(&Call::LanBridge));
+}
+
+#[test]
+fn a_failed_nll0_is_degraded_and_boot_goes_on() {
+    let failure = Failure {
+        step: "lan bridge: no NIC",
+        errno: 19,
+    };
+    let mut fake = Fake {
+        config: Ok(with_lan(true)),
+        lan: Err(failure),
+        ..Fake::default()
+    };
+    let planned = run(&mut fake);
+    assert_eq!(planned.emergency, None);
+    assert_eq!(planned.degraded, Some(failure));
+    assert!(
+        fake.calls
+            .contains(&Call::Record(Box::new(booting("lan bridge: no NIC", 19))))
+    );
+    assert!(fake.calls.iter().any(|c| matches!(c, Call::Launcher(_))));
+}
+
+#[test]
+fn an_emergency_before_it_makes_no_nll0() {
+    let mut fake = Fake {
+        config: Ok(with_lan(true)),
+        fail_loopback: true,
+        ..Fake::default()
+    };
+    assert!(emergency(&mut fake).is_some());
+    assert!(!fake.calls.contains(&Call::LanBridge));
 }
 
 #[test]
@@ -1460,6 +1568,7 @@ fn with_join() -> &'static [u8] {
          uid = 1003\n\
          gid = 1003\n\
          seccomp = \"/usr/lib/ninelives/seccomp/join.bpf\"\n\
+         landlock.execute = [\"/usr\"]\n\
          landlock.write = [\"/var/lib/ninelives/join\"]\n\
          stop_timeout_s = 5\n\
          run_timeout_s = 300\n\
@@ -1788,6 +1897,7 @@ fn with_provisioning() -> &'static [u8] {
          state_dir = \"issuer\"\n\
          quota = \"64M\"\n\
          seccomp = \"/usr/lib/ninelives/seccomp/issuer.bpf\"\n\
+         landlock.execute = [\"/usr\"]\n\
          landlock.write = [\"/var/lib/ninelives/issuer\"]\n\
          stop_timeout_s = 5\n\
          run_timeout_s = 300\n\
@@ -1920,7 +2030,7 @@ fn group_devices_are_given_and_never_stop_boot() {
          uid = 950\n\
          gid = 950\n\
          seccomp = \"/usr/lib/ninelives/seccomp/bridge.bpf\"\n\
-         landlock = {{ read = [\"/usr\"], devices = [\"/dev/net/tun\"] }}\n\
+         landlock = {{ execute = [\"/usr\"], read = [\"/usr\"], devices = [\"/dev/net/tun\"] }}\n\
          group_devices = [\"/dev/net/tun\"]\n\
          stop_timeout_s = 10\n\
          cgroup = {{ cpu_weight = 100, memory_min = \"0\", memory_low = \"0\", \
@@ -1990,6 +2100,7 @@ fn with_people() -> &'static [u8] {
          state_dir = \"people\"\n\
          quota = \"16M\"\n\
          seccomp = \"/usr/lib/ninelives/seccomp/issuer.bpf\"\n\
+         landlock.execute = [\"/usr\"]\n\
          landlock.write = [\"/var/lib/ninelives/people\"]\n\
          stop_timeout_s = 5\n\
          run_timeout_s = 300\n\
@@ -2125,6 +2236,33 @@ fn volume_records(calls: &[Call]) -> Vec<Record> {
 /// Step 5's volumes partition: on an image without it nothing is recorded;
 /// a write or a mount is recorded and boot goes on; any failure is
 /// recorded and `degraded`, and boot still goes on to the services.
+#[test]
+fn a_grown_data_partition_is_recorded_and_its_failure_stops_nothing() {
+    let full = Failure {
+        step: data::grow::STEP,
+        errno: 28,
+    };
+    for (grow_data, result, error) in [(Ok(true), Some("grown"), None), (Err(full), None, Some(28))]
+    {
+        let mut fake = Fake {
+            grow_data,
+            ..Fake::default()
+        };
+        let planned = run(&mut fake);
+        let records: Vec<_> = fake
+            .calls
+            .iter()
+            .filter_map(|c| match c {
+                Call::Record(r) if r.step == Some(data::grow::STEP) => Some(r),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(records.len(), 1);
+        assert_eq!((records[0].result, records[0].error), (result, error));
+        assert_eq!(planned.degraded, None);
+    }
+}
+
 #[test]
 fn the_volumes_partition_is_recorded_and_its_failure_is_degraded() {
     let mut fake = Fake::default();

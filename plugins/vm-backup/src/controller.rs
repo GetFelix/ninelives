@@ -31,6 +31,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
+
 use crate::retention::{self, Policy};
 
 /// How long a backup may take, from its start report.
@@ -46,9 +48,17 @@ pub const COLLECT_EVERY: i64 = 7 * 24 * 3600;
 pub const COLLECT_RETRY: i64 = 24 * 3600;
 /// The shortest schedule: an hour.
 pub const MIN_EVERY: i64 = 3600;
+/// The most steps one input asks for or lets go of: the next input takes
+/// the rest, so one record never writes thousands.
+pub const MOST_STEPS: usize = 100;
+/// The most backups one prune names: the next prune, asked when it ends,
+/// takes the rest.
+pub const MOST_PRUNED: usize = 500;
+/// How long a backup let go of is kept waiting for its outcome.
+pub const LOST_KEEP: i64 = 7 * 24 * 3600;
 
 /// A VM's backup schedule: how often, and what retention keeps.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Schedule {
     /// Seconds between backups, at least [`MIN_EVERY`].
     pub every_s: i64,
@@ -110,7 +120,7 @@ pub struct Record {
 }
 
 /// A step `nl-backup` is asked for.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum What {
     /// The step's own name is the backup's id.
     BackUp {
@@ -145,9 +155,11 @@ pub enum Output {
         backup: String,
         time: i64,
     },
+    /// A prune ended, and these backups of `vm` are gone.
+    Pruned { vm: String, backups: Vec<String> },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Live {
     what: What,
     asked_s: i64,
@@ -171,8 +183,8 @@ impl Live {
     }
 }
 
-/// The controller.
-#[derive(Debug, Clone, Default)]
+/// The controller. Its state is what a snapshot keeps.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Controller {
     schedules: BTreeMap<String, Schedule>,
     hosts: BTreeMap<String, String>,
@@ -222,6 +234,7 @@ impl Controller {
                 }
                 None => {
                     self.hosts.remove(&vm);
+                    self.wanted.remove(&vm);
                 }
             },
             Input::Started { step } => match self.live.get_mut(&step) {
@@ -242,6 +255,11 @@ impl Controller {
 
     fn ended(&mut self, step: &str, ended: Ended, now: i64, offset: u64, out: &mut Vec<Output>) {
         let Some(live) = self.live.get_mut(step) else {
+            // An unknown end says nothing new of a backup already let go:
+            // its outcome may still come.
+            if ended == Ended::Unknown {
+                return;
+            }
             if let Some((vm, time)) = self.lost.remove(step)
                 && ended == Ended::BackedUp
             {
@@ -270,6 +288,12 @@ impl Controller {
                         kept.remove(b);
                     }
                 }
+                out.push(Output::Pruned {
+                    vm: vm.clone(),
+                    backups,
+                });
+                // What one prune could not name.
+                self.prune(&vm, now, offset, out);
             }
             (What::Collect, Ended::Collected) => {
                 self.collect_at_s = Some(now.saturating_add(COLLECT_EVERY));
@@ -334,6 +358,7 @@ impl Controller {
             .prune
             .into_iter()
             .filter(|b| !pruning.contains(b))
+            .take(MOST_PRUNED)
             .collect();
         let Some(host) = self.hosts.get(vm).cloned() else {
             return;
@@ -385,8 +410,17 @@ impl Controller {
     /// Gives up steps never started in time, and lets go of those that may
     /// have run once nothing of them can be running any more.
     fn expire(&mut self, now: i64, out: &mut Vec<Output>) {
+        self.lost.retain(|_, (_, time)| {
+            now <= time
+                .saturating_add(BACKUP_DEADLINE)
+                .saturating_add(GRACE)
+                .saturating_add(LOST_KEEP)
+        });
         let mut gone = Vec::new();
         for (step, live) in &self.live {
+            if gone.len() >= MOST_STEPS {
+                break;
+            }
             match live.started_s {
                 None if now > live.asked_s.saturating_add(live.deadline_s) => {
                     out.push(Output::GaveUp { step: step.clone() });
@@ -466,7 +500,7 @@ impl Controller {
                 due.push(vm.clone());
             }
         }
-        for (n, vm) in due.into_iter().enumerate() {
+        for (n, vm) in due.into_iter().take(MOST_STEPS).enumerate() {
             let Some(host) = self.hosts.get(&vm).cloned() else {
                 continue;
             };
@@ -488,6 +522,22 @@ impl Controller {
     /// Whether `step` is live: asked, not ended, not given up.
     pub fn is_live(&self, step: &str) -> bool {
         self.live.contains_key(step)
+    }
+
+    /// Whether an outcome of `step` still counts: it is live, or it is a
+    /// backup let go of whose outcome may still come.
+    pub fn knows(&self, step: &str) -> bool {
+        self.live.contains_key(step) || self.lost.contains_key(step)
+    }
+
+    /// Whether `vm` is on a machine, which a backup now needs.
+    pub fn is_placed(&self, vm: &str) -> bool {
+        self.hosts.contains_key(vm)
+    }
+
+    /// Whether `vm` has a schedule, and how many VMs do.
+    pub fn schedules(&self, vm: &str) -> (bool, usize) {
+        (self.schedules.contains_key(vm), self.schedules.len())
     }
 }
 

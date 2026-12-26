@@ -6,8 +6,8 @@ use crate::config::tests::{DIR_SERVICES, VALID};
 /// DIR_SERVICES's bridge with tun in its sandbox and given to it.
 fn bridge_with_tun() -> String {
     DIR_SERVICES.replacen(
-        "landlock = { write = [\"/run/ninelives/bridge\"] }",
-        "landlock = { write = [\"/run/ninelives/bridge\"], devices = [\"/dev/net/tun\"] }\ngroup_devices = [\"/dev/net/tun\"]",
+        "landlock = { execute = [\"/usr\"], write = [\"/run/ninelives/bridge\"] }",
+        "landlock = { execute = [\"/usr\"], write = [\"/run/ninelives/bridge\"], devices = [\"/dev/net/tun\"] }\ngroup_devices = [\"/dev/net/tun\"]",
         1,
     )
 }
@@ -88,8 +88,8 @@ fn the_config_holds_group_devices_to_known_ones_in_the_sandbox_once() {
         (
             // The store given the same device as the bridge.
             bridge_with_tun().replacen(
-                "landlock = { write = [\"/var/lib/ninelives-volumes/store\"] }",
-                "landlock = { write = [\"/var/lib/ninelives-volumes/store\"], devices = [\"/dev/net/tun\"] }\ngroup_devices = [\"/dev/net/tun\"]",
+                "landlock = { execute = [\"/usr\"], write = [\"/var/lib/ninelives-volumes/store\"] }",
+                "landlock = { execute = [\"/usr\"], write = [\"/var/lib/ninelives-volumes/store\"], devices = [\"/dev/net/tun\"] }\ngroup_devices = [\"/dev/net/tun\"]",
                 1,
             ),
             "another service or pool is given",

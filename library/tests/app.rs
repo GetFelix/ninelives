@@ -464,3 +464,67 @@ fn what_an_app_says_runs_is_what_was_done() {
     }
     assert!(ended.iter().all(|n| *n > 50), "{ended:?}");
 }
+
+/// Admission keeps one value for each app and makes the whole of them again
+/// for each request, at any point of an update, with one app's programs beside
+/// another's.
+#[test]
+fn what_is_kept_of_each_app_makes_the_same_apps() {
+    let again = |apps: &Apps| {
+        let kept: BTreeMap<String, Value> = apps
+            .iter()
+            .map(|(name, _)| (name.to_owned(), apps.keep(name).unwrap()))
+            .collect();
+        let read = Apps::from_kept(kept.iter().map(|(name, value)| (name.as_str(), value)));
+        assert_eq!(&read.unwrap(), apps);
+        kept
+    };
+    let mut apps = updating(&second());
+    let mut other = first();
+    other["items"] = json!([workload("web-r", 1)]);
+    apps.start(3, "p:bob", "web", &other).unwrap();
+    again(&apps);
+    for asked in [
+        step("change", "r-read"),
+        step("back-up", "r-db"),
+        step("change", "r-db"),
+        step("back", "r-db"),
+        step("back", "r-read"),
+        end(),
+    ] {
+        apps.step("r", &asked).unwrap();
+        again(&apps);
+    }
+    apps.stop(9, "p:bob", "web", &json!({})).unwrap();
+    let kept = again(&apps);
+    assert_eq!(apps.keep("none"), None);
+
+    // A request about one app is decided by those it may clash with. An
+    // update's new program is its app's before it runs.
+    let all = |kept: &BTreeMap<String, Value>, key: &str, body: &Value| {
+        let kept = kept.iter().map(|(name, value)| (name.as_str(), value));
+        let some = Apps::for_request(key, body, kept).unwrap();
+        some.iter()
+            .map(|(name, _)| name.to_owned())
+            .collect::<Vec<_>>()
+    };
+    let items = |name: &str| json!({"items": [workload("x-1", 1), workload(name, 1)]});
+    assert_eq!(all(&kept, "x", &items("x-2")), [""; 0]);
+    assert_eq!(all(&kept, "x", &items("web-r")), ["web"]);
+    assert_eq!(all(&kept, "x", &json!({"items": [vm("r-db", 1)]})), ["r"]);
+    assert_eq!(all(&kept, "web", &json!({})), ["web"]);
+    let updating = again(&updating(&second()));
+    assert_eq!(all(&updating, "x", &items("r-mail")), ["r"]);
+
+    // One that doesn't read is said, not left out.
+    for (at, bad) in [
+        ("/state", json!("asleep")),
+        ("/programs", json!([])),
+        ("/app/items/0", json!({})),
+        ("/at", json!("9")),
+    ] {
+        let mut web = kept["web"].clone();
+        *web.pointer_mut(at).unwrap() = bad;
+        assert!(Apps::from_kept([("web", &web)]).is_err(), "{at}");
+    }
+}

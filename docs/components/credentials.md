@@ -3,8 +3,9 @@
 Status: **Design accepted, 2026-12-25**
 ([0034](../decisions/0034-credentials-are-sealed-to-the-core-machines.md)). The library
 is built in [`system/credentials/`](../../system/credentials/), and `nl-credentials`, the
-service, in [`system/credentials-service/`](../../system/credentials-service/). It is in no
-image yet, and `fx` and Mission Control can't set a credential yet.
+service, in [`system/credentials-service/`](../../system/credentials-service/). The
+production image runs it on core machines. `fx` and Mission Control can't set a credential
+yet.
 Its first user is storage on another box
 ([#586](https://github.com/GetFelix/ninelives/issues/586)). The probe behind it is
 [storage-sign-in](../experiments/storage-sign-in/README.md).
@@ -438,7 +439,8 @@ For a core machine the list is every credential.
    tests. Built, but for the book that an operator signs.
 2. The certificate kind, in the issuer, the join and the renewal. Built, with the
    certificate and the token that the service reaches Felix with.
-3. `nl-credentials`. Built. Left: its place in the core image with its streams, and the
+3. `nl-credentials`. Built, and in the production image: the service `credentials` on core
+   machines, with `renew-credentials`. Left: its streams on a new cluster, and the
    requests in admission (admission's typed requests).
 4. `fx credential`, with the recovery key.
 5. `nl-links` takes its keys from here, which lets backups leave a test cluster. Built

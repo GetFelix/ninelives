@@ -80,6 +80,7 @@ class Outputs(unittest.TestCase):
         # fx's test holds the programs it starts to their specs there.
         self.assertIn("fx", ran("pull_request", "system/controllers/README.md"))
         self.assertEqual(ran("pull_request", "system/admission/src/vms.rs"), {"admission"})
+        self.assertEqual(ran("pull_request", "system/credentials-service/Cargo.lock"), {"credentials_service", "run"})
         self.assertEqual(ran("pull_request", "system/figures-service/src/port.rs"), {"figures_service"})
         self.assertEqual(ran("pull_request", "system/links/src/ask.rs"), {"links"})
         self.assertEqual(ran("pull_request", "system/views/src/lib.rs"), {"links", "storage_local_driver", "vm_driver"})
@@ -122,7 +123,7 @@ class Outputs(unittest.TestCase):
     def test_an_image_change_runs_x86_64_and_waits_for_main_for_aarch64(self):
         for f in ("init/src/main.rs", "images/init.toml", "scripts/image_stage.py", "scripts/fault_image.py",
                   "tools/boot.sh", "rootfs/x", "join/src/renewd.rs", "network/src/client.rs",
-                  "issuer/src/serve.rs", "scripts/formation_test.py", "scripts/dhcp_server.py", "scripts/join_test.py"):
+                  "system/credentials-service/Cargo.lock", "system/links/Cargo.lock", "issuer/src/serve.rs", "scripts/formation_test.py", "scripts/dhcp_server.py", "scripts/join_test.py"):
             self.assertIn("run", ran("pull_request", f), f)
             self.assertNotIn("full", ran("pull_request", f), f)
             self.assertEqual(arches("pull_request", f), ["x86_64"], f)
@@ -142,9 +143,12 @@ class Outputs(unittest.TestCase):
         # The regex the kernel-changes job ran inline before #276, kept whole.
         # join/ was added with #5, when the images started holding its programs,
         # and network/ with the network service's; issuer/ and the formation
-        # test's scripts with the formation test (#6), and the volumes
-        # partition's templates with the compute image (#584).
-        before = (r"^(kernel/|images/|rootfs/|init/|join/|network/|issuer/|boot/|tools/(image|boot)\.sh$|scripts/(arch\.sh|base_image\.py|"
+        # test's scripts with the formation test (#6), the volumes partition's
+        # templates with the compute image (#584), and the credential service's
+        # lock with the service (#613).
+        before = (r"^(kernel/|images/|rootfs/|init/|join/|network/|"
+                  r"system/(credentials-service|links)/(Cargo\.lock|rust-toolchain\.toml)$|"
+                  r"issuer/|boot/|tools/(image|boot)\.sh$|scripts/(arch\.sh|base_image\.py|"
                   r"bootstrap\.sh|check_kernel_config\.py|fetch_kernel\.py|kernel_build\.sh|image[-_a-z]*\.(py|sh)|"
                   r"init[-_a-z]*\.(py|sh)|pin_toolchain\.py|boot[-_a-z]*\.(py|sh)|fault_image\.py|fetch_image\.py|"
                   r"sigstore_verify\.py|check_image\.py|faketime(_lib\.py|\.sh)|"
@@ -229,7 +233,7 @@ class Compute(unittest.TestCase):
                   "kernel/resolved/qemu-compute-x86_64.config", "scripts/volumes_templates.py", "init/src/volumes.rs",
                   "init/src/volumes/tests.rs", "scripts/image-build.sh", "scripts/check_image.py", "tools/image.sh",
                   "images/tools.toml", "images/budget.toml", "images/debian.lock", "images/profiles/compute/packages.toml",
-                  "plugins/vm-driver/Cargo.lock", "plugins/net-bridge/rust-toolchain.toml", "scripts/init_toolchain.py",
+                  "plugins/vm-driver/Cargo.lock", "plugins/net-bridge/rust-toolchain.toml", "system/tunnel/Cargo.lock", "scripts/init_toolchain.py",
                   "scripts/init-build.sh", "scripts/image_inventory.py", "images/seccomp/qemu.toml",
                   "images/seccomp/vm-qemu.toml", "images/profiles/compute/production/init.toml", ".github/workflows/ci.yml"):
             self.assertTrue({"run", "compute"} <= ran("pull_request", f), f)
@@ -237,7 +241,7 @@ class Compute(unittest.TestCase):
     def test_others_do_not(self):
         # Anything under kernel/ moves a pin and runs everything (`full`).
         for f in ("init/src/main.rs", "images/init.toml", "images/test/init.toml", "rootfs/prune.toml",
-                  "plugins/vm-driver/src/lib.rs", "docs/components/volumes-partition.md"):
+                  "plugins/vm-driver/src/lib.rs", "system/tunnel/service/src/main.rs", "docs/components/volumes-partition.md"):
             self.assertNotIn("compute", ran("pull_request", f), f)
 
     def test_the_jobs_wait_for_it(self):

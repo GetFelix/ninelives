@@ -43,4 +43,6 @@ links that come out. On a real broker, with three `nl-credentials` and tokens an
 from a real issuer, it had a new key in use within a second, gave links in 5 to 15 ms, and got
 its keys again from the one core machine that was left. It has not been run against a store.
 
-**Not yet:** its place in the image, and `nl-links check`.
+It is in the production image, as the service `links` of storage machines.
+
+**Not yet:** `nl-links check`.

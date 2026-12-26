@@ -74,16 +74,24 @@ JOIN_DIR = "/usr/lib/ninelives"
 # in every variant. images/executables.toml and images/init.toml name the
 # same path.
 NETWORK_BINS = ("nl-network",)
-# The plugins' programs a profile may install (its `programs`), each built
-# from its plugin crate with the init's pins (scripts/init-build.sh build
-# --plugins) into the same directory as the join's, and installed in JOIN_DIR
-# like them. The profile's executables.toml and init.toml name the same paths.
+# The programs that aren't in every image, each built from its own crate with
+# the init's pins (scripts/init-build.sh build --plugins) into the same
+# directory as the join's, and installed in JOIN_DIR like them: those a
+# profile may install (its `programs`), and those every profile's
+# production image has (PRODUCTION_PROGRAMS). The executables.toml and
+# init.toml of whichever installs one name the same path.
 PROGRAMS = {
+    "nl-credentials": "system/credentials-service",
+    "nl-links": "system/links",
     "nl-net-bridge": "plugins/net-bridge",
     "nl-guest-dhcp": "plugins/guest-dhcp",
     "nl-vm-driver": "plugins/vm-driver",
     "nl-storage-local": "plugins/storage-local-driver",
+    "nl-tunnel": "system/tunnel",
 }
+# What a joined machine runs in every profile, and nothing else does: the
+# production variant's (images/production/), since only that one joins.
+PRODUCTION_PROGRAMS = ("nl-credentials", "nl-links")
 # The issuer's seccomp program: allow-all until nl-issuer has a profile of
 # its own in images/seccomp/ (#272). Its user, Landlock and its empty
 # capability set are what hold it until then.
@@ -158,12 +166,21 @@ def load_profile(name: str, profiles: pathlib.Path = PROFILES_DIR) -> dict:
     if not isinstance(data.get("volumes", False), bool):
         raise ValueError(f"{path.name}: volumes is true or false")
     programs = data.get("programs", [])
-    if not isinstance(programs, list) or set(programs) - set(PROGRAMS) or len(set(programs)) != len(programs):
-        raise ValueError(f"{path.name}: programs lists each of {sorted(PROGRAMS)} it installs at most once")
+    own = set(PROGRAMS) - set(PRODUCTION_PROGRAMS)
+    if not isinstance(programs, list) or set(programs) - own or len(set(programs)) != len(programs):
+        raise ValueError(f"{path.name}: programs lists each of {sorted(own)} it installs at most once")
     arch = data.get("arch", BASE_PROFILE["arch"])
     if not isinstance(arch, list) or not arch or set(arch) - set(BASE_PROFILE["arch"]):
         raise ValueError(f"{path.name}: arch lists the architectures it is built for, of {BASE_PROFILE['arch']}")
     return {**BASE_PROFILE, **data}
+
+
+def variant_programs(variant: str, profile: dict | None = None) -> list[str]:
+    """Which of PROGRAMS an image installs: the production variant's, then
+    the profile's (NL_PROFILE's if None), which all its variants have."""
+    check_variant(variant)
+    profile = profile if profile is not None else target_profile()
+    return [*(PRODUCTION_PROGRAMS if variant == "production" else ()), *profile["programs"]]
 
 
 def profile_dir(profile: dict | None = None, images: pathlib.Path = IMAGES) -> pathlib.Path | None:
@@ -442,15 +459,17 @@ def policy_sysctls(arch: str, policy: pathlib.Path = POLICY) -> bytes:
 
 def _variant_list(variant: str, name: str, table: str, images: pathlib.Path, target: dict | None,
                   profile: dict | None = None) -> list[dict]:
-    """A list from images/NAME, then the development or issuer variant's own
-    NAME's, if it has one, each filled in for the target if one is given.
-    Only those two add packages and executables: the development shell, and
-    nl-issuer, which is no package; the test image's services run the init
-    itself."""
+    """A list from images/NAME, then the variant's own NAME's, if it has one,
+    each filled in for the target if one is given. The development variant
+    adds packages and executables (the shell), the issuer and production ones
+    executables only (nl-issuer, PRODUCTION_PROGRAMS), which are no packages;
+    the test image's services run the init itself."""
     check_variant(variant)
     load = (lambda p: load_for_target(p, target)) if target is not None else load_toml
     out = load(images / name).get(table, []) if (images / name).exists() else []
-    if variant in ("development", "issuer") and (images / variant / name).exists():
+    adds = {"development": ("packages.toml", "executables.toml"), "issuer": ("packages.toml", "executables.toml"),
+            "production": ("executables.toml",)}
+    if name in adds.get(variant, ()) and (images / variant / name).exists():
         extra = load(images / variant / name)
         if set(extra) - {table}:
             raise ValueError(f"images/{variant}/{name} may hold only [[{table}]] tables")

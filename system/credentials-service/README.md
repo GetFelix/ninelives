@@ -27,5 +27,8 @@ The tests run three core machines over a log and a cache in memory. With three p
 it was run by hand on a Felix 0.8.1 broker and control plane, with certificates and tokens
 from `nl-issuer`, one of the three killed and started again without its disk.
 
-**Not yet:** its place in the core image, the requests in admission, and which box a volume
+In the production image it is the service `credentials` of a core machine
+(`images/production/init.toml`).
+
+**Not yet:** its streams on a new cluster, the requests in admission, and which box a volume
 is on or which credential a workload binds, until which only `nl-links` gets an answer.

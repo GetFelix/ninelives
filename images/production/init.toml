@@ -20,7 +20,7 @@ roles = ["core", "storage", "worker"]
 phase = 2
 kind = "once"
 first_boot = true
-exec = ["/usr/lib/ninelives/nl-join", "--data", "/var/lib/ninelives", "--join-env", "FELIXD_NODE_ID,FELIX_AUTH_TENANT,FELIX_BOOTSTRAP_TOKEN,FELIX_BROKERS,FELIX_CLIENT_ADVERTISE_ADDR,FELIX_CONTROLPLANE_URL,FELIX_NODE_ADVERTISE_ADDR,FELIX_NODE_ID,FELIX_RAFT_CLUSTER_ID,FELIX_RAFT_INITIAL_CLUSTER_STATE,FELIX_RAFT_NODE_ID,FELIX_RAFT_PEERS,FELIX_SERVER_NAME,NINELIVES_ATTESTED,NINELIVES_ISSUERS,NINELIVES_ISSUER_NAME"]
+exec = ["/usr/lib/ninelives/nl-join", "--data", "/var/lib/ninelives", "--join-env", "FELIXD_NODE_ID,FELIX_AUTH_TENANT,FELIX_BOOTSTRAP_TOKEN,FELIX_BROKERS,FELIX_CLIENT_ADVERTISE_ADDR,FELIX_CONTROLPLANE_URL,FELIX_NODE_ADVERTISE_ADDR,FELIX_NODE_ID,FELIX_RAFT_CLUSTER_ID,FELIX_RAFT_INITIAL_CLUSTER_STATE,FELIX_RAFT_NODE_ID,FELIX_RAFT_PEERS,FELIX_SERVER_NAME,NINELIVES_ATTESTED,NINELIVES_INCARNATION,NINELIVES_ISSUERS,NINELIVES_ISSUER_NAME"]
 uid = 920
 gid = 920
 seccomp = "/usr/lib/ninelives/seccomp/join.bpf"
@@ -59,7 +59,7 @@ name = "nl-tpm"
 roles = ["core"]
 phase = 3
 kind = "long-running"
-exec = ["/usr/lib/ninelives/nl-tpm", "--data", "/var/lib/ninelives", "--callers", "1101,1102,1105,1107"]
+exec = ["/usr/lib/ninelives/nl-tpm", "--data", "/var/lib/ninelives", "--callers", "1101,1102,1105,1107,1108"]
 uid = 1200
 gid = 1200
 seccomp = "/usr/lib/ninelives/seccomp/tpm.bpf"
@@ -140,6 +140,42 @@ gid = 1107
 join_env = ["FELIX_AUTH_TENANT", "FELIX_CONTROLPLANE_URL", "NINELIVES_ATTESTED", "NINELIVES_ISSUERS", "NINELIVES_ISSUER_NAME"]
 seccomp = "/usr/lib/ninelives/seccomp/renew.bpf"
 landlock = { read = ["/var/lib/ninelives/trust"], execute = ["/usr"], write = ["/var/lib/ninelives/credentials/felixd-system"] }
+connect = ["tcp/7443", "tcp/8443"]
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
+
+# The credential service (below) has two tokens on its client certificate too,
+# and this helper refreshes both, beside the certificate it signs with.
+[[service]]
+name = "renew-credentials"
+roles = ["core"]
+phase = 3
+kind = "long-running"
+renews = "credentials"
+on_launcher_loss = "reboot"
+exec = ["/usr/lib/ninelives/nl-renew", "credentials", "--data", "/var/lib/ninelives"]
+uid = 1108
+gid = 1108
+join_env = ["FELIX_AUTH_TENANT", "FELIX_CONTROLPLANE_URL", "NINELIVES_ATTESTED", "NINELIVES_ISSUERS", "NINELIVES_ISSUER_NAME"]
+seccomp = "/usr/lib/ninelives/seccomp/renew.bpf"
+landlock = { read = ["/var/lib/ninelives/trust"], execute = ["/usr"], write = ["/var/lib/ninelives/credentials/credentials"] }
+connect = ["tcp/7443", "tcp/8443"]
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
+
+[[service]]
+name = "renew-links"
+roles = ["storage"]
+phase = 3
+kind = "long-running"
+renews = "links"
+on_launcher_loss = "reboot"
+exec = ["/usr/lib/ninelives/nl-renew", "links", "--data", "/var/lib/ninelives"]
+uid = 1109
+gid = 1109
+join_env = ["FELIX_AUTH_TENANT", "FELIX_CONTROLPLANE_URL", "NINELIVES_ATTESTED", "NINELIVES_ISSUERS", "NINELIVES_ISSUER_NAME"]
+seccomp = "/usr/lib/ninelives/seccomp/renew.bpf"
+landlock = { read = ["/var/lib/ninelives/trust"], execute = ["/usr"], write = ["/var/lib/ninelives/credentials/links"] }
 connect = ["tcp/7443", "tcp/8443"]
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
@@ -332,3 +368,54 @@ connect = ["udp/5000", "tcp/8443"]
 stop_timeout_s = 135
 rlimits = { nofile = 65536 }
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "1G", io_weight = 100, pids_max = 512 }
+
+# The credential service (credentials.md, 0034): on every core machine, it
+# keeps the cluster's stored passwords and keys, each sealed to the core
+# machines, and gives one to the service that needs it. It signs what it says
+# with core.pem and reaches Felix with client.pem, both renew-credentials'. Its
+# control plane token only reads the tenant's rules, which say who may set a
+# credential and which machines are core. Its state is its book and the key that
+# values are sealed to for this machine: a machine that loses them gets new ones
+# from the others.
+[[service]]
+name = "credentials"
+roles = ["core"]
+phase = 5
+kind = "long-running"
+exec = ["/usr/lib/ninelives/nl-credentials", "--certificates", "/var/lib/ninelives/credentials/credentials", "--trust", "/var/lib/ninelives/trust", "--state", "/var/lib/ninelives/credentials-book"]
+uid = 1108
+gid = 1108
+state_dir = "credentials-book"
+quota = "64M"
+env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CA_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_AUTH_TOKEN_FILE = "/var/lib/ninelives/credentials/credentials/token.jwt", FELIX_CLIENT_CERT_FILE = "/var/lib/ninelives/credentials/credentials/client.pem", FELIX_CLIENT_KEY_FILE = "/var/lib/ninelives/credentials/credentials/client.key" }
+join_env = ["FELIXD_NODE_ID", "FELIX_AUTH_TENANT", "FELIX_BROKERS", "FELIX_CONTROLPLANE_URL", "FELIX_SERVER_NAME", "NINELIVES_INCARNATION", "NINELIVES_ISSUER_NAME"]
+brokers_file = "/var/lib/ninelives/credentials/credentials/brokers"
+seccomp = "/usr/lib/ninelives/seccomp/credentials.bpf"
+landlock = { execute = ["/usr/lib"], read = ["/etc/ld.so.cache", "/var/lib/ninelives/credentials/credentials", "/var/lib/ninelives/trust"], write = ["/var/lib/ninelives/credentials-book"] }
+connect = ["udp/5000", "tcp/8443"]
+stop_timeout_s = 10
+rlimits = { nofile = 4096 }
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "32M", memory_max = "256M", io_weight = 100, pids_max = 64 }
+
+# What signs links to the bucket (vm-images.md, "Signed links"; #328): on every
+# storage machine, for people who upload an image and for machines that read one.
+# It asks the core machines for the bucket's key and the images key with its
+# client certificate and has them in memory only. It never connects to the
+# bucket. Each request is answered by every storage machine's.
+[[service]]
+name = "links"
+roles = ["storage"]
+phase = 5
+kind = "long-running"
+exec = ["/usr/lib/ninelives/nl-links", "--trust", "/var/lib/ninelives/trust"]
+uid = 1109
+gid = 1109
+env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CA_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_AUTH_TOKEN_FILE = "/var/lib/ninelives/credentials/links/token.jwt", FELIX_CLIENT_CERT_FILE = "/var/lib/ninelives/credentials/links/client.pem", FELIX_CLIENT_KEY_FILE = "/var/lib/ninelives/credentials/links/client.key" }
+join_env = ["FELIXD_NODE_ID", "FELIX_AUTH_TENANT", "FELIX_BROKERS", "FELIX_SERVER_NAME", "NINELIVES_INCARNATION"]
+brokers_file = "/var/lib/ninelives/credentials/links/brokers"
+seccomp = "/usr/lib/ninelives/seccomp/links.bpf"
+landlock = { execute = ["/usr/lib"], read = ["/etc/ld.so.cache", "/var/lib/ninelives/credentials/links", "/var/lib/ninelives/trust"] }
+connect = ["udp/5000"]
+stop_timeout_s = 5
+rlimits = { nofile = 4096 }
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "128M", io_weight = 100, pids_max = 64 }

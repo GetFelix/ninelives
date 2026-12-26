@@ -1,0 +1,18 @@
+[package]
+name = "nl-vm-backup-workload"
+description = "The VM backup controller as a felixd workload (vm-backup.md, #336)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+nl-controller-shell = { workspace = true }
+nl-vm-backup = { workspace = true }
+
+[lints]
+workspace = true

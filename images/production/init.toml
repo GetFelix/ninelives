@@ -297,6 +297,7 @@ gid = 1105
 on_launcher_loss = "reboot"
 env = { RUST_LOG = "info", NO_COLOR = "1", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CA_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_AUTH_TOKEN_FILE = "/var/lib/ninelives/credentials/felixd/token.jwt", FELIXD_REFRESH_TOKEN_FILE = "/var/lib/ninelives/credentials/felixd/refresh.jwt", FELIX_CLIENT_CERT_FILE = "/var/lib/ninelives/credentials/felixd/client.pem", FELIX_CLIENT_KEY_FILE = "/var/lib/ninelives/credentials/felixd/client.key", FELIX_CONTROLPLANE_CA = "/var/lib/ninelives/trust/cluster.pem", FELIX_CONTROLPLANE_CLIENT_CERT = "/var/lib/ninelives/credentials/felixd/client.pem", FELIX_CONTROLPLANE_CLIENT_KEY = "/var/lib/ninelives/credentials/felixd/client.key" }
 join_env = ["FELIXD_NODE_ID", "FELIX_AUTH_TENANT", "FELIX_BROKERS", "FELIX_CONTROLPLANE_URL", "FELIX_SERVER_NAME"]
+brokers_file = "/var/lib/ninelives/credentials/felixd/brokers"
 seccomp = "/usr/lib/ninelives/seccomp/felixd.bpf"
 landlock = { read = ["/etc/ld.so.cache", "/proc", "/var/lib/ninelives/trust"], write = ["/var/lib/ninelives/credentials/felixd"], execute = ["/usr/lib"] }
 connect = ["udp/5000", "tcp/8443"]
@@ -324,6 +325,7 @@ gid = 1107
 on_launcher_loss = "reboot"
 env = { RUST_LOG = "info", NO_COLOR = "1", FELIX_NAMESPACE = "system", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CA_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_AUTH_TOKEN_FILE = "/var/lib/ninelives/credentials/felixd-system/token.jwt", FELIX_CLIENT_CERT_FILE = "/var/lib/ninelives/credentials/felixd-system/client.pem", FELIX_CLIENT_KEY_FILE = "/var/lib/ninelives/credentials/felixd-system/client.key", FELIX_CONTROLPLANE_TOKEN_FILE = "/var/lib/ninelives/credentials/felixd-system/controlplane.jwt", FELIX_CONTROLPLANE_CA = "/var/lib/ninelives/trust/cluster.pem", FELIX_CONTROLPLANE_CLIENT_CERT = "/var/lib/ninelives/credentials/felixd-system/client.pem", FELIX_CONTROLPLANE_CLIENT_KEY = "/var/lib/ninelives/credentials/felixd-system/client.key" }
 join_env = ["FELIXD_NODE_ID", "FELIX_AUTH_TENANT", "FELIX_BROKERS", "FELIX_CONTROLPLANE_URL", "FELIX_SERVER_NAME"]
+brokers_file = "/var/lib/ninelives/credentials/felixd-system/brokers"
 seccomp = "/usr/lib/ninelives/seccomp/felixd.bpf"
 landlock = { read = ["/etc/ld.so.cache", "/proc", "/var/lib/ninelives/credentials/felixd-system", "/var/lib/ninelives/trust"], execute = ["/usr/lib"] }
 connect = ["udp/5000", "tcp/8443"]

@@ -135,6 +135,12 @@ fn a_vm_from_its_request_to_its_drivers_and_back() {
                 &json!({"format": 1, "host": "b", "owner": "p:ann", "made": made})
             ),
             ("volume/web-disk0", &disk),
+            // As vm-ha's PlacedWire reads it.
+            (
+                "ha/web",
+                &json!({"format": 1, "machine": "b", "start": 1, "vcpus": 1,
+                    "memory_mib": 1024, "disks": [format!("v{made:x}-d0")]})
+            ),
         ]
     );
     let (vars, d0) = (
@@ -582,6 +588,49 @@ fn a_card_with_an_address_of_its_own() {
     assert!(on(&out, To::Out).contains(&("nics/web", &cards)));
 }
 
+/// A machine forgotten as gone for good: its answer says what went with it,
+/// and nothing its drivers say counts again. One that joins again under the
+/// name has another incarnation, and so other drivers, and is a new machine.
+#[test]
+fn a_forgotten_machines_drivers_are_not_heard_again() {
+    let mut run = cluster();
+    assert_eq!(answer(&mut run, "vm/create", "old", web())["host"], "b");
+    let refused = answer(&mut run, "node/forget", "b", json!({}));
+    assert_eq!(refused["word"], "not_quiet");
+    for ms in [120_000, 120_000, 60_001] {
+        run.at_ms += ms;
+        PLUGINS.iter().for_each(|p| report(&mut run, "a", p));
+    }
+    let gone = answer(&mut run, "node/forget", "b", json!({}));
+    assert_eq!(
+        gone,
+        json!({"format": 1, "request": gone["request"], "machine": "b", "outcome": "forgotten",
+            "vms": ["old"], "volumes": ["old-disk0"]})
+    );
+    // Its drivers, as they were, count for nothing; their reports aren't taken.
+    let has = json!({"incarnation": INC, "vcpus": 8, "memory_mib": 8192, "labels": ["ssd"],
+        "pool_bytes": 1u64 << 40});
+    let who = principal(ISSUER, "b", INC, "vm-qemu").unwrap();
+    let old = event("b", "vm-qemu.host.b", 3, has.clone());
+    assert_eq!(
+        run.take(VMS, "vm-qemu.host.b", &old, Some(&who)),
+        Err(NotTaken::Unreadable("its machine is gone for good"))
+    );
+    assert_eq!(answer(&mut run, "vm/create", "old", web())["host"], "a");
+    // Joined again: another incarnation is heard as a new machine.
+    let again = "fedcba9876543210fedcba9876543210";
+    let mut has = has;
+    has["incarnation"] = json!(again);
+    for plugin in PLUGINS {
+        let who = principal(ISSUER, "b", again, plugin).unwrap();
+        let resource = format!("{plugin}.host.b");
+        let new = event("b", &resource, 1, has.clone());
+        run.take(&format!("obs.{plugin}"), &resource, &new, Some(&who))
+            .unwrap();
+    }
+    assert_eq!(answer(&mut run, "vm/create", "new", web())["host"], "b");
+}
+
 /// ipam's lease records: a key that names no card is unreadable; a refused
 /// card, or one whose record doesn't read, has no lease.
 #[test]
@@ -615,4 +664,65 @@ fn leases_are_read_by_their_card() {
     ] {
         assert_eq!(mac_bytes(bad), None, "{bad}");
     }
+}
+
+/// A volume of two copies, as volume-copies and vm-ha read and write it:
+/// `copies/` for the one, `start/` and `ha/` for both, and `volume/` and
+/// `moved/` read back.
+#[test]
+fn a_volume_of_two_copies_through_the_other_controllers() {
+    let mut run = cluster();
+    let out = run.asked("volume/create", "data", json!({"size_gib": 1, "copies": 2}));
+    let id = format!("v{:x}", run.offset);
+    assert_eq!(
+        on(&out, To::Out)
+            .into_iter()
+            .filter(|(k, _)| k.starts_with("copies/"))
+            .collect::<Vec<_>>(),
+        [(
+            format!("copies/{id}").as_str(),
+            &json!({"format": 1, "length": 1u64 << 30, "labels": [], "name": "data"})
+        )]
+    );
+    // As volume-copies' workload writes it.
+    let record = json!({"format": 1, "hosts": ["a", "b"],
+        "record": {"length": 1u64 << 30, "placed": ["a", "b"], "copies": {}, "current": []}});
+    assert_eq!(
+        run.take(COPIES, &format!("volume/{id}"), &record, None)
+            .unwrap(),
+        []
+    );
+    assert!(matches!(
+        run.take(COPIES, &format!("volume/{id}"), &json!({"format": 2}), None),
+        Err(NotTaken::Unreadable(_))
+    ));
+    let body = json!({"vcpus": 1, "memory_mib": 1024, "disks": [{"volume": "data", "boot": true}],
+        "nics": [{"network": "prod"}]});
+    let out = run.asked("vm/create", "web", body);
+    let start = on(&out, To::Out)
+        .into_iter()
+        .find(|(k, _)| *k == format!("start/{id}"))
+        .unwrap()
+        .1
+        .clone();
+    assert_eq!(start, json!({"format": 1, "number": 1, "machine": "b"}));
+    // vm-ha's move, and a deleted VM's, which is nothing.
+    let moved = json!({"format": 1, "number": 5, "machine": "a"});
+    let out = run.take(HA, "moved/web", &moved, None).unwrap();
+    let ha = on(&out, To::Out)
+        .into_iter()
+        .find(|(k, _)| *k == "ha/web")
+        .unwrap()
+        .1
+        .clone();
+    assert_eq!(
+        ha,
+        json!({"format": 1, "machine": "a", "start": 5, "vcpus": 1, "memory_mib": 1024,
+            "disks": [id]})
+    );
+    assert_eq!(run.take(HA, "moved/web", &Value::Null, None).unwrap(), []);
+    assert_eq!(
+        run.take(HA, &format!("start/{id}"), &moved, None).unwrap(),
+        []
+    );
 }

@@ -271,6 +271,14 @@ impl BootOps for Linux {
         mounted
     }
 
+    fn grow_data(&mut self, machine: &Machine) -> Result<bool, Failure> {
+        let data = self.data.as_ref().ok_or(Failure {
+            step: data::grow::STEP,
+            errno: Errno::BADF.raw_os_error(),
+        })?;
+        data::grow::run(&mut data::grow::linux::Linux(data), &machine.data_partition)
+    }
+
     fn absent(&mut self, file: &str) -> bool {
         self.data
             .as_ref()

@@ -2,6 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
+
 use crate::place::{self, Machine, Reason};
 use crate::record::{Ask, Record, Refusal, Start};
 
@@ -55,7 +57,8 @@ pub enum Output {
         volume: String,
         machines: [String; 2],
     },
-    /// Fewer than two machines fit, and why each one was passed over.
+    /// Fewer than two machines fit, and why each one was passed over when
+    /// it was asked for. It is tried again, and placed once two fit.
     Unplaced {
         volume: String,
         passed: BTreeMap<String, Reason>,
@@ -90,15 +93,53 @@ pub enum Output {
 /// elsewhere: longer than an image upgrade's reboot.
 pub const AWAY: i64 = 15 * 60;
 
+/// The most copies made again, or waiting volumes placed, in one step. The
+/// rest follow in the next steps: each record is a step, and every step
+/// looks again. Each one rewrites a machine's whole list, so with 4,096
+/// volumes on 64 machines 25 of them are about a fifth of a step's fuel.
+pub const MOST_MOVES: usize = 25;
+/// The most waiting volumes tried in one step.
+pub const MOST_TRIED: usize = 32;
+
+/// A volume that no two machines could take yet: what it asked for.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Wanted {
+    pub length: u64,
+    pub labels: BTreeSet<String>,
+}
+
 /// The controller's state: every volume's record and every machine's facts.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Controller {
     pub volumes: BTreeMap<String, Record>,
     pub machines: BTreeMap<String, Machine>,
     pub leases: BTreeSet<String>,
     /// Machines without their lease, and since when, by the log's time.
     pub lost: BTreeMap<String, i64>,
+    /// Volumes that wait for room, tried again whenever a machine's facts
+    /// change, a machine gets its lease back or a volume goes.
+    pub unplaced: BTreeMap<String, Wanted>,
+    /// Whether the waiting volumes are to be tried again, and the name after
+    /// which the next try starts.
+    pub retry: Option<String>,
+    /// [`Controller::promised`], kept as placements change rather than
+    /// walked for each one. Not in a snapshot: counted again after one.
+    #[serde(skip)]
+    counted: Counted,
 }
+
+/// The bytes promised on each machine, once counted.
+#[derive(Debug, Clone, Default)]
+struct Counted(Option<BTreeMap<String, u64>>);
+
+impl PartialEq for Counted {
+    // Only a cache of what the volumes say.
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Counted {}
 
 impl Controller {
     /// The bytes promised on each machine: every placed volume's length.
@@ -113,10 +154,48 @@ impl Controller {
         promised
     }
 
+    /// [`Controller::promised`], as kept.
+    fn counted(&mut self) -> &mut BTreeMap<String, u64> {
+        if self.counted.0.is_none() {
+            self.counted.0 = Some(self.promised());
+        }
+        self.counted.0.get_or_insert_default()
+    }
+
+    /// `length` more (or, not `more`, less) promised on `machine`.
+    fn promise(&mut self, machine: &str, length: u64, more: bool) {
+        let counted = self.counted();
+        match counted.get_mut(machine) {
+            Some(total) if more => *total = total.saturating_add(length),
+            Some(total) => {
+                *total = total.saturating_sub(length);
+                if *total == 0 {
+                    counted.remove(machine);
+                }
+            }
+            None if more && length > 0 => {
+                counted.insert(machine.to_owned(), length);
+            }
+            None => {}
+        }
+    }
+
+    /// The machines a copy may go to: those that hold their lease.
+    fn live(&self) -> BTreeMap<String, Machine> {
+        self.machines
+            .iter()
+            .filter(|(name, _)| self.leases.contains(*name))
+            .map(|(name, m)| (name.clone(), m.clone()))
+            .collect()
+    }
+
     /// Takes one input, in log order.
     pub fn step(&mut self, input: Input) -> Vec<Output> {
-        match input {
+        let mut out = match input {
             Input::Machine { name, facts } => {
+                if self.machines.get(&name) != Some(&facts) {
+                    self.retry.get_or_insert_with(String::new);
+                }
                 self.machines.insert(name, facts);
                 Vec::new()
             }
@@ -125,6 +204,7 @@ impl Controller {
                 if held {
                     self.leases.insert(machine.clone());
                     self.lost.remove(&machine);
+                    self.retry.get_or_insert_with(String::new);
                     out = self.back(&machine);
                 } else {
                     self.leases.remove(&machine);
@@ -156,15 +236,115 @@ impl Controller {
                     }],
                 }
             }
-            Input::Delete { volume } => match self.volumes.remove(&volume) {
-                Some(record) => {
-                    let mut machines = record.placed;
-                    machines.extend(record.copies.into_values());
-                    vec![Output::Deleted { volume, machines }]
+            Input::Delete { volume } => {
+                let waited = self.unplaced.remove(&volume).is_some();
+                match self.volumes.remove(&volume) {
+                    Some(record) => {
+                        self.retry.get_or_insert_with(String::new);
+                        for m in &record.placed {
+                            self.promise(m, record.length, false);
+                        }
+                        let mut machines = record.placed;
+                        machines.extend(record.copies.into_values());
+                        vec![Output::Deleted { volume, machines }]
+                    }
+                    None if waited => vec![Output::Deleted {
+                        volume,
+                        machines: BTreeSet::new(),
+                    }],
+                    None => Vec::new(),
                 }
-                None => Vec::new(),
-            },
+            }
+        };
+        out.extend(self.try_again());
+        out
+    }
+
+    /// Tries the waiting volumes again, from where the last try stopped,
+    /// once something that could make room has changed.
+    fn try_again(&mut self) -> Vec<Output> {
+        let Some(from) = self.retry.take() else {
+            return Vec::new();
+        };
+        if self.unplaced.is_empty() {
+            return Vec::new();
         }
+        let after = || {
+            self.unplaced
+                .range::<String, _>((std::ops::Bound::Excluded(&from), std::ops::Bound::Unbounded))
+                .map(|(name, _)| name.clone())
+        };
+        let names: Vec<String> = after()
+            .chain(self.unplaced.keys().take_while(|n| **n <= from).cloned())
+            .take(MOST_TRIED)
+            .collect();
+        let every = names.len() == self.unplaced.len();
+        let live = self.live();
+        // No volume longer than the second most room left fits anywhere, so
+        // those are passed over without a look at each machine.
+        let mut room: Vec<u64> = live
+            .iter()
+            .filter(|(_, m)| m.plugins.contains(place::PLUGIN))
+            .map(|(name, m)| {
+                let promised = self.counted().get(name).copied().unwrap_or(0);
+                m.room_bytes.saturating_sub(promised)
+            })
+            .collect();
+        room.sort_unstable_by(|a, b| b.cmp(a));
+        let second = room.get(1).copied().unwrap_or(0);
+        let mut out = Vec::new();
+        let mut placed = 0;
+        let mut last = None;
+        let mut stopped = false;
+        for volume in names {
+            if placed >= MOST_MOVES {
+                stopped = true;
+                break;
+            }
+            last = Some(volume.clone());
+            let Some(wanted) = self.unplaced.get(&volume) else {
+                continue;
+            };
+            if wanted.length > second {
+                continue;
+            }
+            let Some(promised) = self.counted.0.as_ref() else {
+                continue;
+            };
+            if let Ok(machines) = place::choose(&live, promised, wanted.length, &wanted.labels)
+                && let Some(wanted) = self.unplaced.remove(&volume)
+            {
+                placed = placed.saturating_add(1);
+                out.extend(self.placed(volume, machines, wanted));
+            }
+        }
+        // Not all were tried: the next step goes on after the last one.
+        if (stopped || !every)
+            && let Some(last) = last
+        {
+            self.retry = Some(last);
+        }
+        out
+    }
+
+    fn placed(&mut self, volume: String, machines: [String; 2], wanted: Wanted) -> Vec<Output> {
+        for m in &machines {
+            self.promise(m, wanted.length, true);
+        }
+        let record = Record {
+            length: wanted.length,
+            placed: machines.iter().cloned().collect(),
+            labels: wanted.labels,
+            ..Record::default()
+        };
+        self.volumes.insert(volume.clone(), record.clone());
+        vec![
+            Output::Placed {
+                volume: volume.clone(),
+                machines,
+            },
+            Output::Record { volume, record },
+        ]
     }
 
     /// A machine that is back keeps its copies: one still being made again
@@ -173,11 +353,13 @@ impl Controller {
     /// added, even while its VM runs on it.
     fn back(&mut self, machine: &str) -> Vec<Output> {
         let mut out = Vec::new();
+        let mut freed = Vec::new();
         for (volume, record) in &mut self.volumes {
             let Some(new) = record.replacing.remove(machine) else {
                 continue;
             };
             record.placed.remove(&new);
+            freed.push((new.clone(), record.length));
             if let Some(copy) = record.copy_on(&new).map(str::to_owned) {
                 record.copies.remove(&copy);
                 record.current.remove(&copy);
@@ -191,60 +373,86 @@ impl Controller {
                 record: record.clone(),
             });
         }
+        for (new, length) in freed {
+            self.promise(&new, length, false);
+        }
         out
     }
 
     /// Makes again, elsewhere, every copy whose machine has been away for
-    /// [`AWAY`], one new machine per copy, while the other copy stays.
+    /// [`AWAY`], one new machine per copy, while the other copy stays; at
+    /// most [`MOST_MOVES`] in a step, and the next steps take the rest.
     fn rebuild(&mut self, at: i64) -> Vec<Output> {
-        let away: Vec<String> = self
+        let away: BTreeSet<String> = self
             .lost
             .iter()
             .filter(|(_, since)| since.saturating_add(AWAY) <= at)
             .map(|(m, _)| m.clone())
             .collect();
-        let mut out = Vec::new();
-        let names: Vec<String> = self.volumes.keys().cloned().collect();
-        for volume in names {
-            for gone in &away {
-                let promised = self.promised();
-                let Some(record) = self.volumes.get(&volume) else {
-                    continue;
-                };
-                if !record.placed.contains(gone) || record.replacing.contains_key(gone) {
-                    continue;
-                }
-                let Some(keep) = record
+        if away.is_empty() {
+            return Vec::new();
+        }
+        // The copies on a machine away that aren't being made again yet.
+        let due: Vec<(String, String)> = self
+            .volumes
+            .iter()
+            .flat_map(|(volume, record)| {
+                record
                     .placed
-                    .iter()
-                    .find(|m| *m != gone && !self.lost.contains_key(*m))
-                else {
-                    continue;
-                };
-                let Some(new) = place::choose_one(
-                    &self.machines,
-                    &promised,
-                    record.length,
-                    &record.labels,
-                    &record.placed,
-                    keep,
-                ) else {
-                    continue;
-                };
-                let mut next = record.clone();
-                next.placed.insert(new.clone());
-                next.replacing.insert(gone.clone(), new.clone());
-                self.volumes.insert(volume.clone(), next.clone());
-                out.push(Output::Rebuild {
-                    volume: volume.clone(),
-                    gone: gone.clone(),
-                    new,
-                });
-                out.push(Output::Record {
-                    volume: volume.clone(),
-                    record: next,
-                });
+                    .intersection(&away)
+                    .filter(|gone| !record.replacing.contains_key(*gone))
+                    .map(move |gone| (volume.clone(), gone.clone()))
+            })
+            .collect();
+        if due.is_empty() {
+            return Vec::new();
+        }
+        let live = self.live();
+        let mut out = Vec::new();
+        let mut made = 0;
+        for (volume, gone) in due {
+            if made >= MOST_MOVES {
+                break;
             }
+            self.counted();
+            let Some(promised) = self.counted.0.as_ref() else {
+                continue;
+            };
+            let Some(record) = self.volumes.get(&volume) else {
+                continue;
+            };
+            let Some(keep) = record
+                .placed
+                .iter()
+                .find(|m| **m != gone && !self.lost.contains_key(*m))
+            else {
+                continue;
+            };
+            let Some(new) = place::choose_one(
+                &live,
+                promised,
+                record.length,
+                &record.labels,
+                &record.placed,
+                keep,
+            ) else {
+                continue;
+            };
+            made = made.saturating_add(1);
+            let mut next = record.clone();
+            self.promise(&new, next.length, true);
+            next.placed.insert(new.clone());
+            next.replacing.insert(gone.clone(), new.clone());
+            self.volumes.insert(volume.clone(), next.clone());
+            out.push(Output::Rebuild {
+                volume: volume.clone(),
+                gone,
+                new,
+            });
+            out.push(Output::Record {
+                volume,
+                record: next,
+            });
         }
         out
     }
@@ -253,24 +461,20 @@ impl Controller {
         if self.volumes.contains_key(&volume) {
             return Vec::new();
         }
-        match place::choose(&self.machines, &self.promised(), length, labels) {
+        let wanted = Wanted {
+            length,
+            labels: labels.clone(),
+        };
+        let live = self.live();
+        match place::choose(&live, self.counted(), length, labels) {
             Ok(machines) => {
-                let record = Record {
-                    length,
-                    placed: machines.iter().cloned().collect(),
-                    labels: labels.clone(),
-                    ..Record::default()
-                };
-                self.volumes.insert(volume.clone(), record.clone());
-                vec![
-                    Output::Placed {
-                        volume: volume.clone(),
-                        machines,
-                    },
-                    Output::Record { volume, record },
-                ]
+                self.unplaced.remove(&volume);
+                self.placed(volume, machines, wanted)
             }
-            Err(passed) => vec![Output::Unplaced { volume, passed }],
+            Err(passed) => {
+                self.unplaced.insert(volume.clone(), wanted);
+                vec![Output::Unplaced { volume, passed }]
+            }
         }
     }
 
@@ -301,6 +505,9 @@ impl Controller {
         match result {
             Ok(mut record) => {
                 let dropped = Self::replaced(&mut record, ask);
+                if let Some(machine) = &dropped {
+                    self.promise(machine, record.length, false);
+                }
                 let mut out = self.accept(volume.clone(), from, record);
                 if let Some(machine) = dropped {
                     out.push(Output::Dropped { volume, machine });

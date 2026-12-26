@@ -149,18 +149,45 @@ place in the list, since a guest mounts by it.
 `fx volume attach pgdata db` and the button in Mission Control read the VM's
 description, add the disk, and send the `reconfigure` with `if`.
 
-- **It takes effect at the VM's next start** in the first version, and the answer
-  says so. The button offers *Attach and restart*. Doing it while the VM runs is
-  the next step.
+- **A data disk added while the VM runs reaches it at once**, as in
+  [Attaching while a VM runs](#attaching-while-a-vm-runs). Any other change takes
+  effect at the VM's next start, and the answer says so. The button offers
+  *Attach and restart* for those.
 - **One VM at a time.** A second one is refused as `attached`, with the holder's
   name. Under that rule is a lock on the file itself (storage-local.md, L6), so
   that even a mistake in a controller never puts two writers on a disk.
 - **Same owner.** A VM and the volumes it uses have one owner. Giving a volume to
   another owner is later.
 
+### Attaching while a VM runs
+
+A `reconfigure` that only adds disks after the ones the VM has, each a volume on
+`virtio` that is not the boot disk, is given to the running guest. The guest sees a
+new disk, as when one is plugged into a running PC, under its serial.
+
+- **Where it plugs in.** q35's main bus takes no new device while it runs, so each
+  start leaves a PCIe port free for every disk the VM could still have, up to 8 in
+  all. They go at the end of QEMU's command line, after every other device, so the
+  guest's devices and its NICs' names stay where they were.
+- **The steps.** The driver sees that the newest entry is the one QEMU runs plus
+  those disks. It asks storage-local for each one, under the VM's epoch, as a start
+  does, and hands the file to QEMU over QMP (`add-fd`). Then `blockdev-add` makes the
+  disk over that file and `device_add` plugs it into its port. The VM then counts as
+  running the new entry, which the driver keeps as a start keeps it, so a driver that
+  restarts knows the disks its QEMU has.
+- **Tried again.** What QEMU already has is not added twice, so a step that got
+  part of the way and is tried again finishes.
+- **What waits for the next start.** Anything else in the same `reconfigure`: a
+  disk put before another, one on `scsi` or `sata`, a CD, a new boot disk, more
+  memory. So does a disk storage-local won't open now or QEMU won't take, such as a
+  VM started before there were ports: the driver says so in its log and does not try
+  that entry again. A newer entry is tried.
+
 ### Detaching
 
-Also a `reconfigure`, without that disk. The volume is free once storage-local
+Also a `reconfigure`, without that disk. A running VM keeps the disk until its next
+start; taking one away while it runs needs storage-local to close one volume of a
+VM, where today it closes all of them. The volume is free once storage-local
 reports that no QEMU has its file. Until then it reads `detaching from db`, and a
 VM that asks for it is refused as `attached`. A VM has exactly one boot disk, so a
 `reconfigure` that leaves it out and marks no other is refused.
@@ -609,7 +636,7 @@ address on the LAN or the router's (T102), and one that reaches a machine from t
 7. Mission Control: the pages, the picker, the Start form.
 8. Volumes on XFS (0033): the partition, clones in storage-local, snapshots while a VM
    runs once measured. Before the first machine that keeps data.
-9. Second version: the tunnel, all disks at one moment, attach while running, two ports
+9. Second version: the tunnel, all disks at one moment, detach while running, two ports
    as one, backups to a share, volumes from backups, the router VM.
 10. Third: storage on another box, two disks as one.
 

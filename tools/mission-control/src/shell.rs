@@ -345,7 +345,7 @@ pub(crate) fn Shell() -> Element {
     let (plugins, resources) = if feed.whole {
         (crate::plugins::sample(), crate::plugins::objects())
     } else {
-        (Vec::new(), Vec::new())
+        (crate::plugins::live(), Vec::new())
     };
     let kinds = plugins.clone();
     let reporting = things_of_machines(&machines, machines_stale);
@@ -842,16 +842,20 @@ pub(crate) fn Shell() -> Element {
                                 {item.name()}
                             }
                         }
-                        // The resource types the plugins declare.
-                        if items.contains(&Item::Machines) {
-                            for k in crate::plugins::nav_groups(&plugins).into_iter().flat_map(|(_, ks)| ks) {
-                                Link {
-                                    key: "{k.noun}",
-                                    to: Route::Resources { noun: k.noun.to_string() },
-                                    class: if nav::lists(&route, k.noun) { "on" },
-                                    onclick: move |_| tree_open.set(false),
-                                    {icon(Item::Machines)}
-                                    {crate::ui::capitalize(k.plural)}
+                    }
+                    // The resource types the plugins declare, in their groups.
+                    if items.contains(&Item::Machines) {
+                        for (group , kinds) in crate::plugins::nav_groups(&plugins) {
+                            nav { class: "nav", "aria-label": group,
+                                for k in kinds {
+                                    Link {
+                                        key: "{k.noun}",
+                                        to: Route::Resources { noun: k.noun.to_string() },
+                                        class: if nav::lists(&route, k.noun) { "on" },
+                                        onclick: move |_| tree_open.set(false),
+                                        {icon(Item::Machines)}
+                                        {crate::ui::capitalize(k.plural)}
+                                    }
                                 }
                             }
                         }
@@ -1330,15 +1334,12 @@ fn WorkloadRow(name: String, state: (&'static str, &'static str), depth: u8) -> 
     }
 }
 
-/// A plugin's resource in the tree, under the machine that hosts it.
+/// A plugin's resource in the tree, under the machine that hosts it or under
+/// the cluster.
 #[component]
 fn ResourceRow(noun: String, name: String, state: String) -> Element {
     let TreeOpen(mut tree_open) = use_context::<TreeOpen>();
-    let cls = match state.as_str() {
-        "running" | "ready" => "ok",
-        "stopped" => "dim",
-        _ => "bad",
-    };
+    let cls = crate::plugins::dot(&state);
     rsx! {
         li { class: "t2",
             Link {
@@ -1347,7 +1348,7 @@ fn ResourceRow(noun: String, name: String, state: String) -> Element {
                 onclick: move |_| tree_open.set(false),
                 span { class: "t-dot {cls}" }
                 span { class: "t-name", "{name}" }
-                span { class: "t-word {cls}", "{noun}" }
+                span { class: "t-word {cls}", title: "{noun}, {state}", "{noun}, {state}" }
             }
         }
     }

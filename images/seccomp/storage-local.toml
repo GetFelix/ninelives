@@ -37,6 +37,10 @@ calls = ["futex", "epoll_wait", "epoll_pwait", "epoll_create1", "epoll_ctl", "ev
          "getsockname", "getpeername", "getsockopt", "setsockopt", "shutdown", "fcntl"]
 
 [[allow]]
+why = "An image's record and key go to nl-backup in pipes, never in a file"
+calls = ["pipe2"]
+
+[[allow]]
 why = "IPv4 and IPv6 for QUIC only: datagram sockets, which cannot listen on a port"
 calls = ["socket"]
 args = [{ arg = 0, in = [2, 10] }, { arg = 1, mask = 0xf, in = [2] }]   # AF_INET, AF_INET6; SOCK_DGRAM

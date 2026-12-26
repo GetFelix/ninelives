@@ -254,11 +254,12 @@ and `production/users.toml` (the production variant's only: a joined machine's s
 architecture's lock resolves every profile built for it. The only profile so far is `compute`,
 x86_64 only: QEMU (`qemu-system-x86_64`, OVMF and SeaBIOS) for the VM driver's pool, trimmed to
 the devices and firmware vm-qemu's command line uses, with its own root and raw size limits;
-the guests' rules (`[guest]`) in every variant; and in the production image the seven services
+the guests' rules (`[guest]`) in every variant; and in the production image the eight services
 that run VMs on a joined worker, each under a uid and seccomp profile of its own, with a
 renewal helper for each of the five that reach Felix: `net-bridge`
 (the only one with `CAP_NET_ADMIN`, `/dev/net/tun` its gid's), `storage-local`,
-`storage-replicated` with `disk-relay` in front of it, `guest-dhcp`, `tunnel` and `vm-qemu`, the VM driver, whose pool runs each VM's QEMU in one of 64 slots under
+`storage-replicated` with `disk-relay` in front of it, `backup`, which fetches VM images for
+`storage-local` and alone reaches the bucket, `guest-dhcp`, `tunnel` and `vm-qemu`, the VM driver, whose pool runs each VM's QEMU in one of 64 slots under
 `images/seccomp/qemu.toml`, with `/dev/kvm` the pool's group's. The image build writes the
 join's `--join-env` from the whole config, since these take names (`NINELIVES_INCARNATION`)
 the variant's own services don't. CI builds the compute image on x86_64
@@ -501,7 +502,7 @@ production variant of every profile installs `nl-credentials` and `nl-links`
 which only a joined machine runs. A profile may install plugins' programs, which it lists
 as `programs` in `images/profiles/<name>.toml`: the compute profile's
 `nl-net-bridge`, `nl-guest-dhcp`, `nl-vm-driver`, `nl-storage-local`,
-`nl-storage-replicated`, `nl-disk-relay` and `nl-tunnel`.
+`nl-storage-replicated`, `nl-disk-relay`, `nl-backup` and `nl-tunnel`.
 `prepare --plugins` and `build --plugins [NAME...]` build them with the same
 toolchain from each crate's own `Cargo.lock`, into the same directory as the
 join's, and from a copy of `system/` and `plugins/` at `/build`, for the

@@ -12,10 +12,11 @@
 #                                      the test image's init (`init probe`),
 #                                      leaving DIR/out/init-test
 #   init-build.sh build --work DIR --issuer
-#                                      nl-issuer from issuer/, with the same
-#                                      toolchain and the crates of its own
-#                                      Cargo.lock, for the issuer image,
-#                                      leaving DIR/out/nl-issuer; it builds
+#                                      nl-issuer and nl-people from issuer/,
+#                                      with the same toolchain and the crates
+#                                      of its own Cargo.lock, for the issuer
+#                                      image, leaving DIR/out/nl-issuer and
+#                                      DIR/out/nl-people; it builds
 #                                      from a copy of issuer/ and join/ at
 #                                      /build, so as root, as in the container
 #   init-build.sh build --work DIR --join
@@ -50,7 +51,7 @@ case ${4:-} in
     features=(--features test-image) out_name=init-test ;;
   --issuer)
     [[ $cmd == build ]] || { echo "usage: --issuer is for build" >&2; exit 2; }
-    crate=issuer bins=(nl-issuer) out_name=nl-issuer bin_args=(--bin nl-issuer) ;;
+    crate=issuer bins=(nl-issuer nl-people) out_name="" bin_args=(--bin nl-issuer --bin nl-people) ;;
   --join)
     [[ $cmd == build ]] || { echo "usage: --join is for build" >&2; exit 2; }
     crate=join bins=(nl-join nl-tpm nl-renew nl-form) out_name="" bin_args=(--bin nl-join --bin nl-tpm --bin nl-renew --bin nl-form) ;;

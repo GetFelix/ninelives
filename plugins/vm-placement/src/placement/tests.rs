@@ -73,6 +73,7 @@ fn cluster() -> Placement {
     p.step(Input::Network {
         name: "prod".to_owned(),
         vlan: Some(120),
+        copy: None,
     });
     p
 }
@@ -170,7 +171,8 @@ fn a_vm_is_created_started_stopped_and_deleted() {
             mac: [2, 0x4e, 0, 0, 0, 0],
             network: "prod".to_owned(),
             address: None,
-        }])
+        }]),
+        copy: None,
     }));
     let at = wheres(&out);
     assert_eq!(at[0].0, "web-1");
@@ -882,11 +884,11 @@ pub(super) fn whole(p: &Placement) {
     let mut lists: BTreeMap<String, Lists> = BTreeMap::new();
     for (name, vm) in &p.vms {
         let e = promised.entry(vm.host.clone()).or_default();
-        e.need = e.need.plus(vm.ask.base());
+        e.need = e.need.plus(vm.need());
         e.vms += 1;
         files.insert(vm.vars.clone(), Whose::Vars(name.clone()));
         let l = lists.entry(vm.host.clone()).or_default();
-        if !vm.vars_file.gone {
+        if !vm.vars_file.gone && vm.phase != Phase::Cloning {
             l.volumes.insert(vm.vars.clone());
         }
         if vm.phase == Phase::Live && vm.written.is_some() {
@@ -899,12 +901,13 @@ pub(super) fn whole(p: &Placement) {
             continue;
         };
         let e = promised.entry(host.clone()).or_default();
-        e.need = e.need.plus(Need::volume(v.bytes));
+        e.need = e.need.plus(v.need());
         if v.owner.is_some() && !v.file.gone {
             let l = lists.entry(host.clone()).or_default();
             l.volumes.insert(v.id.clone());
         }
     }
+    copies::tests::whole(p, &mut lists);
     assert_eq!(p.promised, promised);
     let unplaced = p.vols.values().filter(|v| v.host.is_none()).count();
     assert_eq!(p.unplaced as usize, unplaced);
@@ -938,8 +941,12 @@ fn no_step_leaves_anything_out() {
     let mut told: Vec<(String, Option<serde_json::Value>)> = Vec::new();
     let mut hosts: BTreeMap<String, String> = BTreeMap::new();
     let mut counts: BTreeMap<String, u32> = BTreeMap::new();
-    for offset in 0..6_000 {
-        let name = format!("vm{}", roll(6));
+    for offset in 0..12_000 {
+        let mut some = || match roll(6) {
+            0 => format!("try{}-a", roll(2)),
+            n => format!("vm{n}"),
+        };
+        let (name, one, two) = (some(), some(), some());
         let volume = format!("d{}", roll(5));
         let vm = |boot: &str| {
             let mut disks = match boot {
@@ -952,7 +959,7 @@ fn no_step_leaves_anything_out() {
         };
         let plain =
             json!({"vcpus": 1, "memory_mib": 256, "disks": [{"size_gib": 2, "boot": true}]});
-        let out = match roll(20) {
+        let out = match roll(26) {
             0 | 1 => p.step(decision(offset, &name, "ninelives:vm/create@1", vm(""))),
             2 => p.step(decision(offset, &name, "ninelives:vm/create@1", plain)),
             3 => {
@@ -992,6 +999,24 @@ fn no_step_leaves_anything_out() {
                 let of = &of[usize::try_from(roll(2)).unwrap()];
                 p.step(decision(offset, of, "ninelives:volume/delete@1", json!({})))
             }
+            11 => {
+                let copy = format!("try{}", roll(2));
+                let mut vms = json!({ format!("{copy}-a"): {"of": one} });
+                if one != two {
+                    vms[format!("{copy}-b")] = json!({"of": two});
+                }
+                let body = json!({"ends": 1, "vms": vms});
+                p.step(decision(offset, &copy, "ninelives:vm/copy@1", body))
+            }
+            12 if roll(8) == 0 => {
+                let copy = format!("try{}", roll(2));
+                p.step(decision(offset, &copy, "ninelives:vm/keep@1", json!({})))
+            }
+            13 if roll(4) == 0 => {
+                let name = format!("try{}-{}", roll(2), ["a", "b"][offset as usize % 2]);
+                let body = json!({"volumes": "keep"});
+                p.step(decision(offset, &name, "ninelives:vm/delete@1", body))
+            }
             // A driver does one thing it was told, not always the oldest.
             _ if told.is_empty() => continue,
             _ => {
@@ -999,7 +1024,17 @@ fn no_step_leaves_anything_out() {
                 let (key, value) = told.remove(at);
                 let host = hosts[&key].clone();
                 let status = match (&value, key.starts_with(VM)) {
+                    (Some(v), _) if key.starts_with(COPY) => match (v["do"].as_str(), roll(5)) {
+                        (_, 0) => json!({"state": "gave-up", "why": "no room"}),
+                        (Some("ready"), _) => json!({"state": "ready"}),
+                        (Some("clone"), _) => json!({"state": "cloned"}),
+                        _ => json!({"state": "done", "still_ms": 7}),
+                    },
+                    (None, _) if key.starts_with(COPY) => continue,
                     (v, true) => json!({"here": v.is_some()}),
+                    (Some(v), false) if v.get("try").is_some() && roll(30) == 0 => {
+                        json!({"state": "ended"})
+                    }
                     (Some(v), false) => {
                         json!({"state": "present", "length": v["length"], "owner": v["owner"]})
                     }
@@ -1018,7 +1053,15 @@ fn no_step_leaves_anything_out() {
             match o {
                 Output::Desired { key, value } if !key.contains(".host.") => {
                     let value = value.map(|v| serde_json::from_slice(&v).unwrap());
+                    let part = key.strip_prefix(COPY).and_then(|k| k.split_once('.'));
                     let host = match (&value, key.strip_prefix(VM)) {
+                        _ if part.is_some() => part.map(|(_, host)| host.to_owned()),
+                        // Of a copy that was given up: it never had an entry.
+                        (None, None) => match p.files.get(&key[VOLUME.len()..]) {
+                            Some(Whose::Volume(name)) => p.vols[name].host.clone(),
+                            Some(Whose::Vars(vm)) => p.host_of(vm).map(str::to_owned),
+                            None => None,
+                        },
                         (Some(serde_json::Value::Object(v)), None) => {
                             Some(v["host"].as_str().unwrap().to_owned())
                         }
@@ -1035,6 +1078,8 @@ fn no_step_leaves_anything_out() {
                     let what = match a.outcome {
                         Outcome::Refused(r) => r.word().to_owned(),
                         Outcome::Placed { .. } => "placed".to_owned(),
+                        Outcome::Copying { .. } => "copying".to_owned(),
+                        Outcome::Copied { .. } => "copied".to_owned(),
                         other => format!("{other:?}"),
                     };
                     *counts.entry(what).or_default() += 1;
@@ -1051,6 +1096,9 @@ fn no_step_leaves_anything_out() {
         "attached",
         "not_theirs",
         "apart",
+        "copying",
+        "copied",
+        "given_up",
     ] {
         assert!(
             counts.get(what).is_some_and(|n| *n >= 10),
@@ -1170,4 +1218,81 @@ fn long_names_that_begin_alike_get_volumes_of_their_own() {
     let expected = [0, 1, 2, 3].map(|n| format!("{short}-disk{n}"));
     assert_eq!(names, expected);
     whole(&p);
+}
+
+/// The cards of `web-1` as the machine is told them: `(mac's last byte, vlan)`.
+fn told(out: &[Output]) -> Vec<(u8, Option<u16>)> {
+    let entry = desired(out)
+        .into_iter()
+        .find(|(k, _)| *k == "vm-qemu.vm.web-1")
+        .and_then(|(_, v)| v)
+        .expect("the VM's entry");
+    let nics = entry["spec"]["nics"].as_array().unwrap();
+    nics.iter()
+        .map(|n| {
+            let mac = n["mac"].as_str().unwrap();
+            let vlan = n["vlan"].as_u64().map(|v| u16::try_from(v).unwrap());
+            (u8::from_str_radix(&mac[15..], 16).unwrap(), vlan)
+        })
+        .collect()
+}
+
+fn network(name: &str, vlan: Option<u16>) -> Input {
+    Input::Network {
+        name: name.to_owned(),
+        vlan,
+        copy: None,
+    }
+}
+
+fn cards(offset: u64, networks: &[&str]) -> Input {
+    let nics: Vec<_> = networks.iter().map(|n| json!({"network": n})).collect();
+    decision(
+        offset,
+        "web-1",
+        "ninelives:vm/reconfigure@1",
+        json!({"vcpus": 2, "memory_mib": 2048,
+               "disks": [{"volume": "web-1-disk0", "boot": true}], "nics": nics}),
+    )
+}
+
+fn a_running_vm() -> Placement {
+    let mut p = cluster();
+    p.step(create(1, "web-1", 2048, 20));
+    p.step(volume("pve-2", "v1-vars", Some(crate::VARS_BYTES), "web-1"));
+    p.step(volume("pve-2", "v1-d0", Some(20 << 30), "web-1"));
+    p
+}
+
+/// A card is on the network it names, not on the number that the network had:
+/// the next network may get that one.
+#[test]
+fn a_card_has_the_number_that_its_network_has_now() {
+    let mut p = a_running_vm();
+    assert_eq!(told(&p.step(network("prod", None))), [(0, None)]);
+    // The number is another network's now, and no concern of the VM's.
+    assert!(p.step(network("other", Some(120))).is_empty());
+    assert_eq!(told(&p.step(network("prod", Some(121)))), [(0, Some(121))]);
+    assert!(p.step(network("prod", Some(121))).is_empty());
+    assert_eq!(told(&p.step(network("prod", Some(122)))), [(0, Some(122))]);
+}
+
+/// A card keeps its MAC, and with it its address, when one before it goes.
+#[test]
+fn a_card_is_known_by_its_network_and_not_by_its_place() {
+    let mut p = a_running_vm();
+    for (name, vlan) in [("lab", 130), ("office", 140)] {
+        p.step(network(name, Some(vlan)));
+    }
+    let out = p.step(cards(2, &["prod", "lab", "office"]));
+    let (prod, lab, office) = ((0, Some(120)), (1, Some(130)), (2, Some(140)));
+    assert_eq!(told(&out), [prod, lab, office]);
+    assert_eq!(told(&p.step(cards(3, &["lab", "office"]))), [lab, office]);
+    assert_eq!(told(&p.step(cards(4, &["office", "lab"]))), [office, lab]);
+    // Moved to another network, it is the same card there.
+    let there = [(2, Some(120)), lab];
+    assert_eq!(told(&p.step(cards(5, &["prod", "lab"]))), there);
+    // One more is a new one, wherever it stands.
+    let out = p.step(cards(6, &["office", "prod", "lab"]));
+    assert_eq!(told(&out), [(3, Some(140)), there[0], there[1]]);
 }

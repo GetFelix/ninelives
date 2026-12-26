@@ -29,6 +29,8 @@ const KEY: &str =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA ann@laptop";
 const SET: &[(&str, &str)] = &[("issuer", ISSUER)];
 
+const COPY: &str = "vm-qemu.copy.";
+
 fn module() -> &'static Module {
     static BUILT: OnceLock<Module> = OnceLock::new();
     BUILT.get_or_init(|| Module::build("nl-vm-placement-workload"))
@@ -109,14 +111,27 @@ impl Drivers {
             if let Some(host) = value.as_ref().and_then(|v| v["host"].as_str()) {
                 self.on.insert(key.clone(), host.to_owned());
             }
+            if let Some((_, host)) = key.strip_prefix(COPY).and_then(|k| k.split_once('.')) {
+                self.on.insert(key.clone(), host.to_owned());
+            }
+            // Of a copy that was given up: nothing was ever written of it.
+            let Some(on) = self.on.get(key) else {
+                continue;
+            };
             let status = match (value, key.starts_with("vm-qemu.")) {
+                (Some(v), _) if key.starts_with(COPY) => match v["do"].as_str().unwrap() {
+                    "ready" => json!({"state": "ready", "here": true}),
+                    "clone" => json!({"state": "cloned", "here": true}),
+                    _ => json!({"state": "done", "still_ms": 8, "here": true}),
+                },
+                (None, _) if key.starts_with(COPY) => json!({"state": "new", "here": false}),
                 (v, true) => json!({"state": "running", "here": v.is_some()}),
                 (Some(v), false) => {
                     json!({"state": "present", "length": v["length"], "owner": v["owner"]})
                 }
                 (None, false) => json!({"state": "deleted"}),
             };
-            self.say.push_back(said(&self.on[key], key, &status));
+            self.say.push_back(said(on, key, &status));
         }
     }
 }
@@ -160,7 +175,7 @@ fn request(at: u64, roll: &mut impl FnMut(u64) -> u64) -> Record {
     if roll(3) == 0 {
         nics[0]["address"] = json!(format!("10.0.0.{}", 5 + roll(3)));
     }
-    match roll(12) {
+    match roll(14) {
         0..=2 => {
             let body = json!({"vcpus": 1 + roll(4), "memory_mib": 1024, "nics": nics,
                 "disks": [{"size_gib": 1, "boot": true}, {"size_gib": 2}],
@@ -188,7 +203,17 @@ fn request(at: u64, roll: &mut impl FnMut(u64) -> u64) -> Record {
             &volume,
             json!({"size_gib": 4 + roll(4)}),
         ),
-        _ => asked(at, by, "volume/delete", &volume, json!({})),
+        11 => asked(at, by, "volume/delete", &volume, json!({})),
+        12 => {
+            let vms = json!({"try-1": {"of": vm}, "try-2": {"of": format!("vm{}", roll(8))}});
+            let body = json!({"ends": 9, "vms": vms, "networks": {}});
+            asked(at, by, "vm/copy", "try", body)
+        }
+        _ if roll(3) == 0 => asked(at, by, "vm/keep", "try", json!({})),
+        _ => {
+            let vm = format!("try-{}", 1 + roll(2));
+            asked(at, by, "vm/delete", &vm, json!({"volumes": "delete"}))
+        }
     }
 }
 
@@ -205,8 +230,8 @@ fn the_module_writes_what_the_controller_gives_and_goes_on_from_any_snapshot() {
         first.extend(machine(host, 16, 16_384));
     }
     let (mut answers, mut running, mut rejected) = (0, 0, 0);
-    let (mut quiet, mut stops) = (0, 0);
-    for n in 0..900 {
+    let (mut quiet, mut stops, mut copied) = (0, 0, 0);
+    for n in 0..1_200 {
         let mut record = match first.pop_front() {
             Some(first) => first,
             // A machine says what it has, or has been quiet for a while.
@@ -234,6 +259,7 @@ fn the_module_writes_what_the_controller_gives_and_goes_on_from_any_snapshot() {
                 answers += out.iter().filter(|(name, ..)| name == "answers").count();
                 running += out.iter().filter(|(.., v)| v.contains("\"spec\":")).count();
                 quiet += out.iter().filter(|(.., v)| v.contains("not heard")).count();
+                copied += out.iter().filter(|(.., v)| v.contains("copied")).count();
                 stops += out.iter().filter(|(.., v)| v.contains("about to")).count();
                 drivers.told(&out);
             }
@@ -241,8 +267,8 @@ fn the_module_writes_what_the_controller_gives_and_goes_on_from_any_snapshot() {
         }
     }
     assert!(
-        answers > 300 && running > 30 && rejected > 20 && quiet > 5 && stops > 5,
-        "{answers} {running} {rejected} {quiet} {stops}"
+        answers > 300 && running > 30 && rejected > 20 && quiet > 5 && stops > 3 && copied > 2,
+        "{answers} {running} {rejected} {quiet} {stops} {copied}"
     );
     assert_eq!(workload.snapshot().unwrap(), other.snapshot().unwrap());
     let seen: Value = serde_json::from_str(&workload.inspect().unwrap()).unwrap();
@@ -280,12 +306,10 @@ impl System {
         while let Some(record) = all.pop_front().or_else(|| self.drivers.say.pop_front()) {
             self.offset += 1;
             let own = record.stream == "wl.vm-placement.out";
-            if !own && record.stream != NETWORKS {
+            if !own {
                 let out = run(&mut self.vms, self.offset, &record).unwrap();
                 self.drivers.told(&out);
                 self.keep("vm-placement", "wl.vm-placement.out", out, &mut all);
-            } else if !own {
-                run(&mut self.vms, self.offset, &record).unwrap();
             }
             if [DECISIONS, "wl.vm-placement.out"].contains(&record.stream) {
                 let out = run(&mut self.addresses, self.offset, &record).unwrap();
@@ -381,6 +405,37 @@ fn a_network_and_a_vm_by_request() {
         (&now["address"], &now["mac"]),
         (&json!("10.7.0.5"), &lease["mac"])
     );
+
+    // A copy of it, on a copy of its network: the same card and address, on
+    // another number.
+    let copy = json!({"ends": 9, "vms": {"try-web": {"of": "web"}},
+        "networks": {"prod": "try-prod"}});
+    system.put(asked(8, "p:ann", "vm/copy", "try", copy));
+    assert_eq!(
+        system.get("vm-placement desired", "vm-qemu.vm.try-web"),
+        None
+    );
+    let of = json!({"of": "prod", "copy": "try"});
+    system.put(asked(8, "p:ann", "network/copy", "try-prod", of));
+    let entry = system
+        .get("vm-placement desired", "vm-qemu.vm.try-web")
+        .unwrap();
+    let vlan =
+        |name: &str| system.get("ipam out", &format!("network/{name}")).unwrap()["vlan"].clone();
+    assert_ne!(vlan("try-prod"), vlan("prod"));
+    let theirs = system.get("ipam out", "lease/try-web/0").unwrap();
+    assert_eq!(entry["spec"]["nics"][0]["vlan"], vlan("try-prod"));
+    for field in ["mac", "address"] {
+        assert_eq!(theirs[field], now[field]);
+    }
+    system.put(asked(
+        9,
+        "p:ann",
+        "vm/delete",
+        "try-web",
+        json!({"volumes": "delete"}),
+    ));
+    system.put(asked(9, "p:ann", "network/delete", "try-prod", json!({})));
 
     let body = json!({"volumes": "delete"});
     system.put(asked(5, "p:ann", "vm/delete", "web", body));

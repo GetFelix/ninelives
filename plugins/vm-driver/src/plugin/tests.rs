@@ -138,8 +138,12 @@ fn decisions() {
     );
 }
 
+/// F5: a newer entry never restarts a running VM, whether it changes the
+/// machine (more vCPUs here), only its seed, or the host can't say what its
+/// QEMU runs (#476). The entry's version counts as acted on, and its spec is
+/// what the VM's next start takes.
 #[test]
-fn a_newer_entry_restarts_only_for_another_machine() {
+fn a_newer_entry_waits_for_the_next_start() {
     let entry = |version, vcpus| desired::Desired::Set {
         version,
         value: spec_json("on", vcpus),
@@ -158,23 +162,11 @@ fn a_newer_entry_restarts_only_for_another_machine() {
     let d = |entry: &desired::Desired, seen: &Seen| {
         decide(VM, Some(entry), seen, &State::Held, 3, true).1
     };
-    // Written again with the same spec: it runs on, and version 4 counts as
-    // acted on.
     assert_eq!(d(&entry(4, 1), &running(1)), Next::Settled);
-    assert_eq!(
-        d(&entry(4, 2), &running(1)),
-        Next::Step("power-down".to_owned())
-    );
-    // A host that can't say what it runs (#476): a newer entry restarts
-    // it, since it may run another spec, and the entry it was started for
-    // does not.
+    assert_eq!(d(&entry(4, 2), &running(1)), Next::Settled);
     let unknown = seen(Qemu::Running { version: 3 });
-    assert_eq!(
-        d(&entry(4, 1), &unknown),
-        Next::Step("power-down".to_owned())
-    );
+    assert_eq!(d(&entry(4, 1), &unknown), Next::Settled);
     assert_eq!(d(&entry(3, 1), &unknown), Next::Settled);
-    // Other cloud-init fields alone restart nothing.
     let mut seeded = running(1);
     seeded.spec.as_mut().unwrap().cloud_init = Some(nl_vm_qemu::CloudInit {
         user: "ops".to_owned(),

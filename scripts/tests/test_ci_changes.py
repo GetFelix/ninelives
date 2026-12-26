@@ -80,7 +80,9 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "system/figures-workloads/alerts/src/lib.rs"), {"figures_workloads"})
         self.assertEqual(ran("pull_request", "plugins/volume-copies/src/record.rs"), {"volume_copies"})
         self.assertEqual(ran("pull_request", "plugins/vm-ha/src/step.rs"), {"vm_ha"})
-        self.assertEqual(ran("pull_request", "plugins/storage-replicated/src/gate.rs"), {"storage_replicated"})
+        self.assertEqual(ran("pull_request", "plugins/storage-replicated/src/gate.rs"), {"storage_replicated", "vm_backup"})
+        # nl-backup keeps a repository on an NFS share with storage-box's client.
+        self.assertEqual(ran("pull_request", "plugins/storage-box/src/nfs.rs"), {"vm_backup"})
         self.assertEqual(ran("pull_request", "security-relay/src/relay.rs"), {"security_relay"})
         self.assertEqual(ran("pull_request", "plugins/vm-driver/src/act.rs"), {"vm_driver"})
         # The VM driver runs on the shared host loop.

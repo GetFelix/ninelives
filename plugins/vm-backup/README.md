@@ -58,6 +58,13 @@ cargo test --features standin
 
 ### Images
 
+With the feature `share`, the repository can be on an NFS share in place of
+a bucket (`share::ShareStore`, over storage-box's NFS client): the config
+names `nfs-address` and `nfs-path`, objects are written under a first name
+and then linked or renamed to their key, and a listing's clock is the box's
+([vm-backup.md](../../docs/components/vm-backup.md), "As built: a repository
+on an NFS share").
+
 `image-fetch` puts a VM image into a descriptor storage-local made
 ([vm-images.md](../../docs/components/vm-images.md), "Fetching onto a
 machine"). The image's record (`nl_vm_images::record::Record`, as text)

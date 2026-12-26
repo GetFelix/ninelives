@@ -15,6 +15,11 @@ publish = false
 [features]
 host = ["call", "dep:ring", "dep:getrandom", "dep:rustls", "dep:nl-vm-images"]
 
+# A repository on an NFS share in place of a bucket, over storage-box's
+# client: nl-backup on a machine is built with it; what only fetches images
+# or asks nl-backup needs none of it.
+share = ["host", "dep:nl-storage-box"]
+
 # What a service on the machine asks `nl-backup serve` with, and no more.
 call = ["dep:rustix"]
 
@@ -32,6 +37,8 @@ getrandom = { version = "0.2.17", default-features = false, features = ["linux_d
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 # A VM image's record and the checks on its fetch (vm-images.md).
 nl-vm-images = { path = "../vm-images", optional = true }
+# The NFS client, for a repository on a share in place of a bucket.
+nl-storage-box = { path = "../storage-box", optional = true }
 
 [lints]
 workspace = true

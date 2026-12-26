@@ -79,7 +79,7 @@ CRATES = {
         r"^(tools/(mission-control|reader|start)/|system/names/|library/|tools/fx/Cargo\.toml$|scripts/mission_control_(pages|live)\.py$|images/(components|tools)\.toml$|\.github/workflows/mission-control\.yml$)"),
     "storage_local": re.compile(r"^plugins/(storage-local|vm-images)/"),
     "ops": re.compile(r"^ops/"),
-    "vm_backup": re.compile(r"^plugins/(vm-backup|vm-images)/"),
+    "vm_backup": re.compile(r"^plugins/(vm-backup|vm-images|storage-box|storage-replicated)/"),
     "ipam": re.compile(r"^plugins/ipam/"),
     "vm_images": re.compile(r"^plugins/vm-images/"),
     "vm_import": re.compile(r"^plugins/vm-import/"),

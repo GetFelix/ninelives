@@ -16,6 +16,7 @@ use crate::connect::Form;
 use crate::data::{Lag, Stand, Workload, thousands};
 use crate::feed::{Feed, Host, Millis, Problem, Read, Report, Says};
 use crate::names::read;
+use crate::volumes;
 
 /// How long a machine that stopped reporting stays listed. After that it is
 /// taken to be gone for good.
@@ -52,6 +53,7 @@ fn tell(feed: Feed, seen: &mut Seen, news: News, at: Millis) {
         again(feed.requests, failed(why), at);
         again(feed.names, failed(why), at);
         again(feed.vms, failed(why), at);
+        again(feed.volumes, failed(why), at);
     };
     match news {
         News::Cluster(Ok(Look { workloads, nodes })) => {
@@ -96,8 +98,13 @@ fn tell(feed: Feed, seen: &mut Seen, news: News, at: Millis) {
                 .map_err(|e| problem(e, "cache.read on views and observed")),
             at,
         ),
-        // Volumes are not in the tree yet.
-        News::Volumes(_) => {}
+        News::Volumes(found) => again(
+            feed.volumes,
+            found
+                .map(|found| volumes::read::kept(&found))
+                .map_err(|e| problem(e, volumes::kept::GRANT)),
+            at,
+        ),
         News::Slow => all("The cluster is slow to answer."),
         News::Lost(why) => all(&clean(&why)),
     }

@@ -344,7 +344,7 @@ pub(crate) fn Shell() -> Element {
     let (plugins, resources) = if feed.whole {
         (crate::plugins::sample(), crate::plugins::objects())
     } else {
-        (Vec::new(), Vec::new())
+        (crate::plugins::live(), Vec::new())
     };
     let kinds = plugins.clone();
     let reporting = things_of_machines(&machines, machines_stale);

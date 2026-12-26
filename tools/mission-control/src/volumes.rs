@@ -1,9 +1,14 @@
 //! Volumes: disks with a name, an owner and a path, which stay when the VM
 //! that used them is gone (docs/components/volumes-and-networks.md). A volume
-//! here has the fields of `vm-placement`'s record, as the reader reads it, and
-//! what other records say of it. This build has the sample's only.
+//! here is the sample's: the fields of `vm-placement`'s record, and what no
+//! record that is read yet says of it. [`kept`] has a cluster's.
 
 use crate::plugins::{Cell, Object, Ref, Rows, VM, VOLUME};
+
+pub(crate) mod kept;
+// The same from a cluster, through the reader.
+#[cfg(all(feature = "desktop", unix))]
+pub(crate) mod read;
 
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
@@ -60,6 +65,31 @@ pub(crate) enum State {
 }
 
 impl State {
+    /// Where a volume stands: on `host`, had by `vm`, still open in `open_in`
+    /// after a detach, when the machines in `down` do not report.
+    fn of(
+        deleting: bool,
+        host: Option<&str>,
+        vm: Option<&str>,
+        open_in: Option<&str>,
+        down: &[String],
+    ) -> State {
+        if deleting {
+            return State::Deleting;
+        }
+        let Some(host) = host else {
+            return State::NotPlaced;
+        };
+        if down.iter().any(|id| id == host) {
+            return State::MachineDown(host.to_string());
+        }
+        match (vm, open_in) {
+            (Some(vm), _) => State::Attached(vm.to_string()),
+            (None, Some(vm)) => State::Detaching(vm.to_string()),
+            (None, None) => State::Free(host.to_string()),
+        }
+    }
+
     pub(crate) fn word(&self) -> &'static str {
         match self {
             State::Attached(_) => "attached",
@@ -76,7 +106,7 @@ impl State {
         match self {
             State::Attached(vm) => format!("Only {vm} can use it until it is detached."),
             State::Free(host) => {
-                format!("No VM uses it, and a VM that is given it will run on {host}.")
+                format!("No VM has it, and a VM that is given it will run on {host}.")
             }
             State::NotPlaced => {
                 "It goes to a machine with the first VM that uses it, and takes no room until then."
@@ -98,20 +128,8 @@ impl State {
 impl Volume {
     /// Where it stands when the machines in `down` do not report.
     pub(crate) fn state(&self, down: &[String]) -> State {
-        if self.deleting {
-            return State::Deleting;
-        }
-        let Some(host) = &self.host else {
-            return State::NotPlaced;
-        };
-        if down.contains(host) {
-            return State::MachineDown(host.clone());
-        }
-        match (&self.vm, &self.open_in) {
-            (Some(vm), _) => State::Attached(vm.clone()),
-            (None, Some(vm)) => State::Detaching(vm.clone()),
-            (None, None) => State::Free(host.clone()),
-        }
+        let (host, vm) = (self.host.as_deref(), self.vm.as_deref());
+        State::of(self.deleting, host, vm, self.open_in.as_deref(), down)
     }
 
     /// The room its machine keeps free for it, in bytes: its whole size, and

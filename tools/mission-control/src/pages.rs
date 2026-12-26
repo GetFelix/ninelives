@@ -64,6 +64,9 @@ pub(crate) fn waits(route: &Route) -> Option<(&'static str, &'static str)> {
         | Route::Audit {} => {
             return None;
         }
+        Route::Resources { noun } | Route::Resource { noun, .. } if resource::live(noun) => {
+            return None;
+        }
         Route::Cluster {} => (
             "Cluster",
             "It replays what each machine held, and nothing reads a cluster's lease history yet.",
@@ -76,9 +79,13 @@ pub(crate) fn waits(route: &Route) -> Option<(&'static str, &'static str)> {
             "Stats",
             "It shows the last day, and no collector keeps that yet.",
         ),
-        Route::Create { .. } | Route::Resources { .. } | Route::Resource { .. } => (
+        Route::Create { .. } => (
             "Resources",
-            "Virtual machines, volumes and networks are not managed by a cluster yet.",
+            "Virtual machines, volumes and networks cannot be made from here yet.",
+        ),
+        Route::Resources { .. } | Route::Resource { .. } => (
+            "Resources",
+            "Virtual machines and networks are not managed by a cluster yet.",
         ),
         Route::Access {} => (
             "Access",
@@ -153,22 +160,36 @@ fn PageHead(
 mod tests {
     use super::*;
 
-    /// The pages of a plugin's resources are drawn from the sample, so on a
-    /// cluster another page has to stand in for each.
+    fn pages_of(noun: &str) -> [Route; 2] {
+        let noun = noun.to_string();
+        let one = Route::Resource {
+            noun: noun.clone(),
+            name: "pgdata".to_string(),
+        };
+        [Route::Resources { noun }, one]
+    }
+
+    /// The pages of these are drawn from the sample, so on a cluster another
+    /// page has to stand in for each.
     #[test]
-    fn a_cluster_shows_no_volume_or_network_of_the_sample() {
-        for noun in ["vm", "volume", "network"] {
-            let noun = noun.to_string();
-            let list = Route::Resources { noun: noun.clone() };
-            let one = Route::Resource {
-                noun: noun.clone(),
-                name: "pgdata".to_string(),
-            };
-            for route in [list, one, Route::Create { noun }] {
+    fn a_cluster_shows_no_vm_or_network_of_the_sample() {
+        for noun in ["vm", "network"] {
+            for route in pages_of(noun) {
                 let (title, why) = waits(&route).unwrap();
                 assert_eq!(title, "Resources", "{route:?}");
                 assert!(why.contains("not managed by a cluster yet"));
             }
         }
+    }
+
+    #[test]
+    fn a_clusters_volumes_have_pages_and_none_can_be_made_there() {
+        for route in pages_of("volume") {
+            assert_eq!(waits(&route), None, "{route:?}");
+        }
+        let create = Route::Create {
+            noun: "volume".to_string(),
+        };
+        assert!(waits(&create).unwrap().1.contains("cannot be made"));
     }
 }

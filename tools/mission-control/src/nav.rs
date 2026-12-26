@@ -455,6 +455,11 @@ mod tests {
         assert_eq!(named("apps", &sample), None);
         // Nothing of a plugin is found where none is enabled.
         assert_eq!(named("volumes", &[]), None);
+        let volumes = Route::Resources {
+            noun: "volume".to_string(),
+        };
+        assert_eq!(named("volumes", &plugins::live()), Some(volumes));
+        assert_eq!(named("networks", &plugins::live()), None);
     }
 
     #[test]

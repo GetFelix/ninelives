@@ -1,0 +1,231 @@
+//! Volumes as a cluster's records tell of them, with nothing that those do
+//! not hold: no room used, no snapshots and no history.
+
+use super::State;
+use crate::data::thousands;
+use crate::feed::Hollow;
+
+/// The namespace the records are in, with the decisions they name (0019).
+pub(crate) const NAMESPACE: &str = "system";
+
+/// What a person needs to read them.
+pub(crate) const GRANT: &str = "stream.read on wl.vm-placement.out in the namespace system";
+
+/// Every volume the records tell of, and how much of them was read.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub(crate) struct Kept {
+    /// By name.
+    pub(crate) volumes: Vec<Entry>,
+    /// Older records were not read, and reading began at this one.
+    pub(crate) from: Option<u64>,
+    /// How many were left out because no path can have their names.
+    pub(crate) unnamed: usize,
+}
+
+/// One volume, by its latest record.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct Entry {
+    pub(crate) name: String,
+    /// What the record says, or why this build cannot read it.
+    pub(crate) record: Result<Record, String>,
+}
+
+/// What `vm-placement`'s record of a volume says.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct Record {
+    /// Its file's name, which no other volume ever has.
+    pub(crate) id: String,
+    /// In bytes.
+    pub(crate) length: u64,
+    pub(crate) owner: String,
+    /// The offset of the decision that made it, in [`NAMESPACE`].
+    pub(crate) made: u64,
+    pub(crate) image: Option<String>,
+    /// The machine it is on, once it is on one.
+    pub(crate) host: Option<String>,
+    /// The VM that has it.
+    pub(crate) vm: Option<String>,
+    pub(crate) deleting: bool,
+    /// What its machine does not do for it, in the machine's own words.
+    pub(crate) refused: Option<String>,
+}
+
+/// Records that were not read, or volumes left out, are worth saying, so then
+/// it is not empty.
+impl Hollow for Kept {
+    fn hollow(&self) -> bool {
+        self.volumes.is_empty() && self.left_out().is_empty()
+    }
+}
+
+impl Kept {
+    /// What is missing here, a sentence or two for each reason.
+    pub(crate) fn left_out(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        match self.from {
+            None => {}
+            // They went while they were being read, after the first ones.
+            Some(0) => out.push(
+                "Some records were gone before they could be read. A volume may be missing here, or shown as it was before."
+                    .to_string(),
+            ),
+            Some(from) => out.push(format!(
+                "Records before @{} were not read. A volume that has not changed since then is missing here.",
+                thousands(from)
+            )),
+        }
+        match self.unnamed {
+            0 => {}
+            1 => out.push("1 volume is left out because its name cannot be shown.".to_string()),
+            n => out.push(format!(
+                "{} volumes are left out because their names cannot be shown.",
+                thousands(u64::try_from(n).unwrap_or(u64::MAX))
+            )),
+        }
+        out
+    }
+}
+
+impl Record {
+    /// Where it stands when the machines in `down` do not report. A volume
+    /// that was detached is free here, as the record does not say whether the
+    /// VM still has it open.
+    pub(crate) fn state(&self, down: &[String]) -> State {
+        let (host, vm) = (self.host.as_deref(), self.vm.as_deref());
+        State::of(self.deleting, host, vm, None, down)
+    }
+}
+
+/// What the pages show of volumes with `?state=`: other names than the whole
+/// sample's, so the page check can tell when those get in.
+pub(crate) fn sample() -> Kept {
+    let record = |made: u64, gib: u64, host: Option<&str>, vm: Option<&str>| Record {
+        id: format!("v{made:x}"),
+        length: super::gib(gib),
+        owner: "sam@getfelix.dev".to_string(),
+        made,
+        image: None,
+        host: host.map(str::to_string),
+        vm: vm.map(str::to_string),
+        deleting: false,
+        refused: None,
+    };
+    let entry = |name: &str, record| Entry {
+        name: name.to_string(),
+        record: Ok(record),
+    };
+    let volumes = vec![
+        entry(
+            "attic",
+            Record {
+                deleting: true,
+                ..record(174, 30, Some("worker-3"), None)
+            },
+        ),
+        entry(
+            "ci-data",
+            Record {
+                image: Some("getfelix/alpine-3.21".to_string()),
+                ..record(247, 20, Some("worker-2"), Some("ci-cache"))
+            },
+        ),
+        entry("cold-store", record(392, 250, None, None)),
+        entry(
+            "ledger",
+            record(230, 200, Some("worker-3"), Some("pg-replica")),
+        ),
+        Entry {
+            name: "mail".to_string(),
+            record: Err("format 2, not 1, the volume records this build reads".to_string()),
+        },
+        entry(
+            "photos",
+            Record {
+                refused: Some("too little room: 120 GiB asked for, 64 GiB free".to_string()),
+                ..record(263, 120, Some("worker-1"), Some("win-test"))
+            },
+        ),
+        entry("reports", record(189, 50, Some("worker-3"), None)),
+    ];
+    Kept {
+        volumes,
+        from: None,
+        unnamed: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::volumes;
+
+    fn down() -> Vec<String> {
+        vec!["worker-2".to_string()]
+    }
+
+    fn word(name: &str, down: &[String]) -> &'static str {
+        let all = sample().volumes;
+        let entry = all.iter().find(|e| e.name == name).unwrap();
+        entry.record.as_ref().unwrap().state(down).word()
+    }
+
+    #[test]
+    fn a_record_stands_as_the_samples_volumes_do() {
+        for (name, says) in [
+            ("ledger", "attached"),
+            ("reports", "free"),
+            ("cold-store", "not placed"),
+            ("ci-data", "machine down"),
+            ("attic", "deleting"),
+        ] {
+            assert_eq!(word(name, &down()), says, "{name}");
+        }
+        // Nothing is down that is not known to be.
+        assert_eq!(word("ci-data", &[]), "attached");
+    }
+
+    #[test]
+    fn what_was_not_read_is_said() {
+        assert!(sample().left_out().is_empty());
+        let part = Kept {
+            from: Some(4_096),
+            unnamed: 2,
+            ..Kept::default()
+        };
+        let said = part.left_out();
+        assert_eq!(said.len(), 2);
+        assert!(said[0].starts_with("Records before @4,096 were not read."));
+        assert!(said[1].starts_with("2 volumes are left out"));
+        // A gap further on, after reading from the first record.
+        let gap = Kept {
+            from: Some(0),
+            ..Kept::default()
+        };
+        assert!(!gap.left_out()[0].contains("@0"));
+    }
+
+    #[test]
+    fn a_read_in_part_that_found_nothing_is_not_no_volumes() {
+        assert!(Kept::default().hollow());
+        for part in [
+            Kept {
+                from: Some(4_096),
+                ..Kept::default()
+            },
+            Kept {
+                unnamed: 1,
+                ..Kept::default()
+            },
+        ] {
+            assert!(!part.hollow());
+        }
+    }
+
+    #[test]
+    fn it_has_no_name_of_the_whole_sample() {
+        let whole = volumes::sample();
+        for entry in sample().volumes {
+            assert!(whole.iter().all(|v| v.name != entry.name), "{}", entry.name);
+        }
+    }
+}

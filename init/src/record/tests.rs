@@ -327,6 +327,7 @@ fn service_fields_follow_the_machine() {
             "A".repeat(64)
         )
         .as_bytes(),
+        b"nl-issuer provisioning block v1",
     )
     .unwrap();
     let record = Record {

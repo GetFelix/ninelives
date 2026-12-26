@@ -30,6 +30,7 @@ use ring::rand::SecureRandom;
 use zeroize::Zeroizing;
 
 use crate::entry::{Entry, OperatorChange};
+use crate::people;
 use crate::provision::{
     ANSWER_MAGIC, Answer, Block, MAX_REQUEST, Made, ProvisionError, REQUEST_MAGIC, Request, frame,
     unframe,
@@ -194,6 +195,9 @@ pub enum InstallError {
     OtherRequest,
     /// An answer, but no request was made on this machine.
     NoPending,
+    /// The partition holds `nl-people`'s request or answer: the ceremony
+    /// wrote the two provisioning partitions the wrong way round.
+    Swapped,
     /// The request or answer was refused.
     Provision(ProvisionError),
     /// A file the issuer wrote does not read back.
@@ -214,6 +218,10 @@ impl fmt::Display for InstallError {
                 "the config partition holds another provisioning request than the one under way",
             ),
             Self::NoPending => f.write_str("a provisioning answer, but no request under way here"),
+            Self::Swapped => f.write_str(
+                "the config partition holds nl-people's provisioning, not the issuer's: \
+                 the issuer's is on ninelives-config, nl-people's on ninelives-people",
+            ),
             Self::Provision(e) => write!(f, "{e}"),
             Self::Config => f.write_str("an issuer file does not read"),
             Self::Partition(e) => write!(f, "the config partition: {e}"),
@@ -290,6 +298,14 @@ pub fn step<D: Disk>(
         }
         data.remove(BLOCK)?;
         return Ok(Step::Provisioned);
+    }
+    // nl-people's partition handed here would be refused below as no
+    // request; named, so the console's crash loop has its reason, and
+    // never read or zeroed.
+    if magic == Some(people::provision::REQUEST_MAGIC.as_slice())
+        || magic == Some(people::provision::ANSWER_MAGIC.as_slice())
+    {
+        return Err(InstallError::Swapped);
     }
     let pending = pending(data)?;
     if magic == Some(REQUEST_MAGIC.as_slice()) {

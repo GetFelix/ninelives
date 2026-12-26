@@ -234,6 +234,7 @@ partitions only by GPT name, on the root's disk (init design, boot step 4).
 | 3 | `ninelives-verity-a` | root verity (per architecture) | Set by the root's size | The dm-verity hash tree over partition 2 | The build | Never; the kernel reads it |
 | 4, 5 | `ninelives-root-b`, `ninelives-verity-b` | as 2 and 3 | as 2 and 3 | Empty until M3 | The M3 updater | Proposed: reserved now so the layout does not change at M3. #8 decides. |
 | 6 | `ninelives-config` | NineLives config, no filesystem | 1 MiB, fixed | Zeros in the image. Provisioning writes the join config here before first boot; on a cloud it stays empty and the join reads cloud metadata. Format: [join design](join.md#the-config-partition). | Provisioning, before first boot; zeroed by the join after it succeeds | Never. The join reads it raw through an fd PID 1 opens before the drop ([join design](join.md#reading-it-without-root)). |
+| 6a | `ninelives-people` (issuer image only) | NineLives provisioning, no filesystem, its own type | 1 MiB, fixed | Zeros in the image. The ceremony writes `nl-people`'s provisioning request here, then its answer ([issuer design](issuer.md#nl-people-beside-the-issuer)) | The ceremony; zeroed by `nl-people provision` once provisioned | Never. `nl-people provision` reads it raw through an fd PID 1 opens for it alone ([init design](init.md#the-config-partition-for-provisioning)) |
 | 7 | `ninelives-data` | Linux data | The target's `data_mib`, fixed (qemu: 128 MiB); growing to the disk is M5's | An empty ext4 filesystem the build writes ([data partition design](data.md)) | The build; then services, in their own directories | `data_mount`, `nosuid,nodev,noexec,prjquota,resuid=<init_uid>`, by the init |
 | 8 | `ninelives-volumes` | Linux data | Images of a profile with volumes only, the compute profile's ([#584](https://github.com/GetFelix/ninelives/issues/584)). The target's `volumes_mib`, fixed at first (qemu: 512 MiB) | A marker, then zeros, and the templates in the root at `/usr/lib/ninelives/volumes/`. An empty XFS from first boot on ([volumes partition design](volumes-partition.md)) | The init, once (planned); then the storage service | `nosuid,nodev,noexec`, by the init (planned) |
 | 9 | `ninelives-volumes-sums` | Linux data | 1% of partition 8, rounded up to a MiB, right after it | Zeros, for dm-integrity later (0033) | Nobody yet | Never |
@@ -268,6 +269,7 @@ What is mutable where, at run time:
 |---|---|---|
 | ESP, root, verity partitions | No. The root is erofs, which the kernel cannot write at all, and dm-verity refuses any changed block. | The M3 updater replaces an inactive slot |
 | Config partition | Once: the join zeroes it after a successful join | Provisioning before first boot; the join, through the one fd PID 1 hands it on first boot |
+| `ninelives-people` (issuer image) | Once: `nl-people provision` zeroes it once provisioned | The ceremony; `nl-people provision`, through the one fd PID 1 hands it while `$DATA/people/config` is absent |
 | Data partition | Yes, the one writable disk | Services, in their own directories (init design) |
 | `/run`, `/tmp` | Yes, tmpfs, `nosuid,nodev,noexec`, lost at reboot. The init mounts both: `/run` as a fixed early mount, `/tmp` from the `[[mount]]` entry in `init.toml` ([init design](init.md#boot-as-root)). The root only provides the empty mount points. | Services |
 
@@ -791,35 +793,47 @@ and the init must take it as an ordered stop and power the machine off;
 `image-development-aarch64` and `boot-development-aarch64` do the same for
 aarch64. The issuer image (`NL_VARIANT=issuer`) is an issuer machine's
 ([issuer design](issuer.md#where-it-runs)): the production build and init,
-`nl-issuer` at `/usr/lib/ninelives/nl-issuer`, and `images/issuer/`
-appended the same way. Its two services run as one user, `nl-issuer`:
-`nl-issuer` (`nl-issuer provision`, `once`, phase 2, the
-`config_partition` service) and `nl-issuer-serve` (`nl-issuer serve` on
-TCP 7443, phase 3, `state_of` the first; init.md, "Serving the provisioned
-state"). A variant's `init.toml` holds only services, so the build writes
+`nl-issuer` at `/usr/lib/ninelives/nl-issuer`, `nl-people` at
+`/usr/lib/ninelives/nl-people`, and `images/issuer/` appended the same way.
+The issuer's two services run as one user, `nl-issuer`: `nl-issuer`
+(`nl-issuer provision`, `once`, phase 2, the `config_partition` service of
+`ninelives-config`) and `nl-issuer-serve` (`nl-issuer serve` on TCP 7443,
+phase 3, `state_of` the first; init.md, "Serving the provisioned state").
+`nl-people`'s two run as another, `nl-people` (uid 1202), the same way:
+`nl-people` (`nl-people provision`, `once`, phase 2, the
+`config_partition` service of `ninelives-people`, `state_dir = "people"`)
+and `nl-people-serve` (`nl-people serve` on TCP 7444, phase 3, `state_of
+= "nl-people"`; [issuer design](issuer.md#nl-people-beside-the-issuer)).
+Its disk has one more partition than the others: `ninelives-people`, 1 MiB
+of zeros, after the config partition (the layout above). A variant's `init.toml` holds only services, so the build writes
 the machine's fixed role, `role = "issuer"`, into the base config's
 `[machine]` table itself (`image_common.fix_issuer_role`; init.md, "A
-fixed role"). Its `executables.toml` adds `nl-issuer` with its shared
-libraries pinned, and its seccomp program is allow-all behind the same
-rules, until `nl-issuer` has a seccomp profile of its own
-([#272](https://github.com/GetFelix/ninelives/issues/272)).
-`scripts/init-build.sh build --issuer` builds `nl-issuer` in the
-`init-binary` job with the init's pinned toolchain and the crates of
-`issuer/Cargo.lock`, which `prepare` now fetches and checks with the
-init's; `tools/image.sh --issuer FILE` installs it, and the inventory and
-SBOM list it. The `image-issuer` job builds the image and `boot-issuer`
-boots it (`boot_image.py --issuer`): the init must open the config
-partition for provisioning, `nl-issuer provision` must exit 75 and be
-started again, `nl-issuer-serve` must not start, and the power button must
-power the machine off. The image has no time client yet, so provisioning
-waits at the clock (exit 75, "not synchronized yet") before it reads the
-partition: chrony comes in its own pull request, since adding its package
-moves the lock (I12). `image-issuer-aarch64` and `boot-issuer-aarch64` do
-the same on aarch64. `init-rebuild` builds `nl-issuer` a second time and
-`image-compare` requires the two to be identical, as for the init
+fixed role"). Its `executables.toml` adds `nl-issuer` and `nl-people`
+with their shared libraries pinned, and the four services' seccomp program
+is allow-all behind the same rules, until `nl-issuer` has a seccomp profile
+of its own ([#272](https://github.com/GetFelix/ninelives/issues/272));
+`nl-people` is built from the same crate with the same calls, so it takes
+the same program and gets its profile with it. `scripts/init-build.sh build
+--issuer` builds `nl-issuer` and `nl-people` in the `init-binary` job with
+the init's pinned toolchain and the crates of `issuer/Cargo.lock`, which
+`prepare` now fetches and checks with the init's; `tools/image.sh --issuer
+FILE` installs FILE and the `nl-people` beside it, and the inventory and
+SBOM list both. The `image-issuer` job builds the image and `boot-issuer`
+boots it (`boot_image.py --issuer`) from a copy with the test ceremony's
+request on each provisioning partition: the init must open each partition
+for its own service, `nl-issuer provision` and `nl-people provision` must
+each exit 75 and be started again, neither serving service may start, and
+the power button must power the machine off. With the hypervisor's clock
+(chrony on `/dev/ptp0`), each must also show its own block on the console,
+under its own header; without it, provisioning waits at the clock (exit
+75, "not synchronized yet") before it reads the partition, and no block
+can show. `image-issuer-aarch64` and `boot-issuer-aarch64` do
+the same on aarch64. `init-rebuild` builds `nl-issuer` and `nl-people` a
+second time and `image-compare` requires each pair to be identical, as for
+the init
 ([Reproducibility](#reproducibility)); the issuer image itself is not built
 twice, since its root is the production root, which `image-compare`
-already checks, plus `nl-issuer` and files from the commit. *Not built
+already checks, plus `nl-issuer`, `nl-people` and files from the commit. *Not built
 yet:* chrony and the other fault hooks
 ([#98](https://github.com/GetFelix/ninelives/issues/98)).
 

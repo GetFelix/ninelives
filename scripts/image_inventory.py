@@ -15,7 +15,7 @@ def main() -> int:
     ap.add_argument("--store", type=pathlib.Path, required=True)
     ap.add_argument("--kernel-dir", type=pathlib.Path, required=True)
     ap.add_argument("--init", type=pathlib.Path, required=True)
-    ap.add_argument("--issuer", type=pathlib.Path, help="the issuer variant's nl-issuer")
+    ap.add_argument("--issuer", type=pathlib.Path, help="the issuer variant's nl-issuer, with nl-people beside it")
     ap.add_argument("--join", type=pathlib.Path, required=True, help="the directory with the join's programs")
     ap.add_argument("--commit", required=True)
     ap.add_argument("--source-date-epoch", type=int, required=True)
@@ -44,7 +44,8 @@ def main() -> int:
         # The deployment profile (images/profiles/); the base image has none.
         **({"profile": profile["profile"]} if profile["profile"] != "base" else {}),
         "init": {"sha256": ic.sha256_file(args.init)},
-        **({"issuer": {"sha256": ic.sha256_file(args.issuer)}} if args.issuer is not None else {}),
+        **({"issuer": {"sha256": ic.sha256_file(args.issuer)},
+            "people": {"sha256": ic.sha256_file(args.issuer.parent / ic.PEOPLE_FILE)}} if args.issuer is not None else {}),
         "join": {name: {"sha256": ic.sha256_file(args.join / name)} for name in ic.JOIN_BINS},
         "network": {name: {"sha256": ic.sha256_file(args.join / name)} for name in ic.NETWORK_BINS},
         # The plugins' programs the profile installs, from the same commit.

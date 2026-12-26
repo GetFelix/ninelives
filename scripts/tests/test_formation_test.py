@@ -15,6 +15,7 @@ SCRIPTS = pathlib.Path(__file__).resolve().parents[1]
 REPO = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 import formation_test as ft  # noqa: E402
+from test_join_test import gpt_disk  # noqa: E402
 
 FP = "0123 4567 89ab cdef 0f1e 2d3c 4b5a 6978"
 
@@ -155,6 +156,38 @@ class TheImages(unittest.TestCase):
         for name in (ft.JOIN, ft.FORM, *ft.BROKER.values(), *{h for hs in ft.EXCHANGERS.values() for h in hs}):
             self.assertIn(name, self.services)
 
+    def test_nl_people_is_the_issuer_images_and_serves_on_its_port(self):
+        with (REPO / "images" / "issuer" / "init.toml").open("rb") as f:
+            issuer = {s["name"]: s for s in tomllib.load(f)["service"]}
+        self.assertIn(ft.PEOPLE, issuer)
+        self.assertEqual(issuer[ft.PEOPLE].get("partition_label"), ft.PEOPLE_PARTITION)
+        self.assertEqual(issuer[ft.PEOPLE_SERVE]["listen"], [f"tcp/{ft.PEOPLE_PORT}"])
+
+
+class Partitions(unittest.TestCase):
+    def test_a_request_lands_on_its_named_partition_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            disk = pathlib.Path(d) / "disk.raw"
+            gpt_disk(disk, [("ninelives-config", 34, 2048), ("ninelives-people", 2082, 2048)])
+            ft.write_partition(disk, ft.PEOPLE_PARTITION, b"people request")
+            raw = disk.read_bytes()
+            self.assertEqual(raw[2082 * 512:2082 * 512 + 14], b"people request")
+            self.assertFalse(any(raw[2082 * 512 + 14:2082 * 512 + (1 << 20)]))
+            self.assertFalse(any(raw[34 * 512:2082 * 512]))
+
+    def test_no_single_1_mib_partition_of_that_name_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            disk = pathlib.Path(d) / "disk.raw"
+            for parts in ([("ninelives-config", 34, 2048)],
+                          [("ninelives-people", 34, 2047)],
+                          [("ninelives-people", 34, 2048), ("ninelives-people", 2082, 2048)]):
+                gpt_disk(disk, parts)
+                with self.assertRaises(ValueError):
+                    ft.write_partition(disk, ft.PEOPLE_PARTITION, b"x")
+            gpt_disk(disk, [("ninelives-people", 34, 2048)])
+            with self.assertRaises(ValueError):
+                ft.write_partition(disk, ft.PEOPLE_PARTITION, bytes((1 << 20) + 1))
+
 
 class Consoles(unittest.TestCase):
     def test_the_block_is_read_back_from_its_records(self):
@@ -174,6 +207,20 @@ class Consoles(unittest.TestCase):
         # Another service's lines are never read as the block.
         other = [r.replace('"nl-issuer"', '"join"') for r in block_records()]
         self.assertIsNone(ft.block_text(console(*other)))
+
+    def test_nl_peoples_block_is_read_under_its_own_service_and_header(self):
+        people = ["nl-people provisioning block v1", *BLOCK[1:]]
+        lines = [rec(service="nl-people", step="provisioning", line=n, block=text) for n, text in enumerate(people, 1)]
+        recs = console(*block_records(), *lines)
+        self.assertEqual(ft.block_text(recs, ft.PEOPLE, ft.PEOPLE_HEADER), "".join(f"{l}\n" for l in people))
+        self.assertEqual(ft.block_text(recs), "".join(f"{l}\n" for l in BLOCK))
+        # The issuer's block is never read as nl-people's.
+        self.assertIsNone(ft.block_text(console(*block_records()), ft.PEOPLE, ft.PEOPLE_HEADER))
+
+    def test_nl_people_serves_once_its_provisioning_exits_zero(self):
+        done = [rec(service="nl-people", state="exited", code=0), rec(service="nl-people-serve", state="running")]
+        self.assertTrue(ft.provisioned(console(*done), ft.PEOPLE, ft.PEOPLE_SERVE))
+        self.assertFalse(ft.provisioned(console(*done)))
 
     def test_a_held_joins_fingerprint_becomes_approves_digits(self):
         recs = console(rec(service="join", step="approval", fingerprint="ffff " * 7 + "ffff"),

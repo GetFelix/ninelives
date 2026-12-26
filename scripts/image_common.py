@@ -55,6 +55,11 @@ ISSUER_DIR = IMAGES / "issuer"
 # Where the issuer variant installs nl-issuer; images/issuer/init.toml and
 # executables.toml name the same path.
 ISSUER_BIN = "/usr/lib/ninelives/nl-issuer"
+# nl-people, the People CA beside the issuer (issuer.md, "`nl-people` beside
+# the issuer"), from the same crate: init-build.sh build --issuer leaves it
+# beside nl-issuer, and the issuer variant installs it from there.
+PEOPLE_BIN = "/usr/lib/ninelives/nl-people"
+PEOPLE_FILE = "nl-people"
 # The join's programs (join/Cargo.toml's bins), built from this commit with
 # the init's pins (scripts/init-build.sh build --join) and installed beside
 # the init in every variant: nl-join (the first-boot join, #5), nl-tpm (the

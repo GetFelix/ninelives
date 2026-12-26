@@ -125,7 +125,7 @@ fn a_network_by_request_and_a_vm_on_it() {
     let answer = l.ask(3, "delete", "office", json!({}));
     assert_eq!(answer["outcome"], "refused");
     assert_eq!(answer["word"], "in_use");
-    assert_eq!(answer["reason"], "card 0 of db has an address on it");
+    assert_eq!(answer["reason"], "card 0 of db is on it");
     // Its DNS servers are the network's to say, so no lease is written again.
     let mut body = office();
     body["dns"] = json!([]);
@@ -248,6 +248,29 @@ fn a_copys_vm_stays_among_its_own() {
     l.read(PLACEMENT, 2, "nics/try-db", nics.as_bytes())
         .unwrap();
     assert_eq!(l.view["lease/try-db/0"]["refused"]["word"], "other_copy");
+}
+
+/// An app's copy brings its own networks, by an item of admission's.
+#[test]
+fn a_copys_network_is_asked_for_by_name() {
+    let mut l = Log::new();
+    l.ask(1, "create", "office", office());
+    let body = json!({"of": "office", "copy": "try"});
+    assert_eq!(l.ask(2, "copy", "try-office", body)["outcome"], "written");
+    let made = &l.view["network/try-office"];
+    assert_eq!(
+        (&made["copy"], &made["vlan"]),
+        (&json!("try"), &json!(4097))
+    );
+    assert_eq!(made["subnet"], l.view["network/office"]["subnet"]);
+    for (body, word) in [
+        (json!({"of": "none", "copy": "try"}), "no_network"),
+        (json!({"of": "office"}), "body"),
+        (json!({"of": "office", "copy": "a/b"}), "body"),
+        (json!({"of": "office", "copy": "try", "vlan": 7}), "body"),
+    ] {
+        assert_eq!(l.ask(3, "copy", "two-office", body)["word"], word);
+    }
 }
 
 /// The range is a setting, as every machine's image has it. A network that is

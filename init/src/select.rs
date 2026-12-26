@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use crate::config::{Config, Role, Service};
 use crate::launch;
 use crate::phases::{self, Spec};
+use crate::provisioning;
 use crate::ptp;
 
 /// The most `$DATA/join/role` may hold (init.md, the failure table).
@@ -251,7 +252,15 @@ fn spec(config: &'static Config, s: &'static Service) -> Spec {
                 .iter()
                 .any(|t| t.renews.as_deref() == Some(s.name.as_str())),
         first_boot: s.first_boot,
-        provisions: s.config_partition.as_ref().and(s.state_dir.as_deref()),
+        // A `config_partition` service's block, under the header of the
+        // partition it holds; `init check` holds its label to one with a
+        // header.
+        provisions: s
+            .config_partition
+            .as_ref()
+            .and(s.state_dir.as_deref())
+            .zip(s.config_label().and_then(provisioning::header))
+            .map(|(dir, header)| provisioning::Provisions { dir, header }),
     }
 }
 

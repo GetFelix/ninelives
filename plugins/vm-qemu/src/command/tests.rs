@@ -18,7 +18,7 @@ fn spec(disks: usize, nics: usize) -> VmSpec {
         nics: (0..nics)
             .map(|i| Nic {
                 mac: Mac::new([0x52, 0x54, 0, 0, 0, (i as u8).wrapping_add(1)]).unwrap(),
-                vlan: 120,
+                vlan: Some(120),
             })
             .collect(),
         firmware: crate::Firmware::Uefi {
@@ -266,7 +266,7 @@ fn nothing_opens_a_path_but_the_firmware() {
 #[test]
 fn a_card_on_a_tunnel_says_how_much_fits() {
     let mut s = spec(1, 2);
-    s.nics[1].vlan = 4096;
+    s.nics[1].vlan = Some(4096);
     let a = args(&s).unwrap();
     let nics: Vec<_> = after(&a, "-device")
         .into_iter()
@@ -290,9 +290,31 @@ fn seeded(disks: usize, nics: usize) -> VmSpec {
         user: "ops".to_owned(),
         ssh_keys: Vec::new(),
         host_name: "web-1".to_owned(),
+        instance: None,
         networks: vec![crate::Addressing::Dhcp; nics],
     });
     s
+}
+
+/// A card with its cable out is there, in its place, with nothing behind it.
+#[test]
+fn a_card_with_its_cable_out_has_no_tap() {
+    let mut s = seeded(1, 2);
+    let all = args(&s).unwrap();
+    s.nics[0].vlan = None;
+    assert_eq!(fd_order(&s).last(), Some(&Fd::Nic(1)));
+    assert!(!fd_order(&s).contains(&Fd::Nic(0)));
+    let a = args(&s).unwrap();
+    assert_eq!(after(&a, "-netdev"), ["tap,id=nic1,fd=7"]);
+    let cards = |a: &[String]| -> Vec<String> {
+        let cards = after(a, "-device").into_iter();
+        let cards = cards.filter(|d| d.starts_with("virtio-net-pci,"));
+        cards.map(str::to_owned).collect()
+    };
+    let (had, has) = (cards(&all), cards(&a));
+    assert_eq!(has.len(), 2);
+    assert_eq!(has[0], had[0].replace("netdev=nic0,", ""));
+    assert_eq!(has[1], had[1]);
 }
 
 #[test]

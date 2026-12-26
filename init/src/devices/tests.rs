@@ -94,6 +94,13 @@ fn the_config_holds_group_devices_to_known_ones_in_the_sandbox_once() {
             ),
             "another service or pool is given",
         ),
+        (
+            // Whoever enters the bridge's directory would get the tun too.
+            bridge_with_tun()
+                .replace("gid = 951 }", "gid = 950 }")
+                .replacen("volumes_dir = true", "volumes_dir = true\ngroups = [950]", 1),
+            "which store has in its `groups`",
+        ),
     ] {
         let problems = load(format!("{VALID}{text}").as_bytes()).expect_err(why);
         assert!(problems.0.iter().any(|p| p.contains(why)), "{why}: {problems:#?}");

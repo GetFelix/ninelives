@@ -30,7 +30,8 @@ DHCP responder asks for its own tap on each VLAN the same way.
 
 ### A NIC names its network
 
-A NIC in the VM's desired entry gains `vlan`, the network's number: 1 to 4094 is
+A NIC in the VM's desired entry has `vlan`, the network's number, or `null` for a card with
+its cable out, which gets no tap and has nothing behind it. 1 to 4094 is
 a VLAN, from 4096 up the network goes through the
 [tunnel](#the-tunnel), and `0` is the machines' own network:
 

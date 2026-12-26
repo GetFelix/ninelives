@@ -87,8 +87,8 @@ impl Feed {
             reads_up_to: None,
             machines: Signal::new(s.of(hosts, "cache.read on nodes")),
             workloads: Signal::new(s.of(workloads, "cache.read on workloads")),
-            requests: Signal::new(s.of(requests, "stream.read on sys.intake")),
-            names: Signal::new(s.of(names::sample(), "stream.read on wl.names.out")),
+            requests: Signal::new(s.of(requests, "stream.subscribe on sys.intake")),
+            names: Signal::new(s.of(names::sample(), "stream.subscribe on wl.names.out")),
             vms: Signal::new(s.of(crate::plugins::vms(), "cache.read on views")),
             volumes: Signal::new(s.of(kept::sample(), kept::GRANT)),
         }

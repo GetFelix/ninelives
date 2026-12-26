@@ -217,13 +217,14 @@ fn position(whole: bool, current: bool, at: u32) -> Position {
         (false, false) => (
             "NOT LIVE",
             String::new(),
-            "Something here is old, missing or still being read; Overview says what".to_string(),
+            "Something here is old, missing or still being read. Press for Overview, which says what"
+                .to_string(),
             false,
         ),
         (false, true) => (
             "LIVE",
             String::new(),
-            "Following the cluster as it changes".to_string(),
+            "Following the cluster as it changes. Press for Overview".to_string(),
             true,
         ),
         (true, _) if at >= data::SPAN_S => (
@@ -676,7 +677,14 @@ pub(crate) fn Shell() -> Element {
                     button {
                         class: "{pos_class}",
                         title: pos_title,
-                        onclick: move |_| moment.at.set(data::SPAN_S),
+                        // A cluster has no other moment to come back from.
+                        onclick: move |_| {
+                            if feed.whole {
+                                moment.at.set(data::SPAN_S);
+                            } else {
+                                go.push(Route::Overview {});
+                            }
+                        },
                         span { class: if live_dot { "live-dot" } else { "replay-dot" } }
                         span { class: "pos-mode", {pos_mode} }
                         if !pos_hm.is_empty() {

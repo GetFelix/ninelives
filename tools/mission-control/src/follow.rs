@@ -80,7 +80,7 @@ fn tell(feed: Feed, seen: &mut Seen, news: News, at: Millis) {
             feed.requests,
             asked
                 .map(|all| all.into_iter().map(entry).collect())
-                .map_err(|e| problem(e, "stream.read on sys.intake and wl.admission.out")),
+                .map_err(|e| problem(e, "stream.subscribe on sys.intake and wl.admission.out")),
             at,
         ),
         News::Names { own, found } => again(
@@ -137,8 +137,9 @@ fn unnamed(why: Unnamed) -> Problem {
             error: ReadError::Refused(_),
             ..
         } => Problem::Refused {
-            grant: "cache.read on workloads, and stream.read on wl.names.snap and wl.names.out"
-                .to_string(),
+            grant:
+                "cache.read on workloads, and stream.subscribe on wl.names.snap and wl.names.out"
+                    .to_string(),
         },
         why => Problem::Failed {
             why: clean(&why.to_string()),

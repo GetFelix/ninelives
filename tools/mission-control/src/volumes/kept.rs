@@ -9,7 +9,7 @@ use crate::feed::Hollow;
 pub(crate) const NAMESPACE: &str = "system";
 
 /// What a person needs to read them.
-pub(crate) const GRANT: &str = "stream.read on wl.vm-placement.out in the namespace system";
+pub(crate) const GRANT: &str = "stream.subscribe on wl.vm-placement.out in the namespace system";
 
 /// Every volume the records tell of, and how much of them was read.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]

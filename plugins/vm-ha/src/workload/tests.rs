@@ -138,7 +138,7 @@ fn a_vm_on_two_copies_moves_to_the_other_copys_machine() {
         "port/web",
         json!({"format": 1, "machine": "b"}),
     );
-    for key in ["start/web", "start/v1"] {
+    for key in ["moved/web", "start/v1"] {
         let start = json_of(find(&out, key).unwrap());
         assert_eq!(start["number"], 2);
         assert_eq!(start["machine"], "b");
@@ -243,7 +243,7 @@ fn a_deleted_vm_takes_its_keys_and_a_deleted_volume_its_hosts() {
         .collect();
     assert_eq!(
         gone,
-        BTreeSet::from(["port/web", "start/web", "start/v1", "report/web"])
+        BTreeSet::from(["port/web", "moved/web", "start/v1", "report/web"])
     );
     // Once only.
     let out = log

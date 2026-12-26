@@ -21,7 +21,7 @@
 //! | Writes | Key | |
 //! |---|---|---|
 //! | `out` | `port/<vm>` | Move the VM's port: `{"format": 1, "from", "to"}` |
-//! | `out` | `start/<vm>` | The VM's new start: `{"format": 1, "number", "machine"}`, which vm-placement takes as its own |
+//! | `out` | `moved/<vm>` | The VM's new start: `{"format": 1, "number", "machine"}`, which vm-placement takes as its own. Not `start/`, which is a volume's and volume-copies reads |
 //! | `out` | `start/<volume>` | The same start for each of its disks, which volume-copies takes |
 //! | `out` | `report/<vm>` | `{"format": 1, "state", ...}`: `moving`, `moved`, `lost`, `waiting`, `refused` |
 //!
@@ -278,7 +278,7 @@ impl Workload {
                 for disk in disks {
                     self.write(&vm, format!("start/{disk}"), value.clone(), written);
                 }
-                self.write(&vm, format!("start/{vm}"), value, written);
+                self.write(&vm, format!("moved/{vm}"), value, written);
             }
             Output::Report { vm, report } => {
                 let value = match report {

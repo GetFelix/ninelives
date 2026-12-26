@@ -64,7 +64,7 @@ Inputs, in log order: lease changes for machines (from felixd), `vm-placement`'s
 | Writes to `out` | Value |
 |---|---|
 | `port/<vm>` | `{"format": 1, "from", "to"}`: move the port first |
-| `start/<vm>`, `start/<volume>` for each disk | `{"format": 1, "number", "machine"}`: the new start, for vm-placement and volume-copies |
+| `moved/<vm>`, and `start/<volume>` for each disk | `{"format": 1, "number", "machine"}`: the new start, for vm-placement and for volume-copies. A VM's is under `moved/` so that it is never read as a volume's |
 | `report/<vm>` | `{"format": 1, "state"}`: `moving` (with `to`), `moved` (`to`, `start`), `lost` (`disk`), `waiting`, `refused` |
 
 **The lease is the driver's voice.** felixd's leases are kept in its caches,
@@ -81,15 +81,15 @@ holder lets a VM move. The cost is time: a VM moves some seven minutes after
 its machine went quiet, plus its grace. A shorter report for the drivers
 would shorten it, measured with the kill test.
 
-A deleted VM's keys go with it: its port, its starts (its disks' among
-them) and its report; volume-copies keeps a volume's newest start in its
+A deleted VM's keys go with it: its port, its move, its disks' starts
+and its report; volume-copies keeps a volume's newest start in its
 record, so the deleted `start/<volume>` changes nothing there. A deleted
 volume is no copy to move to. A step moves at most 100 VMs, and what each
 machine has promised is counted once a step; with 4,096 VMs on 64 machines,
 one gone and half its VMs waiting for room, the largest step takes about a
 sixth of a step's fuel.
 
-Not built yet: vm-placement writing `ha/<vm>` and taking `start/<vm>` as
+Not built yet: vm-placement writing `ha/<vm>` and taking `moved/<vm>` as
 its own, the network controller moving the port and writing `port/<vm>`, and
 a refused open reaching the step.
 

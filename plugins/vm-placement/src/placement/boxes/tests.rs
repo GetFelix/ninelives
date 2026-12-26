@@ -633,3 +633,46 @@ fn never_two_machines_at_once() {
     }
     assert!(moved > 50 && ran > 20, "{moved} moves, {ran} at the end");
 }
+
+#[test]
+fn a_named_machine_and_a_spread() {
+    let mut p = cluster();
+    p.step(nas(1));
+    let mut ask = |offset: u64, name: &str, more: Value| {
+        let mut body = json!({"vcpus": 1, "memory_mib": 1024,
+            "disks": [{"size_gib": 10, "boot": true, "storage": {"name": "nas"}}]});
+        body.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let out = p.step(decision(offset, name, CREATE, body));
+        answers(&out).remove(0).clone()
+    };
+    let refused = |answer: super::super::Answer| match answer.outcome {
+        Outcome::Refused(r) => r,
+        other => panic!("{other:?}"),
+    };
+    // `c` doesn't run the service, named or not.
+    let on_c = refused(ask(2, "w0", json!({"machine": "c"})));
+    assert_eq!(
+        on_c,
+        Refusal::NoRoomOnNamed("c".to_owned(), Reason::NoPlugin(PLUGIN))
+    );
+    for (offset, host) in [(3, "a"), (4, "b")] {
+        let placed = ask(offset, &format!("w{offset}"), json!({"spread": "web"}));
+        let on = Outcome::Placed {
+            host: host.to_owned(),
+        };
+        assert_eq!(placed.outcome, on);
+    }
+    let last = ask(5, "w5", json!({"spread": "web"}));
+    let spread = || Reason::Spread("web".to_owned());
+    assert_eq!(
+        last.passed,
+        [
+            ("a".to_owned(), spread()),
+            ("b".to_owned(), spread()),
+            ("c".to_owned(), Reason::NoPlugin(PLUGIN))
+        ]
+    );
+    assert_eq!(refused(last), Refusal::NoRoom);
+}

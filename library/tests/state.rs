@@ -451,7 +451,7 @@ fn decision(ask: &str, id: &str, version: &str) -> Value {
     json!({
         "format": 1, "request": 9, "id": "library/x", "requester": "p:ann", "reads": 14,
         "outcome": "granted", "type": format!("ninelives:library/{ask}@1"),
-        "key": id.replace('/', "."),
+        "key": id.replace('/', "_"),
         "body": {"version": version, "manifest": format!("sha256:{manifest}")},
     })
 }

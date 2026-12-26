@@ -157,8 +157,8 @@ fn every_type_needs_its_own_grant() {
         ("network/delete", "office", json!({})),
         ("node/reboot", "core-2", stop(120)),
         ("node/poweroff", "core-2", stop(120)),
-        ("library/offer", "acme.importer", offer("1.0.0", 'a')),
-        ("library/withdraw", "acme.importer", offer("1.0.0", 'a')),
+        ("library/offer", "acme_importer", offer("1.0.0", 'a')),
+        ("library/withdraw", "acme_importer", offer("1.0.0", 'a')),
         (
             "app/start",
             "shop",
@@ -461,23 +461,23 @@ fn a_version_of_an_entry_is_one_manifest_for_good() {
         admission.ask(ANA, kind, key, offer(version, hash))
     };
     assert_eq!(
-        ask("library/withdraw", "acme.importer", "1.0.0", 'a'),
+        ask("library/withdraw", "acme_importer", "1.0.0", 'a'),
         "no_such"
     );
-    assert_eq!(ask("library/offer", "acme.importer", "1.0.0", 'a'), "ok");
+    assert_eq!(ask("library/offer", "acme_importer", "1.0.0", 'a'), "ok");
     assert_eq!(
-        ask("library/offer", "acme.importer", "1.0.0", 'b'),
+        ask("library/offer", "acme_importer", "1.0.0", 'b'),
         "another_manifest"
     );
-    assert_eq!(ask("library/offer", "acme.importer", "1.1.0", 'b'), "ok");
-    assert_eq!(ask("library/withdraw", "acme.importer", "1.0.0", 'a'), "ok");
+    assert_eq!(ask("library/offer", "acme_importer", "1.1.0", 'b'), "ok");
+    assert_eq!(ask("library/withdraw", "acme_importer", "1.0.0", 'a'), "ok");
     assert_eq!(
-        ask("library/offer", "acme.importer", "1.0.0", 'b'),
+        ask("library/offer", "acme_importer", "1.0.0", 'b'),
         "another_manifest"
     );
-    assert_eq!(ask("library/offer", "acme.importer", "1.0.0", 'a'), "ok");
+    assert_eq!(ask("library/offer", "acme_importer", "1.0.0", 'a'), "ok");
     assert_eq!(
-        ask("library/offer", "getfelix.map", "1.0.0", 'a'),
+        ask("library/offer", "getfelix_map", "1.0.0", 'a'),
         "signed_publisher"
     );
 }

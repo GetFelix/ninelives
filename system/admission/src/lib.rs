@@ -146,19 +146,9 @@ pub const TYPES: &[TypeRule] = &[
         &[],
         library::withdraw,
     ),
-    rule(
-        "ninelives:app/start@1",
-        "app.start",
-        apps::ALSO,
-        apps::start,
-    ),
+    rule("ninelives:app/start@1", "app.start", &[], apps::start),
     rule("ninelives:app/stop@1", "app.stop", &[], apps::stop),
-    rule(
-        "ninelives:app/update@1",
-        "app.update",
-        apps::ALSO,
-        apps::update,
-    ),
+    rule("ninelives:app/update@1", "app.update", &[], apps::update),
     rule("ninelives:app/step@1", apps::STEP, &[], apps::step),
     rule(
         "ninelives:alert/set@1",
@@ -174,8 +164,22 @@ pub const TYPES: &[TypeRule] = &[
     ),
 ];
 
-/// The streams any workload may read though they are another's: the decisions
-/// here. Who may submit a request reads them anyway.
+/// This admission's own namespace, where the cluster's controllers run on core
+/// machines (decision 0019).
+const SYSTEM: &str = "system";
+/// The namespace whose nodes are all the machines, where a workload runs that
+/// names none.
+const DEFAULT: &str = "default";
+/// The namespaces, beside its own, whose workloads this admission decides
+/// (decision 0036). They have no admission.
+const NAMESPACES: &[&str] = &[DEFAULT];
+/// The grant to run a workload, on `<namespace>.<id>`. In `system` it would run
+/// beside the controllers, so only an operator holds it there.
+const RUN: &str = "workload.run";
+
+/// The streams any workload in `system` may read though they are another's: the
+/// decisions here. Who may submit a request reads them anyway. No other
+/// namespace has them.
 const SHARED: &[&str] = &["wl.admission.out"];
 
 /// One of NineLives' own programs in `system`.
@@ -200,9 +204,8 @@ const fn program(id: &'static str, reads: &'static [&'static str]) -> Program {
 /// starts them when a cluster is set up. What is not here reads the decisions
 /// and its owner's streams, and nothing of what the machines say.
 ///
-/// The id is the rule, since a request says nothing else that it can be held
-/// to: who asked first owns an id for good, and an operator asks for these
-/// before anybody else holds a right in `system`.
+/// The namespace and the id are the rule, and `workload.run` on both says who
+/// may ask. A workload of the same id in another namespace is none of them.
 pub const PROGRAMS: &[Program] = &[
     program("ipam", &["wl.admission.out", "wl.vm-placement.out"]),
     program(
@@ -245,22 +248,25 @@ const READ_BY_PROGRAMS: &[&str] = &[
     "inputs.tunnel",
 ];
 
-/// The policy this module is built with: felixd's own for workloads, and the
-/// decisions shared with the controllers. A workload reads its own streams and
-/// no other stream of the namespace: in `system` those are what the machines
-/// say of everybody's VMs, volumes and networks.
+/// The policy this module is built with: felixd's own for workloads, for every
+/// namespace of the cluster, with a grant to run one. A workload reads its
+/// owner's streams in its own namespace and no other stream there: in `system`
+/// those are what the machines say of everybody's VMs, volumes and networks.
 pub fn policy() -> Policy {
     Policy {
         types: TYPES,
-        shared_inputs: SHARED,
+        workload_grant: Some(RUN),
+        namespaces: NAMESPACES,
+        unnamed: Some(DEFAULT),
         listed_inputs_only: true,
         ..Policy::default()
     }
 }
 
-/// [`policy`] for one record of `sys.intake`. A request for one of
-/// [`PROGRAMS`] may name what that program reads and asks for. A copier writes
-/// no request but the rules and the revocations.
+/// [`policy`] for one record of `sys.intake`. A request for a workload in
+/// `system` may name the decisions, and one for one of [`PROGRAMS`] what that
+/// program reads and asks for. A copier writes no request but the rules and the
+/// revocations.
 fn policy_for(payload: &[u8], copied: bool) -> Policy {
     if copied {
         return Policy {
@@ -268,7 +274,8 @@ fn policy_for(payload: &[u8], copied: bool) -> Policy {
             ..policy()
         };
     }
-    let Ok(request) = Request::decode(payload) else {
+    let request = Request::decode(payload).ok();
+    let Some(request) = request.filter(|r| r.namespace.as_deref() == Some(SYSTEM)) else {
         return policy();
     };
     let mut programs = PROGRAMS.iter();
@@ -278,7 +285,10 @@ fn policy_for(payload: &[u8], copied: bool) -> Policy {
             effect_kinds: program.effects,
             ..policy()
         },
-        None => policy(),
+        None => Policy {
+            shared_inputs: SHARED,
+            ..policy()
+        },
     }
 }
 

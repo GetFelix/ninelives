@@ -1,6 +1,6 @@
 # admission
 
-NineLives' admission ([admission.md](../../docs/components/admission.md), [#504](https://github.com/GetFelix/ninelives/issues/504)): felixd's, with a rule for each request about VMs, volumes, networks, machines, library entries, apps and alert rules. A cluster runs it in place of felixd's own module.
+NineLives' admission ([admission.md](../../docs/components/admission.md), [#504](https://github.com/GetFelix/ninelives/issues/504)): felixd's, with a rule for each request about VMs, volumes, networks, machines, library entries, apps and alert rules. A cluster runs it in `system`, in place of felixd's own module, and it decides for `default` too ([0036](../../docs/decisions/0036-one-admission-for-every-namespace.md)).
 
 | File | Holds |
 |---|---|
@@ -16,4 +16,4 @@ cargo test
 
 builds the module for `wasm32-unknown-unknown` and runs it in felixd's runtime.
 
-**Not yet:** an app's update that changes a program that runs, quotas, a place in the image. It pins felixd at a commit that has typed requests, and moves to the release that has them.
+**Not yet:** an app's update that changes a program that runs, quotas, a place in the image. It pins felixd at a commit that decides for several namespaces, and moves to the release that has it.

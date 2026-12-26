@@ -183,9 +183,7 @@ read; the file holds the token's secret, so fx prints only the token's id.
 
 ```sh
 fx cluster token --audience controlplane
-fx cluster init --namespace system --felixd ./felixd --programs ./programs \
-  --brokers 10.0.0.21:5000 --server-name broker.issuer.example --yes
-fx cluster init --felixd ./felixd --admission ./admission.wasm \
+fx cluster init --felixd ./felixd --programs ./programs \
   --brokers 10.0.0.21:5000 --server-name broker.issuer.example --yes
 fx issuer remove-operator bo --yes
 ```
@@ -196,8 +194,8 @@ certificate, exchanges it at the control plane with your client
 certificate, keeps the refresh token, and prints the access token's file for
 `--token-file`; later runs use or refresh it. `init` gets a control plane and
 a broker token and runs `felixd init` with them once, after formation;
-without `--yes` it prints what it would run and each file's SHA-256. In
-`system`, `--programs` is the directory of NineLives' own modules: its
+without `--yes` it prints what it would run and each file's SHA-256.
+`--programs` is the directory of NineLives' own modules: its
 admission, and the programs `init` starts once admission is there.
 `remove-operator` removes an operator at the issuer, then revokes them in
 Felix. They take the issuer settings and the control plane settings, with

@@ -213,7 +213,7 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx cluster token --audience controlplane|broker [--json]
              [--token-dir <dir>] issuer settings control plane settings
        fx cluster init --felixd <path> --admission <path> --brokers <list>
-             --server-name <name> [--namespace <ns>] [--replication-factor <n>]
+             --server-name <name> [--replication-factor <n>]
              [--yes] [--token-dir <dir>] issuer settings control plane settings
        fx grant <principal|role:name> <grant> <name-pattern> [--yes] [--json]
              control plane settings
@@ -473,7 +473,7 @@ refreshed. It takes the control plane settings less --token-file, with
 (FX_TOKEN_DIR; default $XDG_STATE_HOME/ninelives-fx or
 ~/.local/state/ninelives-fx), 0700, each file 0600. fx cluster init gets
 both tokens and runs felixd init with them (FX_FELIXD, FX_ADMISSION,
-FX_BROKERS, FX_SERVER_NAME, FX_NAMESPACE); without --yes it prints what it
+FX_BROKERS, FX_SERVER_NAME); without --yes it prints what it
 would run and the two files' SHA-256.
 
 Exit status: 0 when the walk reached its end, the state was rebuilt, the

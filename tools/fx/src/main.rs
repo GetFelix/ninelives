@@ -1390,7 +1390,7 @@ fn cluster_command(c: &cluster::Cluster) -> ExitCode {
                     ..c.control_plane.clone()
                 };
                 let cp = controlplane::Https::new(&conn)?;
-                Ok(Box::new(cp) as Box<dyn controlplane::Features>)
+                Ok(Box::new(cp) as Box<dyn cluster::Operator>)
             };
             let ended = cluster::init(
                 c,
@@ -1398,6 +1398,14 @@ fn cluster_command(c: &cluster::Cluster) -> ExitCode {
                 &cluster::Kept {
                     store: &store,
                     now: &tokens::now,
+                    pause: &|| {
+                        let _ = writeln!(
+                            std::io::stderr().lock(),
+                            "fx: admission may not have the cluster's rules yet, so fx asks again \
+                             in 10 seconds"
+                        );
+                        std::thread::sleep(std::time::Duration::from_secs(10));
+                    },
                 },
                 &mut link,
                 &mut felix,

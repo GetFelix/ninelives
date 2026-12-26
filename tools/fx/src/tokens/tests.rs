@@ -30,11 +30,14 @@ fn b64(bytes: &[u8]) -> String {
 }
 
 /// A JWT whose `exp` is `exp`, signed by nobody: fx reads `exp` only.
+/// Whose the tokens of [`jwt`] are, as Felix names a principal.
+pub(crate) const SUB: &str = "5b1f0c9ae2d84736b1f0c9ae2d847365b1f0c9ae2d847365b1f0c9ae2d847365";
+
 pub(crate) fn jwt(exp: u64, tag: &str) -> String {
     format!(
         "{}.{}.c2ln",
         b64(br#"{"alg":"EdDSA"}"#),
-        b64(format!(r#"{{"exp":{exp},"t":"{tag}"}}"#).as_bytes())
+        b64(format!(r#"{{"exp":{exp},"t":"{tag}","sub":"{SUB}"}}"#).as_bytes())
     )
 }
 

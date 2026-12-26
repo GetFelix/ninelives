@@ -10,7 +10,9 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use super::{Cluster, Init, Tokens, connected};
+use super::{Cluster, Init, SYSTEM, Tokens, connected};
+use crate::controlplane::Rbac;
+use crate::grants;
 
 /// How long `felixd run` waits for a decision. A core machine's felixd has
 /// its token from before `felixd init`, and the rights that gave its role
@@ -24,6 +26,28 @@ pub(crate) enum Setting {
     Is(&'static str),
     /// The issuer's name, as its assertions have it.
     Issuer,
+}
+
+/// Every program in `system`, as a grant's pattern.
+pub(crate) const IN_SYSTEM: &str = "system..*";
+
+/// Gives the operator whose broker token is in `token` the grant to run
+/// programs in `system` (decision 0036), unless a rule does already. Admission
+/// counts no grant that a group holds, so being an operator isn't enough.
+pub(crate) fn allow(cp: &mut dyn Rbac, c: &Cluster, token: &Path) -> Result<(), String> {
+    let text = std::fs::read_to_string(token).map_err(|e| format!("{}: {e}", token.display()))?;
+    let who = ninelives_reader::names::principal(&text)
+        .ok_or("the operator's Felix token names no principal")?;
+    let line = grants::Line {
+        who: grants::subject(&who)?,
+        action: grants::action_named(grants::RUN)?,
+        pattern: IN_SYSTEM.to_owned(),
+    };
+    let rule = grants::rule(&c.control_plane.tenant, &line);
+    if cp.rules()?.contains(&rule) {
+        return Ok(());
+    }
+    cp.add(&rule)
 }
 
 /// One program: `<id>.wasm` in the directory.
@@ -79,6 +103,8 @@ pub(crate) fn run_args(
 ) -> Vec<OsString> {
     let mut args = connected("run", c, init, tokens);
     let mut pair = |flag: &str, value: String| args.extend([flag.into(), value.into()]);
+    // A request that names no namespace is for `default`.
+    pair("--admission-namespace", SYSTEM.to_owned());
     pair("--id", program.id.to_owned());
     for input in program.inputs {
         pair("--input", (*input).to_owned());

@@ -10,8 +10,10 @@
 //! with the operator's own credentials. It never passes `--grant-trim`
 //! (threat model T28), nor any other grant flag.
 //!
-//! In `system`, where NineLives' own programs run, it also names the machines
-//! that copy the tenant's rules for admission, and starts the programs
+//! There is one admission, in `system`, where NineLives' own programs run, and
+//! it decides for `default` too (decision 0036), so one run sets up both. It
+//! names the machines that copy the tenant's rules for admission, gives the
+//! operator the grant to run programs in `system`, and starts NineLives' own
 //! ([`programs`]).
 //!
 //! This is the one module that starts a process (I13).
@@ -26,13 +28,15 @@ use ninelives_join::renewal::Service;
 use ninelives_join::state::Role;
 use ninelives_join::wire::admin::{Row, Table};
 
-use crate::controlplane::{ControlPlane, CpConn, Features, Revoked};
+use crate::controlplane::{ControlPlane, CpConn, Features, Rbac, Revoked};
+use crate::grants;
 use crate::issuer::{Fail, IssuerConn, Link};
 use crate::render::escape;
 use crate::tokens::Audience;
 
-/// The namespace NineLives runs felixd in, which the cluster tenant's seed
-/// groups felixd's machines into (formation.md, "The cluster tenant").
+/// The namespace whose nodes are all the machines, which the cluster tenant's
+/// seed groups felixd's machines into (formation.md, "The cluster tenant"). It
+/// has no admission of its own.
 pub(crate) const NAMESPACE: &str = "default";
 
 /// The namespace of NineLives' own programs and of the one intake (decisions
@@ -45,14 +49,13 @@ const PUBLISHERS: &str = "publisher_principal";
 
 /// fx's own settings for `fx cluster`, beside the issuer's and the control
 /// plane's.
-pub(crate) const SETTINGS: [(&str, &str); 7] = [
+pub(crate) const SETTINGS: [(&str, &str); 6] = [
     ("--token-dir", "FX_TOKEN_DIR"),
     ("--felixd", "FX_FELIXD"),
     ("--admission", "FX_ADMISSION"),
     ("--programs", "FX_PROGRAMS"),
     ("--brokers", "FX_BROKERS"),
     ("--server-name", "FX_SERVER_NAME"),
-    ("--namespace", "FX_NAMESPACE"),
 ];
 
 /// What `fx cluster` was asked.
@@ -69,7 +72,7 @@ pub(crate) enum Ask {
 pub(crate) struct Init {
     /// The felixd program, at the release the image pins.
     pub(crate) felixd: PathBuf,
-    /// The admission workload: NineLives' own in `system`.
+    /// The admission workload, NineLives' own.
     pub(crate) admission: PathBuf,
     /// The directory of NineLives' programs, to start them in `system`.
     pub(crate) programs: Option<PathBuf>,
@@ -77,7 +80,6 @@ pub(crate) struct Init {
     pub(crate) brokers: String,
     /// The name on the brokers' certificate.
     pub(crate) server_name: String,
-    pub(crate) namespace: String,
     /// Replicas of felixd's caches and system streams; felixd's default
     /// when not given.
     pub(crate) replication: Option<u32>,
@@ -188,7 +190,6 @@ pub(crate) fn parse(
         "--programs",
         "--brokers",
         "--server-name",
-        "--namespace",
     ];
     let ask = match what {
         Some("token") => {
@@ -202,23 +203,9 @@ pub(crate) fn parse(
             if audience.is_some() {
                 return Err("--audience is for fx cluster token: init gets both".to_owned());
             }
-            let namespace = get("--namespace").unwrap_or_else(|| NAMESPACE.to_owned());
-            if namespace.is_empty()
-                || namespace.len() > 64
-                || !namespace
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            {
-                return Err("--namespace is 1 to 64 of a-z, 0-9 and -".to_owned());
-            }
             let programs = get("--programs")
                 .map(|dir| absolute("--programs", &dir))
                 .transpose()?;
-            if programs.is_some() && namespace != SYSTEM {
-                return Err(format!(
-                    "--programs is for --namespace {SYSTEM}, where NineLives' programs run"
-                ));
-            }
             let admission = match (get("--admission"), &programs) {
                 (Some(file), _) => absolute("--admission", &file)?,
                 (None, Some(dir)) => dir.join("admission.wasm"),
@@ -230,7 +217,6 @@ pub(crate) fn parse(
                 programs,
                 brokers: brokers(&need("--brokers")?)?,
                 server_name: server_name(&need("--server-name")?)?,
-                namespace,
                 replication,
                 yes,
             }))
@@ -336,7 +322,7 @@ fn connected(command: &str, c: &Cluster, init: &Init, tokens: &Tokens) -> Vec<Os
     pair("--brokers", init.brokers.clone().into());
     pair("--server-name", init.server_name.clone().into());
     pair("--tenant", cp.tenant.clone().into());
-    pair("--namespace", init.namespace.clone().into());
+    pair("--namespace", SYSTEM.into());
     pair("--token-file", tokens.broker.clone().into());
     pair("--ca-file", cp.ca_file.clone().into());
     if let Some((cert, key)) = &cp.identity {
@@ -371,6 +357,7 @@ pub(crate) fn init_args(
     copiers: &[String],
 ) -> Vec<OsString> {
     let mut args = connected("init", c, init, tokens);
+    args.extend(["--admission-for".into(), NAMESPACE.into()]);
     for plugin in crate::controlplane::DRIVERS {
         args.extend(["--grant-driver".into(), plugin.into()]);
     }
@@ -445,29 +432,29 @@ pub(crate) fn preview(c: &Cluster, init: &Init) -> Result<String, String> {
     let _ = writeln!(
         text,
         "then turn on Felix's fleet feature {PUBLISHERS}, which stores who published each \
-         record and which nobody can turn off, and run {} init for namespace {}, with admission \
-         {}, which creates the namespace and \
-         its system namespace, felixd's caches and system streams, its roles' policies, \
-         those of the drivers {} included, and admission's spec. No other grant flag is passed: \
-         never --grant-trim.",
+         record and which nobody can turn off, and run {} init for namespace {SYSTEM}, with \
+         admission {}, which creates {SYSTEM} and {NAMESPACE}, whose programs the one admission \
+         decides, and their system namespaces, felixd's caches and system streams, its roles' \
+         policies, those of the drivers {} included, and admission's spec. No other grant flag \
+         is passed: never --grant-trim.",
         shown(&init.felixd),
-        escape(init.namespace.as_bytes()),
         shown(&init.admission),
         crate::controlplane::DRIVERS.join(" and "),
     );
-    if init.namespace == SYSTEM {
-        let _ = writeln!(
-            text,
-            "Admission takes the tenant's rules from felixd-system on each core machine that has \
-             joined, which fx asks the issuer for."
-        );
-    }
+    let _ = writeln!(
+        text,
+        "Admission takes the tenant's rules from felixd-system on each core machine that has \
+         joined, which fx asks the issuer for."
+    );
     if init.programs.is_some() {
         let ids: Vec<&str> = programs::PROGRAMS.iter().map(|p| p.id).collect();
         let _ = writeln!(
             text,
-            "Then it asks admission for {}, by {} run, in your name. The first answer can \
-             take ten minutes on a new cluster.",
+            "Then it grants you {} on {}, unless you hold it, which lets you run programs on \
+             core machines, and asks admission for {}, by {} run, in your name. The first answer \
+             can take ten minutes on a new cluster.",
+            grants::RUN,
+            programs::IN_SYSTEM,
             ids.join(", "),
             shown(&init.felixd)
         );
@@ -499,6 +486,10 @@ pub(crate) enum Exit {
     /// Killed by a signal.
     Signal,
 }
+
+/// How `felixd run` exits when admission refused the request. It exits so for
+/// any other failure too.
+const REFUSED: i32 = 1;
 
 /// Starts a program and waits for it. Tests use a fake.
 pub(crate) trait Runner {
@@ -533,14 +524,24 @@ pub(crate) struct Ended {
 pub(crate) struct Kept<'a> {
     pub(crate) store: &'a crate::tokens::Store,
     pub(crate) now: &'a dyn Fn() -> u64,
+    /// Waits some seconds before a program is asked for again, and says so.
+    pub(crate) pause: &'a dyn Fn(),
 }
 
+/// What `fx cluster init` does at the control plane itself.
+pub(crate) trait Operator: Features + Rbac {}
+impl<T: Features + Rbac> Operator for T {}
+
 /// Opens the control plane as the operator, with the token in a file.
-pub(crate) type Open<'a> = &'a mut dyn FnMut(&Path) -> Result<Box<dyn Features>, String>;
+pub(crate) type Open<'a> = &'a mut dyn FnMut(&Path) -> Result<Box<dyn Operator>, String>;
+
+/// How many times a program is asked for that admission refuses, and
+/// [`Kept::pause`] between two.
+const ASKS: u32 = 30;
 
 /// `fx cluster init --yes`: both tokens, the publishers' feature, `felixd
-/// init` once and then a `felixd run` for each program, until one fails. Each
-/// step can be repeated, so the whole can. The tokens are made good for
+/// init` once, the operator's grant and then a `felixd run` for each program,
+/// until one fails. Each step can be repeated, so the whole can. The tokens are made good for
 /// [`crate::tokens::MARGIN`] before each of felixd's runs, which read them as
 /// they go.
 pub(crate) fn init<L: Link + crate::tokens::Issuer>(
@@ -562,13 +563,14 @@ pub(crate) fn init<L: Link + crate::tokens::Issuer>(
     };
     // Asked for before anything is changed, so a cluster with no core machine
     // is left as it is.
-    let copiers = if init.namespace == SYSTEM {
-        copiers(link, &c.issuer.name)?
-    } else {
-        Vec::new()
-    };
+    let copiers = copiers(link, &c.issuer.name)?;
     let held = tokens(link)?;
-    open(&held.controlplane)?.finalize(PUBLISHERS)?;
+    let mut felix_as_operator = open(&held.controlplane)?;
+    felix_as_operator.finalize(PUBLISHERS)?;
+    if init.programs.is_some() {
+        // Before admission is there, so its first copy of the rules has it.
+        programs::allow(&mut *felix_as_operator, c, &held.broker)?;
+    }
     let exit = runner.run(&init.felixd, &init_args(c, init, &held, &copiers))?;
     let mut ended = Ended {
         last: "felixd init".to_owned(),
@@ -581,12 +583,21 @@ pub(crate) fn init<L: Link + crate::tokens::Issuer>(
         if ended.exit != Exit::Code(0) {
             break;
         }
-        let held = tokens(link)?;
-        let args = programs::run_args(c, init, dir, &held, program);
-        ended = Ended {
-            last: format!("felixd run for {}", program.id),
-            exit: runner.run(&init.felixd, &args)?,
-        };
+        ended.last = format!("felixd run for {}", program.id);
+        let mut asks = ASKS;
+        loop {
+            let held = tokens(link)?;
+            let args = programs::run_args(c, init, dir, &held, program);
+            ended.exit = runner.run(&init.felixd, &args)?;
+            asks = asks.saturating_sub(1);
+            // Admission reads its intake in order. On a new cluster this
+            // request is on it before any copy of the tenant's rules, and is
+            // refused, as nobody holds a grant then.
+            if ended.exit != Exit::Code(REFUSED) || asks == 0 {
+                break;
+            }
+            (kept.pause)();
+        }
     }
     Ok(ended)
 }

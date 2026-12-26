@@ -42,7 +42,9 @@ writes nothing to local disk. Workload modules and snapshots live in Felix.
 | `FELIX_BROKERS` | yes | The brokers from the join config, as `host:port` or `ip:port`, comma separated. Host names are resolved on connect and again when no known broker answers. |
 | `FELIX_SERVER_NAME` | no (`localhost`) | The name on the brokers' certificate |
 | `FELIX_AUTH_TENANT` | yes | The cluster's tenant |
-| `FELIX_NAMESPACE` | no (`default`) | Left at the default |
+| `FELIX_NAMESPACE` | no (`default`) | Left at the default. The second felixd on a core machine has `system` ([0019](decisions/0019-system-programs-namespace.md)) |
+| `FELIXD_ADMISSION_NAMESPACE` | no (its own) | `system`: what runs in `default` is decided there ([0036](decisions/0036-one-admission-for-every-namespace.md)). felixd runs a spec only if a decision there accepted exactly it for `default`, which takes the right to read that one stream |
+| `FELIXD_ADMISSION_FOR` | no | `default`, on the felixd that runs `system` alone: whichever holds admission writes the accepted specs of `default` too |
 | `FELIX_AUTH_TOKEN_FILE` | yes | A file on the data partition holding the node token. felixd reads it every time it uses the token, so replacing the file rotates the token. If a later read fails or finds it empty, felixd keeps the last good token. |
 | `FELIX_CA_FILE` | no | The cluster CA from the join, on the data partition |
 | `FELIXD_REFRESH_TOKEN_FILE` | no | The refresh token beside the node token, `credentials/felixd/refresh.jwt`: felixd refreshes its own node token with it and writes both files ([felix-tokens.md](components/felix-tokens.md)). |

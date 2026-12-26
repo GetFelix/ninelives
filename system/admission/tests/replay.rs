@@ -85,6 +85,7 @@ fn run(module: &mut Workload, offset: u64, (who, payload): &Record) -> Vec<Decis
         key: None,
         payload,
         publisher: Some(who),
+        asker: None,
         response: None,
     });
     let Stepped::Outputs(outputs) = stepped.unwrap() else {
@@ -122,11 +123,12 @@ fn rules(more: usize) -> Record {
     };
     let all = TYPES
         .iter()
-        .flat_map(|t| std::iter::once(&t.grant).chain(t.also));
-    let anas = all.map(|name| grant(ANA, format!("stream:t/ns.sys/ask.{name}=.*")));
+        .flat_map(|t| std::iter::once(&t.grant).chain(t.also))
+        .chain(&["workload.run"]);
+    let anas = all.map(|name| grant(ANA, format!("stream:t/system.sys/ask.{name}=.*")));
     let others = (0..more).map(|i| grant(&format!("p:{i}"), format!("stream:t/ns/s-{i}")));
     let grants: Vec<Grant> = anas.chain(others).collect();
-    (COPIER, Rules::of("t", "ns", &grants, &[]).encode())
+    (COPIER, Rules::of("t", "system", &grants, &[]).encode())
 }
 
 fn ask(kind: &str, key: &str, body: Value) -> Record {

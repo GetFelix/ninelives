@@ -10,7 +10,8 @@ use std::collections::VecDeque;
 use ninelives_join::wire::admin::{Answer, Command, Outcome};
 
 use super::*;
-use crate::tokens::tests::{FakeFelix, FakeIssuer, jwt, scratch, tokens};
+use crate::controlplane::{Grouping, Policy};
+use crate::tokens::tests::{FakeFelix, FakeIssuer, SUB, jwt, scratch, tokens};
 
 const NOW: u64 = 1_900_000_000;
 const ISS: &str = "issuer.cluster.example";
@@ -192,23 +193,14 @@ fn init_takes_felixd_admission_and_the_brokers() {
     let Ask::Init(init) = &c.ask else {
         panic!("not init")
     };
-    assert_eq!(init.namespace, "default");
     assert_eq!(init.replication, None);
     assert!(!init.yes);
-    let c = parse_words(&init_words(&[
-        "--yes",
-        "--replication-factor",
-        "1",
-        "--namespace",
-        "system",
-    ]))
-    .unwrap();
+    let c = parse_words(&init_words(&["--yes", "--replication-factor", "1"])).unwrap();
     let Ask::Init(init) = &c.ask else {
         panic!("not init")
     };
     assert!(init.yes);
     assert_eq!(init.replication, Some(1));
-    assert_eq!(init.namespace, "system");
     for (bad, says) in [
         (&["--server-name", "localhost"][..], "--server-name"),
         (&["--replication-factor", "0"][..], "1 to 7"),
@@ -217,7 +209,7 @@ fn init_takes_felixd_admission_and_the_brokers() {
             "--audience is for fx cluster token",
         ),
         (&["--grant-trim"][..], "unknown word"),
-        (&["--namespace", "Default"][..], "--namespace"),
+        (&["--namespace", "default"][..], "unknown word"),
     ] {
         let mut words = init_words(&[]);
         if bad[0] == "--server-name" {
@@ -250,7 +242,6 @@ fn an_init(dir: &Path) -> Init {
         programs: None,
         brokers: "10.0.0.21:5000,10.0.0.22:5000".to_owned(),
         server_name: "broker.issuer.cluster.example".to_owned(),
-        namespace: "default".to_owned(),
         replication: Some(1),
         yes: true,
     }
@@ -260,11 +251,17 @@ fn an_init(dir: &Path) -> Init {
 struct FakeRunner {
     ran: Vec<(PathBuf, Vec<OsString>)>,
     exit: Option<Exit>,
+    /// How many times admission refuses a program before it takes one.
+    refuses: usize,
 }
 
 impl Runner for FakeRunner {
     fn run(&mut self, program: &Path, args: &[OsString]) -> Result<Exit, String> {
         self.ran.push((program.to_owned(), args.to_vec()));
+        if args[0] == "run" && self.refuses > 0 {
+            self.refuses -= 1;
+            return Ok(Exit::Code(1));
+        }
         Ok(self.exit.unwrap_or(Exit::Code(0)))
     }
 }
@@ -290,16 +287,41 @@ impl Link for Both {
     }
 }
 
-/// What was turned on, and with which token file.
-type Finalized = std::rc::Rc<std::cell::RefCell<Vec<(PathBuf, String)>>>;
+/// What was done at the control plane.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Done {
+    /// What was turned on, and with which token file.
+    on: Vec<(PathBuf, String)>,
+    /// The tenant's rules.
+    rules: Vec<Policy>,
+}
 
-struct FakeFeatures(PathBuf, Finalized);
+struct FakeOperator(PathBuf, std::rc::Rc<std::cell::RefCell<Done>>);
 
-impl Features for FakeFeatures {
+impl Features for FakeOperator {
     fn finalize(&mut self, feature: &str) -> Result<(), String> {
         let turned_on = (self.0.clone(), feature.to_owned());
-        self.1.borrow_mut().push(turned_on);
+        self.1.borrow_mut().on.push(turned_on);
         Ok(())
+    }
+}
+
+impl Rbac for FakeOperator {
+    fn rules(&mut self) -> Result<Vec<Policy>, String> {
+        Ok(self.1.borrow().rules.clone())
+    }
+
+    fn groupings(&mut self) -> Result<Vec<Grouping>, String> {
+        panic!("not needed")
+    }
+
+    fn add(&mut self, rule: &Policy) -> Result<(), String> {
+        self.1.borrow_mut().rules.push(rule.clone());
+        Ok(())
+    }
+
+    fn remove(&mut self, _: &Policy) -> Result<(), String> {
+        panic!("not needed")
     }
 }
 
@@ -316,19 +338,20 @@ fn run_init(
     issuer: &mut Both,
     felix: &mut FakeFelix,
     runner: &mut FakeRunner,
-) -> (Result<Ended, String>, Vec<(PathBuf, String)>) {
-    let finalized = Finalized::default();
+) -> (Result<Ended, String>, Done) {
+    let done = std::rc::Rc::<std::cell::RefCell<Done>>::default();
     let mut open = |token: &Path| {
-        let features = FakeFeatures(token.to_owned(), finalized.clone());
-        Ok(Box::new(features) as Box<dyn Features>)
+        let operator = FakeOperator(token.to_owned(), done.clone());
+        Ok(Box::new(operator) as Box<dyn Operator>)
     };
     let kept = Kept {
         store,
         now: &|| NOW,
+        pause: &|| {},
     };
     let ended = super::init(c, init, &kept, issuer, felix, &mut open, runner);
-    let turned_on = finalized.borrow().clone();
-    (ended, turned_on)
+    let done = done.borrow().clone();
+    (ended, done)
 }
 
 fn node(name: &str, role: Role, incarnation: u8, revoked: bool) -> Row {
@@ -363,7 +386,6 @@ fn a_system_init(dir: &Path) -> Init {
     Init {
         admission: programs.join("admission.wasm"),
         programs: Some(programs),
-        namespace: "system".to_owned(),
         ..an_init(dir)
     }
 }
@@ -390,11 +412,18 @@ fn a_system_init_names_the_copiers_and_starts_the_programs() {
     ])]);
     let mut felix = two_tokens();
     let mut runner = FakeRunner::default();
-    let (ended, finalized) = run_init(&c, &init, &store, &mut issuer, &mut felix, &mut runner);
+    let (ended, done) = run_init(&c, &init, &store, &mut issuer, &mut felix, &mut runner);
     let ended = ended.unwrap();
     assert_eq!(ended.exit, Exit::Code(0));
     assert_eq!(ended.last, "felixd run for images");
-    assert_eq!(finalized.len(), 1);
+    assert_eq!(done.on.len(), 1);
+    // The operator may run programs in `system`, whoever their group is.
+    let may = Policy {
+        subject: SUB.to_owned(),
+        object: "stream:cluster/system.sys/ask.workload.run=system..*".to_owned(),
+        action: "stream.publish".to_owned(),
+    };
+    assert_eq!(done.rules, [may]);
     let commands: Vec<_> = runner.ran.iter().map(|(_, args)| args[0].clone()).collect();
     assert_eq!(commands, ["init", "run", "run", "run"]);
 
@@ -409,6 +438,7 @@ fn a_system_init_names_the_copiers_and_starts_the_programs() {
         [of("core-1", "01"), of("core-2", "03")]
     );
     assert_eq!(values(started, "--namespace"), ["system"]);
+    assert_eq!(values(started, "--admission-for"), ["default"]);
 
     let ipam = &runner.ran[1].1;
     assert_eq!(values(ipam, "--id"), ["ipam"]);
@@ -419,6 +449,7 @@ fn a_system_init_names_the_copiers_and_starts_the_programs() {
     assert_eq!(values(ipam, "--set"), ["lease-seconds=3600"]);
     assert_eq!(values(ipam, "--view"), ["out"]);
     assert_eq!(values(ipam, "--namespace"), ["system"]);
+    assert_eq!(values(ipam, "--admission-namespace"), ["system"]);
     assert_eq!(values(ipam, "--replication-factor"), ["1"]);
     let placement = &runner.ran[2].1;
     assert_eq!(values(placement, "--id"), ["vm-placement"]);
@@ -473,9 +504,9 @@ fn a_system_init_stops_at_what_fails_and_needs_a_core_machine() {
         exit: Some(Exit::Code(1)),
         ..FakeRunner::default()
     };
-    let (ended, finalized) = run_init(&c, &init, &store, &mut issuer, &mut felix, &mut runner);
+    let (ended, done) = run_init(&c, &init, &store, &mut issuer, &mut felix, &mut runner);
     assert!(ended.unwrap_err().contains("no core machine"));
-    assert_eq!(finalized, []);
+    assert_eq!(done, Done::default());
     assert!(runner.ran.is_empty());
     let (ended, _) = run_init(&c, &init, &store, &mut issuer, &mut felix, &mut runner);
     let ended = ended.unwrap();
@@ -486,8 +517,45 @@ fn a_system_init_stops_at_what_fails_and_needs_a_core_machine() {
     assert_eq!(runner.ran.len(), 1);
 }
 
+/// On a new cluster the first request is on admission's intake before any copy
+/// of the rules is.
 #[test]
-fn programs_are_for_system_and_bring_admission() {
+fn a_program_that_admission_refuses_is_asked_for_again() {
+    let dir = scratch("init-system-refused");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (c, init) = cluster(a_system_init(&dir));
+    let store = crate::tokens::Store::open(&dir.join("tokens"), "cluster").unwrap();
+    let ids = |runner: &FakeRunner| -> Vec<String> {
+        let runs = runner.ran.iter().skip(1);
+        runs.flat_map(|(_, args)| values(args, "--id")).collect()
+    };
+    let core = || nodes(vec![node("core-1", Role::Core, 1, false)]);
+    let mut issuer = both(vec![core(), core()]);
+    let mut felix = two_tokens();
+    let mut runner = FakeRunner {
+        refuses: 2,
+        ..FakeRunner::default()
+    };
+    let (ended, _) = run_init(&c, &init, &store, &mut issuer, &mut felix, &mut runner);
+    assert_eq!(ended.unwrap().exit, Exit::Code(0));
+    let thrice = ["ipam", "ipam", "ipam", "vm-placement", "images"];
+    assert_eq!(ids(&runner), thrice);
+
+    let mut runner = FakeRunner {
+        refuses: usize::MAX,
+        ..FakeRunner::default()
+    };
+    let (ended, _) = run_init(&c, &init, &store, &mut issuer, &mut felix, &mut runner);
+    let ended = ended.unwrap();
+    assert_eq!(
+        (ended.last.as_str(), ended.exit),
+        ("felixd run for ipam", Exit::Code(1))
+    );
+    assert_eq!(ids(&runner), ["ipam"; 30]);
+}
+
+#[test]
+fn programs_bring_admission() {
     let words = |extra: &[&'static str]| {
         let mut words = vec![
             "init",
@@ -503,20 +571,17 @@ fn programs_are_for_system_and_bring_admission() {
         words.extend(extra);
         parse_words(&words)
     };
-    let error = words(&[]).unwrap_err();
-    assert!(error.contains("--namespace system"), "{error}");
     let init = |c: Cluster| match c.ask {
         Ask::Init(init) => *init,
         Ask::Token(_) => panic!("not init"),
     };
-    let theirs = init(words(&["--namespace", "system"]).unwrap());
+    let theirs = init(words(&[]).unwrap());
     assert_eq!(theirs.programs, Some(PathBuf::from("/opt/programs")));
     assert_eq!(
         theirs.admission,
         PathBuf::from("/opt/programs/admission.wasm")
     );
-    let given = ["--namespace", "system", "--admission", "/opt/mine.wasm"];
-    let given = init(words(&given).unwrap());
+    let given = init(words(&["--admission", "/opt/mine.wasm"]).unwrap());
     assert_eq!(given.admission, PathBuf::from("/opt/mine.wasm"));
 }
 
@@ -548,21 +613,22 @@ fn init_gets_both_tokens_and_runs_felixd_init_once_with_files_only() {
         ..c
     };
     let store = crate::tokens::Store::open(&dir.join("tokens"), "cluster").unwrap();
-    let mut issuer = both(Vec::new());
+    let core = node("core-1", Role::Core, 1, false);
+    let mut issuer = both(vec![nodes(vec![core])]);
     let mut felix = two_tokens();
     let mut runner = FakeRunner::default();
-    let (ended, finalized) = run_init(&c, &init, &store, &mut issuer, &mut felix, &mut runner);
+    let (ended, done) = run_init(&c, &init, &store, &mut issuer, &mut felix, &mut runner);
     let ended = ended.unwrap();
     assert_eq!(ended.exit, Exit::Code(0));
     assert_eq!(ended.last, "felixd init");
     assert_eq!(issuer.0.asked, 2);
-    // Only `system`'s admission is told of copiers.
-    assert_eq!(issuer.1.asked, []);
     let turned_on = (
         dir.join("tokens/cluster/controlplane.jwt"),
         "publisher_principal".to_owned(),
     );
-    assert_eq!(finalized, [turned_on]);
+    assert_eq!(done.on, [turned_on]);
+    // Without programs to start, no grant to start them.
+    assert_eq!(done.rules, []);
     let audiences: Vec<Audience> = felix.exchanges.iter().map(|(_, a)| *a).collect();
     assert_eq!(audiences, [Audience::ControlPlane, Audience::Broker]);
     assert_eq!(runner.ran.len(), 1);
@@ -582,7 +648,7 @@ fn init_gets_both_tokens_and_runs_felixd_init_once_with_files_only() {
         "--tenant".to_owned(),
         "cluster".to_owned(),
         "--namespace".to_owned(),
-        "default".to_owned(),
+        "system".to_owned(),
         "--token-file".to_owned(),
         tokens.join("broker.jwt").display().to_string(),
         "--ca-file".to_owned(),
@@ -603,10 +669,17 @@ fn init_gets_both_tokens_and_runs_felixd_init_once_with_files_only() {
         tokens.join("controlplane.jwt").display().to_string(),
         "--replication-factor".to_owned(),
         "1".to_owned(),
+        "--admission-for".to_owned(),
+        "default".to_owned(),
         "--grant-driver".to_owned(),
         "vm-qemu".to_owned(),
         "--grant-driver".to_owned(),
         "storage-local".to_owned(),
+        "--copier".to_owned(),
+        crate::controlplane::principal_id(
+            ISS,
+            &format!("nl/core-1/{}/felixd-system", "01".repeat(16)),
+        ),
         init.admission.display().to_string(),
     ];
     assert_eq!(given, expected);
@@ -625,13 +698,14 @@ fn init_runs_nothing_when_a_token_cannot_be_had() {
     std::fs::create_dir_all(&dir).unwrap();
     let (c, init) = cluster(an_init(&dir));
     let store = crate::tokens::Store::open(&dir.join("tokens"), "cluster").unwrap();
-    let mut issuer = both(Vec::new());
+    let core = node("core-1", Role::Core, 1, false);
+    let mut issuer = both(vec![nodes(vec![core])]);
     issuer.0.refuse = true;
     let mut felix = FakeFelix::default();
     let mut runner = FakeRunner::default();
-    let (ended, finalized) = run_init(&c, &init, &store, &mut issuer, &mut felix, &mut runner);
+    let (ended, done) = run_init(&c, &init, &store, &mut issuer, &mut felix, &mut runner);
     assert!(ended.is_err());
-    assert_eq!(finalized, []);
+    assert_eq!(done, Done::default());
     assert!(runner.ran.is_empty());
 }
 

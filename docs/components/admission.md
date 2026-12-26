@@ -8,7 +8,8 @@ for each request that is not about a felixd workload.
 release with typed requests before a cluster runs it. Decisions:
 [0025](../decisions/0025-apps-are-directories.md),
 [0031](../decisions/0031-one-intake.md),
-[0032](../decisions/0032-volumes-and-networks-stand-alone.md).
+[0032](../decisions/0032-volumes-and-networks-stand-alone.md),
+[0036](../decisions/0036-one-admission-for-every-namespace.md).
 
 ## What it does
 
@@ -16,20 +17,26 @@ Everything a person asks of the cluster is a record on `sys.intake`, and
 admission is the felixd workload that answers each one on `wl.admission.out`. A
 client, `fx` or Mission Control, holds no right of its own and calls nobody. What
 carries a request out, felixd, `vm-placement`, the address controller, `nl-ops` or
-the `library` and `alerts` programs, reads accepted decisions and nothing else. The
-policy shares that stream with every workload, which felixd's own module does not.
-It shows nobody more: who may submit a request may read the decisions.
-Apart from its own and its owner's workload streams, a workload that somebody
-asks for reads no other stream there: the rest of `system` is what the machines
-say of everybody's VMs, volumes and networks.
+the `library` and `alerts` programs, reads accepted decisions and nothing else.
 
-The cluster's own programs do read it, and each other's outputs. felixd runs
-nothing in a namespace with admission but what admission accepted, so an operator
-starts them by a request too, and the policy has a table of them
-(`PROGRAMS`): the id each runs under, the streams it may read and the effects it
-may ask for. The id is what the rule goes by. Whoever asked first owns an id for
-good, and an operator asks for these when the cluster is set up, before anybody
-else holds a right in `system`. When that operator goes, the programs stay.
+There is one admission, in `system`, and it decides for every namespace of the
+cluster ([0036](../decisions/0036-one-admission-for-every-namespace.md)). A workload runs in the
+namespace that its request names, `system` or `default`, and in `default` when it
+names none. No other name is taken. The machine that holds admission writes the
+spec there, and a machine of `default` runs it only if a decision here accepted
+exactly that spec for `default`.
+
+A workload reads its own streams and those of its owner's other workloads in its
+namespace. In `system` the rest is what the machines say of everybody's VMs, volumes
+and networks. A workload there may read the decisions too, which shows nobody more:
+who may submit a request may read them.
+
+The cluster's own programs read more of `system`, and each other's outputs. felixd
+runs nothing there but what admission accepted, so an operator starts them by a
+request too, and the policy has a table of them (`PROGRAMS`): the id each runs under
+in `system`, the streams it may read and the effects it may ask for. A workload of
+the same id in `default` is none of them. Whoever asked first owns an id for good.
+When the operator who asked for these goes, the programs stay.
 
 felixd's own module decides requests about workloads. This one is built from the
 same code (`felixd_core::admission`), decides those the same way, and has a table
@@ -79,7 +86,7 @@ the other side takes.
 | `network/create`, `network/change`, `network/delete` | `network.create`, `network.change`, `network.delete` | `network.lan` for one on the machines' own wire, `network.vlan` to name a VLAN | `nl-ipam` |
 | `node/reboot`, `node/poweroff` | `node.reboot`, `node.poweroff` | | `nl-ops`' checks |
 | `library/offer`, `library/withdraw` | `library.offer` | | `nl-library` |
-| `app/start`, `app/stop`, `app/update` | `app.start`, `app.stop`, `app.update` | Those of each item, by its own type, and `workload.run` for each felixd workload that is started | `nl-library` |
+| `app/start`, `app/stop`, `app/update` | `app.start`, `app.stop`, `app.update` | Those of each item, by its own type, and `workload.run` for each felixd workload | `nl-library` |
 | `app/step` | `app.step`, for the service that asks for [`apps`](apps.md#an-updates-steps) alone | Those of the program's item, of whoever asked for the update | `nl-library` |
 | `alert/set`, `alert/delete` | `alert.set`, `alert.delete` | `node.view` on the machine for a rule about one, and on all of them for `node/*` | `nl-figures` |
 
@@ -91,13 +98,11 @@ with `web-`. An image is written `<namespace>_<name>`, or
 reach `public-2` too. A grant on all machines is
 one that reaches the key `_every`, which no machine can be called.
 
-`workload.run` is on `<namespace>.<id>`. A program that this admission accepts runs in
-its own namespace, `system`, so on core machines, beside the controllers. Only an
-operator holds `workload.run=system..*`, and anybody else's app has VMs alone. Decision
-0036, proposed, has one admission for every namespace, so that an app's programs run
-where people's programs do. A request for a workload by itself is felixd's own form and
-asks for no grant yet: that takes a change in felixd, and no cluster should run this
-admission before it.
+A felixd workload takes `workload.run` on `<namespace>.<id>`, whether it is asked for
+by itself or in an app, and to be changed or stopped as much as to be started.
+`ask.workload.run=default.shop-.*` is every program in `default` whose name begins
+with `shop-`, and says nothing of `system`. A program there runs on core machines,
+beside the controllers, so only an operator holds `ask.workload.run=system..*`.
 
 ### An app
 

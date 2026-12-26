@@ -26,6 +26,14 @@ const COPIER: &str = "p:copier";
 /// 2026-12-26 00:00 UTC, in seconds.
 const NOW: u64 = 1_798_243_200;
 
+/// Every grant that is asked for here: the types' own, and a workload's.
+fn grants() -> impl Iterator<Item = &'static str> {
+    let types = TYPES
+        .iter()
+        .flat_map(|t| std::iter::once(t.grant).chain(t.also.iter().copied()));
+    types.chain(["workload.run"])
+}
+
 /// Admission with a copy of the rules in which `who` holds each of `grants`,
 /// `grant=pattern`.
 struct Admission {
@@ -41,7 +49,7 @@ impl Admission {
             .flat_map(|(who, grants)| {
                 grants.iter().map(|grant| Grant {
                     subject: (*who).to_owned(),
-                    object: format!("stream:t/ns.sys/ask.{grant}"),
+                    object: format!("stream:t/system.sys/ask.{grant}"),
                     action: "stream.publish".to_owned(),
                 })
             })
@@ -51,17 +59,14 @@ impl Admission {
             offset: 0,
             now: NOW,
         };
-        let copy = Rules::of("t", "ns", &grants, &[]);
+        let copy = Rules::of("t", "system", &grants, &[]);
         assert_eq!(admission.step(COPIER, &copy.encode()), []);
         admission
     }
 
     /// One where Ana holds every grant on everything.
     fn anas() -> Admission {
-        let all = TYPES
-            .iter()
-            .flat_map(|t| std::iter::once(&t.grant).chain(t.also));
-        let all: Vec<String> = all.map(|grant| format!("{grant}=.*")).collect();
+        let all: Vec<String> = grants().map(|grant| format!("{grant}=.*")).collect();
         let all: Vec<&str> = all.iter().map(String::as_str).collect();
         Admission::new(&[(ANA, &all)])
     }
@@ -694,9 +699,13 @@ fn an_app_needs_the_grants_of_all_that_is_in_it() {
     let mut admission = Admission::new(&[
         (
             ANA,
-            &["app.start=.*", "vm.create=shop-.*", "workload.run=system.*"],
+            &[
+                "app.start=.*",
+                "vm.create=shop-.*",
+                "workload.run=default.shop-.*",
+            ],
         ),
-        (BEN, &["app.start=.*", "workload.run=system.*"]),
+        (BEN, &["app.start=.*", "workload.run=default.shop-.*"]),
     ]);
     let before = admission.owners.clone();
     for (who, missing) in [
@@ -717,42 +726,81 @@ fn an_app_needs_the_grants_of_all_that_is_in_it() {
     }
 }
 
-/// A program of an app would run on core machines, beside the controllers, so
-/// it takes a grant that only operators hold. An app of VMs takes none.
+/// A workload in `namespace`, asked for by itself.
+fn asked(namespace: Option<&str>, id: &str, inputs: &[&str]) -> Request {
+    let asked = workload(id, "running")["workload"].take();
+    let mut asked: Request = serde_json::from_value(asked).unwrap();
+    asked.namespace = namespace.map(str::to_owned);
+    if !inputs.is_empty() {
+        asked.spec.inputs = inputs.iter().map(|i| (*i).to_owned()).collect();
+    }
+    asked
+}
+
+/// An app's program runs in `default` and takes the grant to run it there. An
+/// app of VMs takes none.
 #[test]
-fn a_program_in_an_app_needs_a_grant_to_run_there() {
-    let all: Vec<String> = TYPES
-        .iter()
-        .flat_map(|t| std::iter::once(&t.grant).chain(t.also))
-        .filter(|grant| **grant != "workload.run")
+fn a_program_in_an_app_needs_a_grant_to_run_it() {
+    let all: Vec<String> = grants()
+        .filter(|grant| *grant != "workload.run")
         .map(|grant| format!("{grant}=.*"))
         .collect();
     let bens: Vec<&str> = all.iter().map(String::as_str).collect();
     let mut anas = bens.clone();
-    anas.push("workload.run=system.shop-desk");
+    anas.push("workload.run=default.shop-desk");
     let mut admission = Admission::new(&[(ANA, &anas), (BEN, &bens)]);
-    let lacks = |decided: &[Decision], id: &str| {
+    let lacks = |decided: &[Decision], what: &str| {
         assert_eq!(decided.len(), 1);
         assert_eq!(word(&decided[0]), "no_grant");
         let detail = detail(&decided[0]);
         assert!(
-            detail.contains(&format!("workload.run on system.{id}")),
+            detail.contains(&format!("workload.run on {what}")),
             "{detail}"
         );
     };
-    lacks(
-        &admission.all(BEN, "app/start", "shop", shop()),
-        "shop-desk",
-    );
+    let start = |who: &str, admission: &mut Admission, shop: Value| {
+        admission.all(who, "app/start", "shop", shop)
+    };
+    lacks(&start(BEN, &mut admission, shop()), "default.shop-desk");
     let vms = app(&shop()["items"].as_array().unwrap()[1..]);
     let mut bens = Admission::new(&[(BEN, &bens)]);
     assert_eq!(bens.ask(BEN, "app/start", "shop", vms), "ok");
-    assert_eq!(admission.ask(ANA, "app/start", "shop", shop()), "ok");
+    // The same program beside the controllers is another matter.
+    let mut beside = shop();
+    beside["items"][0]["workload"]["namespace"] = json!("system");
+    lacks(&start(ANA, &mut admission, beside), "system.shop-desk");
+    let started = start(ANA, &mut admission, shop());
+    assert_eq!(started[1].id, "shop-desk");
+    assert_eq!(started[1].namespace.as_deref(), Some("default"));
     // An update brings a program that Ana may not run.
     lacks(
         &admission.all(ANA, "app/update", "shop", next()),
-        "shop-search",
+        "default.shop-search",
     );
+}
+
+/// By itself a workload takes the same grant, in the namespace it names, and
+/// one that names none runs in `default`. No other namespace is decided here.
+#[test]
+fn a_workload_runs_where_its_grant_says() {
+    let mut admission = Admission::new(&[
+        (ANA, &["workload.run=default.*"]),
+        (BEN, &["workload.run=system.*"]),
+    ]);
+    let mut ask = |who: &str, namespace: Option<&str>| {
+        let asked = asked(namespace, "stats", &[]);
+        let decided = admission.step(who, &asked.encode()).remove(0);
+        (word(&decided), decided.namespace)
+    };
+    let default = || Some("default".to_owned());
+    let no = |word: &str| (word.to_owned(), None);
+    assert_eq!(ask(ANA, Some("system")), no("no_grant"));
+    assert_eq!(ask(BEN, None), no("no_grant"));
+    assert_eq!(ask(ANA, Some("elsewhere")), no("not_permitted"));
+    assert_eq!(ask(ANA, None), ("ok".to_owned(), default()));
+    assert_eq!(ask(ANA, Some("default")), ("ok".to_owned(), default()));
+    // Another workload of that name, with an owner of its own.
+    assert_eq!(ask(BEN, Some("system")), ("ok".to_owned(), None));
 }
 
 /// In `system` those are what the machines say of everybody's VMs, volumes and
@@ -761,23 +809,38 @@ fn a_program_in_an_app_needs_a_grant_to_run_there() {
 fn a_program_reads_no_stream_but_its_own() {
     let mut admission = Admission::anas();
     for stream in ["obs.vm-qemu", "obs.storage-local", "wl.ipam.out"] {
-        let mut asked = workload("nosy", "running")["workload"].take();
-        asked["spec"]["input"] = json!(stream);
-        let decided = admission.step(ANA, &serde_json::to_vec(&asked).unwrap());
-        let outcome = &decided[0].outcome;
-        assert!(
-            matches!(outcome, Outcome::Rejected { reason, .. } if *reason == Reason::NotReader),
-            "{stream}: {outcome:?}"
-        );
+        for namespace in [None, Some("system")] {
+            let asked = asked(namespace, "nosy", &[stream]);
+            let outcome = &admission.step(ANA, &asked.encode())[0].outcome;
+            assert!(refused(outcome, Reason::NotReader), "{stream}: {outcome:?}");
+        }
     }
 }
 
-/// What `who` hears that asks for a workload `id` that reads `inputs`.
+/// What `who` hears that asks for a workload `id` in `system` that reads
+/// `inputs`.
 fn reads(admission: &mut Admission, who: &str, id: &str, inputs: &[&str]) -> Outcome {
-    let asked = workload(id, "running")["workload"].take();
-    let mut asked: Request = serde_json::from_value(asked).unwrap();
-    asked.spec.inputs = inputs.iter().map(|i| (*i).to_owned()).collect();
+    let asked = asked(Some("system"), id, inputs);
     admission.step(who, &asked.encode())[0].outcome.clone()
+}
+
+/// Admission where Ana and Ben may run anything in `system`, and nothing else.
+fn operators() -> Admission {
+    let run: &[&str] = &["workload.run=system.*"];
+    Admission::new(&[(ANA, run), (BEN, run)])
+}
+
+/// The name alone gives a program nothing.
+#[test]
+fn a_program_of_the_clusters_name_elsewhere_reads_no_more() {
+    let mut admission = Admission::anas();
+    for program in PROGRAMS {
+        let asked = asked(Some("default"), program.id, program.reads);
+        let outcome = &admission.step(ANA, &asked.encode())[0].outcome;
+        // The decisions are admission's own, which it refuses in other words.
+        let no = [Reason::NotReader, Reason::InvalidInputs];
+        assert!(no.iter().any(|no| refused(outcome, *no)), "{outcome:?}");
+    }
 }
 
 fn refused(outcome: &Outcome, why: Reason) -> bool {
@@ -792,7 +855,7 @@ fn an_operator_starts_the_clusters_own_programs_in_any_order() {
         PROGRAMS.iter().collect::<Vec<_>>(),
         PROGRAMS.iter().rev().collect(),
     ] {
-        let mut admission = Admission::new(&[]);
+        let mut admission = operators();
         for program in &programs {
             let outcome = reads(&mut admission, ANA, program.id, program.reads);
             assert!(
@@ -815,7 +878,7 @@ fn a_program_of_the_clusters_reads_its_own_list_and_no_more() {
         for other in PROGRAMS {
             let more = other.reads.iter().filter(|s| !program.reads.contains(s));
             for stream in more.filter(|s| !s.starts_with(&own)) {
-                let mut admission = Admission::new(&[]);
+                let mut admission = operators();
                 let outcome = reads(&mut admission, ANA, program.id, &[stream]);
                 assert!(
                     refused(&outcome, Reason::NotReader),
@@ -831,9 +894,8 @@ fn a_program_of_the_clusters_reads_its_own_list_and_no_more() {
 fn only_alerts_may_ask_for_the_alarm() {
     const ALARM: &str = "felixd:time/alarm@0.1.0";
     for (id, may) in [("alerts", true), ("ipam", false), ("nosy", false)] {
-        let mut admission = Admission::new(&[]);
-        let asked = workload(id, "running")["workload"].take();
-        let mut asked: Request = serde_json::from_value(asked).unwrap();
+        let mut admission = operators();
+        let mut asked = asked(Some("system"), id, &[]);
         asked.spec.effects.kinds.insert(ALARM.to_owned());
         let outcome = admission.step(ANA, &asked.encode())[0].outcome.clone();
         let accepted = matches!(outcome, Outcome::Accepted { .. });
@@ -848,7 +910,7 @@ fn only_alerts_may_ask_for_the_alarm() {
 /// what else that operator ran and may read no more stops.
 #[test]
 fn an_operator_who_goes_leaves_the_clusters_programs_running() {
-    let mut admission = Admission::new(&[]);
+    let mut admission = operators();
     for program in PROGRAMS {
         let outcome = reads(&mut admission, ANA, program.id, program.reads);
         assert!(matches!(outcome, Outcome::Accepted { .. }), "{outcome:?}");
@@ -890,11 +952,8 @@ const ASKER: &str = "p:asks";
 /// Admission with a shop that Ana runs, and whose steps only the service asks
 /// for. Ben may do all that Ana may.
 fn with_a_shop() -> Admission {
-    let all = TYPES
-        .iter()
-        .flat_map(|t| std::iter::once(&t.grant).chain(t.also));
-    let all: Vec<String> = all
-        .filter(|grant| **grant != "app.step")
+    let all: Vec<String> = grants()
+        .filter(|grant| *grant != "app.step")
         .map(|grant| format!("{grant}=.*"))
         .collect();
     let all: Vec<&str> = all.iter().map(String::as_str).collect();

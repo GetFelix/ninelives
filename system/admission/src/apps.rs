@@ -3,7 +3,9 @@
 //!
 //! Each of an app's programs becomes an item of the request, which admission
 //! decides by its own type's rule and with the person's own grants. So what
-//! acts on them, felixd and `vm-placement`, needs to know nothing of apps.
+//! acts on them, felixd and `vm-placement`, needs to know nothing of apps. A
+//! felixd workload runs in the namespace it names, `default` when it names none,
+//! and takes the grant that one asked for by itself does (decision 0036).
 //!
 //! An update is accepted whole, and nothing happens by that. Then the program
 //! `apps` asks for its steps one by one. Each is decided here again, as asked for
@@ -15,7 +17,7 @@ use nl_library::request::Item;
 use serde_json::{Value, json};
 
 use crate::library::refused;
-use crate::vms;
+use crate::{DEFAULT, SYSTEM, vms};
 
 /// The apps this request is decided by, as the requests before left them.
 fn apps(asked: &Asked) -> Result<Apps, Refusal> {
@@ -43,27 +45,10 @@ pub(crate) fn start(asked: &Asked) -> Result<Allowed, Refusal> {
     let mut items = Vec::new();
     for act in acts {
         if let Act::Run(item) = act {
-            may_run(asked, &item)?;
             items.extend(run(asked, &before, item)?);
         }
     }
     keep(asked, &apps, items)
-}
-
-/// A grant to start a program of an app that felixd runs, on
-/// `<namespace>.<id>`. It would run in this admission's own namespace, beside
-/// the controllers on core machines, so only an operator holds it (decision
-/// 0036).
-pub(crate) const RUN: &str = "workload.run";
-/// What starting and updating an app also need.
-pub(crate) const ALSO: &[&str] = &[RUN];
-
-/// Refuses a felixd workload that whoever asks may not run here.
-fn may_run(asked: &Asked, item: &Item) -> Result<(), Refusal> {
-    match item {
-        Item::Workload { id, .. } => asked.holds(RUN, &format!("system.{id}")),
-        Item::Resource { .. } => Ok(()),
-    }
 }
 
 /// What starts `item`, as the apps were `before` it.
@@ -118,7 +103,16 @@ fn halt(item: Item) -> Option<Decided> {
 /// Whether what `item` would start is there.
 fn taken(asked: &Asked, item: &Item) -> bool {
     match item {
-        Item::Workload { id, .. } => asked.workload_owner(id).is_some(),
+        // felixd names a workload of another namespace than this admission's
+        // own by both.
+        Item::Workload { id, request } => match request.get("namespace").and_then(Value::as_str) {
+            Some(SYSTEM) => asked.workload_owner(id).is_some(),
+            named => {
+                let namespace = named.unwrap_or(DEFAULT);
+                let key = format!("{namespace}.{id}");
+                asked.workload_owner(&key).is_some()
+            }
+        },
         Item::Resource { key, .. } => asked.other("vm", key).is_some(),
     }
 }
@@ -154,7 +148,6 @@ pub(crate) fn update(asked: &Asked) -> Result<Allowed, Refusal> {
             Differs::Same => {}
             Differs::New => {
                 if let Some(item) = item(&next.items) {
-                    may_run(asked, &item)?;
                     tried.extend(run(asked, &before, item)?);
                 }
             }

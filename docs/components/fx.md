@@ -1304,7 +1304,7 @@ certificate, which `nl-people` signs for their listed key
 | Command | What it does |
 |---|---|
 | `fx cluster token --audience controlplane\|broker` | Makes the operator's client certificate and their token for that audience good for 10 more minutes and prints the token's file, to give as `--token-file`; the certificate's file and the key to give as `--cert-file` and `--key-file` go to standard error, or into `--json`'s object |
-| `fx cluster init` | Gets both tokens, turns on Felix's `publisher_principal`, then runs `felixd init` once with them; in `system`, with `--programs`, it then starts NineLives' programs there. Without `--yes` it prints what it would run and the SHA-256 of felixd and of each module, and sends nothing |
+| `fx cluster init` | Gets both tokens, turns on Felix's `publisher_principal`, then runs `felixd init` once with them, which sets up `system` and `default`; with `--programs`, it then starts NineLives' programs in `system`. Without `--yes` it prints what it would run and the SHA-256 of felixd and of each module, and sends nothing |
 | `fx issuer remove-operator <name>` | Remove operator at the issuer, then at `nl-people`, then revokes `op/<name>`'s Felix principal, so their refresh chains end too |
 
 Settings: the issuer settings, which carry the operator certificate the
@@ -1313,10 +1313,10 @@ assertion and the client certificate are for, and `--people` (`FX_PEOPLE`,
 7444; the control plane settings less `--token-file`, `--cert-file` and
 `--key-file`, which are refused, and `FX_CERT_FILE` and `FX_KEY_FILE` are
 not read; and `--token-dir` (`FX_TOKEN_DIR`). `fx cluster init` adds `--felixd`,
-`--admission`, `--programs` (`FX_PROGRAMS`), `--brokers`, `--server-name`,
-`--namespace` (default `default`, the namespace the seed groups felixd's
-machines into) and `--replication-factor`. A cluster needs it twice, for
-`system` and for `default`.
+`--admission`, `--programs` (`FX_PROGRAMS`), `--brokers`, `--server-name` and
+`--replication-factor`. It takes no `--namespace`: there is one admission, in
+`system` ([0036](../decisions/0036-one-admission-for-every-namespace.md)), and
+`felixd init --admission-for default` makes the other namespace in the same run.
 
 Decided:
 
@@ -1358,24 +1358,31 @@ Decided:
   version the image pins and with NineLives' own, since admission's module decides what runs on
   every machine.
 - **The namespace `system`.** NineLives' own programs and the one intake are
-  there (0019, 0031), and it needs three things more of `fx cluster init`:
+  there (0019, 0031), and it needs four things more of `fx cluster init`:
   - *The publishers.* Admission decides by who published a request, which a
     cluster of brokers stores only with the fleet feature `publisher_principal`
     on. Felix leaves it to an operator, since nobody can turn it off again, so
-    the preview says so. It is turned on for any namespace; once on, that does
-    nothing.
+    the preview says so. Once on, that does nothing.
   - *The copiers.* Admission takes the tenant's rules only from the principals
     it was told of. fx asks the issuer which core machines have joined and
     names `felixd-system` on each, `nl/<node>/<incarnation>/felixd-system`. A
     machine that joins again is another principal, so the list goes out of
     date: with a copier that outlives a machine (felixd, `copiers` by role)
     this list is only for the first copy.
+  - *The operator's grant.* A program runs only for somebody who holds
+    `workload.run` on `<namespace>.<id>`, and admission counts no grant that a
+    group holds. So with `--programs` fx gives the operator, by their own
+    principal, `workload.run` on `system..*`, unless they hold it. It shows in
+    `fx grant list`, and `fx revoke` takes it back.
   - *The programs.* `--programs` is a directory with `admission.wasm` and one
     module for each program in fx's table (`cluster/programs.rs`): `ipam`,
     `vm-placement` and `images`. fx asks for each with `felixd run`, with the inputs,
     settings and views in that table, and waits for admission's answer.
     The first can take ten minutes: a core machine's felixd gets the rights
-    that `felixd init` gave its role with the next refresh of its token. A
+    that `felixd init` gave its role with the next refresh of its token.
+    Admission reads its intake in order, so on a new cluster the first request
+    is decided before any copy of the rules is there, and refused. fx asks for a
+    program that is refused again, every 10 seconds for five minutes. A
     run that failed part way is repeated as it was.
 - **Removing an operator.** Issuer first, so no new assertion is signed, then
   `nl-people`, so no new client certificate is, then Felix, whose revocation

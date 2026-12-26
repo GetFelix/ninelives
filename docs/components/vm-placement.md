@@ -96,7 +96,13 @@ with vm-qemu's limits: 1 to 64 vCPUs; 128 to 1048576 MiB, even; 1 to 8
 disks counting the cloud-init seed, exactly one boot disk; at most 4 NICs,
 each naming a network, and an `address` in it if it wants a certain one; labels the machine must carry. A disk is a new
 volume (`size_gib`, 1 to 65536, with `image`, as `namespace/name`, and `name`) or one that exists
-(`volume`), never both, with an optional `serial`.
+(`volume`), never both, with an optional `serial` and `bus` (`virtio` when left
+out, or `scsi` or `sata`: at most 6 SATA disks, none read-only). `firmware` is
+`uefi` when left out, or `bios`, whose entry names no variable store (the
+volume is made all the same, so a reconfigure can turn it to UEFI). A create's
+`start: false` places the VM and leaves it off, as an import does
+([vm-import.md](vm-import.md)); a reconfigure has no `start`. A VM with
+neither field has the entry it always had.
 What the controller picks, a machine, MACs, volume ids and VLANs, is never in a
 body. It passes the address a card asks for on to ipam and answers without waiting:
 whether the card can have it is in its lease, as a refusal if not
@@ -217,8 +223,11 @@ the volumes made for it; the rest are detached.
    machine at its length or longer and handed to it, and the machine's list
    with it. Order matters only through what was observed.
 3. **Start and stop.** The VM entry's power. A stop's `how` and `within_s`
-   are kept for the driver that reads them; the first driver powers down
-   and kills after its own limit. Neither waits for the disks of a
+   (an hour at most) go beside it as `stop` when the stop asked for
+   either: vm-qemu then kills at once for `forced`, or powers down and
+   kills after `within_s` in place of its own 120 s. An ordinary stop's
+   entry has no `stop`, so a driver from before reads it as it did, and a
+   start takes it away. Neither waits for the disks of a
    reconfigure under way: the power is written on the spec the VM has. A
    guest that powers itself off is a stop too: vm-qemu reports it
    (`"by": "guest"`), its entry is written off, and a start turns it on

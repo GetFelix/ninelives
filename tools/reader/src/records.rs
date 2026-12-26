@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use felixd_core::names::WORKLOADS;
+use felixd_core::names::{EPOCHS, WORKLOADS};
 
 use crate::conn::Conn;
 use crate::once;
@@ -65,10 +65,21 @@ pub async fn recent<L: Log>(log: &L, workload: &str, count: u64) -> Result<Recen
     let stream = StreamRef::named(&output_stream(workload));
     let tail = match known_tail(log, &stream).await? {
         Some(tail) => tail,
-        // One that was just started has no stream yet, and has written
-        // nothing.
-        None if log.cache_get(WORKLOADS, workload).await?.is_some() => 0,
-        None => return Err(ReadError::Unassigned),
+        None if log.cache_get(WORKLOADS, workload).await?.is_none() => {
+            return Err(ReadError::Unassigned);
+        }
+        // felixd keeps the last epoch it gave a workload, also of one that is
+        // stopped. With one, a machine has had it and may have written, and a
+        // broker that just came up may know no such stream.
+        None if log.cache_get(EPOCHS, workload).await?.is_some() => {
+            return Err(ReadError::NotReady(
+                "a machine has run it, and no broker serves its output stream; read again in a \
+                 moment"
+                    .to_owned(),
+            ));
+        }
+        // One that was just started has no stream yet.
+        None => 0,
     };
     let mut from = tail.saturating_sub(count);
     let mut trims = 0_u32;
@@ -132,6 +143,8 @@ pub async fn read_recent(
 
 #[cfg(test)]
 mod tests {
+    use felixd_core::lease::encode_epoch;
+
     use super::*;
     use crate::testing::{MemLog, pipeline, run};
     use crate::walk::StepResult;
@@ -203,5 +216,33 @@ mod tests {
         let found = nobody(&log).unwrap();
         assert!(found.records.is_empty() && !found.trimmed);
         assert_eq!((found.from, found.end, found.tail), (0, 0, 0));
+    }
+
+    /// A broker that just came up says of a stream it was not given yet what
+    /// it says of one that does not exist.
+    #[test]
+    fn a_workload_a_machine_has_run_is_not_said_to_have_written_nothing() {
+        let mut log = pipeline();
+        let unserved = |log: &MemLog, times| {
+            log.unserved
+                .borrow_mut()
+                .insert("wl.stats.out".into(), times);
+        };
+        log.cache.insert("stats".into(), b"its spec".to_vec());
+        let epoch = (EPOCHS.to_owned(), "stats".to_owned());
+        log.caches.insert(epoch.clone(), encode_epoch(3));
+        unserved(&log, 2);
+        let found = run(recent(&log, "stats", 100));
+        assert!(matches!(found, Err(ReadError::NotReady(_))), "{found:?}");
+        // Served by the second time it is asked, it is read as ever.
+        unserved(&log, 1);
+        assert!(!run(recent(&log, "stats", 100)).unwrap().records.is_empty());
+
+        // Nor when it cannot be told whether a machine has run it.
+        log.caches.remove(&epoch);
+        log.refused.push(EPOCHS.to_owned());
+        unserved(&log, 2);
+        let found = run(recent(&log, "stats", 100));
+        assert!(matches!(found, Err(ReadError::Refused(_))), "{found:?}");
     }
 }

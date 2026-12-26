@@ -962,6 +962,32 @@ fn env_and_join_env_are_disjoint() {
 }
 
 #[test]
+fn a_brokers_file_is_beside_the_credentials_the_service_reads() {
+    let line = "join_env = [\"FELIX_BROKERS\", ";
+    let file = |path: &str| with(line, &format!("brokers_file = \"{path}\"\n{line}"));
+    let c = load(file("/var/lib/ninelives/credentials/felixd/brokers").as_bytes()).unwrap();
+    let felixd = c.services.iter().find(|s| s.name == "felixd").unwrap();
+    assert!(felixd.brokers_file.is_some());
+    for path in [
+        "/var/lib/ninelives/credentials/felixd/token.jwt",
+        "/var/lib/ninelives/credentials/broker/brokers",
+        "/var/lib/ninelives/credentials/felixd/../broker/brokers",
+        "/etc/brokers",
+        "brokers",
+        "",
+    ] {
+        refused(&file(path), "`brokers_file` must be `brokers` in");
+    }
+    // A service that takes no list from the join.
+    refused(
+        &file("/var/lib/ninelives/credentials/felixd/brokers")
+            .replace("\"FELIX_BROKERS\", ", "")
+            .replace("FELIX_BROKERS,", ""),
+        "which is not in `join_env`",
+    );
+}
+
+#[test]
 fn loader_variables_are_refused_in_either_list() {
     refused(&with("FELIX_CA_FILE = ", "LD_PRELOAD = "), "LD_PRELOAD");
     refused(

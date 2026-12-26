@@ -1,0 +1,81 @@
+# The seccomp profile of the VM driver's pool: the filter every VM's QEMU
+# runs under in its slot (decision 0017; init.md, "Child pools"), the
+# outer of #345's two layers. scripts/image_seccomp.py compiles it at image
+# build into /usr/lib/ninelives/seccomp/qemu.bpf for each architecture; a
+# call not listed here is refused with EKEYREJECTED. QEMU's own
+# `-sandbox on,obsolete=deny,elevateprivileges=deny,spawn=deny,
+# resourcecontrol=deny`, which the driver always passes, is the inner one,
+# and it is installed with the `seccomp` call below.
+#
+# Recorded under `strace -f` from Debian 13's qemu-system-x86_64 in the
+# compute root, started with the driver's own command line (vm-qemu's
+# guest_args example, UEFI, virtio disks; scripts/guest_boot.py), booting
+# the pinned Debian cloud image to its cloud-init seed's end under TCG,
+# every descriptor passed in as the pool passes them. Then read against
+# what KVM adds, which TCG does not show: the KVM ioctls on /dev/kvm and
+# the vCPU and VM fds, the signal that kicks a vCPU out of KVM_RUN
+# (tgkill, rt_sigtimedwait), and a tap's reads and writes in place of the
+# recording's user-mode network. That network's IPv4 sockets are left out:
+# a VM's NIC is a tap the driver hands in, so QEMU makes no socket of any
+# family and reaches nothing on the network but through its taps. io_uring
+# is left out too: QEMU only probes for it, and falls back. No namespace,
+# mount or ptrace call (0017, "What stays forbidden"). Calls only aarch64
+# has are listed beside their x86_64 forms.
+
+program = "/usr/bin/qemu-system-x86_64"
+
+[[allow]]
+why = "The hot path: vCPU and I/O threads' futexes and ppoll, the QMP and console sockets, the taps' frames, the disks' reads and writes"
+calls = ["futex", "ppoll", "poll", "read", "write", "readv", "writev", "sendmsg", "recvmsg", "pread64", "pwrite64",
+         "preadv", "pwritev", "preadv2", "pwritev2"]
+
+[[allow]]
+why = "KVM: the ioctls on /dev/kvm, the VM's and each vCPU's fds; the block layer's size and sector queries (BLKSSZGET) and a tap's offloads and header size; the sockets' nonblocking mode"
+calls = ["ioctl"]
+
+[[allow]]
+why = "Native AIO for disks (aio=native)"
+calls = ["io_setup", "io_submit", "io_getevents", "io_pgetevents", "io_cancel", "io_destroy"]
+
+[[allow]]
+why = "Disks: discard as a punched hole, the size of a raw volume, syncing writes; the firmware's code, read from /usr, and the pool's fds as /dev/fdset"
+calls = ["openat", "open", "close", "fstat", "newfstatat", "statx", "lseek", "fstatfs", "statfs", "fallocate",
+         "ftruncate", "fsync", "fdatasync", "readlink", "readlinkat", "access", "faccessat", "faccessat2", "fcntl",
+         "dup", "dup3"]
+
+[[allow]]
+why = "The QMP, console and app sockets the driver binds and hands in: QEMU listens on them again and accepts the driver"
+calls = ["listen", "accept4", "accept", "getsockname", "getpeername", "getsockopt", "setsockopt", "shutdown"]
+
+[[allow]]
+why = "Memory: guest RAM, the firmware's flash, glib's and glibc's allocators, QEMU's memfds for its own buffers"
+calls = ["mmap", "munmap", "mprotect", "madvise", "mremap", "brk", "memfd_create", "get_mempolicy"]
+
+[[allow]]
+why = "Threads: vCPUs, the I/O threads and the worker pool (glibc falls back to clone once QEMU's own sandbox refuses clone3)"
+calls = ["clone3", "clone", "set_robust_list", "rseq", "gettid", "sched_getaffinity", "sched_yield", "exit"]
+
+[[allow]]
+why = "Event notifiers between threads, QEMU's signal fd for its own SIGBUS and SIGTERM handling, and the event loop's epoll, which it falls back from to ppoll when refused"
+calls = ["eventfd2", "signalfd4", "epoll_create1", "epoll_ctl", "epoll_wait", "epoll_pwait"]
+
+[[allow]]
+why = "Signals: QEMU's handlers, a vCPU kicked out of KVM_RUN (tgkill to its thread, rt_sigtimedwait to eat it), abort"
+calls = ["rt_sigaction", "rt_sigprocmask", "rt_sigreturn", "sigaltstack", "tgkill", "rt_sigtimedwait", "restart_syscall"]
+
+[[allow]]
+why = "Its own sandbox (-sandbox on): QEMU checks it holds no capability, sets no_new_privs and loads its filter; thread names, the timer slack, early machine-check kills"
+calls = ["prctl"]
+args = [{ arg = 0, in = [15, 23, 29, 33, 38] }]   # PR_SET_NAME, PR_CAPBSET_READ, PR_SET_TIMERSLACK, PR_MCE_KILL, PR_SET_NO_NEW_PRIVS
+
+[[allow]]
+why = "QEMU's own seccomp filter, loaded under the pool's"
+calls = ["seccomp"]
+
+[[allow]]
+why = "Time and randomness: the guest's clocks, the virtio RNG's source"
+calls = ["clock_gettime", "gettimeofday", "clock_nanosleep", "nanosleep", "getrandom"]
+
+[[allow]]
+why = "Start and exit: the slot launcher's execve, the dynamic loader, glib's start-up"
+calls = ["execve", "arch_prctl", "set_tid_address", "prlimit64", "getpid", "getppid", "uname", "sysinfo", "exit_group"]

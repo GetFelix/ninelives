@@ -23,6 +23,7 @@ enum Call {
     CtrlAltDelOff,
     SetHostname(String),
     LoopbackUp,
+    LanBridge,
     NoCoreDumps,
     RaiseNofile(u64),
     OpenWatchdog(u32),
@@ -50,6 +51,8 @@ struct Fake {
     fail_cad: bool,
     fail_hostname: bool,
     fail_loopback: bool,
+    /// What making `nll0` gives.
+    lan: Result<&'static str, Failure>,
     fail_core: bool,
     fail_nofile: bool,
     iocost: Result<iocost::Enabled, i32>,
@@ -86,6 +89,7 @@ impl Default for Fake {
             fail_cad: false,
             fail_hostname: false,
             fail_loopback: false,
+            lan: Ok("enp1s0"),
             fail_core: false,
             fail_nofile: false,
             iocost: Ok(iocost::Enabled::On),
@@ -204,6 +208,10 @@ impl BootOps for Fake {
     fn loopback_up(&mut self) -> Result<(), i32> {
         self.calls.push(Call::LoopbackUp);
         if self.fail_loopback { Err(19) } else { Ok(()) }
+    }
+    fn lan_bridge(&mut self) -> Result<String, Failure> {
+        self.calls.push(Call::LanBridge);
+        self.lan.map(str::to_owned)
     }
     fn no_core_dumps(&mut self) -> Result<(), i32> {
         self.calls.push(Call::NoCoreDumps);
@@ -859,6 +867,99 @@ fn the_host_name_and_loopback_come_after_the_configs_mounts() {
     let host = position(&fake.calls, &Call::SetHostname("ninelives".to_owned()));
     let lo = position(&fake.calls, &Call::LoopbackUp);
     assert!(tmp < host && host < lo);
+}
+
+/// The image's config on a machine that runs guests, some of them on the
+/// machines' own network.
+fn with_lan(lan: bool) -> &'static [u8] {
+    let mut text = format!(
+        "{}\n[guest]\nsubnets = [\"10.20.0.0/16\"]\nmachines = [\"10.77.0.0/20\"]\nlease_s = 600\n",
+        std::str::from_utf8(IMAGE_CONFIG).unwrap()
+    );
+    if lan {
+        text.push_str("\n[lan]\nguests = [\"10.77.12.0/22\"]\n");
+    }
+    Box::leak(text.into_bytes().into_boxed_slice())
+}
+
+#[test]
+fn nll0_is_made_after_loopback_and_before_the_launchers_and_says_its_port() {
+    let mut fake = Fake {
+        config: Ok(with_lan(true)),
+        ..Fake::default()
+    };
+    let planned = run(&mut fake);
+    assert_eq!(planned.emergency, None);
+    assert_eq!(planned.degraded, None);
+    let lo = position(&fake.calls, &Call::LoopbackUp);
+    let lan = position(&fake.calls, &Call::LanBridge);
+    let launcher = fake
+        .calls
+        .iter()
+        .position(|c| matches!(c, Call::Launcher(_)))
+        .unwrap();
+    assert!(lo < lan && lan < launcher);
+    assert!(fake.calls.contains(&Call::Record(Box::new(Record {
+        step: Some(lan::STEP),
+        action: Some("enp1s0"),
+        result: Some("made"),
+        ..Record::new(MachineState::Booting)
+    }))));
+}
+
+#[test]
+fn without_both_lan_and_guest_there_is_no_nll0() {
+    for config in [IMAGE_CONFIG, with_lan(false)] {
+        let mut fake = Fake {
+            config: Ok(config),
+            ..Fake::default()
+        };
+        run(&mut fake);
+        assert!(!fake.calls.contains(&Call::LanBridge));
+    }
+    // A core machine or an issuer of such a cluster has `[lan]` alone.
+    let text = format!(
+        "{}\n[lan]\nguests = [\"10.77.12.0/22\"]\n",
+        std::str::from_utf8(IMAGE_CONFIG).unwrap()
+    );
+    let mut fake = Fake {
+        config: Ok(Box::leak(text.into_bytes().into_boxed_slice())),
+        ..Fake::default()
+    };
+    assert_eq!(emergency(&mut fake), None);
+    assert!(!fake.calls.contains(&Call::LanBridge));
+}
+
+#[test]
+fn a_failed_nll0_is_degraded_and_boot_goes_on() {
+    let failure = Failure {
+        step: "lan bridge: no NIC",
+        errno: 19,
+    };
+    let mut fake = Fake {
+        config: Ok(with_lan(true)),
+        lan: Err(failure),
+        ..Fake::default()
+    };
+    let planned = run(&mut fake);
+    assert_eq!(planned.emergency, None);
+    assert_eq!(planned.degraded, Some(failure));
+    assert!(
+        fake.calls
+            .contains(&Call::Record(Box::new(booting("lan bridge: no NIC", 19))))
+    );
+    assert!(fake.calls.iter().any(|c| matches!(c, Call::Launcher(_))));
+}
+
+#[test]
+fn an_emergency_before_it_makes_no_nll0() {
+    let mut fake = Fake {
+        config: Ok(with_lan(true)),
+        fail_loopback: true,
+        ..Fake::default()
+    };
+    assert!(emergency(&mut fake).is_some());
+    assert!(!fake.calls.contains(&Call::LanBridge));
 }
 
 #[test]

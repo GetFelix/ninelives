@@ -115,7 +115,11 @@ loopback, that the service's `--nic` arguments allow. `--nic any`, on
 every image today, takes a link with a parent device
 (`IFLA_PARENT_DEV_NAME`, which bridges, VLANs, taps and veths lack) and no
 `IFLA_INFO_KIND`; `name:<name>` and `mac:<MAC>` take that link as the
-image names it. Each gets its own lease. Default
+image names it. A link that is a bridge's port is never one. On a machine
+whose guests are on the machines' own network the init has made the NIC a
+port of `nll0`, with the NIC's MAC
+([volumes-and-networks.md](volumes-and-networks.md#lan-how)): `any` and
+the NIC's MAC take `nll0` in its place, and `name:nll0` names it. Each gets its own lease. Default
 routes carry metric 100 plus the NIC's position in index order, so the
 first NIC's wins and the next takes over if that lease ends.
 

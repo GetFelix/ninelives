@@ -37,6 +37,9 @@ pub struct Seen {
     /// It is a copy's VM and stands still, since the machine has little room
     /// left (0035).
     pub stands: bool,
+    /// A write of its guest found no room on the machine, and QEMU holds the
+    /// guest still until a try of it goes through.
+    pub full: bool,
     /// The host's monotonic clock in ms, the one `qemu`'s times are on.
     pub now: u64,
 }
@@ -164,17 +167,6 @@ fn claim_of(state: &State) -> Claim {
     }
 }
 
-/// Whether a VM running `runs` has to restart to run `wanted`. Its cloud-init
-/// fields don't count: the guest reads its seed on its first boot, so a
-/// restart would change nothing.
-fn needs_restart(runs: &VmSpec, wanted: &VmSpec) -> bool {
-    let wanted = VmSpec {
-        cloud_init: runs.cloud_init.clone(),
-        ..wanted.clone()
-    };
-    *runs != wanted
-}
-
 /// The step `nl_vm_qemu::next` gives for `resource`, and what the loop
 /// should be told. Pure: the plugin's `next` is this.
 pub fn decide(
@@ -206,17 +198,6 @@ pub fn decide(
         disks_open: wanted
             .as_ref()
             .is_some_and(|d| seen.disks_open == Some(d.version)),
-        other_spec: match (&seen.spec, &wanted) {
-            (Some(runs), Some(d)) => needs_restart(runs, &d.spec),
-            // A QEMU whose spec the host does not know (adopted with no
-            // kept entry) and a newer entry: it may run another spec, so
-            // it is restarted rather than reported settled (#476).
-            (None, Some(d)) => match seen.qemu {
-                Qemu::Running { version } | Qemu::Starting { version, .. } => version < d.version,
-                _ => false,
-            },
-            (_, None) => false,
-        },
     };
     let step = next(
         wanted.as_ref(),
@@ -295,7 +276,7 @@ impl<H: Hypervisor> Plugin for VmPlugin<H> {
         match seen {
             Sees::Vm(id, seen) => {
                 let here = crate::host::runs_here(seen);
-                let status = wire::status(seen.qemu, here, seen.stands);
+                let status = wire::status(seen.qemu, here, seen.stands, seen.full);
                 self.reasons.with(id.as_str(), status)
             }
             Sees::Copy(seen) => copy::status(seen),

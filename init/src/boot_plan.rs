@@ -7,6 +7,7 @@ use crate::config::{self, Config, Machine, Service};
 use crate::data;
 use crate::devices;
 use crate::iocost;
+use crate::lan;
 use crate::machine::{Failure, REQUEST_STEP, emergency_record};
 use crate::mounts::{self, Mount};
 use crate::ptp;
@@ -65,6 +66,9 @@ pub(crate) trait BootOps {
     fn ctrl_alt_del_off(&mut self) -> Result<(), i32>;
     fn set_hostname(&mut self, name: &str) -> Result<(), i32>;
     fn loopback_up(&mut self) -> Result<(), i32>;
+    /// Makes `nll0` with the NIC as its port (`lan`), and returns the
+    /// NIC's name.
+    fn lan_bridge(&mut self) -> Result<String, Failure>;
     /// Soft and hard `RLIMIT_CORE` to 0.
     fn no_core_dumps(&mut self) -> Result<(), i32>;
     /// Raises the hard `RLIMIT_NOFILE` to at least `max`, never lowering it
@@ -393,6 +397,28 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
                 step: "loopback up",
                 errno,
             });
+        }
+    }
+    // Step 7 on a machine whose guests may be on the machines' own network:
+    // `nll0`, with the NIC as its port, before the network service leases on
+    // it. Without it the NIC is left as it was and keeps the machine's
+    // address, so only guests on the LAN are lost: `degraded`, and an
+    // earlier reason stays the reason.
+    if emergency.is_none()
+        && let Some(c) = config
+        && lan::wanted(c)
+    {
+        match ops.lan_bridge() {
+            Ok(port) => ops.record(&Record {
+                step: Some(lan::STEP),
+                action: Some(String::leak(port)),
+                result: Some("made"),
+                ..Record::new(MachineState::Booting)
+            }),
+            Err(f) => {
+                ops.record(&booting(f.step, f.errno));
+                degraded.get_or_insert(f);
+            }
         }
     }
 

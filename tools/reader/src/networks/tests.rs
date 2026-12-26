@@ -120,6 +120,34 @@ fn a_controller_with_no_stream_has_no_networks_and_trimmed_records_are_said() {
 }
 
 #[test]
+fn a_later_look_folds_only_what_is_new() {
+    let mut log = records();
+    let mut read = Networks::default();
+    run(read.more(&log)).unwrap();
+    assert_eq!(read, run(Networks::read(&log)).unwrap());
+    // What was folded is not read again, so it may be gone.
+    log.floors.insert(STREAM.to_owned(), 13);
+    log.put(STREAM, 13, out("network/lab", b""));
+    run(read.more(&log)).unwrap();
+    assert!(read.whole && read.networks.contains_key("office"));
+    assert!(!read.networks.contains_key("lab"));
+    assert_eq!(read.next, 14);
+    // No broker has the stream for a moment: what was read stays.
+    run(read.more(&MemLog::default())).unwrap();
+    assert!(read.networks.contains_key("office"));
+    // A shorter stream was made again.
+    let mut again = MemLog::default();
+    again.put(
+        STREAM,
+        0,
+        out("network/new", office().to_string().as_bytes()),
+    );
+    run(read.more(&again)).unwrap();
+    assert_eq!(read.networks.keys().collect::<Vec<_>>(), ["new"]);
+    assert!(read.leases.is_empty());
+}
+
+#[test]
 fn names_are_the_controllers() {
     for good in ["office", "a", "lab-2", &"a".repeat(32)] {
         assert!(valid_name(good), "{good}");

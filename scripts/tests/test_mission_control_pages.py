@@ -124,9 +124,9 @@ class Tabs(unittest.TestCase):
         for route, address, _ in mp.PAGES:
             mp.entry_due(route, address)  # Raises for a route no list has.
         self.assertEqual(mp.entry_due("/r/:noun/:name", "/r/vm/a"), "Virtual machines")
-        # Of what the sample's plugins keep, a cluster has an entry for volumes.
-        self.assertIsNone(mp.entry_due("/r/:noun", "/r/network?state=ready"))
-        self.assertEqual(mp.entry_due("/r/:noun", "/r/volume?state=ready"), "Volumes")
+        # A cluster has the same entries as the sample.
+        self.assertEqual(mp.entry_due("/r/:noun", "/r/network?state=ready"), "Networks")
+        self.assertEqual(mp.entry_due("/r/:noun/:name", "/r/vm/db?state=failed"), "Virtual machines")
         self.assertEqual(mp.entry_due("/r/:noun/:name", "/r/volume/ledger?state=empty"), "Volumes")
         self.assertIn("sidebar marks ['Run']", mp.nav_problems("/stats", "/stats", self.look(["Run"], []))[0])
         self.assertIn("not []", mp.nav_problems("/names/:..path", "/names", self.look(["Programs"], []))[0])
@@ -163,13 +163,16 @@ class States(unittest.TestCase):
         sample = (ROUTER.parent / "data.rs").read_text(encoding="utf-8")
         for name in mp.SAMPLE_WORKLOADS:
             self.assertIn(f'"{name}"', sample)
-        whole = (ROUTER.parent / "volumes.rs").read_text(encoding="utf-8")
-        live = (ROUTER.parent / "volumes" / "kept.rs").read_text(encoding="utf-8")
+        # Where each kind's names are: the whole sample's, and those of `?state=`.
+        kept = {"vm": ("plugins.rs", "vms.rs"), "volume": ("volumes.rs", "volumes/kept.rs"),
+                "network": ("networks.rs", "networks/kept.rs")}
         for route, address, _ in mp.PAGES:
-            if route == "/r/:noun/:name" and address.startswith("/r/volume/"):
-                name, _, state = address.removeprefix("/r/volume/").partition("?")
+            if route == "/r/:noun/:name":
+                noun, _, name = address.removeprefix("/r/").partition("/")
+                name, _, state = name.partition("?")
                 if not name.startswith("no-such-"):
-                    self.assertIn(f'"{name}"', live if state else whole)
+                    text = (ROUTER.parent / kept[noun][1 if state else 0]).read_text(encoding="utf-8")
+                    self.assertIn(f'"{name}"', text)
 
 
 def measured(kind: str = "press", ms=20.0, elements: int = 900) -> dict:

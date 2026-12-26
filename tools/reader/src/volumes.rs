@@ -17,7 +17,11 @@
 //! [`crate::follow`] does at each look. [`one`] reads back from the end for
 //! one volume's latest record.
 //!
-//! fx's `/vol` reads through here, and so can mission control.
+//! `vm-placement` keeps a VM's machine, its owner and what its machine
+//! refuses on the same stream, keyed `vm/<name>`, so [`Volumes`] folds those
+//! too ([`crate::vms::Placed`]) and nothing is read twice.
+//!
+//! fx's `/vol` and mission control read through here.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -25,6 +29,7 @@ use felixd_core::{names, output};
 use serde_json::{Map, Value};
 
 use crate::path::{StreamRef, valid_id};
+use crate::vms::Placed;
 use crate::walk::{self, Log, ReadError, Rec};
 
 /// The workload that keeps the records.
@@ -38,6 +43,9 @@ pub const NAMESPACE: &str = crate::resources::SYSTEM;
 
 /// The first part of a volume's output key.
 pub const PREFIX: &str = "volume/";
+
+/// The first part of a VM's output key.
+pub const VM_PREFIX: &str = "vm/";
 
 /// The plugin that holds volumes' files, whose claim keys, in `observed`,
 /// on its event stream and among `vm-placement`'s `desired` outputs, are
@@ -282,11 +290,11 @@ fn snapshot(value: &Value) -> Result<Snapshot, String> {
     })
 }
 
-fn text(map: &Map<String, Value>, field: &str) -> Result<String, String> {
+pub(crate) fn text(map: &Map<String, Value>, field: &str) -> Result<String, String> {
     maybe_text(map, field)?.ok_or_else(|| format!("no {field}"))
 }
 
-fn maybe_text(map: &Map<String, Value>, field: &str) -> Result<Option<String>, String> {
+pub(crate) fn maybe_text(map: &Map<String, Value>, field: &str) -> Result<Option<String>, String> {
     match map.get(field) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(s)) => Ok(Some(s.clone())),
@@ -294,7 +302,7 @@ fn maybe_text(map: &Map<String, Value>, field: &str) -> Result<Option<String>, S
     }
 }
 
-fn number(map: &Map<String, Value>, field: &str) -> Result<u64, String> {
+pub(crate) fn number(map: &Map<String, Value>, field: &str) -> Result<u64, String> {
     map.get(field)
         .ok_or_else(|| format!("no {field}"))?
         .as_u64()
@@ -345,11 +353,27 @@ pub(crate) fn said_under(record: &Rec, prefix: &str) -> Option<Said> {
     }
 }
 
+/// The VM an output record speaks of, if it is a VM's record: its name and
+/// its value, empty when it is gone.
+fn vm_said(record: &Rec) -> Option<(String, Vec<u8>)> {
+    let output::Record::Output(_, addressed) = output::decode(&record.payload).ok()? else {
+        return None;
+    };
+    if addressed.name != OUTPUT {
+        return None;
+    }
+    let name = std::str::from_utf8(addressed.key?).ok()?;
+    let name = name.strip_prefix(VM_PREFIX).filter(|n| valid_id(n))?;
+    Some((name.to_owned(), addressed.payload.to_vec()))
+}
+
 /// Every volume a read found, and how much of the stream it read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Volumes {
     /// By name.
     pub volumes: BTreeMap<String, Found>,
+    /// What the same records say of each VM, by name.
+    pub vms: BTreeMap<String, crate::networks::Found<Placed>>,
     /// The keys of volumes whose names are no path segment, left out.
     unnamed: BTreeSet<Vec<u8>>,
     /// The offsets folded, `from..next`.
@@ -450,8 +474,23 @@ impl Volumes {
             Some(Said::Unnamed(key, false)) => {
                 self.unnamed.insert(key);
             }
-            None => {}
+            None => self.fold_vm(record),
         }
+    }
+
+    fn fold_vm(&mut self, record: &Rec) {
+        let Some((name, value)) = vm_said(record) else {
+            return;
+        };
+        if value.is_empty() {
+            self.vms.remove(&name);
+            return;
+        }
+        let found = crate::networks::Found {
+            at: record.offset,
+            value: crate::vms::placed(&value),
+        };
+        self.vms.insert(name, found);
     }
 
     /// How many volumes were left out because their names are no path

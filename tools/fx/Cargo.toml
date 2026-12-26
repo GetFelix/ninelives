@@ -44,6 +44,8 @@ postcard = { version = "1.1.3", default-features = false, features = ["use-std"]
 # (names.md). ninelives-reader reads its tree. Natively it is plain Rust over
 # serde_json; its Wasm bindings are for wasm32 only.
 nl-names = { path = "../../system/names" }
+# What a quota is, from the crate that the controllers read it with.
+nl-quota = { path = "../../plugins/quota" }
 # `fx vm import` (docs/components/vm-import.md): the backup's reader and its
 # report. vzdump compresses with zstd or gzip, so both are read, in Rust with
 # no C library.

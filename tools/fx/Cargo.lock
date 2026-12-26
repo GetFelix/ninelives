@@ -1053,6 +1053,7 @@ dependencies = [
  "nl-library",
  "nl-links",
  "nl-names",
+ "nl-quota",
  "nl-vm-backup",
  "nl-vm-images",
  "nl-vm-import",
@@ -1093,6 +1094,7 @@ dependencies = [
  "felixd-core",
  "futures-util",
  "nl-names",
+ "nl-quota",
  "rustix",
  "serde_json",
  "tokio",
@@ -1127,6 +1129,7 @@ dependencies = [
 name = "nl-ipam"
 version = "0.1.0"
 dependencies = [
+ "nl-quota",
  "serde",
  "serde_json",
 ]
@@ -1178,6 +1181,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nl-quota"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "nl-views"
 version = "0.1.0"
 dependencies = [
@@ -1222,6 +1233,7 @@ dependencies = [
 name = "nl-vm-placement"
 version = "0.1.0"
 dependencies = [
+ "nl-quota",
  "nl-vm-qemu",
  "serde",
  "serde_json",

@@ -20,7 +20,7 @@ use felixd_driver::desired::Desired;
 use felixd_driver::reconcile::{Next, Plugin};
 use nl_driver_host::Reasons;
 use nl_storage_local::images::ImageError;
-use nl_storage_local::{Action, Key, MAX_KEYS, Observed, Step, StepError, Store, VolumeId};
+use nl_storage_local::{Action, Key, MAX_KEYS, Observed, Record, Step, StepError, Store, VolumeId};
 use nl_vm_images::ImageId;
 
 use crate::fetch::{FetchError, Fetcher, ImageSource};
@@ -140,12 +140,15 @@ fn volume(resource: &str) -> Result<VolumeId> {
 }
 
 /// The steps, and the byte each puts in its idempotency key.
-const STEPS: [(&str, u8); 5] = [
+const STEPS: [(&str, u8); 8] = [
     ("create", 1),
     ("grow", 2),
     ("delete", 3),
     ("hand", 4),
     ("keep", 5),
+    ("snapshot", 6),
+    ("roll-back", 7),
+    ("delete-snapshot", 8),
 ];
 
 /// The store's idempotency key for `key`: the desired version, the intent's
@@ -240,17 +243,85 @@ pub fn decide(
                 Some(_) if seen.file_length.is_none() => Next::Wait,
                 // What was a try's is to stay.
                 Some(r) if r.of_try.is_some() => Next::Step("keep".to_owned()),
+                // As the controller asks for one only while nothing has the
+                // volume, and no VM starts on it before it is done.
+                Some(r) if wanted.to_roll_back(r).is_some() => Next::Step("roll-back".to_owned()),
+                // One that a crash cut short, and nothing asks for it: whatever
+                // the file holds, it isn't touched.
+                Some(r) if r.rolling.is_some() => Next::Wait,
+                // Not of a volume that something writes to, and before it is
+                // handed on: what it holds is what the person asked to keep.
+                Some(r)
+                    if !r.attached
+                        && seen.file_length == Some(r.length)
+                        && wanted.to_take(r).is_some() =>
+                {
+                    Next::Step("snapshot".to_owned())
+                }
                 // Attached to another VM now (0032). The store refuses it
                 // while a QEMU has the file, and the next pass tries again.
-                Some(r) if r.owner.as_ref() != Some(&wanted.owner) => Next::Step("hand".to_owned()),
+                Some(r) if wanted.owner.is_some() && r.owner != wanted.owner => {
+                    Next::Step("hand".to_owned())
+                }
                 // A grow to its own length also finishes one a crash left.
                 Some(r) if r.length < wanted.length || seen.file_length != Some(r.length) => {
                     Next::Step("grow".to_owned())
+                }
+                Some(r) if wanted.to_delete(r).is_some() => {
+                    Next::Step("delete-snapshot".to_owned())
                 }
                 Some(_) => Next::Settled,
             }
         }
     }
+}
+
+/// What `step` asks the store to do, for a volume whose record is `has`.
+fn action(step: &str, wanted: wire::Wanted, has: Option<&Record>) -> Option<Action> {
+    Some(match step {
+        "create" => match (wanted.from, wanted.image) {
+            (Some((volume, snapshot)), _) => Action::CreateFromSnapshot {
+                length: wanted.length,
+                owner: wanted.owner,
+                volume,
+                snapshot,
+            },
+            (None, Some(image)) => {
+                let (namespace, image) = wire::image_of(&image)?;
+                Action::CreateFromImage {
+                    length: wanted.length,
+                    owner: wanted.owner?,
+                    image,
+                    namespace,
+                }
+            }
+            (None, None) => Action::Create {
+                length: wanted.length,
+                owner: wanted.owner?,
+            },
+        },
+        "hand" => Action::Hand {
+            owner: wanted.owner?,
+        },
+        // Never below what it has: the store refuses a shrink.
+        "grow" => Action::Grow {
+            length: wanted.length.max(has.map_or(0, |r| r.length)),
+        },
+        "snapshot" => Action::Snapshot {
+            name: wanted.to_take(has?)?.clone(),
+        },
+        "delete-snapshot" => Action::DeleteSnapshot {
+            name: wanted.to_delete(has?)?.clone(),
+        },
+        "roll-back" => {
+            let (name, number) = wanted.to_roll_back(has?)?;
+            Action::RollBack {
+                name: name.clone(),
+                number,
+            }
+        }
+        _ => return None,
+    })
 }
 
 impl<V: Volumes> VolumePlugin<V> {
@@ -265,42 +336,21 @@ impl<V: Volumes> VolumePlugin<V> {
         key: &ActionKey,
     ) -> Result<Result<(), String>> {
         let action = match step {
-            "create" | "grow" | "hand" => {
+            "keep" => Action::Keep,
+            "delete" => Action::Delete,
+            _ => {
                 let wanted = match desired {
                     Some(Desired::Set { version: v, value }) if *v == version => {
                         wire::volume_wanted(value)?
                     }
                     _ => bail!("{id}: {step} with no desired entry at version {version}"),
                 };
-                if step == "create" {
-                    match wanted.image.as_deref().map(wire::image_of) {
-                        None => Action::Create {
-                            length: wanted.length,
-                            owner: wanted.owner,
-                        },
-                        Some(Some((namespace, image))) => Action::CreateFromImage {
-                            length: wanted.length,
-                            owner: wanted.owner,
-                            image,
-                            namespace,
-                        },
-                        Some(None) => bail!("{id}: an image that does not read"),
-                    }
-                } else if step == "hand" {
-                    Action::Hand {
-                        owner: wanted.owner,
-                    }
-                } else {
-                    // Never below what it has: the store refuses a shrink.
-                    let has = self.volumes.see(id).await?.record.map_or(0, |r| r.length);
-                    Action::Grow {
-                        length: wanted.length.max(has),
-                    }
+                let has = self.volumes.see(id).await?.record;
+                match action(step, wanted, has.as_ref()) {
+                    Some(action) => action,
+                    None => bail!("{id}: no step {step}, or nothing to do for it"),
                 }
             }
-            "keep" => Action::Keep,
-            "delete" => Action::Delete,
-            other => bail!("{id}: no step {other}"),
         };
         let step = Step {
             volume: id.clone(),
@@ -373,10 +423,10 @@ impl<V: Volumes> Plugin for VolumePlugin<V> {
         next
     }
 
-    /// A delete can't be taken back, so the loop reads the desired entry
-    /// again before one and takes it only if both reads agree.
+    /// These can't be taken back, so the loop reads the desired entry again
+    /// before one and takes it only if both reads agree.
     fn destructive(&self, step: &str) -> bool {
-        step == "delete"
+        matches!(step, "delete" | "roll-back" | "delete-snapshot")
     }
 
     async fn act(

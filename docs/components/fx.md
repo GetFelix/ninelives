@@ -127,6 +127,8 @@ refused. A path names exactly one stream.
 | `fx volume attach\|detach <volume> <vm>`, `fx network attach\|detach <network> <vm>`, `fx vm reconfigure <name>` | The same, and first admission's last 65,536 records for the VM's description and `wl.vm-placement.out` for its volumes | One `ninelives:vm/reconfigure@1` on `sys.intake` in `system` | [`fx volume` and `fx network`](#fx-volume-and-fx-network), [`fx vm`](#fx-vm) |
 | `fx network change <name>` | The same, and first `wl.ipam.out` for the network's record and admission's last 65,536 records for the latest request about it | One `ninelives:network/change@1` on `sys.intake` in `system` | [`fx volume` and `fx network`](#fx-volume-and-fx-network) |
 | `fx image upload <file>`, `fx image list`, `fx image delete <name>` | The view of `images`, `views/images/out`, and `wl.admission.out`, `wl.images.out` and `plg.vm.images.links.reply` in `system` | `ninelives:image/create@1`, `finish@1`, `delete@1`, `upload-links@1` and `delete-link@1` on `sys.intake` in `system`; and the image, encrypted, to the cluster's bucket by signed links | [vm-images.md](vm-images.md#fx) |
+| `fx quota set\|delete <principal\|everyone>` | `wl.admission.out` and `wl.vm-placement.out` in `system`, from the request on | One `ninelives:quota/*@1` on `sys.intake` in `system` | [`fx quota`](#fx-quota) |
+| `fx quota ls` | `wl.vm-placement.out` and `wl.ipam.out` in `system`, the last 1,048,576 records of each | Nothing | [`fx quota`](#fx-quota) |
 | `fx vm describe <name>` | Admission's last 65,536 records for the VM's description and `wl.vm-placement.out` for its volumes, in `system` | Nothing | [`fx vm`](#fx-vm) |
 | `fx undo /vm\|net\|vol/<name> --to <time\|request\|last> --dry-run` | `vm-placement`'s or `ipam`'s spec, merge log, snapshots, modules and inputs in `system`, as `fx at` reads them, twice; admission's last 65,536 records for the moment and the latest request | Nothing | [`fx undo`](#fx-undo) |
 | `fx what-if <module> <path> [--from <time\|offset>] [--to <time\|offset>] [--calls]` | What `fx at` reads, plus the workload's held output records | Nothing | 4 |
@@ -1017,6 +1019,30 @@ volumes-and-networks.md's table, not in admission's rules or
 `vm-placement`). No `--dry-run`: none
 of fx's requests has one, and `--json` shows the body that was sent.
 
+### `fx quota`
+
+What one person's VMs, volumes and networks may take together
+([volumes-and-networks.md](volumes-and-networks.md#quotas)).
+
+```
+fx quota set everyone --vms 5 --memory 32GiB --volumes-size 500GiB --networks 3
+fx quota set 6d0c…2aa0 --vms 20 [--vcpus 40] [--volumes 60]
+fx quota delete 6d0c…2aa0
+fx quota ls
+```
+
+A person is their principal, as `fx login` prints it. `set` sends the quota whole, so
+what isn't named isn't limited, and a person's own stands in place of everyone's. Both
+are sent and answered as `fx volume`'s requests are, by `vm-placement`; the address
+controller reads the same decision and answers nobody. `ls` has a row for everyone and
+for each person who has something or a quota, with what they have and may have:
+
+```
+WHO                     VMS      VCPUS  MEMORY          VOLUMES  SIZE             NETWORKS
+everyone                up to 5  -      up to 32GiB     -        up to 500GiB     up to 3
+6d0c…2aa0 (own quota)   2 of 20  6      12GiB           3        120GiB           1
+```
+
 ### `fx vm`
 
 A VM is made, turned on and off, changed and deleted by the requests
@@ -1454,12 +1480,13 @@ it directly, and `fx grant` says so.
 
 **Grants.** Only those admission's rules ask for: `vm.create`,
 `vm.reconfigure`, `vm.start`, `vm.stop`, `vm.delete`, `vm.backup`, `volume.create`,
-`volume.grow`, `volume.delete`, `volume.attach`, `volume.force`, `network.create`,
+`volume.grow`, `volume.delete`, `volume.attach`, `volume.force`,
+`volume.snapshot`, `volume.rollback`, `network.create`,
 `network.change`, `network.delete`, `network.attach`, `network.lan`,
 `network.vlan`, `image.read`, `image.upload`, `image.delete`,
 `node.reboot`, `node.poweroff`, `node.view`, `library.offer`, `app.start`,
-`app.stop`, `app.update`, `alert.set`, `alert.delete` and `workload.run`. Any other name reaches nothing admission
-checks, so it is refused with the names of the same kind. No grant's rule on
+`app.stop`, `app.update`, `alert.set`, `alert.delete`, `quota.set` and
+`workload.run`. Any other name reaches nothing admission checks, so it is refused with the names of the same kind. No grant's rule on
 every name reaches another grant's (admission's A7), which a test checks
 over the whole list.
 
@@ -1837,6 +1864,7 @@ answered by I2.
 | I13 | The two writing adapters' sources have only the four writes. In fx, only `run.rs`, `stop.rs` and `library.rs` reach `ninelives-start`'s asking, only `typed.rs` its typed requests and only `bind.rs` the names request; in `ninelives-start`, only `ask.rs` calls the first two writes and only `typed.rs` the typed request, and the check before a start cannot; a module that imports or is not a component is refused with nothing written; against an in-memory log with an admission stand-in: an accepted request records its spec, a rejected one prints the reason escaped, a decision that never comes ends at the wait, a lost publish answer is not retried, a refused conditional write is retried at the new tail, an accepted spec that differs is reported | unit |
 | `fx volume`, `fx network` | Each command's type, key and body; what nobody would take refused before connecting; against `system` in memory with admission and a controller stand-in: a granted request waits for the controller's answer keyed by its decision, past another's; a controller's refusal and admission's show their word and reason; a controller with no stream yet is waited for; one that never answers leaves the grant and exits 1; a decision that never comes is unsettled at its offset; a lost publish answer is not retried; attaching sends the description whole with the new disk named by its volume and `if`; what is attached already, isn't, or is the boot disk sends nothing; `network attach --address` adds the card with its address, and the forms `vm-placement` refuses are refused before connecting; an answer to a description with a fixed address says where its lease is. A network change sends the network whole from its record, the pool to its responder, a VLAN only when given, `if` the latest grant; a copy's, the LAN with a VLAN, a record with no responder and no change send nothing. `/net` from the address controller's records: networks and leases by key, gone ones left out, trimmed history said, text and JSON escaped | unit |
 | `fx vm` | Each command's type, key and body; a description by flags equal to the fixtures of admission's rule tests and `vm-placement`'s body tests, and one from `-f`; each body those tests refuse refused before connecting; flags a word doesn't take, a missing `--volumes`, sizes and names refused; a card's fixed address by `--network <network>=<address>` equal to `vm-placement`'s body test of fixed addresses, the addresses that test refuses refused, null taken, one address asked twice on one network refused; against `system` in memory: create answered `placed` with its machine; start and stop; reconfigure by size with every disk by its volume and `if`, whole with the latest `if` or `--if`; describe | unit |
+| `fx quota` | `set` whole, sizes in GiB and memory in MiB too; what is no quota and who is no principal refused before connecting; `delete`; `ls` from both controllers' records in memory, a person's own quota in place of everyone's, one who has nothing any more left out, the records not whole said; text and JSON | unit |
 | `fx undo` | Paths, moments and flags, and no send without `--dry-run`; a VM compared by `vm-placement`'s own `undo` on states stepped as its workload steps them, its request's body one that `vm-placement` and `fx vm` read, a card's fixed address kept; a volume deleted, grown or as it was; a network by the address controller's own `undo`, its body read back by its `body::change` and `body::create`; the controllers' states read from postcard as their shell writes them, more bytes or others refused; a request's number and `last` found on a merge log, a refused request still a moment, one not stepped yet said, the first step of all the state it starts with; `fx at`'s held state the same bytes as a snapshot of the stepped workload; text and JSON escaped, `sent` false | unit |
 | `fx grant`, `fx revoke` | The exact rule for one name, a pattern, a role, an image and a program; against felixd's `keyMatch2`, what is written reaches the keys admission asks about and no other grant's or namespace's; every grant admission asks for is known and none reaches another; refused: groups, unknown grants, `*` not after `.`, `/`, `:` and regular expression syntax, empty and long patterns, a namespaced grant with no `.`; against an in-memory control plane: a grant written once, then not again; a revoke removes that rule and no other, ends the sessions Felix ends, and names what is still held through roles; a revoke of a rule not held sends nothing; one a group reaches is refused with nothing sent; a 403 says only an operator may; list, by subject and through roles, with rules fx can't read escaped; the HTTPS calls' paths and bodies | unit |
 | `fx image` | Against `system` in memory with `images` and `nl-links` themselves, and a bucket over HTTPS: an image comes back with the bytes that went up; again it is there already; one that stopped goes on; a delete leaves no record, object or parts; a qcow2 is converted and its own sum kept; a wrong sum, no whole blocks and only zeros ask for nothing | unit |

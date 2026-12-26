@@ -164,6 +164,7 @@ usage: fx why <path>@<offset> [--json] [settings]
              [--keep-evidence] [--retire] [--json]
              [--yes [--cut-off] issuer settings [control plane settings]]
        fx vm import <backup|export> --dry-run [--name <name>]
+             or --conf <id>.conf [--disk <drive>=<file>]... in place of the file
              [--network <bridge>[.<vlan>]=<network>]... [--address <card>=<ip>]...
              [--without <disk|card|tpmstate0>]... [--notes] [--json]
 
@@ -280,7 +281,10 @@ vm import says what of a VM from Proxmox, ESXi or VirtualBox would come over to
 a cluster, what would differ, what stays behind and what isn't possible, with
 the option that goes on without it. <backup> is what vzdump wrote, .vma,
 .vma.zst or .vma.gz, or - for one on standard input. <export> is an .ova, or an
-.ovf with its files beside it. It reads the file to its end, needs no
+.ovf with its files beside it. --conf takes a VM's configuration from
+/etc/pve/qemu-server instead, and --disk each disk of it, such as
+scsi0=/dev/pve/vm-104-disk-0 or a raw, .qcow2 or .vmdk file, with the VM off.
+It reads everything to its end, needs no
 settings, and sends and writes nothing; sending the VM isn't built yet. A
 setting's value that it has no use for, such as a password, is never shown.
 It exits 1 when something isn't possible.

@@ -5,6 +5,8 @@
 //! - [`vma`]: a bounded reader for the file `vzdump` writes, which holds the
 //!   VM's configuration and the blocks of all its disks, mixed.
 //! - [`conf`]: the VM's configuration, `qemu-server.conf`.
+//! - [`disk`]: one disk in a file of its own, for a VM whose configuration was
+//!   copied: raw, [`qcow2`] or [`vmdk`].
 //! - [`export`]: an export in the form of an OVF with its disks: the sums in its
 //!   manifest, what it says of the VM ([`ovf`]), and the disks ([`vmdk`]). An
 //!   `.ova` is one in a [`tar`] archive.
@@ -17,10 +19,12 @@
 #![deny(unsafe_code)]
 
 pub mod conf;
+pub mod disk;
 pub mod export;
 mod md5;
 pub mod ovf;
 pub mod plan;
+pub mod qcow2;
 pub mod tar;
 pub mod vma;
 pub mod vmdk;

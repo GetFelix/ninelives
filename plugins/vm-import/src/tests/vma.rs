@@ -412,3 +412,21 @@ scsihw: virtio-scsi-single
     unpack(&file.bytes()).unwrap();
     std::fs::write(std::env::var("VM_IMPORT_FIXTURE").unwrap(), file.bytes()).unwrap();
 }
+
+/// Writes the seed that the fuzz target `vma` begins from.
+#[test]
+#[ignore = "writes a file: VM_IMPORT_SEED=fuzz/seeds/vma/small"]
+fn seed() {
+    let mut all = clusters(1, &disk(9000, 1));
+    all.extend(clusters(2, &disk(5000, 2)));
+    let conf = b"cores: 2\nmemory: 2048\nname: shop\nscsi0: a:1\nscsi1: a:2\n";
+    let file = File {
+        head: head(
+            &[("qemu-server.conf", conf)],
+            &[(1, "drive-scsi0", 9000), (2, "drive-scsi1", 5000)],
+        ),
+        extents: all.chunks(1).map(extent).collect(),
+    };
+    unpack(&file.bytes()).unwrap();
+    std::fs::write(std::env::var("VM_IMPORT_SEED").unwrap(), file.bytes()).unwrap();
+}

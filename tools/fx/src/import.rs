@@ -12,6 +12,7 @@ use std::io::{self, BufReader, Read};
 use std::path::{Path, PathBuf};
 
 use nl_vm_import::conf::{Conf, Firmware, Source};
+use nl_vm_import::disk::{self, Format};
 use nl_vm_import::export::{Export, Files};
 use nl_vm_import::plan::{Found, Options, Plan};
 use nl_vm_import::vma::{Device, Reader, Sink};
@@ -20,11 +21,16 @@ use serde_json::{Value, json};
 
 /// The file that `vzdump` puts the configuration under.
 const CONF: &str = "qemu-server.conf";
+/// The library reads up to 1 MiB of a configuration.
+const MAX_CONF: u64 = (1 << 20) + 1;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Ask {
     /// The backup or export, or `-` for a backup on standard input.
     pub(crate) file: String,
+    /// With `--conf`, `file` is a VM's configuration, and these are the files
+    /// of its disks: `scsi0` and its path.
+    pub(crate) disks: Option<BTreeMap<String, String>>,
     pub(crate) options: Options,
     pub(crate) json: bool,
 }
@@ -33,11 +39,13 @@ pub(crate) struct Ask {
 pub(crate) fn parse(args: &[String]) -> Result<Ask, String> {
     let mut args = args.iter();
     if args.next().map(String::as_str) != Some("import") {
-        return Err("give fx vm import <backup> --dry-run".to_owned());
+        return Err("give fx vm import <file> --dry-run".to_owned());
     }
     let mut ask = Ask::default();
     let mut dry = false;
     let mut file = None;
+    let mut conf = None;
+    let mut disks = BTreeMap::new();
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
         match arg.as_str() {
@@ -75,6 +83,18 @@ pub(crate) fn parse(args: &[String]) -> Result<Ask, String> {
                     return Err(format!("--address {card} given twice"));
                 }
             }
+            "--conf" => {
+                if conf.replace(value()?.clone()).is_some() {
+                    return Err("--conf given twice".to_owned());
+                }
+            }
+            "--disk" => {
+                let (drive, path) =
+                    pair(value()?).ok_or("--disk is <drive>=<file>, such as scsi0=disk.qcow2")?;
+                if disks.insert(drive.clone(), path).is_some() {
+                    return Err(format!("--disk {drive} given twice"));
+                }
+            }
             "--without" => {
                 ask.options.without.insert(value()?.clone());
             }
@@ -88,16 +108,31 @@ pub(crate) fn parse(args: &[String]) -> Result<Ask, String> {
             }
         }
     }
-    ask.file = file.ok_or(
-        "give the backup or export, such as vzdump-qemu-104-2026_12_24.vma.zst or shop.ova",
-    )?;
+    ask.file = match (file, conf) {
+        (Some(_), Some(_)) => return Err("give a backup or --conf, not both".to_owned()),
+        (Some(_), None) if !disks.is_empty() => {
+            return Err("--disk goes with --conf: a backup has its disks in it".to_owned());
+        }
+        (Some(file), None) => file,
+        (None, Some(conf)) => {
+            ask.disks = Some(disks);
+            conf
+        }
+        (None, None) => return Err(
+            "give the backup or export, such as vzdump-qemu-104-2026_12_24.vma.zst or shop.ova, or --conf 104.conf"
+                .to_owned(),
+        ),
+    };
     if !dry {
         return Err(
             "sending a VM isn't built yet: add --dry-run to see what of it would come over"
                 .to_owned(),
         );
     }
-    ask.options.id = vm_id(&ask.file);
+    ask.options.id = match ask.disks {
+        Some(_) => conf_id(&ask.file),
+        None => vm_id(&ask.file),
+    };
     Ok(ask)
 }
 
@@ -109,14 +144,25 @@ fn pair(text: &str) -> Option<(String, String)> {
 /// The number in `vzdump-qemu-104-….vma.zst`.
 fn vm_id(file: &str) -> Option<String> {
     let name = Path::new(file).file_name()?.to_str()?;
-    let id = name.strip_prefix("vzdump-qemu-")?.split('-').next()?;
+    is_id(name.strip_prefix("vzdump-qemu-")?.split('-').next()?)
+}
+
+/// The number in `/etc/pve/qemu-server/104.conf`.
+fn conf_id(file: &str) -> Option<String> {
+    let name = Path::new(file).file_name()?.to_str()?;
+    is_id(name.strip_suffix(".conf")?)
+}
+
+fn is_id(id: &str) -> Option<String> {
     (!id.is_empty() && id.len() <= 9 && id.bytes().all(|b| b.is_ascii_digit()))
         .then(|| id.to_owned())
 }
 
 /// Reads the backup and decides. The text is the report, or JSON.
 pub(crate) fn run(ask: &Ask) -> Result<(Plan, String), String> {
-    let plan = if ask.file == "-" {
+    let plan = if let Some(disks) = &ask.disks {
+        plan_files(&ask.file, disks, &ask.options)
+    } else if ask.file == "-" {
         plan(io::stdin().lock(), &ask.options)
     } else if has_end(&ask.file, "ova") {
         File::open(&ask.file)
@@ -181,7 +227,44 @@ fn plan(from: impl Read, options: &Options) -> Result<Plan, String> {
             .collect(),
         taken: Some(header.taken),
         data: Some(data.0),
+        unchecked: false,
     };
+    Ok(Plan::of(&conf, &found, options))
+}
+
+/// A copied configuration, and its disks where they are: files, or the volumes
+/// of a Proxmox machine that `fx` runs on.
+fn plan_files(
+    conf: &str,
+    disks: &BTreeMap<String, String>,
+    options: &Options,
+) -> Result<Plan, String> {
+    let file = File::open(conf).map_err(|e| e.to_string())?;
+    let mut raw = Vec::new();
+    // One more than is read, which tells a longer one.
+    file.take(MAX_CONF)
+        .read_to_end(&mut raw)
+        .map_err(|e| e.to_string())?;
+    let mut conf = Conf::parse(&raw).map_err(|e| e.to_string())?;
+    conf.source = Source::Files;
+    // A slip in a name is found before hours of reading.
+    if let Some(drive) = disks.keys().find(|d| !conf.takes_disk(d)) {
+        return Err(format!("--disk {drive}: it has no such disk"));
+    }
+    let mut data = Count::default();
+    let mut found = Found::default();
+    for (drive, path) in disks {
+        let device = conf.device(drive);
+        let failed = |e: String| format!("the disk {drive}, {path}: {e}");
+        let file = File::open(path).map_err(|e| failed(e.to_string()))?;
+        let size = disk::unpack(Format::of(path), file, |_, bytes| {
+            data.add(&device, bytes);
+            Ok(())
+        })
+        .map_err(|e| failed(e.to_string()))?;
+        found.devices.insert(device, size);
+    }
+    found.data = Some(data.0);
     Ok(Plan::of(&conf, &found, options))
 }
 
@@ -359,7 +442,7 @@ fn json_of(plan: &Plan) -> Value {
         .map(|b| json!({"reason": b.reason, "option": b.option}))
         .collect();
     let kind = match plan.source {
-        Source::Proxmox => "proxmox",
+        Source::Proxmox | Source::Files => "proxmox",
         Source::Ovf => "ovf",
     };
     let mut out = json!({
@@ -374,6 +457,12 @@ fn json_of(plan: &Plan) -> Value {
         "stays_behind": plan.stays,
         "not_possible": blocked,
     });
+    if let (Source::Ovf, Some(from)) = (
+        plan.source,
+        out.pointer_mut("/from").and_then(Value::as_object_mut),
+    ) {
+        from.insert("manifest".to_owned(), json!(!plan.unchecked));
+    }
     if let (Some(notes), Some(out)) = (&plan.notes, out.as_object_mut()) {
         out.insert("notes".to_owned(), json!(notes.text()));
     }

@@ -941,7 +941,16 @@ pub(crate) fn run_text(s: &Submitted) -> String {
     let _ = writeln!(out, "workload {id}");
     let _ = writeln!(out, "module {} ({} bytes)", s.module, s.bytes);
     let _ = writeln!(out, "request sys.intake:{}", s.request);
-    match &s.settled {
+    settled_text(&mut out, &s.settled);
+    for unchecked in &s.unchecked {
+        let _ = writeln!(out, "not checked: {}", escape(unchecked.as_bytes()));
+    }
+    out
+}
+
+/// What admission answered, as the line that says so.
+pub(crate) fn settled_text(out: &mut String, settled: &Settled) {
+    match settled {
         Settled::Accepted { decision, record } => {
             let _ = writeln!(
                 out,
@@ -961,15 +970,11 @@ pub(crate) fn run_text(s: &Submitted) -> String {
             );
         }
     }
-    for unchecked in &s.unchecked {
-        let _ = writeln!(out, "not checked: {}", escape(unchecked.as_bytes()));
-    }
-    out
 }
 
-/// [`run_text`] as one JSON object.
-pub(crate) fn run_json(s: &Submitted) -> String {
-    let settled = match &s.settled {
+/// [`settled_text`] as the fields of a JSON object.
+pub(crate) fn settled_json(settled: &Settled) -> Value {
+    match settled {
         Settled::Accepted { decision, record } => json!({
             "outcome": "accepted",
             "decision": decision,
@@ -985,7 +990,12 @@ pub(crate) fn run_json(s: &Submitted) -> String {
             "reason": reason,
             "detail": detail,
         }),
-    };
+    }
+}
+
+/// [`run_text`] as one JSON object.
+pub(crate) fn run_json(s: &Submitted) -> String {
+    let settled = settled_json(&s.settled);
     let mut value = json!({
         "workload": s.id,
         "module": s.module,

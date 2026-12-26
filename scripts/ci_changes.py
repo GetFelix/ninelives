@@ -58,7 +58,7 @@ IMAGE = re.compile(
 # the build that vendors them): a lock that names an unpinned source fails
 # only there. The programs' code has its crates' own jobs.
 COMPUTE = re.compile(
-    r"^(images/(profiles/|qemu-x86_64/target\.toml$|budget\.toml$)|"
+    r"^(images/(profiles/|qemu-x86_64/target\.toml$|budget\.toml$|seccomp/(net-bridge|storage-local|guest-dhcp|vm-qemu|qemu)\.toml$)|"
     r"plugins/(net-bridge|guest-dhcp|vm-driver|storage-local-driver)/(Cargo\.lock|rust-toolchain\.toml)$|"
     r"scripts/(init-build\.sh|init_toolchain\.py|image_inventory\.py|image_sbom\.py)$|"
     r"kernel/(profiles/compute\.toml|fragments/profile-compute[-a-z0-9_]*\.config|resolved/qemu-compute-x86_64\.config|policy\.toml)$|"
@@ -109,7 +109,7 @@ CRATES = {
     "figures": re.compile(r"^system/figures/"),
     "figures_service": re.compile(r"^system/(figures|figures-service|machine-felix)/"),
     "figures_workloads": re.compile(r"^system/(figures|figures-workloads)/"),
-    "controllers": re.compile(r"^(system/controllers|system/tunnel/list|plugins/(ipam|vm-placement|vm-qemu))/"),
+    "controllers": re.compile(r"^(system/controllers|system/tunnel/list|plugins/(ipam|vm-images|vm-placement|vm-qemu))/"),
     "tunnel": re.compile(r"^(system/(tunnel|machine-felix)|plugins/net-bridge)/"),
     "models": re.compile(r"^system/models/"),
     "volume_copies": re.compile(r"^plugins/volume-copies/"),

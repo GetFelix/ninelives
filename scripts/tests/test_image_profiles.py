@@ -107,6 +107,17 @@ class Profiles(unittest.TestCase):
         for arch in ("x86_64", "aarch64"):
             ic.volumes_sizes(ic.load_toml(ic.target_path(arch)))
 
+    def test_a_profile_may_have_budget_limits_of_its_own(self):
+        budget = {"x86_64": {"uki": 1, "raw": 2, "compute": {"uki": 3}}}
+        self.assertEqual(ic.budget_for("x86_64", ic.BASE_PROFILE, budget), {"uki": 1, "raw": 2})
+        self.assertEqual(ic.budget_for("x86_64", ic.load_profile("compute"), budget), {"uki": 3, "raw": 2})
+        with self.assertRaises(ValueError):
+            ic.budget_for("x86_64", ic.load_profile("compute"), {"x86_64": {"uki": 1, "compute": {"disk": 3}}})
+        real = ic.budget_for("x86_64", ic.load_profile("compute"))
+        self.assertGreater(real["uki"], ic.budget_for("x86_64", ic.BASE_PROFILE)["uki"])
+        self.assertEqual(ic.budget_for("aarch64", ic.load_profile("compute")),
+                         ic.budget_for("aarch64", ic.BASE_PROFILE))
+
     def test_os_release_names_a_profile_but_base_stays_as_it_was(self):
         base = asm.os_release("production", "a" * 40, ic.BASE_PROFILE)
         self.assertNotIn("NINELIVES_PROFILE", base)

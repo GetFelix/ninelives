@@ -31,8 +31,8 @@ DHCP responder asks for its own tap on each VLAN the same way.
 ### A NIC names its network
 
 A NIC in the VM's desired entry gains `vlan`, the network's number: 1 to 4094 is
-a VLAN, and from 4096 up the network goes through the
-[tunnel](#the-tunnel):
+a VLAN, from 4096 up the network goes through the
+[tunnel](#the-tunnel), and `0` is the machines' own network:
 
 ```json
 "nics": [{"mac": "52:54:00:12:34:56", "vlan": 120}]
@@ -72,6 +72,13 @@ otherwise, and brings nothing up before everything about it is set:
    port; then up. A failure at any step deletes the tap (closing the
    descriptor does it) and refuses the request.
 
+On **the machines' own network**, number 0, the bridge is `nll0`, which the init makes
+with the NIC as a port and the machine's address. The helper only looks it up, and
+changes nothing about it: without one it refuses. There is no uplink to make. A guest
+port is `nla<12 hex>` there and not `nlt`, since it has rules of its own
+([guest-network.md](guest-network.md#on-the-machines-own-network)), and its MAC has to
+begin with `02:4e`, by which every machine knows a guest.
+
 A responder tap is the same with no MAC pin and `locked` off: the
 responder sends from its own MAC on each VLAN, and guest-network.md's rules
 fence what it sends.
@@ -90,7 +97,7 @@ socket:
 | `tap` (1) | driver | VM id (`u8` length and bytes), NIC index (`u8`), the network's number (`u16`), MAC (6 bytes), epoch (`u64`) |
 | `close` (2) | driver | VM id, epoch (`u64`) |
 | `opened` (3) | helper | the port's name (`u8` length and bytes); the tap as `SCM_RIGHTS` |
-| `refused` (4) | helper | reason (`u8`): fenced, the MAC is in use on the VLAN, 0 or 4095 as a number, a MAC that is multicast or zero, no uplink, the request's layout, not this peer's to ask, failed (a netlink or tun error; tried again), a list of machines with one key twice, this machine's key, or an address that no machine has |
+| `refused` (4) | helper | reason (`u8`): fenced, the MAC is in use on the VLAN, 4095 as a number, a MAC that is multicast or zero, or on number 0 one that doesn't begin with `02:4e`, no uplink, the request's layout, not this peer's to ask, failed (a netlink or tun error; tried again), a list of machines with one key twice, this machine's key, or an address that no machine has, or no `nll0` for number 0 |
 | `closed` (5) | helper | (empty) |
 | `responder` (6) | responder | the network's number (`u16`) |
 | `key` (7) | tunnel service | (empty) |

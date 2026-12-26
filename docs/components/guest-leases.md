@@ -102,8 +102,10 @@ of each VM it sees, in the order it reads them, unless I6 refuses it:
    if it asked, address) gets nothing new.
 2. A fixed address is leased if it is in the network's subnet, is not the
    gateway's, the responder's, the subnet's or its broadcast, and no other
-   lease and no quarantine holds it. Otherwise the NIC's lease is a
-   refusal, with its reason.
+   lease and no quarantine holds it. On the LAN it has to be in the pool too, or the
+   refusal is `not_in_pool`: a machine there knows a guest by the range it is from
+   ([guest-network.md](guest-network.md#on-the-machines-own-network)). Otherwise the
+   NIC's lease is a refusal, with its reason.
 3. Otherwise the lowest address of the pool that no lease and no quarantine
    holds. A full pool is a refusal.
 4. A NIC that is gone, or whose VM was deleted, has its lease released: the
@@ -144,8 +146,14 @@ offset of admission's decision:
 `outcome` is `written`, `deleted` or `refused`. `request` is the request's own offset on
 `sys.intake`.
 
-The workload has one setting: `lease-seconds`, the responders' lease time, which
-init's firewall has as well.
+The workload has two settings, which init's firewall has as well:
+
+- `lease-seconds`, the responders' lease time.
+- `lan-guests`, the ranges set aside for guests on the machines' own network, as
+  `192.168.1.192/26`, with commas between them. It has to say what `lan.guests` in the images does. Left out,
+  a LAN is refused `no_lan`. A LAN whose pool, with the responder's address, isn't in one
+  of them is refused `lan_range`. A LAN that is there when its range goes stays, and can
+  be deleted or given a pool in another range.
 
 Because the controller reads its inputs in log order and picks by a fixed
 rule, a replay gives the same leases, and `fx what-if` can show what a

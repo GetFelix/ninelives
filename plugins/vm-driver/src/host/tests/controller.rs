@@ -40,6 +40,7 @@ impl Hypervisor for OneVm {
             crashes: 0,
             disks_open: *self.open.lock().unwrap(),
             spec: runs.map(|(spec, _)| spec),
+            stands: false,
             now: 0,
         })
     }

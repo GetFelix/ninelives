@@ -718,13 +718,17 @@ name = "nl-storage-local-driver"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "felixd-core",
  "felixd-driver",
  "nl-driver-host",
  "nl-storage-local",
  "nl-vm-images",
  "ring",
+ "rustix",
  "serde",
  "serde_json",
+ "tokio",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -743,6 +747,7 @@ dependencies = [
  "felix-client",
  "felixd-core",
  "felixd-driver",
+ "futures-util",
  "nl-driver-host",
  "nl-net-bridge",
  "nl-storage-local",

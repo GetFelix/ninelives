@@ -16,8 +16,8 @@
 //! | `ready` (9) | driver | a [`Part`] of a copy: VM id, epoch (`u64`), the clones' VM id, the copy's id, when it ends (`u64`, seconds since 1970), count (`u8`, at most [`MAX_CLONES`]), then per volume its id and its clone's; answered `done` once all that takes long is done, or `refused` |
 //! | `clone` (10) | driver | the same part, with its VM standing still; answered `done` once the clones are there |
 //! | `done` (11) | storage-local | (empty) |
-//! | `low` (12) | driver | (empty); answered with the copies that have to stand still, for want of room |
-//! | `stand` (13) | storage-local | count (`u8`, at most [`MAX_LIST`]), then per copy its id |
+//! | `low` (12) | driver | (empty); answered with the VMs that have to stand still, for want of room |
+//! | `stand` (13) | storage-local | count (`u8`, at most [`MAX_STAND`]), then per VM its id |
 //!
 //! Little-endian; one message per `SOCK_SEQPACKET` datagram of at most
 //! [`MAX_MESSAGE`] bytes. A field outside its range, a short message or a
@@ -34,6 +34,9 @@ use crate::{MAX_CLONES, Part, VolumeId};
 pub const MAX_MESSAGE: usize = 4096;
 /// The most volumes one `attached` reply carries.
 pub const MAX_LIST: usize = 16;
+/// The most VMs one `stand` reply names. Those over it are told of once the
+/// first have gone on or ended.
+pub const MAX_STAND: usize = 60;
 
 const OPEN: u8 = 1;
 const CLOSE: u8 = 2;
@@ -70,7 +73,7 @@ pub enum Request {
     Ready(Part),
     /// Make its clones, with the VM standing still.
     Clone(Part),
-    /// Which copies have to stand still, for want of room (0035).
+    /// Which copies' VMs have to stand still, for want of room (0035).
     Low,
 }
 
@@ -318,12 +321,12 @@ impl Reply {
                 out.push(u8::from(*more || entries.len() > MAX_LIST));
             }
             Reply::Done => out.push(DONE),
-            Reply::Stand(copies) => {
+            Reply::Stand(vms) => {
                 out.push(STAND);
-                let count = copies.len().min(MAX_LIST);
+                let count = vms.len().min(MAX_STAND);
                 out.push(u8::try_from(count).unwrap_or(0));
-                for copy in copies.iter().take(count) {
-                    put_id(&mut out, copy);
+                for vm in vms.iter().take(count) {
+                    put_id(&mut out, vm);
                 }
             }
         }
@@ -360,8 +363,8 @@ impl Reply {
             DONE => Reply::Done,
             STAND => {
                 let count = usize::from(r.u8()?);
-                if count > MAX_LIST {
-                    return Err(LayoutError("too many copies"));
+                if count > MAX_STAND {
+                    return Err(LayoutError("too many VMs"));
                 }
                 Reply::Stand((0..count).map(|_| r.id()).collect::<Result<_, _>>()?)
             }

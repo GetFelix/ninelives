@@ -44,6 +44,7 @@ fn seen(qemu: Qemu) -> Seen {
         crashes: 0,
         disks_open: Some(3),
         spec: None,
+        stands: false,
         now: 1_000,
     }
 }

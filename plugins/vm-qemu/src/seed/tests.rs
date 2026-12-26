@@ -14,7 +14,7 @@ fn nics(n: u8) -> Vec<Nic> {
     (0..n)
         .map(|i| Nic {
             mac: Mac::new([0x52, 0x54, 0, 0, 0, i + 1]).unwrap(),
-            vlan: 120,
+            vlan: Some(120),
         })
         .collect()
 }

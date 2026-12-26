@@ -71,6 +71,24 @@ all were cloned. `vm-placement` asks for these steps, since it is the one that w
 the drivers are to do. An app on one machine needs no word from another, and its pause is
 a few milliseconds.
 
+A machine's part is an entry in `vm-placement`'s view, `vm-qemu.copy.<copy>.<host>`,
+which the VM driver follows and claims as it does a VM's:
+
+```json
+{"format": 1, "copy": "shop-try", "ends": 1798300000, "do": "clone",
+ "vms": [{"vm": "shop-db", "as": "shop-try-db", "volumes": [["pgdata", "9121-0"]]}]}
+```
+
+| `do` | The machine | Then says |
+|---|---|---|
+| `ready` | Checks and prepares each volume | `ready` |
+| `clone` | Pauses its VMs and has their volumes cloned | `cloned` |
+| `go-on` | Lets them go on | `done`, with the longest that one stood still, or `gave-up` if one didn't stand still all the time |
+| `whole` | All of it, for an app on one machine | `done` or `gave-up` |
+
+`gave-up` has the reason in it and is the end: `vm-placement` has the clones deleted. A
+VM that is off is cloned as it is, and it counts only if nobody started it meanwhile.
+
 What was on the way between two VMs is lost in the copy, as it is when a cable is
 pulled, and TCP sends it again or gives up. No part has seen something that another
 hasn't done.
@@ -143,7 +161,7 @@ copy is the update that the real one gets, which is the point.
 | Needs | From |
 |---|---|
 | A workload that starts from another's state at an offset, with empty inputs | felixd. It restores a snapshot already. New is a spec that names whose |
-| A pause that the driver ends by itself (built: `QemuHost::pause`), and a request that asks for it on every machine | vm-qemu's driver |
+| A pause that the driver ends by itself and a part of a copy to do, on every machine. Built in `plugins/vm-driver`; `vm-placement` writes no such part yet | vm-qemu's driver |
 | Clones with the mark, and the look at the room (built: `ready`, `clone` and `low` on the [attach socket](storage-local.md#the-attach-socket)) | `nl-storage-local` |
 | A range twice, for a network marked as a copy's | The address controller |
 | `apps` as a running program | 0025 |

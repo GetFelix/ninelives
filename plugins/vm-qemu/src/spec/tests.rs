@@ -18,7 +18,7 @@ fn good() -> VmSpec {
         }],
         nics: vec![Nic {
             mac: Mac::new([0x00, 0x50, 0x56, 1, 2, 3]).unwrap(),
-            vlan: 120,
+            vlan: Some(120),
         }],
         firmware: crate::Firmware::Uefi {
             vars: "vm-vars".into(),
@@ -101,8 +101,8 @@ fn each_refusal() {
             },
             SpecError::Volume,
         ),
-        (|s| s.nics[0].vlan = 0, SpecError::Vlan),
-        (|s| s.nics[0].vlan = 4095, SpecError::Vlan),
+        (|s| s.nics[0].vlan = Some(0), SpecError::Vlan),
+        (|s| s.nics[0].vlan = Some(4095), SpecError::Vlan),
         (|s| s.nics = vec![s.nics[0].clone(); 2], SpecError::Nics),
         (|s| s.nics = vec![s.nics[0].clone(); 5], SpecError::Nics),
         // An image is read-only and named by its SHA-256.

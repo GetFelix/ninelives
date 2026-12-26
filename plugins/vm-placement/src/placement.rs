@@ -1786,7 +1786,7 @@ fn spec(name: &str, vm: &Vm, disks: &[(String, String)]) -> Result<VmSpec, Strin
         .map(|(mac, vlan)| {
             Ok(Nic {
                 mac: Mac::new(*mac).map_err(|e| e.to_string())?,
-                vlan: *vlan,
+                vlan: Some(*vlan),
             })
         })
         .collect::<Result<Vec<_>, String>>()?;

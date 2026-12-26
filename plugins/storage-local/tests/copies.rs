@@ -220,6 +220,33 @@ fn a_machine_that_died_before_the_clone_has_no_disk_of_it() {
     ));
 }
 
+/// A VM that is off has no epoch, and nothing of it open.
+#[test]
+fn a_vm_that_is_off_is_cloned_while_nobody_has_its_volumes() {
+    let Some(xfs) = Xfs::new(9) else { return };
+    let mut store = Store::open(&xfs.at(), 64 * MIB).unwrap();
+    make(&xfs, &mut store, "root");
+    let mut p = part(&["root"]);
+    p.epoch = 0;
+    let (fd, _) = store
+        .attach(&id("root"), &id("web"), 5, 1, false, false)
+        .unwrap();
+    assert!(matches!(store.ready(&p), Err(StepError::InUse)));
+    drop(fd);
+    store.detach(&id("web"), 5).unwrap();
+    store.ready(&p).unwrap();
+    store.clone_ready(&p).unwrap();
+    assert!(xfs.file("t-root").metadata().unwrap().len() == 16 * MIB);
+    // Attached in between, it is refused again.
+    p.volumes[0].1 = id("u-root");
+    p.copy = id("other");
+    store.ready(&p).unwrap();
+    store
+        .attach(&id("root"), &id("web"), 6, 1, false, false)
+        .unwrap();
+    assert!(matches!(store.clone_ready(&p), Err(StepError::InUse)));
+}
+
 /// The rule of 0035 with a real disk under it: 9 GiB, of which a try needs 6
 /// free.
 #[test]
@@ -255,7 +282,7 @@ fn a_try_stands_still_and_ends_for_room_and_the_rest_stays() {
     free_to(2 * line - 64 * MIB);
     assert_eq!(look(&mut store), (vec![], low.clone()));
     let asked = answer(&mut store, &Request::Low).0;
-    assert_eq!(asked, Reply::Stand(low.clone()));
+    assert_eq!(asked, Reply::Stand(vec![id("try-web")]));
     // It goes on only with as much as a new one needs.
     free_to(2 * line + 256 * MIB);
     assert_eq!(look(&mut store), (vec![], low.clone()));

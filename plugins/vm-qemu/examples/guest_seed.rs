@@ -30,7 +30,7 @@ fn main() -> ExitCode {
         let nic = Nic {
             mac: Mac::new([0x52, 0x54, 0x00, 0x12, 0x34, 0x56]).map_err(|e| e.to_string())?,
             // The VLAN is the helper's business; the seed does not carry it.
-            vlan: 1,
+            vlan: Some(1),
         };
         // qemu's user network: 10.0.2.2 is the host, 10.0.2.3 its DNS.
         let seed = CloudInit {

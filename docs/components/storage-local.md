@@ -97,7 +97,7 @@ Messages are one datagram each, fixed fields, little-endian, as the pool's
 | `attached` (7) | storage-local | Up to 16 volumes attached here, by volume id: VM id, volume id, epoch, version each; and whether there are more (`u8`) |
 | `open-image` (8) | driver | VM id, image id (32 bytes), the image's namespace; answered `opened` with the cached image read-only, or `refused` ([vm-images.md](vm-images.md)) |
 | `ready` (9), `clone` (10) | driver | One VM's part of a copy made for a try: VM id, epoch, the clones' VM, the copy's name, when it ends (`u64`, seconds since 1970), then up to 9 volumes, each with its clone's id. Answered `done` (11, empty) or `refused` |
-| `low` (12) | driver | (empty); answered `stand` (13): up to 16 names of copies whose VMs have to stand still for want of room |
+| `low` (12) | driver | (empty); answered `stand` (13): up to 60 VMs that have to stand still for want of room |
 
 - **open** checks the epoch against the highest the volume has seen for
   attaching (its own counter, beside the step counter, in the volume's
@@ -133,7 +133,8 @@ Messages are one datagram each, fixed fields, little-endian, as the pool's
   disk, and writes each clone's record and an empty file. `clone` comes with the VM
   standing still and does one `FICLONE` for each. An empty file is a clone that was never
   made: it isn't as long as its record, so nobody opens it. A clone is never made twice,
-  since the second would be of another moment.
+  since the second would be of another moment. A VM that is off has no claim's epoch to
+  give: its part says 0, and is refused `in use` if a volume is attached after all.
 - **low** is asked every second by a driver that runs a try's VMs.
 - **list** is what the driver's `opened()` and `open_vms()` read: what
   storage-local has recorded on this machine, never the observed entries in

@@ -14,6 +14,8 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use felixd_driver::actions::{ActionKey, Verdict};
+use nl_storage_local::Part as Clones;
+use nl_storage_local::attach::wire::{Open, Reason, Request};
 use nl_storage_local::attach::{Service, listen};
 use nl_storage_local::{Action, Key, Step, Store, VolumeId};
 use nl_vm_qemu::{Disk, Source, VmId, VmSpec};
@@ -455,4 +457,51 @@ async fn an_image_not_here_or_not_fetched_for_the_namespace_is_refused() {
         "{e:#}"
     );
     assert!(!fenced(&e));
+}
+
+/// A copy's messages as storage-local answers them. Whether this file system
+/// clones is no matter: what is asked before a clone is the same.
+#[tokio::test]
+async fn a_copys_part_goes_to_storage_local_and_a_refusal_comes_back() {
+    let dir = TempDir::new();
+    let run = running(
+        &dir,
+        &[("web-root", "web", 4 * MIB), ("other", "db", 4 * MIB)],
+        None,
+    );
+    let v = &run.volumes;
+    let web = VmId::new("web").unwrap();
+    assert_eq!(v.epoch(&web).await.unwrap(), 0);
+    let id = |id: &str| VolumeId::new(id).unwrap();
+    let mut part = Clones {
+        vm: id("web"),
+        epoch: 0,
+        owner: id("try-web"),
+        copy: id("try"),
+        ends: 900,
+        volumes: vec![(id("other"), id("t-0"))],
+    };
+    assert_eq!(v.ready(&part).await.unwrap(), Some(Reason::Owner));
+    part.volumes = vec![(id("web-root"), id("t-0"))];
+    match v.ready(&part).await.unwrap() {
+        None => assert!(matches!(
+            v.clone_ready(&part).await.unwrap(),
+            None | Some(Reason::NoClones)
+        )),
+        // A machine with a full disk.
+        no => assert_eq!(no, Some(Reason::Room)),
+    }
+    let open = v.ask(Request::Open(Open {
+        vm: id("web"),
+        volume: id("web-root"),
+        epoch: 7,
+        version: 3,
+        read_only: false,
+        direct: false,
+    }));
+    drop(open.await.unwrap());
+    assert_eq!(v.epoch(&web).await.unwrap(), 7);
+    part.volumes[0].1 = id("t-1");
+    assert_eq!(v.ready(&part).await.unwrap(), Some(Reason::InUse));
+    assert!(v.standing().await.unwrap().is_empty());
 }

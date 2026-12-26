@@ -51,7 +51,7 @@ fn main() -> ExitCode {
             }],
             nics: vec![Nic {
                 mac: Mac::new([0x52, 0x54, 0x00, 0x12, 0x34, 0x56]).map_err(|e| e.to_string())?,
-                vlan: 1,
+                vlan: Some(1),
             }],
             firmware,
             // Only that there is one matters here: guest_seed writes it.

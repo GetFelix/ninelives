@@ -21,7 +21,7 @@ use rustix::net::{
     sendmsg, socket_with,
 };
 
-use super::wire::{Entry, LayoutError, MAX_LIST, Open, Reason, Reply, Request};
+use super::wire::{Entry, LayoutError, MAX_LIST, MAX_STAND, Open, Reason, Reply, Request};
 use super::{Service, listen};
 use crate::{Action, Key, Step, Store, VolumeId};
 
@@ -233,7 +233,7 @@ fn messages_round_trip() {
         },
         Reply::Done,
         Reply::Stand(vec![]),
-        Reply::Stand((0..16).map(|n| id(&format!("try-{n}"))).collect()),
+        Reply::Stand((0..MAX_STAND).map(|n| id(&format!("{n:0>64}"))).collect()),
     ]
     .into_iter()
     .chain(

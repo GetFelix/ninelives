@@ -246,7 +246,12 @@ pub fn answer(store: &mut Store, request: &Request) -> (Reply, Option<OwnedFd>) 
         Request::List { after } => (list(store, after.as_ref()), None),
         Request::Ready(part) => (done(store.ready(part)), None),
         Request::Clone(part) => (done(store.clone_ready(part)), None),
-        Request::Low => (Reply::Stand(store.low().to_vec()), None),
+        Request::Low => (
+            store
+                .standing()
+                .map_or_else(|e| Reply::Refused(reason(&e)), Reply::Stand),
+            None,
+        ),
         Request::OpenImage {
             image, namespace, ..
         } => match store.images().open(namespace, image) {

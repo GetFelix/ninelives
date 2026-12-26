@@ -135,6 +135,27 @@ fn create_by_flags_is_the_description_admission_and_vm_placement_read() {
 }
 
 #[test]
+fn a_disk_on_a_storage_box() {
+    let body = created(&[
+        "create",
+        "db",
+        "--vcpus",
+        "1",
+        "--memory",
+        "512M",
+        "--disk",
+        "new:20GiB,storage=nas",
+        "--disk",
+        "new:200GiB,name=data,storage=san,lun=3",
+    ]);
+    assert_eq!(
+        body["disks"],
+        json!([{"size_gib": 20, "boot": true, "storage": {"name": "nas"}},
+            {"size_gib": 200, "name": "data", "storage": {"name": "san", "lun": 3}}])
+    );
+}
+
+#[test]
 fn a_disk_says_what_it_is_and_which_boots() {
     let body = created(&[
         "create",
@@ -388,6 +409,12 @@ fn what_nobody_would_take_is_refused_before_connecting() {
         create(&["--disk", "pg,image=lib/x"]),
         create(&["--disk", "new:1,boot", "--disk", "new:1,boot"]),
         create(&["--disk", "new:1,boot,boot"]),
+        create(&["--disk", "pg,storage=nas"]),
+        create(&["--disk", "new:1,lun=3"]),
+        create(&["--disk", "new:1,storage=san,lun=x"]),
+        create(&["--disk", "new:1,storage=NAS"]),
+        create(&["--disk", "new:1,storage=nas,storage=nas"]),
+        create(&["--disk", "new:1,storage=nas,image=lib/x"]),
         create(&["--disk", "new:1,size=2"]),
         create(&["--disk", "pg", "--image", "lib/x"]),
         create(&["--disk", "new:1,image=lib/y", "--image", "lib/x"]),

@@ -53,6 +53,7 @@ pub mod records;
 pub mod requests;
 pub mod resources;
 pub mod settings;
+pub mod storage;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod vms;

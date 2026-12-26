@@ -6,7 +6,8 @@ Status: design ([#586](https://github.com/GetFelix/ninelives/issues/586)), for
 for a box that is away; and in
 [`plugins/storage-box-driver/`](../../plugins/storage-box-driver/): the service on a machine.
 The requests are `vm-placement`'s ([vm-placement.md](vm-placement.md#a-volume-on-a-storage-box)).
-Not yet: fx, the password, the VM driver's part, and the service's place in the image.
+`fx storage`, and `--storage` on a volume or a new disk, are in [fx.md](fx.md#fx-volume-and-fx-network).
+Not yet: the password, the VM driver's part, and the service's place in the image.
 
 Many homes have a storage box, and many companies a SAN. A volume can live there instead
 of on one of our machines. Every machine that reaches the box can use it, so its VM isn't
@@ -134,7 +135,7 @@ A box can't tell an old holder from a new one, so two machines must never both w
 1. The protocols and the waiting disk. Built.
 2. The service: a volume made, grown and deleted by its entry, and offered to its VM. Built.
 3. `vm-placement` and admission: the requests, and where a VM may run. Built.
-4. fx, then the password from `nl-credentials`, then the place in the image.
+4. The password from `nl-credentials`, then the place in the image.
 5. Backups to a share (row 25), with the same NFS client.
 
 ## Open questions

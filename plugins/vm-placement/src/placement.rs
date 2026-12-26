@@ -285,6 +285,8 @@ pub enum Refusal {
     ImageNotReady(String),
     /// The image is a CD's, which no disk is filled from.
     ImageNotDisk(String),
+    /// The image is a disk's, which no CD drive takes.
+    ImageNotIso(String),
     /// The disk is smaller than the image that is to fill it.
     ImageLarger {
         image: String,
@@ -349,6 +351,7 @@ impl std::fmt::Display for Refusal {
             Self::NoImage(i) => write!(f, "no image {i}"),
             Self::ImageNotReady(i) => write!(f, "the image {i} isn't uploaded yet"),
             Self::ImageNotDisk(i) => write!(f, "the image {i} is a CD's and not a disk's"),
+            Self::ImageNotIso(i) => write!(f, "the image {i} is a disk's and not a CD's"),
             Self::ImageLarger { image, length } => write!(
                 f,
                 "the image {image} needs a disk of {} GiB",
@@ -402,6 +405,7 @@ impl Refusal {
             Self::NoImage(_) => "no_image",
             Self::ImageNotReady(_) => "image_not_ready",
             Self::ImageNotDisk(_) => "image_not_a_disk",
+            Self::ImageNotIso(_) => "image_not_an_iso",
             Self::ImageLarger { .. } => "image_larger",
             Self::Attached { .. } => "attached",
             Self::NotTheirs(_) => "not_theirs",
@@ -762,6 +766,10 @@ struct Vm {
     /// static one in cloud-init.
     #[serde(default)]
     leases: BTreeMap<u8, ([u8; 6], Ipv4Addr)>,
+    /// The ISO in each of its CD drives, by `ask.cds`' order: the image's id
+    /// and namespace, as found when it was asked for (vm-images.md, G3).
+    #[serde(default)]
+    cds: Vec<(String, String)>,
     /// How many restarts were asked for. Its entry says so once it is written
     /// with every disk there, so a restart after an attach takes the new disk.
     #[serde(default)]
@@ -1530,10 +1538,27 @@ impl Placement {
         Ok((disks, host))
     }
 
-    /// The image that is to fill a volume of `bytes`, with its id. It is named by
-    /// `namespace/name`, or by `namespace/id`.
-    fn fill(&self, image: Option<&str>, bytes: u64) -> Result<Option<(String, String)>, Refusal> {
-        let Some(name) = image else { return Ok(None) };
+    /// The ISO in each CD drive that `ask` names: its id and namespace. One
+    /// that isn't there, isn't uploaded or is a disk's is refused.
+    fn isos(&self, ask: &VmAsk) -> Result<Vec<(String, String)>, Refusal> {
+        ask.cds
+            .iter()
+            .map(|cd| {
+                let i = self.image_named(&cd.image)?;
+                if !i.ready {
+                    return Err(Refusal::ImageNotReady(cd.image.clone()));
+                }
+                if i.disk {
+                    return Err(Refusal::ImageNotIso(cd.image.clone()));
+                }
+                let ns = cd.image.split_once('/').map_or("", |(ns, _)| ns);
+                Ok((i.id.clone(), ns.to_owned()))
+            })
+            .collect()
+    }
+
+    /// The image `namespace/name`, or `namespace/id`.
+    fn image_named(&self, name: &str) -> Result<&Image, Refusal> {
         let by_id = || {
             let (ns, id) = name.split_once('/')?;
             let mut all = self.images.iter();
@@ -1543,7 +1568,14 @@ impl Placement {
             all.find(is).map(|(_, i)| i)
         };
         let found = self.images.get(name).or_else(by_id);
-        let i = found.ok_or_else(|| Refusal::NoImage(name.to_owned()))?;
+        found.ok_or_else(|| Refusal::NoImage(name.to_owned()))
+    }
+
+    /// The image that is to fill a volume of `bytes`, with its id. It is named by
+    /// `namespace/name`, or by `namespace/id`.
+    fn fill(&self, image: Option<&str>, bytes: u64) -> Result<Option<(String, String)>, Refusal> {
+        let Some(name) = image else { return Ok(None) };
+        let i = self.image_named(name)?;
         if !i.ready {
             return Err(Refusal::ImageNotReady(name.to_owned()));
         }
@@ -1629,10 +1661,11 @@ impl Placement {
         let checked = self
             .vlans(&ask, None)
             .and_then(|vlans| Ok((vlans, self.resolve(&name, &by, &ask, cause.offset)?)));
-        let (vlans, (disks, fixed)) = match checked {
-            Ok(c) => c,
-            Err(r) => return refused(cause, Of::Vm, name, r, Vec::new()),
-        };
+        let (vlans, (disks, fixed), cds) =
+            match checked.and_then(|(v, d)| Ok((v, d, self.isos(&ask)?))) {
+                Ok(c) => c,
+                Err(r) => return refused(cause, Of::Vm, name, r, Vec::new()),
+            };
         let need = ask.base().plus(self.added(&disks));
         let allowed = match self.with_copies(&disks) {
             Ok(a) => a,
@@ -1692,6 +1725,7 @@ impl Placement {
             stop: None,
             says: None,
             leases: BTreeMap::new(),
+            cds,
             restarts: 0,
             start: 0,
             ask,
@@ -1833,6 +1867,7 @@ impl Placement {
         let vm = self.vms.get(name).ok_or(Refusal::NoSuchVm)?;
         let vlans = self.vlans(&ask, vm.copy.as_ref().map(|c| c.name.as_str()))?;
         let (disks, fixed) = self.resolve(name, &vm.owner, &ask, cause.offset)?;
+        let cds = self.isos(&ask)?;
         if let Some(h) = fixed
             && h != vm.host
         {
@@ -1858,6 +1893,7 @@ impl Placement {
         let mut next = vm.clone();
         let had: BTreeSet<String> = vm.disks.iter().cloned().collect();
         next.ask = ask;
+        next.cds = cds;
         next.disks = disks.iter().map(|d| d.name().to_owned()).collect();
         let detached: Vec<String> = vm
             .disks
@@ -2853,51 +2889,65 @@ fn spec(
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let spec = VmSpec {
-        id,
-        vcpus: vm.ask.vcpus,
-        memory_mib: vm.ask.memory_mib,
-        disks: disks
-            .iter()
-            .zip(&vm.ask.disks)
-            .map(|((volume, id), d)| Disk {
-                bus: match d.bus {
-                    body::BusAsk::Virtio => Bus::Virtio,
-                    body::BusAsk::Scsi => Bus::Scsi,
-                    body::BusAsk::Sata => Bus::Sata,
-                },
-                source: Source::Volume(id.clone()),
-                serial: serial(d.serial.as_deref(), volume, id),
-                read_only: d.read_only,
-                boot: d.boot,
-            })
-            .collect(),
-        nics,
-        // A VM with BIOS keeps its variable store's volume all the same, so
-        // a reconfigure can turn it to UEFI and back; the entry names it
-        // only for UEFI.
-        firmware: match vm.ask.firmware {
-            body::FirmwareAsk::Uefi => Firmware::Uefi {
-                vars: vm.vars.clone(),
-            },
-            body::FirmwareAsk::Bios => Firmware::Bios,
-        },
-        cloud_init: vm.ask.cloud_init.as_ref().map(|c| CloudInit {
-            user: c.user.clone(),
-            ssh_keys: c.ssh_keys.clone(),
-            host_name: c.host_name.clone().unwrap_or_else(|| name.to_owned()),
-            instance: vm
-                .copy
-                .as_ref()
-                .and_then(|copy| VmId::new(&copy.instance).ok()),
-            networks: (0..vm.nics.len())
-                .map(|i| addressing.get(i).cloned().unwrap_or(Addressing::Dhcp))
+    let spec =
+        VmSpec {
+            id,
+            vcpus: vm.ask.vcpus,
+            memory_mib: vm.ask.memory_mib,
+            disks: disks
+                .iter()
+                .zip(&vm.ask.disks)
+                .map(|((volume, id), d)| Disk {
+                    bus: match d.bus {
+                        body::BusAsk::Virtio => Bus::Virtio,
+                        body::BusAsk::Scsi => Bus::Scsi,
+                        body::BusAsk::Sata => Bus::Sata,
+                    },
+                    source: Source::Volume(id.clone()),
+                    serial: serial(d.serial.as_deref(), volume, id),
+                    read_only: d.read_only,
+                    boot: d.boot,
+                })
+                // The CDs after the disks, `cd0` and `cd1` to the guest.
+                .chain(vm.cds.iter().zip(&vm.ask.cds).enumerate().map(
+                    |(i, ((id, namespace), cd))| Disk {
+                        bus: Bus::Cd,
+                        source: Source::Image {
+                            id: id.clone(),
+                            namespace: namespace.clone(),
+                        },
+                        serial: format!("cd{i}"),
+                        read_only: true,
+                        boot: cd.boot,
+                    },
+                ))
                 .collect(),
-        }),
-        // The create body's `app` (app-runner.md) comes with admission's
-        // checks of it (#504).
-        app: None,
-    };
+            nics,
+            // A VM with BIOS keeps its variable store's volume all the same, so
+            // a reconfigure can turn it to UEFI and back; the entry names it
+            // only for UEFI.
+            firmware: match vm.ask.firmware {
+                body::FirmwareAsk::Uefi => Firmware::Uefi {
+                    vars: vm.vars.clone(),
+                },
+                body::FirmwareAsk::Bios => Firmware::Bios,
+            },
+            cloud_init: vm.ask.cloud_init.as_ref().map(|c| CloudInit {
+                user: c.user.clone(),
+                ssh_keys: c.ssh_keys.clone(),
+                host_name: c.host_name.clone().unwrap_or_else(|| name.to_owned()),
+                instance: vm
+                    .copy
+                    .as_ref()
+                    .and_then(|copy| VmId::new(&copy.instance).ok()),
+                networks: (0..vm.nics.len())
+                    .map(|i| addressing.get(i).cloned().unwrap_or(Addressing::Dhcp))
+                    .collect(),
+            }),
+            // The create body's `app` (app-runner.md) comes with admission's
+            // checks of it (#504).
+            app: None,
+        };
     spec.check().map_err(|e| e.to_string())?;
     Ok(spec)
 }
@@ -2930,6 +2980,7 @@ fn vm_entry(
                 Bus::Virtio => None,
                 Bus::Scsi => Some("scsi"),
                 Bus::Sata => Some("sata"),
+                Bus::Cd => Some("cd"),
             };
             // Opened through storage-replicated's service on the machine, for
             // the VM's start alone (storage-replicated.md).

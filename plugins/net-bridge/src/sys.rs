@@ -65,3 +65,17 @@ pub(crate) fn enter_new_netns() -> io::Result<()> {
     unsafe { rustix::thread::unshare_unsafe(rustix::thread::UnshareFlags::NEWNET) }?;
     Ok(())
 }
+
+/// Every frame in the calling thread's network namespace, as it passes.
+#[cfg(test)]
+pub(crate) fn every_frame() -> io::Result<OwnedFd> {
+    use rustix::net::{AddressFamily, SocketFlags, SocketType, socket_with};
+    // ETH_P_ALL, big-endian.
+    let all = std::num::NonZeroU32::new(u32::from(3u16.to_be()));
+    Ok(socket_with(
+        AddressFamily::PACKET,
+        SocketType::RAW,
+        SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+        all.map(rustix::net::Protocol::from_raw),
+    )?)
+}

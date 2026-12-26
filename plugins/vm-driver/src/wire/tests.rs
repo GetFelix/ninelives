@@ -111,7 +111,7 @@ fn refused_vm_entries() {
     assert!(with(&|v| v["spec"]["vcpus"] = 0.into()).is_err());
     assert!(with(&|v| v["spec"]["nics"][0]["mac"] = "01:00:5e:00:00:01".into()).is_err());
     assert!(with(&|v| v["spec"]["nics"][0]["mac"] = "52:54:00:12:34".into()).is_err());
-    // Every NIC names its VLAN, from 1 to 4094.
+    // Every NIC names its network: a VLAN from 1 to 4094, or a tunnel.
     assert!(with(&|v| v["spec"]["nics"][0]["vlan"] = 0.into()).is_err());
     assert!(with(&|v| v["spec"]["nics"][1]["vlan"] = 4095.into()).is_err());
     assert!(

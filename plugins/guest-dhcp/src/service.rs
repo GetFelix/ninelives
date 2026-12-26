@@ -14,6 +14,7 @@ use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use nl_net_bridge::names::Network;
 use nl_net_bridge::taps::wire::{Reply, Request};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
@@ -136,7 +137,8 @@ impl Service {
         now: Instant,
     ) -> io::Result<()> {
         fcntl_setfl(&tap, fcntl_getfl(&tap)? | OFlags::NONBLOCK)?;
-        let mut responder = Responder::new(ip, responder_mac(vlan), lease_secs);
+        let mut responder = Responder::new(ip, responder_mac(vlan), lease_secs)
+            .with_mtu(Network::new(vlan).and_then(Network::mtu));
         let mut pending = BTreeSet::new();
         if let Some(old) = self.ports.remove(&vlan) {
             let leases = old.responder.leases().cloned().collect::<Vec<_>>();

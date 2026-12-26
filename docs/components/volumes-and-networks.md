@@ -231,8 +231,8 @@ bridge does in Proxmox. A cluster has at most one.
 
 - **One number names a network inside.** `vlan` in the network's record is `0` for the
   LAN, 1 to 4094 for a VLAN, and from 4096 up for a tunnel, where it is the VXLAN's
-  number too. The request to `nl-net-bridge` has two bytes for it already, so no message
-  between services changes. The bridge is `nlb<number>` as before, with `nlx<number>` as
+  number too. The request to `nl-net-bridge` has two bytes for it already, so that message
+  doesn't change. The bridge is `nlb<number>` as before, with `nlx<number>` as
   its way to the other machines in place of `nlu<number>`.
 - **WireGuard between the machines.** Each compute machine makes a key at boot, which never
   leaves it, and publishes the public half with its facts, under its own certificate. A
@@ -242,8 +242,11 @@ bridge does in Proxmox. A cluster has at most one.
   WireGuard device and from nowhere else. A probe showed why
   ([private-tunnel](../experiments/private-tunnel/README.md)): without it, anyone on the
   machines' network can write into every private network by using a machine's address.
-- **Frames are smaller**, 1390 bytes in place of 1500. vm-qemu tells the guest's network
-  card so (`host_mtu`), and the DHCP answer repeats it.
+- **Frames are smaller**, 1370 bytes in place of 1500. vm-qemu tells the guest's network
+  card so (`host_mtu`), and the DHCP answer repeats it. 0032 says 1390, which was
+  counted with IPv4 inside the tunnel. It has to be IPv6's link-local addresses, or
+  Linux sends some of the frames around WireGuard, unencrypted
+  ([net-bridge.md](net-bridge.md#the-tunnel)).
 - **The compute kernel has `VXLAN` and `WIREGUARD`.** kernel.md keeps both off elsewhere, since who
   holds `CAP_NET_ADMIN` could send traffic elsewhere with them. On a compute machine
   `nl-net-bridge` holds that already, with bridges and VLANs. Core machines stay without.

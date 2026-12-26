@@ -457,7 +457,8 @@ logs every command with your name.
 grant lets a person, by the principal fx login prints, or a role assigned to
 people ask admission for something: vm.create, vm.reconfigure, vm.start,
 vm.stop, vm.delete, vm.backup, volume.create, volume.grow, volume.delete,
-volume.attach, volume.force, volume.snapshot, volume.rollback, network.create,
+volume.attach, volume.force, volume.snapshot, volume.rollback, storage.add,
+storage.remove, storage.use, credential.use, network.create,
 network.change, network.delete, network.attach, network.lan, network.vlan,
 image.read, image.upload, image.delete, node.reboot, node.poweroff, node.forget,
 node.view, credential.set, credential.delete, credential.cluster,

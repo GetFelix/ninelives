@@ -244,6 +244,11 @@ impl Placement {
                         "a copy of a VM with a disk of two copies",
                     ));
                 }
+                if vol.rare.boxed.is_some() {
+                    return Err(Refusal::NotOffered(
+                        "a copy of a VM with a disk on a storage box",
+                    ));
+                }
                 let free = (i..)
                     .map(|n| body::default_name(new, n))
                     .find(|n| !taken.contains(n) && !self.vols.contains_key(n))
@@ -352,6 +357,7 @@ impl Placement {
                     volume: Some(new.clone()),
                     name: None,
                     image: None,
+                    storage: None,
                     serial: Some(serial(disk.serial.as_deref(), name, id)),
                     boot: disk.boot,
                     read_only: disk.read_only,
@@ -729,6 +735,7 @@ fn resolved((name, vol): &(String, Vol)) -> Resolved {
         id: vol.id.clone(),
         bytes: vol.bytes,
         image: vol.image.clone(),
+        boxed: None,
     }
 }
 

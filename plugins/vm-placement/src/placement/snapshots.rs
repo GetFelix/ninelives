@@ -450,6 +450,11 @@ impl Placement {
         if v.rare.two.is_some() {
             return Err(Refusal::NotOffered("a snapshot of a volume of two copies"));
         }
+        if v.rare.boxed.is_some() {
+            return Err(Refusal::NotOffered(
+                "a snapshot of a volume on a storage box",
+            ));
+        }
         let host = v.host.as_deref().filter(|_| v.filed());
         let host = host.ok_or_else(|| Refusal::NoDisk(name.to_owned()))?;
         if self.is_closed(host) {

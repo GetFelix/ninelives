@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::alloc::{
-    Cause, Input, Ipam, NetworkRefusal, NetworkRequest, NicAsk, Outcome, Record, Refusal,
+    Cause, Input, Ipam, MAX_NETWORKS, NetworkRefusal, NetworkRequest, NicAsk, Outcome, Record,
+    Refusal,
 };
 use crate::{Kind, Network, body};
 
@@ -421,6 +422,7 @@ impl NetworkRefusal {
             Self::LanVlan => "lan_vlan",
             Self::VlanTaken { .. } => "vlan_taken",
             Self::NoTunnel => "no_tunnel",
+            Self::Full => "too_many_networks",
             Self::NotCopied => "not_copied",
             Self::IsCopy => "is_copy",
             Self::Overlap { .. } => "overlap",
@@ -443,6 +445,7 @@ impl fmt::Display for NetworkRefusal {
             Self::LanVlan => f.write_str("a network of kind lan has no vlan"),
             Self::VlanTaken { network } => write!(f, "{network} has that VLAN"),
             Self::NoTunnel => f.write_str("no number for a tunnel is free"),
+            Self::Full => write!(f, "the cluster has {MAX_NETWORKS} networks already"),
             Self::NotCopied => f.write_str("only an app's own private network is copied"),
             Self::IsCopy => f.write_str("it is the network of an app's copy, which isn't changed"),
             Self::Overlap { network } => write!(f, "its range overlaps {network}'s"),

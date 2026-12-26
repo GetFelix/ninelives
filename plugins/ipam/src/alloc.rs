@@ -160,6 +160,8 @@ pub enum NetworkRefusal {
     VlanTaken { network: String },
     /// No number for a tunnel is free.
     NoTunnel,
+    /// There are [`MAX_NETWORKS`] already.
+    Full,
     /// A copy of the LAN, or of a network that is a copy's itself.
     NotCopied,
     /// A change of a copy's network. It is as it was made until it goes.
@@ -251,6 +253,10 @@ struct On {
 /// How many NICs that waited are tried again in one step. A workload's step has
 /// a limit, and one that runs out stops the controller for everybody.
 const BATCH: usize = 100;
+/// The most networks there can be. Each request looks at all of them, for the
+/// numbers and the ranges, and has to stay far within the fuel of one step: a
+/// step that runs out stops the controller for everybody.
+pub const MAX_NETWORKS: usize = 4096;
 
 /// The controller's state: networks, leases, quarantined addresses and the
 /// NICs still waiting for a lease.
@@ -415,6 +421,11 @@ impl Ipam {
         let (kind, ask) = match (ask, old) {
             (NetworkRequest::Create(..) | NetworkRequest::Copy { .. }, Some(_)) => {
                 return Err(NetworkRefusal::Exists);
+            }
+            (NetworkRequest::Create(..) | NetworkRequest::Copy { .. }, None)
+                if self.networks.len() >= MAX_NETWORKS =>
+            {
+                return Err(NetworkRefusal::Full);
             }
             (NetworkRequest::Copy { of, copy }, None) => return self.copied(of, copy).map(Some),
             (NetworkRequest::Change(_), Some(o)) if o.copy.is_some() => {

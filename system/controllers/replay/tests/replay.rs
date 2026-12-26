@@ -19,6 +19,7 @@ use std::sync::OnceLock;
 use felixd_core::guest_names::Given;
 use felixd_core::guest_settings::GuestSettings;
 use felixd_runtime::{Compiled, Emit, Input, Limits, LoadError, Runtime, Stepped, Workload};
+use nl_ipam::alloc::MAX_NETWORKS;
 use nl_ipam::controller::{Controller, DECISIONS, NotTaken, PLACEMENT, Read, Settings, To};
 use serde_json::{Value, json};
 
@@ -411,4 +412,54 @@ fn a_full_network_stays_far_below_the_limits() {
     assert_eq!(out.len(), 1, "{out:?}");
     let limit = Limits::default().fuel_per_call;
     assert!(most.0 < limit / 3, "{most:?} of {limit}");
+}
+
+/// As many networks as a cluster can have. Whoever may make networks would
+/// otherwise make them until a request can't be answered within the limit.
+#[test]
+fn no_more_networks_than_stay_within_the_limits() {
+    let mut workload = load_with(SET).unwrap();
+    let small = |n: u64| {
+        let (at, first) = (format!("10.{}.{}", n / 1024, n / 4 % 256), n % 4 * 64);
+        let host = |h: u64| format!("{at}.{}", first + h);
+        json!({"kind": "private", "subnet": format!("{at}.{first}/26"), "pool": [host(10), host(50)]})
+    };
+    let most = MAX_NETWORKS as u64;
+    for n in 0..most {
+        let out = run(
+            &mut workload,
+            n,
+            &asked(n, "create", &format!("n{n}"), small(n)),
+        )
+        .unwrap();
+        assert_eq!(out.len(), 2, "{out:?}");
+    }
+    let limit = Limits::default().fuel_per_call;
+    let fuel = workload.step_fuel();
+    assert!(fuel < limit / 3, "{fuel} of {limit}");
+    let out = run(
+        &mut workload,
+        most,
+        &asked(most, "create", "more", small(most)),
+    )
+    .unwrap();
+    assert!(
+        out.len() == 1 && out[0].2.contains("too_many_networks"),
+        "{out:?}"
+    );
+    // One that is there can still be changed, and one that goes makes room.
+    let mut body = small(most);
+    body.as_object_mut().unwrap().remove("kind");
+    for (n, record) in [
+        asked(most + 1, "change", "n0", body),
+        asked(most + 2, "delete", "n0", json!({})),
+        asked(most + 3, "create", "more", small(most)),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let out = run(&mut workload, most + 1 + n as u64, record).unwrap();
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert!(workload.step_fuel() < limit / 3);
+    }
 }

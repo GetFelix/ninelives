@@ -122,6 +122,8 @@ pub(crate) enum Command {
     BackupList(Box<crate::backup::List>),
     /// `fx storage list`: the storage boxes on record. It reads only.
     StorageList(Box<crate::storage::List>),
+    /// `fx machine labels <name>`: a machine's labels, read.
+    MachineLabels(Box<crate::machine::Show>),
     /// `fx undo --dry-run`: what putting a VM, a network or a volume back
     /// would do. It reads only.
     Undo(Box<crate::undo::Given>),
@@ -244,6 +246,9 @@ usage: fx why <path>@<offset> [--json] [settings]
              [--wait-secs <n>] [--json] [settings]
        fx backup schedule <vm> --off [--wait-secs <n>] [--json] [settings]
        fx backup list [<vm>] [--json] [settings]
+       fx machine label <machine> <label>[=on|=off|=]... [--wait-secs <n>]
+             [--json] [settings]
+       fx machine labels <machine> [--json] [settings]
        fx undo /vm/<name>|/net/<name>|/vol/<name> --to <time|request|last>
              --dry-run [--max-inputs <n>] [--json] [settings]
        fx image upload <file> --name <name> [--kind disk|iso] [--sha256 <hex>]
@@ -491,6 +496,13 @@ it is uploaded again. The storage's certificate is checked against the CAs
 this computer trusts, or the ones in --store-ca or FX_STORE_CA. delete takes
 the image out of the library and deletes its bytes; the disks made from it
 stay.
+machine label sets labels on a machine over those its image gives it, which
+vm-placement places VMs and volumes by: <label> or <label>=on gives it one,
+<label>=off takes one of its image's away, and <label>= takes back what was
+set, so the image's word counts again. A label not named stays as it is.
+What is on the machine already stays; a VM that asks for a label it no
+longer has can't be reconfigured there. machine labels prints its image's
+labels, those set, and the ones it is placed by.
 
 issuer asks the cluster's issuer, as an operator: list reads a registry
 table to its end, alerts the alerts after --after (the hash the last run
@@ -510,7 +522,7 @@ volume.attach, volume.force, volume.snapshot, volume.rollback, storage.add,
 storage.remove, storage.use, credential.use, network.create,
 network.change, network.delete, network.attach, network.lan, network.vlan,
 image.read, image.upload, image.delete, node.reboot, node.poweroff, node.forget,
-node.view, credential.set, credential.delete, credential.cluster,
+node.view, machine.labels, credential.set, credential.delete, credential.cluster,
 library.offer, app.start, app.stop, app.update,
 alert.set, alert.delete or workload.run,
 on the names <name-pattern> matches: web-1 is that one, web-.* each that
@@ -654,6 +666,7 @@ pub(crate) fn parse(
         Some("storage") => return crate::storage::parse(args.as_slice(), env),
         Some(of @ ("volume" | "network")) => return crate::typed::parse(of, args.as_slice(), env),
         Some("backup") => return crate::backup::parse(args.as_slice(), env),
+        Some("machine") => return crate::machine::parse(args.as_slice(), env),
         Some("vm") => {
             if args.as_slice().iter().any(|a| a == "-h" || a == "--help") {
                 return Ok(Command::Help);

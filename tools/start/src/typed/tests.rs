@@ -245,6 +245,10 @@ fn each_type_has_the_controller_that_carries_it_out() {
     assert_eq!(controller("ninelives:storage/add@1"), Some("vm-placement"));
     assert_eq!(controller("ninelives:network/delete@1"), Some("ipam"));
     assert_eq!(
+        controller("ninelives:machine/labels@1"),
+        Some("vm-placement")
+    );
+    assert_eq!(
         controller("ninelives:volume/use-copy@1"),
         Some("volume-copies")
     );

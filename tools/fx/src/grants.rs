@@ -103,6 +103,7 @@ pub(crate) const ACTIONS: &[Action] = &[
     action("credential.set", "credential", "credentials"),
     action("credential.delete", "credential", "credentials"),
     action("credential.cluster", "credential", "credentials"),
+    action("machine.labels", "machine", "machines"),
     action("library.offer", "library entry", "library entries"),
     action("app.start", "app", "apps"),
     action("app.stop", "app", "apps"),

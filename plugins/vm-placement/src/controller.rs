@@ -629,6 +629,10 @@ fn written(output: Output) -> Written {
         }
         Output::Storage { name, shown } => (To::Out, format!("storage/{name}"), record(shown)),
         Output::Ha { vm, ha } => (To::Out, format!("ha/{vm}"), ha.map(|h| h.write())),
+        Output::Labels { host, labels } => {
+            let value = labels.map(|l| l.write());
+            (To::Out, crate::placement::labels_key(&host), value)
+        }
     };
     Written { to, key, value }
 }
@@ -680,6 +684,10 @@ fn answer(a: &Answer) -> Vec<u8> {
             "made"
         }
         Outcome::Changed => "changed",
+        Outcome::Labelled { labels } => {
+            said.insert("labels".to_owned(), json!(labels));
+            "changed"
+        }
         Outcome::Copying { hosts } => {
             said.insert("hosts".to_owned(), json!(hosts));
             "copying"

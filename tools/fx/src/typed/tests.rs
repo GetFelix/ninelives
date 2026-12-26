@@ -1142,6 +1142,38 @@ fn a_machine_is_forgotten_only_with_the_word_that_it_is_off() {
 }
 
 #[test]
+fn a_machines_labels_are_set_and_what_it_is_placed_by_said() {
+    let ask = Ask::MachineLabels {
+        name: "core-2".to_owned(),
+        labels: [("gpu".to_owned(), Some(true)), ("ssd".to_owned(), None)].into(),
+    };
+    let said = json!({"format": 1, "machine": "core-2", "outcome": "changed",
+        "labels": ["gpu", "ssd"]});
+    let (done, sent) = send_with(said, &ask);
+    assert_eq!(done.code(), 0);
+    assert_eq!(
+        (&sent[1]["type"], &sent[1]["key"], &sent[1]["body"]),
+        (
+            &json!("ninelives:machine/labels@1"),
+            &json!("core-2"),
+            &json!({"labels": {"gpu": true, "ssd": null}})
+        )
+    );
+    assert!(
+        text(&done).ends_with(
+            "changed: what is placed from now on goes by gpu, ssd; what is there stays\n"
+        ),
+        "{}",
+        text(&done)
+    );
+    let refused = json!({"format": 1, "machine": "core-2", "outcome": "refused",
+        "word": "no_machine", "reason": "no such machine"});
+    let (done, _) = send_with(refused, &ask);
+    assert_eq!(done.code(), 1);
+    assert!(text(&done).contains("no_machine: no such machine"));
+}
+
+#[test]
 fn a_reconfigure_names_the_latest_grant_unless_given_one() {
     let changed = json!({"format": 1, "vm": "db", "outcome": "changed"});
     let size = Ask::Vm {

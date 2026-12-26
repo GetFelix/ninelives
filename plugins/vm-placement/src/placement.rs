@@ -2,6 +2,7 @@
 //! causes out. Nothing here reads a clock or the node it runs on, so a
 //! replay of the same inputs writes the same desired state.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 use std::net::Ipv4Addr;
@@ -72,6 +73,9 @@ pub enum Action {
     /// with.
     StorageAdd(Storage, String),
     StorageRemove,
+    /// Labels an operator sets on a machine, over its image's: `None` takes
+    /// back what was set.
+    Labels(BTreeMap<String, Option<bool>>),
 }
 
 /// What a request is about. Things of different kinds may have the same name.
@@ -94,7 +98,7 @@ impl Of {
     pub fn kind(kind: &str) -> Self {
         match kind {
             "ninelives:vm/copy@1" | "ninelives:vm/keep@1" => Self::Copy,
-            FORGET => Self::Machine,
+            FORGET | LABELS => Self::Machine,
             kind if let Some(of) = boxes::of(kind) => of,
             kind if kind.starts_with("ninelives:volume/") => Self::Volume,
             _ => Self::Vm,
@@ -103,7 +107,7 @@ impl Of {
 }
 
 /// The request types this controller acts on.
-pub const TYPES: [&str; 16] = [
+pub const TYPES: [&str; 17] = [
     "ninelives:vm/create@1",
     "ninelives:vm/reconfigure@1",
     "ninelives:vm/start@1",
@@ -122,7 +126,12 @@ pub const TYPES: [&str; 16] = [
     // itself.
     "ninelives:vm/copy@1",
     "ninelives:vm/keep@1",
+    LABELS,
 ];
+
+/// Labels an operator sets on a machine (vm-placement.md, "Labels an operator
+/// sets").
+pub const LABELS: &str = "ninelives:machine/labels@1";
 
 /// That a machine is gone for good (vm-placement.md, "A machine gone for good").
 /// The controller reads it beside the requests that stop a machine, which are
@@ -154,6 +163,7 @@ pub fn action(kind: &str, body: &serde_json::Value) -> Option<Result<Action, Bod
         "ninelives:vm/copy@1" => body::copy(body).map(Action::Copy),
         "ninelives:vm/keep@1" => body::empty(body).map(|_| Action::Keep),
         FORGET => body::empty(body).map(|_| Action::Forget),
+        LABELS => body::labels(body).map(|a| Action::Labels(a.labels)),
         _ => return None,
     })
 }
@@ -417,6 +427,8 @@ pub enum Refusal {
     NotWithCopies(String),
     /// No machine of that name, and nothing on one.
     NoMachine,
+    /// More labels would be set on the machine than it may have.
+    TooManyLabels,
     /// The machine was heard from lately, or is only about to stop: it may
     /// still run what it has.
     NotQuiet,
@@ -509,6 +521,11 @@ impl std::fmt::Display for Refusal {
             Self::OverQuota(over) => write!(f, "{over}"),
             Self::NotWithCopies(v) => write!(f, "no machine it can run on keeps a copy of {v}"),
             Self::NoMachine => f.write_str("no such machine"),
+            Self::TooManyLabels => write!(
+                f,
+                "a machine has at most {} labels set over its image's",
+                body::MAX_MACHINE_LABELS
+            ),
             Self::NotQuiet => f.write_str(
                 "it was heard from within five minutes, or is only about to stop, so it may still run what it has",
             ),
@@ -580,6 +597,7 @@ impl Refusal {
             Self::OverQuota(_) => "over_quota",
             Self::NotWithCopies(_) => "not_with_copies",
             Self::NoMachine => "no_machine",
+            Self::TooManyLabels => "too_many_labels",
             Self::NotQuiet => "not_quiet",
             Self::NoRoomOnNamed(..) => "no_room_on",
             Self::NamedDown(_) => "machine_down",
@@ -628,6 +646,10 @@ pub enum Outcome {
     /// A roll back is asked for, then done.
     Restoring,
     Restored,
+    /// A machine's labels are set: these are the ones it is placed by now.
+    Labelled {
+        labels: BTreeSet<String>,
+    },
     /// The machine is gone for good, and with it these VMs and volumes.
     Forgotten {
         vms: Vec<String>,
@@ -681,6 +703,50 @@ impl Whereabouts {
         }
         v.to_string().into_bytes()
     }
+}
+
+/// A machine's labels: its image's, those an operator set over them, and so
+/// the ones VMs and volumes are placed by (vm-placement.md, "Labels an operator
+/// sets").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MachineLabels {
+    /// What its vm-qemu driver says, from the machine's image.
+    pub image: BTreeSet<String>,
+    /// What an operator set: `true` when it carries the label, `false` when it
+    /// doesn't whatever the image says.
+    pub set: BTreeMap<String, bool>,
+}
+
+impl MachineLabels {
+    /// The labels it is placed by: the image's, with those set over them.
+    pub fn placed(&self) -> BTreeSet<String> {
+        overlay(&self.image, Some(&self.set))
+    }
+
+    /// The record's value.
+    pub fn write(&self) -> Vec<u8> {
+        json!({"format": 1, "image": self.image, "set": self.set, "labels": self.placed()})
+            .to_string()
+            .into_bytes()
+    }
+}
+
+/// `image` with the labels in `set` over it.
+fn overlay(image: &BTreeSet<String>, set: Option<&BTreeMap<String, bool>>) -> BTreeSet<String> {
+    let mut labels = image.clone();
+    for (label, carries) in set.into_iter().flatten() {
+        if *carries {
+            labels.insert(label.clone());
+        } else {
+            labels.remove(label);
+        }
+    }
+    labels
+}
+
+/// The key of a machine's labels in the output.
+pub fn labels_key(host: &str) -> String {
+    format!("labels/{host}")
 }
 
 /// The key of a VM's whereabouts in the output that other workloads read.
@@ -816,6 +882,12 @@ pub enum Output {
     Storage {
         name: String,
         shown: Option<serde_json::Value>,
+    },
+    /// A machine's labels, whenever its image's or those set change, or the
+    /// machine gone for good (`None`).
+    Labels {
+        host: String,
+        labels: Option<MachineLabels>,
     },
 }
 
@@ -1224,6 +1296,11 @@ pub struct Placement {
     starts: u64,
     /// The storage boxes on record, by name.
     boxes: BTreeMap<String, OnRecord>,
+    /// The labels an operator set on each machine, over its image's: `true`
+    /// when it carries one, `false` when it doesn't. Kept while the machine is
+    /// quiet, and gone with it for good.
+    // Never skipped: the snapshot is postcard.
+    labels: BTreeMap<String, BTreeMap<String, bool>>,
 }
 
 /// The `desired` key of a volume, a VM and a machine's list.
@@ -1395,7 +1472,12 @@ impl Placement {
             }
             Input::Machine { host, facts } => match facts {
                 Some(f) => {
-                    self.machines.insert(host, f);
+                    let image = f.labels.clone();
+                    let was = self.machines.insert(host.clone(), f);
+                    if was.is_none_or(|was| was.labels != image) {
+                        let labels = Some(self.labels_of(&host, image));
+                        step.out.push(Output::Labels { host, labels });
+                    }
                     self.late(&mut step);
                 }
                 None => {
@@ -1603,6 +1685,7 @@ impl Placement {
                 self.storage_add(&name, (by, cause.offset), (at, files), step)
             }
             Action::StorageRemove => self.storage_remove(&name, step),
+            Action::Labels(asked) => self.set_labels(&name, asked, step),
             _ if !self.vms.contains_key(&name) => Err(Refusal::NoSuchVm),
             _ if deleting => Err(Refusal::Deleting),
             _ if cloning => Err(Refusal::NotReady(name.clone())),
@@ -1672,6 +1755,12 @@ impl Placement {
         }
         self.machines.remove(host);
         self.free_boxed(host, step);
+        // Another machine that takes its name starts from its image's labels.
+        self.labels.remove(host);
+        step.out.push(Output::Labels {
+            host: host.to_owned(),
+            labels: None,
+        });
         // Every volume there goes with the VM it is attached to, or by itself.
         let mut alone = Vec::new();
         for name in &vols {
@@ -2056,7 +2145,70 @@ impl Placement {
         need: Need,
         labels: &BTreeSet<String>,
     ) -> (Option<String>, Vec<(String, pick::Reason)>) {
+        if machines.keys().any(|h| self.labels.contains_key(h)) {
+            let labelled: BTreeMap<String, Machine> = (machines.iter())
+                .map(|(h, m)| (h.clone(), self.labelled(h, m).into_owned()))
+                .collect();
+            return pick::choose(&labelled, &self.promised, need, labels, &self.clocks);
+        }
         pick::choose(machines, &self.promised, need, labels, &self.clocks)
+    }
+
+    /// The machine `host` as VMs and volumes are placed on it: with the
+    /// labels an operator set over its image's.
+    fn labelled<'a>(&self, host: &str, machine: &'a Machine) -> Cow<'a, Machine> {
+        match self.labels.get(host) {
+            None => Cow::Borrowed(machine),
+            Some(set) => {
+                let mut labelled = machine.clone();
+                labelled.labels = overlay(&machine.labels, Some(set));
+                Cow::Owned(labelled)
+            }
+        }
+    }
+
+    /// The labels of `host`, whose image gives it `image`.
+    fn labels_of(&self, host: &str, image: BTreeSet<String>) -> MachineLabels {
+        MachineLabels {
+            image,
+            set: self.labels.get(host).cloned().unwrap_or_default(),
+        }
+    }
+
+    /// Sets labels on the machine `host` over its image's: each `Some` one
+    /// as it says, each `None` one back to the image's word. What is placed
+    /// there already stays; the labels count for what is placed from now on.
+    fn set_labels(
+        &mut self,
+        host: &str,
+        asked: BTreeMap<String, Option<bool>>,
+        step: &mut Step,
+    ) -> Result<Outcome, Refusal> {
+        let image = (self.machines.get(host))
+            .map(|m| m.labels.clone())
+            .ok_or(Refusal::NoMachine)?;
+        let mut set = self.labels.get(host).cloned().unwrap_or_default();
+        for (label, carries) in asked {
+            match carries {
+                Some(carries) => set.insert(label, carries),
+                None => set.remove(&label),
+            };
+        }
+        if set.len() > body::MAX_MACHINE_LABELS {
+            return Err(Refusal::TooManyLabels);
+        }
+        if set.is_empty() {
+            self.labels.remove(host);
+        } else {
+            self.labels.insert(host.to_owned(), set);
+        }
+        let labels = self.labels_of(host, image);
+        let placed = labels.placed();
+        step.out.push(Output::Labels {
+            host: host.to_owned(),
+            labels: Some(labels),
+        });
+        Ok(Outcome::Labelled { labels: placed })
     }
 
     /// Whether the machine `host`, which a VM's volumes tie it to, can take
@@ -2077,7 +2229,7 @@ impl Placement {
             .get(host)
             .map(|p| p.need.minus(freed))
             .unwrap_or_default();
-        match pick::passed(machine, promised, need, labels) {
+        match pick::passed(&self.labelled(host, machine), promised, need, labels) {
             Some(reason) => Err(Refusal::NoRoomOn(host.to_owned(), reason)),
             None => Ok(()),
         }

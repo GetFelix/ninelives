@@ -12,10 +12,11 @@ use std::path::{Path, PathBuf};
 
 use super::{Cluster, Init, Tokens, connected};
 
-/// How long `felixd run` waits for a decision. A core machine's felixd finds
-/// the namespace on one of its restarts after `felixd init`, and the first
-/// request is there before it.
-const WAIT_SECS: u32 = 180;
+/// How long `felixd run` waits for a decision. A core machine's felixd has
+/// its token from before `felixd init`, and the rights that gave its role
+/// come with the token's next refresh, ten minutes later at most
+/// (formation.md). The first request is there before it.
+const WAIT_SECS: u32 = 900;
 
 /// A setting of a program's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

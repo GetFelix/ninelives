@@ -182,21 +182,9 @@ fn the_lowest_free_pool_address_and_the_lease_names_its_cause() {
     let mut l = Log::new();
     let out = l.vm(1, "web-1", Some(vec![ask(0, 1, None), ask(1, 2, None)]));
     assert_eq!(summary(&out), ["web-1/0 10.20.0.10", "web-1/1 10.20.0.11"]);
-    let Outcome::Leased {
-        prefix,
-        gateway,
-        dns,
-        cause,
-        mac: m,
-        ..
-    } = &out[0]
-    else {
+    let Outcome::Leased { cause, mac: m, .. } = &out[0] else {
         panic!()
     };
-    assert_eq!(
-        (*prefix, *gateway, dns.clone()),
-        (24, Some(ip("10.20.0.1")), vec![ip("10.20.0.2")])
-    );
     assert_eq!((*m, cause.offset), (mac(1), 2));
     // The same entry again changes nothing.
     assert!(
@@ -435,13 +423,9 @@ fn network_requests_write_the_entry_and_keep_vlans_and_shapes() {
     );
     let mut more = lab.clone();
     more.dns = vec![ip("10.30.0.2"), ip("10.30.0.5")];
-    // The NIC's lease says so too, with the same address.
-    let out = l.request(5, "lab", Some(more.clone()));
-    assert_eq!(summary(&out), ["network lab written", "web-1/0 10.30.0.10"]);
-    let Outcome::Leased { dns, cause, .. } = &out[1] else {
-        panic!()
-    };
-    assert_eq!((dns, cause.offset), (&more.dns, 6));
+    // The lease doesn't say what the network's servers are, so it stands.
+    let out = l.request(5, "lab", Some(more));
+    assert_eq!(summary(&out), ["network lab written"]);
     // Once the VM is gone, it can be deleted; deleting it again is refused.
     l.vm(6, "web-1", None);
     assert_eq!(summary(&l.request(7, "lab", None)), ["network lab deleted"]);
@@ -677,7 +661,6 @@ fn a_copy_has_its_originals_range_and_addresses_and_no_way_out() {
         of_copy("try-db", "try", vec![on("try-prod", 1, Some("10.20.0.10"))]),
     );
     assert_eq!(summary(&out), ["try-db/0 10.20.0.10"]);
-    assert!(matches!(&out[0], Outcome::Leased { gateway: None, .. }));
     // It is as it was made.
     let out = l.request(4, "try-prod", Some(prod()));
     assert_eq!(summary(&out), ["network try-prod refused IsCopy"]);
@@ -888,4 +871,145 @@ fn copies_change_nothing_for_the_others() {
         }
     }
     assert!(in_copies > 1_000 && kept_out > 1_000);
+}
+
+/// 400 cards that wait for one network get their leases a hundred at a time, in
+/// order, whatever the next records are about.
+#[test]
+fn many_that_wait_have_their_turn_at_the_next_records() {
+    let mut l = Log::new();
+    let vm = |n: usize| format!("vm{n:03}");
+    let card = |n: usize| NicAsk {
+        mac: [2, 0, 0, 0, (n >> 8) as u8, n as u8],
+        ..on("big", 0, None)
+    };
+    for n in 0..400 {
+        l.vm(1, &vm(n), Some(vec![card(n)]));
+    }
+    let big = Network {
+        vlan: 122,
+        subnet: ip("10.40.0.0"),
+        prefix: 16,
+        gateway: None,
+        dns: vec![],
+        pool: (ip("10.40.1.0"), ip("10.40.9.0")),
+        responder: ip("10.40.9.1"),
+        ..prod()
+    };
+    assert_eq!(l.request(2, "big", Some(big)).len(), 101);
+    // One that is gone meanwhile has no turn.
+    assert_eq!(l.vm(3, &vm(150), None).len(), 100);
+    assert_eq!(l.vm(4, "other", None).len(), 100);
+    let last = l.vm(5, "other", None);
+    assert_eq!(last.len(), 99);
+    assert_eq!(summary(&last)[98], "vm399/0 10.40.2.142");
+    assert!(l.vm(6, "other", None).is_empty());
+}
+
+/// A network that is full, with many cards that wait on it, and is changed again
+/// and again doesn't keep the cards of another from their turn.
+#[test]
+fn a_network_that_keeps_changing_holds_up_no_other() {
+    let mut l = Log::new();
+    let card = |network: &str, n: usize| NicAsk {
+        mac: [2, 0, 0, 0, (n >> 8) as u8, n as u8],
+        ..on(network, 0, None)
+    };
+    let small = |vlan, net: &str, last| Network {
+        vlan,
+        subnet: ip(&format!("{net}.0")),
+        prefix: 24,
+        gateway: None,
+        dns: vec![],
+        pool: (ip(&format!("{net}.10")), ip(&format!("{net}.{last}"))),
+        responder: ip(&format!("{net}.2")),
+        ..prod()
+    };
+    let mut a = small(130, "10.66.0", 10);
+    l.request(1, "a", Some(a.clone()));
+    for n in 0..300 {
+        l.vm(1, &format!("vm{n:03}"), Some(vec![card("a", n)]));
+    }
+    l.vm(1, "late", Some(vec![card("b", 400)]));
+    l.request(2, "a", Some(a.clone()));
+    let mut seen = l.request(2, "b", Some(small(131, "10.77.0", 20)));
+    for n in 0..3 {
+        a.dns = vec![ip("10.66.0.3"); n % 2];
+        let out = l.request(3, "a", Some(a.clone()));
+        assert!(matches!(out[0], Outcome::NetworkEntry { .. }));
+        seen.extend(out);
+    }
+    assert!(summary(&seen).contains(&"late/0 10.77.0.10".to_owned()));
+}
+
+/// Any history: a card with no address of its own gets the lowest of the pool
+/// that is neither leased nor in quarantine, and one that waits for room does
+/// so only while there is none.
+#[test]
+fn it_is_always_the_lowest_free_address() {
+    let mut seed = 0x517c_c1b7_2722_0a95u64;
+    let mut roll = |below: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % below
+    };
+    let (mut picked, mut full) = (0, 0);
+    for _ in 0..300 {
+        let mut l = Log::new();
+        let mut at = 0;
+        for _ in 0..120 {
+            at += roll(1_500_000);
+            let before = l.ipam.clone();
+            let out = match roll(10) {
+                0 => {
+                    let mut n = prod();
+                    n.pool = (
+                        Ipv4Addr::new(10, 20, 0, 8 + roll(4) as u8),
+                        Ipv4Addr::new(10, 20, 0, 14 + roll(4) as u8),
+                    );
+                    n.responder = ip("10.20.0.30");
+                    let mut body = asked(&n);
+                    body.pool.1 = Ipv4Addr::from(u32::from(n.pool.1) + 1);
+                    l.ask(at, "prod", NetworkRequest::Change(body))
+                }
+                1..=3 => l.vm(at, &format!("v{}", roll(12)), None),
+                _ => {
+                    let m = roll(200) as u8;
+                    let fixed = Ipv4Addr::new(10, 20, 0, 8 + roll(12) as u8).to_string();
+                    let fixed = (roll(4) == 0).then_some(fixed.as_str());
+                    let cards = vec![on("prod", m, fixed)];
+                    l.vm(at, &format!("v{}", roll(12)), Some(cards))
+                }
+            };
+            let n = l.ipam.networks["prod"].clone();
+            let free = |i: &Ipam, a: Ipv4Addr| {
+                !i.leases.values().any(|h| h.address == a)
+                    && !i.quarantined.contains_key(&(n.vlan, a))
+            };
+            for o in &out {
+                let Outcome::Leased { vm, address, .. } = o else {
+                    continue;
+                };
+                if l.ipam.leases[&(vm.clone(), 0)].asked.is_some() {
+                    continue;
+                }
+                picked += 1;
+                let lower = (u32::from(n.pool.0)..u32::from(*address)).map(Ipv4Addr::from);
+                for a in lower {
+                    assert!(!free(&l.ipam, a), "{a} is free, not {address}: {before:?}");
+                }
+            }
+            for w in l.ipam.waiting.values() {
+                if w.reason == Refusal::PoolFull {
+                    full += 1;
+                    let pool = (u32::from(n.pool.0)..=u32::from(n.pool.1)).map(Ipv4Addr::from);
+                    for a in pool {
+                        assert!(!free(&l.ipam, a), "{a} is free and somebody waits");
+                    }
+                }
+            }
+        }
+    }
+    assert!(picked > 5_000 && full > 500, "{picked} {full}");
 }

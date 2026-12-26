@@ -337,7 +337,8 @@ def main() -> int:
                   "licenses": licenses[n]}
                  for n in sorted(installed)]
     removed = remove_packages(root, keep)
-    prune_files(root, ic.for_arch(ic.load_for_target(ic.ROOT / "rootfs" / "prune.toml", target).get("prune", []), arch))
+    prune_files(root, ic.for_arch(ic.load_for_target(ic.ROOT / "rootfs" / "prune.toml", target).get("prune", [])
+                                  + ic.profile_prune(target), arch))
     write_file(root, "/etc/ld.so.conf", LD_SO_CONF)
     subprocess.run(["ldconfig", "-r", str(root)], check=True)
     for r in RESIDUE:

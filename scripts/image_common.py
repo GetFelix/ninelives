@@ -82,6 +82,7 @@ NETWORK_BINS = ("nl-network",)
 # init.toml of whichever installs one name the same path.
 PROGRAMS = {
     "nl-credentials": "system/credentials-service",
+    "nl-links": "system/links",
     "nl-net-bridge": "plugins/net-bridge",
     "nl-guest-dhcp": "plugins/guest-dhcp",
     "nl-vm-driver": "plugins/vm-driver",
@@ -90,7 +91,7 @@ PROGRAMS = {
 }
 # What a joined machine runs in every profile, and nothing else does: the
 # production variant's (images/production/), since only that one joins.
-PRODUCTION_PROGRAMS = ("nl-credentials",)
+PRODUCTION_PROGRAMS = ("nl-credentials", "nl-links")
 # The issuer's seccomp program: allow-all until nl-issuer has a profile of
 # its own in images/seccomp/ (#272). Its user, Landlock and its empty
 # capability set are what hold it until then.

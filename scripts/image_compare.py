@@ -11,7 +11,7 @@ files cannot match. The two builds match only if both files are identical and
 every line in each is true of the files next to it, so a stale or edited
 SHA256SUMS cannot pass. The kernel, init, issuer and join directories are
 the kernel job's and the init job's artifacts of each build (the init job
-also builds nl-issuer, nl-people, nl-join, nl-tpm, nl-renew, nl-form, nl-network and nl-credentials); their files are
+also builds nl-issuer, nl-people, nl-join, nl-tpm, nl-renew, nl-form, nl-network, nl-credentials and nl-links); their files are
 compared by hash too.
 On a mismatch this writes a summary and the per-partition hashes of any
 differing disk, runs diffoscope on every output that differs, and exits 1. A

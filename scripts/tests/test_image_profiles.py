@@ -95,23 +95,25 @@ class Profiles(unittest.TestCase):
         base = {e["path"] for e in ic.load_toml(ic.IMAGES / "executables.toml")["executable"]}
         self.assertFalse({f"{ic.JOIN_DIR}/{n}" for n in ic.PROGRAMS} & base)
 
-    def test_every_profiles_production_image_has_the_credential_service(self):
-        path = f"{ic.JOIN_DIR}/nl-credentials"
+    def test_every_profiles_production_image_has_what_a_joined_machine_runs(self):
+        own = list(ic.PRODUCTION_PROGRAMS)
+        self.assertEqual(own, ["nl-credentials", "nl-links"])
+        paths = [f"{ic.JOIN_DIR}/{name}" for name in own]
         for profile in (ic.BASE_PROFILE, ic.load_profile("compute")):
             for variant in ic.VARIANTS:
-                has = variant == "production"
+                has = own if variant == "production" else []
                 programs = ic.variant_programs(variant, profile)
-                self.assertEqual("nl-credentials" in programs, has, variant)
-                self.assertEqual(programs[has:], profile["programs"], variant)
+                self.assertEqual(list(programs), has + list(profile["programs"]), variant)
                 for arch in profile["arch"]:
                     target = ic.load_toml(ic.target_path(arch))
-                    listed = [e for e in ic.for_arch(ic.variant_executables(variant, target, profile=profile), arch)
-                              if e["path"] == path]
-                    self.assertEqual(len(listed), has, (variant, arch))
-        # No profile installs it by itself, which would put it in there twice.
-        (self.dir / "p.toml").write_text('profile = "p"\nprograms = ["nl-credentials"]\n')
-        with self.assertRaises(ValueError):
-            ic.load_profile("p", self.dir)
+                    listed = [e["path"] for e in ic.for_arch(ic.variant_executables(variant, target, profile=profile), arch)
+                              if e["path"] in paths]
+                    self.assertEqual(listed, paths if has else [], (variant, arch))
+        # No profile installs one by itself, which would put it in there twice.
+        for name in own:
+            (self.dir / "p.toml").write_text(f'profile = "p"\nprograms = ["{name}"]\n')
+            with self.assertRaises(ValueError):
+                ic.load_profile("p", self.dir)
 
     def test_nl_profile_picks_it(self):
         old = os.environ.get("NL_PROFILE")

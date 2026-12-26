@@ -163,6 +163,23 @@ connect = ["tcp/7443", "tcp/8443"]
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
 
+[[service]]
+name = "renew-links"
+roles = ["storage"]
+phase = 3
+kind = "long-running"
+renews = "links"
+on_launcher_loss = "reboot"
+exec = ["/usr/lib/ninelives/nl-renew", "links", "--data", "/var/lib/ninelives"]
+uid = 1109
+gid = 1109
+join_env = ["FELIX_AUTH_TENANT", "FELIX_CONTROLPLANE_URL", "NINELIVES_ATTESTED", "NINELIVES_ISSUERS", "NINELIVES_ISSUER_NAME"]
+seccomp = "/usr/lib/ninelives/seccomp/renew.bpf"
+landlock = { read = ["/var/lib/ninelives/trust"], execute = ["/usr"], write = ["/var/lib/ninelives/credentials/links"] }
+connect = ["tcp/7443", "tcp/8443"]
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
+
 # The control plane (formation.md, "What a core machine is given" and "The
 # cluster tenant"). Raft peers authenticate by mutual TLS with the Raft
 # certificate, which names the member (felix#2802), so there is no peer
@@ -376,3 +393,25 @@ connect = ["udp/5000", "tcp/8443"]
 stop_timeout_s = 10
 rlimits = { nofile = 4096 }
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "32M", memory_max = "256M", io_weight = 100, pids_max = 64 }
+
+# What signs links to the bucket (vm-images.md, "Signed links"; #328): on every
+# storage machine, for people who upload an image and for machines that read one.
+# It asks the core machines for the bucket's key and the images key with its
+# client certificate and has them in memory only. It never connects to the
+# bucket. Each request is answered by every storage machine's.
+[[service]]
+name = "links"
+roles = ["storage"]
+phase = 5
+kind = "long-running"
+exec = ["/usr/lib/ninelives/nl-links", "--trust", "/var/lib/ninelives/trust"]
+uid = 1109
+gid = 1109
+env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CA_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_AUTH_TOKEN_FILE = "/var/lib/ninelives/credentials/links/token.jwt", FELIX_CLIENT_CERT_FILE = "/var/lib/ninelives/credentials/links/client.pem", FELIX_CLIENT_KEY_FILE = "/var/lib/ninelives/credentials/links/client.key" }
+join_env = ["FELIXD_NODE_ID", "FELIX_AUTH_TENANT", "FELIX_BROKERS", "FELIX_SERVER_NAME", "NINELIVES_INCARNATION"]
+seccomp = "/usr/lib/ninelives/seccomp/links.bpf"
+landlock = { read = ["/etc/ld.so.cache", "/var/lib/ninelives/credentials/links", "/var/lib/ninelives/trust"] }
+connect = ["udp/5000"]
+stop_timeout_s = 5
+rlimits = { nofile = 4096 }
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "128M", io_weight = 100, pids_max = 64 }

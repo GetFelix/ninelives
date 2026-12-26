@@ -1165,7 +1165,7 @@ class Unprovisioned(unittest.TestCase):
         self.assertEqual(bi.AFTER_JOIN, {"nl-tpm", "renew-controlplane", "renew-broker", "renew-felixd",
                                          "renew-felixd-system", "control-plane", "form", "broker",
                                          "broker-storage", "felixd", "felixd-system", "renew-credentials",
-                                         "credentials"})
+                                         "credentials", "renew-links", "links"})
         for name in sorted(bi.AFTER_JOIN):
             log = "\n".join([HEALTHY, DROP, READY, JOIN_REFUSED, rec("degraded", service=name, state="starting")])
             self.assertFalse(bi.unprovisioned(log), name)

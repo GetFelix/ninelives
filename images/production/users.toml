@@ -94,6 +94,20 @@ requirement = "S24: the credential service, and its renewal helper, under a uid 
 name = "credentials"
 gid = 1108
 
+# What signs links to the bucket (vm-images.md): it holds the bucket's key and
+# the images key in memory, so nothing else runs as it but its renewal helper.
+[[user]]
+name = "links"
+uid = 1109
+gid = 1109
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "S24: nl-links, and its renewal helper, under a uid of their own (#328)"
+
+[[group]]
+name = "links"
+gid = 1109
+
 # nl-tpm (attested-join.md, "Who opens the TPM"), the only process that
 # opens the TPM after the join.
 [[user]]

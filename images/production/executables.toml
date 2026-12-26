@@ -18,3 +18,19 @@ origin = "ninelives-credentials-service (this commit)"
 arches = ["aarch64"]
 requirement = "S1, S4"
 needed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6"]
+
+# What signs links to the bucket (vm-images.md), on storage machines. It holds
+# the bucket's key, so its libraries are pinned too.
+[[executable]]
+path = "/usr/lib/ninelives/nl-links"
+origin = "nl-links (this commit)"
+arches = ["x86_64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6", "{ld_so}"]
+
+[[executable]]
+path = "/usr/lib/ninelives/nl-links"
+origin = "nl-links (this commit)"
+arches = ["aarch64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6"]

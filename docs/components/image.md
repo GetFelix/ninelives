@@ -495,9 +495,9 @@ servers (`images/symlinks.toml`). A change under
 `join/` runs the x86_64 image jobs, as one under `init/` does.
 
 Two kinds of program are not in every image (`image_common.PROGRAMS`). The
-production variant of every profile installs `nl-credentials`
-(`PRODUCTION_PROGRAMS`; [credentials.md](credentials.md)), which only a
-joined machine runs. A profile may install plugins' programs, which it lists
+production variant of every profile installs `nl-credentials` and `nl-links`
+(`PRODUCTION_PROGRAMS`; [credentials.md](credentials.md), [vm-images.md](vm-images.md)),
+which only a joined machine runs. A profile may install plugins' programs, which it lists
 as `programs` in `images/profiles/<name>.toml`: the compute profile's
 `nl-net-bridge`, `nl-guest-dhcp`, `nl-vm-driver`, `nl-storage-local` and `nl-tunnel`.
 `prepare --plugins` and `build --plugins [NAME...]` build them with the same
@@ -507,7 +507,7 @@ issuer's reason: each has path dependencies outside its workspace. Those locks t
 which a directory of `.crate` files cannot hold, so `prepare --plugins` has
 the pinned cargo, once installed from the checked archives, lay their crates
 out (`init_toolchain.py vendor`, `cargo vendor --locked`). Before it runs,
-every package of the six locks must be a crates.io one with a checksum,
+every package of the seven locks must be a crates.io one with a checksum,
 which cargo checks each download against, or come from a git source
 `images/tools.toml` pins (`[[plugins.git]]`, a repository and a full commit
 id, which git checks every object against); the config cargo prints must
@@ -516,10 +516,10 @@ offline, with the vendored crates' paths remapped for rustc and for the C
 that aws-lc's build script compiles (`-ffile-prefix-map`). The image
 installs each in `/usr/lib/ninelives`, with its libraries pinned in the
 profile's `executables.toml` or `images/production/`'s, its hash and crate in
-the inventory (`programs`) and an SBOM entry. CI builds `nl-credentials` in the
+the inventory (`programs`) and an SBOM entry. CI builds the production image's in the
 init's jobs, for the join's artifact, and the others in `programs-compute` for
 `image-compute`. A change to one of their locks or toolchain files runs the
-image's jobs or the compute ones. `image-compare` holds `nl-credentials` to the
+image's jobs or the compute ones. `image-compare` holds the production image's to the
 same bytes. The image build B does not build a profile, so it does not hold the
 others to them yet.
 

@@ -22,6 +22,13 @@ moment is shared by every page: live by default, or a past moment picked on
 Cluster's timeline or in Why, with `[` and `]` stepping 30 seconds and `L`
 returning to live.
 
+This is the whole design, and the sample cluster in the web build shows most of
+it. The desktop app on a real cluster has less so far: no past moments but Why,
+no `type:`, `state:` or `tag:` terms in the search, no grouping by tag, no column
+chooser and no sign-in or sign-out. The [guide](../mission-control-guide.md) says
+what it does there, and [its README](../../tools/mission-control/README.md) says it
+page by page.
+
 It is built for teams as well as for one person: people sign in with their
 company's identity provider, see the tenants and the parts of the cluster
 their Felix roles reach, act on many things at once, and export what happened

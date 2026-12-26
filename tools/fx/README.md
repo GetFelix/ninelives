@@ -109,8 +109,8 @@ would read stream `readings`; without it the app gets a new stream, which
 `start` prints, since records go there. An operator has to grant whoever sends
 them publish on it. `start` first checks that the cluster can run the entry,
 says everything that is missing at once, and writes nothing if anything is.
-Four entries have a published module: threshold alert, rolling summary, latest
-value, and filter and route. `start` refuses the other four for now.
+`start` refuses an entry whose module is not published. All nine that fx has
+are.
 `--entry` reads an entry from a file, and `--module` uploads its module from
 one.
 

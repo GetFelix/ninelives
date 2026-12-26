@@ -256,15 +256,23 @@ pub struct HaOut {
     pub vcpus: u32,
     pub memory_mib: u64,
     pub disks: Vec<String>,
+    /// It names its machine and runs on no other.
+    pub stays: bool,
 }
+
+/// The grace of a VM that names its machine: a hundred years without the
+/// machine before vm-ha would start it on another.
+const STAYS_S: u64 = 100 * 365 * 86_400;
 
 impl HaOut {
     /// The record's value.
     pub fn write(&self) -> Vec<u8> {
-        json!({"format": 1, "machine": self.machine, "start": self.start,
-            "vcpus": self.vcpus, "memory_mib": self.memory_mib, "disks": self.disks})
-        .to_string()
-        .into_bytes()
+        let mut value = json!({"format": 1, "machine": self.machine, "start": self.start,
+            "vcpus": self.vcpus, "memory_mib": self.memory_mib, "disks": self.disks});
+        if let (true, Some(map)) = (self.stays, value.as_object_mut()) {
+            map.insert("grace_s".to_owned(), STAYS_S.into());
+        }
+        value.to_string().into_bytes()
     }
 }
 
@@ -310,6 +318,8 @@ pub enum Refusal {
     ImageNotReady(String),
     /// The image is a CD's, which no disk is filled from.
     ImageNotDisk(String),
+    /// The image is a disk's, which no CD drive takes.
+    ImageNotIso(String),
     /// The disk is smaller than the image that is to fill it.
     ImageLarger {
         image: String,
@@ -370,6 +380,15 @@ pub enum Refusal {
     },
     /// No machine that is up runs the service for storage boxes.
     NoStorageService,
+    /// The machine the VM names can't take it, and why.
+    NoRoomOnNamed(String, Reason),
+    /// The machine the VM names has no facts, or is about to stop.
+    NamedDown(String),
+    /// Its volumes are on one machine and it names another.
+    NotNamed(String, String),
+    /// A reconfigure names another machine than the one the VM runs on, and
+    /// nothing moves a VM.
+    Moves(String),
 }
 
 impl std::fmt::Display for Refusal {
@@ -389,6 +408,7 @@ impl std::fmt::Display for Refusal {
             Self::NoImage(i) => write!(f, "no image {i}"),
             Self::ImageNotReady(i) => write!(f, "the image {i} isn't uploaded yet"),
             Self::ImageNotDisk(i) => write!(f, "the image {i} is a CD's and not a disk's"),
+            Self::ImageNotIso(i) => write!(f, "the image {i} is a disk's and not a CD's"),
             Self::ImageLarger { image, length } => write!(
                 f,
                 "the image {image} needs a disk of {} GiB",
@@ -430,6 +450,14 @@ impl std::fmt::Display for Refusal {
             Self::NoStorageService => {
                 f.write_str("no machine that is up runs the service for storage boxes")
             }
+            Self::NoRoomOnNamed(host, r) => write!(f, "it names {host}, which {r}"),
+            Self::NamedDown(host) => {
+                write!(f, "it names {host}, which is off or about to stop")
+            }
+            Self::NotNamed(at, named) => {
+                write!(f, "its volumes are on {at}, and it names {named}")
+            }
+            Self::Moves(host) => write!(f, "it runs on {host}, and nothing moves a VM yet"),
         }
     }
 }
@@ -452,6 +480,7 @@ impl Refusal {
             Self::NoImage(_) => "no_image",
             Self::ImageNotReady(_) => "image_not_ready",
             Self::ImageNotDisk(_) => "image_not_a_disk",
+            Self::ImageNotIso(_) => "image_not_an_iso",
             Self::ImageLarger { .. } => "image_larger",
             Self::Attached { .. } => "attached",
             Self::NotTheirs(_) => "not_theirs",
@@ -477,6 +506,10 @@ impl Refusal {
             Self::Lun(_) => "lun",
             Self::LunTaken { .. } => "lun_taken",
             Self::NoStorageService => "no_storage_service",
+            Self::NoRoomOnNamed(..) => "no_room_on",
+            Self::NamedDown(_) => "machine_down",
+            Self::NotNamed(..) => "not_named",
+            Self::Moves(_) => "moves",
         }
     }
 }
@@ -843,6 +876,10 @@ struct Vm {
     /// static one in cloud-init.
     #[serde(default)]
     leases: BTreeMap<u8, ([u8; 6], Ipv4Addr)>,
+    /// The ISO in each of its CD drives, by `ask.cds`' order: the image's id
+    /// and namespace, as found when it was asked for (vm-images.md, G3).
+    #[serde(default)]
+    cds: Vec<(String, String)>,
     /// How many restarts were asked for. Its entry says so once it is written
     /// with every disk there, so a restart after an attach takes the new disk.
     #[serde(default)]
@@ -1632,10 +1669,27 @@ impl Placement {
         Ok((disks, host))
     }
 
-    /// The image that is to fill a volume of `bytes`, with its id. It is named by
-    /// `namespace/name`, or by `namespace/id`.
-    fn fill(&self, image: Option<&str>, bytes: u64) -> Result<Option<(String, String)>, Refusal> {
-        let Some(name) = image else { return Ok(None) };
+    /// The ISO in each CD drive that `ask` names: its id and namespace. One
+    /// that isn't there, isn't uploaded or is a disk's is refused.
+    fn isos(&self, ask: &VmAsk) -> Result<Vec<(String, String)>, Refusal> {
+        ask.cds
+            .iter()
+            .map(|cd| {
+                let i = self.image_named(&cd.image)?;
+                if !i.ready {
+                    return Err(Refusal::ImageNotReady(cd.image.clone()));
+                }
+                if i.disk {
+                    return Err(Refusal::ImageNotIso(cd.image.clone()));
+                }
+                let ns = cd.image.split_once('/').map_or("", |(ns, _)| ns);
+                Ok((i.id.clone(), ns.to_owned()))
+            })
+            .collect()
+    }
+
+    /// The image `namespace/name`, or `namespace/id`.
+    fn image_named(&self, name: &str) -> Result<&Image, Refusal> {
         let by_id = || {
             let (ns, id) = name.split_once('/')?;
             let mut all = self.images.iter();
@@ -1645,7 +1699,14 @@ impl Placement {
             all.find(is).map(|(_, i)| i)
         };
         let found = self.images.get(name).or_else(by_id);
-        let i = found.ok_or_else(|| Refusal::NoImage(name.to_owned()))?;
+        found.ok_or_else(|| Refusal::NoImage(name.to_owned()))
+    }
+
+    /// The image that is to fill a volume of `bytes`, with its id. It is named by
+    /// `namespace/name`, or by `namespace/id`.
+    fn fill(&self, image: Option<&str>, bytes: u64) -> Result<Option<(String, String)>, Refusal> {
+        let Some(name) = image else { return Ok(None) };
+        let i = self.image_named(name)?;
         if !i.ready {
             return Err(Refusal::ImageNotReady(name.to_owned()));
         }
@@ -1685,6 +1746,106 @@ impl Placement {
         self.machines
             .get(host)
             .is_some_and(|m| m.closed(&self.clocks).is_some())
+    }
+
+    /// The machine for a new VM of `owner`'s that needs `need`: the one its
+    /// volumes are on (`fixed`), the one it names, or the best of the others,
+    /// none of which may run another VM of its `spread`. A disk of two copies
+    /// leaves only the machines that have one, and a disk on a storage box those
+    /// that run its service.
+    #[allow(clippy::type_complexity)]
+    fn place(
+        &self,
+        fixed: Option<String>,
+        need: Need,
+        owner: &str,
+        ask: &VmAsk,
+        disks: &[Resolved],
+    ) -> Result<(String, Vec<(String, Reason)>), (Refusal, Vec<(String, Reason)>)> {
+        let none = |r: Refusal| (r, Vec::new());
+        let allowed = self.with_copies(disks).map_err(none)?;
+        let spread = self.spread_on(owner, ask.spread.as_deref(), None);
+        let spread_reason = || Reason::Spread(ask.spread.clone().unwrap_or_default());
+        let boxed = self.any_boxed(disks);
+        let serves = |h: &str| {
+            if boxed { self.runs_boxes(h) } else { Ok(()) }
+        };
+        let named = match (fixed, &ask.machine) {
+            (Some(host), Some(named)) if host != *named => {
+                return Err(none(Refusal::NotNamed(host, named.clone())));
+            }
+            (Some(host), _) if self.is_closed(&host) => {
+                return Err(none(Refusal::MachineDown(host)));
+            }
+            (None, Some(named)) if !self.machines.contains_key(named) || self.is_closed(named) => {
+                return Err(none(Refusal::NamedDown(named.clone())));
+            }
+            (Some(host), _) => Some(host),
+            (None, named) => named.clone(),
+        };
+        if let Some(host) = named {
+            if allowed.as_ref().is_some_and(|a| !a.contains(&host)) {
+                return Err(none(Refusal::NotWithCopies(self.lacking(disks, &host))));
+            }
+            let fits = self.fits_on(&host, Need::default(), need, &ask.on);
+            let fits = fits.and_then(|()| match spread.contains(&host) {
+                true => Err(Refusal::NoRoomOn(host.clone(), spread_reason())),
+                false => serves(&host).map_err(|why| Refusal::NoRoomOn(host.clone(), why)),
+            });
+            return match fits {
+                Ok(()) => Ok((host, Vec::new())),
+                Err(Refusal::NoRoomOn(h, r)) if ask.machine.is_some() => {
+                    Err(none(Refusal::NoRoomOnNamed(h, r)))
+                }
+                Err(r) => Err(none(r)),
+            };
+        }
+        let may = |h: &String| allowed.as_ref().is_none_or(|a| a.contains(h));
+        let (host, mut passed) = if spread.is_empty() && allowed.is_none() && !boxed {
+            self.choose(&self.machines, need, &ask.on)
+        } else {
+            let others: BTreeMap<String, Machine> = (self.machines.iter())
+                .filter(|(h, _)| may(h) && !spread.contains(*h) && serves(h).is_ok())
+                .map(|(h, m)| (h.clone(), m.clone()))
+                .collect();
+            self.choose(&others, need, &ask.on)
+        };
+        // Listed by name, as `choose` lists the rest.
+        for h in self.machines.keys().filter(|h| may(h)) {
+            if spread.contains(h) {
+                passed.push((h.clone(), spread_reason()));
+            } else if let Err(why) = serves(h) {
+                passed.push((h.clone(), why));
+            }
+        }
+        passed.sort_by(|a, b| a.0.cmp(&b.0));
+        match host {
+            Some(host) => Ok((host, passed)),
+            None => Err((Refusal::NoRoom, passed)),
+        }
+    }
+
+    /// The machines that run a VM of `owner`'s with this `spread`, besides
+    /// `except`. A copy's VMs don't count: they run beside their originals.
+    fn spread_on(
+        &self,
+        owner: &str,
+        spread: Option<&str>,
+        except: Option<&str>,
+    ) -> BTreeSet<String> {
+        let Some(spread) = spread else {
+            return BTreeSet::new();
+        };
+        (self.vms.iter())
+            .filter(|(name, vm)| {
+                Some(name.as_str()) != except
+                    && vm.owner == owner
+                    && vm.copy.is_none()
+                    && !matches!(vm.phase, Phase::Deleting { .. })
+                    && vm.ask.spread.as_deref() == Some(spread)
+            })
+            .map(|(_, vm)| vm.host.clone())
+            .collect()
     }
 
     fn choose(
@@ -1731,65 +1892,15 @@ impl Placement {
         let checked = self
             .vlans(&ask, None)
             .and_then(|vlans| Ok((vlans, self.resolve(&name, &by, &ask, cause.offset)?)));
-        let (vlans, (disks, fixed)) = match checked {
-            Ok(c) => c,
-            Err(r) => return refused(cause, Of::Vm, name, r, Vec::new()),
-        };
-        let need = ask.base().plus(self.added(&disks));
-        let allowed = match self.with_copies(&disks) {
-            Ok(a) => a,
-            Err(r) => return refused(cause, Of::Vm, name, r, Vec::new()),
-        };
-        let boxed = self.any_boxed(&disks);
-        let (host, passed) = match fixed {
-            Some(host) if self.is_closed(&host) => {
-                let down = Refusal::MachineDown(host);
-                return refused(cause, Of::Vm, name, down, Vec::new());
-            }
-            Some(host) if allowed.as_ref().is_some_and(|a| !a.contains(&host)) => {
-                let lacking = self.lacking(&disks, &host);
-                return refused(
-                    cause,
-                    Of::Vm,
-                    name,
-                    Refusal::NotWithCopies(lacking),
-                    Vec::new(),
-                );
-            }
-            Some(host) if boxed && let Err(why) = self.runs_boxes(&host) => {
-                let on = Refusal::NoRoomOn(host, why);
-                return refused(cause, Of::Vm, name, on, Vec::new());
-            }
-            Some(host) => match self.fits_on(&host, Need::default(), need, &ask.on) {
-                Ok(()) => (host, Vec::new()),
+        let (vlans, (disks, fixed), cds) =
+            match checked.and_then(|(v, d)| Ok((v, d, self.isos(&ask)?))) {
+                Ok(c) => c,
                 Err(r) => return refused(cause, Of::Vm, name, r, Vec::new()),
-            },
-            None => {
-                let mut machines: BTreeMap<String, Machine> = match &allowed {
-                    None => self.machines.clone(),
-                    Some(a) => (self.machines.iter())
-                        .filter(|(h, _)| a.contains(*h))
-                        .map(|(h, m)| (h.clone(), m.clone()))
-                        .collect(),
-                };
-                let mut without = Vec::new();
-                if boxed {
-                    machines.retain(|h, _| match self.runs_boxes(h) {
-                        Ok(()) => true,
-                        Err(why) => {
-                            without.push((h.clone(), why));
-                            false
-                        }
-                    });
-                }
-                match self.choose(&machines, need, &ask.on) {
-                    (Some(host), passed) => (host, [passed, without].concat()),
-                    (None, passed) => {
-                        let passed = [passed, without].concat();
-                        return refused(cause, Of::Vm, name, Refusal::NoRoom, passed);
-                    }
-                }
-            }
+            };
+        let need = ask.base().plus(self.added(&disks));
+        let (host, passed) = match self.place(fixed, need, &by, &ask, &disks) {
+            Ok(placed) => placed,
+            Err((r, passed)) => return refused(cause, Of::Vm, name, r, passed),
         };
         let mut vm = Vm {
             host: host.clone(),
@@ -1810,6 +1921,7 @@ impl Placement {
             stop: None,
             says: None,
             leases: BTreeMap::new(),
+            cds,
             restarts: 0,
             start: 0,
             ask,
@@ -1953,6 +2065,7 @@ impl Placement {
         let vm = self.vms.get(name).ok_or(Refusal::NoSuchVm)?;
         let vlans = self.vlans(&ask, vm.copy.as_ref().map(|c| c.name.as_str()))?;
         let (disks, fixed) = self.resolve(name, &vm.owner, &ask, cause.offset)?;
+        let cds = self.isos(&ask)?;
         if let Some(h) = fixed
             && h != vm.host
         {
@@ -1962,6 +2075,15 @@ impl Placement {
             && !allowed.contains(&vm.host)
         {
             return Err(Refusal::NotWithCopies(self.lacking(&disks, &vm.host)));
+        }
+        // Nothing moves a VM: what it names is where it runs.
+        if ask.machine.as_ref().is_some_and(|m| *m != vm.host) {
+            return Err(Refusal::Moves(vm.host.clone()));
+        }
+        if let Some(s) = &ask.spread
+            && (self.spread_on(&vm.owner, Some(s), Some(name))).contains(&vm.host)
+        {
+            return Err(Refusal::NoRoomHere(Reason::Spread(s.clone())));
         }
         let base = Vm {
             ask: ask.clone(),
@@ -1981,6 +2103,7 @@ impl Placement {
         let mut next = vm.clone();
         let had: BTreeSet<String> = vm.disks.iter().cloned().collect();
         next.ask = ask;
+        next.cds = cds;
         next.disks = disks.iter().map(|d| d.name().to_owned()).collect();
         let detached: Vec<String> = vm
             .disks
@@ -2561,6 +2684,7 @@ impl Placement {
                 vcpus: u32::from(vm.ask.vcpus),
                 memory_mib: u64::from(vm.ask.memory_mib),
                 disks: disks.map(|v| v.id.clone()).collect(),
+                stays: vm.ask.machine.is_some(),
             })
         };
         let (was_ha, now_ha) = (ha(was), ha(now));
@@ -3026,51 +3150,65 @@ fn spec(
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let spec = VmSpec {
-        id,
-        vcpus: vm.ask.vcpus,
-        memory_mib: vm.ask.memory_mib,
-        disks: disks
-            .iter()
-            .zip(&vm.ask.disks)
-            .map(|((volume, id), d)| Disk {
-                bus: match d.bus {
-                    body::BusAsk::Virtio => Bus::Virtio,
-                    body::BusAsk::Scsi => Bus::Scsi,
-                    body::BusAsk::Sata => Bus::Sata,
-                },
-                source: Source::Volume(id.clone()),
-                serial: serial(d.serial.as_deref(), volume, id),
-                read_only: d.read_only,
-                boot: d.boot,
-            })
-            .collect(),
-        nics,
-        // A VM with BIOS keeps its variable store's volume all the same, so
-        // a reconfigure can turn it to UEFI and back; the entry names it
-        // only for UEFI.
-        firmware: match vm.ask.firmware {
-            body::FirmwareAsk::Uefi => Firmware::Uefi {
-                vars: vm.vars.clone(),
-            },
-            body::FirmwareAsk::Bios => Firmware::Bios,
-        },
-        cloud_init: vm.ask.cloud_init.as_ref().map(|c| CloudInit {
-            user: c.user.clone(),
-            ssh_keys: c.ssh_keys.clone(),
-            host_name: c.host_name.clone().unwrap_or_else(|| name.to_owned()),
-            instance: vm
-                .copy
-                .as_ref()
-                .and_then(|copy| VmId::new(&copy.instance).ok()),
-            networks: (0..vm.nics.len())
-                .map(|i| addressing.get(i).cloned().unwrap_or(Addressing::Dhcp))
+    let spec =
+        VmSpec {
+            id,
+            vcpus: vm.ask.vcpus,
+            memory_mib: vm.ask.memory_mib,
+            disks: disks
+                .iter()
+                .zip(&vm.ask.disks)
+                .map(|((volume, id), d)| Disk {
+                    bus: match d.bus {
+                        body::BusAsk::Virtio => Bus::Virtio,
+                        body::BusAsk::Scsi => Bus::Scsi,
+                        body::BusAsk::Sata => Bus::Sata,
+                    },
+                    source: Source::Volume(id.clone()),
+                    serial: serial(d.serial.as_deref(), volume, id),
+                    read_only: d.read_only,
+                    boot: d.boot,
+                })
+                // The CDs after the disks, `cd0` and `cd1` to the guest.
+                .chain(vm.cds.iter().zip(&vm.ask.cds).enumerate().map(
+                    |(i, ((id, namespace), cd))| Disk {
+                        bus: Bus::Cd,
+                        source: Source::Image {
+                            id: id.clone(),
+                            namespace: namespace.clone(),
+                        },
+                        serial: format!("cd{i}"),
+                        read_only: true,
+                        boot: cd.boot,
+                    },
+                ))
                 .collect(),
-        }),
-        // The create body's `app` (app-runner.md) comes with admission's
-        // checks of it (#504).
-        app: None,
-    };
+            nics,
+            // A VM with BIOS keeps its variable store's volume all the same, so
+            // a reconfigure can turn it to UEFI and back; the entry names it
+            // only for UEFI.
+            firmware: match vm.ask.firmware {
+                body::FirmwareAsk::Uefi => Firmware::Uefi {
+                    vars: vm.vars.clone(),
+                },
+                body::FirmwareAsk::Bios => Firmware::Bios,
+            },
+            cloud_init: vm.ask.cloud_init.as_ref().map(|c| CloudInit {
+                user: c.user.clone(),
+                ssh_keys: c.ssh_keys.clone(),
+                host_name: c.host_name.clone().unwrap_or_else(|| name.to_owned()),
+                instance: vm
+                    .copy
+                    .as_ref()
+                    .and_then(|copy| VmId::new(&copy.instance).ok()),
+                networks: (0..vm.nics.len())
+                    .map(|i| addressing.get(i).cloned().unwrap_or(Addressing::Dhcp))
+                    .collect(),
+            }),
+            // The create body's `app` (app-runner.md) comes with admission's
+            // checks of it (#504).
+            app: None,
+        };
     spec.check().map_err(|e| e.to_string())?;
     Ok(spec)
 }
@@ -3103,6 +3241,7 @@ fn vm_entry(
                 Bus::Virtio => None,
                 Bus::Scsi => Some("scsi"),
                 Bus::Sata => Some("sata"),
+                Bus::Cd => Some("cd"),
             };
             // Opened through another service on the machine, for one start
             // alone (storage-replicated.md, storage-box.md).

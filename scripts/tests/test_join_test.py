@@ -14,19 +14,21 @@ sys.path.insert(0, str(SCRIPTS))
 import join_test as jt  # noqa: E402
 
 SECRET = bytes(range(32))
-ROOTS = {name: bytes([i]) * 32 for i, name in enumerate(("issuer", "cluster", "internal", "raft", "storage"), 1)}
+ROOTS = {name: bytes([i]) * 32 for i, name in enumerate(jt.ROOT_TAGS, 1)}
 
 
 def record(tag: int, content: bytes) -> bytes:
     return tag.to_bytes(2, "big") + len(content).to_bytes(2, "big") + content
 
 
-def config(roots: dict[str, bytes] = ROOTS, token_secret: bytes = SECRET) -> bytes:
+def config(roots: dict[str, bytes] = ROOTS, token_secret: bytes = SECRET, people: bytes | None = None) -> bytes:
     """A join config as join.md lays it out (its records need not satisfy
     the join's rules: the test reads only the layout and tags)."""
     body = (record(1, b"\x11" * 16) + record(2, token_secret) + record(3, b"127.0.0.1:7443")
             + record(4, b"issuer.join-test.example")
-            + b"".join(record(jt.ROOT_TAGS[n], roots[n]) for n in ("issuer", "cluster", "internal", "raft", "storage")))
+            + b"".join(record(jt.ROOT_TAGS[n], roots[n]) for n in ("issuer", "cluster", "internal", "raft", "storage"))
+            + (record(jt.PEOPLE_ROOT, people) if people else b"")
+            + record(jt.CREDENTIALS_ROOT, roots["credentials"]))
     head = jt.MAGIC + (1).to_bytes(2, "big") + (0).to_bytes(2, "big") + len(body).to_bytes(4, "big") + body
     out = head + hashlib.sha256(head).digest()
     return out + bytes(jt.PARTITION - len(out))
@@ -68,6 +70,8 @@ class Config(unittest.TestCase):
         c = config()
         self.assertEqual(jt.pins(c), ROOTS)
         self.assertEqual(jt.secret(c), SECRET)
+        self.assertIsNone(jt.people_pin(c))
+        self.assertEqual(jt.people_pin(config(people=b"\x0a" * 32)), b"\x0a" * 32)
 
     def test_a_damaged_config_does_not_read(self):
         good = config()
@@ -98,7 +102,7 @@ class Outputs(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.data = pathlib.Path(self.tmp.name)
-        keys = {name: spki_for(i) for i, name in enumerate(("issuer", "cluster", "internal", "raft", "storage"), 1)}
+        keys = {name: spki_for(i) for i, name in enumerate(jt.ROOT_TAGS, 1)}
         self.config = config({n: hashlib.sha256(k).digest() for n, k in keys.items()})
         (self.data / "join").mkdir()
         (self.data / "join" / "role").write_text("storage\n")
@@ -112,6 +116,9 @@ class Outputs(unittest.TestCase):
         (self.data / "trust").mkdir()
         for name, key in keys.items():
             (self.data / "trust" / f"{name}.pem").write_text(pem(certificate(key)))
+        self.cluster_key = keys["cluster"]
+        (self.data / "trust" / "client-ca.pem").write_text(pem(certificate(keys["cluster"])))
+        self.keys = keys
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -121,6 +128,41 @@ class Outputs(unittest.TestCase):
 
     def test_a_finished_storage_join_passes(self):
         self.assertEqual(self.errors(), [])
+
+    def with_people(self) -> bytes:
+        """The config pins a People root and the bundle holds it."""
+        people = spki_for(9)
+        self.config = config({n: hashlib.sha256(k).digest() for n, k in self.keys.items()},
+                             people=hashlib.sha256(people).digest())
+        (self.data / "trust" / "client-ca.pem").write_text(pem(certificate(self.cluster_key)) + pem(certificate(people)))
+        return people
+
+    def test_the_client_ca_bundle_is_the_cluster_root_then_the_people_root(self):
+        self.with_people()
+        self.assertEqual(self.errors(), [])
+
+    def test_an_older_issuer_s_bundle_is_the_cluster_root_alone(self):
+        # No People pin: the bundle must hold the cluster root and nothing else.
+        self.assertEqual(self.errors(), [])
+        (self.data / "trust" / "client-ca.pem").write_text(pem(certificate(self.cluster_key))
+                                                           + pem(certificate(spki_for(9))))
+        self.assertEqual(self.errors(), ["trust/client-ca.pem is not the cluster root the config pinned"])
+
+    def test_a_bundle_out_of_order_or_missing_fails(self):
+        people = self.with_people()
+        bundle = self.data / "trust" / "client-ca.pem"
+        bundle.write_text(pem(certificate(people)) + pem(certificate(self.cluster_key)))
+        self.assertEqual(self.errors(), ["trust/client-ca.pem is not the cluster root then the People root the config pinned"])
+        bundle.write_text(pem(certificate(self.cluster_key)))
+        self.assertEqual(self.errors(), ["trust/client-ca.pem is not the cluster root then the People root the config pinned"])
+        bundle.unlink()
+        self.assertEqual(self.errors(), ["no trust/client-ca.pem"])
+
+    def test_the_people_root_in_any_other_trust_file_fails(self):
+        people = self.with_people()
+        cluster = self.data / "trust" / "cluster.pem"
+        cluster.write_text(cluster.read_text() + pem(certificate(people)))
+        self.assertIn("the People root is in trust/cluster.pem", self.errors())
 
     def test_no_role_is_an_unfinished_join(self):
         (self.data / "join" / "role").unlink()

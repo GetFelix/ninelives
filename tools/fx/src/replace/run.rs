@@ -14,6 +14,7 @@
 
 use std::time::Duration;
 
+use ninelives_join::felixtoken::TokenService;
 use ninelives_join::wire::admin::{Outcome, Row, Table};
 
 use super::{Ask, Role};
@@ -276,13 +277,14 @@ pub(crate) fn run(
     let mut stopped = false;
     let mut from = "4";
     if let Some((iss, cp)) = control_plane {
-        let services: &[&str] = match ask.role {
-            Role::Storage => &["felixd", "broker"],
-            Role::Worker | Role::Core => &["felixd"],
-        };
         let mut ended = Vec::new();
         // One that fails does not spare the others: the machine is believed
         // compromised, and each principal revoked is one less it can use.
+        // A service with two tokens is one principal.
+        let mut services: Vec<&str> = TokenService::of(ask.role.joined())
+            .map(TokenService::dir)
+            .collect();
+        services.dedup();
         for service in services {
             let sub = format!("nl/{n}/{}/{service}", issuer::hex(&node.incarnation));
             let problem = match cp.revoke(&principal_id(iss, &sub)) {

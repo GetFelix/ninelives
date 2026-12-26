@@ -1081,3 +1081,46 @@ async fn a_vm_without_an_app_has_no_channel() {
     assert!(AppHost(&h).running().is_empty());
     assert!(launcher.0.channels.lock().unwrap().is_empty());
 }
+
+/// A planned reboot of the machine (F7): the init's `SIGTERM` reaches the
+/// driver, and every guest gets the power button, not the slots' kill at
+/// the deadline. Their exits are asked for, not crashes, and nothing starts
+/// again while the machine goes down, whatever asks.
+#[tokio::test]
+async fn at_shutdown_every_guest_gets_the_power_button_and_nothing_starts() {
+    let (h, launcher) = host("shutdown");
+    let mut other = spec();
+    other.id = VmId::new("web-2").unwrap();
+    for s in [spec(), other.clone()] {
+        assert_eq!(
+            h.start(&s, 3, 5, &key("start")).await.unwrap(),
+            Verdict::Done
+        );
+    }
+    eventually(&h, |q| matches!(q, Qemu::Running { .. })).await;
+    let mut asked = h.shut_down().await;
+    asked.sort();
+    assert_eq!(asked, ["web-1", "web-2"]);
+    assert_eq!(*launcher.0.powerdowns.lock().unwrap(), 2);
+    assert!(launcher.0.killed.lock().unwrap().is_empty());
+    for _ in 0..200 {
+        if h.left().await.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(h.left().await.is_empty());
+    let seen = h.see(&spec().id).await.unwrap();
+    assert!(
+        matches!(seen.qemu, Qemu::Exited { asked: true, .. }),
+        "{:?}",
+        seen.qemu
+    );
+    assert_eq!(seen.crashes, 0);
+    // The host loop's own restart, or a late step, starts nothing.
+    let again = h.start(&spec(), 3, 5, &key("start")).await;
+    assert!(again.is_err(), "{again:?}");
+    assert_eq!(launcher.0.starts.lock().unwrap().len(), 2);
+    // A second press has nobody left to ask.
+    assert!(h.shut_down().await.is_empty());
+}

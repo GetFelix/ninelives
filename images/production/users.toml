@@ -67,6 +67,19 @@ requirement = "S24: nl-form makes the cluster tenant under a uid of its own (#6)
 name = "form"
 gid = 1106
 
+# The system programs' felixd (0019), beside the other one on a core machine.
+[[user]]
+name = "felixd-system"
+uid = 1107
+gid = 1107
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "S6, S24: the system programs' felixd, and its renewal helper, under a uid of their own"
+
+[[group]]
+name = "felixd-system"
+gid = 1107
+
 # nl-tpm (attested-join.md, "Who opens the TPM"), the only process that
 # opens the TPM after the join.
 [[user]]

@@ -326,12 +326,20 @@ fn init_gets_both_tokens_and_runs_felixd_init_once_with_files_only() {
         tokens.join("controlplane.jwt").display().to_string(),
         "--replication-factor".to_owned(),
         "1".to_owned(),
+        "--grant-driver".to_owned(),
+        "vm-qemu".to_owned(),
+        "--grant-driver".to_owned(),
+        "storage-local".to_owned(),
         init.admission.display().to_string(),
     ];
     assert_eq!(given, expected);
-    // No token on the command line, and never a grant flag.
+    // No token on the command line, and no grant but the drivers'.
     assert!(!given.iter().any(|a| a.contains(&jwt(NOW + 900, "cp"))));
-    assert!(!given.iter().any(|a| a.starts_with("--grant")));
+    assert!(
+        !given
+            .iter()
+            .any(|a| a.starts_with("--grant") && a != "--grant-driver")
+    );
 }
 
 #[test]

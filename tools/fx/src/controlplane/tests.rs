@@ -431,3 +431,20 @@ fn a_control_plane_nobody_answers_on_was_never_sent_to() {
     let failed = cp.refresh(b"id.secret", Audience::Broker).unwrap_err();
     assert!(!failed.sent, "{failed:?}");
 }
+
+#[test]
+fn a_fleet_feature_is_turned_on_by_its_name() {
+    let file = token_file("feature");
+    let (port, server) = serve_once(b"HTTP/1.1 200 OK\r\n\r\n{\"enabled\":true}");
+    let mut cp = Https::new(&conn(port, &file)).unwrap();
+    cp.finalize("publisher_principal").unwrap();
+    let request = String::from_utf8(server.join().unwrap()).unwrap();
+    let line = "POST /v1/fleet/features/publisher_principal/finalize HTTP/1.1\r\n";
+    assert!(request.starts_with(line), "{request}");
+    assert!(request.contains("Authorization: Bearer operator-token\r\n"));
+
+    let (port, _server) = serve_once(b"HTTP/1.1 409 Conflict\r\n\r\nno broker is serving");
+    let mut cp = Https::new(&conn(port, &file)).unwrap();
+    let error = cp.finalize("publisher_principal").unwrap_err();
+    assert!(error.contains("409: no broker is serving"), "{error}");
+}

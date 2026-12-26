@@ -185,6 +185,13 @@ pub(crate) trait ControlPlane {
     fn revoke(&mut self, principal: &str) -> Result<Revoked, String>;
 }
 
+/// Felix's fleet features (Felix docs/control-plane.md). Tests use a fake.
+pub(crate) trait Features {
+    /// Turns `feature` on for the whole fleet, for good. One that is on
+    /// already stays on.
+    fn finalize(&mut self, feature: &str) -> Result<(), String>;
+}
+
 /// The control plane over HTTPS.
 pub(crate) struct Https {
     conn: CpConn,
@@ -433,6 +440,26 @@ impl ControlPlane for Https {
         let (status, answer) = self.request("POST", &path, &body)?;
         revoked(status, &answer)
     }
+}
+
+impl Features for Https {
+    fn finalize(&mut self, feature: &str) -> Result<(), String> {
+        let path = format!("/v1/fleet/features/{feature}/finalize");
+        let (status, answer) = self.request("POST", &path, "")?;
+        finalized(feature, status, &answer)
+    }
+}
+
+fn finalized(feature: &str, status: u16, answer: &[u8]) -> Result<(), String> {
+    if (200..300).contains(&status) {
+        return Ok(());
+    }
+    let shown = answer.get(..answer.len().min(200)).unwrap_or_default();
+    Err(format!(
+        "the control plane didn't turn on {feature}, for which a storage machine has to be up: it \
+         answered {status}: {}",
+        escape(shown)
+    ))
 }
 
 /// One RBAC rule, as Felix's policy API takes it.

@@ -168,11 +168,14 @@ usage: fx why <path>@<offset> [--json] [settings]
              [--in <name>=<stream>]... [--entry <file>|--built-in]
              [--module <file>] [--copies <n>] [--wait-secs <n>] [--json]
              [settings]
-       fx volume create <name> --size <GiB> [--image <namespace>/<name>]
+       fx volume create <name> --size <GiB> [--copies 1|2]
+             [--image <namespace>/<name>]
              [--machine <id>] [--label <label>]... [--wait-secs <n>] [--json]
              [settings]
        fx volume grow <name> --size <GiB> [--wait-secs <n>] [--json] [settings]
        fx volume delete <name> [--wait-secs <n>] [--json] [settings]
+       fx volume use-copy <volume> --machine <id> --machine-off
+             [--wait-secs <n>] [--json] [settings]
        fx volume attach <volume> <vm> [--serial <serial>] [--wait-secs <n>]
              [--json] [settings]
        fx volume detach <volume> <vm> [--wait-secs <n>] [--json] [settings]
@@ -199,6 +202,8 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx vm create <name> -f <vm.json> [--wait-secs <n>] [--json] [settings]
        fx vm start <name> [--wait-secs <n>] [--json] [settings]
        fx vm stop <name> [--force | --within <seconds>] [--wait-secs <n>]
+             [--json] [settings]
+       fx vm restart <name> [--force | --within <seconds>] [--wait-secs <n>]
              [--json] [settings]
        fx vm delete <name> --volumes keep|delete [--wait-secs <n>] [--json]
              [settings]
@@ -239,6 +244,7 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx node replace <id> --role <core|storage|worker> --reason <text>
              [--keep-evidence] [--retire] [--json]
              [--yes [--cut-off] issuer settings [control plane settings]]
+       fx node forget <machine> --machine-off [--wait-secs <n>] [--json] [settings]
        fx vm import <backup|export> --dry-run [--name <name>]
              or --conf <id>.conf [--disk <drive>=<file>]... in place of the file
              [--network <bridge>[.<vlan>]=<network>]... [--address <card>=<ip>]...
@@ -359,7 +365,8 @@ the answer of vm-placement, for volumes and VMs, or of the address
 controller, for networks. A refusal prints the word a program compares and
 the reason, from whichever said no; it exits 1. volume create makes a volume
 on no machine until the first VM that uses it, unless --machine or --label
-says where now; --size is in GiB. A volume only grows. attach and detach read
+says where now; --size is in GiB. With --copies 2 it is kept on two machines,
+and its VM can start on either. A volume only grows. attach and detach read
 the VM's description as admission last granted it and send it whole, with
 one disk or card more or less, as a reconfigure that names the latest
 request about the VM, so a change someone made in between is refused, not
@@ -421,7 +428,7 @@ people ask admission for something: vm.create, vm.reconfigure, vm.start,
 vm.stop, vm.delete, vm.backup, volume.create, volume.grow, volume.delete,
 volume.attach, volume.force, volume.snapshot, volume.rollback, network.create,
 network.change, network.delete, network.attach, network.lan, network.vlan,
-image.read, image.upload, image.delete, node.reboot, node.poweroff,
+image.read, image.upload, image.delete, node.reboot, node.poweroff, node.forget,
 node.view, library.offer, app.start, app.stop, app.update,
 alert.set, alert.delete or workload.run,
 on the names <name-pattern> matches: web-1 is that one, web-.* each that
@@ -575,6 +582,9 @@ pub(crate) fn parse(
             let rest: Vec<String> = args.cloned().collect();
             if rest.iter().any(|a| a == "-h" || a == "--help") {
                 return Ok(Command::Help);
+            }
+            if rest.first().map(String::as_str) == Some("forget") {
+                return crate::typed::parse("node", &rest, env);
             }
             return crate::replace::parse(&rest, env).map(|ask| Command::Replace(Box::new(ask)));
         }

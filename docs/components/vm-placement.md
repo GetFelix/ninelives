@@ -241,7 +241,8 @@ waits for the drivers to say that nothing of it runs.
   come back after all, its drivers' reports are passed over and what it still runs is
   nobody's: the operator reinstalls it.
 
-Admission grants it by `node.forget` on the machine's name. A backup of a VM that was
+`fx node forget <machine> --machine-off` asks for it, and admission grants it by
+`node.forget` on the machine's name. A backup of a VM that was
 lost this way is restored as a new VM.
 
 ## A volume's life
@@ -476,8 +477,6 @@ are current. It has no machine of its own here and no file of storage-local's.
   machine has ([`driver-host`](../../plugins/driver-host/)). They aren't services in
   an image yet, the issuer gives a machine no principal for them, and nothing
   writes their three rights in `system`.
-- **Admission's rule and `fx node forget`** for `ninelives:node/forget@1`
-  ([A machine gone for good](#a-machine-gone-for-good)). vm-placement acts on it.
 - **A drain.** felixd's `drains` cache isn't on the log, so a machine that an
   operator drains still gets VMs.
 - **`fx why` and `fx what-if`** over its answers.

@@ -80,6 +80,12 @@ impl Request {
 /// `vm-placement` for VMs and volumes, `ipam` for networks, `images` for images.
 /// `None` for any other type.
 pub fn controller(kind: &str) -> Option<&'static str> {
+    if kind == "ninelives:volume/use-copy@1" {
+        return Some("volume-copies");
+    }
+    if kind == "ninelives:node/forget@1" {
+        return Some("vm-placement");
+    }
     let resource = kind.strip_prefix("ninelives:")?.split_once('/')?.0;
     match resource {
         "vm" | "volume" | "quota" => Some("vm-placement"),

@@ -316,6 +316,16 @@ fn start_stop_and_delete_carry_the_bodies_admission_takes() {
             json!({"how": "clean", "within_s": 30}),
         ),
         (
+            vec!["restart", "db"],
+            "ninelives:vm/restart@1",
+            json!({"how": "clean"}),
+        ),
+        (
+            vec!["restart", "db", "--within", "30"],
+            "ninelives:vm/restart@1",
+            json!({"how": "clean", "within_s": 30}),
+        ),
+        (
             vec!["delete", "db", "--volumes", "keep"],
             "ninelives:vm/delete@1",
             json!({"volumes": "keep"}),
@@ -434,7 +444,7 @@ fn what_nobody_would_take_is_refused_before_connecting() {
         line(&["delete", "db", "--volumes", "keep", "--within", "5"]),
         line(&["reconfigure", "db"]),
         line(&["reconfigure", "db", "--if", "3", "--vcpus", "2"]),
-        line(&["restart", "db"]),
+        line(&["reboot", "db"]),
         line(&["start"]),
         line(&["start", "db", "--wait-secs", "0"]),
     ];

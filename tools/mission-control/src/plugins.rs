@@ -9,7 +9,8 @@
 //! one with no machine up serving it keeps its pages, with a banner, and
 //! leaves out the actions that need a driver.
 
-use crate::data::Machine;
+use crate::data::{self, Machine};
+use crate::{networks, volumes};
 
 /// Where a resource type sits in the tree.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -18,7 +19,7 @@ pub(crate) enum Tree {
     Cluster,
     /// Under the machine that hosts it.
     Machine,
-    /// Under a resource of another kind, by that kind's id.
+    /// Under the resource of another kind it is attached to, by that kind's id.
     Under(&'static str),
 }
 
@@ -28,8 +29,10 @@ pub(crate) enum Tree {
 pub(crate) enum Widget {
     /// Named fields from the desired or observed state.
     Fields,
-    /// The resources of a kind that sit under this one.
+    /// The resources of a kind that are attached to this one.
     Table,
+    /// A short list of the resource's own, such as a volume's snapshots.
+    Rows,
     /// What happened to it, newest first (first-party, every resource).
     History,
     /// The walk back from its state to the request (first-party).
@@ -42,7 +45,8 @@ pub(crate) enum Widget {
 pub(crate) struct Section {
     pub(crate) title: &'static str,
     pub(crate) widget: Widget,
-    /// For `Fields`, which fields; for `Table`, the kind listed.
+    /// For `Fields`, which fields; for `Table`, the kind listed. `Rows` are
+    /// found by the section's title.
     pub(crate) fields: &'static [&'static str],
 }
 
@@ -95,18 +99,74 @@ pub(crate) struct Plugin {
     pub(crate) kinds: Vec<Kind>,
 }
 
+/// Another resource, by its kind and name.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct Ref {
+    pub(crate) kind: &'static str,
+    pub(crate) name: String,
+}
+
+impl Ref {
+    pub(crate) fn new(kind: &'static str, name: &str) -> Ref {
+        Ref {
+            kind,
+            name: name.to_string(),
+        }
+    }
+}
+
+/// One cell of [`Rows`], and the resource it leads to.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct Cell {
+    pub(crate) text: String,
+    pub(crate) to: Option<Ref>,
+}
+
+impl Cell {
+    pub(crate) fn text(text: &str) -> Cell {
+        Cell {
+            text: text.to_string(),
+            to: None,
+        }
+    }
+
+    pub(crate) fn to(it: Ref) -> Cell {
+        Cell {
+            text: it.name.clone(),
+            to: Some(it),
+        }
+    }
+}
+
+/// What the section with this title lists.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct Rows {
+    pub(crate) title: &'static str,
+    pub(crate) columns: &'static [&'static str],
+    pub(crate) rows: Vec<Vec<Cell>>,
+    /// What to say when there are none.
+    pub(crate) empty: &'static str,
+}
+
 /// One resource, as its desired and observed state show it.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Object {
     pub(crate) kind: &'static str,
-    pub(crate) name: &'static str,
-    /// The machine that hosts it, for kinds in the machine tree.
-    pub(crate) host: Option<&'static str>,
-    /// The resource it sits under, for kinds under another kind.
-    pub(crate) parent: Option<&'static str>,
+    pub(crate) name: String,
+    /// The machine it is on, if it is on one.
+    pub(crate) host: Option<String>,
+    /// The resources it is attached to: a volume to its VM, a network to each
+    /// VM with a card on it.
+    pub(crate) attached: Vec<Ref>,
     pub(crate) state: &'static str,
+    /// What the state means for the person, where the word is not enough.
+    pub(crate) means: String,
+    /// What else to know before using it.
+    pub(crate) notes: Vec<String>,
     pub(crate) fields: Vec<(&'static str, String)>,
-    pub(crate) history: Vec<(&'static str, &'static str)>,
+    pub(crate) rows: Vec<Rows>,
+    /// Newest first.
+    pub(crate) history: Vec<(String, String)>,
 }
 
 impl Object {
@@ -118,9 +178,12 @@ impl Object {
     }
 }
 
-const VM: &str = "ninelives:vm/driver@1";
-const VOLUME: &str = "ninelives:volume/provider@1";
-const NETWORK: &str = "ninelives:net/network@1";
+pub(crate) const VM: &str = "ninelives:vm/driver@1";
+pub(crate) const VOLUME: &str = "ninelives:volume/provider@1";
+pub(crate) const NETWORK: &str = "ninelives:net/network@1";
+
+/// The side bar's group for what the first-party plugins declare.
+const INFRASTRUCTURE: &str = "Infrastructure";
 
 fn s(title: &'static str, widget: Widget, fields: &'static [&'static str]) -> Section {
     Section {
@@ -162,7 +225,7 @@ pub(crate) fn sample() -> Vec<Plugin> {
                 kind: VM,
                 noun: "vm",
                 plural: "Virtual machines",
-                nav: "Compute",
+                nav: INFRASTRUCTURE,
                 tree: Tree::Machine,
                 columns: &["name", "state", "host", "vcpus", "memory", "disks"],
                 sections: vec![
@@ -172,7 +235,7 @@ pub(crate) fn sample() -> Vec<Plugin> {
                         &["vcpus", "cpu_type", "memory", "firmware", "image"],
                     ),
                     s("Disks", Widget::Table, &[VOLUME]),
-                    s("Network", Widget::Fields, &["network", "mac", "ip"]),
+                    s("Network cards", Widget::Rows, &[]),
                     s("Console", Widget::Console, &[]),
                     s("History", Widget::History, &[]),
                     s("Why", Widget::Why, &[]),
@@ -202,7 +265,7 @@ pub(crate) fn sample() -> Vec<Plugin> {
         },
         Plugin {
             id: "ninelives:storage-local",
-            summary: "Local volumes on an LVM thin pool",
+            summary: "Volumes as files on each machine's own XFS partition",
             version: "0.1.0",
             enabled: true,
             serving: &["worker-1", "worker-2", "worker-3"],
@@ -210,11 +273,36 @@ pub(crate) fn sample() -> Vec<Plugin> {
                 kind: VOLUME,
                 noun: "volume",
                 plural: "Volumes",
-                nav: "Storage",
-                tree: Tree::Under(VM),
-                columns: &["name", "state", "size", "pool"],
+                nav: INFRASTRUCTURE,
+                tree: Tree::Cluster,
+                columns: &[
+                    "name",
+                    "state",
+                    "size",
+                    "set_aside",
+                    "used",
+                    "machine",
+                    "attached",
+                    "made_for",
+                ],
                 sections: vec![
-                    s("Volume", Widget::Fields, &["size", "pool", "used"]),
+                    s(
+                        "Volume",
+                        Widget::Fields,
+                        &[
+                            "path",
+                            "size",
+                            "set_aside",
+                            "used",
+                            "machine",
+                            "made_for",
+                            "owner",
+                            "image",
+                            "file",
+                            "decision",
+                        ],
+                    ),
+                    s("Snapshots", Widget::Rows, &[]),
                     s("History", Widget::History, &[]),
                 ],
                 actions: Vec::new(),
@@ -230,11 +318,35 @@ pub(crate) fn sample() -> Vec<Plugin> {
                 kind: NETWORK,
                 noun: "network",
                 plural: "Networks",
-                nav: "Network",
+                nav: INFRASTRUCTURE,
                 tree: Tree::Cluster,
-                columns: &["name", "state", "vlan", "cidr"],
+                columns: &[
+                    "name",
+                    "state",
+                    "kind",
+                    "vlan_or_tunnel",
+                    "range",
+                    "in_use",
+                    "attached",
+                ],
                 sections: vec![
-                    s("Network", Widget::Fields, &["vlan", "cidr", "gateway"]),
+                    s(
+                        "Network",
+                        Widget::Fields,
+                        &[
+                            "path",
+                            "kind",
+                            "vlan_or_tunnel",
+                            "range",
+                            "handed_out",
+                            "in_use",
+                            "gateway",
+                            "dns",
+                            "decision",
+                        ],
+                    ),
+                    s("Leases", Widget::Rows, &[]),
+                    s("Between machines", Widget::Rows, &[]),
                     s("History", Widget::History, &[]),
                 ],
                 actions: Vec::new(),
@@ -260,62 +372,51 @@ pub(crate) fn sample() -> Vec<Plugin> {
     ]
 }
 
-fn obj(
-    kind: &'static str,
-    name: &'static str,
-    host: Option<&'static str>,
-    parent: Option<&'static str>,
-    state: &'static str,
-    fields: &[(&'static str, &str)],
-    history: Vec<(&'static str, &'static str)>,
-) -> Object {
-    Object {
-        kind,
-        name,
-        host,
-        parent,
-        state,
-        fields: fields.iter().map(|(k, v)| (*k, (*v).to_string())).collect(),
-        history,
-    }
-}
-
 /// The sample's resources. ci-cache was on worker-2, which stopped
 /// reporting; its disk is local, so it waits for the machine or a restore.
 pub(crate) fn objects() -> Vec<Object> {
-    let vm = |name, host, state, vcpus, memory, image, ip, history| {
-        obj(
-            VM,
-            name,
-            Some(host),
-            None,
+    let machines = data::machines();
+    let lost = machines.iter().filter(|m| m.lost());
+    let down: Vec<String> = lost.map(|m| m.id.to_string()).collect();
+    let leases = networks::leases();
+    let volumes: Vec<Object> = volumes::sample().iter().map(|v| v.object(&down)).collect();
+    let networks: Vec<Object> = networks::sample()
+        .iter()
+        .map(|n| n.object(&leases))
+        .collect();
+    let vm = |name: &str,
+              host: &str,
+              state: &'static str,
+              vcpus: &str,
+              memory: &str,
+              image: &str,
+              history: &[(&str, &str)]| {
+        let this = Ref::new(VM, name);
+        let disks = volumes.iter().filter(|v| v.attached.contains(&this));
+        Object {
+            kind: VM,
+            name: name.to_string(),
+            host: Some(host.to_string()),
+            attached: Vec::new(),
             state,
-            &[
-                ("vcpus", vcpus),
-                ("cpu_type", "host"),
-                ("memory", memory),
-                ("firmware", "uefi"),
-                ("image", image),
-                ("network", "lab"),
-                ("mac", "52:54:00:4e:1a:07"),
-                ("ip", ip),
-                ("host", host),
+            means: String::new(),
+            notes: Vec::new(),
+            fields: vec![
+                ("vcpus", vcpus.to_string()),
+                ("cpu_type", "host".to_string()),
+                ("memory", memory.to_string()),
+                ("firmware", "uefi".to_string()),
+                ("image", image.to_string()),
+                ("disks", disks.count().to_string()),
             ],
-            history,
-        )
+            rows: vec![networks::cards(name, &leases)],
+            history: history
+                .iter()
+                .map(|(at, what)| (at.to_string(), what.to_string()))
+                .collect(),
+        }
     };
-    let volume = |name, parent, host, size| {
-        obj(
-            VOLUME,
-            name,
-            Some(host),
-            Some(parent),
-            "ready",
-            &[("size", size), ("pool", "nl-thin"), ("used", "41%")],
-            vec![("Dec 20, 10:02", "created on the thin pool")],
-        )
-    };
-    vec![
+    let mut all = vec![
         vm(
             "build-runner",
             "worker-1",
@@ -323,8 +424,7 @@ pub(crate) fn objects() -> Vec<Object> {
             "8",
             "16 GiB",
             "debian-13-cloud",
-            "10.20.0.11",
-            vec![
+            &[
                 (
                     "Dec 22, 18:40",
                     "started by nl-vm-driver on worker-1, epoch 3",
@@ -339,8 +439,7 @@ pub(crate) fn objects() -> Vec<Object> {
             "4",
             "32 GiB",
             "debian-13-cloud",
-            "10.20.0.12",
-            vec![("Dec 21, 09:15", "created; placed on worker-3")],
+            &[("Dec 21, 09:15", "created; placed on worker-3")],
         ),
         vm(
             "win-test",
@@ -349,8 +448,10 @@ pub(crate) fn objects() -> Vec<Object> {
             "4",
             "8 GiB",
             "win-server-2025.iso",
-            "none",
-            vec![("Dec 22, 12:00", "stopped by gabriel@getfelix.dev")],
+            &[
+                ("Dec 22, 12:00", "stopped by sam@getfelix.dev"),
+                ("Dec 22, 09:30", "created; placed on worker-1"),
+            ],
         ),
         vm(
             "ci-cache",
@@ -359,35 +460,25 @@ pub(crate) fn objects() -> Vec<Object> {
             "2",
             "4 GiB",
             "alpine-3.21-cloud",
-            "10.20.0.14",
-            vec![(
+            &[(
                 "13:52:02",
                 "worker-2 stopped reporting; its disk is local, so vm-ha waits for the machine or a restore",
             )],
         ),
-        volume("build-runner-root", "build-runner", "worker-1", "80 GiB"),
-        volume("build-runner-cache", "build-runner", "worker-1", "200 GiB"),
-        volume("pg-replica-root", "pg-replica", "worker-3", "40 GiB"),
-        volume("pg-replica-data", "pg-replica", "worker-3", "500 GiB"),
-        volume("win-test-root", "win-test", "worker-1", "120 GiB"),
-        volume("ci-cache-root", "ci-cache", "worker-2", "20 GiB"),
-        obj(
-            NETWORK,
-            "lab",
-            None,
-            None,
-            "ready",
-            &[
-                ("vlan", "20"),
-                ("cidr", "10.20.0.0/24"),
-                ("gateway", "10.20.0.1"),
-            ],
-            vec![(
-                "Dec 19, 21:30",
-                "created with VLAN 20 on every machine serving net-bridge",
-            )],
-        ),
-    ]
+    ];
+    all.extend(volumes);
+    all.extend(networks);
+    all
+}
+
+/// The class of the dot beside a state's word.
+pub(crate) fn dot(state: &str) -> &'static str {
+    match state {
+        "running" | "ready" | "attached" => "ok",
+        "stopped" | "free" | "not placed" => "dim",
+        "detaching" | "deleting" | "machines cut off" => "warn",
+        _ => "bad",
+    }
 }
 
 /// The sample's virtual machines, as the tree of names lists them.
@@ -396,8 +487,8 @@ pub(crate) fn vms() -> Vec<crate::names::Thing> {
         .into_iter()
         .filter(|o| o.kind == VM)
         .map(|o| crate::names::Thing {
-            id: o.name.to_string(),
-            says: match o.host {
+            id: o.name,
+            says: match &o.host {
                 Some(host) => format!("{} on {host}", o.state),
                 None => o.state.to_string(),
             },
@@ -439,17 +530,16 @@ pub(crate) fn on_machine<'a>(
 ) -> Vec<&'a Object> {
     objects
         .iter()
-        .filter(|o| o.host == Some(id) && o.parent.is_none())
+        .filter(|o| o.host.as_deref() == Some(id))
         .filter(|o| by_kind(plugins, o.kind).is_some_and(|(_, k)| k.tree == Tree::Machine))
         .collect()
 }
 
 /// The resources of cluster scope: those of an enabled kind whose tree is
-/// [`Tree::Cluster`], such as networks.
+/// [`Tree::Cluster`], such as volumes and networks.
 pub(crate) fn cluster<'a>(plugins: &[Plugin], objects: &'a [Object]) -> Vec<&'a Object> {
     objects
         .iter()
-        .filter(|o| o.parent.is_none())
         .filter(|o| by_kind(plugins, o.kind).is_some_and(|(_, k)| k.tree == Tree::Cluster))
         .collect()
 }
@@ -467,18 +557,12 @@ pub(crate) fn nav_groups(plugins: &[Plugin]) -> Vec<(&'static str, Vec<&Kind>)> 
     out
 }
 
-/// The resources an enabled plugin shows under `parent`.
-pub(crate) fn under<'a>(
-    plugins: &[Plugin],
-    objects: &'a [Object],
-    parent: &Object,
-) -> Vec<&'a Object> {
+/// The resources of `kind` that are attached to `to`.
+pub(crate) fn attached<'a>(objects: &'a [Object], kind: &str, to: &Object) -> Vec<&'a Object> {
+    let to = Ref::new(to.kind, &to.name);
     objects
         .iter()
-        .filter(|o| o.parent == Some(parent.name))
-        .filter(|o| {
-            by_kind(plugins, o.kind).is_some_and(|(_, k)| k.tree == Tree::Under(parent.kind))
-        })
+        .filter(|o| o.kind == kind && o.attached.contains(&to))
         .collect()
 }
 
@@ -534,10 +618,7 @@ mod tests {
             let in_tree = cluster(&plugins, &objects).contains(&o)
                 || machines
                     .iter()
-                    .any(|m| on_machine(&plugins, &objects, m.id).contains(&o))
-                || objects
-                    .iter()
-                    .any(|p| under(&plugins, &objects, p).contains(&o));
+                    .any(|m| on_machine(&plugins, &objects, m.id).contains(&o));
             assert!(in_tree, "{} is in no tree", o.name);
         }
         assert!(cluster(&plugins, &objects).iter().any(|o| o.name == "lab"));
@@ -572,26 +653,107 @@ mod tests {
     }
 
     #[test]
-    fn vms_sit_under_their_host_and_volumes_under_their_vm() {
+    fn vms_sit_under_their_host_and_volumes_and_networks_stand_alone() {
         let plugins = sample();
         let objects = objects();
         let names: Vec<_> = on_machine(&plugins, &objects, "worker-1")
             .iter()
-            .map(|o| o.name)
+            .map(|o| o.name.as_str())
             .collect();
         assert_eq!(names, vec!["build-runner", "win-test"]);
-        let vm = objects.iter().find(|o| o.name == "build-runner").unwrap();
-        let disks: Vec<_> = under(&plugins, &objects, vm)
-            .iter()
-            .map(|o| o.name)
-            .collect();
-        assert_eq!(disks, vec!["build-runner-root", "build-runner-cache"]);
-        // A network is cluster scope, under no machine.
-        assert!(data::machines().iter().all(|m| {
-            on_machine(&plugins, &objects, m.id)
+        let alone = cluster(&plugins, &objects);
+        for name in ["pgdata", "archive", "lab"] {
+            assert!(alone.iter().any(|o| o.name == name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_vm_and_its_disks_lead_to_each_other() {
+        let objects = objects();
+        for vm in objects.iter().filter(|o| o.kind == VM) {
+            let disks = attached(&objects, VOLUME, vm);
+            assert!(!disks.is_empty(), "{}", vm.name);
+            assert_eq!(vm.field("disks"), Some(disks.len().to_string().as_str()));
+            for disk in disks {
+                assert_eq!(disk.attached, [Ref::new(VM, &vm.name)]);
+                assert_eq!(disk.host, vm.host, "{}", disk.name);
+            }
+        }
+    }
+
+    #[test]
+    fn a_vm_and_the_networks_of_its_cards_lead_to_each_other() {
+        let objects = objects();
+        for vm in objects.iter().filter(|o| o.kind == VM) {
+            let cards = &vm.rows[0].rows;
+            assert!(!cards.is_empty(), "{}", vm.name);
+            let mut on: Vec<Ref> = cards.iter().filter_map(|c| c[1].to.clone()).collect();
+            on.sort_by(|a, b| a.name.cmp(&b.name));
+            let back: Vec<Ref> = attached(&objects, NETWORK, vm)
                 .iter()
-                .all(|o| o.name != "lab")
-        }));
+                .map(|n| Ref::new(NETWORK, &n.name))
+                .collect();
+            assert_eq!(on, back, "{}", vm.name);
+        }
+    }
+
+    #[test]
+    fn what_a_resource_leads_to_is_there() {
+        let objects = objects();
+        let cells = |o: &Object| {
+            let rows = o.rows.iter().flat_map(|r| r.rows.iter().flatten());
+            rows.filter_map(|c| c.to.clone()).collect::<Vec<_>>()
+        };
+        for o in &objects {
+            for to in cells(o).iter().chain(&o.attached) {
+                let there = |t: &Object| t.kind == to.kind && t.name == to.name;
+                assert!(objects.iter().any(there), "{} to {}", o.name, to.name);
+            }
+        }
+    }
+
+    #[test]
+    fn every_field_column_and_list_a_kind_declares_is_filled() {
+        let plugins = sample();
+        for o in objects() {
+            let (_, kind) = by_kind(&plugins, o.kind).unwrap();
+            for c in kind.columns {
+                let own = ["name", "state", "host", "attached"].contains(c);
+                assert!(own || o.field(c).is_some(), "{} has no {c}", o.name);
+            }
+            for sec in &kind.sections {
+                match sec.widget {
+                    Widget::Fields => {
+                        for f in sec.fields {
+                            assert!(o.field(f).is_some(), "{} has no {f}", o.name);
+                        }
+                    }
+                    Widget::Rows => {
+                        let rows = o.rows.iter().find(|r| r.title == sec.title).unwrap();
+                        assert!(rows.rows.iter().all(|r| r.len() == rows.columns.len()));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_side_bar_has_one_group_for_vms_volumes_and_networks() {
+        let plugins = sample();
+        let groups: Vec<(&str, Vec<&str>)> = nav_groups(&plugins)
+            .into_iter()
+            .map(|(g, ks)| (g, ks.iter().map(|k| k.plural).collect()))
+            .collect();
+        assert_eq!(
+            groups,
+            [(
+                "Infrastructure",
+                vec!["Virtual machines", "Volumes", "Networks"]
+            )]
+        );
+        // A cluster's page has no plugins yet, and so no such group.
+        assert!(nav_groups(&[]).is_empty());
     }
 
     #[test]

@@ -7,8 +7,8 @@ use crate::library::find::Find;
 use crate::plugins::{self, Plugin};
 use crate::view::View;
 
-/// An entry of the sidebar. The resource types that plugins declare are listed
-/// after Machines, and are not here.
+/// An entry of the sidebar. The resource types that plugins declare are in
+/// groups of their own after Machines, and are not here.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Item {
     Overview,

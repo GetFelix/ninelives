@@ -474,8 +474,8 @@ fn When(vm: String, restart: bool, onpick: EventHandler<bool>) -> Element {
                     onchange: move |_| onpick.call(false),
                 }
                 span {
-                    "At its next start"
-                    span { class: "hint", "{vm} runs on. It has the volume once somebody restarts it, or sooner if its machine can give it to a virtual machine that runs." }
+                    "Attach without a restart"
+                    span { class: "hint", "{vm} runs on. Its machine gives it the volume now if it can. If not, {vm} has it from its next start." }
                 }
             }
             label {

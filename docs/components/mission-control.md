@@ -512,10 +512,11 @@ again with the changes that were made to it. A VM that is off is started. While 
 VM is not handed over, the VM runs on, and it restarts once the disk is there
 ([vm-placement.md](vm-placement.md)).
 
-A VM has a new disk from its next start, or sooner if its machine can give it to a VM that
-runs. So when you attach a volume to one that runs, you choose:
+A VM that runs is given a new disk at once where its machine can do that
+([volumes-and-networks.md](volumes-and-networks.md#attaching-while-a-vm-runs)), and otherwise
+has it from its next start. So when you attach a volume to one that runs, you choose:
 
-- **At its next start.** One request, and the VM runs on.
+- **Attach without a restart.** One request, and the VM runs on.
 - **Attach and restart.** Two requests, each sent once: the attach, and then the restart, only
   if `vm-placement` answered that it changed the VM. Nothing stops the VM before that, so
   after an attach that is refused it runs on as it was.

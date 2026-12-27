@@ -123,9 +123,10 @@ class Generated(unittest.TestCase):
         self.assertEqual(passwd, "root:x:0:0:root:/nonexistent:/usr/sbin/nologin\n"
                                  "init:x:900:900:init:/nonexistent:/usr/sbin/nologin\n"
                                  "time:x:910:910:time:/nonexistent:/usr/sbin/nologin\n"
+                                 "time-host:x:913:913:time-host:/nonexistent:/usr/sbin/nologin\n"
                                  "network:x:911:911:network:/nonexistent:/usr/sbin/nologin\n"
                                  "network-parse:x:912:912:network-parse:/nonexistent:/usr/sbin/nologin\n")
-        self.assertEqual(group, "root:x:0:\ninit:x:900:\ntime:x:910:\nnetwork:x:911:\nnetwork-parse:x:912:\n"
+        self.assertEqual(group, "root:x:0:\ninit:x:900:\ntime:x:910:\ntime-host:x:913:\nnetwork:x:911:\nnetwork-parse:x:912:\n"
                                 "nl-stop:x:901:\nnl-inspect:x:902:\n")
 
     def test_the_inits_user_is_the_one_the_init_drops_to(self):

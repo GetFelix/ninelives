@@ -6,13 +6,13 @@
 #
 # Order: net-bridge first, which makes the taps; storage-local, the guest
 # DHCP responder and the tunnel's list next; the VM driver last, which uses
-# the first three. The four that reach Felix take the machine's name and Felix's settings
+# the first three. Those that reach Felix take the machine's name and Felix's settings
 # from the join and their certificate and token from their own credential
 # directory, which the join and their renewal helper write; until the
 # join has run and a broker answers they exit and are started again.
 
 # The renewal helpers (renew.md), as every machine has for its own services:
-# one for each of the four that reach Felix, at that service's uid, writing
+# one for each of those that reach Felix, at that service's uid, writing
 # only its credential directory. These services only read their token, so the
 # helper refreshes it as well.
 [[service]]
@@ -45,6 +45,23 @@ gid = 1303
 join_env = ["FELIX_AUTH_TENANT", "FELIX_CONTROLPLANE_URL", "NINELIVES_ATTESTED", "NINELIVES_ISSUERS", "NINELIVES_ISSUER_NAME"]
 seccomp = "/usr/lib/ninelives/seccomp/renew.bpf"
 landlock = { read = ["/var/lib/ninelives/trust"], execute = ["/usr"], write = ["/var/lib/ninelives/credentials/guest-dhcp"] }
+connect = ["tcp/7443", "tcp/8443"]
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
+
+[[service]]
+name = "renew-vm-rules"
+roles = ["worker"]
+phase = 3
+kind = "long-running"
+renews = "vm-rules"
+on_launcher_loss = "reboot"
+exec = ["/usr/lib/ninelives/nl-renew", "vm-rules", "--data", "/var/lib/ninelives"]
+uid = 1321
+gid = 1321
+join_env = ["FELIX_AUTH_TENANT", "FELIX_CONTROLPLANE_URL", "NINELIVES_ATTESTED", "NINELIVES_ISSUERS", "NINELIVES_ISSUER_NAME"]
+seccomp = "/usr/lib/ninelives/seccomp/renew.bpf"
+landlock = { read = ["/var/lib/ninelives/trust"], execute = ["/usr"], write = ["/var/lib/ninelives/credentials/vm-rules"] }
 connect = ["tcp/7443", "tcp/8443"]
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
@@ -117,20 +134,45 @@ connect = ["tcp/7443", "tcp/8443"]
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
 
+# The VMs' firewall rules (vm-rules.md): the program that holds each guest port
+# to them and its maps, loaded once before net-bridge makes a port, and named
+# in the bpf file system, whose group is let in and may open the program. The
+# maps stay its uid's, which `vm-rules` below has too, without a capability.
+[[mount]]
+target = "/sys/fs/bpf"
+fstype = "bpf"
+options = "nosuid,nodev,noexec,uid=1321,gid=1322,mode=02750"
+
+[[service]]
+name = "vm-rules-load"
+roles = ["worker"]
+phase = 3
+kind = "once"
+exec = ["/usr/lib/ninelives/nl-vm-rules", "load", "--dir", "/sys/fs/bpf"]
+uid = 1321
+gid = 1321
+ambient = ["CAP_BPF", "CAP_NET_ADMIN"]
+seccomp = "/usr/lib/ninelives/seccomp/vm-rules-load.bpf"
+landlock = { execute = ["/usr/lib"], read = ["/etc/ld.so.cache"], write = ["/sys/fs/bpf"] }
+run_timeout_s = 30
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 8 }
+
 # net-bridge's helper (net-bridge.md): the bridges, the VLANs, the tunnel's
 # port and each VM's taps, on its socket in /run/ninelives/net-bridge,
 # whose group lets in the VM driver, the responder and the tunnel's list; it
-# drops any other uid. The only one with CAP_NET_ADMIN, and /dev/net/tun is
-# its gid's alone. VLANs go out on the machine's one network card; a machine
+# drops any other uid. The only one with CAP_NET_ADMIN once it runs, and
+# /dev/net/tun is its gid's alone. It holds each VM's tap to its firewall rules. VLANs go out on the machine's one network card; a machine
 # with more needs an image that names it.
 [[service]]
 name = "net-bridge"
 roles = ["worker"]
 phase = 4
 kind = "long-running"
-exec = ["/usr/lib/ninelives/nl-net-bridge", "--taps", "/run/ninelives/net-bridge/taps", "--epochs", "/run/ninelives/net-bridge/epochs", "--driver", "1304", "--responder", "1303", "--tunnel", "1308", "--uplink", "only"]
+exec = ["/usr/lib/ninelives/nl-net-bridge", "--taps", "/run/ninelives/net-bridge/taps", "--epochs", "/run/ninelives/net-bridge/epochs", "--driver", "1304", "--responder", "1303", "--tunnel", "1308", "--rules", "/sys/fs/bpf", "--uplink", "only"]
 uid = 1301
 gid = 1301
+groups = [1322]
 ambient = ["CAP_NET_ADMIN"]
 seccomp = "/usr/lib/ninelives/seccomp/net-bridge.bpf"
 landlock = { execute = ["/usr/lib"], write = ["/run/ninelives/net-bridge"], devices = ["/dev/net/tun"] }
@@ -298,6 +340,28 @@ join_env = ["FELIXD_NODE_ID", "FELIX_AUTH_TENANT", "FELIX_BROKERS", "FELIX_SERVE
 brokers_file = "/var/lib/ninelives/credentials/guest-dhcp/brokers"
 seccomp = "/usr/lib/ninelives/seccomp/guest-dhcp.bpf"
 landlock = { execute = ["/usr/lib"], read = ["/etc/ld.so.cache", "/var/lib/ninelives/trust", "/var/lib/ninelives/credentials/guest-dhcp"] }
+connect = ["udp/5000"]
+stop_timeout_s = 10
+rlimits = { nofile = 4096 }
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "32M", memory_max = "256M", io_weight = 100, pids_max = 64 }
+
+# The VMs' firewall rules, as vm-placement says them for the VMs here, written
+# into the map that `vm-rules-load` made (vm-rules.md).
+[[service]]
+name = "vm-rules"
+roles = ["worker"]
+phase = 5
+kind = "long-running"
+exec = ["/usr/lib/ninelives/nl-vm-rules", "serve", "--dir", "/sys/fs/bpf"]
+uid = 1321
+gid = 1321
+state_of = "vm-rules-load"
+groups = [1322]
+env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CA_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_AUTH_TOKEN_FILE = "/var/lib/ninelives/credentials/vm-rules/token.jwt", FELIX_CLIENT_CERT_FILE = "/var/lib/ninelives/credentials/vm-rules/client.pem", FELIX_CLIENT_KEY_FILE = "/var/lib/ninelives/credentials/vm-rules/client.key" }
+join_env = ["FELIXD_NODE_ID", "FELIX_AUTH_TENANT", "FELIX_BROKERS", "FELIX_SERVER_NAME"]
+brokers_file = "/var/lib/ninelives/credentials/vm-rules/brokers"
+seccomp = "/usr/lib/ninelives/seccomp/vm-rules.bpf"
+landlock = { execute = ["/usr/lib"], read = ["/etc/ld.so.cache", "/var/lib/ninelives/trust", "/var/lib/ninelives/credentials/vm-rules"] }
 connect = ["udp/5000"]
 stop_timeout_s = 10
 rlimits = { nofile = 4096 }

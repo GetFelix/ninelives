@@ -30,6 +30,11 @@ why = "The taps socket (bound and listened on once, its peers' uids read back) a
 calls = ["bind", "listen", "getsockname", "getsockopt", "setsockopt"]
 
 [[allow]]
+why = "The program that holds each guest's port to its VM's rules: opened by its name once, and attached to each port. It can load none, make no map and reach none"
+calls = ["bpf"]
+args = [{ arg = 0, in = [7, 8] }]   # BPF_OBJ_GET, BPF_PROG_ATTACH
+
+[[allow]]
 why = "std's set_nonblocking, and TUNSETIFF on /dev/net/tun for each tap"
 calls = ["ioctl"]
 args = [{ arg = 1, in = [0x5421, 0x400454ca] }]   # FIONBIO, TUNSETIFF

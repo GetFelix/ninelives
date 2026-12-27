@@ -72,7 +72,7 @@ class Profiles(unittest.TestCase):
         self.assertEqual(p, {"profile": "compute", "kernel": "compute", "volumes": True, "arch": ["x86_64"],
                              "programs": ["nl-net-bridge", "nl-guest-dhcp", "nl-vm-driver", "nl-storage-local",
                                           "nl-storage-replicated", "nl-disk-relay", "nl-storage-box",
-                                          "nl-backup", "nl-tunnel"]})
+                                          "nl-backup", "nl-tunnel", "nl-vm-rules"]})
         self.assertTrue(ic.kernel_resolved("x86_64", p).exists())
         self.assertEqual(ic.kernel_resolved("x86_64", ic.BASE_PROFILE).name, "qemu-x86_64.config")
 

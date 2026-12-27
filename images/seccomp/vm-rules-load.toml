@@ -1,0 +1,44 @@
+# The seccomp profile of what loads the program that holds the VMs' ports to
+# their firewall rules (docs/components/init.md, "Service profiles"), for the
+# compute profile's `vm-rules-load` service
+# (images/profiles/compute/production/init.toml), which runs once at boot.
+# scripts/image_seccomp.py compiles it at image build into
+# /usr/lib/ninelives/seccomp/vm-rules-load.bpf for each architecture; a call not
+# listed here is refused with EKEYREJECTED.
+#
+# Recorded under `strace -f` and read against its source. One thread, no
+# socket. Calls only aarch64 has are listed beside their x86_64 forms;
+# scripts/image_seccomp.py leaves out what an architecture lacks.
+
+program = "/usr/lib/ninelives/nl-vm-rules"
+
+[[allow]]
+why = "Makes the two maps, loads the program for each way, and names all four in /sys/fs/bpf. It attaches it to nothing"
+calls = ["bpf"]
+args = [{ arg = 0, in = [0, 5, 6] }]   # BPF_MAP_CREATE, BPF_PROG_LOAD, BPF_OBJ_PIN
+
+[[allow]]
+why = "Files: names of an earlier try taken away in /sys/fs/bpf, the program's mode, and the loader's own"
+calls = ["openat", "open", "close", "read", "write", "fstat", "statx", "newfstatat", "lseek", "pread64", "getdents64",
+         "unlink", "unlinkat", "chmod", "fchmodat", "access", "faccessat", "faccessat2", "fcntl", "poll", "ppoll"]
+
+[[allow]]
+why = "std's runtime: Once and locks"
+calls = ["futex"]
+
+[[allow]]
+why = "Memory: glibc's allocator"
+calls = ["mmap", "munmap", "mprotect", "madvise", "mremap", "brk"]
+
+[[allow]]
+why = "Signals: std's and tokio's handlers, abort"
+calls = ["rt_sigaction", "rt_sigprocmask", "rt_sigreturn", "sigaltstack", "tgkill", "restart_syscall"]
+
+[[allow]]
+why = "Time and randomness: clock_gettime and gettimeofday only when the clock source has no vDSO"
+calls = ["clock_gettime", "gettimeofday", "clock_nanosleep", "nanosleep", "getrandom"]
+
+[[allow]]
+why = "Start and exit: the dynamic loader, std's runtime setup, the launcher's execve"
+calls = ["execve", "arch_prctl", "set_tid_address", "set_robust_list", "rseq", "prlimit64", "getpid", "gettid",
+         "uname", "exit", "exit_group"]

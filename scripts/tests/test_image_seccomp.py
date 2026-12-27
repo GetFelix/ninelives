@@ -68,7 +68,7 @@ class Profiles(unittest.TestCase):
         names = sp.profile_names()
         self.assertEqual(names, ["backup", "credentials", "disk-relay", "felix-broker", "felix-controlplane", "felixd", "figures", "form", "guest-dhcp", "join", "links", "net-bridge",
                                  "network", "network-parse", "qemu", "renew", "storage-box", "storage-local", "storage-replicated", "tpm", "tunnel",
-                                 "vm-escape", "vm-qemu"])
+                                 "vm-escape", "vm-qemu", "vm-rules", "vm-rules-load"])
         for name in names:
             for arch in sp.ARCHES:
                 data = sp.compile_profile(name, arch)
@@ -88,11 +88,20 @@ class Profiles(unittest.TestCase):
                 plain = {c for r in profile["allow"] if "args" not in r for c in r["calls"] if c in t}
                 for call in plain:
                     self.assertEqual(run(data, t[call]), ALLOW, (name, arch, call))
-                for call in ("ptrace", "mount", "bpf", "keyctl", "init_module", "kexec_load", "setuid",
+                for call in ("ptrace", "mount", "keyctl", "init_module", "kexec_load", "setuid",
                              "unshare", "setns", "perf_event_open", "process_vm_readv", "io_uring_setup",
                              "execveat", "userfaultfd", "chroot", "pivot_root", "kill"):
                     self.assertEqual(run(data, t[call]), DENY, (name, arch, call))
                 self.assertEqual(run(data, 1023), DENY)
+
+    def test_bpf_is_for_the_vms_rules_and_each_has_its_own_part_of_it(self):
+        # Loading, attaching and writing the map are three programs' (0023).
+        commands = {"vm-rules-load": {0, 5, 6}, "net-bridge": {7, 8}, "vm-rules": {1, 2, 3, 4, 7}}
+        for name in sp.profile_names():
+            for arch in sp.ARCHES:
+                data, nr = sp.compile_profile(name, arch), sp.load_tables()[arch]["bpf"]
+                passed = {c for c in range(64) if run(data, nr, (c,)) == ALLOW}
+                self.assertEqual(passed, commands.get(name, set()), (name, arch))
 
     def test_socket_families_and_ioctls(self):
         for name in ("felix-broker", "felix-controlplane", "felixd", "join"):

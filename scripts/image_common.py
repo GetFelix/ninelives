@@ -86,6 +86,7 @@ PROGRAMS = {
     "nl-figures": "system/figures-service",
     "nl-net-bridge": "plugins/net-bridge",
     "nl-guest-dhcp": "plugins/guest-dhcp",
+    "nl-vm-rules": "plugins/vm-rules",
     "nl-vm-driver": "plugins/vm-driver",
     "nl-storage-local": "plugins/storage-local-driver",
     "nl-storage-replicated": "plugins/storage-replicated-driver",
@@ -297,7 +298,7 @@ def variant_init_config(variant: str, images: pathlib.Path = IMAGES, profile: di
     """The init's config for a variant: images/init.toml, and for the test,
     development and issuer variants their own init.toml after it, which may
     hold only services. Then the profile's (NL_PROFILE's if None), which may
-    hold services and the guests' [guest] table, and for the production
+    hold services, mounts and the guests' [guest] table, and for the production
     variant its production/init.toml. Only the development variant may have a `console`
     service, and it must have exactly one. The issuer variant's machine
     also has the fixed role `issuer`."""
@@ -320,8 +321,8 @@ def variant_init_config(variant: str, images: pathlib.Path = IMAGES, profile: di
             continue
         extra = f.read_bytes()
         keys = set(tomllib.loads(extra.decode("utf-8")))
-        if keys - {"service", "guest"}:
-            raise ValueError(f"{f.relative_to(images)} may hold only [[service]] and [guest], not {sorted(keys - {'service', 'guest'})}")
+        if other := keys - {"service", "guest", "mount"}:
+            raise ValueError(f"{f.relative_to(images)} may hold only [[service]], [[mount]] and [guest], not {sorted(other)}")
         # A service of the profile's with the name of one already there takes
         # its place, as nl-figures' on a compute worker does the base worker's.
         names = [s.get("name") for s in tomllib.loads(extra.decode("utf-8")).get("service", [])]

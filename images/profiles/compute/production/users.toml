@@ -189,3 +189,23 @@ gid = 1319
 [[group]]
 name = "box-relay-attach"
 gid = 1320
+
+# The VMs' firewall rules (vm-rules.md): what loads their program at boot and
+# what writes them after it, the same account, which the maps belong to.
+[[user]]
+name = "vm-rules"
+uid = 1321
+gid = 1321
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "S24, T86: loads the program that holds each VM's port to its rules, and writes the rules, under a uid of its own"
+
+[[group]]
+name = "vm-rules"
+gid = 1321
+
+# The group of the bpf file system at /sys/fs/bpf, whose members may open the
+# program: net-bridge is in it, which attaches it to each port.
+[[group]]
+name = "vm-rules-program"
+gid = 1322

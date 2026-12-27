@@ -248,7 +248,7 @@ with (`kernel/profiles/`) and whether the disk has the volumes partitions. Its i
 says `NINELIVES_PROFILE=<profile>`, and `check_image.py` holds it to the profile's partitions,
 kernel policy and templates. A profile also names the architectures it is built for (`arch`), and
 its directory `images/profiles/<name>/` may add to the image's lists: `packages.toml`,
-`executables.toml`, `users.toml`, `init.toml` (services and `[guest]`), `production/init.toml`
+`executables.toml`, `users.toml`, `init.toml` (services, mounts and `[guest]`), `production/init.toml`
 and `production/users.toml` (the production variant's only: a joined machine's services), and `removals.toml`,
 `prune.toml` and `public-keys.toml` for what its packages pull in and its root doesn't need. A
 service in a profile's `init.toml` with the name of one already in the config takes its place

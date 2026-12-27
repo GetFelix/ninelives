@@ -1,0 +1,248 @@
+"""The development cluster (scripts/dev_cluster.py): what it puts on disks,
+reads off consoles and starts, without a machine. Its readers are held to the
+formation test's, which CI runs on real images."""
+import hashlib
+import json
+import os
+import pathlib
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+import dev_cluster as dc  # noqa: E402
+import formation_test as ft  # noqa: E402
+import join_test as jt  # noqa: E402
+
+
+def disk(folder: str, *names: str) -> pathlib.Path:
+    """A disk with a partition table and a 1 MiB partition for each name."""
+    path = pathlib.Path(folder) / "disk.raw"
+    table = b""
+    for i, name in enumerate(names):
+        first = 2048 * (i + 1)
+        table += struct.pack("<16s16sQQQ72s", b"t" * 16, bytes([i + 1]) * 16, first, first + 2047, 0, name.encode("utf-16-le"))
+    with path.open("wb") as f:
+        f.seek(512)
+        f.write(struct.pack("<8s64xQII", b"EFI PART", 2, 128, 128))
+        f.seek(1024)
+        f.write(table)
+        f.truncate(2048 * 512 * (len(names) + 2))
+    return path
+
+
+def rec(**values) -> str:
+    return "ninelives-init " + json.dumps(values)
+
+
+class Disks(unittest.TestCase):
+    def test_a_partition_is_found_and_written_as_the_formation_test_does(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = disk(folder, "root", dc.CONFIG_PARTITION, dc.PEOPLE_PARTITION)
+            self.assertEqual(dc.partition(path, dc.PEOPLE_PARTITION), ft.partition(path, ft.PEOPLE_PARTITION)["offset"])
+            dc.write_partition(path, dc.CONFIG_PARTITION, b"\xff" * dc.PARTITION)
+            dc.write_partition(path, dc.CONFIG_PARTITION, b"answer")
+            data = path.read_bytes()
+            at = dc.partition(path, dc.CONFIG_PARTITION)
+            self.assertEqual(data[at:at + dc.PARTITION], b"answer".ljust(dc.PARTITION, b"\0"))
+            with self.assertRaises(dc.Stop):
+                dc.partition(path, "ninelives-data")
+
+    def test_a_copy_grows_and_leaves_the_image_as_it_was(self):
+        with tempfile.TemporaryDirectory() as folder:
+            image, copy = disk(folder, "root"), pathlib.Path(folder) / "copy.raw"
+            before = image.read_bytes()
+            dc.copy_image(image, copy, 1)
+            self.assertEqual((copy.stat().st_size, copy.stat().st_mode & 0o777), (1 << 30, 0o600))
+            self.assertLess(copy.stat().st_blocks * 512, 64 << 20)
+            self.assertEqual(image.read_bytes(), before)
+
+    def test_a_join_config_is_read_as_the_join_test_reads_it(self):
+        body = struct.pack("!HH", dc.ISSUER_ROOT, 32) + b"r" * 32 + struct.pack("!HH", 9, 2) + b"xy"
+        head = jt.MAGIC + b"\0\x01\0\0" + len(body).to_bytes(4, "big") + body
+        config = (head + hashlib.sha256(head).digest()).ljust(jt.PARTITION, b"\0")
+        self.assertEqual(dc.framed(config, dc.JOIN_MAGIC), jt.config_records(config))
+        self.assertEqual((dc.JOIN_MAGIC, dc.ISSUER_ROOT, dc.PARTITION, dc.PERMANENT),
+                         (jt.MAGIC, jt.ISSUER_ROOT, jt.PARTITION, jt.PERMANENT))
+        self.assertEqual((dc.ANSWER_MAGIC, dc.ANSWER_CLUSTER_ROOT), (ft.ANSWER_MAGIC, ft.ANSWER_CLUSTER_ROOT))
+        with self.assertRaises(dc.Stop):
+            dc.framed(config.replace(b"xy", b"xz"), dc.JOIN_MAGIC)
+
+
+class Consoles(unittest.TestCase):
+    BLOCK = [rec(service="nl-issuer", step="provisioning", line=n, block=text) for n, text in
+             enumerate(["nl-issuer provisioning block v1", "key abc", "fingerprint 1234"], 1)]
+
+    def both(self, log: str, service: str):
+        ours, theirs = dc.block(dc.records(log), service), ft.block_text(ft.records(log), service)
+        self.assertEqual(ours, theirs)
+        return ours
+
+    def test_the_newest_whole_block(self):
+        whole = "nl-issuer provisioning block v1\nkey abc\nfingerprint 1234\n"
+        self.assertEqual(self.both("\n".join(self.BLOCK), "nl-issuer"), whole)
+        self.assertIsNone(self.both("\n".join(self.BLOCK[:2]), "nl-issuer"))
+        self.assertIsNone(self.both("\n".join([self.BLOCK[0], self.BLOCK[2]]), "nl-issuer"))
+        newer = [line.replace("1234", "9999") for line in self.BLOCK]
+        self.assertIn("9999", self.both("\n".join([*self.BLOCK, *newer, self.BLOCK[0]]), "nl-issuer"))
+
+    def test_the_fingerprint_and_the_exits(self):
+        shown = rec(service="join", step="approval", fingerprint="0123 4567 89ab cdef 0123 4567 89ab cdef")
+        self.assertEqual(dc.fingerprint(dc.records(shown)), ft.fingerprint(ft.records(shown)))
+        log = dc.records("\n".join([rec(service="join", state="exited", code=75), "ninelives-init {cut",
+                                    rec(service="join", state="exited", code=0), rec(service="felixd", state="running")]))
+        self.assertEqual((dc.last_exit(log, "join"), dc.last_exit(log, "form")), (0, None))
+        self.assertTrue(dc.is_running(log, "felixd"))
+
+
+class Listings(unittest.TestCase):
+    def test_the_machines_that_fx_lists(self):
+        # As tools/fx/src/computed/tests.rs has it.
+        text = ("/node: computed from the nodes cache\n\nnode-a/  felixd 0.2.0-preview.4, holds 1 of 8, 1 lease\n"
+                "node-b/  felixd 0.2.0-preview.4, holds 1 of 8, 0 leases, draining\n")
+        self.assertEqual(dc.listed(text), {"node-a": "felixd 0.2.0-preview.4, holds 1 of 8, 1 lease",
+                                           "node-b": "felixd 0.2.0-preview.4, holds 1 of 8, 0 leases, draining"})
+
+
+class Machines(unittest.TestCase):
+    def test_every_machine_has_its_own_address_and_mac(self):
+        ms = dc.every_machine()
+        self.assertEqual(len({m.address for m in ms}), len(ms))
+        self.assertEqual(len({m.mac for m in ms}), len(ms))
+        with self.assertRaises(dc.Stop):
+            dc.machines(3, 9)
+        with self.assertRaises(dc.Stop):
+            dc.machines(2, 0)
+
+    def test_qemu_s_command(self):
+        p = pathlib.Path
+        for accel, cpu in (("hvf", "host"), ("tcg", "max,pauth-impdef=on")):
+            with mock.patch.object(dc, "arch", return_value="aarch64"):
+                cmd = dc.qemu_command("qemu", accel, dc.machines(3, 0)[1], p("d.raw"), p("c"), p("v"), p("h"), p("s"), p("q"),
+                                      p("log"), True)
+            self.assertEqual(cmd[cmd.index("-machine") + 1], f"virt,accel={accel}")
+            self.assertEqual(cmd[cmd.index("-cpu") + 1], cpu)
+            self.assertIn("virtio-blk-pci,drive=voucher0,serial=ninelives-host-clock", cmd)
+            # The machines' one way out is the switch: no user network, and no port of this computer's.
+            nets = [a for before, a in zip(cmd, cmd[1:]) if before == "-netdev"]
+            self.assertEqual(nets, ["stream,id=net0,server=off,addr.type=unix,addr.path=s,reconnect-ms=1000"])
+
+    def test_the_script_runs_on_the_python_that_macos_has(self):
+        # 3.9: no match statement, no tomllib, and annotations left unread.
+        for name in ("dev_cluster.py", "dev_switch.py", "dhcp_server.py"):
+            text = (ROOT / "scripts" / name).read_text()
+            compile(text, name, "exec", dont_inherit=True)
+            self.assertIn("from __future__ import annotations", text)
+            self.assertNotRegex(text, r"(?m)^\s*(match .*:|import tomllib)$")
+
+
+class Firmware(unittest.TestCase):
+    """qemu's files as Homebrew installs them, of 11.1 and of 11.2."""
+
+    def found(self, version: str, machine: str, *files: str):
+        with tempfile.TemporaryDirectory() as folder:
+            cellar = pathlib.Path(folder).resolve()
+            share = cellar / "share" / "qemu"
+            share.mkdir(parents=True)
+            for f in files:
+                (share / f).touch()
+            said = subprocess.CompletedProcess([], 0, stdout=f"QEMU emulator version {version}\n")
+            with mock.patch.object(dc.shutil, "which", return_value=str(cellar / "bin" / f"qemu-system-{machine}")), \
+                    mock.patch.object(dc.subprocess, "run", return_value=said), \
+                    mock.patch.object(dc, "arch", return_value=machine):
+                _, code, variables, _ = dc.find_qemu()
+            return code.name, variables.name
+
+    def test_the_template_has_another_name_from_qemu_11_2_on(self):
+        self.assertEqual(self.found("11.1.4", "aarch64", "edk2-aarch64-code.fd", "edk2-arm-code.fd", "edk2-arm-vars.fd"),
+                         ("edk2-aarch64-code.fd", "edk2-arm-vars.fd"))
+        self.assertEqual(self.found("11.2.0", "aarch64", "edk2-aarch64-code.fd", "edk2-aarch64-vars.fd"),
+                         ("edk2-aarch64-code.fd", "edk2-aarch64-vars.fd"))
+
+    def test_x86_64_has_a_template_of_qemus_until_11_2_and_then_the_systems(self):
+        self.assertEqual(self.found("11.1.4", "x86_64", "edk2-x86_64-code.fd", "edk2-i386-vars.fd"),
+                         ("edk2-x86_64-code.fd", "edk2-i386-vars.fd"))
+        if pathlib.Path("/usr/share/OVMF/OVMF_VARS_4M.fd").exists():
+            self.assertEqual(self.found("11.2.0", "x86_64", "edk2-x86_64-code.fd"), ("OVMF_CODE_4M.fd", "OVMF_VARS_4M.fd"))
+        else:
+            with self.assertRaisesRegex(dc.Stop, "no UEFI firmware for x86_64"):
+                self.found("11.2.0", "x86_64", "edk2-x86_64-code.fd")
+
+
+class Kits(unittest.TestCase):
+    def test_a_file_that_changed_is_refused(self):
+        with tempfile.TemporaryDirectory() as folder:
+            kit = dc.Kit(pathlib.Path(folder))
+            self.assertEqual(len(kit.missing()), len(dc.Kit.FILES))
+            for f in dc.Kit.FILES.values():
+                (kit.root / f).parent.mkdir(exist_ok=True)
+                (kit.root / f).write_text(f)
+            sums = subprocess.run(["sha256sum", *dc.Kit.FILES.values()], cwd=folder, capture_output=True, text=True).stdout
+            (kit.root / "SHA256SUMS").write_text(sums)
+            kit.check()
+            (kit.root / "bin/fx").write_text("another")
+            with self.assertRaises(dc.Stop):
+                kit.check()
+            (kit.root / "bin/fx").write_text("bin/fx")
+            kit.check()
+            (kit.root / dc.Kit.LIBRARY).mkdir()
+            (kit.root / dc.Kit.LIBRARY / "unlisted.wasm").write_text("x")
+            with self.assertRaises(dc.Stop):
+                kit.check()
+
+    def test_the_kit_s_pins_are_the_images_own(self):
+        text = (ROOT / "scripts" / "dev_kit.sh").read_text()
+        components = (ROOT / "images" / "components.toml").read_text()
+        for sha in re.findall(r"(?:felixd|felix)_sha=([0-9a-f]{64}) ;;|felix_sha=([0-9a-f]{64})", text):
+            sha = "".join(sha)
+            if f"aarch64-apple-darwin felixd_sha={sha}" not in text:  # felixd's Mac build is in no image
+                self.assertIn(sha, components)
+
+
+class Programs(unittest.TestCase):
+    def test_a_pid_that_is_another_program_s_now_is_not_ours(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = pathlib.Path(folder)
+            programs = dc.Programs(path, path)
+            pid = programs.start("sleeper", ["sleep", "60"])
+            self.assertEqual(programs.pid("sleeper"), pid)
+            (path / "other.pid").write_text(f"{os.getpid()}\nMon Jan  1 00:00:00 2024\n")
+            self.assertIsNone(programs.pid("other"))
+            programs.end("sleeper")
+            self.assertIsNone(programs.pid("sleeper"))
+            self.assertFalse(dc.alive(pid))
+
+
+class Fetching(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("jq"), "no jq")
+    def test_a_pull_request_s_kit_is_never_taken(self):
+        runs = [{"databaseId": 3, "event": "pull_request"}, {"databaseId": 2, "event": "schedule"},
+                {"databaseId": 1, "event": "workflow_dispatch"}]
+        for of, want in ((runs, "2"), (runs[:1], ""), (runs[2:], "1"), ([], "")):
+            got = subprocess.run(["jq", dc.NEWEST_KIT], input=json.dumps(of), capture_output=True, text=True, check=True)
+            self.assertEqual(got.stdout.strip(), want)
+
+    def test_a_file_of_a_release_is_checked_against_its_sums(self):
+        good = hashlib.sha256(b"kit").hexdigest()
+        for sums, fine in ((f"{'0' * 64}  other\n{good}  k.tar.gz\n", True), (f"{'0' * 64}  k.tar.gz\n", False), ("", False)):
+            def curl(argv, **_):
+                out = pathlib.Path(argv[argv.index("--output") + 1])
+                self.assertTrue(argv[-1].startswith("https://github.com/GetFelix/ninelives/releases/download/v0.1.0-preview.1/"))
+                out.write_bytes(sums.encode() if out.name == "SHA256SUMS" else b"kit")
+                return subprocess.CompletedProcess(argv, 0)
+            with tempfile.TemporaryDirectory() as folder, mock.patch.object(dc.subprocess, "run", curl):
+                if fine:
+                    dc.Cluster.from_release("v0.1.0-preview.1", "k.tar.gz", pathlib.Path(folder))
+                else:
+                    with self.assertRaisesRegex(dc.Stop, "not the file"):
+                        dc.Cluster.from_release("v0.1.0-preview.1", "k.tar.gz", pathlib.Path(folder))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -19,14 +19,20 @@ pub const BUCKET: &str = "bucket";
 /// `{"cluster": "images-key"}`.
 pub const IMAGES_KEY: &str = "images-key";
 
+/// The key of the backups' repository: 32 bytes that a core machine drew, for
+/// the target `{"cluster": "backup-key"}`. A cluster that keeps no backups has
+/// none.
+pub const BACKUP_KEY: &str = "backup-key";
+
 /// Where everything of ours is in a bucket whose address names no place.
 const PREFIX: &str = "ninelives";
 
-/// Which version of the two there is to sign with, and what for.
+/// Which version of each there is to sign with, and what for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wanted {
     pub bucket: (u32, Target),
     pub images: (u32, Target),
+    pub backups: Option<(u32, Target)>,
 }
 
 /// What to ask for, by what the core machines tell. An error is what somebody
@@ -43,23 +49,33 @@ pub fn wanted(told: &Told) -> Result<Wanted, String> {
         _ => return Err(format!("the credential `{BUCKET}` is not for one bucket")),
     };
     // The oldest: each image's own key is wrapped with it, and no record says
-    // with which version.
-    let ours = Target::cluster(IMAGES_KEY).ok_or("not a key of the cluster")?;
-    let mut keys = told.in_use(IMAGES_KEY);
-    let (version, _) = keys
-        .find(|(_, targets)| targets.contains(&ours))
-        .ok_or(format!(
-            "there is no images key: make the credential `{IMAGES_KEY}` in `system`"
-        ))?;
+    // with which version. The backups' too: a repository is of one key.
+    let oldest = |name: &str| {
+        let ours = Target::cluster(name)?;
+        let mut keys = told.in_use(name);
+        let (version, _) = keys.find(|(_, targets)| targets.contains(&ours))?;
+        Some((version, ours))
+    };
     Ok(Wanted {
         bucket,
-        images: (version, ours),
+        images: oldest(IMAGES_KEY).ok_or(format!(
+            "there is no images key: make the credential `{IMAGES_KEY}` in `system`"
+        ))?,
+        backups: oldest(BACKUP_KEY),
     })
 }
 
-/// What signs, from the bucket's address and the two values. No error says what
+/// What signs, from the bucket's address and the values. No error says what
 /// is in a value.
-pub fn signer(address: &str, key: &[u8], images: &[u8]) -> Result<Signer, String> {
+pub fn signer(
+    address: &str,
+    key: &[u8],
+    images: &[u8],
+    backups: Option<&[u8]>,
+) -> Result<Signer, String> {
+    let key_of = |name: &str, bytes: &[u8]| {
+        <[u8; 32]>::try_from(bytes).map_err(|_| format!("`{name}` is not 32 bytes long"))
+    };
     let rest = address.strip_prefix("https://").unwrap_or_default();
     let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
     // An IPv6 address is in brackets and has colons of its own.
@@ -82,9 +98,8 @@ pub fn signer(address: &str, key: &[u8], images: &[u8]) -> Result<Signer, String
         endpoint,
         creds: service::Config::credentials(access, secret).map_err(|_| shape)?,
         prefix,
-        images_key: images
-            .try_into()
-            .map_err(|_| format!("`{IMAGES_KEY}` is not 32 bytes long"))?,
+        images_key: key_of(IMAGES_KEY, images)?,
+        repository_key: backups.map(|b| key_of(BACKUP_KEY, b)).transpose()?,
     })
 }
 
@@ -116,10 +131,19 @@ pub async fn follow(
                 };
                 let key = value(BUCKET, &wanted.bucket).await?;
                 let images = value(IMAGES_KEY, &wanted.images).await?;
+                let backups = match &wanted.backups {
+                    Some(backups) => Some(value(BACKUP_KEY, backups).await?),
+                    None => None,
+                };
                 let Target::Bucket(address) = &wanted.bucket.1 else {
                     anyhow::bail!("not a bucket");
                 };
-                let signer = signer(address, key.as_bytes(), images.as_bytes());
+                let signer = signer(
+                    address,
+                    key.as_bytes(),
+                    images.as_bytes(),
+                    backups.as_ref().map(|key| key.as_bytes()),
+                );
                 // Asking again would get the same, and each value that is given
                 // out is on record for good.
                 *has = Some((wanted, signer.is_ok()));

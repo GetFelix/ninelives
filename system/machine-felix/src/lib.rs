@@ -71,6 +71,16 @@ impl Felix {
 
     /// A new connection, which reads the certificate's files again.
     pub async fn connect(&self) -> Result<Client> {
+        self.connected(false).await
+    }
+
+    /// A new connection, whose events say who published them
+    /// ([`felix_client::Event::publisher`]).
+    pub async fn connect_told_who(&self) -> Result<Client> {
+        self.connected(true).await
+    }
+
+    async fn connected(&self, publishers: bool) -> Result<Client> {
         // The only roots: `None` would mean the platform's.
         let roots = root_store_from_pem_file(&self.ca_file)
             .with_context(|| format!("{}", self.ca_file.display()))?;
@@ -87,6 +97,7 @@ impl Felix {
         let config = ClientConfig {
             auth_tenant_id: Some(self.tenant.clone()),
             token_provider: Some(Arc::new(TokenFile(self.token_file.clone()))),
+            publishers,
             ..ClientConfig::optimized_defaults(quic)
         };
         let policy = ReconnectPolicy::default();

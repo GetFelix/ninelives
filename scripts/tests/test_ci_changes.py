@@ -33,6 +33,7 @@ CRATES = [
     "vm_placement",
     "admission",
     "names",
+    "examples",
     "library_programs",
     "library_workload",
     "credentials",
@@ -110,6 +111,7 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "library/entries/getfelix/latest-value.toml"), {"library", "library_programs", "library_workload", "fx", "mission_control", "controllers", "admission"})
         self.assertEqual(ran("pull_request", "system/library/src/lib.rs"), {"library_workload"})
         self.assertEqual(ran("pull_request", "scripts/library_modules.sh"), {"library_programs"})
+        self.assertEqual(ran("pull_request", "examples/order-shop/src/main.rs"), {"examples"})
         self.assertEqual(ran("pull_request", "system/models/src/ledger.rs"), {"models"})
         self.assertEqual(ran("pull_request", "web/src/site.rs"), {"web"})
         self.assertEqual(ran("pull_request", "scripts/web_certs_test.sh"), {"web"})

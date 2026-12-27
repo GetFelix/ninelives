@@ -175,6 +175,18 @@ class Firmware(unittest.TestCase):
                 self.found("11.2.0", "x86_64", "edk2-x86_64-code.fd")
 
 
+class Accelerator(unittest.TestCase):
+    def test_a_kvm_that_is_not_ours_to_use_is_said_and_not_worked_around(self):
+        for there, ours, what in ((True, True, "kvm"), (False, False, "tcg"), (True, False, None)):
+            with mock.patch.object(dc, "MAC", False), mock.patch.object(dc.os, "access", return_value=ours), \
+                    mock.patch.object(dc.os.path, "exists", return_value=there):
+                if what:
+                    self.assertEqual(dc.accelerator(), what)
+                else:
+                    with self.assertRaisesRegex(dc.Stop, "usermod -aG kvm"):
+                        dc.accelerator()
+
+
 class Kits(unittest.TestCase):
     def test_a_file_that_changed_is_refused(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -1,8 +1,8 @@
-# A cluster on your Mac
+# A cluster on your own computer
 
 `tools/cluster.sh up` starts a small NineLives cluster on an Apple silicon
-Mac, from the images a real machine boots: five VMs, formed the way an
-operator forms a cluster, on a network that only this Mac is on. Mission
+Mac, or [in WSL2 on Windows](#on-windows-in-wsl2) or [on Linux](#on-linux), from the images a real machine boots: five VMs, formed the way an
+operator forms a cluster, on a network that only your computer is on. Mission
 control connects to it, and starts programs that you can watch as they run.
 
 ```sh
@@ -33,8 +33,12 @@ tools/cluster.sh app
 - [Stopping and starting](#stopping-and-starting)
 - [When it doesn't work](#when-it-doesnt-work)
 - [Images and tools of your own](#images-and-tools-of-your-own)
+- [On Windows, in WSL2](#on-windows-in-wsl2)
 - [On Linux](#on-linux)
 - [What isn't there](#what-isnt-there)
+
+The rest of this page is written for a Mac. On Windows and Linux the commands
+are the same once those two sections are done.
 
 ## What you need
 
@@ -64,9 +68,12 @@ storage-1  10.77.0.21    on     keeps the log
 2. Under Library, open Threshold alert and press Start. Name it `load`, set
    Copies to `1`, since there is one storage machine, and Alert above to `5`.
    Press Start again.
-3. Programs lists `load-alert` as running, with the machine that holds it.
+3. Programs lists it as `load-alert`, the name you gave and the entry's own,
+   with the machine that holds it.
 4. In a terminal, `tools/cluster.sh readings` sends it this Mac's load once a
    second, and `tools/cluster.sh fx cat /proc/load-alert` reads what it wrote.
+   Mission control doesn't show what goes in:
+   `tools/cluster.sh fx cat /stream/wl.load-alert.in` does.
 5. Stop the machine that holds it, such as `tools/cluster.sh stop core-3`.
    Within seconds Programs shows another holder and a higher epoch, and the
    program goes on from the log. `tools/cluster.sh start core-3` brings the
@@ -162,6 +169,9 @@ stand still, and they are behind when it wakes. `status` then says so, and
 `tools/cluster.sh app` opens it, from the kit or from `/Applications`, connected
 to this cluster.
 
+Machines lists the ones that run programs, so the three core machines, and not
+`storage-1` or the issuer. `tools/cluster.sh status` has all five.
+
 It starts from the terminal and not from the Finder for two reasons: the app
 takes the settings from its environment, and macOS lets a program that a
 terminal started use the local network. An app opened from the Finder is asked
@@ -198,13 +208,13 @@ rm -r ~/.ninelives-dev             # everything
 
 | What you see | Why, and what to do |
 |---|---|
-| `qemu isn't installed` | `brew install qemu` |
+| `qemu isn't installed` | `brew install qemu`, or the first line under [On Linux](#on-linux) |
 | `clang failed on dev_vmnet.c` | The Command Line Tools are missing: `xcode-select --install` |
 | `this Mac didn't get its address on the machines' network` | Another program has 10.77.0.0/24, such as a VPN. Turn it off and `up` again |
 | Mission control or fx says `No route to host` | macOS keeps the program off the local network. Start it from Terminal, or allow it in System Settings, Privacy & Security, Local Network |
 | `<machine>: it didn't join` | Its console says why: `~/.ninelives-dev/logs/console-<machine>.log` |
 | The machines were on and programs have stopped | The Mac slept: see [the clock](#the-clock) |
-| It takes half an hour | qemu found no hypervisor and emulates the processor. `sysctl kern.hv_support` says 1 on a Mac that has one |
+| It says that it takes many times longer | qemu found no hypervisor and emulates the processor. A Mac that has one says 1 to `sysctl kern.hv_support`. In WSL2 and on Linux there is no `/dev/kvm`: virtualization is off in the PC's firmware settings, or nested virtualization is off in `.wslconfig` |
 
 ## Images and tools of your own
 
@@ -220,12 +230,50 @@ tools/cluster.sh up --kit my-kit
 
 It needs [rustup](https://rustup.rs) and takes some minutes.
 
+## On Windows, in WSL2
+
+> **Not tested on Windows yet.** The same steps have run on Ubuntu 24.04.
+
+You need Windows 11 on an Intel or AMD PC with 16 GB of memory. The VMs run
+inside WSL's own, which Windows 11 allows unless it was turned off.
+
+1. In PowerShell as administrator. WSL takes half the PC's memory unless told
+   otherwise, which is too little here. If you have a `.wslconfig`, set
+   `memory=12GB` under `[wsl2]` in it yourself and leave out the first line.
+   Restart Windows if it asks.
+
+   ```powershell
+   "[wsl2]`nmemory=12GB" | Set-Content "$env:USERPROFILE\.wslconfig"
+   wsl --install -d Ubuntu-24.04
+   wsl --shutdown
+   ```
+
+2. In Ubuntu, do what [On Linux](#on-linux) says. The network has to be made
+   again each time WSL restarts. Keep the Ubuntu window open, since WSL stops
+   when nothing uses it, and the machines with it.
+
 ## On Linux
 
-The same script runs on Linux with KVM. CI makes a kit for x86_64, without
-mission control, which comes as a package of its own; for aarch64 make one as
-above. The host's end of the network is a tap that
-you make once:
+The same script runs on Linux with KVM. CI makes a kit for x86_64; for aarch64
+make one as above. On Debian and Ubuntu:
+
+```sh
+sudo apt update && sudo apt install -y qemu-system-x86 ovmf gh git curl python3
+sudo usermod -aG kvm "$USER"    # then sign out and in again; in WSL, close the window and open it
+gh auth login
+git clone https://github.com/GetFelix/ninelives && cd ninelives
+```
+
+Mission control is a package of its own there. Until there is a release to take
+it from, CI has it:
+
+```sh
+run=$(gh run list -w mission-control-packages.yml -b main -e push -s success -L 1 --json databaseId --jq '.[0].databaseId')
+gh run download "$run" -n mission-control-deb -D mission-control && sudo apt install -y ./mission-control/*.deb
+```
+
+Your computer's end of the network is a tap, to be made again after each
+restart. Then `tools/cluster.sh up` and `app` work as on a Mac:
 
 ```sh
 sudo ip tuntap add dev nldev0 mode tap user "$USER"

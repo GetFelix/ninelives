@@ -332,13 +332,22 @@ def arch() -> str:
     return {"arm64": "aarch64", "aarch64": "aarch64", "x86_64": "x86_64", "AMD64": "x86_64"}[platform.machine()]
 
 
+def get(homebrew: str, debian: str) -> str:
+    """How to install something here."""
+    return f"brew install {homebrew}" if MAC else f"on Debian and Ubuntu, sudo apt install {debian}"
+
+
 def accelerator() -> str:
     """hvf on a Mac that has it, KVM on Linux, and otherwise qemu's own
     emulation, which is many times slower."""
     if MAC:
         said = subprocess.run(["sysctl", "-n", "kern.hv_support"], capture_output=True, text=True).stdout.strip()
         return "hvf" if said == "1" else "tcg"
-    return "kvm" if os.access("/dev/kvm", os.R_OK | os.W_OK) else "tcg"
+    if os.access("/dev/kvm", os.R_OK | os.W_OK):
+        return "kvm"
+    if os.path.exists("/dev/kvm"):
+        raise Stop("/dev/kvm is there, and you may not use it: sudo usermod -aG kvm \"$USER\", then sign in again")
+    return "tcg"
 
 
 def find_qemu() -> tuple[str, pathlib.Path, pathlib.Path, bool]:
@@ -346,7 +355,7 @@ def find_qemu() -> tuple[str, pathlib.Path, pathlib.Path, bool]:
     connects again to a switch that went away."""
     qemu = shutil.which(f"qemu-system-{arch()}")
     if qemu is None:
-        raise Stop("qemu isn't installed. On a Mac: brew install qemu")
+        raise Stop("qemu isn't installed: " + get("qemu", "qemu-system-x86 ovmf" if arch() == "x86_64" else "qemu-system-arm qemu-efi-aarch64"))
     said = subprocess.run([qemu, "--version"], capture_output=True, text=True).stdout
     version = re.search(r"version (\d+)\.(\d+)", said)
     if not version or (int(version[1]), int(version[2])) < QEMU_FIRST:
@@ -356,7 +365,7 @@ def find_qemu() -> tuple[str, pathlib.Path, pathlib.Path, bool]:
         if code.is_file() and variables.is_file():
             return qemu, code, variables, (int(version[1]), int(version[2])) >= QEMU_RECONNECTS
     raise Stop(f"no UEFI firmware for {arch()} is beside qemu, in {share}, nor this system's own"
-               + ("" if MAC else ". On Debian and Ubuntu: apt install " + ("ovmf" if arch() == "x86_64" else "qemu-efi-aarch64")))
+               + ("" if MAC else ": " + get("", "ovmf" if arch() == "x86_64" else "qemu-efi-aarch64")))
 
 
 def firmware(share: pathlib.Path) -> list[tuple[pathlib.Path, pathlib.Path]]:
@@ -684,7 +693,7 @@ class Cluster:
     def form(self) -> None:
         ms = self.machines
         issuer, cores, workers = ms[0], self.role("core"), self.role("worker")
-        minutes = "some minutes" if self.slow == 1 else "half an hour or more, since this computer can't run VMs by itself"
+        minutes = "some minutes" if self.slow == 1 else "many times longer than it should, since this computer has no " + ("hypervisor" if MAC else "/dev/kvm")
         say(f"Forming a cluster of {len(ms)} machines. It takes {minutes}.")
         for m in ms:
             copy_image(self.kit.path("issuer" if m is issuer else "image"), self.disk(m), DISK_GIB[m.role])
@@ -915,7 +924,7 @@ class Cluster:
         """A run's files, which GitHub gives only to someone who is signed in
         (.github/workflows/dev-kit.yml)."""
         if shutil.which("gh") is None:
-            raise Stop("the images and tools come from GitHub with gh: brew install gh")
+            raise Stop("the images and tools come from GitHub with gh: " + get("gh", "gh"))
 
         def gh(*argv: str) -> str:
             done = subprocess.run(["gh", *argv], capture_output=True, text=True)

@@ -46,6 +46,9 @@ pub(crate) struct Launcher<'a> {
     /// It holds the config partition on fd 3 for the join, which every
     /// child keeps across `execve`.
     pub(crate) config: bool,
+    /// Boot found the service's `env_unless` file: every start leaves its
+    /// `drop` names out of the child's environment.
+    pub(crate) unless: bool,
 }
 
 /// A child that reported `ready` and waits for `go`.
@@ -261,7 +264,13 @@ pub(crate) fn start(
         .and_then(brokers::linux::kept);
     let values = &brokers::over(values, kept.as_deref().and_then(brokers::list));
     // A NUL or an unknown limit, which `init check` refuses already.
-    let Some(built) = exec(launcher.service, launcher.data, values, scope) else {
+    let Some(built) = exec(
+        launcher.service,
+        launcher.data,
+        values,
+        scope,
+        launcher.unless,
+    ) else {
         return fail(Step::Execve, Errno::INVAL);
     };
     let (errors, errors_child) = match pipe_with(PipeFlags::CLOEXEC) {

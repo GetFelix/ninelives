@@ -929,8 +929,9 @@ and the machine a new incarnation.
 - every env name is one the image's `join_env` lists, never `LD_*` or
   `GLIBC_TUNABLES` even if listed, every value is printable ASCII under
   1 KiB, the whole file fits the init's 4096 bytes
-  ([init design](init.md#the-config)), and `FELIXD_NODE_ID` equals the
-  node id; the Raft values and the broker's advertised addresses are as
+  ([init design](init.md#the-config)), `FELIXD_NODE_ID` equals the
+  node id, and `NINELIVES_BOOTSTRAP_LISTENER`, where it comes, is `on` or
+  `off`; the Raft values and the broker's advertised addresses are as
   [the answer's format](#the-exchange-with-the-issuer) says above;
 - the issuer's time in Issued is within 60 seconds of the local clock,
   as it was in Hello ([Time](#time)).
@@ -1056,7 +1057,7 @@ their Landlock rules let them open their own directories and not `$DATA`.
 |---|---|---|---|
 | `join/pending/` | 0700, `nl-join` | The join's own crash-recovery state | Created first, removed last |
 | `join/pending/keys` | 0600 | The private keys | Before the Proof is sent; removed once the keys are installed |
-| `join/pending/issuers` | 0600 | The join's own `join/env` lines: `NINELIVES_ISSUERS`, the config's issuer addresses comma-separated in its order, `NINELIVES_ISSUER_NAME`, `NINELIVES_ATTESTED`, `1` if this join attested and `0` if not, and `NINELIVES_INCARNATION`, this join's incarnation in lowercase hex, which a machine's services report by, and on a core machine `FELIX_BOOTSTRAP_TOKEN`, 32 fresh bytes from `getrandom` in lowercase hex, made when the Issued answer arrives ([formation](formation.md#the-cluster-tenant)), each only where the image's `--join-env` lists it, since the init refuses a name no service takes. For the renewal helpers ([renew.md](renew.md)); saved here because the config partition is zeroed before the run ends | Right after the checks pass, before `issuer-root` |
+| `join/pending/issuers` | 0600 | The join's own `join/env` lines: `NINELIVES_ISSUERS`, the config's issuer addresses comma-separated in its order, `NINELIVES_ISSUER_NAME`, `NINELIVES_ATTESTED`, `1` if this join attested and `0` if not, and `NINELIVES_INCARNATION`, this join's incarnation in lowercase hex, which a machine's services report by, and on a core machine `FELIX_BOOTSTRAP_TOKEN`, 32 fresh bytes from `getrandom` in lowercase hex, made when the Issued answer arrives ([formation](formation.md#the-cluster-tenant)), and `NINELIVES_BOOTSTRAP_LISTENER=on` when the answer carries no choice for the bootstrap listener ([formation](formation.md#the-bootstrap-listener-after-formation)), each only where the image's `--join-env` lists it, since the init refuses a name no service takes. For the renewal helpers ([renew.md](renew.md)); saved here because the config partition is zeroed before the run ends | Right after the checks pass, before `issuer-root` |
 | `join/pending/issuer-root` | 0600 | The issuer root the connection was pinned to, DER. Issued does not carry it, and step 9 installs it | Right after the checks pass, before `issued` |
 | `join/pending/issued` | 0600 | The issuer's Issued answer, verbatim | Right after the checks pass |
 | `join/failed` | 0640 | The reason for a permanent failure, one line, no secrets | On a permanent failure |

@@ -34,6 +34,7 @@ const JOIN_ENV: &[&str] = &[
     "FELIX_RAFT_NODE_ID",
     "FELIX_RAFT_PEERS",
     "FELIX_SERVER_NAME",
+    "NINELIVES_BOOTSTRAP_LISTENER",
 ];
 
 /// The registry's file in memory; appends fail while `fail` is set.
@@ -776,11 +777,52 @@ fn the_policy_keeps_the_names_the_issuer_sets_itself() {
             Err(PolicyError::Env("FELIX_RAFT_CLUSTER_ID".into()))
         );
     }
+    // The bootstrap listener's choice is `on` or `off`.
+    for good in ["on", "off"] {
+        let p = Policy::new(true, PORT, env(&[("NINELIVES_BOOTSTRAP_LISTENER", good)]));
+        assert!(p.is_ok(), "{good}");
+    }
+    for bad in ["", "On", "true", "off "] {
+        assert_eq!(
+            Policy::new(true, PORT, env(&[("NINELIVES_BOOTSTRAP_LISTENER", bad)])),
+            Err(PolicyError::Env("NINELIVES_BOOTSTRAP_LISTENER".into())),
+            "{bad:?}"
+        );
+    }
     // Room is left for the eight values the issuer adds.
     let many: Vec<(String, String)> = (0..24).map(|n| (format!("A{n:02}"), "x".into())).collect();
     assert!(Policy::new(true, PORT, many.clone()).is_ok());
     let more: Vec<(String, String)> = (0..25).map(|n| (format!("A{n:02}"), "x".into())).collect();
     assert_eq!(Policy::new(true, PORT, more), Err(PolicyError::Order));
+}
+
+/// The bootstrap listener's choice goes to every machine as the config
+/// gives it, like any other value, and not at all where it has none: the
+/// join writes `on` then.
+#[test]
+fn every_machine_gets_the_bootstrap_listener_choice_the_config_made() {
+    let mut lab = Lab::new(false);
+    lab.token(1, Role::Core, "core-1");
+    let i = issued(lab.redeem(1, &keys(Role::Core)));
+    assert_eq!(env(&i, "NINELIVES_BOOTSTRAP_LISTENER"), None);
+    let mut lab = Lab::new(false);
+    let mut values = lab.policy.env().to_vec();
+    values.push(("NINELIVES_BOOTSTRAP_LISTENER".into(), "off".into()));
+    lab.policy = Policy::new(false, PORT, values)
+        .unwrap()
+        .with_lease_keys(crate::testutil::lease_keys());
+    lab.token(1, Role::Core, "core-1");
+    let k = keys(Role::Core);
+    let i = issued(lab.redeem(1, &k));
+    lab.check(&i, &k);
+    assert_eq!(env(&i, "NINELIVES_BOOTSTRAP_LISTENER"), Some("off"));
+    assert_eq!(
+        i.env
+            .iter()
+            .filter(|(n, _)| n == "NINELIVES_BOOTSTRAP_LISTENER")
+            .count(),
+        1
+    );
 }
 
 /// The Raft certificate's and the API certificate's names.

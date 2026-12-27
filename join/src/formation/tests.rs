@@ -135,6 +135,15 @@ fn founder() -> Settings {
         tenant: TENANT.to_owned(),
         token: Some(Zeroizing::new(token())),
         state: Some("new".to_owned()),
+        listener: Listener::On,
+    }
+}
+
+/// [`founder`], for a cluster provisioned with the listener off.
+fn founder_off() -> Settings {
+    Settings {
+        listener: Listener::Off,
+        ..founder()
     }
 }
 
@@ -446,6 +455,133 @@ fn settings_come_from_the_join_s_names() {
     assert_eq!(s.tenant, "lab");
     assert_eq!(s.token.as_deref().map(String::as_str), Some("deadbeef"));
     assert_eq!(s.state.as_deref(), Some("new"));
+    // Absent is on.
+    assert_eq!(s.listener, Listener::On);
     assert!(!format!("{s:?}").contains("deadbeef"));
     assert!(Settings::from_env(|_| None).is_err());
+    let with = |value: &str| {
+        let mut env = env.clone();
+        env.insert("NINELIVES_BOOTSTRAP_LISTENER", value);
+        Settings::from_env(|n| env.get(n).map(|v| (*v).to_owned())).map(|s| s.listener)
+    };
+    assert_eq!(with("on"), Ok(Listener::On));
+    assert_eq!(with("off"), Ok(Listener::Off));
+    for bad in ["", "OFF", "no", "off "] {
+        assert!(with(bad).is_err(), "{bad:?}");
+    }
+}
+
+/// With the listener off, the record goes beside `form/formed` once the
+/// tenant exists, whoever made it, and never before.
+#[test]
+fn off_is_recorded_only_once_the_tenant_exists() {
+    for answers in [vec![ok()], vec![conflict()]] {
+        let disk = Disk::with_seed();
+        let mut cp = Fake::new(answers);
+        assert_eq!(run(&disk, &founder_off(), &mut cp), Exit::Done);
+        assert!(disk.exists(FORMED).unwrap());
+        assert_eq!(
+            disk.file(BOOTSTRAP_OFF),
+            Some((b"NINELIVES_BOOTSTRAP_LISTENER=off\n".to_vec(), 0o600))
+        );
+        assert!(
+            cp.lines
+                .last()
+                .unwrap()
+                .contains("wrote form/bootstrap-off"),
+            "{:?}",
+            cp.lines
+        );
+        // A later start keeps it and says nothing more of it.
+        let mut cp = Fake::new(vec![refused()]);
+        assert_eq!(run(&disk, &founder_off(), &mut cp), Exit::Done);
+        assert!(disk.exists(BOOTSTRAP_OFF).unwrap());
+        assert!(cp.lines.iter().all(|l| !l.contains(BOOTSTRAP_OFF)));
+    }
+    // A formation that has not finished, for any reason, keeps the
+    // listener, so a later run can finish it.
+    let disk = Disk::with_seed();
+    let mut cp = Fake::new(vec![unavailable()]);
+    assert_eq!(run(&disk, &founder_off(), &mut cp), Exit::Retry);
+    let mut cp = Fake::new(vec![Ok(answer(
+        "401 Unauthorized",
+        r#"{"code":"unauthorized","message":"invalid bootstrap token"}"#,
+    ))]);
+    assert_eq!(run(&disk, &founder_off(), &mut cp), Exit::Permanent);
+    let mut s = founder_off();
+    s.token = None;
+    assert_eq!(run(&disk, &s, &mut cp), Exit::Permanent);
+    assert!(!disk.exists(BOOTSTRAP_OFF).unwrap());
+    // Nor when `form/formed` could not be written: the next start gets 409.
+    let mut disk = Disk::with_seed();
+    disk.fail = Some((FORMED, io::ErrorKind::StorageFull));
+    let mut cp = Fake::new(vec![ok()]);
+    assert_eq!(run(&disk, &founder_off(), &mut cp), Exit::Retry);
+    assert!(!disk.exists(BOOTSTRAP_OFF).unwrap());
+}
+
+/// A core member joined after formation has no seed: formation is done from
+/// its view, so it records the choice at once.
+#[test]
+fn a_member_joined_after_formation_records_off_at_once() {
+    let disk = Disk::default();
+    let mut s = founder_off();
+    s.state = Some("existing".to_owned());
+    let mut cp = Fake::new(vec![ok()]);
+    assert_eq!(run(&disk, &s, &mut cp), Exit::Done);
+    assert!(cp.requests.is_empty());
+    assert!(disk.exists(BOOTSTRAP_OFF).unwrap());
+    // A founder whose join went wrong records nothing.
+    let disk = Disk::default();
+    let mut cp = Fake::new(vec![ok()]);
+    assert_eq!(run(&disk, &founder_off(), &mut cp), Exit::Permanent);
+    assert!(!disk.exists(BOOTSTRAP_OFF).unwrap());
+}
+
+/// With the listener on, the default, a record an earlier start left is
+/// removed, and none is written.
+#[test]
+fn on_removes_a_record_and_writes_none() {
+    let disk = Disk::with_seed();
+    let mut cp = Fake::new(vec![ok()]);
+    assert_eq!(run(&disk, &founder(), &mut cp), Exit::Done);
+    assert!(!disk.exists(BOOTSTRAP_OFF).unwrap());
+    assert!(cp.lines.iter().all(|l| !l.contains(BOOTSTRAP_OFF)));
+    disk.put(BOOTSTRAP_OFF, b"NINELIVES_BOOTSTRAP_LISTENER=off\n");
+    let mut cp = Fake::new(vec![refused()]);
+    assert_eq!(run(&disk, &founder(), &mut cp), Exit::Done);
+    assert!(!disk.exists(BOOTSTRAP_OFF).unwrap());
+    assert!(
+        cp.lines
+            .last()
+            .unwrap()
+            .contains("removed form/bootstrap-off"),
+        "{:?}",
+        cp.lines
+    );
+}
+
+/// A record that cannot be written is said, and the run still ends with 0:
+/// the tenant exists, and felixd waits for this service.
+#[test]
+fn a_record_that_cannot_be_written_holds_nothing_back() {
+    let mut disk = Disk::with_seed();
+    disk.fail = Some((BOOTSTRAP_OFF, io::ErrorKind::StorageFull));
+    let mut cp = Fake::new(vec![ok()]);
+    assert_eq!(run(&disk, &founder_off(), &mut cp), Exit::Done);
+    assert!(disk.exists(FORMED).unwrap());
+    assert!(!disk.exists(BOOTSTRAP_OFF).unwrap());
+    assert!(
+        cp.lines
+            .last()
+            .unwrap()
+            .starts_with("the bootstrap listener stays on for now"),
+        "{:?}",
+        cp.lines
+    );
+    // The next start writes it.
+    disk.fail = None;
+    let mut cp = Fake::new(vec![refused()]);
+    assert_eq!(run(&disk, &founder_off(), &mut cp), Exit::Done);
+    assert!(disk.exists(BOOTSTRAP_OFF).unwrap());
 }

@@ -161,7 +161,7 @@ def relay(port: int, host: int) -> None:
 
 class Run(ft.Run):
     def __init__(self, args: argparse.Namespace):
-        args.founders, args.storage = 1, 1
+        args.founders, args.storage, args.leaf_lifetime_s, args.bootstrap_listener = 1, 1, 0, "on"
         args.admission = args.programs / MODULES[0]
         super().__init__(args)
         self.cluster = list(self.ms)

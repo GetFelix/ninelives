@@ -90,6 +90,10 @@ fn commands() -> Vec<Command> {
             table: Table::Images,
             after: Some(vec![0x71; 32]),
         },
+        Command::List {
+            table: Table::Env,
+            after: Some(b"FELIX_AUTH_TENANT".to_vec()),
+        },
         Command::RevokeToken { token: [0x11; 16] },
         Command::Approve {
             token: [0x22; 16],
@@ -233,6 +237,14 @@ fn answers() -> Vec<Answer> {
         page(Page {
             rows: vec![next_key_row(Ca::Internal)],
             next: None,
+        }),
+        page(Page {
+            rows: vec![
+                env_row("FELIX_AUTH_TENANT", "tenant-1"),
+                env_row("NINELIVES_BOOTSTRAP_LISTENER", "off"),
+                env_row("X", ""),
+            ],
+            next: Some(b"X".to_vec()),
         }),
         page(Page {
             rows: vec![
@@ -797,7 +809,7 @@ fn a_row_reads_only_as_its_table_defines_it() {
     }
     assert_eq!(row(&good[..4]), MessageError::BadRow);
     // A table that is not one, in a List or a page.
-    let body = records(&[(1, &[14]), (2, &[7]), (3, &[5])]);
+    let body = records(&[(1, &[14]), (2, &[7]), (3, &[6])]);
     assert_eq!(err(&body), MessageError::BadRow);
     let mut rows = Vec::new();
     records::push(&mut rows, 4, &records(&good)).unwrap();
@@ -893,6 +905,63 @@ fn an_alert_row_has_a_code_and_a_subject() {
         err(&body),
         MessageError::WrongLength { tag: 3, length: 31 }
     ));
+}
+
+fn env_row(name: &str, value: &str) -> Row {
+    Row::Env {
+        name: name.to_owned(),
+        value: value.to_owned(),
+    }
+}
+
+/// An env row is a name and a value as `join/env` takes them, and kind 8:
+/// read as kind 5 it is no key, and a name or value the join would refuse
+/// is refused both ways.
+#[test]
+fn an_env_row_is_a_name_and_a_value_the_join_takes() {
+    for bad in [
+        env_row("lower", "v"),
+        env_row("", "v"),
+        env_row(&"A".repeat(crate::wire::MAX_ENV_NAME + 1), "v"),
+        env_row("A", "tab\there"),
+        env_row("A", &"v".repeat(crate::wire::MAX_ENV_VALUE + 1)),
+    ] {
+        assert!(matches!(
+            Message::AdminAnswer(page(Page {
+                rows: vec![bad],
+                next: None,
+            }))
+            .encode(),
+            Err(MessageError::Unencodable)
+        ));
+    }
+    let read = |kind: u16, name: &[u8], value: &[u8]| {
+        let mut rows = Vec::new();
+        let row = records(&[(1, name), (2, value)]);
+        records::push(&mut rows, kind, &row).unwrap();
+        Message::decode(&records(&[(1, &[15]), (2, &[1]), (4, &rows)]))
+    };
+    let Message::AdminAnswer(answer) = read(8, b"NINELIVES_BOOTSTRAP_LISTENER", b"off").unwrap()
+    else {
+        panic!("not an answer")
+    };
+    assert_eq!(
+        answer.page.unwrap().rows,
+        [env_row("NINELIVES_BOOTSTRAP_LISTENER", "off")]
+    );
+    assert_eq!(read(8, b"lower", b"v").unwrap_err(), MessageError::BadRow);
+    assert_eq!(read(8, b"A", b"\n").unwrap_err(), MessageError::BadRow);
+    assert_eq!(read(8, b"A", &[0xff]).unwrap_err(), MessageError::BadRow);
+    assert_eq!(read(5, b"A", b"v").unwrap_err(), MessageError::BadRow);
+    assert_eq!(read(9, b"A", b"v").unwrap_err(), MessageError::BadRow);
+    // The table's code on the wire.
+    let list = Message::Admin(Command::List {
+        table: Table::Env,
+        after: None,
+    })
+    .encode()
+    .unwrap();
+    assert_eq!(&list[4..], records(&[(1, &[14]), (2, &[7]), (3, &[5])]));
 }
 
 #[test]

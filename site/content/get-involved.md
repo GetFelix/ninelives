@@ -23,7 +23,7 @@ Every milestone is split into [issues](https://github.com/GetFelix/ninelives/iss
 git clone https://github.com/GetFelix/ninelives
 ```
 
-Images are built with [mkosi](https://github.com/systemd/mkosi) in CI, for x86_64 and aarch64, and booted in qemu on every pull request, so you can read a boot log without installing anything. The init prints a banner on the console, and on x86_64 the kernel image draws the NineLives mark as a boot splash. Building and booting locally takes a Linux host with docker or podman: `tools/image.sh` builds, `tools/boot.sh` boots an image CI built (see the [README](https://github.com/GetFelix/ninelives#building)). On a Mac, read CI's boot logs instead. Felix and felixd are not built here: the image takes their releases, pinned by hash in `images/components.toml`, and does not start them yet.
+Images are built with [mkosi](https://github.com/systemd/mkosi) in CI, for x86_64 and aarch64, and booted in qemu on every pull request, so you can read a boot log without installing anything. The init prints a banner on the console, and on x86_64 the kernel image draws the NineLives mark as a boot splash. Building and booting locally takes a Linux host with docker or podman: `tools/image.sh` builds, `tools/boot.sh` boots an image CI built (see the [README](https://github.com/GetFelix/ninelives#building)). On an Apple silicon Mac, `tools/cluster.sh up` starts a whole cluster from the images CI built: see the [quick start](/quick-start/). Felix and felixd are not built here: the image takes their releases, pinned by hash in `images/components.toml`, and does not start them yet.
 
 ## Change this site
 

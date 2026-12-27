@@ -318,6 +318,17 @@ impl Volumes for FakeVolumes {
         }
         Ok(self.copy("clone", part))
     }
+    async fn snapshot(&self, snaps: &nl_storage_local::Snaps) -> Result<Option<Refusal>> {
+        if let Some(at) = &*self.at_clone.lock().unwrap() {
+            at();
+        }
+        let asked = format!("snapshot {}@{}", snaps.vm, snaps.epoch);
+        let no = self.no.lock().unwrap().clone();
+        self.copied.lock().unwrap().push(asked.clone());
+        Ok(no
+            .filter(|(of, _)| asked.starts_with(of))
+            .map(|(_, why)| why))
+    }
     async fn standing(&self) -> Result<Vec<VmId>> {
         Ok(self.low.lock().unwrap().clone())
     }

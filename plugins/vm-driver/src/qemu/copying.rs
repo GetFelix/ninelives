@@ -4,7 +4,7 @@
 use anyhow::Result;
 use felixd_driver::actions::Verdict;
 use futures_util::future::join_all;
-use nl_storage_local::{Part as Clones, VolumeId};
+use nl_storage_local::{Part as Clones, Snaps, VolumeId};
 use nl_vm_qemu::VmId;
 
 use super::pause::{LONGEST_PAUSE, Pause, Paused};
@@ -93,6 +93,21 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
         Ok(parts)
     }
 
+    /// What storage-local is asked for each VM's snapshots.
+    async fn snaps(&self, ask: &Ask) -> Result<Vec<Snaps>, String> {
+        let mut all = Vec::with_capacity(ask.vms.len());
+        for part in &ask.vms {
+            let vm = part.vm.as_str();
+            let epoch = self.volumes.epoch(&part.vm).await;
+            all.push(Snaps {
+                vm: VolumeId::new(vm).map_err(|e| format!("{vm}: {e:?}"))?,
+                epoch: epoch.map_err(|e| format!("{vm}: {e:#}"))?,
+                volumes: part.volumes.clone(),
+            });
+        }
+        Ok(all)
+    }
+
     /// Everything that takes long, while the VMs run. Repeating it does no harm.
     async fn prepare(&self, ask: &Ask) -> Result<Vec<Clones>, String> {
         let parts = self.parts(ask).await?;
@@ -115,13 +130,23 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
             still: Vec::new(),
         };
         // Once every machine is ready each waits for the others with its VMs
-        // standing still, so nothing is prepared twice.
-        let parts = match ready {
-            true => self.parts(ask).await,
-            false => self.prepare(ask).await,
+        // standing still, so nothing is prepared twice. Snapshots need nothing
+        // prepared.
+        let parts = match (ask.phase, ready) {
+            (Phase::Snapshot, _) => Ok(Vec::new()),
+            (_, true) => self.parts(ask).await,
+            (_, false) => self.prepare(ask).await,
         };
         let parts = match parts {
             Ok(parts) => parts,
+            Err(why) => return gave_up(why),
+        };
+        let snaps = match ask.phase {
+            Phase::Snapshot => self.snaps(ask).await,
+            _ => Ok(Vec::new()),
+        };
+        let snaps = match snaps {
+            Ok(snaps) => snaps,
             Err(why) => return gave_up(why),
         };
         let mut still = Vec::with_capacity(ask.vms.len());
@@ -144,12 +169,20 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
                 Err(e) => return gave_up(format!("{vm}: {e:#}")),
             }
         }
+        for s in &snaps {
+            let vm = s.vm.as_str();
+            match self.volumes.snapshot(s).await {
+                Ok(None) => {}
+                Ok(Some(no)) => return gave_up(format!("{vm}: {no}")),
+                Err(e) => return gave_up(format!("{vm}: {e:#}")),
+            }
+        }
         let cloned = Copying {
             state: State::Cloned,
             still,
         };
         match ask.phase {
-            Phase::Whole => self.go_on_all(cloned).await,
+            Phase::Whole | Phase::Snapshot => self.go_on_all(cloned).await,
             _ => cloned,
         }
     }

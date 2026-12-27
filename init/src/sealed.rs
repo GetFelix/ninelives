@@ -17,9 +17,9 @@
 //! [0037]: ../../docs/decisions/0037-encryption-at-rest.md
 
 /// The image asks for it: a file in the root, which the build writes for a
-/// profile with `encrypt = true` (image_stage.py). Off by default until a
-/// real disk is measured (0037, "Consequences").
-pub(crate) const SWITCH: &str = "/usr/lib/ninelives/volumes/encrypt";
+/// profile with `seal = true` (image_stage.py). Off by default until a real
+/// disk is measured (0037, "Consequences").
+pub(crate) const SWITCH: &str = "/usr/lib/ninelives/volumes-sealed";
 /// The machine's keys, in the init's own directory on `$DATA`, 0400.
 pub(crate) const KEY_FILE: &str = "init/disk-keys";
 /// The device-mapper names: the checksums under, the encryption over them.

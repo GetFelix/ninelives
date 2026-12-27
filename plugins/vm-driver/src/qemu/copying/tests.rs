@@ -135,6 +135,57 @@ async fn an_app_on_one_machine_goes_on_at_once() {
     assert_eq!(standing(&l), 0);
 }
 
+/// Snapshots of web-1's and web-2's volumes, their own.
+fn snapshot() -> Ask {
+    let id = |id: &str| VolumeId::new(id).unwrap();
+    let part = |name: &str| Part {
+        vm: vm(name),
+        of_copy: vm(name),
+        volumes: vec![(id(&format!("{name}-root")), id("noon"))],
+    };
+    Ask {
+        copy: id("web-noon"),
+        ends: 0,
+        phase: Phase::Snapshot,
+        vms: vec![part("web-1"), part("web-2")],
+    }
+}
+
+/// A running VM's snapshots (0033): nothing prepared, both stand still while
+/// every snapshot is taken, then go on.
+#[tokio::test]
+async fn running_vms_stand_still_for_their_snapshots_and_go_on() {
+    let (h, l) = runs("copy-snapshot", true).await;
+    let at = watch(&h, &l);
+    h.copy(KEY, "clone", &snapshot()).await;
+    assert!(matches!(
+        h.see_copy(KEY),
+        Seen {
+            state: State::Done(_),
+            holds: false
+        }
+    ));
+    assert_eq!(*at.lock().unwrap(), [2, 2]);
+    assert_eq!(asked(&h), ["snapshot web-1@5", "snapshot web-2@5"]);
+    assert_eq!(standing(&l), 0);
+}
+
+#[tokio::test]
+async fn a_refused_snapshot_gives_up_and_lets_all_go_on() {
+    let (h, l) = runs("copy-snapshot-no", true).await;
+    *h.volumes.no.lock().unwrap() = Some(("snapshot web-2".to_owned(), Refusal::Pieces));
+    h.copy(KEY, "clone", &snapshot()).await;
+    assert_eq!(why(&h), format!("web-2: {}", Refusal::Pieces));
+    // The pauses end as they are dropped.
+    for _ in 0..200 {
+        if standing(&l) == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(standing(&l), 0);
+}
+
 /// Nobody writes to the volumes of a VM that is off, as long as it stays off.
 #[tokio::test]
 async fn a_vm_that_is_off_is_cloned_as_it_is_and_must_stay_off() {

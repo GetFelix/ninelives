@@ -58,8 +58,9 @@ pub enum Action {
     /// Grow to this many GiB.
     VolumeGrow(u32),
     VolumeDelete,
-    /// Take a snapshot of this name.
-    Snapshot(String),
+    /// Take a snapshot of this name; while its VM runs if `live_snapshots` is
+    /// on, which the controller sets.
+    Snapshot(String, bool),
     /// Make the volume what the snapshot of this name holds.
     RollBack(String),
     DeleteSnapshot(String),
@@ -151,7 +152,9 @@ pub fn action(kind: &str, body: &serde_json::Value) -> Option<Result<Action, Bod
         "ninelives:volume/create@1" => body::volume(body).map(Action::VolumeCreate),
         "ninelives:volume/grow@1" => body::grow(body).map(|g| Action::VolumeGrow(g.size_gib)),
         "ninelives:volume/delete@1" => body::empty(body).map(|_| Action::VolumeDelete),
-        "ninelives:volume/snapshot@1" => body::snapshot(body).map(|s| Action::Snapshot(s.name)),
+        "ninelives:volume/snapshot@1" => {
+            body::snapshot(body).map(|s| Action::Snapshot(s.name, false))
+        }
         "ninelives:volume/rollback@1" => body::snapshot(body).map(|s| Action::RollBack(s.name)),
         "ninelives:volume/delete-snapshot@1" => {
             body::snapshot(body).map(|s| Action::DeleteSnapshot(s.name))
@@ -419,6 +422,9 @@ pub enum Refusal {
     OfCopy(String),
     /// The copy was begun and given up, and why. Nothing of it is left.
     GivenUp(String),
+    /// The snapshot of a running VM's volume was given up on its machine, and
+    /// why. Nothing of it is left.
+    SnapshotGivenUp(String),
     /// Not a quota, and why.
     Quota(String),
     /// Whoever it would belong to has as much as they may have.
@@ -517,6 +523,7 @@ impl std::fmt::Display for Refusal {
             Self::NotReady(what) => write!(f, "{what} is still being made"),
             Self::OfCopy(what) => write!(f, "{what} is an app's copy's"),
             Self::GivenUp(why) => write!(f, "the copy was given up: {why}"),
+            Self::SnapshotGivenUp(why) => write!(f, "the snapshot was given up: {why}"),
             Self::Quota(why) => f.write_str(why),
             Self::OverQuota(over) => write!(f, "{over}"),
             Self::NotWithCopies(v) => write!(f, "no machine it can run on keeps a copy of {v}"),
@@ -593,6 +600,7 @@ impl Refusal {
             Self::NotReady(_) => "not_ready",
             Self::OfCopy(_) => "of_copy",
             Self::GivenUp(_) => "given_up",
+            Self::SnapshotGivenUp(_) => "snapshot_given_up",
             Self::Quota(_) => "body",
             Self::OverQuota(_) => "over_quota",
             Self::NotWithCopies(_) => "not_with_copies",
@@ -1675,7 +1683,7 @@ impl Placement {
             Action::VolumeCreate(ask) => return self.volume_create(cause, by, name, ask, step),
             Action::VolumeGrow(gib) => self.volume_grow(&name, gib, step),
             Action::VolumeDelete => self.volume_delete(&cause, &name, step),
-            Action::Snapshot(snap) => self.snapshot(&cause, &name, snap, step),
+            Action::Snapshot(snap, live) => self.snapshot(&cause, &name, snap, live, step),
             Action::RollBack(snap) => self.roll_back(&cause, &name, &snap, step),
             Action::DeleteSnapshot(snap) => self.snapshot_delete(&cause, &name, &snap, step),
             Action::Copy(ask) => return self.copy(cause, by, name, &ask, step),
@@ -2781,7 +2789,7 @@ impl Placement {
             return Err(Refusal::NotOffered("a larger volume of two copies"));
         }
         // The snapshot that is being taken has the length it was asked at.
-        if v.busy() {
+        if v.busy() || v.taking_live() {
             return Err(Refusal::NotReady(name.to_owned()));
         }
         let bytes = body::gib(gib);

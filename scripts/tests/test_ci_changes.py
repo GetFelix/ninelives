@@ -33,6 +33,7 @@ CRATES = [
     "vm_placement",
     "admission",
     "names",
+    "library_programs",
     "library_workload",
     "credentials",
     "credentials_service",
@@ -106,8 +107,9 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "system/tunnel/service/src/list.rs"), {"tunnel"})
         self.assertEqual(ran("pull_request", "system/machine-felix/src/lib.rs"), {"credentials_service", "figures_service", "links", "tunnel", "fx", "storage_box_driver"})
         self.assertEqual(ran("pull_request", "plugins/guest-dhcp/src/lib.rs"), {"guest_dhcp"})
-        self.assertEqual(ran("pull_request", "library/entries/getfelix/latest-value.toml"), {"library", "library_workload", "fx", "mission_control", "controllers", "admission"})
+        self.assertEqual(ran("pull_request", "library/entries/getfelix/latest-value.toml"), {"library", "library_programs", "library_workload", "fx", "mission_control", "controllers", "admission"})
         self.assertEqual(ran("pull_request", "system/library/src/lib.rs"), {"library_workload"})
+        self.assertEqual(ran("pull_request", "scripts/library_modules.sh"), {"library_programs"})
         self.assertEqual(ran("pull_request", "system/models/src/ledger.rs"), {"models"})
         self.assertEqual(ran("pull_request", "web/src/site.rs"), {"web"})
         self.assertEqual(ran("pull_request", "scripts/web_certs_test.sh"), {"web"})

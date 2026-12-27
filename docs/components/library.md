@@ -82,10 +82,6 @@ to be right. fx's tests run every shipped entry's module on its own example, so
 an example can't drift from what the program does. A page and
 `fx library show` draw it as it is.
 
-**A sample.** `sample = "orders"` names something a client can make records
-with, for a person who has none: `orders` is the sample shop (`fx shop`). A
-client that doesn't know the name leaves it out.
-
 A program's names are kept in the order of the names, not the order they are
 written in, since TOML gives a table no order. That order is the order of the
 streams in the workload's spec, and so the record of which name was bound to
@@ -112,7 +108,7 @@ each, with up to 4 `line`s stacked on it, each a field and its label. A figure o
 have a `before`, such as `$`. An entry of the view without the table's first
 column has no row in it, so one view can hold rows, points and totals.
 
-These four (an example, a sample, a chart and a `before`) need a client of
+These three (an example, a chart and a `before`) need a client of
 version 2, and an entry that uses one says `needs-client = 2`.
 
 ### Records on `inputs.library`

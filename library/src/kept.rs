@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 
 use serde_json::{Map, Value, json};
 
-use crate::app::{Apps, Do, Kept, State, Step, Update};
+use crate::app::{Apps, Copied, Do, Kept, State, Step, Update, copied_name};
 use crate::request::{App, Body, Item, Offer, Refused, invalid};
 
 impl Apps {
@@ -22,14 +22,18 @@ impl Apps {
             .programs_of(key)
             .map(|(name, item)| (name.to_owned(), item.write()))
             .collect();
-        Some(json!({
+        let mut value = json!({
             "app": write(&kept.app),
             "before": kept.before.as_ref().map(write),
             "at": kept.at,
             "by": kept.by,
             "state": state(&kept.state),
             "programs": programs,
-        }))
+        });
+        if let (Some(copied), Some(value)) = (&kept.copy, value.as_object_mut()) {
+            value.insert("copy".to_owned(), copy(copied));
+        }
+        Some(value)
     }
 
     /// The same for each app, as one JSON object. Nothing in it is copied, since
@@ -57,6 +61,9 @@ impl Apps {
                 }
                 out.push_str(&all.end());
             });
+            if let Some(copied) = &kept.copy {
+                one.field("copy", |out| value_to(&copy(copied), out));
+            }
             all.field(key, |out| out.push_str(&one.end()));
         }
         all.end()
@@ -64,31 +71,47 @@ impl Apps {
 
     /// The apps of `kept` that a request about the app `key` with `body` is
     /// decided by: itself, and each that has, or had, a program of a name in
-    /// it. There can be many apps, and reading them all takes a step longer
+    /// it, and for a copy the one it is of. There can be many apps, and reading them all takes a step longer
     /// than felixd gives it.
     pub fn for_request<'a>(
         key: &str,
         body: &Value,
         kept: impl IntoIterator<Item = (&'a str, &'a Value)>,
     ) -> Result<Apps, Refused> {
-        let items = body.get("items").and_then(Value::as_array);
-        let names: Vec<&str> = items
-            .into_iter()
-            .flatten()
-            .filter_map(|item| match item.get("workload") {
-                Some(request) => request.get("id"),
-                None => item.get("key"),
-            })
-            .filter_map(Value::as_str)
-            .collect();
+        let names = |app: &Value| -> Vec<String> {
+            let items = app.get("items").and_then(Value::as_array);
+            let names = items
+                .into_iter()
+                .flatten()
+                .filter_map(|item| match item.get("workload") {
+                    Some(request) => request.get("id"),
+                    None => item.get("key"),
+                });
+            names.filter_map(Value::as_str).map(str::to_owned).collect()
+        };
+        let kept: Vec<(&str, &Value)> = kept.into_iter().collect();
+        // A copy has the names of another app's programs under its own.
+        let of = body.get("of").and_then(Value::as_str);
+        let names = match of {
+            None => names(body),
+            Some(of) => {
+                let original = kept.iter().find(|(name, _)| *name == of);
+                let theirs = original.and_then(|(_, kept)| kept.get("app")).map(names);
+                let theirs = theirs.into_iter().flatten();
+                theirs.map(|name| copied_name(of, key, &name)).collect()
+            }
+        };
         let has = |kept: &Value| {
             let programs = kept.get("programs").and_then(Value::as_object);
             // What an update has yet to start is its app's too.
             kept.get("state").is_none_or(Value::is_object)
-                || programs.is_none_or(|p| names.iter().any(|name| p.contains_key(*name)))
+                || programs.is_none_or(|p| names.iter().any(|name| p.contains_key(name)))
         };
         let kept = kept.into_iter();
-        Apps::from_kept(kept.filter(|(name, kept)| *name == key || has(kept)))
+        Apps::from_kept(kept.filter(|(name, kept)| {
+            // The one it is of, whatever else.
+            *name == key || Some(*name) == of || has(kept)
+        }))
     }
 
     /// The apps that `kept` holds, by their names. A value that [`Apps::keep`]
@@ -115,6 +138,7 @@ impl Apps {
                 at: fields.offset("at")?,
                 by: fields.text("by")?,
                 state: read_state(fields.value("state")?)?,
+                copy: fields.optional("copy").map(read_copy).transpose()?,
             };
             let Value::Object(programs) = fields.value("programs")? else {
                 return invalid("programs is not an object");
@@ -216,6 +240,21 @@ fn read(value: Value) -> Result<App, Refused> {
     };
     body.end()?;
     Ok(app)
+}
+
+fn copy(copy: &Copied) -> Value {
+    json!({"of": copy.of, "at": copy.at, "hours": copy.hours})
+}
+
+fn read_copy(value: Value) -> Result<Copied, Refused> {
+    let mut fields = Body::of(value)?;
+    let copy = Copied {
+        of: fields.text("of")?,
+        at: fields.offset("at")?,
+        hours: fields.offset("hours")?,
+    };
+    fields.end()?;
+    Ok(copy)
 }
 
 fn state(state: &State) -> Value {

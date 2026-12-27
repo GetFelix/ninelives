@@ -22,7 +22,8 @@ anyone can say what each app is: its entry, its version, its programs, and the
 version it ran before.
 
 A system program, `apps`, carries out updates. It reads admission's decisions, looks at
-how the changed programs do, and asks for the next step.
+how the changed programs do, and asks for the next step. It also says when nothing is left
+of an app's [copy](copies-and-undo.md), so that admission lets the copy's name go.
 
 ## What it does not do
 
@@ -112,7 +113,8 @@ A step is a request on `sys.intake`:
 ```
 
 `do` is `back-up`, `change`, `stop`, `back` or `end`, and `update` is the offset
-of the accepted update. Admission holds that update, so it checks that whoever asks has
+of the accepted update. (`gone` is for a copy of which `vm-placement` wrote that it is over,
+and then `update` is the request that made the copy.) Admission holds that update, so it checks that whoever asks has
 the grant `app.step`, that this is the update under way, and that this is
 its next step. It then decides the program's own item, with the person who asked
 for the update as the requester. What acts on it, the projector or
@@ -130,14 +132,20 @@ do:
 
 | Effect | Holds | Answer |
 |---|---|---|
-| `ninelives:app/ask@0.1.0` | `{"key", "body"}` of one step | The offset the request got on `sys.intake`, 8 bytes |
-| `ninelives:app/look@0.1.0` | `{"app", "entry", "manifest", "programs": {"shop-search": 9121}}`: each changed program and the request under which it is to run | `{"shop-search": null}` for a healthy one, or else why it isn't |
+| `ninelives:app/ask@0.1.0` | `{"n", "key", "body"}` of one step | `{"n", "at"}`: the offset the request got on `sys.intake` |
+| `ninelives:app/look@0.1.0` | `{"n", "app", "entry", "manifest", "programs": {"shop-search": 9121}}`: each changed program and the request under which it is to run | `{"n", "found": {"shop-search": null}}` for a healthy one, or else why it isn't |
+
+`n` is `apps`' own number for what it asked. felixd names the request that it answers by the
+place of the step on the workload's merge log, and contract 0.5 gives a step the place of its
+record on that record's own stream. So a workload that asks for effects can't tell from the
+name what was answered.
 
 The service writes the request's type itself, so that it can be made to ask for nothing
 but a step. An answer is a record on the log, so `apps` does the same in a replay.
 
 **When one is lost.** `apps` asks again after 30 seconds if the service failed or nobody
-knows what came of it, and after 5 minutes if no decision came. Admission takes each step
+knows what came of it, and after 5 minutes if no decision came. A failure doesn't say which
+ask it was, so all that are open count as failed. Admission takes each step
 once. If the first ask did arrive, the second is refused, and `apps` passes over that,
 since it knows which request was the one it waits for. The same goes for refusals of
 requests that others made about the app.

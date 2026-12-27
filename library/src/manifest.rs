@@ -321,7 +321,6 @@ fn entry(table: Table, problems: &mut Vec<Problem>) -> Option<Entry> {
     let example = r
         .table("example")
         .and_then(|table| example(table, &programs, r.problems));
-    let sample = r.maybe_id("sample", 32);
     let watch = match r.table("watch") {
         Some(table) => watch(table, &programs, r.problems),
         None => {
@@ -329,11 +328,11 @@ fn entry(table: Table, problems: &mut Vec<Problem>) -> Option<Entry> {
             None
         }
     };
-    let newer = example.is_some() || sample.is_some() || watch.as_ref().is_some_and(newer);
+    let newer = example.is_some() || watch.as_ref().is_some_and(newer);
     if newer && needs_client.is_some_and(|client| client < 2) {
         r.problem(
             "needs-client",
-            "is at least 2 for an example, a sample, a chart or before",
+            "is at least 2 for an example, a chart or before",
         );
     }
     // Only of programs that read well, or each problem would be told twice.
@@ -360,7 +359,6 @@ fn entry(table: Table, problems: &mut Vec<Problem>) -> Option<Entry> {
         interfaces,
         programs,
         example,
-        sample,
         watch: watch?,
     })
 }

@@ -9,7 +9,6 @@ licence = "MIT"
 category = "decisions"
 for = ["home", "company"]
 needs-client = 2
-sample = "orders"
 
 [needs]
 level = 12

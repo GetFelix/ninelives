@@ -5,10 +5,14 @@
 //! had its effect. When something fails it asks for the way back, and leaves
 //! alone what cannot go back without losing something.
 //!
+//! It also says when nothing is left of a copy of an app, so that the copy's name is
+//! free again ([copies-and-undo.md]).
+//!
 //! An ask can be lost, or its answer can be. So it is made again after a while.
 //! Admission takes each step of an update once, and refuses the second.
 //!
 //! [apps.md]: ../../docs/components/apps.md
+//! [copies-and-undo.md]: ../../docs/components/copies-and-undo.md
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -59,6 +63,10 @@ pub enum Event {
     },
     /// The backup of a VM that the step decided at `step` asked for ended.
     BackedUp { step: u64, ok: bool },
+    /// Nothing is left of the copy `key` that the request at `at` asked for: its
+    /// time was over, somebody ended it, or it was never made. This can come before
+    /// the request.
+    Over { key: String, at: u64 },
     /// Nothing but the time.
     Time,
 }
@@ -104,6 +112,8 @@ pub struct Moved {
 pub struct Drive {
     apps: Apps,
     going: BTreeMap<String, Going>,
+    /// The copies of which nothing is left, until admission has let them go.
+    over: BTreeMap<String, Over>,
     /// The number of the last wish.
     wished: u64,
     /// What was told of each app last.
@@ -138,6 +148,15 @@ struct Going {
     kept: BTreeSet<String>,
     /// Admission refused to end it. Asked again it would refuse again.
     stuck: bool,
+}
+
+/// A copy of which nothing is left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Over {
+    /// The request that made it.
+    at: u64,
+    asking: Option<Wished>,
+    ask_from: u64,
 }
 
 /// A wish that wasn't answered, and when it was made.
@@ -186,8 +205,12 @@ impl Drive {
                 kind,
                 key,
                 body,
-            } => told.extend(self.accepted(now, *at, (by, kind, key), body)),
+            } => {
+                self.decided(*at);
+                told.extend(self.accepted(now, *at, (by, kind, key), body));
+            }
             Event::Refused { at, key, why } => {
+                self.decided(*at);
                 if let Some(going) = self.going.get_mut(key) {
                     going.refused(*at, why);
                 }
@@ -195,6 +218,12 @@ impl Drive {
             Event::Asked { n, at } => {
                 for going in self.going.values_mut() {
                     going.asked(now, *n, *at);
+                }
+                for over in self.over.values_mut() {
+                    if at.is_none() && over.asking.is_some_and(|a| a.n == *n) {
+                        over.asking = None;
+                        over.ask_from = now.saturating_add(RETRY);
+                    }
                 }
             }
             Event::Looked { n, found } => {
@@ -212,9 +241,30 @@ impl Drive {
                     }
                 }
             }
+            Event::Over { key, at } => {
+                let over = Over {
+                    at: *at,
+                    asking: None,
+                    ask_from: now,
+                };
+                self.over.insert(key.clone(), over);
+            }
             Event::Time => {}
         }
         let mut wishes = Vec::new();
+        for (key, over) in &mut self.over {
+            if !is_copy(&self.apps, key, over.at) || over.wake() > now {
+                continue;
+            }
+            self.wished = self.wished.saturating_add(1);
+            let n = self.wished;
+            over.asking = Some(Wished { n, since: now });
+            wishes.push(Wish::Ask(Ask {
+                n,
+                key: key.clone(),
+                body: json!({"update": over.at, "do": "gone"}),
+            }));
+        }
         for (key, going) in &mut self.going {
             let Some(kept) = self.apps.get(key) else {
                 continue;
@@ -257,7 +307,18 @@ impl Drive {
 
     /// When the time alone is an input next, if nothing else comes before.
     pub fn wake(&self) -> Option<u64> {
-        self.going.values().filter_map(Going::wake).min()
+        let over = self.over.iter();
+        let over = over.filter(|(key, over)| is_copy(&self.apps, key, over.at));
+        let going = self.going.values().filter_map(Going::wake);
+        going.chain(over.map(|(_, over)| over.wake())).min()
+    }
+
+    /// Admission decided the request at `at`, and all before it. A copy that isn't
+    /// there by then is one that it refused.
+    fn decided(&mut self, at: u64) {
+        let apps = &self.apps;
+        self.over
+            .retain(|key, over| over.at >= at || is_copy(apps, key, over.at));
     }
 
     fn accepted(
@@ -271,7 +332,13 @@ impl Drive {
         // Admission took it by the same rules, so it is only refused here if
         // the two are of different builds. Then nothing is done about it.
         self.apps.take(at, by, kind, key, body).ok()?;
-        let kept = self.apps.get(key)?;
+        let Some(kept) = self.apps.get(key) else {
+            // It was a copy, and nothing is left to be said of it.
+            self.over.remove(key);
+            self.told.remove(key);
+            self.going.remove(key);
+            return None;
+        };
         let State::Updating(update) = &kept.state else {
             // What came of it, if there was one.
             let going = self.going.remove(key)?;
@@ -313,6 +380,20 @@ impl Drive {
             }
         }
         None
+    }
+}
+
+/// Whether the app `key` is the copy that the request at `at` asked for.
+fn is_copy(apps: &Apps, key: &str, at: u64) -> bool {
+    let copy = apps.get(key).and_then(|kept| kept.copy.as_ref());
+    copy.is_some_and(|copy| copy.at == at)
+}
+
+impl Over {
+    /// When it is asked for next, if nothing is heard before.
+    fn wake(self) -> u64 {
+        let late = |asking: Wished| asking.since.saturating_add(PATIENCE);
+        self.asking.map_or(self.ask_from, late)
     }
 }
 
@@ -531,7 +612,14 @@ impl Drive {
         let going: Map<String, Value> = going
             .map(|(key, going)| (key.clone(), going.write()))
             .collect();
-        let rest = json!({"going": going, "wished": self.wished, "told": self.told});
+        let over = self.over.iter().map(|(key, over)| {
+            let asking = over.asking.map(wished);
+            let over = json!({"at": over.at, "asking": asking, "ask_from": over.ask_from});
+            (key.clone(), over)
+        });
+        let over: Map<String, Value> = over.collect();
+        let rest = json!({"going": going, "over": over, "wished": self.wished,
+            "told": self.told});
         let mut all = Text::default();
         all.field("apps", |out| out.push_str(&self.apps.write()));
         all.field("rest", |out| value_to(&rest, out));
@@ -549,6 +637,16 @@ impl Drive {
                 .into_iter()
                 .map(|(key, value)| Ok((key, Going::read(value)?)))
                 .collect::<Result<_, _>>()?,
+            over: map(rest.value("over")?, |over| {
+                let mut over = Body::of(over)?;
+                let read = Over {
+                    at: over.offset("at")?,
+                    asking: maybe(over.value("asking")?, read_wished)?,
+                    ask_from: over.offset("ask_from")?,
+                };
+                over.end()?;
+                Ok(read)
+            })?,
             wished: rest.offset("wished")?,
             told: object(rest.value("told")?)?.into_iter().collect(),
         };

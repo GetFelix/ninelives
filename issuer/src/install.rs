@@ -100,6 +100,8 @@ pub struct Config {
     /// The assertion keys' ids, the first the one signed with until an
     /// operator activates another.
     pub assertion_keys: Vec<[u8; 16]>,
+    /// A development issuer's leaf lifetime, as its request asked.
+    pub leaf_lifetime: Option<u32>,
 }
 
 mod config_tag {
@@ -109,6 +111,7 @@ mod config_tag {
     pub(super) const ENV: u16 = 4;
     pub(super) const ADDRESS: u16 = 5;
     pub(super) const ASSERTION_KEY: u16 = 6;
+    pub(super) const LEAF_LIFETIME: u16 = 7;
 }
 
 impl Config {
@@ -132,6 +135,9 @@ impl Config {
         for k in &self.assertion_keys {
             records::push(&mut out, t::ASSERTION_KEY, k)?;
         }
+        if let Some(seconds) = self.leaf_lifetime {
+            records::push(&mut out, t::LEAF_LIFETIME, &seconds.to_be_bytes())?;
+        }
         Ok(out)
     }
 
@@ -145,7 +151,7 @@ impl Config {
         let bad = || InstallError::Config;
         let recs = records::split(
             bytes,
-            t::ASSERTION_KEY,
+            t::LEAF_LIFETIME,
             &[t::ENV, t::ADDRESS, t::ASSERTION_KEY],
         )
         .map_err(|_| bad())?;
@@ -183,12 +189,24 @@ impl Config {
         if !(1..=2).contains(&assertion_keys.len()) {
             return Err(bad());
         }
+        let leaf_lifetime = match recs.iter().filter(|r| r.tag == t::LEAF_LIFETIME).count() {
+            0 => None,
+            _ => {
+                let s = u32::from_be_bytes(one(t::LEAF_LIFETIME)?.try_into().map_err(|_| bad())?);
+                let range = crate::cert::MIN_TEST_LIFETIME..=crate::cert::LIFETIME;
+                if !development || !range.contains(&u64::from(s)) {
+                    return Err(bad());
+                }
+                Some(s)
+            }
+        };
         Ok(Config {
             broker_port: u16::from_be_bytes(port),
             development,
             env,
             addresses,
             assertion_keys,
+            leaf_lifetime,
         })
     }
 }
@@ -375,6 +393,7 @@ pub fn step<D: Disk>(
         env: request.env.clone(),
         addresses: request.addresses.clone(),
         assertion_keys: vec![kid],
+        leaf_lifetime: request.leaf_lifetime,
     };
     data.write(CONFIG, &config.encode()?, FILE_MODE)?;
     data.sync()?;
@@ -622,6 +641,10 @@ pub fn load(data: &impl Data, keys: &dyn Keys, state: &State) -> Result<Loaded, 
     };
     let cas = match people_root {
         Some(root) => cas.with_people_root(root),
+        None => cas,
+    };
+    let cas = match config.leaf_lifetime {
+        Some(seconds) => cas.with_leaf_lifetime(u64::from(seconds)),
         None => cas,
     };
     Ok(Loaded {

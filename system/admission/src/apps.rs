@@ -61,7 +61,7 @@ pub(crate) const ALSO: &[&str] = &[RUN];
 /// Refuses a felixd workload that whoever asks may not run here.
 fn may_run(asked: &Asked, item: &Item) -> Result<(), Refusal> {
     match item {
-        Item::Workload { id, .. } => asked.holds(RUN, &format!("system.{id}")),
+        Item::Workload { id, .. } => asked.holds(RUN, &format!("system_{id}")),
         Item::Resource { .. } => Ok(()),
     }
 }

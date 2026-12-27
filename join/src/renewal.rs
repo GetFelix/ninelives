@@ -324,18 +324,22 @@ pub fn read_current(data: &impl Data, service: Service) -> Result<(Vec<Current>,
 
 /// When the next renewal is due, in seconds since the epoch: half the
 /// lifetime of the kind that reaches it first, plus `jitter` (0008: 12
-/// hours plus up to an hour on a 24-hour certificate).
+/// hours plus up to an hour on a 24-hour certificate). The jitter is at most
+/// a quarter of that lifetime, so a test issuer's short certificates are
+/// still renewed with a quarter of their life left.
 #[must_use]
 pub fn due(current: &[Current], jitter: Duration) -> u64 {
     current
         .iter()
         .map(|c| {
-            let half = c.not_after.saturating_sub(c.not_before) / 2;
-            c.not_before.saturating_add(half)
+            let life = c.not_after.saturating_sub(c.not_before);
+            let half = life / 2;
+            c.not_before
+                .saturating_add(half)
+                .saturating_add(jitter.as_secs().min(life / 4))
         })
         .min()
         .unwrap_or(0)
-        .saturating_add(jitter.as_secs())
 }
 
 /// Whether the certificate it connects with has run out at `now`: then a

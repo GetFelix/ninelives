@@ -1178,6 +1178,15 @@ class Unprovisioned(unittest.TestCase):
             self.assertFalse(bi.unprovisioned(log), name)
             self.assertTrue(any("init state" in e for e in bi.verdict(log, "ready")), name)
 
+    def test_a_watched_restart_fifo_is_no_start(self):
+        watching = rec("booting", service="broker", step=bi.RESTART_FIFO, result="watching")
+        log = "\n".join([HEALTHY, watching, DROP, READY, JOIN_REFUSED, rec("degraded", step="role", result="no role")])
+        self.assertTrue(bi.unprovisioned(log))
+        self.assertEqual(bi.verdict(log, "ready"), [])
+        for other in ({"result": "lost", "error": 5}, {"error": 6}, {"state": "restarting"}):
+            wrong = "\n".join([log, rec("degraded", service="broker", step=bi.RESTART_FIFO, **other)])
+            self.assertFalse(bi.unprovisioned(wrong), other)
+
     def test_a_degradation_before_the_joins_exit_still_fails(self):
         log = "\n".join([HEALTHY, DROP, READY, rec("degraded"), JOIN_REFUSED])
         self.assertFalse(bi.unprovisioned(log))

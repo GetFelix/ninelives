@@ -492,13 +492,8 @@ fn an_example_is_checked_with_the_entry() {
     const SHOP: &str = include_str!("../entries/getfelix/order-check.toml");
     let shop = read(SHOP.as_bytes()).unwrap();
     assert_eq!(shop.watch.charts.len(), 1);
-    for (from, to, why) in [(
-        "by = \"minute\"",
-        "by = \"minute\"\nprogram = \"none\"",
-        "watch.chart",
-    )] {
-        assert!(SHOP.contains(from), "{from}");
-        let found = problems(&SHOP.replacen(from, to, 1));
-        assert!(found.iter().any(|p| p.starts_with(why)), "{to}: {found:?}");
-    }
+    let by = "by = \"minute\"";
+    assert!(SHOP.contains(by));
+    let found = problems(&SHOP.replacen(by, &format!("{by}\nprogram = \"none\""), 1));
+    assert!(found[0].starts_with("watch.chart"), "{found:?}");
 }

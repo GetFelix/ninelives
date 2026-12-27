@@ -96,7 +96,7 @@ machines wrote on their data partitions:
     the first storage machine's felixd took its tokens and wrote itself to
     felixd's nodes cache; and the record came back;
   - a machine cannot grant: the first storage machine is powered off once
-    the rest are checked, and its broker's own control-plane token and
+    all the rest is checked, and its broker's own control-plane token and
     client certificate, from its data partition, are refused (403) when
     they try to write a rule or a grouping at a founder's control plane
     (formation.md, "A storage machine joined after formation": only the
@@ -112,7 +112,7 @@ machines wrote on their data partitions:
     issuer hears no Join from it, since the token goes only to an issuer
     under the root the config pins;
   - a clean shutdown keeps what Felix acknowledged (#48): the first storage
-    machine boots again, records go to a stream of its own one by one, and
+    machine takes records on a stream of its own one by one, and
     after five are acknowledged its power button is pressed while more are
     sent. Its next boot calls that shutdown `clean` (every service exited on
     its own before its deadline, then the sync), and every acknowledged
@@ -417,7 +417,8 @@ def retagged(config: bytes, tag: int, value: bytes) -> bytes:
 
 def peer_lines(log: str, address: str) -> list[str]:
     """The issuer's output lines about connections from `address`."""
-    return [line.split(": ", 1)[1] for line in log.splitlines() if line.startswith(f"{address}: ")]
+    said = f"nl-issuer: {address}: "
+    return [line.removeprefix(said) for line in log.splitlines() if line.startswith(said)]
 
 
 def refusal_join_errors(case: str, address: str, runs: list[list[dict]], issuer_log: str) -> list[str]:
@@ -1476,7 +1477,7 @@ class Run:
     # after the run
 
     def joins_refused(self) -> None:
-        """Step 9, S20's refused joins (join.md, "Test plan"), one fresh
+        """S20's refused joins (join.md, "Test plan"), one fresh
         machine at a time: a used, an expired and an unknown token, then a
         config that pins another root for the issuer. What went wrong while
         they ran goes in self.refusals; the verdict reads the consoles and the
@@ -1538,14 +1539,14 @@ class Run:
         time.sleep(max(0.0, until - time.monotonic()))
 
     def shutdown_kept_records(self) -> None:
-        """Step 10 (#48): the first storage machine, off since step 8's
-        check, boots again; records go to a stream of its own one by one, and
-        once some are acknowledged its power button is pressed while more are
-        sent. After the next boot every acknowledged one is read back."""
+        """#48: records go to a stream of its own on the first storage
+        machine one by one, and once some are acknowledged its power button is
+        pressed while more are sent. After the next boot, which has its broker
+        sign in again with the token on its disk, every acknowledged one is
+        read back."""
         got = self.shutdown
         m = next(x for x in self.ms if x.role == "storage")
         try:
-            self.boot(m)
             for argv in (("namespace", "create", CHECK_NAMESPACE),
                          ("stream", "create", SHUTDOWN_STREAM, "--replication", "1")):
                 code, out = self.felixctl(*argv, namespace=CHECK_NAMESPACE)
@@ -1681,10 +1682,12 @@ class Run:
                 self.operator_steps()
                 if self.args.leaf_lifetime_s:
                     self.renewals_waited()
-                self.machine_cannot_grant()
-                if "stopped" not in self.operator and not self.args.leaf_lifetime_s:
-                    self.joins_refused()
+                elif "stopped" not in self.operator:
                     self.shutdown_kept_records()
+                    self.joins_refused()
+                # Last of the storage machine: it takes its broker's refresh
+                # token, which is good for one use, so the machine can't sign in again.
+                self.machine_cannot_grant()
         except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as e:
             why = f"{type(e).__name__}: {e}"
         finally:

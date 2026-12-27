@@ -1719,7 +1719,7 @@ The independent check is end to end. A test publisher writes records to a
 Felix stream and keeps every acknowledged one; the harness requests power-off
 while it is still publishing. After the next boot a consumer reads the stream
 back, and the test fails if any acknowledged record is missing or the boot
-doesn't call the shutdown `clean`. It is step 10 of the formation test
+doesn't call the shutdown `clean`. It is part of the formation test
 (`scripts/formation_test.py`), on a storage machine of the production image,
 whose brokers run with `FELIX_DURABLE_FSYNC_MODE = on_commit`; a stream with
 `Periodic` fsync, the widest loss window, would test the chain harder, and

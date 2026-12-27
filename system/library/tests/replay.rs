@@ -126,7 +126,7 @@ fn decision(ask: &str, id: &str) -> Record {
     let decision = json!({
         "format": 1, "request": 9, "id": format!("library/{id}"), "requester": "p:ann",
         "reads": 14, "outcome": "granted", "type": format!("ninelives:library/{ask}@1"),
-        "key": id.replace('/', "."),
+        "key": id.replace('/', "_"),
         "body": {"version": "1.0.0", "manifest": format!("sha256:{hash}")},
     });
     (DECISIONS, decision.to_string().into_bytes())

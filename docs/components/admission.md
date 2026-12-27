@@ -99,9 +99,9 @@ with `web-`. An image is written `<namespace>_<name>`, or
 reach `public-2` too. A grant on all machines is
 one that reaches the key `_every`, which no machine can be called.
 
-`workload.run` is on `<namespace>.<id>`. A program that this admission accepts runs in
+`workload.run` is on `<namespace>_<id>`. A program that this admission accepts runs in
 its own namespace, `system`, so on core machines, beside the controllers. Only an
-operator holds `workload.run=system..*`, and anybody else's app has VMs alone. Decision
+operator holds `workload.run=system_.*`, and anybody else's app has VMs alone. Decision
 0036, proposed, has one admission for every namespace, so that an app's programs run
 where people's programs do. A request for a workload by itself is felixd's own form and
 asks for no grant yet: that takes a change in felixd, and no cluster should run this

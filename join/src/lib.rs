@@ -43,6 +43,8 @@ pub mod wire;
 
 #[cfg(target_os = "linux")]
 pub mod data;
+#[cfg(target_os = "linux")]
+pub mod restart;
 
 #[cfg(test)]
 mod testcert;

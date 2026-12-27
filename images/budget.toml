@@ -19,6 +19,9 @@
 # most of it Felix's client and TLS. The aarch64 one is taken to be as large.
 # Two root partitions are in raw, so it counts twice there; plus 20%. So did
 # nl-links after it, 14988128 bytes, and nl-figures, 12889920.
+#
+# aarch64's then grew by Felix's server, which 0.8.1 is the first pinned release
+# to build for it: 71325688 bytes, twice in raw, plus 20%.
 [x86_64]
 root_erofs = 221974214
 uki = 7018971
@@ -53,7 +56,7 @@ raw = 1386567745
 # plus 20 percent; root_erofs is above. The UKI is larger than x86_64's because the
 # arm64 kernel image is not compressed.
 [aarch64]
-root_erofs = 130045229
+root_erofs = 215636055
 uki = 13994253
 esp_files = 13994253
-raw = 692682125
+raw = 863863777

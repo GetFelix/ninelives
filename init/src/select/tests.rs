@@ -231,7 +231,11 @@ fn net_bridge_holds_a_capability_but_needs_the_data_partition() {
 
 #[test]
 fn a_service_with_join_env_runs_and_waits_for_the_env() {
-    let (specs, role) = this_boot(valid(), Some(RoleFile::Read(Ok(Role::Core))), true);
+    let (specs, role) = this_boot(
+        valid(),
+        Some(RoleFile::Read(Ok(Role::Core))),
+        ptp::Clock::Kvm,
+    );
     assert_eq!(role, phases::Role::Settled);
     let felixd = specs
         .iter()
@@ -244,7 +248,7 @@ fn a_service_with_join_env_runs_and_waits_for_the_env() {
             .filter(|s| s.name != "felixd")
             .all(|s| !s.join_env)
     );
-    let (specs, role) = this_boot(valid(), None, true);
+    let (specs, role) = this_boot(valid(), None, ptp::Clock::Kvm);
     assert_eq!((names(&specs), role), (vec!["time"], phases::Role::Settled));
 }
 
@@ -255,19 +259,28 @@ fn a_service_with_join_env_runs_and_waits_for_the_env() {
 fn without_the_hypervisors_clock_the_service_that_needs_it_does_not_run() {
     let mut config = valid().clone();
     let time = config.services.iter_mut().find(|s| s.name == "time");
-    time.expect("a time service").landlock.devices = vec![ptp::DEVICE.to_owned()];
+    let time = time.expect("a time service");
+    let mut host = time.clone();
+    host.name = ptp::HOST_SERVICE.to_owned();
+    time.landlock.devices = vec![ptp::DEVICE.to_owned()];
+    config.services.push(host);
     let config: &'static Config = Box::leak(Box::new(config));
     for data in [
         None,
         Some(RoleFile::Absent),
         Some(RoleFile::Read(Ok(Role::Core))),
     ] {
-        let (with, role) = this_boot(config, data, true);
-        let (without, same) = this_boot(config, data, false);
-        assert_eq!(role, same);
+        let (with, role) = this_boot(config, data, ptp::Clock::Kvm);
+        let (without, same) = this_boot(config, data, ptp::Clock::None);
+        let (host, still) = this_boot(config, data, ptp::Clock::Host);
+        assert_eq!((role, role), (same, still));
         assert!(names(&with).contains(&"time"));
         let rest: Vec<_> = names(&with).into_iter().filter(|n| *n != "time").collect();
         assert_eq!(names(&without), rest);
+        let mut kept = names(&host);
+        assert!(!kept.contains(&"time"));
+        kept.retain(|n| *n != "time-host");
+        assert_eq!(kept, rest);
     }
 }
 

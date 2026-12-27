@@ -301,7 +301,12 @@ impl Pid1 {
     /// The next line matching `pred`. Every line must be one record, but
     /// for the banner before the first.
     fn expect(&mut self, pred: impl Fn(&str) -> bool) -> String {
-        let deadline = Instant::now() + TIMEOUT;
+        self.expect_within(TIMEOUT, pred)
+    }
+
+    /// The same, for a line that may come later than `TIMEOUT`.
+    fn expect_within(&mut self, timeout: Duration, pred: impl Fn(&str) -> bool) -> String {
+        let deadline = Instant::now() + timeout;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.lines.recv_timeout(left) {
@@ -1514,6 +1519,64 @@ fn the_request_fifo_reboots_and_powers_off() {
         };
         assert!(stopped, "{bytes:?}: {status:?}");
     }
+}
+
+/// A restart FIFO (renew.md, "The service's restart"): made in step
+/// 5, the init's with the service's group, 0620, and read by the loop after
+/// the drop. A byte within a minute of `running` is deferred to that
+/// minute; then the service gets `SIGTERM` and starts again at once, with
+/// no backoff. It takes the minute, since that bound is the point.
+#[test]
+fn a_byte_on_a_restart_fifo_restarts_its_service() {
+    if !root_available() {
+        return;
+    }
+    let restartable = TIME_SERVICE.replace(
+        "stop_timeout_s = 5\n",
+        "stop_timeout_s = 5\nrestart_fifo = true\n",
+    );
+    assert_ne!(restartable, TIME_SERVICE);
+    let config = format!("{}{restartable}", image_config());
+    let mut init = Pid1::spawn_with(Some(&config), &["/dev", "/sys", "/proc"]);
+    init.expect(|l| {
+        l.contains(r#""service":"time""#)
+            && l.contains(r#""step":"restart fifo""#)
+            && l.contains(r#""result":"watching""#)
+    });
+    let running = init.expect(|l| service_in(l, "time", "running"));
+    let fifo = "/run/ninelives/init/restart-time";
+    let out = init.nsenter(&format!("stat -c '%u:%g %a %F' {fifo}"));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "900:1002 620 fifo",
+        "{out:?}"
+    );
+    let out = init.nsenter(&format!("printf 'x' > {fifo}"));
+    assert!(out.status.success(), "{out:?}");
+    init.expect(|l| {
+        l.contains(r#""service":"time""#)
+            && l.contains(r#""result":"deferred until it has run 60 s""#)
+    });
+    let restarting = init.expect_within(Duration::from_secs(75), |l| {
+        service_in(l, "time", "restarting")
+    });
+    let after = number(&restarting, "mono_ms").saturating_sub(number(&running, "mono_ms"));
+    assert!(
+        (59_999..75_000).contains(&after),
+        "restarted {after} ms after running"
+    );
+    init.expect(|l| service_in(l, "time", "exited"));
+    let starting = init.expect(|l| service_in(l, "time", "starting"));
+    assert!(
+        !init.seen.iter().any(|l| service_in(l, "time", "backoff")),
+        "a requested restart backed off:\n{}",
+        init.seen.join("\n")
+    );
+    assert!(number(&starting, "mono_ms") >= number(&restarting, "mono_ms"));
+    init.expect(|l| service_in(l, "time", "running"));
+    init.signal("USR2");
+    init.expect(|l| l.contains(r#""step":"shutdown""#) && l.contains(r#""result":"clean""#));
+    assert!(powered_off(init.wait()));
 }
 
 /// A launcher builds its service's sandbox before it reports `up`: a

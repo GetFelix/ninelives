@@ -96,6 +96,7 @@ design. Every one runs under its own non-zero uid from its first instruction
 |---|---|---|---|---|
 | firewall | the init binary, `init firewall load` ([firewall.md](firewall.md)) | all | 0, run once, before the drop | Loads the S7 and S18 ruleset, compiled from this config at image build, before any interface is configured, so no packet arrives unfiltered, and before the drop, so no running service needs netfilter access. No `nft` or its libraries in the image. |
 | time | `chronyd` (Debian `chrony`) | all | 1 | Runs in the foreground (`-d`), starts non-root with only `CAP_SYS_TIME` (`-U`), ships its own seccomp filter (`-F 1`), opens no port (`port 0`, `cmdport 0`), and supports NTS. Its config, `images/chrony.conf`, has one source, the hypervisor's clock (`refclock PHC /dev/ptp0`), and no NTP or NTS server yet, so nothing on the network can move a qemu machine's clock. A physical machine has no hypervisor clock: until NTS servers are added for it, its clock is never synchronized and it cannot join ([#59](https://github.com/GetFelix/ninelives/issues/59)). The test image's qemu boot checks this: an NTP server on its network, at the gateway's address and an hour ahead, is never asked, its pushed packets are ignored, and the machine's wall clock stays with the host's, under KVM and under TCG (`boot_image.py --services --rogue-ntp`, CI's `boot-test` jobs). Two layers hold there, chronyd's config and the packet filter, which lets no service send to or receive on udp/123; the check does not say which. On the issuer image it runs on the issuer role. |
+| time-host | `init host-clock` | all | 1 | In the time service's place where the hypervisor has no KVM clock and the host vouches for the RTC it gives ([The host's clock without KVM](#the-hosts-clock-without-kvm)). Non-root with only `CAP_SYS_TIME`; marks the clock synchronized at start and every hour, never sets it, and reads nothing: no file, no socket, no argument. |
 | network, network-parse | `nl-network`, a small DHCPv4 client of our own in two services ([network.md](network.md)) | all | 1 | `network-parse` reads every frame from the network with no capability, no file and no socket but its listener at `/run/ninelives/network/parse`; `network`, the applier, holds `CAP_NET_ADMIN`, keeps one packet socket per NIC and drops `CAP_NET_RAW` once they are open, reads only the parser's typed answers, and applies a lease within fixed bounds by routing netlink, writing `/run/resolv/resolv.conf`. No hook script, so no shell is needed (S1). Every image runs both; the smoke test's machines lease their addresses from a DHCP server on the host's bridge, and the `--rogue-ntp` boot from qemu's (#265, #59). |
 | renew-felixd, renew-broker, renew-controlplane, renew-felixd-system, renew-credentials, renew-links, renew-figures; on the compute image renew-storage-local, renew-guest-dhcp, renew-tunnel, renew-vm-qemu | `nl-renew` ([renew.md](renew.md)) | the roles of the service it renews | 3 | Renews one service's certificate at that service's uid, writing only that service's credential directory; all but the control plane's also look after their service's Felix tokens ([felix-tokens.md](felix-tokens.md)). The init starts it like any other long-running service. It starts after the join, so the first certificate is already there. |
 | join | the join ([#5](https://github.com/GetFelix/ninelives/issues/5)) | all | 2, first boot only | The join's uid never runs again after it succeeds (T71). PID 1 starts it only when `$DATA/join/role` does not exist; the join writes that file last, after everything else it writes is synced. A machine with a broken join state is wiped and rejoins. |
@@ -224,7 +225,8 @@ What each part is for:
   creates. No service uid or gid may be 0, `init_uid`, or another service's,
   except a renewal helper's: `renews = "felixd"` runs it at that service's
   uid and gid, and `init check` allows it only with a Landlock write list of
-  exactly that service's credential directory. The other exception is
+  exactly that service's credential directory, and that service's restart
+  FIFO after it where the service has one. The other exception is
   `state_of`, the one service that works in the `config_partition`
   service's state ([Serving the provisioned state](#serving-the-provisioned-state)),
   and a role variant, which is another service on other roles
@@ -258,6 +260,17 @@ What each part is for:
   listed twice, one the same sandbox's Landlock `devices` does not list,
   a device given to two groups, and one whose group another service has in
   its `groups`.
+- `restart_fifo = true` asks for `/run/ninelives/init/restart-<name>`, a
+  FIFO on which any byte asks the init to restart the running service
+  ([Signals and stop requests](#signals-and-stop-requests)), for a service
+  that reads a certificate only at start, so its renewal helper can have it
+  load the new one ([renewal helper](renew.md#the-services-restart)). It is
+  made at step 5 with the request FIFO, the init's, with the service's gid,
+  0620, so only the service and its renewal helper can write it. A role
+  variant's is named after the service it varies, so all of one program's
+  forms share one; `init check` allows it only on a long-running service
+  that is not a renewal helper, the join or the console, and on every form
+  of a service or none.
 - `volumes_dir = true` asks for `/var/lib/ninelives-volumes/<name>`, the
   service's own directory on the volumes partition, 0700 and the service's,
   made at step 5 once the partition is mounted and grown. An image with no
@@ -611,7 +624,9 @@ and reads only the kernel, the read-only root and directory entries on
    cannot be made, opened or changed is recorded and the machine is
    `degraded`, as for a missing data partition, and the rest are not tried.
    `/run/ninelives/init` (init, 0755) with the request FIFO in it (init,
-   group `nl-stop`, 0620), `/run/resolv` (the network service, 0755), and,
+   group `nl-stop`, 0620) and each `restart_fifo` service's restart FIFO
+   (init, group the service's gid, 0620), `/run/resolv` (the network
+   service, 0755), and,
    with an `nl-tpm` in the config, `/run/ninelives/tpm` (`nl-tpm`, 0755,
    for its socket), and with a `network-parse`, `/run/ninelives/network`
    (`network-parse`, 0755, for its socket), are created the same way. The FIFO gets its group here because `fchown` to a
@@ -633,10 +648,19 @@ and reads only the kernel, the read-only root and directory entries on
    over from the largest template in
    `/usr/lib/ninelives/volumes` that fits, in V2's order, then `made` is
    written and synced; a good XFS superblock gets `made` if it lacks it.
-   Then it is mounted at `/var/lib/ninelives-volumes` (`xfs`, `nosuid`,
+   On an image that seals ([volumes-partition.md](volumes-partition.md#sealed-0037),
+   0037), or a machine with a key, `$DATA/init/disk-keys`, the encryption
+   comes first: on a new partition the key is written if there is none and
+   the two mappings are made through
+   `/dev/mapper/control` (the checksums, `nl-volumes-sums`, then the
+   encryption, `nl-volumes`), and the template is written into the
+   encrypted device; on one made before, the mappings are opened
+   with the key (`volumes: sums`, `volumes: keys` and
+   `volumes: device mapper` if a step fails). Then it is mounted at
+   `/var/lib/ninelives-volumes` (`xfs`, `nosuid`,
    `nodev`, `noexec`) and grown to the partition with
-   `XFS_IOC_FSGROWFSDATA`. The record says `made`, `mounted`, and whether
-   it grew. Anything else (the marker after `made`, the marker with
+   `XFS_IOC_FSGROWFSDATA`. The record says `made`, `mounted`, whether
+   it grew, and `sealed` when it is. Anything else (the marker after `made`, the marker with
    `$DATA` unreadable, any other first block, a partition under 512 MiB, a
    bad template, a failed write, mount or grow) leaves the disk as it is,
    is recorded with its step (`volumes: ...`) and makes the machine
@@ -657,6 +681,11 @@ and reads only the kernel, the read-only root and directory entries on
    other source. It gets no launcher (its record says why), the clock is
    never marked synchronized, and the join waits, fail closed (S15,
    [#59](https://github.com/GetFelix/ninelives/issues/59)).
+   With no `/dev/ptp0` at all, and a `time-host` service in the config, the
+   init looks for the host's voucher, a block device with the serial
+   `ninelives-host-clock` (`host clock`: `vouched for` or `not offered`),
+   and starts `time-host` only where it is there
+   ([The host's clock without KVM](#the-hosts-clock-without-kvm)).
    Each device a service or a pool lists in `group_devices` goes to its
    group, with or without the data partition: opened `O_PATH` without
    following a link, checked to be the character device with the number
@@ -1441,6 +1470,7 @@ its single-threaded event loop. Nothing runs in a signal handler.
 | `SIGUSR2` | power-off request | ordered shutdown, then power off |
 | `KEY_POWER` press on an input device | the platform's power button: an ACPI button (GED) on both x86_64 and aarch64 | ordered shutdown, then power off |
 | a byte on `/run/ninelives/init/request` | `r` reboot, `p` power off; anything else ignored | as above |
+| a byte on `/run/ninelives/init/restart-<service>` | restart that service, once its instance has run 60 s | `SIGTERM`, its `stop_timeout_s`, the kill at the deadline, the group emptied, then a start at once (below) |
 | any other signal | | queued in the `signalfd`, recorded and ignored |
 
 The four signals have three meanings, following the sysvinit and busybox
@@ -1470,6 +1500,32 @@ cannot spin on it, and is recorded once as `device lost`; a press read
 before the error still stops the machine. A record's size
 comes from the target's `struct input_event`, and its fields are read from
 its end, so the parser is the same with a 32-bit or 64-bit `time_t`.
+
+A service with `restart_fifo` has a FIFO of its own, made beside the
+request FIFO in step 5 and opened with it in step 8: the init's, group the
+service's gid, 0620, so the service and its renewal helper, which runs at
+its uid and gid, can ask for its restart and nothing else can. It is not
+the request FIFO because a FIFO does not say who wrote: whoever may write
+that one may reboot the machine. The init reads each one as it reads the
+request FIFO, read and write so it never hangs up, at most `MAX_READS`
+reads of 64 bytes a wakeup, and the bytes of one wakeup are one request.
+One that fails is recorded as `restart fifo` `lost` and dropped; one that
+step 8 cannot open is recorded and boot goes on, and its service simply
+loads new files at its next start.
+
+Decided with the broker's restart (renew.md slice 6): a request restarts a
+`running` instance that has run 60 s, as a stop would stop it (`SIGTERM`,
+`stop_timeout_s`, the kill at the deadline, I4's empty group) but followed
+by a start at once, with no backoff and not counted as a restart (I5); the
+count starts over, as it would at an exit after 60 s. Its record is
+`restarting`. A request to an instance that is starting or has run less is
+owed, recorded as `deferred`, and carried out once it has run 60 s, so a
+renewal that lands just as the service starts is not lost and a writer
+that loops on the FIFO restarts the service at most once a minute; a new
+instance owes nothing, since it reads the files anew. In any other state,
+and from the shutdown on, a request is ignored, recorded at most once a
+minute with no state. A stop, the kill at a phase's latest time or a
+retire during a requested restart wins, and the instance stays down.
 
 The power button is part of handling a stop request (0002 item 5): it is how
 qemu's `system_powerdown` and every cloud's stop reach a guest, and without
@@ -1814,7 +1870,7 @@ Records are JSON lines, one per state change, each with a format version,
 `CLOCK_MONOTONIC` and wall time, and a boot id. Machine states: `booting`,
 `up`, `degraded`, `emergency`, `stopping`. Service states: `starting`,
 `running`, `exited`, `backoff`, `crash-looping`, `failed`, `stuck`,
-`stopping`, `stopped`, `killed-at-deadline`.
+`stopping`, `stopped`, `killed-at-deadline`, `restarting`.
 
 | Where | When | Why |
 |---|---|---|
@@ -2624,6 +2680,9 @@ PID 1 exiting panics the kernel, which reboots after 10 s. The rows marked
 | Hostile symlink planted in a state directory | Not followed: the init opens only the directory itself, beneath root-owned parents, without following links | Nothing outside is touched | yes |
 | A service signals or ptraces PID 1, its launcher or another service | Kernel permission checks, Landlock scoping, `ptrace_scope = 3`, non-dumpable launchers and PID 1 | Refused | yes |
 | A service writes the request FIFO | File permissions | Refused: not in `nl-stop` | yes |
+| A service writes another service's restart FIFO | File permissions | Refused: not in that service's group | yes |
+| A service or its renewal helper floods its own restart FIFO | Bounded reads per wakeup | One restart a minute at most; an ignored request recorded once a minute | yes |
+| A restart FIFO fails, or step 8 cannot open it | `poll` error, or the open's errno | Recorded (`restart fifo`), dropped; its service loads new files at its next start | yes |
 | A service tries to leave `run/`, join its launcher's group or change a limit | File ownership and the no-internal-process rule | Refused | yes |
 | A service changes its directory's project id or clears project inheritance (`chattr -P`) to escape its quota | Its seccomp filter, and project 0's quota | `FS_IOC_SETFLAGS` and `FS_IOC_FSSETXATTR` are refused in every service's filter; a file that reached project 0 anyway is bounded by its quota | yes |
 | PID 1, compromised, tries `setresuid(0)`, `mount` or a sysctl write | No capability, its own seccomp filter, read-only `/proc/sys` | Refused | yes |
@@ -2702,6 +2761,7 @@ set as its service, in permitted and inheritable only.
 |---|---|---|---|
 | firewall | own | `CAP_NET_ADMIN`, ambient, during early boot only | Loading the packet filter needs it. It runs once, before the drop, and exits before any other service starts. |
 | time (chronyd) | `time` | `CAP_SYS_TIME`, ambient | Setting the clock has no unprivileged path. chronyd's `-U` lets it start non-root. Its one source, the hypervisor's clock `/dev/ptp0`, is its group's, read-only, from boot step 5. |
+| time-host (`init host-clock`) | `time-host` | `CAP_SYS_TIME`, ambient | Marking the clock synchronized is a write to the kernel's clock state (`adjtimex`), which has no unprivileged path. Never runs beside chronyd. |
 | net-bridge (compute image) | `net-bridge` | `CAP_NET_ADMIN`, ambient | Making bridges, VLANs, the tunnel's port and taps, and their forwarding entries, has no unprivileged path. It opens `/dev/net/tun` as its gid's (`group_devices`), holds no other capability, takes nothing from the join, and makes no IPv4 or IPv6 socket (its seccomp profile). |
 | network-parse, the DHCP parser | `network-parse` (912) | none | It handles packets from the network, so it holds nothing. `init check` holds its `--caller`, the one uid it answers, to the applier's uid. |
 | network, the DHCP applier | `network` (911) | `CAP_NET_ADMIN`, ambient; `CAP_NET_RAW` only until it has opened one packet socket per NIC, then dropped by the applier itself | Configuring addresses and routes needs `CAP_NET_ADMIN`, and sending before there is an address needs a packet socket. It keeps its packet sockets rather than passing them to the parser (network.md), and binds no port, so it needs no `CAP_NET_BIND_SERVICE`. |
@@ -3031,6 +3091,37 @@ change outside the policy as a compromised time client.
   killed, `failed` with `result` `retired`, never started again this boot.
   A timer that cannot be armed is recorded as `clock watch`, `not armed`.
 
+#### The host's clock without KVM
+
+The KVM PTP clock is the one the images read, and not every hypervisor has
+it: macOS's (hvf) hasn't, nor has qemu without KVM. What each of them does
+give is an RTC, which on a virtual machine is the hypervisor's clock too:
+qemu's follows the host's time, the host is already trusted with the
+machine's memory, and the kernel sets the clock from it at boot
+(`RTC_HCTOSYS`). What the machine can't tell from inside is whether an RTC
+is a hypervisor's or a board's own battery clock, which nothing keeps
+right. So it is the host that says so, by attaching a disk with the serial
+`ninelives-host-clock` (`-device
+virtio-blk-pci,serial=ninelives-host-clock`; the disk is never read). Then
+the `time-host` service runs in the time service's place.
+
+- **It only marks.** `init host-clock` clears `STA_UNSYNC` and sets the
+  error bounds, at start and every hour, since the kernel calls a clock
+  unsynchronized again once its bound passes 16 s. It never sets the clock,
+  so a step is still outside the policy above, and at the reboot limit it is
+  the service that is retired.
+- **Who can vouch.** Whoever attaches disks to the machine: the host, or
+  hands on the hardware. Either could set the RTC as well, so the voucher
+  gives them nothing they lack. A machine with a PTP clock never looks for
+  it. Nothing on the network can offer it, and a physical machine
+  without it still never gets a synchronized clock, fail closed. The join's
+  own check, 60 s against the issuer's clock, holds as before.
+- **What it doesn't do.** Nothing corrects the clock after boot. A guest
+  whose host slept wakes with a clock that is behind by the sleep, and
+  needs a restart to read the RTC again. It is for a machine on a desk, not
+  for a cluster in production, where the hypervisor should offer a clock
+  that can be read.
+
 **The network (T70).** The DHCP applier keeps `CAP_NET_ADMIN` with netlink
 limited to `NETLINK_ROUTE`. What that reaches is narrower than the threat
 model's row assumed:
@@ -3212,6 +3303,8 @@ lands at a random point of the shutdown.
 | A service exits leaving a daemon; the daemon is killed and the next instance starts after `populated 0` | qemu (test image). *Built so far:* the test image's `probe-daemon` (`init probe daemon`, `boot-test`), uid 1914, long-running. Its first instance starts a child that blocks every signal, sees it in its own `run/`, notes its pid and the boot id in its state directory and exits 3. Its next instance, first thing, reads its `run/`'s `cgroup.procs`: it must list that instance alone, or it exits with a bit for each part that did not hold, and so does every instance after it. `boot_image.py --services` waits for the next instance to run before it presses the button, and requires exactly one exit before the stop, with code 3. Decided: the daemon is the init binary's own `probe deaf`, so the test image needs nothing new to run it, and blocking every signal means only `cgroup.kill` ends it; the check reads the group, not `/proc`, so a reused pid cannot hide a daemon that is still there | I4 |
 | A test service tries to move itself into `<service>/`, `launcher/` and another service's group | qemu (test image). *Built so far:* the test image's `probe-cgroup` (`init probe cgroup probe-deaf`, `boot-test`), uid 1909, reads its own group from `/proc/self/cgroup`, finds its launcher in its `launcher/`'s `cgroup.procs` (`/proc` hides a launcher from its own service, because the launcher is not dumpable), with a Landlock read rule on `/sys/fs/cgroup` and no write rule, and writes to `cgroup.procs` to move itself into its service group, its `launcher/` and `probe-deaf`'s `run/`, and its launcher into its own `run/`. It fails if any write is accepted, if it or its launcher is not where it started afterwards, or if it finds no launcher. Decided: it does not ask which layer refused. Its Landlock ruleset has no rule on `/sys/fs/cgroup` (and `init check` refuses a write rule there), so Landlock refuses every one of these opens first with `EACCES`, the same error ownership gives; the probe shows the service stays put whatever refuses, and the launcher move is the one only Landlock stops. Checking each file's owner on its own is a separate check | cgroup ownership |
 | Backoff schedule, jitter bounds and the 60 s reset | unit | I5 |
+| A restart request: `SIGTERM`, the deadline, I4's empty group, then a start at once with no backoff and no count; deferred to 60 s of running, ignored in every other state and from the shutdown on, a stop, kill or retire during it wins; a role variant's family reaches only the variant that runs; a FIFO that fails is recorded. *Built:* `service`, `phases`, `machine` and `boot_plan` unit tests, and a root test (`a_byte_on_a_restart_fifo_restarts_its_service`) that writes the FIFO of a stand-in service and sees it restart a minute after `running` | unit, root test | I4, I5, I7 |
+| A service cannot open another service's restart FIFO for writing. *Built:* the test image gives `probe-deaf` one, and `probe-escalate` must be refused it | qemu (test image) | escalation |
 | A long-running service that exits at once is restarted after 1 s and then 2 s, each ±25% and counted from its exit; one waiting out its backoff when the stop comes is not started again, and the shutdown is `clean` | root test; qemu (test image: `probe-crash`, `boot-test`) | I5, I7, #48 |
 | Phase order with a `once` service that fails twice | unit, qemu | I6 |
 | A service crashes during shutdown and is not restarted | unit, qemu | I7 |

@@ -6,7 +6,7 @@
 #
 # {triplet} and {ld_so} are filled in from the target's target.toml, so one
 # list serves every architecture. An entry with `arches` applies only to
-# those; Felix's server is published for x86_64 only (felix#2797).
+# those.
 
 # NineLives' own program: PID 1.
 [[executable]]
@@ -118,11 +118,25 @@ requirement = "S1, S4"
 needed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6"]
 
 [[executable]]
+path = "/usr/lib/felix/felix-broker"
+origin = "felix (components.toml)"
+arches = ["aarch64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6", "{ld_so}"]
+
+[[executable]]
 path = "/usr/lib/felix/felix-controlplane"
 origin = "felix (components.toml)"
 arches = ["x86_64"]
 requirement = "S1, S4"
 needed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6"]
+
+[[executable]]
+path = "/usr/lib/felix/felix-controlplane"
+origin = "felix (components.toml)"
+arches = ["aarch64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6", "{ld_so}"]
 
 [[executable]]
 path = "/usr/lib/felixd/felixd"

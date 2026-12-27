@@ -523,11 +523,11 @@ storage.remove, storage.use, credential.use, network.create,
 network.change, network.delete, network.attach, network.lan, network.vlan,
 image.read, image.upload, image.delete, node.reboot, node.poweroff, node.forget,
 node.view, machine.labels, credential.set, credential.delete, credential.cluster,
-library.offer, app.start, app.stop, app.update,
+library.offer, app.start, app.stop, app.update, app.copy,
 alert.set, alert.delete or workload.run,
 on the names <name-pattern> matches: web-1 is that one, web-.* each that
 begins web-, and .* every one ('.' is any one character). An image is
-<namespace>_<name>, such as default_web-.*, and a program <namespace>.<id>.
+<namespace>_<name>, such as default_web-.*, and a program <namespace>_<id>.
 It is one Felix rule, publish on
 system.sys/ask.<grant>=<name-pattern>, which admission reads; an identity
 provider's group is refused, since admission counts no grant a group holds.

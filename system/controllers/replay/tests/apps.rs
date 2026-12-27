@@ -25,7 +25,8 @@ use felixd_core::spec::Effects;
 use felixd_runtime::{Emit, Input, Stepped};
 use nl_library::app::{Apps, State};
 use nl_library::carry::{
-    ALARM, ASK, Carry, DECISIONS, LOOK, Out, STEP, TOLD, Watched, write_found,
+    ALARM, ASK, Carry, DECISIONS, LOOK, Out, PLACEMENT, STEP, TOLD, Watched, write_asked,
+    write_found,
 };
 use nl_library::drive::{Ask, WAIT};
 use runtime::{Limits, Module, T, Workload};
@@ -100,6 +101,11 @@ fn native(out: Out) -> (String, Option<String>, String) {
     }
 }
 
+/// A record's stream, key and value.
+type Record<'a> = (&'static str, &'a str, &'a Value);
+/// An effect, by the place of its step and its own in that, and what came of it.
+type Answer = ((u64, u32), Outcome);
+
 /// The module, admission and the service beside it.
 struct World {
     runs: Workload,
@@ -109,7 +115,11 @@ struct World {
     restarts: bool,
     admission: Apps,
     now: u64,
-    offset: u64,
+    /// The place of the last step among all, by which felixd names an effect. The
+    /// module isn't told it.
+    entry: u64,
+    /// The last offset on each stream.
+    offsets: BTreeMap<&'static str, u64>,
     requests: u64,
     asks: Vec<((u64, u32), Vec<u8>)>,
     looks: Vec<((u64, u32), Vec<u8>)>,
@@ -129,7 +139,8 @@ impl World {
             restarts,
             admission: Apps::default(),
             now: T,
-            offset: 0,
+            entry: 0,
+            offsets: BTreeMap::new(),
             requests: 0,
             asks: Vec::new(),
             looks: Vec::new(),
@@ -141,10 +152,17 @@ impl World {
         }
     }
 
-    /// One input: a decision, or the answer to an effect.
-    fn input(&mut self, input: Result<&Value, ((u64, u32), Outcome)>) {
-        self.offset += 1;
-        let payload = input.as_ref().map_or(Vec::new(), |d| d.to_string().into());
+    /// One input: a record, or the answer to an effect.
+    fn input(&mut self, input: Result<Record, Answer>) {
+        // A claim is an entry too, now and then.
+        self.entry += 1 + u64::from(self.entry.is_multiple_of(5));
+        let (stream, key, payload) = match &input {
+            Ok((stream, key, value)) => (*stream, *key, value.to_string().into_bytes()),
+            Err(_) => ("wl.apps.resp", "", Vec::new()),
+        };
+        let offset = self.offsets.entry(stream).or_default();
+        *offset += 1;
+        let offset = *offset;
         let response = input
             .err()
             .map(|((input_offset, index), outcome)| Response {
@@ -158,27 +176,22 @@ impl World {
                 outcome,
             });
         let own = match &response {
-            None => self.carry.decided(self.offset, self.now, &payload),
+            None if stream == DECISIONS => self.carry.decided(self.now, &payload),
+            None => self.carry.placed(self.now, key.as_bytes(), &payload),
             Some(r) => {
-                let effect = (r.request.header.input_offset, r.request.header.index);
                 let answer = match &r.outcome {
                     Outcome::Ok(body) => Some(body.as_slice()),
                     _ => None,
                 };
-                self.carry.answered(self.offset, self.now, effect, answer)
+                self.carry.answered(self.now, answer)
             }
-        };
-        let stream = if response.is_none() {
-            DECISIONS
-        } else {
-            "wl.apps.resp"
         };
         let stepped = self.runs.step(Input {
             stream,
             incarnation: 0,
-            offset: self.offset,
+            offset,
             timestamp_micros: self.now * 1000,
-            key: None,
+            key: (!key.is_empty()).then_some(key.as_bytes()),
             payload: &payload,
             publisher: None,
             response: response.as_ref(),
@@ -189,7 +202,7 @@ impl World {
         };
         let mut wrote = Vec::new();
         for (index, emit) in (0..).zip(all) {
-            let at = (self.offset, index);
+            let at = (self.entry, index);
             if let Emit::Request(r) = &emit {
                 match r.kind.as_str() {
                     ASK => self.asks.push((at, r.body.clone())),
@@ -228,7 +241,7 @@ impl World {
         let more = more.as_object().unwrap().clone();
         decision.as_object_mut().unwrap().extend(more);
         self.now += 5;
-        self.input(Ok(&decision));
+        self.input(Ok((DECISIONS, "", &decision)));
         at
     }
 
@@ -239,9 +252,9 @@ impl World {
             self.now += 5;
             if !self.asks.is_empty() {
                 let (at, body) = self.asks.remove(0);
-                let (key, step) = Ask::read(&body).unwrap();
-                let request = self.request("p:apps", STEP, &key, &step);
-                let body = request.to_be_bytes().to_vec();
+                let ask = Ask::read(&body).unwrap();
+                let request = self.request("p:apps", STEP, &ask.key, &ask.body);
+                let body = write_asked(ask.n, request);
                 self.input(Err((at, Outcome::Ok(body))));
             } else if !self.looks.is_empty() {
                 let (at, body) = self.looks.remove(0);
@@ -250,7 +263,7 @@ impl World {
                     let ill = self.ill.contains(&name.as_str());
                     (name.clone(), ill.then(|| "it restarts".to_owned()))
                 });
-                let found = write_found(&found.collect::<BTreeMap<_, _>>());
+                let found = write_found(watched.n, &found.collect::<BTreeMap<_, _>>());
                 self.input(Err((at, Outcome::Ok(found))));
             } else if let Some((at, due)) = self.alarm.take() {
                 self.now = self.now.max(due);
@@ -314,6 +327,34 @@ fn an_update_is_carried_out_and_one_that_fails_goes_back() {
             (&State::Running, 1)
         );
         assert!((T + WAIT..T + WAIT + 60_000).contains(&ill.last));
+    }
+}
+
+/// Once vm-placement says that nothing is left of a copy, its name is free.
+#[test]
+fn a_copy_that_is_gone_is_let_go() {
+    for restarts in [false, true] {
+        let mut world = World::new(restarts);
+        let vm = json!({"type": "ninelives:vm/create@1", "key": "shop-db", "body": {}});
+        world.request(ANN, "ninelives:app/start@1", "shop", &app(1, &[vm]));
+        let copy = json!({"of": "shop"});
+        let copy = world.request(ANN, "ninelives:app/copy@1", "shop-try", &copy);
+        let at = json!({"format": 1, "host": "node-1"});
+        world.input(Ok((PLACEMENT, "vm/shop-try-db", &at)));
+        for (request, state) in [(copy, "making"), (copy, "made"), (1, "over")] {
+            let said = json!({"format": 1, "request": request, "state": state});
+            world.input(Ok((PLACEMENT, "copy/shop-try", &said)));
+        }
+        world.run();
+        assert!(world.admission.get("shop-try").is_some());
+        let over = json!({"format": 1, "request": copy, "state": "over"});
+        world.input(Ok((PLACEMENT, "copy/shop-try", &over)));
+        // The service is down for a moment.
+        let (at, _) = world.asks.remove(0);
+        world.input(Err((at, Outcome::Unknown)));
+        world.run();
+        assert!(world.admission.get("shop-try").is_none());
+        assert!(world.admission.get("shop").is_some());
     }
 }
 

@@ -36,7 +36,7 @@ pub(crate) struct Action {
     one: &'static str,
     many: &'static str,
     /// The key starts with a namespace, which this ends: `<namespace>_<name>`
-    /// of an image, `<namespace>.<id>` of a program.
+    /// of an image, `<namespace>_<id>` of a program.
     after: Option<char>,
 }
 
@@ -108,6 +108,7 @@ pub(crate) const ACTIONS: &[Action] = &[
     action("app.start", "app", "apps"),
     action("app.stop", "app", "apps"),
     action("app.update", "app", "apps"),
+    action("app.copy", "app", "apps"),
     action("alert.set", "alert rule", "alert rules"),
     action("alert.delete", "alert rule", "alert rules"),
     action("quota.set", "quota", "quotas"),

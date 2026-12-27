@@ -10,6 +10,7 @@
 //! | `clone` | pauses its VMs and has their volumes cloned | `cloned` |
 //! | `go-on` | lets them go on | `done`, if every VM stood still from before the first clone until now |
 //! | `whole` | all of it: the app is on this machine alone | `done` |
+//! | `snapshot` | pauses its VMs, has a snapshot of each volume taken, lets them go on (0033): each part's `as` is its own VM, and each volume's name is its snapshot's | `done` |
 //!
 //! Anything else ends in `gave-up`, with the reason, and stays there: what was
 //! cloned is of no use then, and the controller has it deleted. Nothing of it
@@ -58,6 +59,9 @@ pub enum Phase {
     Clone,
     GoOn,
     Whole,
+    /// Snapshots of the VMs' volumes at one moment, not clones: a VM's own,
+    /// while it runs (0033).
+    Snapshot,
 }
 
 /// How far this machine is.
@@ -152,6 +156,13 @@ pub fn read(bytes: &[u8]) -> Result<Ask> {
         if part.volumes.is_empty() || part.volumes.len() > MAX_CLONES {
             bail!("{}: {} volumes", part.vm, part.volumes.len());
         }
+        if e.phase == Phase::Snapshot && part.of_copy != part.vm {
+            bail!(
+                "{}: a snapshot is the VM's own, not {}'s",
+                part.vm,
+                part.of_copy
+            );
+        }
         let volumes = part.volumes.iter();
         let volumes = volumes.map(|(from, to)| Ok((volume(from)?, volume(to)?)));
         vms.push(Part {
@@ -208,7 +219,7 @@ pub fn decide(desired: Option<&Desired>, seen: &Seen, claim: &claim::State, plac
         (_, State::GaveUp(_) | State::Done(_)) => return Next::Settled,
         (Phase::Ready, State::New) => "ready",
         (Phase::Clone, State::New | State::Ready) => "clone",
-        (Phase::Whole, State::New | State::Ready | State::Cloned) => "clone",
+        (Phase::Whole | Phase::Snapshot, State::New | State::Ready | State::Cloned) => "clone",
         // Not cloned, it gives up in that step.
         (Phase::GoOn, _) => "go-on",
         (Phase::Ready, _) | (Phase::Clone, State::Cloned) => return Next::Settled,

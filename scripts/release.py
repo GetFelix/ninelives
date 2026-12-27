@@ -94,7 +94,7 @@ ARTIFACTS = (*(i.artifact for i in IMAGES), TOOLS, SOURCE)
 PART = "release-part-"
 # What `fx cluster init --programs` takes: tools/fx/src/cluster/programs.rs,
 # and admission. A unit test holds this list to that file.
-PROGRAMS = ("admission", "images", "ipam", "tunnel", "vm-ha", "vm-placement", "volume-copies")
+PROGRAMS = ("admission", "images", "ipam", "tunnel", "vm-backup", "vm-ha", "vm-placement", "volume-copies")
 FX = ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin")
 # What of an image's records goes in the records archive. The disk image holds
 # the root, its hash tree and the kernel image, so those aren't shipped apart.

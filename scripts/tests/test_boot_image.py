@@ -1648,6 +1648,13 @@ class Run(unittest.TestCase):
             code, out, _ = self.run_boot([*VERITY_PANIC.split("\n"), "exit"], "--corrupt", "hash", "--offset-differs-from", str(first))
             self.assertEqual(code, 1)
             self.assertIn("same kernel offset", out)
+            # boot-run.sh boots a third time on a result with this and nothing
+            # else wrong, by its own words.
+            again = re.search(r"grep -q '([^']*two panicking[^']*)'", (SCRIPTS / "boot-run.sh").read_text()).group(1)
+            line = next(l for l in out.splitlines() if l.startswith("boot-result: "))
+            self.assertRegex(line, again)
+            self.assertNotRegex(line.replace('(K12)"]', '(K12)", "another"]'), again)
+            self.assertEqual(json.loads(line.removeprefix("boot-result: "))["kernel_offsets"], ["0x2a600000"])
             first.write_text(VERITY_PANIC.replace("0x2a600000", "0x13e00000"))
             code, out, _ = self.run_boot([*VERITY_PANIC.split("\n"), "exit"], "--corrupt", "hash", "--offset-differs-from", str(first))
             self.assertEqual(code, 0, out)

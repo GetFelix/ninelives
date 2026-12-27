@@ -648,10 +648,19 @@ and reads only the kernel, the read-only root and directory entries on
    over from the largest template in
    `/usr/lib/ninelives/volumes` that fits, in V2's order, then `made` is
    written and synced; a good XFS superblock gets `made` if it lacks it.
-   Then it is mounted at `/var/lib/ninelives-volumes` (`xfs`, `nosuid`,
+   On an image that seals ([volumes-partition.md](volumes-partition.md#sealed-0037),
+   0037), or a machine with a key, `$DATA/init/disk-keys`, the encryption
+   comes first: on a new partition the key is written if there is none and
+   the two mappings are made through
+   `/dev/mapper/control` (the checksums, `nl-volumes-sums`, then the
+   encryption, `nl-volumes`), and the template is written into the
+   encrypted device; on one made before, the mappings are opened
+   with the key (`volumes: sums`, `volumes: keys` and
+   `volumes: device mapper` if a step fails). Then it is mounted at
+   `/var/lib/ninelives-volumes` (`xfs`, `nosuid`,
    `nodev`, `noexec`) and grown to the partition with
-   `XFS_IOC_FSGROWFSDATA`. The record says `made`, `mounted`, and whether
-   it grew. Anything else (the marker after `made`, the marker with
+   `XFS_IOC_FSGROWFSDATA`. The record says `made`, `mounted`, whether
+   it grew, and `sealed` when it is. Anything else (the marker after `made`, the marker with
    `$DATA` unreadable, any other first block, a partition under 512 MiB, a
    bad template, a failed write, mount or grow) leaves the disk as it is,
    is recorded with its step (`volumes: ...`) and makes the machine

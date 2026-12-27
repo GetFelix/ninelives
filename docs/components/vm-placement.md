@@ -50,8 +50,9 @@ All read in the workload's merge order.
 | volume-copies' volumes (`volume/<id>` on `wl.volume-copies.out`) | For each volume of two copies, the machines its copies are placed on and those whose copy is current (`hosts`), storage-replicated.md |
 | vm-ha's moves (`moved/<vm>` on `wl.vm-ha.out`) | A VM started on another machine under a newer start, since its own was lost: `{"format": 1, "number", "machine"}`. Taken only for a VM all of whose disks are of two copies, and only if newer than its start |
 
-Its one setting is `issuer`, the name of the cluster's issuer as its assertions
-have it.
+Its settings are `issuer`, the name of the cluster's issuer as its assertions
+have it, and `live_snapshots`, `true` or `false` (the default): whether a
+volume's snapshot is taken while its VM runs ([below](#a-volumes-snapshots)).
 
 ### A machine's drivers
 
@@ -346,6 +347,15 @@ told, when, and who waits.
   started before it is done waits. A volume that no VM has had is `no_disk`: there is nothing
   in it. If its machine is off, the request is refused as `machine_down` rather than
   kept for later, since a snapshot is of the moment a person asked for.
+- **While the VM runs, with `live_snapshots`** (0033; off until a real disk is measured,
+  docs/experiments/live-snapshots). A snapshot of a volume that a VM has open and runs
+  with on that volume's machine is taken there: the machine gets a copy's entry,
+  `vm-qemu.copy.<snapshot id>.<machine>`, that says `{"do": "snapshot"}` with the VM as
+  its own copy and the volume's id beside the snapshot's. vm-qemu pauses the VM,
+  storage-local clones the open file, the VM goes on. The entry is taken back once
+  storage-local reports the snapshot (`taken`), once the machine gives up (`refused` as
+  `snapshot_given_up`, with the machine's reason, and nothing of it is kept), or once it is
+  deleted. The VM keeps running throughout. A roll back still waits for the VM to stop.
 - **One at a time.** Until it is done, another, a roll back or a grow is `not_ready`. A
   snapshot that can't be taken is given up by deleting it. The volume's record says why, as
   for anything a machine refuses.

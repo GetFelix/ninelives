@@ -587,6 +587,8 @@ impl Placement {
     /// `host` said how far it is with its part of the copy `id`.
     pub(super) fn copied(&mut self, step: &mut Step, host: &str, id: &str, said: Said) {
         let Some((name, copy)) = self.copies.iter_mut().find(|(_, c)| c.id == id) else {
+            // A running VM's snapshot, asked for in a copy's entry.
+            self.live_said(step, host, id, said);
             return;
         };
         let (name, part) = (name.clone(), copy.parts.get_mut(host));

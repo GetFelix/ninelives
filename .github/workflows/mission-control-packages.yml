@@ -38,6 +38,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # GitHub refuses a fetch now and then, and cargo's own three tries take ten seconds.
+  CARGO_NET_RETRY: "10"
   NO_DOWNLOADS: "1"
   DX_TELEMETRY_ENABLED: "false"
 

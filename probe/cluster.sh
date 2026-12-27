@@ -10,7 +10,7 @@ time $c up --workers 1 --kit ~/kit; code=$?
 kill $w; $c status; logs
 if [ $code != 0 ]; then for f in /tmp/out/logs/*; do echo "== $f"; tail -25 $f | cut -c1-300; done; exit 1; fi
 $c readings readings --seconds 10
-$c fx library start getfelix/threshold-alert --as load --in in=readings --set above=1 --copies 1 --module ~/kit/wasm/threshold.wasm
+$c fx library start getfelix/threshold-alert --as load --in in=readings --set above=1 --copies 1
 $c readings readings --seconds 20
 $c fx ls /node; $c fx cat /proc/load-alert
 $c app; sleep 30; screencapture -x /tmp/out/app.png

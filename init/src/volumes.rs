@@ -382,9 +382,18 @@ pub(crate) fn write(p: &mut impl Partition, t: &Template) -> Result<(), i32> {
     Ok(())
 }
 
-/// What PID 1 needs for the partition; `linux` makes the system calls.
-pub(crate) trait VolumesOps {
+/// The device mapper, for sealing: `linux` makes the calls.
+pub(crate) trait Mapper {
     type Part: Partition;
+    /// One device-mapper call: request `nr` with `message`; the answer.
+    fn dm(&mut self, nr: u8, message: Vec<u8>) -> Result<Vec<u8>, i32>;
+    /// The mapped device `major:minor`, opened for reading and writing and
+    /// only by PID 1, with its length in bytes.
+    fn mapped(&mut self, dev: (u32, u32)) -> Result<(Self::Part, u64), i32>;
+}
+
+/// What PID 1 needs for the partition; `linux` makes the system calls.
+pub(crate) trait VolumesOps: Mapper {
     /// The root disk's partition named [`PARTITION`], opened for reading
     /// and writing and only by PID 1, with its length in bytes, or `None`
     /// when the disk has none.
@@ -435,11 +444,6 @@ pub(crate) trait VolumesOps {
     fn record_keys(&mut self, bytes: &[u8]) -> Result<(), i32>;
     /// [`sealed::PART_KEY`] bytes from the kernel's random source.
     fn random(&mut self) -> Result<[u8; sealed::PART_KEY], i32>;
-    /// One device-mapper call: request `nr` with `message`; the answer.
-    fn dm(&mut self, nr: u8, message: Vec<u8>) -> Result<Vec<u8>, i32>;
-    /// The mapped device `major:minor`, opened for reading and writing and
-    /// only by PID 1, with its length in bytes.
-    fn mapped(&mut self, dev: (u32, u32)) -> Result<(Self::Part, u64), i32>;
 }
 
 /// The partition behind the volumes.
@@ -583,7 +587,7 @@ fn fit<O: VolumesOps>(ops: &mut O, length: u64) -> Result<(u64, Option<table::Sp
 
 /// Makes one mapping live: created, its table loaded, resumed. Its
 /// `major:minor`.
-fn map<O: VolumesOps>(ops: &mut O, name: &str, target: &Target) -> Result<(u32, u32), i32> {
+fn map<O: Mapper>(ops: &mut O, name: &str, target: &Target) -> Result<(u32, u32), i32> {
     let call = |ops: &mut O, nr, targets: &[Target]| {
         let message = sealed::dm::message(name, targets).map_err(|_| EINVAL)?;
         ops.dm(nr, message)
@@ -594,7 +598,7 @@ fn map<O: VolumesOps>(ops: &mut O, name: &str, target: &Target) -> Result<(u32, 
 
 /// Loads `target` into the mapping `name` and makes it the live one. Its
 /// `major:minor`.
-fn reload<O: VolumesOps>(ops: &mut O, name: &str, target: &Target) -> Result<(u32, u32), i32> {
+fn reload<O: Mapper>(ops: &mut O, name: &str, target: &Target) -> Result<(u32, u32), i32> {
     let message = |targets: &[Target]| sealed::dm::message(name, targets).map_err(|_| EINVAL);
     ops.dm(
         sealed::dm::TABLE_LOAD,
@@ -612,7 +616,7 @@ type Opened<P> = (P, u64, (u32, u32));
 /// superblock when it was sealed before; `None` the first time, when the
 /// first load formats it and its status says. The encrypted device, open,
 /// its length, and its `major:minor`.
-fn open_sealed<O: VolumesOps>(
+pub(crate) fn open_sealed<O: Mapper>(
     ops: &mut O,
     volumes: (u32, u32),
     sums: (u32, u32),

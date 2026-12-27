@@ -261,6 +261,8 @@ pub(crate) mod dm {
     const VERSION: [u32; 3] = [4, 0, 0];
 
     pub(crate) const DEV_CREATE: u8 = 3;
+    #[cfg(feature = "test-image")]
+    pub(crate) const DEV_REMOVE: u8 = 4;
     pub(crate) const DEV_SUSPEND: u8 = 6;
     pub(crate) const TABLE_LOAD: u8 = 9;
     pub(crate) const TABLE_STATUS: u8 = 12;

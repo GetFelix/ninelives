@@ -361,7 +361,6 @@ impl Fake {
 }
 
 impl VolumesOps for Fake {
-    type Part = Part;
     fn open(&mut self) -> Result<Option<(Part, u64)>, i32> {
         Ok(self.length.map(|l| {
             self.disk.borrow_mut().open = true;
@@ -434,6 +433,10 @@ impl VolumesOps for Fake {
     fn random(&mut self) -> Result<[u8; sealed::PART_KEY], i32> {
         Ok([7; sealed::PART_KEY])
     }
+}
+
+impl Mapper for Fake {
+    type Part = Part;
     fn dm(&mut self, nr: u8, message: Vec<u8>) -> Result<Vec<u8>, i32> {
         // The volumes partition is closed before the device mapper claims it.
         assert!(!self.disk.borrow().open);

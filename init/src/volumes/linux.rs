@@ -14,7 +14,7 @@ use rustix::process::{Gid, Uid};
 use rustix::fs::{major, minor};
 
 use super::{
-    BLOCK, Dir, MADE, MOUNT_DIR, Made, PARTITION, Partition, SECTOR, SumsPart, TEMPLATES,
+    BLOCK, Dir, MADE, MOUNT_DIR, Made, Mapper, PARTITION, Partition, SECTOR, SumsPart, TEMPLATES,
     VolumesOps, table,
 };
 use crate::data::beneath::{self, Read};
@@ -57,7 +57,7 @@ impl Partition for Device {
 }
 
 /// Fills `to` from the device's first bytes.
-fn read_from_start(from: &Device, to: &mut [u8]) -> Result<(), i32> {
+pub(crate) fn read_from_start(from: &Device, to: &mut [u8]) -> Result<(), i32> {
     let mut filled = 0usize;
     while let Some(rest) = to.get_mut(filled..)
         && !rest.is_empty()
@@ -136,7 +136,7 @@ fn new_file(data: &OwnedFd, path: &str, bytes: &[u8], kept: bool) -> Result<(), 
 }
 
 /// Opens `/dev/<name>`, a block device.
-fn block_device(name: &str, flags: OFlags) -> Result<OwnedFd, i32> {
+pub(crate) fn block_device(name: &str, flags: OFlags) -> Result<OwnedFd, i32> {
     let fd = open(
         format!("/dev/{name}"),
         flags | OFlags::CLOEXEC | OFlags::NOFOLLOW,
@@ -151,14 +151,53 @@ fn block_device(name: &str, flags: OFlags) -> Result<OwnedFd, i32> {
 }
 
 /// A block device's `major:minor`.
-fn number_of(fd: &OwnedFd) -> Result<(u32, u32), i32> {
+pub(crate) fn number_of(fd: &OwnedFd) -> Result<(u32, u32), i32> {
     let st = fstat(fd).map_err(Errno::raw_os_error)?;
     Ok((major(st.st_rdev), minor(st.st_rdev)))
 }
 
-impl VolumesOps for Linux<'_> {
+/// The device mapper's control device, and the devices it maps.
+pub(crate) struct DeviceMapper;
+
+impl Mapper for DeviceMapper {
     type Part = Device;
 
+    fn dm(&mut self, nr: u8, mut message: Vec<u8>) -> Result<Vec<u8>, i32> {
+        let control = open(
+            "/dev/mapper/control",
+            OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            Mode::empty(),
+        )
+        .map_err(Errno::raw_os_error)?;
+        sys::dm_call(&control, sealed::dm::request(nr), &mut message)
+            .map_err(|e| io_errno(&e).raw_os_error())?;
+        Ok(message)
+    }
+
+    fn mapped(&mut self, dev: (u32, u32)) -> Result<(Device, u64), i32> {
+        let name = dev_name(dev.0, dev.1).map_err(Errno::raw_os_error)?;
+        let fd = block_device(&name, OFlags::RDWR | OFlags::EXCL)?;
+        if number_of(&fd)? != dev {
+            return Err(Errno::NODEV.raw_os_error());
+        }
+        let length = sys::block_size(&fd).map_err(|e| io_errno(&e).raw_os_error())?;
+        Ok((Device(fd), length))
+    }
+}
+
+impl Mapper for Linux<'_> {
+    type Part = Device;
+
+    fn dm(&mut self, nr: u8, message: Vec<u8>) -> Result<Vec<u8>, i32> {
+        DeviceMapper.dm(nr, message)
+    }
+
+    fn mapped(&mut self, dev: (u32, u32)) -> Result<(Device, u64), i32> {
+        DeviceMapper.mapped(dev)
+    }
+}
+
+impl VolumesOps for Linux<'_> {
     fn open(&mut self) -> Result<Option<(Device, u64)>, i32> {
         let disks = root_disks().map_err(Errno::raw_os_error)?;
         let disk = one_disk(&disks).ok_or(Errno::NODEV.raw_os_error())?;
@@ -334,16 +373,8 @@ impl VolumesOps for Linux<'_> {
             return Ok(None);
         };
         // Only read, and closed before the device mapper claims it.
-        let fd = block_device(&name, OFlags::RDONLY)?;
-        let mut first = [0u8; SECTOR];
-        read_from_start(
-            &Device(fd.try_clone().map_err(|e| io_errno(&e).raw_os_error())?),
-            &mut first,
-        )?;
-        Ok(Some(SumsPart {
-            first,
-            dev: number_of(&fd)?,
-        }))
+        let (first, dev) = sums_head(&name)?;
+        Ok(Some(SumsPart { first, dev }))
     }
 
     fn number(&mut self, part: &Device) -> Result<(u32, u32), i32> {
@@ -375,26 +406,72 @@ impl VolumesOps for Linux<'_> {
         }
         Ok(bytes)
     }
+}
 
-    fn dm(&mut self, nr: u8, mut message: Vec<u8>) -> Result<Vec<u8>, i32> {
-        let control = open(
-            "/dev/mapper/control",
-            OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-            Mode::empty(),
-        )
-        .map_err(Errno::raw_os_error)?;
-        sys::dm_call(&control, sealed::dm::request(nr), &mut message)
-            .map_err(|e| io_errno(&e).raw_os_error())?;
-        Ok(message)
-    }
-
-    fn mapped(&mut self, dev: (u32, u32)) -> Result<(Device, u64), i32> {
-        let name = dev_name(dev.0, dev.1).map_err(Errno::raw_os_error)?;
-        let fd = block_device(&name, OFlags::RDWR | OFlags::EXCL)?;
-        if number_of(&fd)? != dev {
-            return Err(Errno::NODEV.raw_os_error());
+/// `init probe seal`: the device-mapper part of sealing (0037) on two block
+/// devices a root test names, with the key file at `key_file`, made there
+/// the first time: the first call formats and opens, a later one opens. The
+/// encrypted device's name in `/dev` and its length in bytes.
+#[cfg(feature = "test-image")]
+pub(crate) fn seal_on(
+    volumes: &str,
+    sums: &str,
+    key_file: &str,
+) -> Result<(String, u64), super::Failure> {
+    use super::{KEYS, MAP, SUMS};
+    let fail = |step| move |errno| super::Failure { step, errno };
+    let vol =
+        number_of(&block_device(volumes, OFlags::RDONLY).map_err(fail(MAP))?).map_err(fail(MAP))?;
+    let (first, sums_dev) = sums_head(sums).map_err(fail(SUMS))?;
+    let keys = match std::fs::read(key_file) {
+        Ok(bytes) => {
+            sealed::Keys::decode(&bytes).map_err(|_| fail(KEYS)(Errno::INVAL.raw_os_error()))?
         }
-        let length = sys::block_size(&fd).map_err(|e| io_errno(&e).raw_os_error())?;
-        Ok((Device(fd), length))
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let mut random = [0u8; sealed::PART_KEY];
+            rustix::rand::getrandom(&mut random, rustix::rand::GetRandomFlags::empty())
+                .map_err(|e| fail(KEYS)(e.raw_os_error()))?;
+            let keys = sealed::Keys::from_random(&random);
+            std::fs::write(key_file, keys.encode())
+                .map_err(|e| fail(KEYS)(io_errno(&e).raw_os_error()))?;
+            keys
+        }
+        Err(e) => return Err(fail(KEYS)(io_errno(&e).raw_os_error())),
+    };
+    let provided = match sealed::sums(&first) {
+        sealed::Sums::Empty => None,
+        sealed::Sums::Sealed => {
+            Some(sealed::provided(&first).ok_or(fail(SUMS)(Errno::INVAL.raw_os_error()))?)
+        }
+        sealed::Sums::Other => return Err(fail(SUMS)(Errno::INVAL.raw_os_error())),
+    };
+    let (part, length, dev) =
+        super::open_sealed(&mut DeviceMapper, vol, sums_dev, &keys, provided).map_err(fail(MAP))?;
+    drop(part);
+    Ok((
+        dev_name(dev.0, dev.1).map_err(|e| fail(MAP)(e.raw_os_error()))?,
+        length,
+    ))
+}
+
+/// `init probe unseal`: the two mappings removed, the encryption first.
+#[cfg(feature = "test-image")]
+pub(crate) fn unseal() -> Result<(), i32> {
+    for name in [sealed::CRYPT_NAME, sealed::INTEGRITY_NAME] {
+        let message = sealed::dm::message(name, &[]).map_err(|_| Errno::INVAL.raw_os_error())?;
+        DeviceMapper.dm(sealed::dm::DEV_REMOVE, message)?;
     }
+    Ok(())
+}
+
+/// The sums partition's first sector, read past the page cache's copy
+/// (which a read before the device mapper formatted it may have left), and
+/// its `major:minor`.
+fn sums_head(name: &str) -> Result<([u8; SECTOR], (u32, u32)), i32> {
+    let fd = block_device(name, OFlags::RDONLY)?;
+    rustix::fs::fadvise(&fd, 0, None, rustix::fs::Advice::DontNeed).map_err(Errno::raw_os_error)?;
+    let mut first = [0u8; SECTOR];
+    let dev = number_of(&fd)?;
+    read_from_start(&Device(fd), &mut first)?;
+    Ok((first, dev))
 }

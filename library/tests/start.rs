@@ -13,6 +13,12 @@ use serde_json::{Value, json};
 const HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const ALERT: &str = include_str!("../entries/getfelix/threshold-alert.toml");
 
+/// The alert without its example, which is about the one stream it reads.
+fn plain() -> String {
+    let (before, rest) = ALERT.split_once("[example]").unwrap();
+    before.to_owned() + &rest[rest.find("[watch]").unwrap()..]
+}
+
 fn entry(text: &str) -> Entry {
     read(text.as_bytes()).unwrap()
 }
@@ -48,7 +54,7 @@ fn an_entry_starts_as_the_workload_felixd_reads() {
         body,
         json!({
             "entry": "getfelix/threshold-alert",
-            "version": "1.0.0",
+            "version": "1.1.0",
             "manifest": format!("sha256:{HASH}"),
             "items": [{"workload": {
                 "format": 1,
@@ -63,7 +69,7 @@ fn an_entry_starts_as_the_workload_felixd_reads() {
                     "labels": {
                         "library.publisher": "getfelix",
                         "library.entry": "threshold-alert",
-                        "library.version": "1.0.0",
+                        "library.version": "1.1.0",
                         "library.program": "alert",
                     },
                     "reads": 12,
@@ -133,18 +139,19 @@ fn everything_wrong_with_the_form_is_said_by_its_place() {
 /// called, and nobody is asked for that stream.
 #[test]
 fn programs_of_one_entry_read_each_other() {
-    let first = ALERT.find("[[program]]").unwrap();
-    let rest = ALERT.find("[watch]").unwrap();
-    let second = ALERT[first..rest]
+    let alert = plain();
+    let first = alert.find("[[program]]").unwrap();
+    let rest = alert.find("[watch]").unwrap();
+    let second = alert[first..rest]
         .replace("name = \"alert\"", "name = \"again\"")
         .replace(
             "in = { read = \"?\", label = \"Readings\" }",
             "in = { read = \"./alert\", label = \"Alerts\" }",
         );
-    let watch = ALERT[rest..]
+    let watch = alert[rest..]
         .replace("of = \"", "program = \"alert\"\nof = \"")
         .replace("[watch.table]", "[watch.table]\nprogram = \"alert\"");
-    let text = format!("{}{second}{watch}", &ALERT[..rest]);
+    let text = format!("{}{second}{watch}", &alert[..rest]);
     let mut again = boiler();
     again.streams.clear();
     let mut given = one(boiler());
@@ -208,7 +215,7 @@ fn settings_and_a_new_stream_raise_the_level_a_start_needs() {
 /// Several streams go in the order of the program's names, and none twice.
 #[test]
 fn several_streams_keep_the_order_of_their_names() {
-    let text = ALERT.replace(
+    let text = plain().replace(
         "in = { read = \"?\", label = \"Readings\" }",
         "north = { read = \"?\", label = \"North\" }\neast = { read = \"?\", label = \"East\" }",
     );

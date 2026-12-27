@@ -405,7 +405,7 @@ fn list_says_what_each_entry_does() {
     let text = list_text(&all);
     let line = text.lines().find(|l| l.starts_with(ALERT)).unwrap();
     assert!(
-        line.contains("alerts") && line.contains("Writes an alert"),
+        line.contains("alerts") && line.contains("Tells you when a number"),
         "{line}"
     );
     // One that can't be started says so on its own line, and the others don't.

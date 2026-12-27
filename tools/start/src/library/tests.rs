@@ -81,7 +81,11 @@ fn an_entry_under_another_name_is_not_taken_for_it() {
 
 /// The alert at `version`.
 fn at_version(version: &str) -> String {
-    ALERT.replace("version = \"1.0.0\"", &format!("version = \"{version}\""))
+    let shipped = manifest::read(ALERT.as_bytes()).unwrap().version;
+    ALERT.replace(
+        &format!("version = \"{shipped}\""),
+        &format!("version = \"{version}\""),
+    )
 }
 
 #[test]
@@ -108,13 +112,17 @@ fn a_version_is_the_newest_or_the_one_kept_under_its_number() {
         ViewValue::Elsewhere,
     );
     let key = "getfelix/threshold-alert@1.0.0";
-    log.put(&library::stream(), 1, output(key, &value(ALERT)));
+    log.put(
+        &library::stream(),
+        1,
+        output(key, &value(&at_version("1.0.0"))),
+    );
     // And a key whose value is another version.
     put(
         &mut log,
         "getfelix/threshold-alert@0.9.0",
         0,
-        ViewValue::Payload(value(ALERT)),
+        ViewValue::Payload(value(&at_version("1.0.0"))),
     );
     let version = |v: &str| {
         let found = run(find_version(&log, "getfelix", "threshold-alert", v)).unwrap();

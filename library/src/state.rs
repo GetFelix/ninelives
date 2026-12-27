@@ -153,9 +153,10 @@ impl State {
     /// without a new version is passed over: a version means one manifest for
     /// good (L4). One that is no longer shipped stays (L5).
     pub fn ship(&mut self, manifests: &[&str], at: u64) -> Changes {
+        let hashes: Vec<_> = manifests.iter().map(Sha256::digest).collect();
         let mut all = Sha256::new();
-        for text in manifests {
-            all.update(Sha256::digest(text.as_bytes()));
+        for hash in &hashes {
+            all.update(hash);
         }
         let all = hex(&all.finalize());
         if self.shipped.as_ref() == Some(&all) {
@@ -163,11 +164,11 @@ impl State {
         }
         self.shipped = Some(all);
         let mut lines = Vec::new();
-        for text in manifests {
+        for (text, hash) in manifests.iter().zip(&hashes) {
             let Ok(entry) = manifest::read(text.as_bytes()) else {
                 continue;
             };
-            let hash = hex(&Sha256::digest(text.as_bytes()));
+            let hash = hex(hash);
             let line = Line {
                 id: entry.id.clone(),
                 version: entry.version,

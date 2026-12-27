@@ -1,13 +1,13 @@
 # The module is threshold.wasm of felixd 0.2.0-preview.4, and its hash is from that release's signed SHA256SUMS.
 format = 1
 id = "getfelix/threshold-alert"
-version = "1.0.0"
+version = "1.1.0"
 name = "Threshold alert"
-summary = "Writes an alert when a number goes past a limit and stays there, and says when it is back."
+summary = "Tells you when a number stays past its limit, such as a freezer that gets too warm, and again when it is back."
 licence = "MIT"
 category = "alerts"
 for = ["home", "company"]
-needs-client = 1
+needs-client = 2
 
 [needs]
 level = 12
@@ -65,6 +65,32 @@ default = "1000"
 min = 1
 max = 10000
 whole = true
+
+[example]
+say = "Freezer 2 reports its temperature every minute. It is past -15 for two minutes, which is an alert, and then it is cold again."
+
+[example.set]
+value = "/temp"
+key = "/freezer"
+above = "-15"
+for = "2m"
+
+[[example.step]]
+in = '{"freezer":"f2","temp":-19}'
+
+[[example.step]]
+in = '{"freezer":"f2","temp":-12}'
+
+[[example.step]]
+in = '{"freezer":"f2","temp":-11}'
+
+[[example.step]]
+in = '{"freezer":"f2","temp":-9}'
+out = ['{"key":"f2","state":"alert","value":-9.0,"limit":-15.0}']
+
+[[example.step]]
+in = '{"freezer":"f2","temp":-18}'
+out = ['{"key":"f2","state":"ok","value":-18.0}']
 
 [watch]
 healthy = "behind < 100 and last-input < 5m"

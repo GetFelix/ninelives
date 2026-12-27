@@ -11,6 +11,8 @@ sys.path.insert(0, str(SCRIPTS))
 import ci_changes as cc  # noqa: E402
 
 CRATES = [
+    "examples",
+    "library_programs",
     "init",
     "fx",
     "mission_control",
@@ -107,8 +109,12 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "system/tunnel/service/src/list.rs"), {"tunnel"})
         self.assertEqual(ran("pull_request", "system/machine-felix/src/lib.rs"), {"credentials_service", "figures_service", "links", "tunnel", "fx", "storage_box_driver"})
         self.assertEqual(ran("pull_request", "plugins/guest-dhcp/src/lib.rs"), {"guest_dhcp"})
-        self.assertEqual(ran("pull_request", "library/entries/getfelix/latest-value.toml"), {"library", "library_workload", "fx", "mission_control", "controllers", "admission", "apps_service"})
+        self.assertIn("library_programs", ran("pull_request", "library/programs/order-check/src/rules.rs"))
+        self.assertIn("library_programs", ran("pull_request", "library/modules/order-check.wasm"))
+        self.assertNotIn("library_programs", ran("pull_request", "library/src/entry.rs"))
+        self.assertEqual(ran("pull_request", "library/entries/getfelix/latest-value.toml"), {"library", "library_programs", "library_workload", "fx", "mission_control", "controllers", "admission", "apps_service"})
         self.assertEqual(ran("pull_request", "system/library/src/lib.rs"), {"library_workload"})
+        self.assertEqual(ran("pull_request", "examples/order-shop/src/main.rs"), {"examples"})
         self.assertEqual(ran("pull_request", "system/models/src/ledger.rs"), {"models"})
         self.assertEqual(ran("pull_request", "web/src/site.rs"), {"web"})
         self.assertEqual(ran("pull_request", "scripts/web_certs_test.sh"), {"web"})

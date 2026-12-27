@@ -1,13 +1,13 @@
 # The module is latest.wasm of felixd 0.2.0-preview.4, and its hash is from that release's signed SHA256SUMS.
 format = 1
 id = "getfelix/latest-value"
-version = "1.0.0"
+version = "1.1.0"
 name = "Latest value"
-summary = "Keeps the newest record of each thing where one lookup finds it."
+summary = "Keeps only the newest record of each thing, so that one look says how everything is now."
 licence = "MIT"
 category = "summaries"
 for = ["home", "company"]
-needs-client = 1
+needs-client = 2
 
 [needs]
 level = 12
@@ -34,6 +34,24 @@ type = "field"
 label = "Part to keep"
 help = "Only this part of the record."
 default = "the whole record"
+
+[example]
+say = "Two doors say when they open and shut. What is kept is one record a door: door 1 shut, door 2 open."
+
+[example.set]
+key = "/door"
+
+[[example.step]]
+in = '{"door":"1","is":"open"}'
+out = ['{"door":"1","is":"open"}']
+
+[[example.step]]
+in = '{"door":"2","is":"open"}'
+out = ['{"door":"2","is":"open"}']
+
+[[example.step]]
+in = '{"door":"1","is":"shut"}'
+out = ['{"door":"1","is":"shut"}']
 
 [watch]
 healthy = "behind < 100 and last-input < 5m"

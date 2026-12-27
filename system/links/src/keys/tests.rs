@@ -30,8 +30,17 @@ fn the_buckets_newest_key_and_the_oldest_images_key() {
     let want = Wanted {
         bucket: (2, Target::bucket("https://s3.example/b").unwrap()),
         images: (2, Target::cluster(IMAGES_KEY).unwrap()),
+        backups: None,
     };
     assert_eq!(wanted(&told(&all)).unwrap(), want);
+
+    // A repository is of one key, so its oldest too.
+    let mut more = all.to_vec();
+    let theirs = json!([{"cluster": "backup-key"}]);
+    more.push(("backup-key/1/core-1", "in_use", theirs.clone()));
+    more.push(("backup-key/2/core-1", "in_use", theirs));
+    let backups = Some((1, Target::cluster(BACKUP_KEY).unwrap()));
+    assert_eq!(wanted(&told(&more)).unwrap().backups, backups);
 
     let why = |left: &[usize]| {
         let some: Vec<_> = left.iter().map(|i| all[*i].clone()).collect();
@@ -56,7 +65,7 @@ fn the_buckets_newest_key_and_the_oldest_images_key() {
 #[test]
 fn an_address_and_a_value_make_what_signs() {
     let images = [7; 32];
-    let read = |address, key: &str| signer(address, key.as_bytes(), &images);
+    let read = |address, key: &str| signer(address, key.as_bytes(), &images, None);
     // A secret key may have a colon.
     let got = read(
         "https://s3.example.net:9000/lives/home/lab",
@@ -91,6 +100,16 @@ fn an_address_and_a_value_make_what_signs() {
         let why = read(address, key).err().expect(key);
         assert!(!why.contains(secret), "{why}");
     }
-    let short = signer("https://s3.example.net/lives", b"eu-1:AKID:x", &[7; 31]);
+    let at = "https://s3.example.net/lives";
+    let short = signer(at, b"eu-1:AKID:x", &[7; 31], None);
     assert!(short.err().unwrap().contains("32 bytes"));
+    let short = signer(at, b"eu-1:AKID:x", &images, Some(&[7; 31]));
+    assert!(
+        short
+            .err()
+            .unwrap()
+            .contains("`backup-key` is not 32 bytes")
+    );
+    let both = signer(at, b"eu-1:AKID:x", &images, Some(&[8; 32]));
+    assert_eq!(both.ok().unwrap().repository_key, Some([8; 32]));
 }

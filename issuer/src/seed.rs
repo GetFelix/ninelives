@@ -174,6 +174,9 @@ const SERVICES: [(Service, &[Rule]); 12] = [
             ("cache", "views/vm-backup/desired/vm-backup.*", "cache.read"),
             ("stream", "wl.vm-backup.out", "stream.subscribe"),
             ("stream", "obs.vm-backup", "stream.publish"),
+            // What a step asks its links to the bucket for, passed on.
+            ("stream", "plg.vm-backup.links.ask", "stream.publish"),
+            ("stream", "plg.vm-backup.links.reply", "stream.subscribe"),
         ],
     ),
     // What volume-copies wants of this machine's copies. It says what is there
@@ -241,7 +244,10 @@ const SERVICES: [(Service, &[Rule]); 12] = [
     (Service::VmConsole, &[("stream", "*", "stream.create")]),
     // vm-images.md, "Who may read and write". It gets the bucket's key from
     // `nl-credentials` by an ask, whose answer is sealed to it. Which version
-    // there is to ask for is under `state/`; the sealed values aren't.
+    // there is to ask for is under `state/`; the sealed values aren't. A
+    // machine gets links for a backup's step by what the controllers' entries
+    // say of the step, and of a volume that is made from a backup
+    // (vm-backup.md, "Keys and credentials").
     (
         Service::Links,
         &[
@@ -250,6 +256,20 @@ const SERVICES: [(Service, &[Rule]); 12] = [
             ("stream", "wl.images.out", "stream.subscribe"),
             ("stream", "plg.vm.images.links.read", "stream.subscribe"),
             ("stream", "plg.vm.images.links.reply", "stream.publish"),
+            ("stream", "plg.vm-backup.links.ask", "stream.subscribe"),
+            ("stream", "plg.vm-backup.links.reply", "stream.publish"),
+            (
+                "cache",
+                "views/vm-backup/desired/vm-backup.step.*",
+                "cache.read",
+            ),
+            ("stream", "wl.vm-backup.out", "stream.subscribe"),
+            (
+                "cache",
+                "views/vm-placement/desired/storage-local.volume.*",
+                "cache.read",
+            ),
+            ("stream", "wl.vm-placement.out", "stream.subscribe"),
             ("stream", "plg.credentials.ask", "stream.publish"),
             ("stream", "plg.credentials.answer", "stream.subscribe"),
             ("cache", "credentials/state/*", "cache.read"),

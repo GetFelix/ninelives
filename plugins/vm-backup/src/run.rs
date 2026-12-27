@@ -8,7 +8,8 @@ use std::os::fd::OwnedFd;
 use crate::MAX_SPEC;
 use crate::https::{Tls, TransportError};
 use crate::image::{self, ImageError, Linked};
-use crate::repo::{S3Store, system_now};
+use crate::linked::{self, LinkedStore};
+use crate::repo::{RepoError, S3Store, system_now};
 use crate::s3::Endpoint;
 use crate::service::{
     self, Command, Config, MAX_CONFIG_FILE, MAX_SECRET_FILE, StepError, Taken, Told, UsageError,
@@ -85,8 +86,18 @@ pub fn step(
         },
     };
 
-    let Told::Config(path) = &command.told else {
-        return Err(UsageError::Args("no --config".into()).into());
+    let path = match &command.told {
+        Told::Config(path) => path,
+        Told::Link(ca) => {
+            let fd = command
+                .links_fd
+                .ok_or_else(|| UsageError::Args("no --links-fd".into()))?;
+            let no = |e| StepError::Repo(RepoError::Store(e));
+            let asks = linked::Service::new(owned(fd)?)
+                .map_err(|e| UsageError::Args(format!("--links-fd: {e}")))?;
+            let (store, key) = LinkedStore::begin(asks, public_and(ca.as_deref())?).map_err(no)?;
+            return service::run(&store, store.prefix(), &key, command, taken);
+        }
     };
     let config = read_config(path)?;
     let key = || service::repository_key(&read_path(&config.repository_key_file, MAX_SECRET_FILE)?);
@@ -123,6 +134,14 @@ fn read_tls(
 ) -> Result<Tls, UsageError> {
     of(&read_path(path, MAX_CONFIG_FILE.saturating_mul(16))?)
         .map_err(|e| UsageError::Args(format!("{path}: {e}")))
+}
+
+/// The public certificate authorities, and those in the file `ca`.
+fn public_and(ca: Option<&str>) -> Result<Tls, UsageError> {
+    match ca {
+        Some(ca) => read_tls(ca, Tls::public_and),
+        None => Tls::public_and(&[]).map_err(|e| UsageError::Args(e.to_string())),
+    }
 }
 
 /// `image-fetch`: the bucket and what is trusted, and no key.
@@ -164,11 +183,7 @@ fn image_fetch(
         }
         Told::Link(ca) => {
             let of = Endpoint::of_link(link).ok_or(StepError::Image(ImageError::Link))?;
-            let tls = match ca {
-                Some(ca) => read_tls(ca, Tls::public_and)?,
-                None => Tls::public_and(&[]).map_err(|e| UsageError::Args(e.to_string()))?,
-            };
-            (of, tls)
+            (of, public_and(ca.as_deref())?)
         }
     };
     let target = image::link_target(link, &endpoint).map_err(StepError::Image)?;

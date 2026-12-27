@@ -8,11 +8,13 @@ use felix_client::{AckMode, Client, ClusterSubscription, StartPosition};
 use felixd_core::output;
 use nl_machine_felix::Felix;
 use nl_views::View;
+use nl_vm_backup::asks;
 use nl_vm_images::library::controller::DECISIONS;
 use nl_vm_images::library::{IMAGES, OUT};
-use nl_vm_images::links::{READ, REPLY};
+use nl_vm_images::links::READ;
 
 use crate::records::Records;
+use crate::steps::Desired;
 
 /// A request older than this is nobody's any more.
 pub const OLDEST: Duration = Duration::from_secs(120);
@@ -56,14 +58,24 @@ impl Bus {
             .with_context(|| format!("follow {READ}"))
     }
 
-    pub async fn reply(&self, record: Vec<u8>) -> Result<()> {
+    /// Follows what the machines' steps ask, from now. A step's service asks
+    /// again too.
+    pub async fn steps(&self) -> Result<ClusterSubscription> {
+        self.client
+            .subscribe(&self.felix.tenant, &self.felix.namespace, asks::ASK)
+            .await
+            .with_context(|| format!("follow {}", asks::ASK))
+    }
+
+    /// Appends an answer to `to`.
+    pub async fn reply(&self, to: &str, record: Vec<u8>) -> Result<()> {
         let Felix {
             tenant, namespace, ..
         } = &self.felix;
         self.client
-            .publish(tenant, namespace, REPLY, record, AckMode::PerMessage)
+            .publish(tenant, namespace, to, record, AckMode::PerMessage)
             .await
-            .with_context(|| format!("append to {REPLY}"))?;
+            .with_context(|| format!("append to {to}"))?;
         Ok(())
     }
 }
@@ -74,16 +86,28 @@ pub fn decision_in(record: &[u8]) -> Option<Vec<u8>> {
     Some(out.payload.to_vec())
 }
 
-impl Records for Bus {
-    async fn get(&self, key: &str) -> Result<Option<Vec<u8>>> {
+impl Bus {
+    async fn view(&self, workload: &str, output: &str, key: &str) -> Result<Option<Vec<u8>>> {
         let view = View {
             client: self.client.clone(),
             tenant: self.felix.tenant.clone(),
             namespace: self.felix.namespace.clone(),
-            workload: IMAGES.to_owned(),
-            output: OUT.to_owned(),
+            workload: workload.to_owned(),
+            output: output.to_owned(),
         };
         view.get(key).await
+    }
+}
+
+impl Records for Bus {
+    async fn get(&self, key: &str) -> Result<Option<Vec<u8>>> {
+        self.view(IMAGES, OUT, key).await
+    }
+}
+
+impl Desired for Bus {
+    async fn desired(&self, workload: &str, key: &str) -> Result<Option<Vec<u8>>> {
+        self.view(workload, "desired", key).await
     }
 }
 

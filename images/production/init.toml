@@ -448,7 +448,7 @@ exec = ["/usr/lib/ninelives/nl-links", "--trust", "/var/lib/ninelives/trust"]
 uid = 1109
 gid = 1109
 env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CA_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_AUTH_TOKEN_FILE = "/var/lib/ninelives/credentials/links/token.jwt", FELIX_CLIENT_CERT_FILE = "/var/lib/ninelives/credentials/links/client.pem", FELIX_CLIENT_KEY_FILE = "/var/lib/ninelives/credentials/links/client.key" }
-join_env = ["FELIXD_NODE_ID", "FELIX_AUTH_TENANT", "FELIX_BROKERS", "FELIX_SERVER_NAME", "NINELIVES_INCARNATION"]
+join_env = ["FELIXD_NODE_ID", "FELIX_AUTH_TENANT", "FELIX_BROKERS", "FELIX_SERVER_NAME", "NINELIVES_INCARNATION", "NINELIVES_ISSUER_NAME"]
 brokers_file = "/var/lib/ninelives/credentials/links/brokers"
 seccomp = "/usr/lib/ninelives/seccomp/links.bpf"
 landlock = { execute = ["/usr/lib"], read = ["/etc/ld.so.cache", "/var/lib/ninelives/credentials/links", "/var/lib/ninelives/trust"] }

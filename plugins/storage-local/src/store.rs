@@ -1583,6 +1583,18 @@ impl Store {
         })
     }
 
+    /// Whether a VM has the volume's disk open now. `attached` says no such
+    /// thing: a VM that stopped keeps its volumes until it is let go of. Only
+    /// this store opens the file, so while it is held nobody can begin to.
+    pub fn in_use(&self, id: &VolumeId) -> Result<bool, StepError> {
+        let flags = OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        match openat(&self.volumes, file_name(id), flags, Mode::empty()) {
+            Ok(fd) => Ok(crate::sys::others_write(fd)?),
+            Err(Errno::NOENT) => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
+
     /// The bytes that the store may promise to volumes: what the other
     /// service on the partition has promised is not among them, and while
     /// that isn't known there is no more than what is promised already.

@@ -21,7 +21,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use ninelives_reader::backups::{self as kept, Backup, Backups, Found, Keep, Schedule, Step, What};
+use ninelives_reader::backups::{
+    self as kept, Backup, Backups, Found, Keep, Missed, Schedule, Step, What,
+};
 use ninelives_reader::conn::Conn;
 use ninelives_reader::path::valid_id;
 use ninelives_reader::settings::Setting as Connection;
@@ -357,6 +359,20 @@ fn backup_line(found: &Found<Backup>) -> String {
     }
 }
 
+/// The VM's last backup, which was not taken.
+fn missed_line(found: &Found<Missed>) -> String {
+    match &found.value {
+        Ok(m) => format!(
+            "the last one, {}, was not taken at {}: {} ({})",
+            e(&m.backup),
+            seconds(m.at_s),
+            e(&m.why),
+            at(found.at)
+        ),
+        Err(why) => format!("record unreadable: {} ({})", e(why), at(found.at)),
+    }
+}
+
 fn schedule_line(found: Option<&Found<Schedule>>) -> String {
     match found {
         None => "no schedule".to_owned(),
@@ -424,6 +440,9 @@ pub(crate) fn text(read: &Backups, list: &List) -> String {
         for found in backups {
             let _ = writeln!(out, "  {}", backup_line(found));
         }
+        if let Some(found) = read.missed.get(vm) {
+            let _ = writeln!(out, "  {}", missed_line(found));
+        }
         for (id, found) in read.steps_of(Some(vm)) {
             let _ = writeln!(out, "  under way: {}", step_line(id, found));
         }
@@ -483,7 +502,13 @@ pub(crate) fn json(read: &Backups, list: &List) -> String {
                 .steps_of(Some(vm))
                 .map(|(id, found)| step_json(id, found))
                 .collect();
-            json!({"vm": vm, "schedule": schedule, "backups": backups, "steps": steps})
+            let missed = read.missed.get(vm).map(|found| match &found.value {
+                Ok(m) => json!({"backup": m.backup, "at_s": m.at_s, "why": m.why,
+                    "offset": found.at}),
+                Err(why) => json!({"error": why, "offset": found.at}),
+            });
+            json!({"vm": vm, "schedule": schedule, "backups": backups, "missed": missed,
+                "steps": steps})
         })
         .collect();
     let repository: Vec<Value> = match list.vm {

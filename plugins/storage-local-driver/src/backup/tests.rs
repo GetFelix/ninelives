@@ -25,6 +25,7 @@ fn dir(name: &str) -> PathBuf {
 /// descriptor.
 #[derive(Debug, Clone)]
 struct Called {
+    of: Of,
     args: Vec<String>,
     read: Vec<Vec<u8>>,
 }
@@ -38,7 +39,7 @@ struct Fake {
 }
 
 impl Steps for Arc<Fake> {
-    async fn call(&self, args: Vec<String>, fds: Vec<OwnedFd>) -> Result<Outcome> {
+    async fn call(&self, of: Of, args: Vec<String>, fds: Vec<OwnedFd>) -> Result<Outcome> {
         let read = fds
             .into_iter()
             .map(|fd| {
@@ -47,7 +48,7 @@ impl Steps for Arc<Fake> {
                 bytes
             })
             .collect();
-        self.called.lock().unwrap().push(Called { args, read });
+        self.called.lock().unwrap().push(Called { of, args, read });
         let status = *self.status.lock().unwrap();
         let text = if status == 0 {
             ""
@@ -135,6 +136,8 @@ impl Machine {
 
     /// Takes `step` from its first round to its end: started, the go, run.
     async fn run(&self, step: &str, what: Value) -> Value {
+        // The host loop asks before it has read the entry.
+        assert_eq!(self.round(step, None, true).await, Next::Wait);
         let waiting = desired(&what, false);
         assert_eq!(
             self.round(step, Some(&waiting), true).await,
@@ -189,6 +192,7 @@ async fn a_stopped_vm_is_backed_up_then_pruned_then_collected() {
     assert_eq!(status, json!({"state": "backed_up"}), "{status}");
     let called = m.nl_backup.called.lock().unwrap().clone();
     assert_eq!(called.len(), 1);
+    assert!(called.iter().all(|c| matches!(&c.of, Of::Step(_))));
     let args = called[0].args.join(" ");
     assert_eq!(
         args,
@@ -253,7 +257,7 @@ async fn a_running_vm_or_one_with_no_volume_here_is_not_backed_up() {
     m.volume("web-disk0", "web");
     let id = VolumeId::new("web-disk0").unwrap();
     let vm = VolumeId::new("web").unwrap();
-    let _open = lock(&m.plugin.store)
+    let open = lock(&m.plugin.store)
         .attach(&id, &vm, 1, 1, false, false)
         .unwrap();
     let what = json!({"kind": "back_up", "vm": "web", "backup": "b-1-0"});
@@ -267,6 +271,12 @@ async fn a_running_vm_or_one_with_no_volume_here_is_not_backed_up() {
     let status = m.run("b-2-0", what).await;
     assert_eq!(status["state"], "failed");
     assert!(m.nl_backup.called.lock().unwrap().is_empty());
+    // It stops, and its volume stays attached to it.
+    drop(open);
+    let seen = lock(&m.plugin.store).see(&id).unwrap();
+    assert!(seen.record.unwrap().attached);
+    let what = json!({"kind": "back_up", "vm": "web", "backup": "b-3-0"});
+    assert_eq!(m.run("b-3-0", what).await["state"], "backed_up");
     assert_eq!(m.snapshots(), 0);
     let _ = fs::remove_dir_all(&m.dir);
 }

@@ -352,9 +352,9 @@ pub enum Step {
 pub enum Told {
     /// The config at this path.
     Config(String),
-    /// Nothing is configured: an image comes from where its link says, over
-    /// TLS to the public certificate authorities and those in this file.
-    /// Every other step needs a config.
+    /// Nothing is configured: an image comes from where its link says, and the
+    /// repository is where a step's links say ([`crate::linked`]), over TLS to
+    /// the public certificate authorities and those in this file.
     Link(Option<String>),
 }
 
@@ -363,6 +363,9 @@ pub enum Told {
 pub struct Command {
     pub told: Told,
     pub timeout: Duration,
+    /// Where the step asks for its links ([`crate::asks`]). A config with a
+    /// repository in it goes before.
+    pub links_fd: Option<i32>,
     pub step: Step,
 }
 
@@ -380,8 +383,9 @@ steps:
   image-fetch --record-fd FD --link-fd FD --out-fd FD
 the time limit holds for back-up, restore, collect and image-fetch
 descriptors are inherited, 3 or more, each named once
-serve with no --config does image-fetch alone, from the bucket each link names,
-and trusts the public certificate authorities and those in the file --ca";
+serve with no --config has the bucket by signed links alone: image-fetch by the
+one it is given, and the other steps by those they ask for over --links-fd FD.
+It trusts the public certificate authorities and those in the file --ca";
 
 fn args_err(why: impl Into<String>) -> UsageError {
     UsageError::Args(why.into())
@@ -425,6 +429,7 @@ impl Command {
         let mut disks: Vec<(String, i32)> = Vec::new();
         let mut record_fd = None;
         let mut link_fd = None;
+        let mut links_fd = None;
         let mut out_fd = None;
         let mut into = None;
         let mut args = args.into_iter();
@@ -472,6 +477,10 @@ impl Command {
                 "--link-fd" => {
                     once(&link_fd, "--link-fd")?;
                     link_fd = Some(value("--link-fd")?);
+                }
+                "--links-fd" => {
+                    once(&links_fd, "--links-fd")?;
+                    links_fd = Some(value("--links-fd")?);
                 }
                 "--out-fd" => {
                     once(&out_fd, "--out-fd")?;
@@ -547,7 +556,10 @@ impl Command {
             unused(record_fd.is_some(), "--record-fd")?;
             unused(link_fd.is_some(), "--link-fd")?;
             unused(out_fd.is_some(), "--out-fd")?;
+        } else {
+            unused(links_fd.is_some(), "--links-fd")?;
         }
+        let links_fd = links_fd.map(|fd| fd_number(&fd)).transpose()?;
         let step = match step_name.as_str() {
             "check" => Step::Check,
             "list" => Step::List,
@@ -619,21 +631,39 @@ impl Command {
             }
             other => return Err(args_err(format!("unknown step {other:?}"))),
         };
-        if matches!(told, Told::Link(_)) && !matches!(step, Step::ImageFetch { .. }) {
+        if matches!(told, Told::Link(_))
+            && links_fd.is_none()
+            && !matches!(step, Step::ImageFetch { .. })
+        {
             return Err(args_err(format!(
-                "{step_name}: this machine has no config of a repository"
+                "{step_name}: this machine has no config of a repository, and no --links-fd came"
             )));
         }
-        Ok(Self {
+        let command = Self {
             told,
             timeout,
+            links_fd,
             step,
-        })
+        };
+        if let Some(fd) = links_fd
+            && command.step.descriptors().contains(&fd)
+        {
+            return Err(args_err(format!("descriptor {fd} given twice")));
+        }
+        Ok(command)
     }
 
-    /// Every descriptor the step names, for the binary to take.
+    /// Every descriptor the command names, for the binary to take.
     pub fn descriptors(&self) -> Vec<i32> {
-        match &self.step {
+        let mut all = self.step.descriptors();
+        all.extend(self.links_fd);
+        all
+    }
+}
+
+impl Step {
+    fn descriptors(&self) -> Vec<i32> {
+        match self {
             Step::BackUp { spec_fd, disks, .. } => std::iter::once(*spec_fd)
                 .chain(disks.iter().map(|(_, fd)| *fd))
                 .collect(),

@@ -10,12 +10,15 @@
 //!   what to do next, and the store's side of each step.
 //! - [`backup`]: the backup steps the `vm-backup` controller asks of this
 //!   machine, through `nl-backup`'s socket.
+//! - [`passes`]: what such a step asks its signed links for, passed on to
+//!   `nl-links`.
 
 #![deny(unsafe_code)]
 
 pub mod backup;
 pub mod fetch;
 pub mod host;
+pub mod passes;
 pub mod plugin;
 pub mod restore;
 pub mod service;

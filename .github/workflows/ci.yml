@@ -306,7 +306,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/wasm"
           (cd system/controllers && rustup toolchain install &&
             cargo build --release --locked --target wasm32-unknown-unknown -p nl-ipam-workload -p nl-vm-placement-workload \
-              -p nl-volume-copies-workload -p nl-vm-ha-workload -p nl-images-workload -p nl-tunnel-workload)
+              -p nl-volume-copies-workload -p nl-vm-ha-workload -p nl-images-workload \
+              -p nl-vm-backup-workload -p nl-tunnel-workload)
           (cd system/admission && rustup toolchain install &&
             cargo build --release --locked --target wasm32-unknown-unknown --lib)
           new() { "$RUNNER_TEMP/wasm-tools" component new "$1" -o "$RUNNER_TEMP/wasm/$2.wasm"; }
@@ -315,6 +316,7 @@ jobs:
           new system/controllers/target/wasm32-unknown-unknown/release/nl_volume_copies_workload.wasm volume-copies
           new system/controllers/target/wasm32-unknown-unknown/release/nl_vm_ha_workload.wasm vm-ha
           new system/controllers/target/wasm32-unknown-unknown/release/nl_images_workload.wasm images
+          new system/controllers/target/wasm32-unknown-unknown/release/nl_vm_backup_workload.wasm vm-backup
           new system/controllers/target/wasm32-unknown-unknown/release/nl_tunnel_workload.wasm tunnel
           new system/admission/target/wasm32-unknown-unknown/release/nl_admission.wasm admission
       - name: fx and the test
@@ -3677,7 +3679,7 @@ jobs:
           (cd system/admission && cargo build --release --locked --target wasm32-unknown-unknown)
           (cd system/controllers && cargo build --release --locked --target wasm32-unknown-unknown \
             -p nl-ipam-workload -p nl-vm-placement-workload -p nl-images-workload -p nl-tunnel-workload \
-            -p nl-volume-copies-workload -p nl-vm-ha-workload)
+            -p nl-volume-copies-workload -p nl-vm-ha-workload -p nl-vm-backup-workload)
           mkdir -p "$RUNNER_TEMP/tools/out/programs"
           wrap() {
             "$RUNNER_TEMP/tools/wasm-tools/bin/wasm-tools" component new \
@@ -3687,6 +3689,7 @@ jobs:
           wrap controllers nl_ipam_workload ipam
           wrap controllers nl_vm_placement_workload vm-placement
           wrap controllers nl_images_workload images
+          wrap controllers nl_vm_backup_workload vm-backup
           wrap controllers nl_tunnel_workload tunnel
           wrap controllers nl_volume_copies_workload volume-copies
           wrap controllers nl_vm_ha_workload vm-ha

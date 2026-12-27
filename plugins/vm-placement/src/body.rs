@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 
+use nl_vm_rules::rule::{From, Rule, Unread};
 use serde::{Deserialize, Serialize};
 
 mod storage;
@@ -27,6 +28,8 @@ pub enum BodyError {
     Shape(String),
     /// Outside vm-qemu's limits, with which one.
     Limit(&'static str),
+    /// A line of a card's `allow` that is no rule, and why.
+    Rule(String, Unread),
 }
 
 impl std::fmt::Display for BodyError {
@@ -34,6 +37,7 @@ impl std::fmt::Display for BodyError {
         match self {
             Self::Shape(e) => write!(f, "not a VM request's body: {e}"),
             Self::Limit(what) => f.write_str(what),
+            Self::Rule(line, why) => write!(f, "allow has {line:?}, and {why}"),
         }
     }
 }
@@ -185,6 +189,23 @@ pub struct NicAsk {
     // Always written: a snapshot has no names, only places.
     #[serde(default)]
     pub address: Option<Ipv4Addr>,
+    /// Who may begin a connection to the VM by this card, a rule to a line
+    /// (volumes-and-networks.md, "Firewall rules"). Without it, everybody its
+    /// network lets in; with an empty one, nobody. It holds as soon as it is
+    /// granted, whether the VM runs or not.
+    #[serde(default)]
+    pub allow: Option<Vec<String>>,
+}
+
+impl NicAsk {
+    /// The networks that its rules name.
+    pub fn rules_from(&self) -> impl Iterator<Item = String> {
+        let rules = self.allow.iter().flatten();
+        rules.filter_map(|line| match Rule::read(line).ok()?.from {
+            From::Network(name) => Some(name),
+            From::Any | From::Range(_) => None,
+        })
+    }
 }
 
 /// What a cloud image's cloud-init is told. Its networks are NineLives'
@@ -678,6 +699,14 @@ impl VmAsk {
         }
         if self.nics.iter().any(|n| !name_ok(&n.network)) {
             return Err(BodyError::Limit("a NIC's network is not a name"));
+        }
+        for allow in self.nics.iter().filter_map(|n| n.allow.as_ref()) {
+            if allow.len() > nl_vm_rules::rule::MOST {
+                return Err(BodyError::Limit("a NIC allows more than 32 rules"));
+            }
+            for line in allow {
+                Rule::read(line).map_err(|why| BodyError::Rule(line.clone(), why))?;
+            }
         }
         let mut fixed = BTreeSet::new();
         for n in self.nics.iter().filter(|n| n.address.is_some()) {

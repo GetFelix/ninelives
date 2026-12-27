@@ -7,6 +7,7 @@
 //! a replay of its inputs. The request is tried on a copy of the later one,
 //! which says beforehand whether it would be refused.
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use super::{Action, Cause, Input, Of, Outcome, Output, Phase, Placement, Refusal, Vm, Vol};
@@ -247,7 +248,15 @@ pub fn undo(then: &Placement, now: &Placement, name: &str) -> Undo {
                 if vlan.is_some_and(|vlan| vlan != net.vlan) {
                     left.push(Left::NetworkChanged(nic.network.clone()));
                 }
-                body.nics.push(nic.clone());
+                let mut nic = nic.clone();
+                let gone = |n: &String| !now.networks.contains_key(n);
+                for gone in nic.rules_from().filter(gone).collect::<BTreeSet<_>>() {
+                    if let Some(rules) = &mut nic.allow {
+                        rules.retain(|line| !line.ends_with(&format!(" from {gone}")));
+                    }
+                    left.push(Left::NetworkGone(gone));
+                }
+                body.nics.push(nic);
                 cards.push(*mac);
             }
         }
@@ -395,9 +404,16 @@ fn changes(now: &VmAsk, then: &VmAsk) -> Vec<Change> {
         out.push(Change::DiskOrder);
     }
     if now.nics != then.nics {
-        let name = |n: &NicAsk| match n.address {
-            Some(address) => format!("{} at {address}", n.network),
-            None => n.network.clone(),
+        let name = |n: &NicAsk| {
+            let mut name = n.network.clone();
+            if let Some(address) = n.address {
+                name = format!("{name} at {address}");
+            }
+            match n.allow.as_deref() {
+                None => name,
+                Some([]) => format!("{name}, letting nobody in"),
+                Some(rules) => format!("{name}, letting in {}", rules.join(" and ")),
+            }
         };
         let names = |ask: &VmAsk| ask.nics.iter().map(name).collect();
         out.push(Change::Networks {

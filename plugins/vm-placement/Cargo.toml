@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 nl-quota = { path = "../quota" }
 nl-vm-qemu = { path = "../vm-qemu" }
+nl-vm-rules = { path = "../vm-rules" }
 serde = { version = "1.0.230", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 sha2 = { version = "0.11.3", default-features = false }

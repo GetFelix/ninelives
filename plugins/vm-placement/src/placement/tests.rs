@@ -184,6 +184,10 @@ fn a_vm_is_created_started_stopped_and_deleted() {
                 )
             ),
             (
+                "vm-rules.vm.web-1",
+                Some(json!({"format": 1, "nics": [{"mac": "02:4e:00:00:00:00", "vlan": 120}]}))
+            ),
+            (
                 "storage-local.host.pve-2",
                 Some(json!({"format": 1, "volumes": ["v1a-d0", "v1a-vars"]}))
             ),
@@ -305,15 +309,81 @@ fn a_vm_is_created_started_stopped_and_deleted() {
     let out = p.step(volume("pve-2", "v1a-d0", None, ""));
     assert_eq!(
         desired(&out),
-        [(
-            "storage-local.host.pve-2",
-            Some(json!({"format": 1, "volumes": []}))
-        )]
+        [
+            ("vm-rules.vm.web-1", None),
+            (
+                "storage-local.host.pve-2",
+                Some(json!({"format": 1, "volumes": []}))
+            )
+        ]
     );
     assert_eq!(answers(&out)[0].outcome, Outcome::Deleted);
     assert_eq!(answers(&out)[0].cause, cause(0x30));
     assert_eq!(p.host_of("web-1"), None);
     assert_eq!(p.volume("web-1-disk0"), None);
+}
+
+/// A change of a VM's rules is its machine's to hear and no other's: the VM's
+/// own entry and its cards stay as they are.
+#[test]
+fn a_cards_rules_change_alone() {
+    let mut p = cluster();
+    let body = |nics: serde_json::Value| {
+        json!({"vcpus": 1, "memory_mib": 512, "disks": [{"size_gib": 1, "boot": true}],
+               "nics": nics})
+    };
+    let change = |p: &mut Placement, offset, nics: serde_json::Value| {
+        let mut body = body(nics);
+        body["disks"] = json!([{"volume": "db-disk0", "boot": true}]);
+        p.step(decision(offset, "db", "ninelives:vm/reconfigure@1", body))
+    };
+    let two = json!([{"network": "prod"}, {"network": "prod"}]);
+    let out = p.step(decision(1, "db", "ninelives:vm/create@1", body(two)));
+    let host = p.host_of("db").unwrap().to_owned();
+    assert_eq!(
+        answers(&out)[0].outcome,
+        Outcome::Placed { host: host.clone() }
+    );
+    let record = |nics: serde_json::Value| {
+        vec![
+            (
+                "vm-rules.vm.db".to_owned(),
+                Some(json!({"format": 1, "nics": nics})),
+            ),
+            (
+                format!("vm-rules.host.{host}"),
+                Some(json!({"format": 1, "vm": "db"})),
+            ),
+        ]
+    };
+    let told = |out: &[Output]| -> Vec<(String, Option<serde_json::Value>)> {
+        let desired = desired(out).into_iter();
+        desired.map(|(k, v)| (k.to_owned(), v)).collect()
+    };
+    let (a, b) = ("02:4e:00:00:00:00", "02:4e:00:00:00:01");
+    // The first card's rules alone, though it is now the second that is as the
+    // first was.
+    let rules = json!(["tcp 5432 from prod", "icmp from any"]);
+    let first = json!([{"network": "prod", "allow": rules}, {"network": "prod"}]);
+    let out = change(&mut p, 2, first.clone());
+    assert_eq!(answers(&out)[0].outcome, Outcome::Changed);
+    let nics = json!([{"mac": a, "vlan": 120, "allow": rules}, {"mac": b, "vlan": 120}]);
+    assert_eq!(told(&out), record(nics));
+    assert_eq!(told(&change(&mut p, 3, first)), []);
+    // The first goes: it is told from the second by its rules.
+    let left = json!([{"network": "prod"}]);
+    let out = change(&mut p, 4, left);
+    let nics = json!([{"mac": b, "vlan": 120}]);
+    assert_eq!(told(&out), record(nics));
+    // Nobody at all is a rule too, and one of a network that isn't there none.
+    let out = change(&mut p, 5, json!([{"network": "prod", "allow": []}]));
+    let nics = json!([{"mac": b, "vlan": 120, "allow": []}]);
+    assert_eq!(told(&out), record(nics));
+    let nowhere = json!([{"network": "prod", "allow": ["any from dev"]}]);
+    assert_eq!(
+        answers(&change(&mut p, 6, nowhere))[0].outcome,
+        Outcome::Refused(Refusal::NoNetwork("dev".to_owned()))
+    );
 }
 
 #[test]
@@ -457,6 +527,17 @@ fn a_reconfigure_waits_for_its_new_disks_and_stays_on_its_machine() {
             (
                 "storage-local.volume.v2-d1",
                 Some(json!({"format": 1, "host": "pve-2", "owner": "web-1", "length": 5u64 << 30}))
+            ),
+            (
+                "vm-rules.vm.web-1",
+                Some(
+                    json!({"format": 1, "nics": [{"mac": "02:4e:00:00:00:00", "vlan": 120},
+                                                  {"mac": "02:4e:00:00:00:01", "vlan": 120}]})
+                )
+            ),
+            (
+                "vm-rules.host.pve-2",
+                Some(json!({"format": 1, "vm": "web-1"}))
             ),
             (
                 "storage-local.host.pve-2",
@@ -1136,6 +1217,10 @@ fn no_step_leaves_anything_out() {
         }
         for o in out {
             match o {
+                Output::Desired { key, value } if key.starts_with("vm-rules.vm.") => {
+                    let rules = p.vms.get(&key["vm-rules.vm.".len()..]).map(rules_out);
+                    assert_eq!(value, rules, "{key}");
+                }
                 Output::Desired { key, value } if !key.contains(".host.") => {
                     let value = value.map(|v| serde_json::from_slice(&v).unwrap());
                     let part = key.strip_prefix(COPY).and_then(|k| k.split_once('.'));
@@ -1984,7 +2069,11 @@ fn a_volume_of_two_copies_and_its_vm() {
     // firmware settings' file.
     assert_eq!(
         desired(&out).iter().map(|(k, _)| *k).collect::<Vec<_>>(),
-        ["storage-local.volume.v4-vars", "storage-local.host.pve-1"]
+        [
+            "storage-local.volume.v4-vars",
+            "vm-rules.vm.db",
+            "storage-local.host.pve-1"
+        ]
     );
     assert!(
         p.step(volume("pve-1", "v4-vars", Some(crate::VARS_BYTES), "db"))

@@ -113,9 +113,10 @@ pub enum Unread {
     From,
 }
 
-impl fmt::Display for Unread {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
+impl Unread {
+    /// What a line has to be.
+    pub fn why(self) -> &'static str {
+        match self {
             Self::Shape => "a rule is `<tcp|udp|icmp|any> [<port>[-<port>]] from <whom>`",
             Self::Proto => "a rule is for tcp, udp, icmp or any",
             Self::Ports => {
@@ -124,7 +125,13 @@ impl fmt::Display for Unread {
             Self::From => {
                 "a rule is from any, a network by its name, an IPv4 address, or a range such as 10.20.0.0/24"
             }
-        })
+        }
+    }
+}
+
+impl fmt::Display for Unread {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.why())
     }
 }
 

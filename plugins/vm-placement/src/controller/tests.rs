@@ -153,7 +153,15 @@ fn a_vm_from_its_request_to_its_drivers_and_back() {
         format!("storage-local.volume.v{made:x}-d0"),
     );
     let desired: Vec<&str> = on(&out, To::Desired).iter().map(|(k, _)| *k).collect();
-    assert_eq!(desired, [d0.as_str(), &vars, "storage-local.host.b"]);
+    assert_eq!(
+        desired,
+        [
+            d0.as_str(),
+            &vars,
+            "vm-rules.vm.web",
+            "storage-local.host.b"
+        ]
+    );
     let there = |length: u64| json!({"state": "present", "length": length, "owner": "web"});
     run.said(VOLUMES, "b", &vars, there(crate::VARS_BYTES));
     let out = run.said(VOLUMES, "b", &d0, there(1 << 30));

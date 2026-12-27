@@ -108,6 +108,7 @@ version = "0.1.0"
 dependencies = [
  "nl-quota",
  "nl-vm-qemu",
+ "nl-vm-rules",
  "serde",
  "serde_json",
  "sha2",
@@ -119,6 +120,13 @@ version = "0.1.0"
 dependencies = [
  "rustix",
  "serde_json",
+]
+
+[[package]]
+name = "nl-vm-rules"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

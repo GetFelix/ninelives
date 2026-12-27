@@ -186,7 +186,8 @@ impl Run {
         let db = json!({"vcpus": 2, "memory_mib": 4096,
             "disks": [{"size_gib": 20, "boot": true, "image": "library/debian"},
                 {"size_gib": 40, "name": "shop-data"}],
-            "nics": [{"network": "shop-net", "address": "10.20.0.40"}, {"network": "office"}],
+            "nics": [{"network": "shop-net", "address": "10.20.0.40",
+                "allow": ["tcp 5432 from shop-net", "tcp 22 from office"]}, {"network": "office"}],
             "cloud_init": {"user": "ops"}});
         let web = json!({"vcpus": 1, "memory_mib": 4096,
             "disks": [{"size_gib": 10, "boot": true}], "nics": [{"network": "shop-net"}]});
@@ -295,7 +296,9 @@ fn an_app_on_two_machines_is_copied_a_phase_at_a_time() {
     assert_eq!(run.copy(both()), Outcome::Copying { hosts });
     let id = format!("c{:x}", run.offset);
     // Their network isn't there yet.
-    assert_eq!(run.desired(), []);
+    let none = json!({"format": 1, "nics": []});
+    let rules = ["db", "web"].map(|vm| (format!("vm-rules.vm.shop-try-{vm}"), Some(none.clone())));
+    assert_eq!(run.desired(), rules);
     run.network("shop-try-net", 130, Some("shop-try"));
     let key = |host: &str| format!("vm-qemu.copy.{id}.{host}");
     let old = |name: &str| run.p.vols[name].id.clone();
@@ -335,7 +338,16 @@ fn an_app_on_two_machines_is_copied_a_phase_at_a_time() {
     assert_eq!(desired[1], (key("pve-2"), None));
     let volume = json!({"format": 1, "host": "pve-1", "owner": "shop-try-db", "try": id,
         "length": 20u64 << 30, "image": format!("library/{:064x}", 1)});
-    let volumes: BTreeMap<_, _> = desired[2..].iter().cloned().collect();
+    let mut volumes: BTreeMap<_, _> = desired[2..].iter().cloned().collect();
+    // Its rules are the original's, of its own networks. The card with its
+    // cable out needs none.
+    let mac = nl_vm_qemu::Mac::new(run.p.vms["shop-db"].nics[0].0).unwrap();
+    let nics = json!([{"mac": mac.to_string(), "vlan": 130,
+        "allow": ["tcp 5432 from shop-try-net", "tcp 22 from office"]}]);
+    let rules = json!({"format": 1, "nics": nics});
+    let told = volumes.remove("vm-rules.vm.shop-try-db");
+    assert_eq!(told, Some(Some(rules)));
+    assert!(volumes.remove("vm-rules.vm.shop-try-web").is_some());
     assert_eq!(volumes.len(), 5);
     assert_eq!(volumes[&format!("{VOLUME}v{at:x}-c1")], Some(volume));
     assert!(volumes[&format!("{VOLUME}v{at:x}-c0")].as_ref().unwrap()["try"] == json!(id));

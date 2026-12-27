@@ -219,3 +219,29 @@ fn firmware_bus_and_start() {
     r["start"] = json!(true);
     assert!(matches!(reconfigure(&r), Err(BodyError::Limit(_))));
 }
+
+#[test]
+fn a_cards_rules_are_read() {
+    let with = |allow: serde_json::Value| {
+        let mut v = web();
+        v["nics"][0]["allow"] = allow;
+        vm(&v)
+    };
+    let ask = with(json!([
+        "tcp 443 from any",
+        "tcp 5432 from office",
+        "icmp from 10.0.0.0/8"
+    ]));
+    let from: Vec<String> = ask.unwrap().nics[0].rules_from().collect();
+    assert_eq!(from, ["office"]);
+    assert_eq!(with(json!([])).unwrap().nics[0].allow, Some(vec![]));
+    assert_eq!(vm(&web()).unwrap().nics[0].allow, None);
+    let wrong = with(json!(["tcp 443"])).unwrap_err();
+    assert!(matches!(&wrong, BodyError::Rule(line, _) if line == "tcp 443"));
+    assert!(
+        wrong.to_string().starts_with("allow has \"tcp 443\", and "),
+        "{wrong}"
+    );
+    let many = vec!["tcp 443 from any"; 33];
+    assert!(matches!(with(json!(many)), Err(BodyError::Limit(_))));
+}

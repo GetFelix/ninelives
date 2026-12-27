@@ -1327,6 +1327,16 @@ pub fn volumes_key(host: &str) -> String {
     format!("storage-local.host.{host}")
 }
 
+/// The `desired` key of a VM's firewall rules, and the one that is written when
+/// those of a VM that stays on a machine change (vm-rules.md).
+pub fn rules_key(vm: &str) -> String {
+    format!("vm-rules.vm.{vm}")
+}
+
+pub fn rules_changed_key(host: &str) -> String {
+    format!("vm-rules.host.{host}")
+}
+
 /// Locally administered, unicast: `02:4e:` then the number. The number is
 /// the controller's, so no two NICs it gives one share it.
 fn mac(n: u32) -> [u8; 6] {
@@ -1870,6 +1880,11 @@ impl Placement {
     /// network takes that copy's VMs alone, and its VMs have the cable out on any
     /// other.
     fn vlans(&self, ask: &VmAsk, copy: Option<&str>) -> Result<Vec<Option<u16>>, Refusal> {
+        // A copy's networks may be on their way.
+        let mut named = ask.nics.iter().flat_map(NicAsk::rules_from);
+        if let Some(unknown) = named.find(|n| copy.is_none() && !self.networks.contains_key(n)) {
+            return Err(Refusal::NoNetwork(unknown));
+        }
         ask.nics
             .iter()
             .map(|n| match (self.networks.get(&n.network), copy) {
@@ -2378,9 +2393,15 @@ impl Placement {
             .map(|(ask, nic)| Some((ask, nic.0)))
             .collect();
         let mut macs: Vec<Option<[u8; 6]>> = vec![None; vlans.len()];
-        let same: [fn(&NicAsk, &NicAsk) -> bool; 2] =
-            [|was, now| was == now, |was, now| was.network == now.network];
-        for same in same {
+        // Of cards alike but for their rules, one that went is told from one
+        // that stayed by them; with as many as before, only the rules changed.
+        let same: [fn(&NicAsk, &NicAsk) -> bool; 3] = [
+            |was, now| was == now,
+            |was, now| (&was.network, was.address) == (&now.network, now.address),
+            |was, now| was.network == now.network,
+        ];
+        let as_many = usize::from(had.len() == vlans.len());
+        for same in same.iter().skip(as_many) {
             for (ask, mac) in vm.ask.nics.iter().zip(&mut macs) {
                 let is = |o: &&mut Option<(&NicAsk, _)>| o.is_some_and(|(was, _)| same(was, ask));
                 if mac.is_none()
@@ -3039,6 +3060,7 @@ impl Placement {
                 self.count(step, &owner, &used(&was), &used(&now));
             }
             self.tell_ha(&name, was.as_ref(), now.as_ref(), step);
+            tell_rules(&name, was.as_ref(), now.as_ref(), step);
             if now.is_none()
                 && let Some(copy) = was.as_ref().and_then(|was| was.rare.copy.as_ref())
             {
@@ -3501,6 +3523,49 @@ fn volume_entry(
         }
     }
     entry
+}
+
+/// What the machine of the VM holds each of its cards to, and which card that is:
+/// its MAC and its network's number, since a copy's card has the MAC of the
+/// one it is of. A card without one isn't on any network yet.
+fn rules_out(vm: &Vm) -> Vec<u8> {
+    let cards = vm.nics.iter().zip(&vm.ask.nics);
+    let nics: Vec<_> = cards
+        .filter_map(|((mac, vlan), ask)| {
+            let mut nic = serde_json::Map::new();
+            nic.insert("mac".to_owned(), json!(Mac::new(*mac).ok()?.to_string()));
+            nic.insert("vlan".to_owned(), json!((*vlan)?));
+            if let Some(allow) = &ask.allow {
+                nic.insert("allow".to_owned(), json!(allow));
+            }
+            Some(nic)
+        })
+        .collect();
+    json!({"format": 1, "nics": nics}).to_string().into_bytes()
+}
+
+/// Writes the VM's firewall rules where they changed. They hold on the machine
+/// at once, so it is told of a change to a VM that is there already; of one
+/// that comes, its list tells it.
+fn tell_rules(name: &str, was: Option<&Vm>, now: Option<&Vm>, step: &mut Step) {
+    let rules = |vm: Option<&Vm>| vm.map(rules_out);
+    let (had, value) = (rules(was), rules(now));
+    if had == value {
+        return;
+    }
+    step.out.push(Output::Desired {
+        key: rules_key(name),
+        value,
+    });
+    if let (Some(was), Some(now)) = (was, now)
+        && was.host == now.host
+    {
+        let word = json!({"format": 1, "vm": name}).to_string();
+        step.out.push(Output::Desired {
+            key: rules_changed_key(&now.host),
+            value: Some(word.into_bytes()),
+        });
+    }
 }
 
 fn nics_out(name: &str, vm: &Vm) -> Output {

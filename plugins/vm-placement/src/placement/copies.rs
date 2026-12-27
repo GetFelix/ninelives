@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 
 use nl_quota::Used;
+use nl_vm_rules::rule::{From, Rule};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -368,6 +369,17 @@ impl Placement {
         for nic in &mut ask.nics {
             if let Some(to) = networks.get(&nic.network) {
                 nic.network.clone_from(to);
+            }
+            for line in nic.allow.iter_mut().flatten() {
+                let Ok(mut rule) = Rule::read(line) else {
+                    continue;
+                };
+                if let From::Network(name) = &mut rule.from
+                    && let Some(to) = networks.get(name)
+                {
+                    name.clone_from(to);
+                }
+                *line = rule.to_string();
             }
         }
         if let Some(c) = &mut ask.cloud_init {

@@ -95,7 +95,7 @@ mod tests {
 
         fn write(&self, port: u32, entry: &[u8; ENTRY]) -> io::Result<()> {
             self.0.borrow_mut().insert(port, *entry.first().unwrap());
-            *self.1.borrow_mut() += 1;
+            self.1.replace_with(|n| n.saturating_add(1));
             Ok(())
         }
 

@@ -88,6 +88,7 @@ QEMU_FIRST, QEMU_RECONNECTS = (7, 2), (9, 2)
 TOKEN_EVERY = 240
 SLEPT = 60
 APP_NAME = "NineLives mission control"
+REPOSITORY, KIT = "GetFelix/ninelives", "ninelives-dev-kit-macos-aarch64"
 
 
 class Stop(Exception):
@@ -249,12 +250,22 @@ def fingerprint(recs: list[dict]) -> str | None:
 
 # --- the kit ------------------------------------------------------------------------
 
+def sha256(path: pathlib.Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        while chunk := f.read(1 << 22):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 class Kit:
     """The images and tools the cluster is made of."""
 
     FILES = {"image": "images/ninelives.raw", "issuer": "images/issuer.raw", "fx": "bin/fx",
              "ceremony": "bin/nl-test-ceremony", "felixd": "bin/felixd", "felixctl": "bin/felixctl",
-             "admission": "wasm/admission.wasm", "threshold": "wasm/threshold.wasm"}
+             "admission": "wasm/admission.wasm"}
+    # The modules of the workload library's entries (library/entries/).
+    LIBRARY = "wasm/library"
 
     def __init__(self, root: pathlib.Path):
         self.root = root
@@ -271,13 +282,12 @@ class Kit:
         for line in (self.root / "SHA256SUMS").read_text().splitlines():
             digest, _, name = line.partition("  ")
             listed[name] = digest
-        for f in self.FILES.values():
-            digest = hashlib.sha256()
-            with (self.root / f).open("rb") as opened:
-                while chunk := opened.read(1 << 22):
-                    digest.update(chunk)
-            if listed.get(f) != digest.hexdigest():
+        for f in [*self.FILES.values(), *(f"{self.LIBRARY}/{m.name}" for m in self.library())]:
+            if listed.get(f) != sha256(self.root / f):
                 raise Stop(f"{f} in {self.root} is not the file its SHA256SUMS lists")
+
+    def library(self) -> list[pathlib.Path]:
+        return sorted((self.root / self.LIBRARY).glob("*.wasm"))
 
     def app(self) -> pathlib.Path | None:
         """Mission control's program: the kit's, or one that is installed."""
@@ -638,7 +648,7 @@ class Cluster:
             copy_image(self.kit.path("issuer" if m is issuer else "image"), self.disk(m), DISK_GIB[m.role])
         say("1/6 the issuer makes its keys, and the ceremony signs them")
         self.ceremony("request", "--issuer-name", ISSUER_NAME, "--address", f"{issuer.address}:{ISSUER_PORT}",
-                      "--development", "--broker-port", str(CLIENT_PORT),
+                      "--broker-port", str(CLIENT_PORT),
                       *(x for name, value in sorted(cluster_env().items()) for x in ("--env", f"{name}={value}")))
         os.chmod(self.ceremony_dir, 0o700)
         write_partition(self.disk(issuer), CONFIG_PARTITION, (self.ceremony_dir / "request").read_bytes())
@@ -691,6 +701,7 @@ class Cluster:
 
         if not within(900 * self.slow, made_ready, 10):
             raise Stop(f"the cluster isn't ready for programs: {ready[0]}")
+        self.library()
         say("5/6 the workers join")
         for m in ms[3:]:
             self.admit(m, wait=False)
@@ -699,6 +710,18 @@ class Cluster:
         say("6/6 the machines report in")
         self.nodes_up(ms)
         self.save(formed=True)
+
+    def library(self) -> None:
+        """The modules of the workload library into the cluster, so that its
+        entries can be started from mission control, which uploads none. A
+        module this small is one value, under its own hash (felixd, module.rs)."""
+        self.token("controlplane")
+        self.token("broker")
+        for module in self.kit.library():
+            put = within(60 * self.slow, lambda m=module: self.felixctl(
+                "cache", "put", "modules", sha256(m), "--file", str(m)).returncode == 0, 5)
+            if not put:
+                raise Stop(f"{module.name} didn't go into the cluster's modules")
 
     def operator_files(self, config: bytes) -> None:
         """The operator's certificate and key for fx, the issuer's root by its
@@ -809,8 +832,34 @@ class Cluster:
         self.kit.check()
 
     def fetch_kit(self) -> None:
-        """The newest kit that main's CI made (.github/workflows/mac-kit.yml)."""
-        raise Stop("no kit: give one with --kit")
+        """The newest kit that CI made of main (.github/workflows/dev-kit.yml).
+        GitHub gives a run's files only to someone who is signed in."""
+        if arch() != "aarch64" or not MAC:
+            raise Stop("CI makes a kit for Apple silicon only. Make one here with scripts/dev_kit.sh, and give it with --kit")
+        if shutil.which("gh") is None:
+            raise Stop("the images and tools come from GitHub with gh: brew install gh")
+
+        def gh(*argv: str) -> str:
+            done = subprocess.run(["gh", *argv], capture_output=True, text=True)
+            if done.returncode != 0:
+                raise Stop(f"gh {' '.join(argv[:2])}: {done.stderr.strip()[-400:]}\nIf you aren't signed in: gh auth login")
+            return done.stdout.strip()
+
+        found = gh("run", "list", "--repo", REPOSITORY, "--workflow", "dev-kit.yml", "--branch", "main", "--status",
+                   "success", "--limit", "1", "--json", "databaseId", "--jq", ".[0].databaseId")
+        if not found:
+            raise Stop(f"no kit is kept at {REPOSITORY} now: they go after 90 days")
+        say("Fetching the machine images and tools, about 250 MB, once.")
+        fresh = self.root / "kit.new"
+        shutil.rmtree(fresh, ignore_errors=True)
+        fresh.mkdir()
+        gh("run", "download", found, "--repo", REPOSITORY, "--name", KIT, "--dir", str(fresh))
+        subprocess.run(["tar", "-xzf", str(fresh / f"{KIT}.tar.gz"), "-C", str(fresh)], check=True)
+        (fresh / f"{KIT}.tar.gz").unlink()
+        if self.kit.root.is_symlink():
+            self.kit.root.unlink()
+        shutil.rmtree(self.kit.root, ignore_errors=True)
+        fresh.replace(self.kit.root)
 
     def status(self) -> None:
         state = self.state()

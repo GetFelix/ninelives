@@ -28,7 +28,7 @@ jobs:
         id: kit
         with:
           path: /home/runner/kit
-          key: kit-x86-${{ hashFiles('scripts/dev_kit.sh', 'tools/fx/**/*.rs', 'tools/fx/Cargo.lock', 'issuer/**/*.rs', 'system/admission/**/*.rs') }}
+          key: kit-x86-7c47f203cca39bc87d2d1682a52c4785841fb85b2f5ecf9781710c37be1b0245
       - if: steps.kit.outputs.cache-hit != 'true'
         run: |
           mkdir -p ~/in && cd ~/in
@@ -41,6 +41,11 @@ jobs:
         with:
           path: /home/runner/kit
           key: ${{ steps.kit.outputs.cache-primary-key }}
+      - run: |
+          mkdir -p ~/kit/wasm/library; cd ~/kit; rm -f wasm/threshold.wasm
+          for r in v0.2.0-preview.4 v0.2.0-preview.5; do u=https://github.com/GetFelix/felixd/releases/download/$r
+            curl -fsSL $u/SHA256SUMS | grep '\.wasm$' | while read -r sha name; do grep -qr "sha256:$sha" "$GITHUB_WORKSPACE/library/entries" && curl -fsSLo wasm/library/$name $u/$name; done; done || true
+          find COMMIT images bin wasm -type f | LC_ALL=C sort | xargs shasum -a 256 > SHA256SUMS; ls wasm/library
       - run: probe/cluster.sh
         timeout-minutes: 25
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

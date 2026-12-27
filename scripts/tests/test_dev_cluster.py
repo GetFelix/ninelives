@@ -144,6 +144,12 @@ class Kits(unittest.TestCase):
             (kit.root / "bin/fx").write_text("another")
             with self.assertRaises(dc.Stop):
                 kit.check()
+            (kit.root / "bin/fx").write_text("bin/fx")
+            kit.check()
+            (kit.root / dc.Kit.LIBRARY).mkdir()
+            (kit.root / dc.Kit.LIBRARY / "unlisted.wasm").write_text("x")
+            with self.assertRaises(dc.Stop):
+                kit.check()
 
     def test_the_kit_s_pins_are_the_images_own(self):
         text = (ROOT / "scripts" / "dev_kit.sh").read_text()
@@ -152,8 +158,6 @@ class Kits(unittest.TestCase):
             sha = "".join(sha)
             if f"aarch64-apple-darwin felixd_sha={sha}" not in text:  # felixd's Mac build is in no image
                 self.assertIn(sha, components)
-        entry = (ROOT / "library/entries/getfelix/threshold-alert.toml").read_text()
-        self.assertIn("sha256:" + re.search(r"threshold_sha=([0-9a-f]{64})", text)[1], entry)
 
 
 class Programs(unittest.TestCase):

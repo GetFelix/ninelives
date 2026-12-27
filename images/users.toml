@@ -49,6 +49,20 @@ requirement = "S15, S24: the time service runs non-root with CAP_SYS_TIME only"
 name = "time"
 gid = 910
 
+# The time service where the host vouches for its RTC (init.md, "Programs it
+# starts"), with a uid of its own as every service has.
+[[user]]
+name = "time-host"
+uid = 913
+gid = 913
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "S15, S24: the host's clock is kept non-root with CAP_SYS_TIME only"
+
+[[group]]
+name = "time-host"
+gid = 913
+
 # The network service's two halves (docs/components/network.md), each with
 # a uid of its own: the applier, which holds CAP_NET_ADMIN, and the parser,
 # which reads the network's frames and holds nothing.

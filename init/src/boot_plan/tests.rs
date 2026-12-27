@@ -12,6 +12,7 @@ enum Call {
     TpmDevice(tpm::Access),
     Volumes,
     PtpDevice(u32),
+    HostVouches,
     Device(devices::Give),
     EventLog(tpm::Holder),
     RunNode(&'static str),
@@ -70,6 +71,7 @@ struct Fake {
     failed_partitions: Vec<(&'static str, Failure)>,
     tpm_device: Result<tpm::Device, i32>,
     ptp_device: Result<ptp::Device, i32>,
+    host_vouches: Result<bool, i32>,
     device: Result<devices::Given, i32>,
     event_log: Result<tpm::Log, i32>,
     volumes: Result<volumes::Outcome, Failure>,
@@ -104,6 +106,7 @@ impl Default for Fake {
             failed_partitions: Vec::new(),
             tpm_device: Ok(tpm::Device::Given),
             ptp_device: Ok(ptp::Device::Given),
+            host_vouches: Ok(false),
             device: Ok(devices::Given::Given),
             event_log: Ok(tpm::Log::Copied),
             volumes: Ok(volumes::Outcome::Absent),
@@ -168,6 +171,10 @@ impl BootOps for Fake {
     fn ptp_device(&mut self, gid: u32) -> Result<ptp::Device, i32> {
         self.calls.push(Call::PtpDevice(gid));
         self.ptp_device
+    }
+    fn host_vouches(&mut self) -> Result<bool, i32> {
+        self.calls.push(Call::HostVouches);
+        self.host_vouches
     }
     fn event_log(&mut self, holder: tpm::Holder) -> Result<tpm::Log, i32> {
         self.calls.push(Call::EventLog(holder));
@@ -315,6 +322,7 @@ fn a_clean_boot_runs_every_step_in_order() {
             Call::DataDir("trust".to_owned()),
             Call::DataDir("tpm".to_owned()),
             Call::DataDir("credentials/time".to_owned()),
+            Call::DataDir("credentials/time-host".to_owned()),
             Call::DataDir("credentials/network".to_owned()),
             Call::DataDir("credentials/network-parse".to_owned()),
             Call::Volumes,
@@ -351,6 +359,13 @@ fn a_clean_boot_runs_every_step_in_order() {
                 service: Some("time"),
                 step: Some("launcher"),
                 result: Some("up"),
+                ..Record::new(MachineState::Booting)
+            })),
+            Call::NoLauncher,
+            Call::Record(Box::new(Record {
+                service: Some("time-host"),
+                step: Some("launcher"),
+                result: Some("not forked: no host clock to keep"),
                 ..Record::new(MachineState::Booting)
             })),
             Call::Launcher("network".to_owned()),
@@ -1298,8 +1313,12 @@ fn every_service_gets_a_launcher_after_the_power_button() {
     assert!(position(&fake.calls, &Call::OpenPowerButtons) < time);
     assert!(position(&fake.calls, &Call::RaiseNofile(65536)) < one);
     assert!(time < one && one < two);
-    let records = launcher_records(&fake.calls);
-    assert_eq!(records.len(), 5);
+    let mut records = launcher_records(&fake.calls);
+    assert_eq!(records.len(), 6);
+    // All but the one that keeps the clock where there is no KVM clock.
+    let host = records.remove(1);
+    assert_eq!(host.service, Some(ptp::HOST_SERVICE));
+    assert_eq!(host.result, Some(ptp::NOT_VOUCHED));
     for (record, name) in records
         .iter()
         .zip(["time", "network", "network-parse", "one", "two"])
@@ -2004,14 +2023,74 @@ fn the_ptp_clock_goes_to_the_time_service_and_never_stops_boot() {
             // The time service's sandbox names the device, so it has a
             // launcher only where the clock was given.
             let given = device == Ok(ptp::Device::Given);
-            assert_eq!(planned.clock, given);
+            let clock = if given {
+                ptp::Clock::Kvm
+            } else {
+                ptp::Clock::None
+            };
+            assert_eq!(planned.clock, clock);
             let forked = fake.calls.contains(&Call::Launcher("time".to_owned()));
             assert_eq!(forked, given);
-            assert_eq!(fake.calls.contains(&Call::NoLauncher), !given);
+            // The host didn't vouch for its own, so `time-host` has none.
+            let without = fake.calls.iter().filter(|c| **c == Call::NoLauncher);
+            assert_eq!(without.count(), if given { 1 } else { 2 });
             if fail_data.is_none() {
                 assert_eq!(planned.degraded, None);
             }
         }
+    }
+}
+
+/// The host's word for its RTC counts only where there is no `/dev/ptp0` at
+/// all: with the KVM clock, or with some other clock in its place, the host
+/// is not asked. Where it counts, `time-host` runs, and nothing else marks
+/// the clock.
+#[test]
+fn the_host_s_word_counts_only_without_a_ptp_clock() {
+    for (device, vouched, clock, said) in [
+        (Ok(ptp::Device::Given), Ok(true), ptp::Clock::Kvm, None),
+        (Ok(ptp::Device::NotKvm), Ok(true), ptp::Clock::None, None),
+        (Err(19), Ok(true), ptp::Clock::None, None),
+        (
+            Ok(ptp::Device::Absent),
+            Ok(true),
+            ptp::Clock::Host,
+            Some((Some("vouched for"), None)),
+        ),
+        (
+            Ok(ptp::Device::Absent),
+            Ok(false),
+            ptp::Clock::None,
+            Some((Some("not offered"), None)),
+        ),
+        (
+            Ok(ptp::Device::Absent),
+            Err(5),
+            ptp::Clock::None,
+            Some((None, Some(5))),
+        ),
+    ] {
+        let mut fake = Fake {
+            ptp_device: device,
+            host_vouches: vouched,
+            ..Fake::default()
+        };
+        let planned = run(&mut fake);
+        assert_eq!((planned.emergency, planned.degraded), (None, None));
+        assert_eq!(planned.clock, clock);
+        assert_eq!(fake.calls.contains(&Call::HostVouches), said.is_some());
+        let records: Vec<_> = fake
+            .calls
+            .iter()
+            .filter_map(|c| match c {
+                Call::Record(r) if r.step == Some(ptp::HOST_STEP) => Some((r.result, r.error)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(records, said.into_iter().collect::<Vec<_>>());
+        let forked = |name: &str| fake.calls.contains(&Call::Launcher(name.to_owned()));
+        assert_eq!(forked("time"), clock == ptp::Clock::Kvm);
+        assert_eq!(forked("time-host"), clock == ptp::Clock::Host);
     }
 }
 

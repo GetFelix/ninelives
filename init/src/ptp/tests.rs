@@ -30,3 +30,25 @@ fn the_kvm_name_is_the_driver_s_with_sysfs_s_newline() {
     assert!(KVM_CLOCK_NAME.len() <= SYSFS_MAX);
     assert_eq!(DEVICE_MODE & 0o222, 0, "read-only");
 }
+
+#[test]
+fn a_voucher_is_known_by_its_whole_serial() {
+    assert!(is_voucher(b"ninelives-host-clock\n"));
+    assert!(is_voucher(b"ninelives-host-clock"));
+    for other in [
+        &b""[..],
+        b"\n",
+        b"ninelives-fault\n",
+        b"ninelives-host-clock2\n",
+    ] {
+        assert!(!is_voucher(other), "{other:?}");
+    }
+    // virtio-blk's limit; a longer one would never be seen whole.
+    assert!(VOUCHER_SERIAL.len() <= 20);
+}
+
+#[test]
+fn the_clock_is_marked_long_before_the_kernel_gives_it_up() {
+    // From half a second to 16 s, at 500 us a second.
+    assert!(MARK_EVERY.as_secs() * 500 * 2 < 16_000_000 - 500_000);
+}

@@ -5,7 +5,8 @@
 //! filters`, which the image build runs to compile every filter the image
 //! loads (`filters.rs`); and `init firewall`, which prints the packet filter
 //! a config makes, for review, or, as the firewall service in phase 0,
-//! loads the one the image build compiled (firewall.md). The test image's
+//! loads the one the image build compiled (firewall.md). `init host-clock`
+//! is the time service where the host vouches for its RTC (`ptp`). The test image's
 //! init also has `init probe` (`probe.rs`). Anything else is refused, so
 //! the binary never mounts or reboots anything outside PID 1.
 
@@ -22,6 +23,7 @@ const USAGE: &str = "init: runs only as PID 1; `init check <init.toml> [<passwd>
 and its users against the image's; \
 `init filters <init.toml> <dir>` compiles the filters the image loads into dir; \
 `init firewall print <init.toml> <scope>` prints a config's packet filter for a scope; \
+`init host-clock` marks the clock synchronized and keeps it so; \
 `init firewall load <dir> <scope>` loads the one `init filters` wrote \
 (scope: first-boot|core|storage|worker|issuer)";
 
@@ -46,6 +48,7 @@ pub(crate) fn run(args: impl IntoIterator<Item = OsString>) -> i32 {
         },
         [cmd, path, passwd, group] if cmd == "check" => check_accounts(path, passwd, group),
         [cmd, path, dir] if cmd == "filters" => write_filters(path, dir),
+        [cmd] if cmd == "host-clock" => host_clock(),
         [cmd, action, path, scope] if cmd == "firewall" => {
             let Some(scope) = parse_scope(scope) else {
                 eprintln!("{USAGE}");
@@ -72,6 +75,17 @@ pub(crate) fn run(args: impl IntoIterator<Item = OsString>) -> i32 {
             2
         }
     }
+}
+
+/// `init host-clock` (`ptp`): it ends only when the kernel refuses.
+#[allow(clippy::print_stderr)]
+fn host_clock() -> i32 {
+    #[cfg(all(target_os = "linux", not(test)))]
+    let why = crate::ptp::linux::keep_marked();
+    #[cfg(not(all(target_os = "linux", not(test))))]
+    let why = "runs only on Linux";
+    eprintln!("init host-clock: {why}");
+    1
 }
 
 /// `init probe`, in the test image's init only (`probe.rs`).

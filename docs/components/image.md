@@ -87,12 +87,10 @@ that runs them.
   stub and the kernel's `Image`. The allowlists (`executables.toml`,
   `rootfs/prune.toml`) take `{triplet}` and `{ld_so}` from it, and an entry can
   carry `arches`.
-- **No Felix server.** Felix publishes its server for x86_64 only
-  ([felix#2797](https://github.com/GetFelix/felix/issues/2797)), so the aarch64
-  root holds felixd and the init and not `felix-broker` or `felix-controlplane`:
-  the fetch and the staging leave out a component with no build for the
-  architecture. An aarch64 machine cannot take a core or storage role until
-  that changes.
+- **Components.** Felix and felixd both publish aarch64 builds, so an aarch64
+  machine can take any role that needs no VMs. The fetch and the staging leave
+  out a component with no build for the architecture. Felix's server came with
+  0.8.1; before it, an aarch64 image had none.
 - **Boot.** `qemu-system-aarch64` with the `virt` machine and Debian's AAVMF
   firmware (`qemu-efi-aarch64`), from the lock's boot set. GitHub's arm runners
   have no `/dev/kvm`, so the CI boot test runs under emulation (1500 s limit);
@@ -842,7 +840,9 @@ the power button must power the machine off. With the hypervisor's clock
 (chrony on `/dev/ptp0`), each must also show its own block on the console,
 under its own header; without it, provisioning waits at the clock (exit
 75, "not synchronized yet") before it reads the partition, and no block
-can show. `image-issuer-aarch64` and `boot-issuer-aarch64` do
+can show. A second boot attaches the host's voucher for its RTC
+([init.md](init.md#the-hosts-clock-without-kvm)), so under TCG too each
+must show its block. `image-issuer-aarch64` and `boot-issuer-aarch64` do
 the same on aarch64. `init-rebuild` builds `nl-issuer` and `nl-people` a
 second time and `image-compare` requires each pair to be identical, as for
 the init

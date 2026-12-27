@@ -291,7 +291,10 @@ class Kit:
 
     FILES = {"image": "images/ninelives.raw", "issuer": "images/issuer.raw", "fx": "bin/fx",
              "ceremony": "bin/nl-test-ceremony", "felixd": "bin/felixd", "felixctl": "bin/felixctl",
-             "admission": "wasm/admission.wasm", "shop": "bin/order-shop"}
+             "admission": "wasm/admission.wasm"}
+    # The sample shop, which kits from before 2026-12-28 lack. A cluster is
+    # whole without it, so nobody fetches a kit again for it.
+    SHOP = "bin/order-shop"
     # The modules of the workload library's entries (library/entries/).
     LIBRARY = "wasm/library"
 
@@ -300,6 +303,9 @@ class Kit:
 
     def path(self, name: str) -> pathlib.Path:
         return self.root / self.FILES[name]
+
+    def shop(self) -> pathlib.Path | None:
+        return self.root / self.SHOP if (self.root / self.SHOP).is_file() else None
 
     def missing(self) -> list[str]:
         return [f for name, f in self.FILES.items() if not (self.root / f).is_file()]
@@ -310,7 +316,7 @@ class Kit:
         for line in (self.root / "SHA256SUMS").read_text().splitlines():
             digest, _, name = line.partition("  ")
             listed[name] = digest
-        for f in [*self.FILES.values(), *(f"{self.LIBRARY}/{m.name}" for m in self.library())]:
+        for f in [*self.FILES.values(), *([self.SHOP] if self.shop() else []), *(f"{self.LIBRARY}/{m.name}" for m in self.library())]:
             if listed.get(f) != sha256(self.root / f):
                 raise Stop(f"{f} in {self.root} is not the file its SHA256SUMS lists")
 
@@ -789,18 +795,25 @@ class Cluster:
     def open_shop(self) -> None:
         """Something to see at once: the library's order fraud check, and the
         shop of examples/order-shop beside it. The cluster is whole without."""
+        shop = self.kit.shop()
+        if shop is None:
+            say("    this kit is from before the shop, and the cluster is up all the same")
+            return
         try:
             self.fx("library", "start", "getfelix/order-check", "--as", "order", "--copies", "1")
             self.token("broker")
         except (Stop, subprocess.TimeoutExpired) as e:
             say(f"    it didn't start, and the cluster is up all the same: {e}")
             return
-        self.programs.start("shop", [str(self.kit.path("shop"))], env=self.fx_env())
+        self.programs.start("shop", [str(shop)], env=self.fx_env())
 
     def shop(self, argv: list[str]) -> int:
         self.ready()
+        shop = self.kit.shop()
+        if shop is None:
+            raise Stop(f"this kit is from before the sample shop: `reset`, remove {self.kit.root}, and `up` fetches a newer one")
         self.token("broker")
-        return subprocess.run([str(self.kit.path("shop")), *argv], env=self.fx_env()).returncode
+        return subprocess.run([str(shop), *argv], env=self.fx_env()).returncode
 
     def library(self) -> None:
         """The modules of the workload library into the cluster, so that its

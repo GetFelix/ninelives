@@ -216,6 +216,12 @@ class Kits(unittest.TestCase):
                 kit.check()
             (kit.root / "bin/fx").write_text("bin/fx")
             kit.check()
+            # A kit from before the sample shop is whole; a shop in it is checked.
+            self.assertEqual((kit.missing(), kit.shop()), ([], None))
+            (kit.root / dc.Kit.SHOP).write_text("a shop that no list has")
+            with self.assertRaises(dc.Stop):
+                kit.check()
+            (kit.root / dc.Kit.SHOP).unlink()
             (kit.root / dc.Kit.LIBRARY).mkdir()
             (kit.root / dc.Kit.LIBRARY / "unlisted.wasm").write_text("x")
             with self.assertRaises(dc.Stop):

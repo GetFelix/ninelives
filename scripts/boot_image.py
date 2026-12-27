@@ -1387,6 +1387,26 @@ class ClockWatch:
             self.samples.append((host_ms, int(newest.group(1)), int(newest.group(2))))
 
 
+def undamaged(samples: list[tuple[int, int, int]], bound_ms: int | None = None) -> list[tuple[int, int, int]]:
+    """The samples without those the serial line damaged. It can lose
+    characters in the middle of a record, and a wall_ms that lost some of its
+    digits still reads as a number, years off. Such a sample stands alone: the
+    ones just before and after it agree with each other, and it with neither.
+    A clock that was moved stays moved in the samples after it, so it is
+    never taken for damage, and neither is the first sample or the last."""
+    bound_ms = CLOCK_BOUND_MS if bound_ms is None else bound_ms
+    gaps = [wall - mono for _, mono, wall in samples]
+
+    def alone(i: int) -> bool:
+        if not 0 < i < len(samples) - 1:
+            return False
+        before, here, after = gaps[i - 1:i + 2]
+        return (abs(before - after) <= bound_ms
+                and abs(here - before) > bound_ms and abs(here - after) > bound_ms)
+
+    return [s for i, s in enumerate(samples) if not alone(i)]
+
+
 def host_ms() -> int:
     return int(time.time() * 1000)
 
@@ -1429,7 +1449,7 @@ def ntp_errors(log: str, samples: list[tuple[int, int, int]], requests: list[dic
     must also show the guest on the link with its address, which it leased
     by DHCP, and the server's pushed packets reaching it, or the rest proves
     nothing. Empty if it held."""
-    errors = clock_errors(samples)
+    errors = clock_errors(undamaged(samples))
     errors += [f"the init recorded a clock breach: {r}" for r in init_records(log) if r.get("step") == "clock"]
     for r in requests:
         errors.append(f"the rogue NTP server got a packet from {r.get('from')} (mode {r.get('mode')}, "
@@ -2032,8 +2052,10 @@ def main() -> int:
         errors += stopped
         print("time service: " + ("on the hypervisor's clock" if given
                                   else "no hypervisor clock on this host, so chronyd was not checked"))
-        offsets = [wall - host for host, _, wall in clock.samples]
+        whole = undamaged(clock.samples)
+        offsets = [wall - host for host, _, wall in whole]
         ntp = {"hypervisor_clock": given, "requests": len(rogue.snapshot()), "pushed": rogue.pushed, "clock_samples": len(offsets),
+               "damaged_samples": len(clock.samples) - len(whole),
                "worst_offset_ms": max(offsets, key=abs) if offsets else None,
                "guest_seen": capture.get("guest_seen") if capture else None,
                "to_guest": capture.get("to_guest") if capture else None}

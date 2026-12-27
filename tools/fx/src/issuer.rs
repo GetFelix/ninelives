@@ -575,7 +575,27 @@ fn row_of(row: &Row, table: Table) -> bool {
             | (Row::Node { .. }, Table::Nodes)
             | (Row::Intermediate { .. }, Table::Intermediates)
             | (Row::Image { .. }, Table::Images)
+            | (Row::Env { .. }, Table::Env)
     )
+}
+
+/// The env name that says whether a core machine's control plane keeps
+/// its bootstrap listener once the cluster is formed (formation.md, "The
+/// bootstrap listener after formation").
+const BOOTSTRAP_LISTENER: &str = ninelives_join::answer::BOOTSTRAP_LISTENER_ENV;
+
+/// The cluster's choice for the bootstrap listener after formation, from
+/// the env table's rows: the config's value, escaped, or `on`, the default,
+/// when it has none.
+fn bootstrap_listener(rows: &[Row]) -> String {
+    rows.iter()
+        .find_map(|r| match r {
+            Row::Env { name, value } if name == BOOTSTRAP_LISTENER => {
+                Some(escape(value.as_bytes()))
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| ninelives_join::answer::BOOTSTRAP_LISTENER_ON.to_owned())
 }
 
 /// A console fingerprint as the console prints it: eight groups of four.
@@ -750,6 +770,11 @@ fn row_text(row: &Row) -> String {
             kernel.map_or_else(String::new, |k| format!(" kernel {}", hex(&k))),
             hex(pcr11)
         ),
+        Row::Env { name, value } => format!(
+            "env {}={}",
+            escape(name.as_bytes()),
+            escape(value.as_bytes())
+        ),
     }
 }
 
@@ -821,6 +846,10 @@ fn row_json(row: &Row) -> Value {
             "kernel": kernel.map(|k| hex(&k)),
             "pcr11": hex(pcr11),
         }),
+        Row::Env { name, value } => json!({
+            "name": escape(name.as_bytes()),
+            "value": escape(value.as_bytes()),
+        }),
     }
 }
 
@@ -864,6 +893,13 @@ pub(crate) fn text(ask: &Ask, got: &Got) -> String {
                 "stopped after {MAX_PAGES} pages; the table has more rows"
             );
         }
+        Ask::List(Table::Env) => {
+            let _ = writeln!(
+                out,
+                "bootstrap listener after formation: {}",
+                bootstrap_listener(&got.rows)
+            );
+        }
         _ => {}
     }
     out
@@ -885,6 +921,12 @@ pub(crate) fn json_of(ask: &Ask, got: &Got) -> String {
     }
     if let Ask::List(_) = ask {
         v.insert("complete".to_owned(), json!(!got.cut));
+    }
+    if let Ask::List(Table::Env) = ask {
+        v.insert(
+            "bootstrap_listener".to_owned(),
+            json!(bootstrap_listener(&got.rows)),
+        );
     }
     Value::Object(v).to_string()
 }

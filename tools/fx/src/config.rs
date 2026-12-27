@@ -265,7 +265,7 @@ usage: fx why <path>@<offset> [--json] [settings]
              [settings]
        fx credential rm <name> [--wait-secs <n>] [--json] [settings]
        fx credential recovery-key [--yes] control plane settings
-       fx issuer list tokens|nodes|intermediates|images [--json] [issuer settings]
+       fx issuer list tokens|nodes|intermediates|images|env [--json] [issuer settings]
        fx issuer alerts [--after <hash>] [--json] [issuer settings]
        fx issuer keys [--jwks] [--json] [issuer settings]
        fx issuer revoke-node <id> [--yes] [issuer settings]
@@ -1032,6 +1032,7 @@ fn parse_issuer(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result
         ["list", "nodes"] => Ask::List(Table::Nodes),
         ["list", "intermediates"] => Ask::List(Table::Intermediates),
         ["list", "images"] => Ask::List(Table::Images),
+        ["list", "env"] => Ask::List(Table::Env),
         ["alerts"] => Ask::Alerts { after },
         ["keys"] => Ask::Keys { jwks },
         ["revoke-node", node] => Ask::RevokeNode(node_id(node)?),
@@ -1069,7 +1070,8 @@ fn parse_issuer(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result
         ["remove-operator", name] => Ask::RemoveOperator(operator_name(name)?),
         _ => {
             return Err(
-                "give fx issuer list tokens|nodes|intermediates|images, alerts, keys, revoke-node <id>, \
+                "give fx issuer list tokens|nodes|intermediates|images|env, alerts, keys, \
+                 revoke-node <id>, \
                  revoke-token <token>, approve <token> <fingerprint>, make-token <role> <node> \
                  --out <path>, form <node>... or remove-operator <name>"
                     .to_owned(),
@@ -1391,6 +1393,11 @@ mod tests {
         assert_eq!(ask, Ask::List(Table::Nodes));
         assert!(json);
         assert_eq!(conn.addresses, ["10.0.0.9:7443", "issuer.example:7443"]);
+        let Command::Issuer { ask, .. } = parse(&issuer_args(&["list", "env"]), &none).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(ask, Ask::List(Table::Env));
         assert_eq!(conn.root, [0xab; 32]);
         let hash = "0f".repeat(32);
         let Command::Issuer { ask, .. } =

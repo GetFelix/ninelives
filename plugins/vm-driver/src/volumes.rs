@@ -18,7 +18,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, anyhow, bail};
 use felixd_driver::actions::{ActionKey, Verdict};
 use nl_storage_local::attach::wire::{MAX_MESSAGE, Open, Reason, Reply, Request};
-use nl_storage_local::{Part as Clones, VolumeId};
+use nl_storage_local::{Part as Clones, Snaps, VolumeId};
 use nl_vm_images::ImageId;
 use nl_vm_qemu::{Disk, Provider, Source, VmId, VmSpec};
 use rustix::fs::{fdatasync, fstat};
@@ -542,6 +542,10 @@ impl Volumes for StorageLocal {
 
     async fn clone_ready(&self, part: &Clones) -> Result<Option<Reason>> {
         self.copy(Request::Clone(part.clone())).await
+    }
+
+    async fn snapshot(&self, snaps: &Snaps) -> Result<Option<Reason>> {
+        self.copy(Request::Snapshot(snaps.clone())).await
     }
 
     async fn standing(&self) -> Result<Vec<VmId>> {

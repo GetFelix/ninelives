@@ -126,3 +126,30 @@ fn what_it_says() {
     let long = says(State::gave_up("x".repeat(999)), false);
     assert_eq!(long["why"].as_str().unwrap().len(), MAX_WHY);
 }
+
+#[test]
+fn a_snapshot_is_each_vms_own_and_done_in_one_step() {
+    let mut e = entry("snapshot");
+    e["vms"][0]["as"] = json!("shop-db");
+    e["vms"][1]["as"] = json!("shop-web");
+    let ask = read(e.to_string().as_bytes()).unwrap();
+    assert_eq!(ask.phase, Phase::Snapshot);
+    // Another VM's would be a copy, not a snapshot.
+    assert!(read(entry("snapshot").to_string().as_bytes()).is_err());
+    let value = e.to_string().into_bytes();
+    let desired = Some(Desired::Set { version: 4, value });
+    let next = |state: State| {
+        decide(
+            desired.as_ref(),
+            &Seen {
+                state,
+                holds: false,
+            },
+            &Claim::Held,
+            true,
+        )
+    };
+    assert_eq!(next(State::New), Next::Step("clone".to_owned()));
+    assert_eq!(next(State::Done(3)), Next::Settled);
+    assert_eq!(next(State::gave_up("no")), Next::Settled);
+}

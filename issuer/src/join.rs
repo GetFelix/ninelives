@@ -15,10 +15,10 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use ninelives_join::answer::{
-    BROKER_INTERNAL_PORT, BROKER_NODE_ID_ENV, CLIENT_ADVERTISE_ENV, ISSUER_OWN_ENV, JOIN_OWN_ENV,
-    NODE_ADVERTISE_ENV, NODE_ID_ENV, RAFT_CLUSTER_ID_ENV, RAFT_EXISTING, RAFT_NEW,
-    RAFT_NODE_ID_ENV, RAFT_PEERS_ENV, RAFT_STATE_ENV, kinds_for, raft_peer, socket_address,
-    valid_cluster_id,
+    BOOTSTRAP_LISTENER_ENV, BROKER_INTERNAL_PORT, BROKER_NODE_ID_ENV, CLIENT_ADVERTISE_ENV,
+    ISSUER_OWN_ENV, JOIN_OWN_ENV, NODE_ADVERTISE_ENV, NODE_ID_ENV, RAFT_CLUSTER_ID_ENV,
+    RAFT_EXISTING, RAFT_NEW, RAFT_NODE_ID_ENV, RAFT_PEERS_ENV, RAFT_STATE_ENV, kinds_for,
+    raft_peer, socket_address, valid_bootstrap_listener, valid_cluster_id,
 };
 use ninelives_join::felixtoken::TENANT_ENV;
 use ninelives_join::keys::{SPKI_LEN, SPKI_PREFIX, proof_message};
@@ -89,7 +89,10 @@ impl Policy {
     /// (`answer::ISSUER_OWN_ENV`) or the join fills itself
     /// (`answer::JOIN_OWN_ENV`). Its `FELIX_RAFT_CLUSTER_ID`, which core
     /// machines need once the cluster is formed (formation.md),
-    /// must be one a certificate's URI can carry.
+    /// must be one a certificate's URI can carry, and its
+    /// `NINELIVES_BOOTSTRAP_LISTENER`, if it has one, `on` or `off`
+    /// (formation.md, "The bootstrap listener after formation"); without
+    /// one, the join writes `on`.
     ///
     /// # Errors
     ///
@@ -105,6 +108,7 @@ impl Policy {
                 || ISSUER_OWN_ENV.contains(&name.as_str())
                 || JOIN_OWN_ENV.contains(&name.as_str())
                 || (name == RAFT_CLUSTER_ID_ENV && !valid_cluster_id(value))
+                || (name == BOOTSTRAP_LISTENER_ENV && !valid_bootstrap_listener(value))
             {
                 return Err(PolicyError::Env(name.clone()));
             }
@@ -140,6 +144,13 @@ impl Policy {
     pub fn tenant(&self) -> Option<&str> {
         let tenant = self.env.iter().find(|(name, _)| name == TENANT_ENV);
         tenant.map(|(_, tenant)| tenant.as_str())
+    }
+
+    /// The env values every machine gets, as the config gives them, names
+    /// strictly increasing: what List's env table shows.
+    #[must_use]
+    pub fn env(&self) -> &[(String, String)] {
+        &self.env
     }
 
     /// The Raft group's name, `FELIX_RAFT_CLUSTER_ID`, if the env has one.

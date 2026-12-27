@@ -21,6 +21,7 @@ const JOIN_ENV: &[&str] = &[
     "FELIX_SERVER_NAME",
     "FELIXD_NODE_ID",
     "LD_PRELOAD",
+    "NINELIVES_BOOTSTRAP_LISTENER",
     "NINELIVES_ISSUERS",
 ];
 
@@ -224,6 +225,18 @@ fn values_are_checked() {
         // Not in order; a value the init would refuse.
         Box::new(|i| i.env.swap(0, 1)),
         Box::new(|i| i.env[1].1 = "a\nb".to_owned()),
+        // The bootstrap listener's choice is `on` or `off` and nothing
+        // else.
+        Box::new(|i| {
+            i.env
+                .push(("NINELIVES_BOOTSTRAP_LISTENER".to_owned(), "yes".to_owned()));
+            i.env.sort();
+        }),
+        Box::new(|i| {
+            i.env
+                .push(("NINELIVES_BOOTSTRAP_LISTENER".to_owned(), "OFF".to_owned()));
+            i.env.sort();
+        }),
         // A file over what the init reads.
         Box::new(|i| {
             for name in [
@@ -241,6 +254,14 @@ fn values_are_checked() {
         let mut w = World::new(Role::Worker);
         edit(&mut w.issued);
         assert_eq!(w.check(), Err(Stop::Permanent(Reason::Values)), "edit {n}");
+    }
+    for value in ["on", "off"] {
+        let mut w = World::new(Role::Worker);
+        w.issued
+            .env
+            .push(("NINELIVES_BOOTSTRAP_LISTENER".to_owned(), value.to_owned()));
+        w.issued.env.sort();
+        assert_eq!(w.check(), Ok(()), "{value}");
     }
     // Four names at the longest value still fit.
     let mut w = World::new(Role::Worker);

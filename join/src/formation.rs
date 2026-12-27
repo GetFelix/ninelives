@@ -14,6 +14,15 @@
 //! add what the first left out, since only the bootstrap may write a
 //! `cluster:*` rule (Felix's control-plane.md, "Day 0").
 //!
+//! Once the tenant exists, or on a core member that joined after formation,
+//! it also records the cluster's choice for the bootstrap listener
+//! (formation.md, "The bootstrap listener after formation"): with
+//! `NINELIVES_BOOTSTRAP_LISTENER=off` it writes [`BOOTSTRAP_OFF`], which
+//! makes the init leave the listener's settings out of the control plane's
+//! environment from its next boot on; with `on`, the default, it removes
+//! one an earlier start left. Never before: a formation that has not
+//! finished keeps the listener, so a later run can finish it.
+//!
 //! What touches the machine (the connection, sleeping, the clock and the
 //! output) sits behind [`Machine`], and the disk behind [`Data`], so a run
 //! is tested whole against a fake control plane.
@@ -25,7 +34,10 @@ use std::time::Duration;
 
 use zeroize::Zeroizing;
 
-use crate::answer::{BOOTSTRAP_TOKEN_ENV, RAFT_EXISTING, RAFT_NEW, RAFT_STATE_ENV};
+use crate::answer::{
+    BOOTSTRAP_LISTENER_ENV, BOOTSTRAP_LISTENER_OFF, BOOTSTRAP_LISTENER_ON, BOOTSTRAP_TOKEN_ENV,
+    RAFT_EXISTING, RAFT_NEW, RAFT_STATE_ENV,
+};
 use crate::felixtoken::{self, TENANT_ENV, Value};
 use crate::state::{Data, Exit, Stop, classify};
 use crate::wire;
@@ -41,6 +53,15 @@ pub const FORMED: &str = "form/formed";
 
 /// Mode of [`FORMED`]: the service's own, in a directory only it reads.
 pub const MODE_FORMED: u32 = 0o600;
+
+/// The record that the bootstrap listener may go, in `nl-form`'s
+/// `state_dir`: the control plane's `env_unless` file in
+/// images/production/init.toml. PID 1 looks for it at boot, as root, and
+/// only whether it is a regular file counts; what it holds is for people.
+pub const BOOTSTRAP_OFF: &str = "form/bootstrap-off";
+
+/// Mode of [`BOOTSTRAP_OFF`], as [`FORMED`]'s.
+pub const MODE_BOOTSTRAP_OFF: u32 = 0o600;
 
 /// The control plane's bootstrap listener: loopback only
 /// (`FELIX_BOOTSTRAP_BIND_ADDR` in images/production/init.toml). Fixed, not
@@ -78,6 +99,19 @@ pub struct Settings {
     pub token: Option<Zeroizing<String>>,
     /// `FELIX_RAFT_INITIAL_CLUSTER_STATE`: `new` on a founding member.
     pub state: Option<String>,
+    /// `NINELIVES_BOOTSTRAP_LISTENER`: whether the listener stays once
+    /// the cluster is formed. Absent is on.
+    pub listener: Listener,
+}
+
+/// The cluster's choice for the bootstrap listener after formation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Listener {
+    /// It stays, on loopback: the default.
+    On,
+    /// It goes from the control plane's next boot once the cluster is
+    /// formed.
+    Off,
 }
 
 impl fmt::Debug for Settings {
@@ -86,6 +120,7 @@ impl fmt::Debug for Settings {
             .field("tenant", &self.tenant)
             .field("token", &self.token.as_ref().map(|_| "<redacted>"))
             .field("state", &self.state)
+            .field("listener", &self.listener)
             .finish()
     }
 }
@@ -95,13 +130,24 @@ impl Settings {
     ///
     /// # Errors
     ///
-    /// No tenant.
+    /// No tenant, or a bootstrap listener choice that is neither `on` nor
+    /// `off`, which the join refuses already.
     pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
         let tenant = get(TENANT_ENV).ok_or(format!("{TENANT_ENV} is not set"))?;
+        let listener = match get(BOOTSTRAP_LISTENER_ENV).as_deref() {
+            None | Some(BOOTSTRAP_LISTENER_ON) => Listener::On,
+            Some(BOOTSTRAP_LISTENER_OFF) => Listener::Off,
+            Some(_) => {
+                return Err(format!(
+                    "{BOOTSTRAP_LISTENER_ENV} is neither {BOOTSTRAP_LISTENER_ON} nor {BOOTSTRAP_LISTENER_OFF}"
+                ));
+            }
+        };
         Ok(Self {
             tenant,
             token: get(BOOTSTRAP_TOKEN_ENV).map(Zeroizing::new),
             state: get(RAFT_STATE_ENV),
+            listener,
         })
     }
 }
@@ -246,7 +292,7 @@ pub fn run(data: &impl Data, settings: &Settings, machine: &mut impl Machine) ->
     match data.exists(FORMED) {
         Ok(true) => {
             machine.say("the cluster tenant was made on an earlier start");
-            return Exit::Done;
+            return done(data, settings, machine);
         }
         Ok(false) => {}
         Err(e) => {
@@ -262,7 +308,7 @@ pub fn run(data: &impl Data, settings: &Settings, machine: &mut impl Machine) ->
                 return disk(&e);
             }
         },
-        Ok(false) => return no_seed(settings, machine),
+        Ok(false) => return no_seed(data, settings, machine),
         Err(e) => {
             machine.say(&format!("{SEED}: {e}"));
             return disk(&e);
@@ -292,9 +338,11 @@ pub fn run(data: &impl Data, settings: &Settings, machine: &mut impl Machine) ->
             Err(e) => Answer::Retry(format!("the bootstrap listener at {BOOTSTRAP}: {e}")),
         };
         match answer {
-            Answer::Initialized => return formed(data, machine, "made the cluster tenant"),
+            Answer::Initialized => {
+                return formed(data, settings, machine, "made the cluster tenant");
+            }
             Answer::AlreadyInitialized => {
-                return formed(data, machine, "the cluster tenant exists already");
+                return formed(data, settings, machine, "the cluster tenant exists already");
             }
             Answer::Permanent(why) => {
                 machine.say(&why);
@@ -325,10 +373,10 @@ pub fn run(data: &impl Data, settings: &Settings, machine: &mut impl Machine) ->
 
 /// No seed: a core member joined after formation has none and nothing to
 /// do; a founding member without one is a join that went wrong.
-fn no_seed(settings: &Settings, machine: &mut impl Machine) -> Exit {
+fn no_seed(data: &impl Data, settings: &Settings, machine: &mut impl Machine) -> Exit {
     if settings.state.as_deref() == Some(RAFT_EXISTING) {
         machine.say("not a founding member: the founders made the cluster tenant");
-        Exit::Done
+        done(data, settings, machine)
     } else {
         machine.say(&format!(
             "no seed at {SEED}, and {RAFT_STATE_ENV} is not {RAFT_EXISTING}"
@@ -337,12 +385,12 @@ fn no_seed(settings: &Settings, machine: &mut impl Machine) -> Exit {
     }
 }
 
-fn formed(data: &impl Data, machine: &mut impl Machine, what: &str) -> Exit {
+fn formed(data: &impl Data, settings: &Settings, machine: &mut impl Machine, what: &str) -> Exit {
     let line = format!("{what}\n");
     match data.write(FORMED, line.as_bytes(), MODE_FORMED) {
         Ok(()) => {
             machine.say(what);
-            Exit::Done
+            done(data, settings, machine)
         }
         Err(e) => {
             // The next run gets 409 and writes it then.
@@ -350,6 +398,37 @@ fn formed(data: &impl Data, machine: &mut impl Machine, what: &str) -> Exit {
             disk(&e)
         }
     }
+}
+
+/// Formation is done from this machine's view: record the bootstrap
+/// listener choice, then exit 0. A failure to record it is said and leaves
+/// the listener as the last boot had it, which a later start fixes; it never
+/// holds back the services that wait for this one.
+fn done(data: &impl Data, settings: &Settings, machine: &mut impl Machine) -> Exit {
+    match (settings.listener, data.exists(BOOTSTRAP_OFF)) {
+        (_, Err(e)) => machine.say(&format!("{BOOTSTRAP_OFF}: {e}")),
+        (Listener::Off, Ok(true)) | (Listener::On, Ok(false)) => {}
+        (Listener::Off, Ok(false)) => {
+            let line = format!("{BOOTSTRAP_LISTENER_ENV}={BOOTSTRAP_LISTENER_OFF}\n");
+            match data.write(BOOTSTRAP_OFF, line.as_bytes(), MODE_BOOTSTRAP_OFF) {
+                Ok(()) => machine.say(&format!(
+                    "{BOOTSTRAP_LISTENER_ENV}={BOOTSTRAP_LISTENER_OFF}: wrote {BOOTSTRAP_OFF}; \
+                     the control plane starts without its bootstrap listener from the next boot"
+                )),
+                Err(e) => machine.say(&format!(
+                    "the bootstrap listener stays on for now: {BOOTSTRAP_OFF}: {e}"
+                )),
+            }
+        }
+        (Listener::On, Ok(true)) => match data.remove(BOOTSTRAP_OFF) {
+            Ok(()) => machine.say(&format!(
+                "{BOOTSTRAP_LISTENER_ENV}={BOOTSTRAP_LISTENER_ON}: removed {BOOTSTRAP_OFF}; \
+                 the control plane keeps its bootstrap listener from the next boot"
+            )),
+            Err(e) => machine.say(&format!("{BOOTSTRAP_OFF}: {e}")),
+        },
+    }
+    Exit::Done
 }
 
 /// A disk error's exit, sorted as the join sorts its own: a full disk or an

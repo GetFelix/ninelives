@@ -7,6 +7,8 @@
 //! [`MAX_LIVE_PIECES`] is refused before anything is cloned, for a snapshot of
 //! the stopped VM instead.
 
+use std::collections::BTreeSet;
+
 use rustix::fs::ioctl_ficlone;
 
 use super::*;
@@ -32,7 +34,9 @@ impl Store {
     /// already is passed over, so a driver that asks again after a restart
     /// gets the same snapshots.
     pub fn snapshot_running(&mut self, snaps: &Snaps) -> Result<(), StepError> {
-        if snaps.volumes.is_empty() || snaps.volumes.len() > MAX_CLONES {
+        // A volume once: its record is written once, from what is read here.
+        let ids: BTreeSet<_> = snaps.volumes.iter().map(|(id, _)| id.as_str()).collect();
+        if ids.is_empty() || ids.len() != snaps.volumes.len() || snaps.volumes.len() > MAX_CLONES {
             return Err(StepError::BadLength);
         }
         let mut todo = Vec::with_capacity(snaps.volumes.len());

@@ -201,6 +201,9 @@ fn what_is_refused_clones_nothing() {
         refused(snaps(6, &[], "noon")),
         StepError::BadLength
     ));
+    let mut twice = snaps(6, &["root", "root"], "noon");
+    twice.volumes[1].1 = id("late");
+    assert!(matches!(refused(twice), StepError::BadLength));
     // None of them left a snapshot of the volume that was fine.
     assert_eq!(fs::read_dir(xfs.at().join("snapshots")).unwrap().count(), 0);
     assert!(xfs.record("data").snapshots.is_empty());

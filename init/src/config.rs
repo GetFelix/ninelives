@@ -2598,13 +2598,15 @@ fn valid_hostname(s: &str) -> bool {
 /// Whether a value for `name` may come from writable state, as a
 /// `join_env` name's may: a plain name, nothing that changes how programs
 /// load, and no S10 setting, which comes from the image alone. The test
-/// image's `init probe planted` holds the names it adds to the same rules.
+/// image's `init probe planted` holds the names it adds to the same rules,
+/// but for one: the smoke test's control planes know each other by a shared
+/// peer token, which no image's config may set.
 #[cfg(feature = "test-image")]
 pub(crate) fn writable_env_name(name: &str) -> bool {
     valid_env_name(name)
         && !name.starts_with("LD_")
         && !UNSAFE_ENV.contains(&name)
-        && !felix::ruled(name)
+        && (!felix::ruled(name) || name == "FELIX_RAFT_PEER_TOKEN")
 }
 
 fn valid_env_name(s: &str) -> bool {

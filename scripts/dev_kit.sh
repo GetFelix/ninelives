@@ -8,8 +8,7 @@
 # tools are built here from this commit (fx, admission and the ceremony, with
 # the feature that no image build turns on), from Felix's source at the version
 # the images run (felixctl, which Felix releases only as a container), or taken
-# from felixd's release (felixd, and the module of the library's threshold
-# alert). Every download is checked against the SHA-256 below or in
+# from felixd's releases (felixd, and the modules of the workload library). Every download is checked against the SHA-256 below or in
 # images/components.toml. APP is mission control's app bundle, for a Mac.
 #
 # Runs on macOS and Linux. Needs rustup, cargo, curl and a C compiler.
@@ -26,7 +25,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 [[ -f $image && -f $issuer && -n $out ]] || { sed -n '2,6p' "$0" | cut -c3- >&2; exit 2; }
-mkdir -p "$out"/{images,bin,wasm}
+mkdir -p "$out"/{images,bin,wasm/library}
 out=$(cd "$out" && pwd)
 work=$(mktemp -d)
 
@@ -38,8 +37,8 @@ case $(uname -sm) in
   "Linux aarch64") target=aarch64-unknown-linux-gnu felixd_sha=deee4bfac10b599ef8859b0374acd50122310889bb3c79881df8b300d07086ae ;;
   *) echo "no kit for $(uname -sm)" >&2; exit 1 ;;
 esac
-# The module library/entries/getfelix/threshold-alert.toml names.
-threshold=v0.2.0-preview.4 threshold_sha=49034a37103b424bdb054e4681badf546e91a66d11dab92380368097947f9a54
+# The releases whose modules library/entries/ names, each by its SHA-256.
+library="v0.2.0-preview.4 v0.2.0-preview.5"
 # Felix's source, as images/components.toml pins it.
 felix=v0.8.1 felix_sha=140e3831c51ae095212ec4eeb4b3c8a320728b69cc520cbf4c8a982bc666aeef
 
@@ -52,7 +51,13 @@ releases=https://github.com/GetFelix/felixd/releases/download
 fetch "$releases/$felixd/felixd-$felixd-$target.tar.gz" "$felixd_sha" "$work/felixd.tar.gz"
 mkdir "$work/felixd" && tar -xzf "$work/felixd.tar.gz" -C "$work/felixd"
 install -m 755 "$(find "$work/felixd" -type f -name felixd | head -n1)" "$out/bin/felixd"
-fetch "$releases/$threshold/threshold.wasm" "$threshold_sha" "$out/wasm/threshold.wasm"
+for release in $library; do
+  curl --retry 5 --retry-all-errors -fsSL "$releases/$release/SHA256SUMS" | grep '\.wasm$' | while read -r sha name; do
+    if grep -qr "sha256:$sha" "$repo/library/entries"; then fetch "$releases/$release/$name" "$sha" "$out/wasm/library/$name"; fi
+  done
+done
+[[ $(find "$out/wasm/library" -name '*.wasm' | wc -l) -eq $(grep -hr '^module = ' "$repo/library/entries" | sort -u | wc -l) ]] ||
+  { echo "a module that library/entries names is in none of: $library" >&2; exit 1; }
 
 (cd "$repo/tools/fx" && rustup toolchain install && cargo build --locked --release --bin fx)
 install -m 755 "$repo/tools/fx/target/release/fx" "$out/bin/fx"

@@ -352,14 +352,25 @@ def find_qemu() -> tuple[str, pathlib.Path, pathlib.Path, bool]:
     if not version or (int(version[1]), int(version[2])) < QEMU_FIRST:
         raise Stop(f"qemu {'.'.join(map(str, QEMU_FIRST))} or later is needed, and this is {said.splitlines()[0]}")
     share = pathlib.Path(qemu).resolve().parent.parent / "share" / "qemu"
-    pairs = {"aarch64": [(share / "edk2-aarch64-code.fd", share / "edk2-arm-vars.fd"),
-                         (pathlib.Path("/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd"), pathlib.Path("/usr/share/AAVMF/AAVMF_VARS.fd"))],
-             "x86_64": [(share / "edk2-x86_64-code.fd", share / "edk2-i386-vars.fd"),
-                        (pathlib.Path("/usr/share/OVMF/OVMF_CODE_4M.fd"), pathlib.Path("/usr/share/OVMF/OVMF_VARS_4M.fd"))]}
-    for code, variables in pairs[arch()]:
+    for code, variables in firmware(share):
         if code.is_file() and variables.is_file():
             return qemu, code, variables, (int(version[1]), int(version[2])) >= QEMU_RECONNECTS
-    raise Stop(f"qemu's UEFI firmware isn't beside it, in {share}")
+    raise Stop(f"no UEFI firmware for {arch()} is beside qemu, in {share}, nor this system's own"
+               + ("" if MAC else ". On Debian and Ubuntu: apt install " + ("ovmf" if arch() == "x86_64" else "qemu-efi-aarch64")))
+
+
+def firmware(share: pathlib.Path) -> list[tuple[pathlib.Path, pathlib.Path]]:
+    """Where UEFI and the template of its variables may be: qemu's own in its
+    share folder, and then Debian's. qemu 11.2 renamed the aarch64 template and
+    left out the x86_64 one."""
+    if arch() == "aarch64":
+        system = pathlib.Path("/usr/share/AAVMF")
+        return [(share / "edk2-aarch64-code.fd", share / "edk2-aarch64-vars.fd"),
+                (share / "edk2-aarch64-code.fd", share / "edk2-arm-vars.fd"),
+                (system / "AAVMF_CODE.no-secboot.fd", system / "AAVMF_VARS.fd")]
+    system = pathlib.Path("/usr/share/OVMF")
+    return [(share / "edk2-x86_64-code.fd", share / "edk2-i386-vars.fd"),
+            (system / "OVMF_CODE_4M.fd", system / "OVMF_VARS_4M.fd")]
 
 
 def qemu_command(qemu: str, accel: str, m: Machine, disk: pathlib.Path, code: pathlib.Path, variables: pathlib.Path,

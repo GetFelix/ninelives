@@ -1699,7 +1699,7 @@ class Run:
         if bad:
             # What each service said, which the console doesn't have: only
             # these say why a check failed.
-            for m in self.ms:
+            for m in [issuer_machine(), *self.ms]:
                 for f in sorted((self.out / m.name).glob("*")):
                     if f.name != "join-env":
                         print(f"{m.name}, ", end="")
@@ -1759,11 +1759,16 @@ class Run:
                 data[m.name] = self.gathered(m)
             except (subprocess.CalledProcessError, OSError, ValueError) as e:
                 print(f"{m.name}: could not read its data partition: {e}", flush=True)
-        issuer_log = ""
+        issuer_log, issuer_said = "", None
         try:
-            issuer_log = self.gathered(issuer_machine())["outputs"].get(SERVE, "")
+            outputs = self.gathered(issuer_machine())["outputs"]
+            issuer_log = outputs.get(SERVE, "")
+            if "serving on " not in issuer_log:
+                issuer_said = (f"the issuer's {SERVE} output has no `serving on` line; "
+                               f"its output files: {', '.join(sorted(outputs)) or 'none'}")
         except (subprocess.CalledProcessError, OSError, ValueError) as e:
-            print(f"the issuer: could not read its data partition: {e}", flush=True)
+            issuer_said = f"the issuer: could not read its data partition: {e}"
+            print(issuer_said, flush=True)
         refused_runs = {}
         for m in self.refusers:
             logs = [self.vms_out / f"serial-{m.name}-{n}.log" for n in range(1, self.runs.get(m.name, 0) + 1)]
@@ -1781,6 +1786,8 @@ class Run:
             errors += people_errors(self.people)
             errors += operator_errors(self.ms, self.operator)
             if "stopped" not in self.operator and not self.args.leaf_lifetime_s:
+                if issuer_said is not None:
+                    errors.append(issuer_said)
                 for (case, _), m in zip(REFUSALS, self.refusers):
                     if case in self.refusals:
                         errors.append(f"{case}: {self.refusals[case]}")

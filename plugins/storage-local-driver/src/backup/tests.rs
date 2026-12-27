@@ -25,6 +25,7 @@ fn dir(name: &str) -> PathBuf {
 /// descriptor.
 #[derive(Debug, Clone)]
 struct Called {
+    of: Of,
     args: Vec<String>,
     read: Vec<Vec<u8>>,
 }
@@ -38,7 +39,7 @@ struct Fake {
 }
 
 impl Steps for Arc<Fake> {
-    async fn call(&self, args: Vec<String>, fds: Vec<OwnedFd>) -> Result<Outcome> {
+    async fn call(&self, of: Of, args: Vec<String>, fds: Vec<OwnedFd>) -> Result<Outcome> {
         let read = fds
             .into_iter()
             .map(|fd| {
@@ -47,7 +48,7 @@ impl Steps for Arc<Fake> {
                 bytes
             })
             .collect();
-        self.called.lock().unwrap().push(Called { args, read });
+        self.called.lock().unwrap().push(Called { of, args, read });
         let status = *self.status.lock().unwrap();
         let text = if status == 0 {
             ""
@@ -189,6 +190,7 @@ async fn a_stopped_vm_is_backed_up_then_pruned_then_collected() {
     assert_eq!(status, json!({"state": "backed_up"}), "{status}");
     let called = m.nl_backup.called.lock().unwrap().clone();
     assert_eq!(called.len(), 1);
+    assert!(called.iter().all(|c| matches!(&c.of, Of::Step(_))));
     let args = called[0].args.join(" ");
     assert_eq!(
         args,

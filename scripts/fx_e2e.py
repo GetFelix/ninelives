@@ -21,13 +21,14 @@ says it is older.
     certificate made for the run, and a relay to the plain listener;
   - `felixd init` in namespace `system` with NineLives' admission (WASM DIR
     holds admission.wasm, ipam.wasm, vm-placement.wasm, volume-copies.wasm,
-    vm-ha.wasm, images.wasm and tunnel.wasm, each a component), and the drivers
+    vm-ha.wasm, images.wasm, vm-backup.wasm and tunnel.wasm, each a component),
+    and the drivers
     of vm-qemu and storage-local following vm-placement's view. Those of
-    storage-replicated and storage-box are named too, so that what they would
+    storage-replicated, storage-box and vm-backup are named too, so that what they would
     report is a stream there, but no machine here has one;
   - one felixd agent, which holds admission and copies the tenant's rules to
     it;
-  - `ipam`, `vm-placement`, `volume-copies`, `vm-ha`, `images` and `tunnel`,
+  - `ipam`, `vm-placement`, `volume-copies`, `vm-ha`, `images`, `vm-backup` and `tunnel`,
     submitted through admission with `felixd run`, with the inputs, settings and views that `fx cluster init
     --programs` starts them with (tools/fx/src/cluster/programs.rs).
 
@@ -216,6 +217,8 @@ def specs(wasm: pathlib.Path) -> list[list[str]]:
          "--input", "wl.ipam.out", "--input", "obs.vm-qemu",
          "--set", f"issuer={ISSUER}", "--view", "out", str(wasm / "vm-ha.wasm")],
         ["--id", "images", "--input", "wl.admission.out", "--view", "out", str(wasm / "images.wasm")],
+        ["--id", "vm-backup", "--input", "wl.admission.out", "--input", "wl.vm-placement.out",
+         "--input", "obs.vm-backup", "--set", f"issuer={ISSUER}", "--view", "desired", str(wasm / "vm-backup.wasm")],
         ["--id", "tunnel", "--input", "inputs.tunnel", "--set", f"issuer={ISSUER}", "--view", "out",
          str(wasm / "tunnel.wasm")],
     ]
@@ -475,7 +478,8 @@ class Cluster:
         if not within(UP_TIMEOUT_S, lambda: http("GET", f"http://127.0.0.1:{self.broker_metrics}/ready")[0] == 200):
             raise SystemExit("fx-e2e: the broker was not ready")
         drivers = [f"--grant-driver={p}=vm-placement" for p in PLUGINS]
-        drivers += ["--grant-driver=storage-box=vm-placement", "--grant-driver=storage-replicated=volume-copies"]
+        drivers += ["--grant-driver=storage-box=vm-placement", "--grant-driver=storage-replicated=volume-copies",
+                    "--grant-driver=vm-backup"]
         self.felixd("init", "init", "--replication-factor", "1", "--copier", "p:dev", *drivers,
                     str(self.args.wasm / "admission.wasm"))
         drivers_file = []

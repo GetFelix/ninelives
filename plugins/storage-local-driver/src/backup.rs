@@ -43,9 +43,12 @@ use felixd_driver::desired::Desired;
 use felixd_driver::reconcile::{Next, Plugin};
 use nl_driver_host::{Has, HostPlugin, OnHost};
 use nl_storage_local::{Action, Key, Step, Store, VolumeId};
+use nl_vm_backup::asks::Of;
 use nl_vm_backup::call::{Outcome, call};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+use crate::passes;
 
 /// The plugin's name, as the controller's keys and the drivers' claims have it.
 pub const PLUGIN: &str = "vm-backup";
@@ -62,27 +65,48 @@ const MOST_PRUNED: usize = 500;
 const MOST_REASON: usize = 400;
 
 /// What a machine's `nl-backup` is asked to do: a step's command line and
-/// descriptors, as [`nl_vm_backup::call`] has them.
+/// descriptors, as [`nl_vm_backup::call`] has them, and what it asks its links
+/// for.
 pub trait Steps: Send + Sync {
     fn call(
         &self,
+        of: Of,
         args: Vec<String>,
         fds: Vec<OwnedFd>,
     ) -> impl Future<Output = Result<Outcome>> + Send;
 }
 
-/// `nl-backup serve`'s socket.
-pub struct Socket(pub PathBuf);
+/// `nl-backup serve`'s socket, and who passes on what its steps ask.
+pub struct Socket {
+    pub path: PathBuf,
+    pub felix: Arc<passes::Felix>,
+}
 
 impl Steps for Socket {
-    async fn call(&self, args: Vec<String>, fds: Vec<OwnedFd>) -> Result<Outcome> {
-        let socket = self.0.clone();
+    async fn call(&self, of: Of, mut args: Vec<String>, mut fds: Vec<OwnedFd>) -> Result<Outcome> {
+        let socket = self.path.clone();
+        let (ours, theirs) = passes::ends().context("a step's asks")?;
+        // After the step's own, which are 3 and on.
+        args.push("--links-fd".to_owned());
+        args.push(fds.len().saturating_add(3).to_string());
+        fds.push(theirs);
         let done = tokio::task::spawn_blocking(move || {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
             let fds: Vec<_> = fds.iter().map(|fd| fd.as_fd()).collect();
             call(&socket, &args, &fds)
         });
-        done.await.context("nl-backup's step")?.context("nl-backup")
+        let passing = async {
+            if let Err(e) = self.felix.pass(ours, of).await {
+                eprintln_like(&format!("passing on what a step asks: {e}"));
+            }
+            // How the step ends is its own to say.
+            std::future::pending::<()>().await;
+        };
+        let done = tokio::select! {
+            done = done => done,
+            () = passing => bail!("no end to a step"),
+        };
+        done.context("nl-backup's step")?.context("nl-backup")
     }
 }
 
@@ -285,14 +309,15 @@ fn clip(text: &str) -> String {
 }
 
 impl<S: Steps> BackupPlugin<S> {
-    /// Runs the step whose entry is `entry`, and says how it ended.
-    async fn run(&self, entry: &Entry) -> (&'static str, Option<String>) {
+    /// Runs the step `step`, whose entry is `entry`, and says how it ended.
+    async fn run(&self, step: &str, entry: &Entry) -> (&'static str, Option<String>) {
         let timeout = entry.deadline_s.clamp(1, MOST_S).to_string();
+        let of = Of::Step(step.to_owned());
         let done = match &entry.what {
-            What::BackUp { vm, backup } => self.back_up(vm, backup, entry, &timeout).await,
-            What::Prune { vm, backups } => self.prune(vm, backups, &timeout).await,
+            What::BackUp { vm, backup } => self.back_up(of, vm, backup, entry, &timeout).await,
+            What::Prune { vm, backups } => self.prune(&of, vm, backups, &timeout).await,
             What::Collect => {
-                self.one(vec!["--timeout".into(), timeout, "collect".into()])
+                self.one(&of, vec!["--timeout".into(), timeout, "collect".into()])
                     .await
             }
         };
@@ -304,15 +329,15 @@ impl<S: Steps> BackupPlugin<S> {
         }
     }
 
-    async fn one(&self, args: Vec<String>) -> Result<()> {
-        let Outcome { status, text } = self.steps.call(args, Vec::new()).await?;
+    async fn one(&self, of: &Of, args: Vec<String>) -> Result<()> {
+        let Outcome { status, text } = self.steps.call(of.clone(), args, Vec::new()).await?;
         match status {
             0 => Ok(()),
             _ => bail!("{}", clip(&text)),
         }
     }
 
-    async fn prune(&self, vm: &str, backups: &[String], timeout: &str) -> Result<()> {
+    async fn prune(&self, of: &Of, vm: &str, backups: &[String], timeout: &str) -> Result<()> {
         for backup in backups.iter().take(MOST_PRUNED) {
             let args = [
                 "--timeout",
@@ -323,12 +348,19 @@ impl<S: Steps> BackupPlugin<S> {
                 "--backup",
                 backup,
             ];
-            self.one(args.map(str::to_owned).to_vec()).await?;
+            self.one(of, args.map(str::to_owned).to_vec()).await?;
         }
         Ok(())
     }
 
-    async fn back_up(&self, vm: &str, backup: &str, entry: &Entry, timeout: &str) -> Result<()> {
+    async fn back_up(
+        &self,
+        of: Of,
+        vm: &str,
+        backup: &str,
+        entry: &Entry,
+        timeout: &str,
+    ) -> Result<()> {
         let time = entry
             .started_s
             .ok_or_else(|| anyhow!("the go has no time"))?;
@@ -367,7 +399,7 @@ impl<S: Steps> BackupPlugin<S> {
                     fds.push(fd);
                 }
                 self.steps
-                    .call(args, fds)
+                    .call(of, args, fds)
                     .await
                     .and_then(|Outcome { status, text }| match status {
                         0 => Ok(()),
@@ -485,7 +517,7 @@ impl<S: Steps> Plugin for BackupPlugin<S> {
                 }
                 kept.ran = true;
                 self.keep(id, &kept)?;
-                let (ended, reason) = self.run(&entry).await;
+                let (ended, reason) = self.run(id, &entry).await;
                 kept.ended = Some(ended.to_owned());
                 kept.reason = reason;
                 self.keep(id, &kept)?;

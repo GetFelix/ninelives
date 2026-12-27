@@ -24,6 +24,7 @@ use nl_storage_local::tries::LOOK;
 use nl_storage_local::{Beside, DEFAULT_IMAGE_LIMIT, Store};
 use nl_storage_local_driver::backup::{self, BackupPlugin, Socket};
 use nl_storage_local_driver::fetch::Fetcher;
+use nl_storage_local_driver::passes;
 use nl_storage_local_driver::plugin::{ImageVolumes, StoreVolumes, VolumePlugin, Volumes};
 use nl_storage_local_driver::restore::Restorer;
 use nl_storage_local_driver::service::{Args, USAGE, sizes};
@@ -107,11 +108,23 @@ fn main() -> ExitCode {
             say("no --backup, so no image is fetched here");
             return run(args, node, felix, client, volumes, attached).await;
         };
+        // What a backup's step asks of nl-links goes out over this connection.
+        let felix_of_steps = Arc::new(passes::Felix {
+            client: client.clone(),
+            tenant: felix.tenant.clone(),
+            namespace: SYSTEM.to_owned(),
+            host: node.host.clone(),
+            incarnation: node.incarnation.clone(),
+        });
+        let steps = || Socket {
+            path: socket.clone(),
+            felix: felix_of_steps.clone(),
+        };
         // The backup steps the controller asks of this machine, beside the
         // volumes, on the same store.
         let plugin = Arc::new(BackupPlugin {
             store: store.clone(),
-            steps: Socket(socket.clone()),
+            steps: steps(),
             host: node.host.clone(),
             dir: backup::steps_dir(&args.state),
         });
@@ -122,7 +135,7 @@ fn main() -> ExitCode {
             },
             ..config(&args, &node, &felix)
         };
-        let steps = backups(client.clone(), config, plugin);
+        let backups = backups(client.clone(), config, plugin);
         let links = Links::new(client.clone(), felix.tenant.clone(), SYSTEM.to_owned());
         let source = Source {
             links,
@@ -133,13 +146,13 @@ fn main() -> ExitCode {
         let volumes = ImageVolumes {
             volumes,
             fetcher: Fetcher::new(store.clone(), source),
-            restorer: Restorer::new(store, Socket(socket)),
+            restorer: Restorer::new(store, steps()),
         };
         // The backup loop never ends of itself; the volumes' says how the
         // program ends.
         tokio::select! {
             code = run(args, node, felix, client, volumes, attached) => code,
-            () = steps => ExitCode::FAILURE,
+            () = backups => ExitCode::FAILURE,
         }
     })
 }

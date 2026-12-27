@@ -1210,7 +1210,8 @@ Stored passwords and keys ([credentials.md](credentials.md)). No command shows a
 ```
 fx credential set nas-login --for iscsi=10.0.0.5:3260
 fx credential set backups --for bucket=https://s3.example/backups < key.txt
-fx credential make images --for cluster=images-key
+fx credential make images-key --for cluster=images-key
+fx credential make backup-key --for cluster=backup-key
 fx credential ls
 fx credential end nas-login --version 1
 fx credential rm nas-login
@@ -1278,7 +1279,9 @@ before connecting what it would refuse: `--every` under an hour or over a
 year (`<n>h`, `<n>d` or `<n>w`), a count over 1,000, a schedule that keeps
 nothing, `--off` beside a schedule. A count not given is 0, as the body
 reads it. The schedule belongs to the VM's name, and `--off` keeps the
-backups there are.
+backups there are. A cluster of the images backs up once it has two stored
+credentials, the bucket's key and `backup-key`
+([vm-backup.md](vm-backup.md#keys-and-credentials)).
 
 The controller answers under `answers` on `wl.vm-backup.out`, keyed by the
 decision's offset: `asked` (its machine backs it up once no collection of

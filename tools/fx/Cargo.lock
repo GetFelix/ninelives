@@ -1182,6 +1182,7 @@ dependencies = [
  "nl-vm-backup",
  "nl-vm-images",
  "ring",
+ "serde_json",
  "tokio",
 ]
 

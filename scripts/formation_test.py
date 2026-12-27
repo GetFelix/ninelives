@@ -266,8 +266,9 @@ ADMIN_TRIES, ADMIN_EVERY = 12, 5
 # machine's config again, after it joined; `expired` a token made with a
 # lifetime of one minute and booted after it; `unknown` that config with a
 # token id the issuer never made; `wrong-ca` that config pinning another
-# root for the issuer, so the join never sends the token.
-REFUSALS = (("reused", 31), ("expired", 32), ("unknown", 33), ("wrong-ca", 34))
+# root for the issuer, so the join never sends the token. vm_cluster_test's
+# workers are 31 and 32 on the same bridge.
+REFUSALS = (("reused", 41), ("expired", 42), ("unknown", 43), ("wrong-ca", 44))
 # What the issuer's output says of each refused attempt ("<peer>: <Done:?>").
 REFUSED_AS = {"reused": "Join(Refused(Reused))", "expired": "Join(Refused(Expired))",
               "unknown": "Join(Refused(UnknownToken))"}

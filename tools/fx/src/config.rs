@@ -146,6 +146,7 @@ pub(crate) enum Command {
         json: bool,
         conn: Box<Conn>,
     },
+    Shop(Box<crate::shop::Visit>),
     Stop {
         /// The workload to stop, `/proc/<id>`.
         path: String,
@@ -179,6 +180,9 @@ usage: fx why <path>@<offset> [--json] [settings]
              [--calls] [--max-inputs <n>] [--json] [settings]
        fx run <module> --in <path>... --as /proc/<id> [--set <name>=<value>]...
              [--wait-secs <n>] [--json] [settings]
+       fx shop open /proc/<id> [--orders <n>] [--every <ms>] [settings]
+       fx shop order /proc/<id> [--total <dollars>] [--card <name>]
+             [--customer|--items|--card-country|--ship-to <text>] [settings]
        fx stop /proc/<id> [--wait-secs <n>] [--json] [settings]
        fx library list [--built-in] [--json] [settings]
        fx library show <publisher>/<name> [--built-in] [--json] [settings]
@@ -362,6 +366,11 @@ snapshot, and prints its state after the input at <offset>, or after every
 input appended before <time> (RFC 3339, such as 2026-10-24T14:02:00Z). It
 reads only. --from-start trusts no snapshot and replays from the initial
 state. It runs at most 1000000 inputs unless --max-inputs says more.
+
+shop is a sample shop for the library's order fraud check, for trying it with
+no orders of your own. open sends made-up orders, one a second, until it is
+stopped or has sent --orders; order sends one, which the check holds unless
+its fields are changed. Both say what the check decided, and why.
 
 what-if runs <module>, a component file or the sha256 of a module in the
 modules cache, over a workload's recorded inputs and lists every decision
@@ -651,6 +660,7 @@ pub(crate) fn parse(
         Some("what-if") => "what-if",
         Some("run") => "run",
         Some("stop") => "stop",
+        Some("shop") => return crate::shop::parse(args.as_slice(), env),
         Some("issuer") => return parse_issuer(args.as_slice(), env),
         Some("cluster") => {
             if args.as_slice().iter().any(|a| a == "-h" || a == "--help") {

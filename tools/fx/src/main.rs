@@ -32,6 +32,7 @@ mod quota;
 mod render;
 mod replace;
 mod run;
+mod shop;
 mod stop;
 mod storage;
 mod tokens;
@@ -705,6 +706,32 @@ fn run(command: Command) -> ExitCode {
                         Some(request),
                         json,
                     ),
+                }
+            })
+        }
+        Command::Shop(visit) => {
+            if let Err(error) = conn::check_files(&visit.conn) {
+                return fail(&error);
+            }
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(error) => return fail(&format!("start: {error}")),
+            };
+            runtime.block_on(async {
+                let (felix, submitter) = match ninelives_start::connect(&visit.conn).await {
+                    Ok(connected) => connected,
+                    Err(error) => return fail(&format!("{error:#}")),
+                };
+                let mut say = |line: &str| {
+                    let _ = out(&format!("{line}\n"), ExitCode::SUCCESS);
+                };
+                match shop::visit(&felix, &submitter, &visit, &mut say).await {
+                    Ok(true) => ExitCode::SUCCESS,
+                    Ok(false) => ExitCode::from(1),
+                    Err(error) => fail(&format!("fx shop: {error:#}")),
                 }
             })
         }

@@ -653,23 +653,23 @@ class RefusedJoins(unittest.TestCase):
             ft.retagged(original, 12, b"x")
 
     def test_the_issuers_lines_are_found_by_peer(self):
-        log = "10.77.0.31: Join(Refused(Reused))\n10.77.0.310: Join(Issued)\n10.77.0.21: Join(Issued)\n"
+        log = "nl-issuer: 10.77.0.31: Join(Refused(Reused))\nnl-issuer: 10.77.0.310: Join(Issued)\nnl-issuer: 10.77.0.21: Join(Issued)\n"
         self.assertEqual(ft.peer_lines(log, "10.77.0.31"), ["Join(Refused(Reused))"])
 
     def refused(self, code=78):
         return console(rec(service="join", state="exited", code=75), rec(service="join", state="exited", code=code))
 
     def test_a_refused_token_fails_for_good_twice_with_one_refusal(self):
-        log = "10.77.0.31: Join(Refused(Reused))\n"
+        log = "nl-issuer: 10.77.0.31: Join(Refused(Reused))\n"
         runs = [self.refused(), self.refused()]
         self.assertEqual(ft.refusal_join_errors("reused", "10.77.0.31", runs, log), [])
         # The second boot asked again, or a second refusal is in the output.
-        again = log + "10.77.0.31: Join(Refused(Reused))\n"
+        again = log + "nl-issuer: 10.77.0.31: Join(Refused(Reused))\n"
         self.assertTrue(ft.refusal_join_errors("reused", "10.77.0.31", runs, again))
         self.assertTrue(ft.refusal_join_errors("reused", "10.77.0.31", runs[:1], log))
         self.assertTrue(ft.refusal_join_errors("reused", "10.77.0.31", [runs[0], self.refused(75)], log))
         # Refused for another reason than the case's.
-        other = "10.77.0.31: Join(Refused(Expired))\n"
+        other = "nl-issuer: 10.77.0.31: Join(Refused(Expired))\n"
         self.assertTrue(ft.refusal_join_errors("reused", "10.77.0.31", runs, other))
         joined = console(rec(service="join", state="exited", code=0))
         self.assertEqual(ft.refusal_join_errors("unknown", "10.77.0.33", [joined], ""),
@@ -677,9 +677,9 @@ class RefusedJoins(unittest.TestCase):
 
     def test_under_another_root_the_join_only_retries_and_sends_nothing(self):
         retrying = console(rec(service="join", state="exited", code=75), rec(service="join", state="running"))
-        dropped = "10.77.0.34: Dropped(UnexpectedEof)\n"
+        dropped = "nl-issuer: 10.77.0.34: Dropped(UnexpectedEof)\n"
         self.assertEqual(ft.refusal_join_errors("wrong-ca", "10.77.0.34", [retrying], dropped), [])
-        heard = dropped + "10.77.0.34: Join(Refused(Reused))\n"
+        heard = dropped + "nl-issuer: 10.77.0.34: Join(Refused(Reused))\n"
         self.assertTrue(ft.refusal_join_errors("wrong-ca", "10.77.0.34", [retrying], heard))
         self.assertTrue(ft.refusal_join_errors("wrong-ca", "10.77.0.34", [self.refused()], dropped))
         self.assertTrue(ft.refusal_join_errors("wrong-ca", "10.77.0.34", [], dropped))

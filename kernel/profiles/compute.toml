@@ -22,6 +22,8 @@ CONFIG_VXLAN = "0032, #585: a guest network between the machines without a VLAN"
 CONFIG_WIREGUARD = "0032, #585: every VXLAN packet goes through it, so nobody on the wire reads or writes one"
 CONFIG_NF_TABLES_BRIDGE = "S7, #346: per-port rules in the bridge family pin each tap to its lease and keep guests off the host"
 CONFIG_AIO = "0021: QEMU serves a VM's disks with native AIO; its seccomp profile is the only one that allows the calls"
+CONFIG_BPF_SYSCALL = "0023, #340: each VM's firewall rules are held by one eBPF program at its tap; seccomp gives bpf(2) to the three programs of the machine that load it, attach it and write its map"
+CONFIG_NET_XGRESS = "0023, #340: tcx, where that program is attached; it comes with bpf(2)"
 
 [common.set]
 CONFIG_KVM = "y"
@@ -37,9 +39,24 @@ CONFIG_SCHED_CORE = "y"
 CONFIG_XFS_FS = "y"
 # 0021: O_DIRECT and native AIO for a VM's disks.
 CONFIG_AIO = "y"
+# 0023, #340: the VMs' firewall rules, at each tap by tcx; no interpreter, and
+# nothing for who has no CAP_BPF.
+CONFIG_BPF_SYSCALL = "y"
+CONFIG_NET_XGRESS = "y"
+CONFIG_BPF_JIT_ALWAYS_ON = "y"
+CONFIG_BPF_UNPRIV_DEFAULT_OFF = "y"
 
 [common]
 unset = [
+  # T16, 0023: of eBPF only what holds a tap to its rules.
+  "CONFIG_BPF_PRELOAD",
+  "CONFIG_BPF_STREAM_PARSER",
+  "CONFIG_CGROUP_BPF",
+  "CONFIG_NET_CLS_BPF",
+  "CONFIG_NET_ACT_BPF",
+  "CONFIG_XDP_SOCKETS",
+  "CONFIG_NETKIT",
+  "CONFIG_DEBUG_INFO_BTF",
   # T16, 0033: of XFS only what clones a VM's disk; no legacy format, no
   # case-folding, no realtime device, no online repair.
   "CONFIG_XFS_SUPPORT_V4",

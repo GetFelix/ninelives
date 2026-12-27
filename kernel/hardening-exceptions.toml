@@ -381,6 +381,19 @@ arch = ["x86_64", "aarch64"]
 profiles = ["compute"]
 reason = "0021: QEMU serves a VM's disks with native AIO. Its seccomp profile is the only one that allows the calls."
 
+[[exception]]
+option = "CONFIG_BPF_SYSCALL"
+arch = ["x86_64", "aarch64"]
+profiles = ["compute"]
+reason = "0023: one eBPF program at each VM's tap holds it to its firewall rules. Only the program that loads it at boot has CAP_BPF, and seccomp keeps bpf(2) from every service but that one, net-bridge and the one that writes the rules."
+
+[[exception]]
+option = "kernel.unprivileged_bpf_disabled"
+type = "sysctl"
+arch = ["x86_64", "aarch64"]
+profiles = ["compute"]
+reason = "Off from the start by CONFIG_BPF_UNPRIV_DEFAULT_OFF, and /proc/sys is read-only after boot."
+
 # aarch64 only.
 
 [[exception]]

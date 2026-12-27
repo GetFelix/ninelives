@@ -56,8 +56,8 @@ jobs:
           TOKEN: ${{ github.token }}
         run: |
           ls -la /tmp/shots || exit 0
-          cd /tmp/shots && git init -q -b probe/shots && git add -A && git -c user.name=probe -c user.email=probe@localhost commit -qm shots
-          git push -qf "https://x-access-token:$TOKEN@github.com/$GITHUB_REPOSITORY" probe/shots
+          cd /tmp/shots && git init -q -b "probe/shots-$GITHUB_RUN_ID" && git add -A && git -c user.name=probe -c user.email=probe@localhost commit -qm shots
+          git push -q "https://x-access-token:$TOKEN@github.com/$GITHUB_REPOSITORY" "probe/shots-$GITHUB_RUN_ID"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:

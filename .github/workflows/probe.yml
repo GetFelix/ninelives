@@ -1,0 +1,49 @@
+name: probe
+on:
+  push:
+    branches: [probe/cluster-mac]
+concurrency:
+  group: probe-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+  actions: read
+jobs:
+  cluster:
+    runs-on: macos-26
+    timeout-minutes: 150
+    env:
+      GH_TOKEN: ${{ github.token }}
+      IMAGES_RUN: "52153006455"
+      APP_RUN: "52008029230"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: HOMEBREW_NO_AUTO_UPDATE=1 brew install qemu > /tmp/brew.log 2>&1; qemu-system-aarch64 --version | head -1
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        id: kit
+        with:
+          path: /Users/runner/kit
+          key: kit-mac-${{ env.IMAGES_RUN }}-${{ hashFiles('scripts/dev_kit.sh', 'tools/fx/**/*.rs', 'tools/fx/Cargo.lock', 'issuer/**/*.rs', 'system/admission/**/*.rs') }}
+      - if: steps.kit.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/in && cd ~/in
+          gh run download "$IMAGES_RUN" -R "$GITHUB_REPOSITORY" -n image-qemu-aarch64 -D a
+          gh run download "$IMAGES_RUN" -R "$GITHUB_REPOSITORY" -n image-issuer-qemu-aarch64 -D b
+          gh run download "$APP_RUN" -R "$GITHUB_REPOSITORY" -n mission-control-dmg -D c
+          hdiutil attach -nobrowse -readonly -mountpoint /tmp/disk c/*.dmg; cp -R /tmp/disk/*.app .; hdiutil detach /tmp/disk
+          ls -ls a b; ls -d *.app
+          time "$GITHUB_WORKSPACE/scripts/dev_kit.sh" --image "$(ls a/*-production-aarch64.raw)" --issuer "$(ls b/*-issuer-aarch64.raw)" --app "$(ls -d "$PWD"/*.app)" --out ~/kit
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        if: steps.kit.outputs.cache-hit != 'true'
+        with:
+          path: /Users/runner/kit
+          key: ${{ steps.kit.outputs.cache-primary-key }}
+      - run: probe/cluster.sh
+        timeout-minutes: 110
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: probe-logs
+          path: /tmp/out

@@ -631,10 +631,304 @@ fn report_states_match_the_state_reports() {
         (Report::Stopping, "stopping"),
         (Report::KilledAtDeadline, "killed-at-deadline"),
         (Report::Stopped, "stopped"),
+        (Report::Restarting, "restarting"),
     ];
     for (report, name) in names {
-        assert_eq!(report.state(), name);
+        assert_eq!(report.state(), Some(name));
     }
+    // A deferred or ignored request changes no state.
+    assert_eq!(Report::RestartDeferred.state(), None);
+    assert_eq!(Report::RestartIgnored.state(), None);
+}
+
+/// A service running since `T0`, asked to restart once it may be.
+fn restarting() -> Service {
+    let mut s = running();
+    assert_eq!(
+        s.handle(secs(60), Event::Restart),
+        [Action::Term, Action::Report(Report::Restarting)]
+    );
+    s
+}
+
+#[test]
+fn a_requested_restart_terms_waits_for_the_group_and_starts_at_once() {
+    let mut s = restarting();
+    // Its stop timeout bounds the wait, as at a stop.
+    assert_eq!(s.next_deadline(), Some(secs(90)));
+    assert_eq!(
+        s.handle(secs(62), Event::Exited(Exit::Signal(15))),
+        [
+            Action::Kill,
+            Action::Report(Report::Exited(End::Exit(Exit::Signal(15))))
+        ]
+    );
+    // I4: nothing starts until `populated 0`, and then at once, with no
+    // backoff and no count (I5).
+    assert!(s.handle(secs(62), Event::Tick).is_empty());
+    assert_eq!(
+        s.handle(secs(63), Event::Emptied { random: MID }),
+        [Action::Start, Action::Report(Report::Starting)]
+    );
+    assert_eq!(
+        s.handle(secs(63), Event::Ready),
+        [Action::Report(Report::Running)]
+    );
+    assert!(!s.crash_looping());
+}
+
+#[test]
+fn a_requested_restart_kills_at_the_deadline_then_starts() {
+    let mut s = restarting();
+    assert!(s.handle(secs(89), Event::Tick).is_empty());
+    assert_eq!(
+        s.handle(secs(90), Event::Tick),
+        [Action::Kill, Action::Report(Report::KilledAtDeadline)]
+    );
+    // The killed main process is reaped and the group empties, in either
+    // order.
+    assert_eq!(
+        s.handle(secs(90), Event::Emptied { random: MID }),
+        Vec::new()
+    );
+    assert_eq!(
+        s.handle(secs(90), Event::Exited(Exit::Signal(9))),
+        [
+            Action::Report(Report::Exited(End::Exit(Exit::Signal(9)))),
+            Action::Start,
+            Action::Report(Report::Starting)
+        ]
+    );
+}
+
+#[test]
+fn requested_restarts_never_count_toward_crash_looping() {
+    let mut s = running();
+    let mut at = secs(0);
+    for _ in 0..(CRASH_LOOP_AFTER * 2) {
+        at += RESTART_AFTER;
+        assert_eq!(
+            s.handle(at, Event::Restart),
+            [Action::Term, Action::Report(Report::Restarting)]
+        );
+        s.handle(at, Event::Exited(Exit::Code(0)));
+        assert_eq!(
+            s.handle(at, Event::Emptied { random: MID }),
+            [Action::Start, Action::Report(Report::Starting)]
+        );
+        s.handle(at, Event::Ready);
+        assert!(!s.crash_looping());
+    }
+    // And a crash after them backs off as a first restart.
+    assert_eq!(
+        crash(&mut s, at + Duration::from_secs(1)),
+        [Action::Report(Report::Backoff(BACKOFF_FIRST))]
+    );
+}
+
+#[test]
+fn a_requested_restart_starts_the_count_over() {
+    let mut s = running();
+    let mut at = secs(1);
+    for n in 1..=3u32 {
+        crash(&mut s, at);
+        at += backoff(n, MID);
+        s.handle(at, Event::Tick);
+        s.handle(at, Event::Ready);
+    }
+    // It ran a minute: the restart it is asked for resets the count, as
+    // an exit after a minute would.
+    at += RESTART_AFTER;
+    s.handle(at, Event::Restart);
+    s.handle(at, Event::Exited(Exit::Code(0)));
+    s.handle(at, Event::Emptied { random: MID });
+    s.handle(at, Event::Ready);
+    assert_eq!(
+        crash(&mut s, at + Duration::from_secs(1)),
+        [Action::Report(Report::Backoff(BACKOFF_FIRST))]
+    );
+}
+
+#[test]
+fn a_request_within_a_minute_of_running_waits_for_the_minute() {
+    let mut s = running();
+    assert_eq!(
+        s.handle(secs(10), Event::Restart),
+        [Action::Report(Report::RestartDeferred)]
+    );
+    // A writer that keeps asking adds nothing: one restart is owed.
+    assert!(s.handle(secs(11), Event::Restart).is_empty());
+    assert_eq!(s.next_deadline(), Some(secs(60)));
+    assert!(s.handle(secs(59), Event::Tick).is_empty());
+    assert_eq!(
+        s.handle(secs(60), Event::Tick),
+        [Action::Term, Action::Report(Report::Restarting)]
+    );
+    // Asked again while it restarts: ignored, and recorded once a minute.
+    assert_eq!(
+        s.handle(secs(61), Event::Restart),
+        [Action::Report(Report::RestartIgnored)]
+    );
+    assert!(s.handle(secs(62), Event::Restart).is_empty());
+    // The new instance owes nothing: it read the files anew.
+    s.handle(secs(62), Event::Exited(Exit::Signal(15)));
+    s.handle(secs(62), Event::Emptied { random: MID });
+    s.handle(secs(62), Event::Ready);
+    assert_eq!(s.next_deadline(), None);
+}
+
+#[test]
+fn a_request_while_starting_waits_for_the_minute_of_running() {
+    let mut s = long(30);
+    s.start(T0);
+    assert_eq!(
+        s.handle(T0, Event::Restart),
+        [Action::Report(Report::RestartDeferred)]
+    );
+    s.handle(secs(2), Event::Ready);
+    assert_eq!(s.next_deadline(), Some(secs(62)));
+    assert_eq!(
+        s.handle(secs(62), Event::Tick),
+        [Action::Term, Action::Report(Report::Restarting)]
+    );
+    // A start that fails instead owes nothing: the next one reads anew.
+    let mut s = long(30);
+    s.start(T0);
+    s.handle(T0, Event::Restart);
+    s.handle(T0, Event::Exited(Exit::Code(1)));
+    s.handle(T0, Event::Emptied { random: MID });
+    s.handle(secs(1), Event::Tick);
+    s.handle(secs(1), Event::Ready);
+    assert_eq!(s.next_deadline(), None);
+}
+
+#[test]
+fn an_owed_restart_waits_on_nothing_after_the_stop() {
+    let mut s = running();
+    s.handle(secs(10), Event::Restart);
+    assert!(s.hold().is_empty());
+    assert!(s.handle(secs(60), Event::Tick).is_empty());
+}
+
+#[test]
+fn a_request_in_any_other_state_is_ignored() {
+    let ignored = [Action::Report(Report::RestartIgnored)];
+    // Idle, before its phase.
+    let mut s = long(30);
+    assert_eq!(s.handle(T0, Event::Restart), ignored);
+    // Backing off after a crash.
+    let mut s = running();
+    crash(&mut s, secs(100));
+    assert_eq!(s.handle(secs(100), Event::Restart), ignored);
+    // Draining after a crash.
+    let mut s = running();
+    s.handle(secs(100), Event::Exited(Exit::Code(1)));
+    assert_eq!(s.handle(secs(100), Event::Restart), ignored);
+    // Stopping at the shutdown, and held by it before its phase.
+    let mut s = running();
+    s.handle(secs(100), Event::Stop);
+    assert_eq!(s.handle(secs(100), Event::Restart), ignored);
+    let mut s = running();
+    assert!(s.hold().is_empty());
+    assert_eq!(s.handle(secs(100), Event::Restart), ignored);
+    // A `once` service that is done.
+    let mut s = Service::new(Kind::Once, 5, Some(300));
+    s.start(T0);
+    s.handle(T0, Event::Ready);
+    s.handle(T0, Event::Exited(Exit::Code(0)));
+    s.handle(T0, Event::Emptied { random: MID });
+    assert!(s.done());
+    assert_eq!(s.handle(secs(100), Event::Restart), ignored);
+}
+
+#[test]
+fn a_stop_during_a_requested_restart_becomes_a_stop() {
+    let mut s = restarting();
+    // The deadline it has stands; nothing more is sent.
+    assert_eq!(
+        s.handle(secs(61), Event::Stop),
+        [Action::Report(Report::Stopping)]
+    );
+    assert_eq!(s.next_deadline(), Some(secs(90)));
+    s.handle(secs(62), Event::Exited(Exit::Signal(15)));
+    assert_eq!(
+        s.handle(secs(62), Event::Emptied { random: MID }),
+        [Action::Report(Report::Stopped)]
+    );
+    assert!(s.is_down());
+}
+
+#[test]
+fn a_stop_while_a_requested_restart_drains_stops_it() {
+    let mut s = restarting();
+    s.handle(secs(62), Event::Exited(Exit::Signal(15)));
+    assert!(s.handle(secs(62), Event::Stop).is_empty());
+    assert_eq!(
+        s.handle(secs(63), Event::Emptied { random: MID }),
+        [Action::Report(Report::Stopped)]
+    );
+}
+
+#[test]
+fn a_hold_during_a_requested_restart_starts_nothing_more() {
+    let mut s = restarting();
+    assert_eq!(s.hold(), [Action::Report(Report::Stopping)]);
+    s.handle(secs(62), Event::Exited(Exit::Signal(15)));
+    assert_eq!(
+        s.handle(secs(62), Event::Emptied { random: MID }),
+        [Action::Report(Report::Stopped)]
+    );
+    // Killed at its deadline instead: stopped too.
+    let mut s = restarting();
+    s.hold();
+    assert_eq!(
+        s.handle(secs(90), Event::Tick),
+        [Action::Kill, Action::Report(Report::KilledAtDeadline)]
+    );
+    s.handle(secs(90), Event::Exited(Exit::Signal(9)));
+    assert_eq!(
+        s.handle(secs(90), Event::Emptied { random: MID }),
+        [Action::Report(Report::Stopped)]
+    );
+}
+
+#[test]
+fn a_kill_during_a_requested_restart_wins() {
+    let mut s = restarting();
+    assert_eq!(
+        s.handle(secs(61), Event::Kill),
+        [Action::Kill, Action::Report(Report::KilledAtDeadline)]
+    );
+    s.handle(secs(61), Event::Exited(Exit::Signal(9)));
+    assert_eq!(
+        s.handle(secs(61), Event::Emptied { random: MID }),
+        [Action::Report(Report::Stopped)]
+    );
+}
+
+#[test]
+fn a_retire_during_a_requested_restart_wins() {
+    let mut s = restarting();
+    assert_eq!(s.handle(secs(61), Event::Retire), [Action::Kill]);
+    s.handle(secs(61), Event::Exited(Exit::Signal(9)));
+    assert_eq!(
+        s.handle(secs(61), Event::Emptied { random: MID }),
+        [Action::Report(Report::Failed(Why::Retired))]
+    );
+}
+
+#[test]
+fn a_lost_launcher_during_a_requested_restart_fails_it() {
+    let mut s = restarting();
+    assert_eq!(
+        s.handle(secs(61), Event::LauncherLost),
+        [Action::Report(Report::LauncherLost)]
+    );
+    s.handle(secs(62), Event::Exited(Exit::Signal(15)));
+    assert_eq!(
+        s.handle(secs(62), Event::Emptied { random: MID }),
+        [Action::Report(Report::Failed(Why::LauncherLost))]
+    );
 }
 
 #[test]

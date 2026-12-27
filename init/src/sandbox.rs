@@ -135,12 +135,24 @@ impl Rule<'_> {
     }
 
     /// Whether the launcher does without this rule when nothing is at its
-    /// path: only for the TPM's device, which a machine with no TPM does not
+    /// path: for the TPM's device, which a machine with no TPM does not
     /// have and whose services say so themselves (attested-join.md, "How the
-    /// join reaches the TPM"). Leaving a rule out only takes access away, so
-    /// a device that turned up later would still be refused.
+    /// join reaches the TPM"), and for a write rule on a restart FIFO, which
+    /// step 5 may have failed to make: its renewal helper then only cannot
+    /// ask for the restart, and says so. Leaving a rule out only takes
+    /// access away, so a device or FIFO that turned up later would still be
+    /// refused.
     pub(crate) fn may_be_absent(&self) -> bool {
-        self.access == DEVICE && self.path == crate::tpm::DEVICE
+        let restart_fifo = self
+            .path
+            .strip_prefix("/run/")
+            .and_then(|p| p.strip_prefix(crate::runtime::INIT_DIR))
+            .and_then(|p| p.strip_prefix('/'))
+            .is_some_and(|name| {
+                name.starts_with(crate::runtime::RESTART_PREFIX) && !name.contains('/')
+            });
+        (self.access == DEVICE && self.path == crate::tpm::DEVICE)
+            || (self.access == WRITE && restart_fifo)
     }
 }
 

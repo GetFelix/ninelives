@@ -82,6 +82,7 @@ pub(crate) fn heard(event: Event) -> Option<Result<(), Ended>> {
         | Event::Stop
         | Event::Kill
         | Event::Retire
+        | Event::Restart
         | Event::Tick => {
             return None;
         }

@@ -922,9 +922,13 @@ fn an_app_needs_the_grants_of_all_that_is_in_it() {
     let mut admission = Admission::new(&[
         (
             ANA,
-            &["app.start=.*", "vm.create=shop-.*", "workload.run=system.*"],
+            &[
+                "app.start=.*",
+                "vm.create=shop-.*",
+                "workload.run=system_.*",
+            ],
         ),
-        (BEN, &["app.start=.*", "workload.run=system.*"]),
+        (BEN, &["app.start=.*", "workload.run=system_.*"]),
     ]);
     let before = admission.owners.clone();
     for (who, missing) in [
@@ -957,14 +961,14 @@ fn a_program_in_an_app_needs_a_grant_to_run_there() {
         .collect();
     let bens: Vec<&str> = all.iter().map(String::as_str).collect();
     let mut anas = bens.clone();
-    anas.push("workload.run=system.shop-desk");
+    anas.push("workload.run=system_shop-desk");
     let mut admission = Admission::new(&[(ANA, &anas), (BEN, &bens)]);
     let lacks = |decided: &[Decision], id: &str| {
         assert_eq!(decided.len(), 1);
         assert_eq!(word(&decided[0]), "no_grant");
         let detail = detail(&decided[0]);
         assert!(
-            detail.contains(&format!("workload.run on system.{id}")),
+            detail.contains(&format!("workload.run on system_{id}")),
             "{detail}"
         );
     };

@@ -6,7 +6,7 @@ concurrency:
   group: probe-${{ github.ref }}
   cancel-in-progress: true
 permissions:
-  contents: read
+  contents: write
   actions: read
 jobs:
   cluster:
@@ -46,8 +46,18 @@ jobs:
           for r in v0.2.0-preview.4 v0.2.0-preview.5; do u=https://github.com/GetFelix/felixd/releases/download/$r
             curl -fsSL $u/SHA256SUMS | grep '\.wasm$' | while read -r sha name; do grep -qr "sha256:$sha" "$GITHUB_WORKSPACE/library/entries" && curl -fsSLo wasm/library/$name $u/$name; done; done || true
           find COMMIT images bin wasm -type f | LC_ALL=C sort | xargs shasum -a 256 > SHA256SUMS; ls wasm/library
+      - run: |
+          gh run download 52008029230 -R "$GITHUB_REPOSITORY" -n mission-control-deb -D /tmp/deb
+          sudo apt-get install -qy --no-install-recommends /tmp/deb/*.deb xvfb xdotool imagemagick fonts-dejavu-core > /dev/null
       - run: probe/cluster.sh
         timeout-minutes: 25
+      - if: always()
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          ls -la /tmp/shots || exit 0
+          cd /tmp/shots && git init -q -b probe/shots && git add -A && git -c user.name=probe -c user.email=probe@localhost commit -qm shots
+          git push -qf "https://x-access-token:$TOKEN@github.com/$GITHUB_REPOSITORY" probe/shots
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:

@@ -21,8 +21,7 @@
 # host writes into its state directory before the boot, along with the
 # development credentials, the control plane's formed Raft group and the
 # TLS files these paths name. Every other boot plants nothing, so the three
-# wait idle and change nothing; on aarch64, where Felix publishes no server
-# (felix#2797), they never get further. The names are the smoke test's own,
+# wait idle and change nothing. The names are the smoke test's own,
 # so the base config can take the real ones (#48). The control-plane API is
 # plain HTTP on the test network, and Raft peers authenticate by the
 # planted peer token alone: a development cluster, as #265 asks, not the

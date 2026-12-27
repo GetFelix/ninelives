@@ -35,6 +35,7 @@ use serde_json::Value;
 
 use crate::cluster::Caches;
 use crate::path::{StreamRef, valid_id};
+use crate::vms;
 use crate::walk::{self, Log, ReadError};
 
 /// One resource kind as a plugin declares it (docs/plugins.md, "What a
@@ -168,6 +169,9 @@ pub struct Resource {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Listed {
     pub resources: BTreeMap<String, Resource>,
+    /// Of VMs, each one's firewall rules by its name, from the same view
+    /// ([`crate::vms::rules`]).
+    pub rules: BTreeMap<String, Vec<u8>>,
     /// Keys of the kind whose name is no path segment, or whose view entry
     /// does not decode, left out.
     pub unnamed: usize,
@@ -316,6 +320,13 @@ pub async fn list<C: Log + Caches, D: Caches>(
         let Some(key) = view_key.strip_prefix(&prefix) else {
             break;
         };
+        let of = key.strip_prefix(vms::RULES);
+        if let Some(name) = of.filter(|n| kind.dir == "vm" && valid_id(n)) {
+            if let Some(rules) = resolve(control, kind.desired_by, key, value).await? {
+                listed.rules.insert(name.to_owned(), rules.value);
+            }
+            continue;
+        }
         if !key.starts_with(&mine) {
             continue;
         }

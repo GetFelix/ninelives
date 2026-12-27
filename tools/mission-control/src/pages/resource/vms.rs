@@ -10,7 +10,7 @@ use crate::feed::{Feed, Notice};
 use crate::networks::Lease;
 use crate::pages::PageHead;
 use crate::ui::{Panel, ReadNotice, Scroll};
-use crate::vms::{self, Record, Stand, Vm, Wants};
+use crate::vms::{self, Record, Rules, Stand, Vm, Wants};
 use crate::volumes::kept::Kept;
 
 /// Said once on each of these pages.
@@ -467,6 +467,24 @@ fn unleased(vm: &Vm, leases: usize) -> usize {
     wants(vm).map_or(0, |w| w.cards.len().saturating_sub(leases))
 }
 
+/// Who may begin a connection to the VM by the card with this MAC, a line for
+/// each rule.
+fn lets_in(vm: &Vm, mac: Option<&str>) -> Vec<String> {
+    let said = |text: &str| vec![text.to_string()];
+    let Some(rules) = vm.run.as_ref().and_then(|run| run.rules.as_ref()) else {
+        return said("not known");
+    };
+    let Ok(rules) = rules else {
+        return said("not readable");
+    };
+    match rules.iter().find(|r| Some(r.mac.as_str()) == mac) {
+        None => said("not known"),
+        Some(Rules { allow: None, .. }) => said("everybody on its network"),
+        Some(Rules { allow: Some(rules), .. }) if rules.is_empty() => said("nobody"),
+        Some(Rules { allow: Some(rules), .. }) => rules.clone(),
+    }
+}
+
 #[component]
 fn Cards(vm: Vm) -> Element {
     let feed = use_context::<Feed>();
@@ -489,6 +507,7 @@ fn Cards(vm: Vm) -> Element {
                                 th { "Network" }
                                 th { "Address" }
                                 th { "MAC" }
+                                th { "Lets in" }
                             }
                         }
                         tbody {
@@ -501,6 +520,11 @@ fn Cards(vm: Vm) -> Element {
                                     td { class: if l.refused.is_some() { "bad" } else { "mono" }, "{l.address()}" }
                                     td { class: "mono",
                                         {l.leased.as_ref().map_or("–", |(mac, _)| mac.as_str()).to_string()}
+                                    }
+                                    td {
+                                        for line in lets_in(&vm, l.leased.as_ref().map(|(mac, _)| mac.as_str())) {
+                                            div { key: "{line}", "{line}" }
+                                        }
                                     }
                                 }
                             }
@@ -632,6 +656,29 @@ mod tests {
         assert_eq!(unleased(&named("db"), 2), 0);
         assert_eq!(unleased(&named("db"), 1), 1);
         assert_eq!(unleased(&named("files"), 0), 0);
+    }
+
+    #[test]
+    fn a_card_says_who_it_lets_in() {
+        let mut db = named("db");
+        let run = db.run.as_mut().unwrap();
+        let rules = |mac: &str, allow| Rules {
+            mac: mac.to_string(),
+            allow,
+        };
+        let two = ["tcp 22 from office", "icmp from any"].map(str::to_string);
+        run.rules = Some(Ok(vec![
+            rules("a", None),
+            rules("b", Some(vec![])),
+            rules("c", Some(two.to_vec())),
+        ]));
+        assert_eq!(lets_in(&db, Some("a")), ["everybody on its network"]);
+        assert_eq!(lets_in(&db, Some("b")), ["nobody"]);
+        assert_eq!(lets_in(&db, Some("c")), two);
+        assert_eq!(lets_in(&db, Some("d")), ["not known"]);
+        assert_eq!(lets_in(&db, None), ["not known"]);
+        db.run.as_mut().unwrap().rules = None;
+        assert_eq!(lets_in(&db, Some("a")), ["not known"]);
     }
 
     #[test]

@@ -145,6 +145,44 @@ pub fn wanted(bytes: &[u8]) -> Result<Wanted, String> {
     })
 }
 
+/// The first part of the key of a VM's firewall rules, in the view that its
+/// entry is in.
+pub const RULES: &str = "vm-rules.vm.";
+
+/// Who may begin a connection to a VM by one of its cards (0023).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CardRules {
+    pub mac: String,
+    /// `None` is everybody that its network lets in, and none at all nobody.
+    pub allow: Option<Vec<String>>,
+}
+
+/// Decodes a VM's firewall rules, as `vm-placement` writes them for its
+/// machine: `{"format": 1, "nics": [{"mac", "vlan", "allow"?}]}`.
+pub fn rules(bytes: &[u8]) -> Result<Vec<CardRules>, String> {
+    let value: Value = serde_json::from_slice(bytes).map_err(|e| format!("not JSON: {e}"))?;
+    if value.get("format").and_then(Value::as_u64) != Some(1) {
+        return Err("not format 1, the firewall rules this build reads".to_owned());
+    }
+    let card = |nic: &Value| {
+        let text = |v: &Value| v.as_str().map(str::to_owned);
+        let allow = match nic.get("allow") {
+            None => None,
+            Some(rules) => {
+                let rules = rules.as_array().ok_or("allow is not a list")?;
+                let rules: Option<_> = rules.iter().map(text).collect();
+                Some(rules.ok_or("a rule is not a string")?)
+            }
+        };
+        Ok(CardRules {
+            mac: nic.get("mac").and_then(text).ok_or("a card has no MAC")?,
+            allow,
+        })
+    };
+    let nics = value.get("nics").and_then(Value::as_array);
+    nics.ok_or("no list of cards")?.iter().map(card).collect()
+}
+
 /// A VM's description.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Described {

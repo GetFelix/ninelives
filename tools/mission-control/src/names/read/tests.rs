@@ -112,6 +112,7 @@ fn a_vm_says_what_is_wanted_until_its_driver_has_seen_it() {
         let all = vms(&Listed {
             resources,
             unnamed: 0,
+            ..Listed::default()
         });
         let host = all[0].host.as_deref();
         assert_eq!(

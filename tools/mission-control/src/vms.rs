@@ -57,6 +57,17 @@ pub(crate) struct Run {
     pub(crate) wants: Result<Wants, String>,
     /// `None` until its machine says something of it.
     pub(crate) seen: Option<Result<Seen, String>>,
+    /// Who may begin a connection to it, by the MAC of each card that is on a
+    /// network. `None` if nothing was written of it.
+    pub(crate) rules: Option<Result<Vec<Rules>, String>>,
+}
+
+/// The firewall rules of a card.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct Rules {
+    pub(crate) mac: String,
+    /// `None` is everybody that the network lets in.
+    pub(crate) allow: Option<Vec<String>>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -373,6 +384,20 @@ pub(crate) fn sample() -> (Placed, Runs) {
                     by_guest: false,
                 })
             }),
+            rules: Some(Ok(cards
+                .iter()
+                .map(|n| Rules {
+                    mac: format!("02:4e:00:00:00:{n:02x}"),
+                    allow: match n % 3 {
+                        0 => None,
+                        1 => Some(vec![
+                            "tcp 5432 from office".to_string(),
+                            "icmp from any".to_string(),
+                        ]),
+                        _ => Some(Vec::new()),
+                    },
+                })
+                .collect())),
         };
     let named = |name: &str| name.to_string();
     let placed = Placed {

@@ -4,7 +4,7 @@ use ninelives_reader::resources::{Listed, Observed, Resource, observed};
 use ninelives_reader::vms;
 use ninelives_reader::volumes::Volumes;
 
-use super::{Disk, Placed, Record, Run, Runs, Seen, Wants};
+use super::{Disk, Placed, Record, Rules, Run, Runs, Seen, Wants};
 use crate::follow::clean;
 
 /// Where they are. The records are folded with the volumes'.
@@ -31,12 +31,17 @@ pub(crate) fn placed(found: &Volumes) -> Placed {
 pub(crate) fn runs(found: &Listed) -> Runs {
     let vms = found.resources.iter();
     Runs {
-        vms: vms.map(|(name, r)| (name.clone(), run(r))).collect(),
+        vms: vms
+            .map(|(name, r)| {
+                let rules = found.rules.get(name).map(Vec::as_slice);
+                (name.clone(), run(r, rules))
+            })
+            .collect(),
         unnamed: found.unnamed,
     }
 }
 
-pub(crate) fn run(found: &Resource) -> Run {
+pub(crate) fn run(found: &Resource, rules: Option<&[u8]>) -> Run {
     Run {
         at: found.at,
         wants: vms::wanted(&found.desired)
@@ -46,6 +51,18 @@ pub(crate) fn run(found: &Resource) -> Run {
             .observed
             .as_deref()
             .map(|entry| observed(entry).map(seen).map_err(|why| clean(&why))),
+        rules: rules.map(|entry| match vms::rules(entry) {
+            Ok(cards) => Ok(cards.into_iter().map(card).collect()),
+            Err(why) => Err(clean(&why)),
+        }),
+    }
+}
+
+fn card(found: vms::CardRules) -> Rules {
+    let clean = |rules: Vec<String>| rules.iter().map(|r| clean(r)).collect();
+    Rules {
+        mac: found.mac,
+        allow: found.allow.map(clean),
     }
 }
 
@@ -95,7 +112,12 @@ mod tests {
     #[test]
     fn a_vm_is_what_its_controller_wants_and_its_driver_says() {
         let entry = drivers::observed(&drivers::vm_status("running"), 5, 1, "h1");
-        let run = run(&resource(&drivers::vm_entry("on"), Some(entry)));
+        let rules = br#"{"format":1,"nics":[{"mac":"02:4e:00:00:00:01","vlan":7,
+            "allow":["tcp 1 from a\u001b"]},{"mac":"02:4e:00:00:00:02","vlan":7}]}"#;
+        let run = run(&resource(&drivers::vm_entry("on"), Some(entry)), Some(rules));
+        let rules = run.rules.clone().unwrap().unwrap();
+        assert_eq!(rules[0].allow, Some(vec!["tcp 1 from a\u{fffd}".to_string()]));
+        assert_eq!(rules[1].allow, None);
         let wants = run.wants().unwrap();
         assert!(wants.on);
         assert_eq!((wants.vcpus, wants.memory_mib), (2, 256));
@@ -109,7 +131,7 @@ mod tests {
 
         let guest = r#"{"state":"stopped","here":false,"by":"guest","paused":"r\u001boom"}"#;
         let entry = drivers::observed(guest, 5, 1, "h1");
-        let run = super::run(&resource(&drivers::vm_entry("off"), Some(entry)));
+        let run = super::run(&resource(&drivers::vm_entry("off"), Some(entry)), None);
         let seen = run.seen().unwrap();
         assert!(seen.by_guest);
         assert_eq!(seen.paused.as_deref(), Some("r\u{fffd}oom"));
@@ -117,7 +139,9 @@ mod tests {
 
     #[test]
     fn an_entry_that_does_not_decode_says_why() {
-        let run = run(&resource(br#"{"format":2}"#, Some(b"{}".to_vec())));
+        let entry = resource(br#"{"format":2}"#, Some(b"{}".to_vec()));
+        let run = run(&entry, Some(b"{}"));
+        assert!(run.rules.clone().unwrap().unwrap_err().contains("format 1"));
         assert!(run.wants.unwrap_err().contains("format 1"));
         assert!(run.seen.unwrap().unwrap_err().contains("format 1"));
     }

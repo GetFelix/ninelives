@@ -190,9 +190,10 @@ label = "Issue #8"
 
 [[questions]]
 title = "Who may reach a VM?"
+decided = true
 answer = "Rules for each VM as data that a small program in the kernel reads, so nothing changes the packet filter after boot."
 link = "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0023-vm-firewall-rules.md"
-label = "Decision 0023, proposed"
+label = "Decision 0023"
 
 [[questions]]
 title = "Linux or our own kernel?"

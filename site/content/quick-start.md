@@ -1,5 +1,5 @@
 +++
-title = "Try it on your Mac"
+title = "Try it on your computer"
 description = "Start a small NineLives cluster in VMs, run a program on it, and turn off the machine it runs on."
 template = "page.html"
 
@@ -7,9 +7,9 @@ template = "page.html"
 kicker = "Quick start"
 +++
 
-You get five VMs that boot the same images a real machine does, and Mission Control to watch them with. Nothing is installed on your Mac but qemu, and one command deletes it all again. Allow about 15 minutes, most of it downloading.
+You get five VMs that boot the same images a real machine does, and Mission Control to watch them with. Nothing is installed on your computer but qemu, and one command deletes it all again. Allow about 15 minutes, most of it downloading.
 
-You need a Mac with **Apple silicon**, **16 GB** of memory, 10 GB of free disk and [Homebrew](https://brew.sh). On macOS 26 or later nothing asks for your password. Before that, step 2 asks once, to make the VMs' network.
+You need a Mac with **Apple silicon**, **16 GB** of memory, 10 GB of free disk and [Homebrew](https://brew.sh). On macOS 26 or later nothing asks for your password. Before that, step 2 asks once, to make the VMs' network. On a Windows PC, [start here](#on-windows).
 
 ## 1. Get the tools
 
@@ -72,8 +72,39 @@ tools/cluster.sh reset    # delete the cluster
 rm -r ~/.ninelives-dev    # and everything it downloaded
 ```
 
+## On Windows
+
+> Not tested on Windows yet. The same steps have run on Ubuntu.
+
+You need **Windows 11** on an Intel or AMD PC with 16 GB of memory. In PowerShell as administrator, install Ubuntu and give it enough memory. If you have a `.wslconfig` already, set `memory=12GB` in it yourself instead of the first line.
+
+```powershell
+"[wsl2]`nmemory=12GB" | Set-Content "$env:USERPROFILE\.wslconfig"
+wsl --install -d Ubuntu-24.04
+wsl --shutdown
+```
+
+Open Ubuntu and run this in place of step 1, then close the window and open it again:
+
+```sh
+sudo apt update && sudo apt install -y qemu-system-x86 ovmf git curl python3
+sudo usermod -aG kvm $USER
+git clone --depth 1 --branch v0.1.0-preview.1 https://github.com/GetFelix/ninelives
+curl -LO https://github.com/GetFelix/ninelives/releases/download/v0.1.0-preview.1/mission-control-v0.1.0-preview.1-amd64.deb
+sudo apt install -y ./mission-control-*.deb
+```
+
+Each time Ubuntu starts, make the VMs' network. Then go on from step 2, and keep the window open while the cluster runs.
+
+```sh
+cd ~/ninelives
+sudo ip tuntap add dev nldev0 mode tap user $USER
+sudo ip addr add 10.77.0.1/24 dev nldev0
+sudo ip link set nldev0 up
+```
+
 ## If it doesn't work, or you want to know more
 
-- [A cluster on your Mac](https://github.com/GetFelix/ninelives/blob/main/docs/guides/cluster-on-a-mac.md) says what runs where, what each step does, and what to do about the errors you might see.
-- It is for trying things out. The keys are throwaway ones, there is one copy of the log, and only your Mac can reach the machines.
+- [A cluster on your own computer](https://github.com/GetFelix/ninelives/blob/main/docs/guides/cluster-in-vms.md) says what runs where, what each step does, and what to do about the errors you might see.
+- It is for trying things out. The keys are throwaway ones, there is one copy of the log, and only your computer can reach the machines.
 - Something odd? Say so in [Discussions](https://github.com/GetFelix/ninelives/discussions).

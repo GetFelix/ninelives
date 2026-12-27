@@ -250,6 +250,8 @@ fn sealing_on_two_loop_disks_keeps_what_was_written_and_refuses_a_change() {
          blockdev --flushbufs \"$dev\"
          if dd if=\"$dev\" bs=4096 skip=$((1024 + 3)) count=1 status=none > /dev/null 2>&1; \
            then echo read; else echo refused; fi
+         # Refused by the checksums, as the kernel says.
+         if dmesg 2>/dev/null | grep -q 'integrity.*Checksum failed'; then echo checksum; fi
          if dd if=\"$dev\" bs=4096 skip=$((1024 + 4)) count=1 status=none > /dev/null; \
            then echo next; fi
          # What the kernel said of it, for a failure's message.
@@ -258,7 +260,7 @@ fn sealing_on_two_loop_disks_keeps_what_was_written_and_refuses_a_change() {
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(out.status.success(), "{out:?}");
-    let stdout = format!("{stdout}\n-- stderr --\n{stderr}");
+    let stdout = format!("{}\n-- stderr --\n{stderr}", stdout.trim_end());
     let lines: Vec<&str> = stdout
         .lines()
         .take_while(|l| *l != "-- stderr --")
@@ -270,5 +272,9 @@ fn sealing_on_two_loop_disks_keeps_what_was_written_and_refuses_a_change() {
     assert_eq!(lines[0], lines[1], "opened again as made: {stdout}");
     // The checksums and the bitmap fit behind it: nothing of the disk is lost.
     assert!(lines[0].ends_with(" 67108864"), "{stdout}");
-    assert_eq!(&lines[2..], ["same", "refused", "next"], "{stdout}");
+    assert_eq!(
+        &lines[2..],
+        ["same", "refused", "checksum", "next"],
+        "{stdout}"
+    );
 }

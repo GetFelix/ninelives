@@ -754,6 +754,17 @@ def check_volumes_template(name: str, data: bytes, fs_uuid: str) -> list[str]:
     return out
 
 
+def check_seal_switch(entries, seal: bool) -> list[str]:
+    """The file that asks PID 1 to seal the volumes partition (0037) is there,
+    as the build writes it, exactly when the profile says seal."""
+    found = [e for e in entries if e.path == ic.SEAL_SWITCH]
+    if not seal:
+        return [f"volumes: {e.path} in an image whose profile does not seal" for e in found]
+    if [(e.kind, e.mode) for e in found] != [("file", 0o444)] or found[0].content() != ic.SEAL_TEXT:
+        return [f"volumes: {ic.SEAL_SWITCH} is not the build's file for a profile that seals"]
+    return []
+
+
 def check_volumes_templates(entries, volumes: bool, fs_uuid: str) -> list[str]:
     """A profile with volumes has exactly the 14 templates; any other none."""
     found = {e.path: e for e in entries if posixpath.dirname(e.path) == ic.VOLUMES_DIR}
@@ -971,6 +982,7 @@ def main() -> int:
         errors += check_secrets(entries, public_keys, origins)
         errors += check_modules(entries) + check_chrony(entries)
         errors += check_volumes_templates(entries, profile["volumes"], asm.derived_uuid(target["disk_seed"], arch, "volumes"))
+        errors += check_seal_switch(entries, profile["seal"])
         initdir = d / "init"
         initdir.mkdir()
         errors += check_init_config(entries, initdir, variant=args.variant)

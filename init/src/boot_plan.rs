@@ -8,7 +8,7 @@ use crate::data;
 use crate::devices;
 use crate::iocost;
 use crate::lan;
-use crate::machine::{Failure, REQUEST_STEP, emergency_record};
+use crate::machine::{Failure, REQUEST_STEP, RESTART_STEP, emergency_record};
 use crate::mounts::{self, Mount};
 use crate::ptp;
 use crate::record::{MachineState, Record};
@@ -94,6 +94,10 @@ pub(crate) trait BootOps {
     /// Opens the request FIFO step 5 made (`runtime::REQUEST`) and keeps
     /// it for the loop.
     fn open_request(&mut self) -> Result<(), i32>;
+    /// Opens the restart FIFO of `family` that step 5 made at `path`,
+    /// beneath `/run` (`runtime::restart_fifos`), and keeps it for the
+    /// loop.
+    fn open_restart(&mut self, family: &'static str, path: &str) -> Result<(), i32>;
     /// Step 9 for one service: forks its launcher, which moves into
     /// `<service>/launcher` and drops to the service's ids, and waits for
     /// its first message. The failure is the launcher's own step, or why
@@ -552,6 +556,23 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
             error: result.err(),
             ..Record::new(MachineState::Booting)
         });
+    }
+    // Step 8, the restart FIFOs, opened as the request FIFO is. One that
+    // fails is recorded and boot goes on: its service is restarted only at
+    // its next exit or reboot, and runs on with what it read at start.
+    if emergency.is_none()
+        && let Some(c) = config
+    {
+        for (family, _, path) in runtime::restart_fifos(c) {
+            let result = ops.open_restart(family, &path);
+            ops.record(&Record {
+                service: Some(family),
+                step: Some(RESTART_STEP),
+                result: result.is_ok().then_some("watching"),
+                error: result.err(),
+                ..Record::new(MachineState::Booting)
+            });
+        }
     }
     // Step 9, one launcher per service, whatever the role, as with the
     // groups: on a first boot the role is not known yet. A launcher that

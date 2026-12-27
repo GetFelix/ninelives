@@ -176,3 +176,105 @@ fn a_failed_nll0_leaves_the_nic_as_it_was() {
     assert_eq!(stdout.trim(), "0", "{stdout}");
     assert!(stderr.contains("lan bridge: make: errno 17"), "{stderr}");
 }
+
+/// Runs `script` with sh as root, with two loop devices over files in a new
+/// directory: `$2`, 64 MiB, stands in for the volumes partition and `$3`,
+/// 2 MiB, for the one behind it (their names in `/dev`); `$4` is where the
+/// key file goes. `$1` is the init binary. The mappings and the loops are
+/// removed whatever the script does.
+#[cfg(all(feature = "test-image", target_os = "linux"))]
+fn with_two_disks(script: &str) -> std::process::Output {
+    let dir = std::env::temp_dir().join(format!("nl-seal-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = dir.to_str().unwrap().to_owned();
+    let script = format!(
+        "truncate -s 64M \"$2/volumes\" && truncate -s 2M \"$2/sums\" && \
+         v=$(losetup --find --show \"$2/volumes\") && s=$(losetup --find --show \"$2/sums\") && \
+         trap '\"$init\" probe unseal 2>/dev/null || true; losetup -d \"$v\" \"$s\"' EXIT && \
+         init=$1 && set -- \"$1\" \"${{v#/dev/}}\" \"${{s#/dev/}}\" \"$2/keys\"\n{script}"
+    );
+    let out = Command::new("sudo")
+        .args(["-n", "sh", "-euc", &script, "sh", INIT, &dir])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let _ = Command::new("sudo")
+        .args(["-n", "rm", "-rf", &dir])
+        .status();
+    out
+}
+
+/// The device-mapper part of sealing the volumes partition (0037) on a real
+/// kernel: the first call makes the key and formats the checksums, what is
+/// written through the encryption reads back after the mappings are made
+/// again from the key, the disk under them holds none of it in the clear,
+/// and a byte changed on that disk is refused, not read.
+#[cfg(all(feature = "test-image", target_os = "linux"))]
+#[test]
+fn sealing_on_two_loop_disks_keeps_what_was_written_and_refuses_a_change() {
+    if !root_available() {
+        return;
+    }
+    // CI loads dm_crypt and dm_integrity; a kernel without the device
+    // mapper skips, unless the root tests must run.
+    if !std::path::Path::new("/dev/mapper/control").exists() {
+        assert!(
+            std::env::var_os("NL_INIT_ROOT_TESTS").is_none(),
+            "NL_INIT_ROOT_TESTS is set but there is no device mapper"
+        );
+        eprintln!("skipped: needs the device mapper");
+        return;
+    }
+    // Each step on its own: `sh -e` stops at the first that fails. No
+    // O_DIRECT: the runner's dd (uutils) refuses it for reads with EINVAL, so
+    // each read comes after the device's cache is dropped instead.
+    // The wait is for the checksums of the whole disk: a change to a block
+    // that has none yet would only be given one.
+    let out = with_two_disks(
+        "first=$(\"$1\" probe seal \"$2\" \"$3\" \"$4\"); echo \"$first\"
+         dev=$(echo \"$first\" | cut -d' ' -f4)
+         yes ninelives-sealed-volume | head -c 1048576 > \"$4.plain\"
+         dd if=\"$4.plain\" of=\"$dev\" bs=1M seek=4 conv=fsync status=none
+         sleep 3
+         \"$1\" probe unseal
+         blockdev --flushbufs \"/dev/$2\"
+         if grep -q ninelives-sealed-volume \"/dev/$2\"; then echo clear; fi
+         again=$(\"$1\" probe seal \"$2\" \"$3\" \"$4\"); echo \"$again\"
+         dev=$(echo \"$again\" | cut -d' ' -f4)
+         blockdev --flushbufs \"$dev\"
+         if dd if=\"$dev\" bs=1M skip=4 count=1 status=none | cmp -s - \"$4.plain\"; then echo same; fi
+         \"$1\" probe unseal
+         printf X | dd of=\"/dev/$2\" bs=1 seek=$((4 * 1048576 + 3 * 4096 + 100)) conv=notrunc,fsync status=none
+         blockdev --flushbufs \"/dev/$2\"
+         dev=$(\"$1\" probe seal \"$2\" \"$3\" \"$4\" | cut -d' ' -f4)
+         blockdev --flushbufs \"$dev\"
+         if dd if=\"$dev\" bs=4096 skip=$((1024 + 3)) count=1 status=none > /dev/null 2>&1; \
+           then echo read; else echo refused; fi
+         # Refused by the checksums, as the kernel says.
+         if dmesg 2>/dev/null | grep -q 'integrity.*Checksum failed'; then echo checksum; fi
+         if dd if=\"$dev\" bs=4096 skip=$((1024 + 4)) count=1 status=none > /dev/null; \
+           then echo next; fi
+         # What the kernel said of it, for a failure's message.
+         dmesg 2>/dev/null | grep -iE 'device-mapper|integrity|crypt' | tail -40 >&2 || true",
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(out.status.success(), "{out:?}");
+    let stdout = format!("{}\n-- stderr --\n{stderr}", stdout.trim_end());
+    let lines: Vec<&str> = stdout
+        .lines()
+        .take_while(|l| *l != "-- stderr --")
+        .collect();
+    assert!(
+        lines[0].starts_with("init probe: sealed /dev/dm-"),
+        "{stdout}"
+    );
+    assert_eq!(lines[0], lines[1], "opened again as made: {stdout}");
+    // The checksums and the bitmap fit behind it: nothing of the disk is lost.
+    assert!(lines[0].ends_with(" 67108864"), "{stdout}");
+    assert_eq!(
+        &lines[2..],
+        ["same", "refused", "checksum", "next"],
+        "{stdout}"
+    );
+}

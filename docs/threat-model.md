@@ -324,7 +324,7 @@ revoked. "Not built" means NineLives has no code for it yet.
 | Refresh token | Every machine | 30 days, single use | A chain of fresh node tokens. Using it once revokes the chain when the genuine holder refreshes next, so theft is detected rather than silent, except within the 30 s reuse window | Every refresh replaces it | Ends with the principal's revocation |
 | Broker node credential (`felix-controlplane` audience) | Core and storage | 900 s, refreshed by the broker | The cluster's catalog, nodes and placement: reconnaissance, not writes | Broker's own refresh loop | As above |
 | Broker TLS certificate and key | Core and storage | At most 24 h, renewed at half its life (S19) | Speaking as that broker to peers and clients | Files re-read every 30 s | Felix documents no revocation list, so only expiry ends one. Short lifetimes are the only revocation (S19). |
-| Client certificate and key (felixd and every service client) | Every machine | At most 24 h, renewed at half its life (S19) | Presenting that machine's tokens on a client port, where the broker binds the token's subject to the certificate. The join issues felixd's and the image points felixd at it. | felixd re-reads them for each connection. Felix 0.8.1 brokers read their control-plane client certificate only at start ([felix#2837](https://github.com/GetFelix/felix/issues/2837)), and nothing restarts them | Expiry only |
+| Client certificate and key (felixd and every service client) | Every machine | At most 24 h, renewed at half its life (S19) | Presenting that machine's tokens on a client port, where the broker binds the token's subject to the certificate. The join issues felixd's and the image points felixd at it. | felixd re-reads them for each connection. Felix 0.8.1 brokers read their control-plane client certificate only at start ([felix#2837](https://github.com/GetFelix/felix/issues/2837)), so `renew-broker` asks the init to restart the broker after each renewal ([renewal helper](components/renew.md#the-services-restart)) | Expiry only |
 | Raft TLS certificate and key | Core | At most 24 h, renewed at half its life (S19) | Speaking as that one member: the certificate names it, and Felix refuses a message that speaks for another ([felix#2802](https://github.com/GetFelix/felix/issues/2802)). Broker replication certificates are bound to node ids the same way. | Files re-read every 30 s ([felix#2815](https://github.com/GetFelix/felix/issues/2815)) | Expiry, after renewal is refused (S25). Felix can also refuse one certificate (`FELIX_RAFT_TLS_REVOKED`), which the image does not set |
 | Raft peer token | Nobody: the image sets none, and members authenticate by certificate | n/a | n/a | n/a | n/a |
 | Tenant signing keys | The Raft store on every core machine | Until rotated | Any token for that tenant | Stage, activate, retire through the control plane ([Felix](https://github.com/GetFelix/felix/blob/v0.8.1/docs/auth.md#rotating-signing-keys)) | A retired key keeps verifying on a broker for about 10 minutes, and for up to 24 hours on a broker that cannot reach the control plane |
@@ -347,8 +347,8 @@ the machine when half its life has passed by presenting the current
 certificate to the cluster's CA, and Felix picks up the renewed listener files
 within 30 seconds without a restart. The exception is the broker's
 control-plane client certificate, which needs a broker restart
-([felix#2837](https://github.com/GetFelix/felix/issues/2837)); the image does
-not do that yet. Renewal alone would let a key thief renew forever,
+([felix#2837](https://github.com/GetFelix/felix/issues/2837)), which the
+broker's renewal helper asks the init for after each renewal. Renewal alone would let a key thief renew forever,
 so the CA checks cluster membership on every renewal and refuses a revoked
 principal or a machine that is no longer a member. The join issues the first certificate (S20). Where the CA keys live
 and what does the issuing is not decided
@@ -647,7 +647,7 @@ Upstream, where only Felix or felixd can fix it:
 - No storage quotas per tenant (T58): [felix#2804](https://github.com/GetFelix/felix/issues/2804).
 - Admission can delete streams (T33): Felix has `stream.create` since 0.8.0 ([felix#2805](https://github.com/GetFelix/felix/issues/2805)), and felixd 0.2.0-preview.6 does not grant it yet.
 - A compromised broker can replay a client's certificate chain and token on forwarded publish and cache operations until either expires, since a forward carries no proof that the client holds the key (T73): [felix#2818](https://github.com/GetFelix/felix/issues/2818).
-- A broker reads its control-plane client certificate only at start, so a renewed one needs a restart (S19): [felix#2837](https://github.com/GetFelix/felix/issues/2837).
+- A broker reads its control-plane client certificate only at start, so a renewed one needs a restart (S19), which the init makes on the renewal helper's request and which drops the broker's connections for a moment: [felix#2837](https://github.com/GetFelix/felix/issues/2837).
 - Felix's audit log ([felix#2806](https://github.com/GetFelix/felix/issues/2806), since 0.8.0) covers control-plane changes and refusals, not publishes or trims, so an attacker's writes still look like the node's they came from. Nothing on the machines ships it elsewhere.
 
 ## Accepted

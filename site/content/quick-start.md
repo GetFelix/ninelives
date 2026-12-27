@@ -15,7 +15,7 @@ You need a Mac with **Apple silicon**, **16 GB** of memory, 10 GB of free disk a
 
 ```sh
 brew install qemu
-git clone --depth 1 --branch v0.1.0-preview.1 https://github.com/GetFelix/ninelives
+git clone -b v0.1.0-preview.1 https://github.com/GetFelix/ninelives
 cd ninelives
 ```
 
@@ -93,7 +93,8 @@ Within seconds another machine holds the program, and the orders go on. Each of 
 Every order is still in the log, so you can run them all again under a stricter limit and see which decisions change. Nothing in the cluster does.
 
 ```sh
-tools/cluster.sh fx what-if /proc/order-check --set first-order-over=50 --output decision
+tools/cluster.sh fx what-if /proc/order-check \
+  --set first-order-over=50 --output decision
 ```
 
 ```
@@ -102,7 +103,7 @@ inputs 0 below 58: 55 inputs, 42 with a changed decision; 42 changed
 input 2 output 0, decision A-412982306: changed
   decision: approved -> held
   rule: none -> Large first order
-  why: It met no rule. -> This card has no approved order yet, and $84.50 is over $50.00, the most for a first one.
+  ...
 ```
 
 ## 7. Clean up
@@ -130,7 +131,7 @@ Open Ubuntu and run this in place of step 1, then close the window and open it a
 ```sh
 sudo apt update && sudo apt install -y qemu-system-x86 ovmf git curl python3
 sudo usermod -aG kvm $USER
-git clone --depth 1 --branch v0.1.0-preview.1 https://github.com/GetFelix/ninelives
+git clone -b v0.1.0-preview.1 https://github.com/GetFelix/ninelives
 curl -LO https://github.com/GetFelix/ninelives/releases/download/v0.1.0-preview.1/mission-control-v0.1.0-preview.1-amd64.deb
 sudo apt install -y ./mission-control-*.deb
 ```

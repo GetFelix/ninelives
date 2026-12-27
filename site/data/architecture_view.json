@@ -1,0 +1,3919 @@
+{
+ "decisions": [
+  {
+   "n": "0001",
+   "title": "The kernel is stock Linux",
+   "status": "Accepted",
+   "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0001-linux-kernel.md",
+   "parts": [
+    "machine"
+   ]
+  },
+  {
+   "n": "0002",
+   "title": "PID 1 is our own init, written in Rust",
+   "status": "Accepted",
+   "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0002-our-own-init.md",
+   "parts": [
+    "machine"
+   ]
+  },
+  {
+   "n": "0003",
+   "title": "Images are built with mkosi, in CI",
+   "status": "Accepted",
+   "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0003-mkosi-image-build.md",
+   "parts": [
+    "machine"
+   ]
+  },
+  {
+   "n": "0004",
+   "title": "Felix and felixd ship from pinned, verified releases, not a submodule",
+   "status": "Accepted",
+   "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0004-components-from-pinned-releases.md",
+   "parts": [
+    "machine"
+   ]
+  },
+  {
+   "n": "0005",
+   "title": "System code is Rust, and unsafe lives in one place",
+   "status": "Accepted",
+   "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0005-rust-and-unsafe.md",
+   "parts": [
+    "machine"
+   ]
+  },
+  {
+   "n": "0006",
+   "title": "The root is built from a minimal, pinned Debian 13",
+   "status": "Accepted",
+   "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0006-debian-base.md",
+   "parts": [
+    "machine"
+   ]
+  },
+  {
+   "n": "0007",
+   "title": "The kernel is built from upstream source with our own config",
+   "status": "Accepted",
+   "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0007-kernel-from-upstream-source.md",
+   "parts": [
+    "machine"
+   ]
+  },
+  {
+   "n": "0008",
+   "title": "CA keys live offline and on issuer machines; machines renew their own certificates",
+   "status": "Accepted",
+   "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0008-ca-keys-and-machine-certificates.md",
+   "parts": [
+    "join"
+   ]
+  },
+  {
+   "n": "0009",
+   "title": "Node tokens come from Felix's token exchange, with the issuer as identity provider",
+   "status": "Accepted",
+   "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0009-node-tokens-from-felix-exchange.md",
+   "parts": [
+    "log",
+    "join"
+   ]
+  },
+  {
+   "n": "0010",
+   "title": "felixd runs as an agent on hosts NineLives does not boot",
+   "status": "Proposed",
+   "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0010-felixd-agent-on-foreign-hosts.md",
+   "parts": [
+    "join"
+   ]
+  },
+  {
+   "n": "0011",
+   "title": "fx is a client run with the user's own credentials",
+   "status": "Proposed",
+   "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0011-fx-is-a-client.md",
+   "parts": [
+    "people"
+   ]
+  },
+  {
+   "n": "0012",
+   "title": "Mission control is a Dioxus client in tools/mission-control",
+   "status": "Accepted",
+   "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0012-mission-control-is-a-dioxus-client.md",
+   "parts": [
+    "people"
+   ]
+  },
+  {
+   "n": "0013",
+   "title": "Every actuation carries a fencing token its target checks",
+   "status": "Accepted",
+   "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0013-actuation-contract.md",
+   "parts": [
+    "plugins"
+   ]
+  },
+  {
+   "n": "0014",
+   "title": "Mission control manages machines through recorded requests",
+   "status": "Accepted",
+   "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0014-mission-control-manages-machines.md",
+   "parts": [
+    "people"
+   ]
+  },
+  {
+   "n": "0015",
+   "title": "Everything beyond running workloads is a plugin a deployment chooses",
+   "status": "Accepted",
+   "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0015-plugins.md",
+   "parts": [
+    "plugins"
+   ]
+  },
+  {
+   "n": "0016",
+   "title": "Mission control for teams: Felix's roles, tenants and sign-in, no server of its own",
+   "status": "Accepted",
+   "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0016-mission-control-for-teams.md",
+   "parts": [
+    "people"
+   ]
+  },
+  {
+   "n": "0017",
+   "title": "A service starts jailed children from a pool of uids its launcher holds",
+   "status": "Accepted",
+   "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0017-jailed-child-pools.md",
+   "parts": [
+    "vms"
+   ]
+  },
+  {
+   "n": "0018",
+   "title": "Whether core machines run user workloads is cluster policy, and production defaults to no",
+   "status": "Accepted",
+   "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0018-workloads-on-core-machines.md",
+   "parts": [
+    "deciders",
+    "machine"
+   ]
+  },
+  {
+   "n": "0019",
+   "title": "System programs run in a namespace only core machines are nodes of",
+   "status": "Accepted",
+   "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0019-system-programs-namespace.md",
+   "parts": [
+    "log",
+    "deciders"
+   ]
+  },
+  {
+   "n": "0020",
+   "title": "Mission control reads a cluster from its desktop and mobile builds only, for now",
+   "status": "Accepted",
+   "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0020-browser-read-path.md",
+   "parts": [
+    "people"
+   ]
+  },
+  {
+   "n": "0021",
+   "title": "A VM's disks are files on the data partition, made with no capability",
+   "status": "Accepted",
+   "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0021-vm-disks-are-files.md",
+   "parts": [
+    "storage"
+   ]
+  },
+  {
+   "n": "0022",
+   "title": "A VM's disk can live on two machines, written by a service of our own",
+   "status": "Accepted",
+   "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0022-vm-disks-on-two-machines.md",
+   "parts": [
+    "storage"
+   ]
+  },
+  {
+   "n": "0023",
+   "title": "Per-VM firewall rules as data, not as packet filter writes",
+   "status": "Accepted",
+   "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0023-vm-firewall-rules.md",
+   "parts": [
+    "networks"
+   ]
+  },
+  {
+   "n": "0024",
+   "title": "The workload library is signed data that the cluster keeps",
+   "status": "Accepted",
+   "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0024-workload-library.md",
+   "parts": [
+    "apps"
+   ]
+  },
+  {
+   "n": "0025",
+   "title": "An app is a directory of programs, not a new kind of thing",
+   "status": "Accepted",
+   "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0025-apps-are-directories.md",
+   "parts": [
+    "names",
+    "apps"
+   ]
+  },
+  {
+   "n": "0026",
+   "title": "What a program may touch is the list of names in its spec",
+   "status": "Accepted",
+   "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0026-a-program-sees-its-names.md",
+   "parts": [
+    "names",
+    "programs"
+   ]
+  },
+  {
+   "n": "0027",
+   "title": "A question between programs is a record before anything acts on it",
+   "status": "Accepted",
+   "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0027-questions-are-records-first.md",
+   "parts": [
+    "programs",
+    "apps"
+   ]
+  },
+  {
+   "n": "0028",
+   "title": "Small VMs run existing software before felixd's native tier does",
+   "status": "Accepted",
+   "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0028-small-vms-before-the-native-tier.md",
+   "parts": [
+    "vms"
+   ]
+  },
+  {
+   "n": "0029",
+   "title": "The storage peer link has a certificate kind and a root of its own",
+   "status": "Accepted",
+   "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0029-storage-peer-certificates.md",
+   "parts": [
+    "storage",
+    "join"
+   ]
+  },
+  {
+   "n": "0030",
+   "title": "Web software in a VM is passed through after sign-in, and its requests are not recorded",
+   "status": "Accepted",
+   "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0030-web-software-in-a-vm.md",
+   "parts": [
+    "apps"
+   ]
+  },
+  {
+   "n": "0031",
+   "title": "Requests about machines go through the same intake as every other request",
+   "status": "Accepted",
+   "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0031-one-intake.md",
+   "parts": [
+    "deciders"
+   ]
+  },
+  {
+   "n": "0032",
+   "title": "Volumes and networks are things of their own, and a VM's description says which it uses",
+   "status": "Accepted",
+   "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0032-volumes-and-networks-stand-alone.md",
+   "parts": [
+    "storage",
+    "networks"
+   ]
+  },
+  {
+   "n": "0033",
+   "title": "VM volumes are on an XFS partition of their own, so a snapshot is instant",
+   "status": "Accepted",
+   "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0033-vm-volumes-on-xfs.md",
+   "parts": [
+    "storage"
+   ]
+  },
+  {
+   "n": "0034",
+   "title": "Credentials are sealed to the core machines, which give each one only where it is used",
+   "status": "Accepted",
+   "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0034-credentials-are-sealed-to-the-core-machines.md",
+   "parts": [
+    "storage"
+   ]
+  },
+  {
+   "n": "0035",
+   "title": "A copy made for a try is promised no room, and is the first to go",
+   "status": "Accepted",
+   "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0035-a-copy-is-promised-no-room.md",
+   "parts": [
+    "storage"
+   ]
+  },
+  {
+   "n": "0036",
+   "title": "One admission decides for every namespace",
+   "status": "Accepted",
+   "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0036-one-admission-for-every-namespace.md",
+   "parts": [
+    "deciders"
+   ]
+  },
+  {
+   "n": "0037",
+   "title": "Disks are encrypted from the first boot, with checksums under the encryption, and the key is sealed to the machine's TPM",
+   "status": "Accepted",
+   "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0037-encryption-at-rest.md",
+   "parts": [
+    "storage",
+    "machine"
+   ]
+  }
+ ],
+ "things": {
+  "mission-control": {
+   "id": "mission-control",
+   "name": "Mission Control",
+   "part": "people",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "Mission Control\u2019s desktop app follows a live cluster.",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "scripts/mission_control_live.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/mission_control_live.py"
+    },
+    {
+     "name": "tools/mission-control",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/tools/mission-control"
+    }
+   ]
+  },
+  "fx": {
+   "id": "fx",
+   "name": "fx",
+   "part": "people",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "scripts/mission_control_live.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/mission_control_live.py"
+    },
+    {
+     "name": "tools/fx",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/tools/fx"
+    }
+   ]
+  },
+  "browser-sample": {
+   "id": "browser-sample",
+   "name": "In a browser",
+   "part": "people",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-24",
+   "when": "24 December 2026",
+   "see": [
+    {
+     "name": "scripts/mission_control_pages.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/mission_control_pages.py"
+    },
+    {
+     "name": "Decision 0020",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0020-browser-read-path.md"
+    }
+   ]
+  },
+  "iaas-requests": {
+   "id": "iaas-requests",
+   "name": "Requests for VMs and volumes",
+   "part": "people",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/vm_cluster_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/vm_cluster_test.py"
+    },
+    {
+     "name": "tools/fx/tests/cluster.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/tools/fx/tests/cluster.rs"
+    },
+    {
+     "name": "Decision 0032",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0032-volumes-and-networks-stand-alone.md"
+    }
+   ]
+  },
+  "grants": {
+   "id": "grants",
+   "name": "Rights",
+   "part": "people",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/vm_cluster_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/vm_cluster_test.py"
+    },
+    {
+     "name": "tools/fx/src/grants.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/tools/fx/src/grants.rs"
+    },
+    {
+     "name": "#690",
+     "url": "https://github.com/GetFelix/ninelives/issues/690"
+    }
+   ]
+  },
+  "felix-checks": {
+   "id": "felix-checks",
+   "name": "Felix checks every read and write",
+   "part": "people",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-08-07",
+   "when": "7 August 2026",
+   "see": [
+    {
+     "name": "felix: docs/auth.md",
+     "url": "https://github.com/GetFelix/felix/blob/main/docs/auth.md"
+    }
+   ]
+  },
+  "company-sign-in": {
+   "id": "company-sign-in",
+   "name": "Company sign-in",
+   "part": "people",
+   "is": "decided",
+   "label": "Decided, not built",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "docs/components/sign-in.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/components/sign-in.md"
+    }
+   ]
+  },
+  "operator-key": {
+   "id": "operator-key",
+   "name": "Key on the operator list",
+   "part": "people",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/formation_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/formation_test.py"
+    },
+    {
+     "name": "issuer/src/operators.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/issuer/src/operators.rs"
+    },
+    {
+     "name": "docs/components/sign-in.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/components/sign-in.md"
+    }
+   ]
+  },
+  "sign-in": {
+   "id": "sign-in",
+   "name": "A certificate for a person",
+   "part": "people",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "An operator gets a certificate with their own key, and fx trades it for a token.",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/formation_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/formation_test.py"
+    },
+    {
+     "name": "issuer/src/people.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/issuer/src/people.rs"
+    },
+    {
+     "name": "#338",
+     "url": "https://github.com/GetFelix/ninelives/issues/338"
+    }
+   ]
+  },
+  "people-tokens": {
+   "id": "people-tokens",
+   "name": "Felix trades it for a token",
+   "part": "people",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/formation_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/formation_test.py"
+    },
+    {
+     "name": "docs/components/sign-in.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/components/sign-in.md"
+    },
+    {
+     "name": "docs/components/felix-tokens.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/components/felix-tokens.md"
+    }
+   ]
+  },
+  "teams": {
+   "id": "teams",
+   "name": "Teams and tenants",
+   "part": "people",
+   "is": "decided",
+   "label": "Decided, not built",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "Decision 0016",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0016-mission-control-for-teams.md"
+    }
+   ]
+  },
+  "audit": {
+   "id": "audit",
+   "name": "Audit",
+   "part": "people",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "Mission Control shows who asked for what on a cluster, and saves it to a file.",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/mission_control_live.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/mission_control_live.py"
+    },
+    {
+     "name": "#667",
+     "url": "https://github.com/GetFelix/ninelives/issues/667"
+    },
+    {
+     "name": "#709",
+     "url": "https://github.com/GetFelix/ninelives/issues/709"
+    }
+   ]
+  },
+  "streams": {
+   "id": "streams",
+   "name": "Stream",
+   "part": "log",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-09-07",
+   "when": "7 September 2026",
+   "see": [
+    {
+     "name": "felix: docs/projections.md",
+     "url": "https://github.com/GetFelix/felix/blob/main/docs/projections.md"
+    }
+   ]
+  },
+  "caches": {
+   "id": "caches",
+   "name": "Cache",
+   "part": "log",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-09-15",
+   "when": "15 September 2026",
+   "see": [
+    {
+     "name": "felix: docs/cache-on-log.md",
+     "url": "https://github.com/GetFelix/felix/blob/main/docs/cache-on-log.md"
+    }
+   ]
+  },
+  "queues": {
+   "id": "queues",
+   "name": "Queue",
+   "part": "log",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-09-15",
+   "when": "15 September 2026",
+   "see": [
+    {
+     "name": "felix: docs/projections.md",
+     "url": "https://github.com/GetFelix/felix/blob/main/docs/projections.md"
+    }
+   ]
+  },
+  "three-copies": {
+   "id": "three-copies",
+   "name": "Three copies",
+   "part": "log",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-09-18",
+   "when": "18 September 2026",
+   "see": [
+    {
+     "name": "felix: docs/semantics.md",
+     "url": "https://github.com/GetFelix/felix/blob/main/docs/semantics.md"
+    },
+    {
+     "name": "scripts/smoke_cluster.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/smoke_cluster.py"
+    }
+   ]
+  },
+  "control-plane": {
+   "id": "control-plane",
+   "name": "Control plane",
+   "part": "log",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-09-18",
+   "when": "18 September 2026",
+   "see": [
+    {
+     "name": "felix: docs/control-plane.md",
+     "url": "https://github.com/GetFelix/felix/blob/main/docs/control-plane.md"
+    },
+    {
+     "name": "scripts/smoke_cluster.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/smoke_cluster.py"
+    }
+   ]
+  },
+  "core-brokers": {
+   "id": "core-brokers",
+   "name": "Core brokers",
+   "part": "log",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/formation_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/formation_test.py"
+    },
+    {
+     "name": "images/production/init.toml",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/images/production/init.toml"
+    }
+   ]
+  },
+  "storage-brokers": {
+   "id": "storage-brokers",
+   "name": "Storage brokers",
+   "part": "log",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/formation_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/formation_test.py"
+    },
+    {
+     "name": "images/production/init.toml",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/images/production/init.toml"
+    },
+    {
+     "name": "docs/components/formation.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/components/formation.md"
+    }
+   ]
+  },
+  "room-yours": {
+   "id": "room-yours",
+   "name": "Yours",
+   "part": "log",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-11-14",
+   "when": "14 November 2026",
+   "see": [
+    {
+     "name": "felixd: docs/design.md",
+     "url": "https://github.com/GetFelix/felixd/blob/main/docs/design.md"
+    }
+   ]
+  },
+  "room-system": {
+   "id": "room-system",
+   "name": "system",
+   "part": "log",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/vm_cluster_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/vm_cluster_test.py"
+    },
+    {
+     "name": "images/production/init.toml",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/images/production/init.toml"
+    },
+    {
+     "name": "Decision 0019",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0019-system-programs-namespace.md"
+    }
+   ]
+  },
+  "room-plugin": {
+   "id": "room-plugin",
+   "name": "plugin.*",
+   "part": "log",
+   "is": "decided",
+   "label": "Decided, not built",
+   "news": "",
+   "since": "2026-12-23",
+   "when": "23 December 2026",
+   "see": [
+    {
+     "name": "Decision 0019",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0019-system-programs-namespace.md"
+    },
+    {
+     "name": "Decision 0015",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0015-plugins.md"
+    }
+   ]
+  },
+  "name-proc": {
+   "id": "name-proc",
+   "name": "/proc",
+   "part": "names",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "scripts/mission_control_live.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/mission_control_live.py"
+    },
+    {
+     "name": "tools/fx/src/cat.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/tools/fx/src/cat.rs"
+    }
+   ]
+  },
+  "name-stream": {
+   "id": "name-stream",
+   "name": "/stream",
+   "part": "names",
+   "is": "built",
+   "label": "Built, not in use",
+   "news": "",
+   "since": "2026-12-13",
+   "when": "13 December 2026",
+   "see": [
+    {
+     "name": "tools/reader/src/path.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/tools/reader/src/path.rs"
+    }
+   ]
+  },
+  "name-sys": {
+   "id": "name-sys",
+   "name": "/sys",
+   "part": "names",
+   "is": "built",
+   "label": "Built, not in use",
+   "news": "",
+   "since": "2026-12-13",
+   "when": "13 December 2026",
+   "see": [
+    {
+     "name": "tools/reader/src/path.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/tools/reader/src/path.rs"
+    }
+   ]
+  },
+  "name-node": {
+   "id": "name-node",
+   "name": "/node",
+   "part": "names",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "scripts/mission_control_live.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/mission_control_live.py"
+    },
+    {
+     "name": "tools/reader/src/cluster.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/tools/reader/src/cluster.rs"
+    }
+   ]
+  },
+  "name-vm": {
+   "id": "name-vm",
+   "name": "/vm",
+   "part": "names",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/vm_cluster_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/vm_cluster_test.py"
+    },
+    {
+     "name": "tools/reader/src/resources.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/tools/reader/src/resources.rs"
+    }
+   ]
+  },
+  "name-vol": {
+   "id": "name-vol",
+   "name": "/vol",
+   "part": "names",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "tools/fx/tests/cluster.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/tools/fx/tests/cluster.rs"
+    },
+    {
+     "name": "tools/reader/src/resources.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/tools/reader/src/resources.rs"
+    }
+   ]
+  },
+  "name-app": {
+   "id": "name-app",
+   "name": "/app",
+   "part": "names",
+   "is": "built",
+   "label": "Built, not in use",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "tools/fx/src/computed/apps.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/tools/fx/src/computed/apps.rs"
+    },
+    {
+     "name": "tools/reader/src/apps.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/tools/reader/src/apps.rs"
+    }
+   ]
+  },
+  "name-lib": {
+   "id": "name-lib",
+   "name": "/lib",
+   "part": "names",
+   "is": "built",
+   "label": "Built, not in use",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "tools/fx/src/computed/library.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/tools/fx/src/computed/library.rs"
+    },
+    {
+     "name": "tools/reader/src/library.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/tools/reader/src/library.rs"
+    }
+   ]
+  },
+  "name-svc": {
+   "id": "name-svc",
+   "name": "/svc",
+   "part": "names",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "system/names",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/system/names"
+    },
+    {
+     "name": "scripts/mission_control_live.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/mission_control_live.py"
+    }
+   ]
+  },
+  "name-u": {
+   "id": "name-u",
+   "name": "/u",
+   "part": "names",
+   "is": "built",
+   "label": "Built, not in use",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "system/names",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/system/names"
+    },
+    {
+     "name": "tools/fx/src/bind.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/tools/fx/src/bind.rs"
+    }
+   ]
+  },
+  "name-net": {
+   "id": "name-net",
+   "name": "/net",
+   "part": "names",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/vm_cluster_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/vm_cluster_test.py"
+    },
+    {
+     "name": "tools/fx/src/computed/networks.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/tools/fx/src/computed/networks.rs"
+    },
+    {
+     "name": "Decision 0032",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0032-volumes-and-networks-stand-alone.md"
+    }
+   ]
+  },
+  "name-web": {
+   "id": "name-web",
+   "name": "/web",
+   "part": "names",
+   "is": "decided",
+   "label": "Decided, not built",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "docs/components/web-gateway.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/components/web-gateway.md"
+    },
+    {
+     "name": "#548",
+     "url": "https://github.com/GetFelix/ninelives/issues/548"
+    }
+   ]
+  },
+  "intake": {
+   "id": "intake",
+   "name": "Requests",
+   "part": "deciders",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-11-14",
+   "when": "14 November 2026",
+   "see": [
+    {
+     "name": "felixd: workloads/admission/README.md",
+     "url": "https://github.com/GetFelix/felixd/blob/main/workloads/admission/README.md"
+    },
+    {
+     "name": "scripts/mission_control_live.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/mission_control_live.py"
+    }
+   ]
+  },
+  "admission": {
+   "id": "admission",
+   "name": "Admission",
+   "part": "deciders",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-11-14",
+   "when": "14 November 2026",
+   "see": [
+    {
+     "name": "felixd: workloads/admission/README.md",
+     "url": "https://github.com/GetFelix/felixd/blob/main/workloads/admission/README.md"
+    },
+    {
+     "name": "scripts/mission_control_live.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/mission_control_live.py"
+    }
+   ]
+  },
+  "admit-programs": {
+   "id": "admit-programs",
+   "name": "Programs",
+   "part": "deciders",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-11-14",
+   "when": "14 November 2026",
+   "see": [
+    {
+     "name": "felixd: workloads/admission/README.md",
+     "url": "https://github.com/GetFelix/felixd/blob/main/workloads/admission/README.md"
+    },
+    {
+     "name": "scripts/mission_control_live.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/mission_control_live.py"
+    }
+   ]
+  },
+  "admit-vms": {
+   "id": "admit-vms",
+   "name": "VMs, volumes, networks",
+   "part": "deciders",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "NineLives\u2019 own admission decides about VMs, volumes and networks on a cluster.",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/vm_cluster_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/vm_cluster_test.py"
+    },
+    {
+     "name": "system/admission",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/system/admission"
+    },
+    {
+     "name": "Decision 0032",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0032-volumes-and-networks-stand-alone.md"
+    }
+   ]
+  },
+  "admit-machines": {
+   "id": "admit-machines",
+   "name": "Machines, apps",
+   "part": "deciders",
+   "is": "built",
+   "label": "Built, not in use",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "system/admission",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/system/admission"
+    },
+    {
+     "name": "docs/components/admission.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/components/admission.md"
+    },
+    {
+     "name": "Decision 0031",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0031-one-intake.md"
+    }
+   ]
+  },
+  "quotas": {
+   "id": "quotas",
+   "name": "Quotas",
+   "part": "deciders",
+   "is": "built",
+   "label": "Built, not in use",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "plugins/quota",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/plugins/quota"
+    },
+    {
+     "name": "tools/fx/src/quota.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/tools/fx/src/quota.rs"
+    },
+    {
+     "name": "#705",
+     "url": "https://github.com/GetFelix/ninelives/issues/705"
+    }
+   ]
+  },
+  "decisions": {
+   "id": "decisions",
+   "name": "Decisions",
+   "part": "deciders",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-11-14",
+   "when": "14 November 2026",
+   "see": [
+    {
+     "name": "felixd: docs/records.md",
+     "url": "https://github.com/GetFelix/felixd/blob/main/docs/records.md"
+    },
+    {
+     "name": "scripts/mission_control_live.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/mission_control_live.py"
+    }
+   ]
+  },
+  "scheduler": {
+   "id": "scheduler",
+   "name": "Scheduler",
+   "part": "deciders",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-11-14",
+   "when": "14 November 2026",
+   "see": [
+    {
+     "name": "felixd: workloads/scheduler/README.md",
+     "url": "https://github.com/GetFelix/felixd/blob/main/workloads/scheduler/README.md"
+    },
+    {
+     "name": "felixd: crates/felixd/tests/scheduler.rs",
+     "url": "https://github.com/GetFelix/felixd/blob/main/crates/felixd/tests/scheduler.rs"
+    }
+   ]
+  },
+  "placement": {
+   "id": "placement",
+   "name": "Placement",
+   "part": "deciders",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/vm_cluster_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/vm_cluster_test.py"
+    },
+    {
+     "name": "plugins/vm-placement",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/plugins/vm-placement"
+    },
+    {
+     "name": "system/controllers/vm-placement",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/system/controllers/vm-placement"
+    }
+   ]
+  },
+  "addresses": {
+   "id": "addresses",
+   "name": "Addresses",
+   "part": "deciders",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/vm_cluster_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/vm_cluster_test.py"
+    },
+    {
+     "name": "plugins/ipam",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/plugins/ipam"
+    },
+    {
+     "name": "system/controllers/ipam",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/system/controllers/ipam"
+    }
+   ]
+  },
+  "copies": {
+   "id": "copies",
+   "name": "Copies",
+   "part": "deciders",
+   "is": "built",
+   "label": "Built, not in use",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "plugins/volume-copies",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/plugins/volume-copies"
+    },
+    {
+     "name": "system/controllers/volume-copies",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/system/controllers/volume-copies"
+    },
+    {
+     "name": "Decision 0022",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0022-vm-disks-on-two-machines.md"
+    }
+   ]
+  },
+  "restart": {
+   "id": "restart",
+   "name": "Restart",
+   "part": "deciders",
+   "is": "built",
+   "label": "Built, not in use",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "plugins/vm-ha",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/plugins/vm-ha"
+    },
+    {
+     "name": "system/controllers/vm-ha",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/system/controllers/vm-ha"
+    },
+    {
+     "name": "docs/components/vm-ha.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/components/vm-ha.md"
+    }
+   ]
+  },
+  "backups": {
+   "id": "backups",
+   "name": "Backups",
+   "part": "deciders",
+   "is": "built",
+   "label": "Built, not in use",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "plugins/vm-backup/src/controller.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/plugins/vm-backup/src/controller.rs"
+    },
+    {
+     "name": "system/controllers/vm-backup",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/system/controllers/vm-backup"
+    },
+    {
+     "name": "docs/components/vm-backup.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/components/vm-backup.md"
+    }
+   ]
+  },
+  "apps-library": {
+   "id": "apps-library",
+   "name": "Apps and library",
+   "part": "deciders",
+   "is": "built",
+   "label": "Built, not in use",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "library/src/drive.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/library/src/drive.rs"
+    },
+    {
+     "name": "library/src/state.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/library/src/state.rs"
+    },
+    {
+     "name": "system/library",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/system/library"
+    }
+   ]
+  },
+  "figures": {
+   "id": "figures",
+   "name": "Figures and alerts",
+   "part": "deciders",
+   "is": "built",
+   "label": "Built, not in use",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "system/figures",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/system/figures"
+    },
+    {
+     "name": "system/figures-service",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/system/figures-service"
+    },
+    {
+     "name": "system/figures-workloads",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/system/figures-workloads"
+    }
+   ]
+  },
+  "core-only": {
+   "id": "core-only",
+   "name": "Only on core machines",
+   "part": "deciders",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/vm_cluster_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/vm_cluster_test.py"
+    },
+    {
+     "name": "images/production/init.toml",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/images/production/init.toml"
+    },
+    {
+     "name": "Decision 0019",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0019-system-programs-namespace.md"
+    }
+   ]
+  },
+  "program": {
+   "id": "program",
+   "name": "The program",
+   "part": "programs",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-11-14",
+   "when": "14 November 2026",
+   "see": [
+    {
+     "name": "felixd: docs/contract.md",
+     "url": "https://github.com/GetFelix/felixd/blob/main/docs/contract.md"
+    },
+    {
+     "name": "scripts/smoke_cluster.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/smoke_cluster.py"
+    }
+   ]
+  },
+  "one-holder": {
+   "id": "one-holder",
+   "name": "One holder",
+   "part": "programs",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-11-14",
+   "when": "14 November 2026",
+   "see": [
+    {
+     "name": "felixd: crates/felixd/tests/failover.rs",
+     "url": "https://github.com/GetFelix/felixd/blob/main/crates/felixd/tests/failover.rs"
+    },
+    {
+     "name": "scripts/smoke_cluster.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/smoke_cluster.py"
+    }
+   ]
+  },
+  "no-late-writes": {
+   "id": "no-late-writes",
+   "name": "No late writes",
+   "part": "programs",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-11-14",
+   "when": "14 November 2026",
+   "see": [
+    {
+     "name": "felixd: crates/felixd/tests/fence.rs",
+     "url": "https://github.com/GetFelix/felixd/blob/main/crates/felixd/tests/fence.rs"
+    }
+   ]
+  },
+  "snapshots": {
+   "id": "snapshots",
+   "name": "Snapshots",
+   "part": "programs",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-11-14",
+   "when": "14 November 2026",
+   "see": [
+    {
+     "name": "felixd: crates/felixd/tests/snapshots.rs",
+     "url": "https://github.com/GetFelix/felixd/blob/main/crates/felixd/tests/snapshots.rs"
+    }
+   ]
+  },
+  "replay": {
+   "id": "replay",
+   "name": "Replay, what-if",
+   "part": "programs",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-19",
+   "when": "19 December 2026",
+   "see": [
+    {
+     "name": "felixd: crates/felixd/tests/replay.rs",
+     "url": "https://github.com/GetFelix/felixd/blob/main/crates/felixd/tests/replay.rs"
+    }
+   ]
+  },
+  "ask-time": {
+   "id": "ask-time",
+   "name": "The time",
+   "part": "programs",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-19",
+   "when": "19 December 2026",
+   "see": [
+    {
+     "name": "felixd: docs/contract.md",
+     "url": "https://github.com/GetFelix/felixd/blob/main/docs/contract.md"
+    }
+   ]
+  },
+  "ask-timer": {
+   "id": "ask-timer",
+   "name": "A timer",
+   "part": "programs",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "felixd: CHANGELOG.md",
+     "url": "https://github.com/GetFelix/felixd/blob/main/CHANGELOG.md"
+    },
+    {
+     "name": "felixd: docs/proposals/456-alarm.md",
+     "url": "https://github.com/GetFelix/felixd/blob/main/docs/proposals/456-alarm.md"
+    }
+   ]
+  },
+  "ask-web": {
+   "id": "ask-web",
+   "name": "model",
+   "part": "names",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "A program can call the web, by a name that its description gives.",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "felixd: crates/http",
+     "url": "https://github.com/GetFelix/felixd/tree/main/crates/http"
+    },
+    {
+     "name": "felixd: docs/proposals/455-web-calls.md",
+     "url": "https://github.com/GetFelix/felixd/blob/main/docs/proposals/455-web-calls.md"
+    }
+   ]
+  },
+  "ask-programs": {
+   "id": "ask-programs",
+   "name": "reader",
+   "part": "names",
+   "is": "built",
+   "label": "Built, not in use",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "Decision 0027",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0027-questions-are-records-first.md"
+    },
+    {
+     "name": "felixd: docs/proposals/457-requests-with-answers.md",
+     "url": "https://github.com/GetFelix/felixd/blob/main/docs/proposals/457-requests-with-answers.md"
+    }
+   ]
+  },
+  "rust-kit": {
+   "id": "rust-kit",
+   "name": "A Rust kit",
+   "part": "programs",
+   "is": "built",
+   "label": "Built, not in use",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "felixd: crates/sdk",
+     "url": "https://github.com/GetFelix/felixd/tree/main/crates/sdk"
+    },
+    {
+     "name": "felixd: docs/proposals/458-sdk.md",
+     "url": "https://github.com/GetFelix/felixd/blob/main/docs/proposals/458-sdk.md"
+    }
+   ]
+  },
+  "own-names": {
+   "id": "own-names",
+   "name": "in",
+   "part": "names",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "Decision 0026",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0026-a-program-sees-its-names.md"
+    },
+    {
+     "name": "felixd: crates/core/src/guest_names.rs",
+     "url": "https://github.com/GetFelix/felixd/blob/main/crates/core/src/guest_names.rs"
+    }
+   ]
+  },
+  "effects": {
+   "id": "effects",
+   "name": "Ask the web, or for a timer",
+   "part": "programs",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "felixd: CHANGELOG.md",
+     "url": "https://github.com/GetFelix/felixd/blob/main/CHANGELOG.md"
+    },
+    {
+     "name": "felixd: docs/proposals/455-web-calls.md",
+     "url": "https://github.com/GetFelix/felixd/blob/main/docs/proposals/455-web-calls.md"
+    }
+   ]
+  },
+  "library-entry": {
+   "id": "library-entry",
+   "name": "A library entry",
+   "part": "apps",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "All nine workloads in the library can be started.",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "library/entries/getfelix",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/library/entries/getfelix"
+    },
+    {
+     "name": "scripts/mission_control_live.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/mission_control_live.py"
+    }
+   ]
+  },
+  "part-stream": {
+   "id": "part-stream",
+   "name": "Stream",
+   "part": "apps",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "tools/start",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/tools/start"
+    },
+    {
+     "name": "scripts/mission_control_live.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/mission_control_live.py"
+    }
+   ]
+  },
+  "part-container": {
+   "id": "part-container",
+   "name": "Container",
+   "part": "apps",
+   "is": "decided",
+   "label": "Decided, not built",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "Decision 0028",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0028-small-vms-before-the-native-tier.md"
+    },
+    {
+     "name": "docs/components/app-runner.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/components/app-runner.md"
+    }
+   ]
+  },
+  "part-system": {
+   "id": "part-system",
+   "name": "System",
+   "part": "apps",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/vm_cluster_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/vm_cluster_test.py"
+    },
+    {
+     "name": "plugins/vm-driver",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/plugins/vm-driver"
+    },
+    {
+     "name": "plugins/vm-qemu",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/plugins/vm-qemu"
+    }
+   ]
+  },
+  "updates": {
+   "id": "updates",
+   "name": "Updates in steps",
+   "part": "apps",
+   "is": "built",
+   "label": "Built, not in use",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "library/src/drive.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/library/src/drive.rs"
+    },
+    {
+     "name": "system/controllers/apps",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/system/controllers/apps"
+    },
+    {
+     "name": "docs/components/apps.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/components/apps.md"
+    }
+   ]
+  },
+  "web-gateway": {
+   "id": "web-gateway",
+   "name": "Web gateway",
+   "part": "apps",
+   "is": "decided",
+   "label": "Decided, not built",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "docs/components/web-gateway.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/components/web-gateway.md"
+    },
+    {
+     "name": "#548",
+     "url": "https://github.com/GetFelix/ninelives/issues/548"
+    }
+   ]
+  },
+  "web-pieces": {
+   "id": "web-pieces",
+   "name": "Files and certificates",
+   "part": "apps",
+   "is": "built",
+   "label": "Built, not in use",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "web/src",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/web/src"
+    },
+    {
+     "name": "docs/components/web-gateway.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/components/web-gateway.md"
+    },
+    {
+     "name": "#548",
+     "url": "https://github.com/GetFelix/ninelives/issues/548"
+    }
+   ]
+  },
+  "web-to-program": {
+   "id": "web-to-program",
+   "name": "To a program",
+   "part": "apps",
+   "is": "decided",
+   "label": "Decided, not built",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "Decision 0027",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0027-questions-are-records-first.md"
+    },
+    {
+     "name": "docs/components/web-gateway.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/components/web-gateway.md"
+    }
+   ]
+  },
+  "web-to-vm": {
+   "id": "web-to-vm",
+   "name": "To a VM\u2019s web page",
+   "part": "apps",
+   "is": "decided",
+   "label": "Decided, not built",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "Decision 0030",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0030-web-software-in-a-vm.md"
+    }
+   ]
+  },
+  "ask-model": {
+   "id": "ask-model",
+   "name": "Ask a model, within a budget",
+   "part": "apps",
+   "is": "proposed",
+   "label": "Proposed",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "docs/components/models-and-people.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/components/models-and-people.md"
+    },
+    {
+     "name": "#552",
+     "url": "https://github.com/GetFelix/ninelives/issues/552"
+    }
+   ]
+  },
+  "ask-person": {
+   "id": "ask-person",
+   "name": "Ask a person, and wait",
+   "part": "apps",
+   "is": "proposed",
+   "label": "Proposed",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "docs/components/models-and-people.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/components/models-and-people.md"
+    },
+    {
+     "name": "#552",
+     "url": "https://github.com/GetFelix/ninelives/issues/552"
+    }
+   ]
+  },
+  "try-update": {
+   "id": "try-update",
+   "name": "Try an update on past calls",
+   "part": "apps",
+   "is": "proposed",
+   "label": "Proposed",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "docs/components/trying-updates.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/components/trying-updates.md"
+    },
+    {
+     "name": "#553",
+     "url": "https://github.com/GetFelix/ninelives/issues/553"
+    }
+   ]
+  },
+  "vm-driver": {
+   "id": "vm-driver",
+   "name": "VM driver",
+   "part": "vms",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "A VM runs on a cluster of our machine images, made with fx.",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/vm_cluster_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/vm_cluster_test.py"
+    },
+    {
+     "name": "plugins/vm-driver/src",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/plugins/vm-driver/src"
+    }
+   ]
+  },
+  "full-vm": {
+   "id": "full-vm",
+   "name": "A full VM",
+   "part": "vms",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "Debian\u2019s cloud image boots as a VM, with the setup it is given.",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/vm_cluster_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/vm_cluster_test.py"
+    },
+    {
+     "name": "scripts/guest_boot.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/guest_boot.py"
+    },
+    {
+     "name": "plugins/vm-qemu/src",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/plugins/vm-qemu/src"
+    }
+   ]
+  },
+  "small-vm": {
+   "id": "small-vm",
+   "name": "A small VM",
+   "part": "vms",
+   "is": "decided",
+   "label": "Decided, not built",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "Decision 0028",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0028-small-vms-before-the-native-tier.md"
+    },
+    {
+     "name": "docs/components/app-runner.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/components/app-runner.md"
+    }
+   ]
+  },
+  "jail": {
+   "id": "jail",
+   "name": "A jail for each",
+   "part": "vms",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/vm_cluster_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/vm_cluster_test.py"
+    },
+    {
+     "name": "plugins/vm-driver/src/pool.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/plugins/vm-driver/src/pool.rs"
+    },
+    {
+     "name": "Decision 0017",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0017-jailed-child-pools.md"
+    }
+   ]
+  },
+  "console": {
+   "id": "console",
+   "name": "Console",
+   "part": "vms",
+   "is": "built",
+   "label": "Built, not in use",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "plugins/vm-console/src",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/plugins/vm-console/src"
+    },
+    {
+     "name": "#530",
+     "url": "https://github.com/GetFelix/ninelives/issues/530"
+    }
+   ]
+  },
+  "guest-questions": {
+   "id": "guest-questions",
+   "name": "Questions",
+   "part": "vms",
+   "is": "decided",
+   "label": "Decided, not built",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "Decision 0027",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0027-questions-are-records-first.md"
+    },
+    {
+     "name": "docs/components/app-runner.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/components/app-runner.md"
+    }
+   ]
+  },
+  "from-backup": {
+   "id": "from-backup",
+   "name": "From a backup",
+   "part": "vms",
+   "is": "built",
+   "label": "Built, not in use",
+   "news": "",
+   "since": "2026-12-24",
+   "when": "24 December 2026",
+   "see": [
+    {
+     "name": "plugins/vm-backup/src/service.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/plugins/vm-backup/src/service.rs"
+    },
+    {
+     "name": "plugins/storage-local-driver/src/backup.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/plugins/storage-local-driver/src/backup.rs"
+    },
+    {
+     "name": "#336",
+     "url": "https://github.com/GetFelix/ninelives/issues/336"
+    }
+   ]
+  },
+  "import": {
+   "id": "import",
+   "name": "Import from Proxmox",
+   "part": "vms",
+   "is": "built",
+   "label": "Built, not in use",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "plugins/vm-import/src",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/plugins/vm-import/src"
+    },
+    {
+     "name": "tools/fx/src/import.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/tools/fx/src/import.rs"
+    }
+   ]
+  },
+  "volume": {
+   "id": "volume",
+   "name": "A volume",
+   "part": "storage",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/vm_cluster_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/vm_cluster_test.py"
+    },
+    {
+     "name": "tools/fx/tests/cluster.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/tools/fx/tests/cluster.rs"
+    },
+    {
+     "name": "Decision 0032",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0032-volumes-and-networks-stand-alone.md"
+    }
+   ]
+  },
+  "one-copy": {
+   "id": "one-copy",
+   "name": "One copy",
+   "part": "storage",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/vm_cluster_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/vm_cluster_test.py"
+    },
+    {
+     "name": "plugins/storage-local/src",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/plugins/storage-local/src"
+    },
+    {
+     "name": "Decision 0021",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0021-vm-disks-are-files.md"
+    }
+   ]
+  },
+  "two-copies": {
+   "id": "two-copies",
+   "name": "Two copies",
+   "part": "storage",
+   "is": "built",
+   "label": "Built, not in use",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "plugins/storage-replicated/src",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/plugins/storage-replicated/src"
+    },
+    {
+     "name": "scripts/replicated_kill_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/replicated_kill_test.py"
+    },
+    {
+     "name": "Decision 0022",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0022-vm-disks-on-two-machines.md"
+    }
+   ]
+  },
+  "app-copy": {
+   "id": "app-copy",
+   "name": "A copy to try things on",
+   "part": "storage",
+   "is": "built",
+   "label": "Built, not in use",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "plugins/storage-local/src",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/plugins/storage-local/src"
+    },
+    {
+     "name": "docs/components/copies-and-undo.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/components/copies-and-undo.md"
+    },
+    {
+     "name": "Decision 0035",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0035-a-copy-is-promised-no-room.md"
+    }
+   ]
+  },
+  "password-keeper": {
+   "id": "password-keeper",
+   "name": "Kept sealed",
+   "part": "storage",
+   "is": "built",
+   "label": "Built, not in use",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "system/credentials",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/system/credentials"
+    },
+    {
+     "name": "system/credentials-service",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/system/credentials-service"
+    },
+    {
+     "name": "docs/components/credentials.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/components/credentials.md"
+    },
+    {
+     "name": "Decision 0034",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0034-credentials-are-sealed-to-the-core-machines.md"
+    }
+   ]
+  },
+  "instant-snapshots": {
+   "id": "instant-snapshots",
+   "name": "Instant snapshots",
+   "part": "storage",
+   "is": "built",
+   "label": "Built, not in use",
+   "news": "A stopped VM\u2019s volumes can be snapshotted and rolled back, by request.",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "plugins/storage-local/src",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/plugins/storage-local/src"
+    },
+    {
+     "name": "system/controllers/vm-placement",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/system/controllers/vm-placement"
+    },
+    {
+     "name": "Decision 0033",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0033-vm-volumes-on-xfs.md"
+    }
+   ]
+  },
+  "images": {
+   "id": "images",
+   "name": "Images",
+   "part": "storage",
+   "is": "built",
+   "label": "Built, not in use",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "plugins/vm-images/src",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/plugins/vm-images/src"
+    },
+    {
+     "name": "system/controllers/images",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/system/controllers/images"
+    },
+    {
+     "name": "tools/fx/src/image.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/tools/fx/src/image.rs"
+    },
+    {
+     "name": "#328",
+     "url": "https://github.com/GetFelix/ninelives/issues/328"
+    }
+   ]
+  },
+  "backup-store": {
+   "id": "backup-store",
+   "name": "Backups",
+   "part": "storage",
+   "is": "built",
+   "label": "Built, not in use",
+   "news": "",
+   "since": "2026-12-24",
+   "when": "24 December 2026",
+   "see": [
+    {
+     "name": "plugins/vm-backup/src/repo.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/plugins/vm-backup/src/repo.rs"
+    },
+    {
+     "name": "#442",
+     "url": "https://github.com/GetFelix/ninelives/issues/442"
+    }
+   ]
+  },
+  "links": {
+   "id": "links",
+   "name": "Links that expire",
+   "part": "storage",
+   "is": "built",
+   "label": "Built, not in use",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "system/links",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/system/links"
+    },
+    {
+     "name": "docs/components/vm-images.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/components/vm-images.md"
+    },
+    {
+     "name": "docs/components/vm-backup.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/components/vm-backup.md"
+    }
+   ]
+  },
+  "iscsi": {
+   "id": "iscsi",
+   "name": "iSCSI",
+   "part": "storage",
+   "is": "decided",
+   "label": "Decided, not built",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "docs/components/volumes-and-networks.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/components/volumes-and-networks.md"
+    },
+    {
+     "name": "Decision 0032",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0032-volumes-and-networks-stand-alone.md"
+    }
+   ]
+  },
+  "nfs": {
+   "id": "nfs",
+   "name": "NFS",
+   "part": "storage",
+   "is": "decided",
+   "label": "Decided, not built",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "docs/components/volumes-and-networks.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/components/volumes-and-networks.md"
+    },
+    {
+     "name": "Decision 0032",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0032-volumes-and-networks-stand-alone.md"
+    }
+   ]
+  },
+  "ceph": {
+   "id": "ceph",
+   "name": "Ceph",
+   "part": "storage",
+   "is": "decided",
+   "label": "Decided, not built",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "docs/components/volumes-and-networks.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/components/volumes-and-networks.md"
+    },
+    {
+     "name": "Decision 0032",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0032-volumes-and-networks-stand-alone.md"
+    }
+   ]
+  },
+  "vm-card": {
+   "id": "vm-card",
+   "name": "A VM\u2019s card",
+   "part": "networks",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/vm_cluster_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/vm_cluster_test.py"
+    },
+    {
+     "name": "plugins/net-bridge/src/taps.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/plugins/net-bridge/src/taps.rs"
+    },
+    {
+     "name": "docs/components/guest-network.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/components/guest-network.md"
+    }
+   ]
+  },
+  "bridge": {
+   "id": "bridge",
+   "name": "A bridge per network",
+   "part": "networks",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/vm_cluster_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/vm_cluster_test.py"
+    },
+    {
+     "name": "plugins/net-bridge/src",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/plugins/net-bridge/src"
+    }
+   ]
+  },
+  "vlan": {
+   "id": "vlan",
+   "name": "VLAN",
+   "part": "networks",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/vm_cluster_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/vm_cluster_test.py"
+    },
+    {
+     "name": "plugins/net-bridge/src/devices.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/plugins/net-bridge/src/devices.rs"
+    }
+   ]
+  },
+  "tunnel": {
+   "id": "tunnel",
+   "name": "Tunnel",
+   "part": "networks",
+   "is": "built",
+   "label": "Built, not in use",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "plugins/net-bridge/src/devices/tunnel.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/plugins/net-bridge/src/devices/tunnel.rs"
+    },
+    {
+     "name": "system/tunnel",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/system/tunnel"
+    },
+    {
+     "name": "docs/components/tunnel.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/components/tunnel.md"
+    },
+    {
+     "name": "Decision 0032",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0032-volumes-and-networks-stand-alone.md"
+    }
+   ]
+  },
+  "home-lan": {
+   "id": "home-lan",
+   "name": "Home LAN",
+   "part": "networks",
+   "is": "built",
+   "label": "Built, not in use",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "init/src/lan.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/init/src/lan.rs"
+    },
+    {
+     "name": "Decision 0032",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0032-volumes-and-networks-stand-alone.md"
+    },
+    {
+     "name": "docs/experiments/lan-bridge",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/docs/experiments/lan-bridge"
+    }
+   ]
+  },
+  "address-program": {
+   "id": "address-program",
+   "name": "Address program",
+   "part": "networks",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/vm_cluster_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/vm_cluster_test.py"
+    },
+    {
+     "name": "plugins/ipam/src",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/plugins/ipam/src"
+    },
+    {
+     "name": "system/controllers/ipam",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/system/controllers/ipam"
+    }
+   ]
+  },
+  "address-answer": {
+   "id": "address-answer",
+   "name": "Its answer",
+   "part": "networks",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/vm_cluster_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/vm_cluster_test.py"
+    },
+    {
+     "name": "plugins/guest-dhcp/src",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/plugins/guest-dhcp/src"
+    }
+   ]
+  },
+  "guest-rules": {
+   "id": "guest-rules",
+   "name": "Fixed rules, loaded at boot",
+   "part": "networks",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/vm_cluster_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/vm_cluster_test.py"
+    },
+    {
+     "name": "init/src/firewall/guests.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/init/src/firewall/guests.rs"
+    },
+    {
+     "name": "#346",
+     "url": "https://github.com/GetFelix/ninelives/issues/346"
+    }
+   ]
+  },
+  "router-vm": {
+   "id": "router-vm",
+   "name": "Router VM",
+   "part": "networks",
+   "is": "decided",
+   "label": "Decided, not built",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "docs/components/volumes-and-networks.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/components/volumes-and-networks.md"
+    },
+    {
+     "name": "Decision 0032",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0032-volumes-and-networks-stand-alone.md"
+    }
+   ]
+  },
+  "vm-rules": {
+   "id": "vm-rules",
+   "name": "Rules per VM",
+   "part": "networks",
+   "is": "decided",
+   "label": "Decided, not built",
+   "news": "",
+   "since": "2026-12-27",
+   "when": "27 December 2026",
+   "see": [
+    {
+     "name": "Decision 0023",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0023-vm-firewall-rules.md"
+    },
+    {
+     "name": "#340",
+     "url": "https://github.com/GetFelix/ninelives/issues/340"
+    }
+   ]
+  },
+  "plugin-programs": {
+   "id": "plugin-programs",
+   "name": "Programs",
+   "part": "plugins",
+   "is": "decided",
+   "label": "Decided, not built",
+   "news": "",
+   "since": "2026-12-23",
+   "when": "23 December 2026",
+   "see": [
+    {
+     "name": "Decision 0015",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0015-plugins.md"
+    },
+    {
+     "name": "docs/plugins.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/plugins.md"
+    }
+   ]
+  },
+  "plugin-sandbox": {
+   "id": "plugin-sandbox",
+   "name": "Sandbox",
+   "part": "plugins",
+   "is": "decided",
+   "label": "Decided, not built",
+   "news": "",
+   "since": "2026-12-23",
+   "when": "23 December 2026",
+   "see": [
+    {
+     "name": "Decision 0015",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0015-plugins.md"
+    },
+    {
+     "name": "docs/plugins.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/plugins.md"
+    }
+   ]
+  },
+  "plugin-host": {
+   "id": "plugin-host",
+   "name": "On the host",
+   "part": "plugins",
+   "is": "decided",
+   "label": "Decided, not built",
+   "news": "",
+   "since": "2026-12-23",
+   "when": "23 December 2026",
+   "see": [
+    {
+     "name": "Decision 0015",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0015-plugins.md"
+    },
+    {
+     "name": "docs/plugins.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/plugins.md"
+    }
+   ]
+  },
+  "first-plugins": {
+   "id": "first-plugins",
+   "name": "The first ones",
+   "part": "plugins",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/vm_cluster_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/vm_cluster_test.py"
+    },
+    {
+     "name": "plugins",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/plugins"
+    },
+    {
+     "name": "plugins/driver-host/src",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/plugins/driver-host/src"
+    }
+   ]
+  },
+  "desired": {
+   "id": "desired",
+   "name": "What should be",
+   "part": "plugins",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/vm_cluster_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/vm_cluster_test.py"
+    },
+    {
+     "name": "felixd: crates/driver/src/desired.rs",
+     "url": "https://github.com/GetFelix/felixd/blob/main/crates/driver/src/desired.rs"
+    }
+   ]
+  },
+  "observed": {
+   "id": "observed",
+   "name": "What is",
+   "part": "plugins",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/vm_cluster_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/vm_cluster_test.py"
+    },
+    {
+     "name": "felixd: crates/driver/src/observed.rs",
+     "url": "https://github.com/GetFelix/felixd/blob/main/crates/driver/src/observed.rs"
+    }
+   ]
+  },
+  "driver": {
+   "id": "driver",
+   "name": "The driver",
+   "part": "plugins",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/vm_cluster_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/vm_cluster_test.py"
+    },
+    {
+     "name": "felixd: crates/driver/src/reconcile.rs",
+     "url": "https://github.com/GetFelix/felixd/blob/main/crates/driver/src/reconcile.rs"
+    },
+    {
+     "name": "plugins/driver-host/src",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/plugins/driver-host/src"
+    }
+   ]
+  },
+  "target": {
+   "id": "target",
+   "name": "The target",
+   "part": "plugins",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/vm_cluster_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/vm_cluster_test.py"
+    },
+    {
+     "name": "plugins/storage-local/src/store.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/plugins/storage-local/src/store.rs"
+    },
+    {
+     "name": "Decision 0013",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0013-actuation-contract.md"
+    }
+   ]
+  },
+  "image-base": {
+   "id": "image-base",
+   "name": "Base",
+   "part": "plugins",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-11-19",
+   "when": "19 November 2026",
+   "see": [
+    {
+     "name": "images/production",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/images/production"
+    },
+    {
+     "name": "scripts/boot_image.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/boot_image.py"
+    }
+   ]
+  },
+  "image-compute": {
+   "id": "image-compute",
+   "name": "Compute",
+   "part": "plugins",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "A second image, for machines that run VMs.",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/vm_cluster_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/vm_cluster_test.py"
+    },
+    {
+     "name": "images/profiles/compute.toml",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/images/profiles/compute.toml"
+    },
+    {
+     "name": "Decision 0015",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0015-plugins.md"
+    }
+   ]
+  },
+  "image-edge": {
+   "id": "image-edge",
+   "name": "Edge",
+   "part": "plugins",
+   "is": "decided",
+   "label": "Decided, not built",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "docs/components/web-gateway.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/components/web-gateway.md"
+    },
+    {
+     "name": "#548",
+     "url": "https://github.com/GetFelix/ninelives/issues/548"
+    }
+   ]
+  },
+  "felix-felixd": {
+   "id": "felix-felixd",
+   "name": "Felix and felixd",
+   "part": "machine",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "Felix and felixd run on three machines, and a program carries on when one is lost.",
+   "since": "2026-12-18",
+   "when": "18 December 2026",
+   "see": [
+    {
+     "name": "scripts/smoke_cluster.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/smoke_cluster.py"
+    },
+    {
+     "name": "images/components.toml",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/images/components.toml"
+    }
+   ]
+  },
+  "nl-network": {
+   "id": "nl-network",
+   "name": "Network",
+   "part": "machine",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "A machine gets its address from the network with our own service.",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "network/src",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/network/src"
+    },
+    {
+     "name": "#556",
+     "url": "https://github.com/GetFelix/ninelives/issues/556"
+    }
+   ]
+  },
+  "time": {
+   "id": "time",
+   "name": "Time",
+   "part": "machine",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "images/chrony.conf",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/images/chrony.conf"
+    },
+    {
+     "name": "#531",
+     "url": "https://github.com/GetFelix/ninelives/issues/531"
+    }
+   ]
+  },
+  "filter": {
+   "id": "filter",
+   "name": "Filter",
+   "part": "machine",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-12",
+   "when": "12 December 2026",
+   "see": [
+    {
+     "name": "init/src/firewall.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/init/src/firewall.rs"
+    },
+    {
+     "name": "#161",
+     "url": "https://github.com/GetFelix/ninelives/issues/161"
+    }
+   ]
+  },
+  "init": {
+   "id": "init",
+   "name": "Our init, in Rust",
+   "part": "machine",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-11-19",
+   "when": "19 November 2026",
+   "see": [
+    {
+     "name": "init/src",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/init/src"
+    },
+    {
+     "name": "Decision 0002",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0002-our-own-init.md"
+    }
+   ]
+  },
+  "root": {
+   "id": "root",
+   "name": "Read-only root",
+   "part": "machine",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-11-19",
+   "when": "19 November 2026",
+   "see": [
+    {
+     "name": "rootfs",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/rootfs"
+    },
+    {
+     "name": "Decision 0006",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0006-debian-base.md"
+    }
+   ]
+  },
+  "linux": {
+   "id": "linux",
+   "name": "Linux 6.18",
+   "part": "machine",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-11-19",
+   "when": "19 November 2026",
+   "see": [
+    {
+     "name": "kernel/VERSION",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/kernel/VERSION"
+    },
+    {
+     "name": "Decision 0007",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0007-kernel-from-upstream-source.md"
+    }
+   ]
+  },
+  "disk-boot": {
+   "id": "disk-boot",
+   "name": "Boot",
+   "part": "machine",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-11-19",
+   "when": "19 November 2026",
+   "see": [
+    {
+     "name": "scripts/boot_image.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/boot_image.py"
+    },
+    {
+     "name": "docs/components/image.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/components/image.md"
+    }
+   ]
+  },
+  "disk-root": {
+   "id": "disk-root",
+   "name": "Root",
+   "part": "machine",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-11-19",
+   "when": "19 November 2026",
+   "see": [
+    {
+     "name": "scripts/boot_image.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/boot_image.py"
+    },
+    {
+     "name": "docs/components/image.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/components/image.md"
+    }
+   ]
+  },
+  "disk-next": {
+   "id": "disk-next",
+   "name": "Next",
+   "part": "machine",
+   "is": "proposed",
+   "label": "Proposed",
+   "news": "",
+   "since": "2026-11-18",
+   "when": "18 November 2026",
+   "see": [
+    {
+     "name": "#8",
+     "url": "https://github.com/GetFelix/ninelives/issues/8"
+    },
+    {
+     "name": "docs/components/image.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/components/image.md"
+    }
+   ]
+  },
+  "disk-data": {
+   "id": "disk-data",
+   "name": "Data",
+   "part": "machine",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-12",
+   "when": "12 December 2026",
+   "see": [
+    {
+     "name": "init/src/data.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/init/src/data.rs"
+    },
+    {
+     "name": "docs/components/data.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/components/data.md"
+    }
+   ]
+  },
+  "disk-vms": {
+   "id": "disk-vms",
+   "name": "VMs",
+   "part": "machine",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/vm_cluster_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/vm_cluster_test.py"
+    },
+    {
+     "name": "init/src/volumes.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/init/src/volumes.rs"
+    },
+    {
+     "name": "Decision 0033",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0033-vm-volumes-on-xfs.md"
+    }
+   ]
+  },
+  "signed-boot": {
+   "id": "signed-boot",
+   "name": "Signed boot, encrypted data",
+   "part": "machine",
+   "is": "decided",
+   "label": "Decided, not built",
+   "news": "",
+   "since": "2026-11-18",
+   "when": "18 November 2026",
+   "see": [
+    {
+     "name": "docs/requirements.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/requirements.md"
+    },
+    {
+     "name": "Decision 0037",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0037-encryption-at-rest.md"
+    },
+    {
+     "name": "#9",
+     "url": "https://github.com/GetFelix/ninelives/issues/9"
+    }
+   ]
+  },
+  "reboot": {
+   "id": "reboot",
+   "name": "Reboot by request",
+   "part": "machine",
+   "is": "built",
+   "label": "Built, not in use",
+   "news": "",
+   "since": "2026-12-23",
+   "when": "23 December 2026",
+   "see": [
+    {
+     "name": "ops/src",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/ops/src"
+    },
+    {
+     "name": "Decision 0031",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0031-one-intake.md"
+    }
+   ]
+  },
+  "role-core": {
+   "id": "role-core",
+   "name": "Core",
+   "part": "machine",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "scripts/formation_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/formation_test.py"
+    },
+    {
+     "name": "#579",
+     "url": "https://github.com/GetFelix/ninelives/issues/579"
+    }
+   ]
+  },
+  "role-storage": {
+   "id": "role-storage",
+   "name": "Storage",
+   "part": "machine",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/formation_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/formation_test.py"
+    },
+    {
+     "name": "images/production/init.toml",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/images/production/init.toml"
+    }
+   ]
+  },
+  "role-worker": {
+   "id": "role-worker",
+   "name": "Worker",
+   "part": "machine",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/vm_cluster_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/vm_cluster_test.py"
+    },
+    {
+     "name": "images/profiles/compute/init.toml",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/images/profiles/compute/init.toml"
+    }
+   ]
+  },
+  "role-issuer": {
+   "id": "role-issuer",
+   "name": "Issuer",
+   "part": "machine",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "scripts/formation_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/formation_test.py"
+    },
+    {
+     "name": "images/issuer",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/images/issuer"
+    }
+   ]
+  },
+  "role-edge": {
+   "id": "role-edge",
+   "name": "Edge",
+   "part": "machine",
+   "is": "decided",
+   "label": "Decided, not built",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "docs/components/web-gateway.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/components/web-gateway.md"
+    },
+    {
+     "name": "#548",
+     "url": "https://github.com/GetFelix/ninelives/issues/548"
+    }
+   ]
+  },
+  "join-token": {
+   "id": "join-token",
+   "name": "An operator makes a token",
+   "part": "join",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/formation_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/formation_test.py"
+    },
+    {
+     "name": "scripts/vm_cluster_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/vm_cluster_test.py"
+    },
+    {
+     "name": "tools/fx/src/issuer.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/tools/fx/src/issuer.rs"
+    }
+   ]
+  },
+  "join-boot": {
+   "id": "join-boot",
+   "name": "First boot",
+   "part": "join",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "scripts/formation_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/formation_test.py"
+    },
+    {
+     "name": "join/src/main.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/join/src/main.rs"
+    }
+   ]
+  },
+  "join-sign": {
+   "id": "join-sign",
+   "name": "The issuer signs",
+   "part": "join",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "scripts/formation_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/formation_test.py"
+    },
+    {
+     "name": "issuer/src/join.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/issuer/src/join.rs"
+    }
+   ]
+  },
+  "join-renew": {
+   "id": "join-renew",
+   "name": "Certificates for 24 hours",
+   "part": "join",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/formation_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/formation_test.py"
+    },
+    {
+     "name": "join/src/renewd.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/join/src/renewd.rs"
+    },
+    {
+     "name": "#486",
+     "url": "https://github.com/GetFelix/ninelives/issues/486"
+    }
+   ]
+  },
+  "join-form": {
+   "id": "join-form",
+   "name": "The first core machines form the log",
+   "part": "join",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "Machines join and form a cluster by themselves, in our tests.",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "scripts/formation_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/formation_test.py"
+    },
+    {
+     "name": "join/src/formd.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/join/src/formd.rs"
+    }
+   ]
+  },
+  "join-start": {
+   "id": "join-start",
+   "name": "Services start",
+   "part": "join",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "Felix and felixd start by themselves on machines that have joined.",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/formation_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/formation_test.py"
+    },
+    {
+     "name": "images/production/init.toml",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/images/production/init.toml"
+    },
+    {
+     "name": "docs/components/formation.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/components/formation.md"
+    }
+   ]
+  },
+  "security-log": {
+   "id": "security-log",
+   "name": "Security log",
+   "part": "join",
+   "is": "built",
+   "label": "Built, not in use",
+   "news": "",
+   "since": "2026-12-23",
+   "when": "23 December 2026",
+   "see": [
+    {
+     "name": "issuer/src/mirror.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/issuer/src/mirror.rs"
+    },
+    {
+     "name": "security-relay/src",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/security-relay/src"
+    }
+   ]
+  },
+  "new-roots": {
+   "id": "new-roots",
+   "name": "New roots",
+   "part": "join",
+   "is": "built",
+   "label": "Built, not in use",
+   "news": "",
+   "since": "2026-12-23",
+   "when": "23 December 2026",
+   "see": [
+    {
+     "name": "join/src/trustdir.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/join/src/trustdir.rs"
+    },
+    {
+     "name": "#414",
+     "url": "https://github.com/GetFelix/ninelives/issues/414"
+    }
+   ]
+  },
+  "own-linux": {
+   "id": "own-linux",
+   "name": "Machines with their own Linux",
+   "part": "join",
+   "is": "proposed",
+   "label": "Proposed",
+   "news": "",
+   "since": "2026-12-03",
+   "when": "3 December 2026",
+   "see": [
+    {
+     "name": "Decision 0010",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0010-felixd-agent-on-foreign-hosts.md"
+    }
+   ]
+  },
+  "web-services": {
+   "id": "web-services",
+   "name": "Web services and models",
+   "part": "programs",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "felixd: crates/http",
+     "url": "https://github.com/GetFelix/felixd/tree/main/crates/http"
+    },
+    {
+     "name": "Decision 0027",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0027-questions-are-records-first.md"
+    }
+   ]
+  },
+  "s3-store": {
+   "id": "s3-store",
+   "name": "S3 store",
+   "part": "storage",
+   "is": "built",
+   "label": "Built, not in use",
+   "news": "",
+   "since": "2026-12-24",
+   "when": "24 December 2026",
+   "see": [
+    {
+     "name": "plugins/vm-backup/src/s3.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/plugins/vm-backup/src/s3.rs"
+    },
+    {
+     "name": "plugins/vm-images/src",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/plugins/vm-images/src"
+    }
+   ]
+  },
+  "storage-box": {
+   "id": "storage-box",
+   "name": "Storage box or Ceph",
+   "part": "storage",
+   "is": "decided",
+   "label": "Decided, not built",
+   "news": "",
+   "since": "2026-12-25",
+   "when": "25 December 2026",
+   "see": [
+    {
+     "name": "docs/components/volumes-and-networks.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/components/volumes-and-networks.md"
+    },
+    {
+     "name": "Decision 0032",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0032-volumes-and-networks-stand-alone.md"
+    }
+   ]
+  },
+  "your-networks": {
+   "id": "your-networks",
+   "name": "Your networks",
+   "part": "networks",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/vm_cluster_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/vm_cluster_test.py"
+    },
+    {
+     "name": "Decision 0032",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0032-volumes-and-networks-stand-alone.md"
+    },
+    {
+     "name": "docs/components/volumes-and-networks.md",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/components/volumes-and-networks.md"
+    }
+   ]
+  }
+ },
+ "shipped": [
+  {
+   "id": "sign-in",
+   "name": "A certificate for a person",
+   "part": "people",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "An operator gets a certificate with their own key, and fx trades it for a token.",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/formation_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/formation_test.py"
+    },
+    {
+     "name": "issuer/src/people.rs",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/issuer/src/people.rs"
+    },
+    {
+     "name": "#338",
+     "url": "https://github.com/GetFelix/ninelives/issues/338"
+    }
+   ]
+  },
+  {
+   "id": "audit",
+   "name": "Audit",
+   "part": "people",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "Mission Control shows who asked for what on a cluster, and saves it to a file.",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/mission_control_live.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/mission_control_live.py"
+    },
+    {
+     "name": "#667",
+     "url": "https://github.com/GetFelix/ninelives/issues/667"
+    },
+    {
+     "name": "#709",
+     "url": "https://github.com/GetFelix/ninelives/issues/709"
+    }
+   ]
+  },
+  {
+   "id": "admit-vms",
+   "name": "VMs, volumes, networks",
+   "part": "deciders",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "NineLives\u2019 own admission decides about VMs, volumes and networks on a cluster.",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/vm_cluster_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/vm_cluster_test.py"
+    },
+    {
+     "name": "system/admission",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/system/admission"
+    },
+    {
+     "name": "Decision 0032",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0032-volumes-and-networks-stand-alone.md"
+    }
+   ]
+  },
+  {
+   "id": "ask-web",
+   "name": "model",
+   "part": "names",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "A program can call the web, by a name that its description gives.",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "felixd: crates/http",
+     "url": "https://github.com/GetFelix/felixd/tree/main/crates/http"
+    },
+    {
+     "name": "felixd: docs/proposals/455-web-calls.md",
+     "url": "https://github.com/GetFelix/felixd/blob/main/docs/proposals/455-web-calls.md"
+    }
+   ]
+  },
+  {
+   "id": "vm-driver",
+   "name": "VM driver",
+   "part": "vms",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "A VM runs on a cluster of our machine images, made with fx.",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/vm_cluster_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/vm_cluster_test.py"
+    },
+    {
+     "name": "plugins/vm-driver/src",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/plugins/vm-driver/src"
+    }
+   ]
+  },
+  {
+   "id": "full-vm",
+   "name": "A full VM",
+   "part": "vms",
+   "is": "runs",
+   "label": "Runs today",
+   "news": "Debian\u2019s cloud image boots as a VM, with the setup it is given.",
+   "since": "2026-12-26",
+   "when": "26 December 2026",
+   "see": [
+    {
+     "name": "scripts/vm_cluster_test.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/vm_cluster_test.py"
+    },
+    {
+     "name": "scripts/guest_boot.py",
+     "url": "https://github.com/GetFelix/ninelives/blob/main/scripts/guest_boot.py"
+    },
+    {
+     "name": "plugins/vm-qemu/src",
+     "url": "https://github.com/GetFelix/ninelives/tree/main/plugins/vm-qemu/src"
+    }
+   ]
+  }
+ ],
+ "pieces": {
+  "people": [
+   "mission-control",
+   "fx",
+   "browser-sample",
+   "iaas-requests",
+   "grants",
+   "audit",
+   "felix-checks",
+   "company-sign-in",
+   "operator-key",
+   "sign-in",
+   "people-tokens",
+   "teams"
+  ],
+  "log": [
+   "streams",
+   "caches",
+   "queues",
+   "three-copies",
+   "control-plane",
+   "core-brokers",
+   "storage-brokers",
+   "room-yours",
+   "room-system",
+   "room-plugin"
+  ],
+  "names": [
+   "name-proc",
+   "name-stream",
+   "name-sys",
+   "name-node",
+   "name-vm",
+   "name-vol",
+   "name-app",
+   "name-lib",
+   "name-svc",
+   "name-u",
+   "name-net",
+   "name-web",
+   "own-names",
+   "ask-programs",
+   "ask-web"
+  ],
+  "deciders": [
+   "intake",
+   "admission",
+   "admit-programs",
+   "admit-vms",
+   "admit-machines",
+   "quotas",
+   "decisions",
+   "scheduler",
+   "placement",
+   "addresses",
+   "copies",
+   "restart",
+   "backups",
+   "apps-library",
+   "figures",
+   "core-only"
+  ],
+  "programs": [
+   "streams",
+   "program",
+   "one-holder",
+   "no-late-writes",
+   "snapshots",
+   "replay",
+   "ask-time",
+   "ask-timer",
+   "ask-web",
+   "ask-programs",
+   "rust-kit",
+   "own-names"
+  ],
+  "apps": [
+   "library-entry",
+   "part-stream",
+   "part-container",
+   "part-system",
+   "updates",
+   "web-gateway",
+   "web-pieces",
+   "web-to-program",
+   "web-to-vm",
+   "ask-model",
+   "ask-person",
+   "try-update"
+  ],
+  "vms": [
+   "vm-driver",
+   "full-vm",
+   "small-vm",
+   "jail",
+   "console",
+   "guest-questions",
+   "restart",
+   "from-backup",
+   "import"
+  ],
+  "storage": [
+   "volume",
+   "one-copy",
+   "two-copies",
+   "instant-snapshots",
+   "app-copy",
+   "images",
+   "backup-store",
+   "links",
+   "password-keeper",
+   "iscsi",
+   "nfs",
+   "ceph"
+  ],
+  "networks": [
+   "vm-card",
+   "bridge",
+   "vlan",
+   "tunnel",
+   "home-lan",
+   "address-program",
+   "address-answer",
+   "guest-rules",
+   "router-vm",
+   "vm-rules"
+  ],
+  "plugins": [
+   "plugin-programs",
+   "plugin-sandbox",
+   "plugin-host",
+   "first-plugins",
+   "desired",
+   "observed",
+   "driver",
+   "target",
+   "image-base",
+   "image-compute",
+   "image-edge"
+  ],
+  "machine": [
+   "felix-felixd",
+   "nl-network",
+   "time",
+   "filter",
+   "init",
+   "root",
+   "linux",
+   "disk-boot",
+   "disk-root",
+   "disk-next",
+   "disk-data",
+   "disk-vms",
+   "signed-boot",
+   "reboot",
+   "role-core",
+   "role-storage",
+   "role-worker",
+   "role-issuer",
+   "role-edge"
+  ],
+  "join": [
+   "join-token",
+   "join-boot",
+   "join-sign",
+   "join-renew",
+   "join-form",
+   "join-start",
+   "security-log",
+   "new-roots",
+   "own-linux"
+  ]
+ },
+ "changed": {
+  "people": "26 December 2026",
+  "log": "26 December 2026",
+  "names": "26 December 2026",
+  "deciders": "26 December 2026",
+  "programs": "26 December 2026",
+  "apps": "26 December 2026",
+  "vms": "26 December 2026",
+  "storage": "26 December 2026",
+  "networks": "27 December 2026",
+  "plugins": "26 December 2026",
+  "machine": "26 December 2026",
+  "join": "26 December 2026"
+ },
+ "latest": {
+  "all": [],
+  "people": [
+   {
+    "date": "2026-12-26",
+    "when": "26 December 2026",
+    "title": "Machines: labels an operator sets over the image's, with fx machine label",
+    "url": "https://github.com/GetFelix/ninelives/pull/741"
+   },
+   {
+    "date": "2026-12-26",
+    "when": "26 December 2026",
+    "title": "docs: your first VM, from a fresh cluster to a Debian VM with fx",
+    "url": "https://github.com/GetFelix/ninelives/pull/740"
+   }
+  ],
+  "log": [
+   {
+    "date": "2026-12-26",
+    "when": "26 December 2026",
+    "title": "CI: retry downloads; image: Felix's own log filter for Felix's programs",
+    "url": "https://github.com/GetFelix/ninelives/pull/742"
+   },
+   {
+    "date": "2026-12-26",
+    "when": "26 December 2026",
+    "title": "image: a machine's and its VMs' figures, on every machine",
+    "url": "https://github.com/GetFelix/ninelives/pull/739"
+   }
+  ],
+  "names": [
+   {
+    "date": "2026-12-26",
+    "when": "26 December 2026",
+    "title": "fx: snapshots, backups, and VMs on lost machines",
+    "url": "https://github.com/GetFelix/ninelives/pull/728"
+   },
+   {
+    "date": "2026-12-26",
+    "when": "26 December 2026",
+    "title": "reader: a cluster of 5,000 programs is read in seconds",
+    "url": "https://github.com/GetFelix/ninelives/pull/721"
+   },
+   {
+    "date": "2026-12-26",
+    "when": "26 December 2026",
+    "title": "fx image upload, list and delete, and fx's commands tried on a real broker",
+    "url": "https://github.com/GetFelix/ninelives/pull/712"
+   }
+  ],
+  "deciders": [
+   {
+    "date": "2026-12-26",
+    "when": "26 December 2026",
+    "title": "CI: retry downloads; image: Felix's own log filter for Felix's programs",
+    "url": "https://github.com/GetFelix/ninelives/pull/742"
+   }
+  ],
+  "programs": [],
+  "apps": [
+   {
+    "date": "2026-12-26",
+    "when": "26 December 2026",
+    "title": "Machines: labels an operator sets over the image's, with fx machine label",
+    "url": "https://github.com/GetFelix/ninelives/pull/741"
+   },
+   {
+    "date": "2026-12-26",
+    "when": "26 December 2026",
+    "title": "VM disks on storage boxes: the VM driver, passwords, identity and the compute image",
+    "url": "https://github.com/GetFelix/ninelives/pull/737"
+   }
+  ],
+  "vms": [
+   {
+    "date": "2026-12-26",
+    "when": "26 December 2026",
+    "title": "VM backups on an NFS share in place of a bucket",
+    "url": "https://github.com/GetFelix/ninelives/pull/738"
+   },
+   {
+    "date": "2026-12-26",
+    "when": "26 December 2026",
+    "title": "VM disks on storage boxes: the VM driver, passwords, identity and the compute image",
+    "url": "https://github.com/GetFelix/ninelives/pull/737"
+   }
+  ],
+  "storage": [
+   {
+    "date": "2026-12-26",
+    "when": "26 December 2026",
+    "title": "Machines: labels an operator sets over the image's, with fx machine label",
+    "url": "https://github.com/GetFelix/ninelives/pull/741"
+   },
+   {
+    "date": "2026-12-26",
+    "when": "26 December 2026",
+    "title": "VM backups on an NFS share in place of a bucket",
+    "url": "https://github.com/GetFelix/ninelives/pull/738"
+   }
+  ],
+  "networks": [
+   {
+    "date": "2026-12-26",
+    "when": "26 December 2026",
+    "title": "VM images reach a machine: signed links, their keys and identities, and the fetch",
+    "url": "https://github.com/GetFelix/ninelives/pull/698"
+   },
+   {
+    "date": "2026-12-26",
+    "when": "26 December 2026",
+    "title": "Quotas on what one person's VMs, volumes and networks take",
+    "url": "https://github.com/GetFelix/ninelives/pull/705"
+   },
+   {
+    "date": "2026-12-26",
+    "when": "26 December 2026",
+    "title": "Backups, volumes of two copies and VMs that start elsewhere run as workloads",
+    "url": "https://github.com/GetFelix/ninelives/pull/700"
+   }
+  ],
+  "plugins": [
+   {
+    "date": "2026-12-26",
+    "when": "26 December 2026",
+    "title": "CI: retry downloads; image: Felix's own log filter for Felix's programs",
+    "url": "https://github.com/GetFelix/ninelives/pull/742"
+   }
+  ],
+  "machine": [
+   {
+    "date": "2026-12-26",
+    "when": "26 December 2026",
+    "title": "CI: retry downloads; image: Felix's own log filter for Felix's programs",
+    "url": "https://github.com/GetFelix/ninelives/pull/742"
+   },
+   {
+    "date": "2026-12-26",
+    "when": "26 December 2026",
+    "title": "image: a machine's and its VMs' figures, on every machine",
+    "url": "https://github.com/GetFelix/ninelives/pull/739"
+   }
+  ],
+  "join": [
+   {
+    "date": "2026-12-26",
+    "when": "26 December 2026",
+    "title": "CI: retry downloads; image: Felix's own log filter for Felix's programs",
+    "url": "https://github.com/GetFelix/ninelives/pull/742"
+   },
+   {
+    "date": "2026-12-26",
+    "when": "26 December 2026",
+    "title": "image: a machine's and its VMs' figures, on every machine",
+    "url": "https://github.com/GetFelix/ninelives/pull/739"
+   }
+  ]
+ }
+}

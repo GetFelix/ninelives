@@ -632,8 +632,9 @@ main { display: block; }
 .post-body > p:first-child { font-size: 1.2rem; color: var(--text); }
 .post-body a { text-decoration-color: color-mix(in srgb, var(--amber-text) 45%, transparent); }
 .post-body a:hover { text-decoration-color: currentColor; }
-.post-body figure { margin: 1.8em 0; }
-.post-body figcaption { margin-top: 12px; color: var(--muted); font-size: 0.92rem; line-height: 1.55; }
+.post-body figure, .page-body figure { margin: 1.8em 0; }
+.page-body figure img { display: block; width: 100%; aspect-ratio: 1440 / 822; border-radius: 12px; border: 1px solid var(--line-hi); }
+.post-body figcaption, .page-body figcaption { margin-top: 12px; color: var(--muted); font-size: 0.92rem; line-height: 1.55; }
 .post-body svg { display: block; height: auto; margin: 1.8em auto; }
 .post-body figure svg { margin: 0 auto; }
 .post-body .nl-figure svg, .post-body .nl-figure img { width: 100%; max-width: 720px; height: auto; }

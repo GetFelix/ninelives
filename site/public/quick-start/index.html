@@ -20,7 +20,7 @@
 <meta name="twitter:card" content="summary_large_image">
 <link rel="preload" href="/fonts/fraunces-400-800.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/fonts/hanken-grotesk-400-700.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="https://ninelives.getfelix.dev/css/site.css?h=136ab7dd293b">
+<link rel="stylesheet" href="https://ninelives.getfelix.dev/css/site.css?h=f4c1fa0aa5ac">
 <link rel="stylesheet" href="https://ninelives.getfelix.dev/css/peek.css?h=66d077f54783">
 <script>
 (function () {
@@ -90,7 +90,7 @@
 <p>You need a Mac with <strong>Apple silicon</strong>, <strong>16 GB</strong> of memory, 10 GB of free disk and <a rel="external" href="https://brew.sh">Homebrew</a>. On macOS 26 or later nothing asks for your password. Before that, step 2 asks once, to make the VMs' network. On a Windows PC, <a href="https://ninelives.getfelix.dev/quick-start/#on-windows">start here</a>.</p>
 <h2 id="1-get-the-tools">1. Get the tools</h2>
 <pre><code data-lang="sh">brew install qemu
-git clone --depth 1 --branch v0.1.0-preview.1 https://github.com/GetFelix/ninelives
+git clone -b v0.1.0-preview.1 https://github.com/GetFelix/ninelives
 cd ninelives
 </code></pre>
 <p>If your Mac says it needs the command line developer tools, let it install them and run the line again.</p>
@@ -140,14 +140,15 @@ tools/cluster.sh stop core-2
 <p><code>tools/cluster.sh start core-2</code> turns the machine on again.</p>
 <h2 id="6-ask-what-another-rule-would-have-done">6. Ask what another rule would have done</h2>
 <p>Every order is still in the log, so you can run them all again under a stricter limit and see which decisions change. Nothing in the cluster does.</p>
-<pre><code data-lang="sh">tools/cluster.sh fx what-if /proc/order-check --set first-order-over=50 --output decision
+<pre><code data-lang="sh">tools/cluster.sh fx what-if /proc/order-check \
+  --set first-order-over=50 --output decision
 </code></pre>
 <pre><code>inputs 0 below 58: 55 inputs, 42 with a changed decision; 42 changed
   decision: 42 changed
 input 2 output 0, decision A-412982306: changed
   decision: approved -&gt; held
   rule: none -&gt; Large first order
-  why: It met no rule. -&gt; This card has no approved order yet, and $84.50 is over $50.00, the most for a first one.
+  ...
 </code></pre>
 <h2 id="7-clean-up">7. Clean up</h2>
 <pre><code data-lang="sh">tools/cluster.sh down     # turn it all off; `up` brings it back as it was
@@ -166,7 +167,7 @@ wsl --shutdown
 <p>Open Ubuntu and run this in place of step 1, then close the window and open it again:</p>
 <pre><code data-lang="sh">sudo apt update &amp;&amp; sudo apt install -y qemu-system-x86 ovmf git curl python3
 sudo usermod -aG kvm $USER
-git clone --depth 1 --branch v0.1.0-preview.1 https://github.com/GetFelix/ninelives
+git clone -b v0.1.0-preview.1 https://github.com/GetFelix/ninelives
 curl -LO https://github.com/GetFelix/ninelives/releases/download/v0.1.0-preview.1/mission-control-v0.1.0-preview.1-amd64.deb
 sudo apt install -y ./mission-control-*.deb
 </code></pre>

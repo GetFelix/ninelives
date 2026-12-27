@@ -33,6 +33,10 @@ pub(crate) trait BootOps {
     /// "no such file" is absent; anything else, an unreadable path or a
     /// link included, is not.
     fn absent(&mut self, file: &str) -> bool;
+    /// Whether `file`, a path beneath `$DATA` looked up as `absent` looks,
+    /// is a regular file: a service's `env_unless` file. Anything else, a
+    /// link, a directory or a path that cannot be opened, is not.
+    fn present(&mut self, file: &str) -> bool;
     /// Opens the root disk's partition named `label` read and write,
     /// checks the open fd (`config_partition::open`) and keeps it for the
     /// launcher of the one service that holds that label, the join or a
@@ -96,8 +100,15 @@ pub(crate) trait BootOps {
     /// its first message. The failure is the launcher's own step, or why
     /// PID 1 could not fork it or hear from it.
     /// Forks `service`'s launcher; `data` is the data partition's mount,
-    /// under which its state directory is.
-    fn launcher(&mut self, service: &'static Service, data: &'static str) -> Result<(), Failure>;
+    /// under which its state directory is. With `unless`, the service's
+    /// `env_unless` file was found, and every start this boot leaves its
+    /// `drop` names out.
+    fn launcher(
+        &mut self,
+        service: &'static Service,
+        data: &'static str,
+        unless: bool,
+    ) -> Result<(), Failure>;
     /// The next service in the config's order gets no launcher this boot.
     fn no_launcher(&mut self);
     fn record(&mut self, record: &Record);
@@ -105,6 +116,11 @@ pub(crate) trait BootOps {
 
 /// The step a config partition opened for its service is recorded as.
 pub(crate) const CONFIG_PARTITION: &str = "config partition";
+
+/// The step and result a service's record names when boot found its
+/// `env_unless` file.
+pub(crate) const ENV_UNLESS: &str = "env_unless";
+pub(crate) const ENV_UNLESS_FOUND: &str = "file found: names left out";
 
 /// The step the kernel log's records name.
 pub(crate) const KERNEL_LOG_STEP: &str = "kernel log";
@@ -552,7 +568,24 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
                 });
                 continue;
             }
-            let result = ops.launcher(s, &c.machine.data_mount);
+            // A service's `env_unless` file, looked for once a boot, as
+            // root, before its launcher is forked: what the launcher is
+            // told holds for every start this boot, so no start waits on
+            // the disk. Without the data partition there is no file.
+            let unless = s
+                .env_unless
+                .as_ref()
+                .and_then(|u| u.beneath(&c.machine.data_mount))
+                .is_some_and(|file| ops.present(file));
+            if unless {
+                ops.record(&Record {
+                    service: Some(s.name.as_str()),
+                    step: Some(ENV_UNLESS),
+                    result: Some(ENV_UNLESS_FOUND),
+                    ..Record::new(MachineState::Booting)
+                });
+            }
+            let result = ops.launcher(s, &c.machine.data_mount, unless);
             ops.record(&Record {
                 service: Some(s.name.as_str()),
                 step: Some(result.err().map_or("launcher", |f| f.step)),

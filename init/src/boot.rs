@@ -285,6 +285,12 @@ impl BootOps for Linux {
             .is_some_and(|data| data::beneath::absent(data, file))
     }
 
+    fn present(&mut self, file: &str) -> bool {
+        self.data
+            .as_ref()
+            .is_some_and(|data| data::beneath::regular(data, file))
+    }
+
     fn open_config_partition(&mut self, label: &'static str) -> Result<(), Failure> {
         let mut sysfs = config_partition::linux::Sysfs::default();
         config_partition::open(&mut sysfs, label)?;
@@ -467,7 +473,12 @@ impl BootOps for Linux {
         Ok(())
     }
 
-    fn launcher(&mut self, service: &'static Service, data: &'static str) -> Result<(), Failure> {
+    fn launcher(
+        &mut self,
+        service: &'static Service,
+        data: &'static str,
+        unless: bool,
+    ) -> Result<(), Failure> {
         // Each launcher may take its full 5 s to answer, and nothing else
         // pets the watchdog in boot, so it is petted before each.
         // `MIN_TIMEOUT_S` keeps that well inside the timeout.
@@ -481,11 +492,11 @@ impl BootOps for Linux {
         // is closed once it is forked, whatever came of it.
         let config = config_partition::take(&mut self.config, service.config_label());
         #[cfg(not(feature = "test-image"))]
-        let launcher = fork_launcher(service, data, config.as_ref());
+        let launcher = fork_launcher(service, data, config.as_ref(), unless);
         #[cfg(feature = "test-image")]
         let launcher = {
             let mut report = None;
-            let launcher = fork_launcher(service, data, config.as_ref(), &mut report, None);
+            let launcher = fork_launcher(service, data, config.as_ref(), unless, &mut report, None);
             for record in report
                 .map(|r| crate::fault::launcher_records(service.name.as_str(), r))
                 .unwrap_or_default()
@@ -554,7 +565,7 @@ impl Linux {
             // Its own fault hook's report, sent only by a launcher that
             // reached its sandbox, is dropped as the bad starts' is.
             let mut report = None;
-            let failure = match fork_launcher(service, data, None, &mut report, Some(at)) {
+            let failure = match fork_launcher(service, data, None, false, &mut report, Some(at)) {
                 // It reported `up`, so it would have served starts: the
                 // record says so, and it is killed; the loop reaps it.
                 Ok(launcher) => {
@@ -600,7 +611,7 @@ fn bad_start(
 
     // Its own fault hook's report is the first service's again: dropped.
     let mut report = None;
-    let launcher = match fork_launcher(service, data, None, &mut report, None) {
+    let launcher = match fork_launcher(service, data, None, false, &mut report, None) {
         Ok(launcher) => launcher,
         Err(f) => return Answer::Error(f.errno),
     };
@@ -624,10 +635,12 @@ fn bad_start(
     }
 }
 
+/// `unless`: the service's `env_unless` file was found this boot.
 fn fork_launcher(
     service: &'static Service,
     data: &'static str,
     config: Option<&OwnedFd>,
+    unless: bool,
     #[cfg(feature = "test-image")] report: &mut Option<crate::fault::Report>,
     #[cfg(feature = "test-image")] fail: Option<crate::fault::FailAt>,
 ) -> Result<Launcher, Failure> {
@@ -663,8 +676,11 @@ fn fork_launcher(
             output_theirs,
             config.map(AsFd::as_fd),
             slot_sockets,
-            service,
-            data,
+            launcher::linux::Serves {
+                service,
+                data,
+                unless,
+            },
             #[cfg(feature = "test-image")]
             fail,
         ),

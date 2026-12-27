@@ -409,6 +409,22 @@ What each part is for:
   roles, with its own env, ports and `state_dir` but the service's account,
   credential directory and renewal helper: the production image's
   `broker-storage` ([Role variants](#role-variants)).
+- `env_unless = { file = "<path>", drop = ["NAME", ...] }` leaves the
+  `drop` names out of every start of the service on a boot that finds
+  `file`: the production image's control plane starts without its
+  bootstrap listener once `nl-form` has written `form/bootstrap-off`
+  ([formation.md](formation.md#the-bootstrap-listener-after-formation)).
+  `init check` holds `file` to a plain path in a service's `state_dir` on
+  the data partition, so only that service and the init can make it, and
+  each name to one the service sets in `env` or `join_env`, once, and no
+  S10 setting (leaving out a client CA would leave a listener without
+  one). It is refused on phase 0 and on the join. PID 1 looks for the file
+  once a boot, as root, at step 9 before it forks the service's launcher,
+  beneath `$DATA` the way it reads the join's files, and counts only a
+  regular file; the launcher is told, and leaves the names out of each
+  start's environment, from `env` and the join's values alike. Once a
+  boot, not at each start, because PID 1's loop never waits on the disk:
+  a file written during a boot counts from the next one.
 
 CI runs `init check` (the same binary, not as PID 1) against every image's
 config, so a malformed config fails the build rather than a boot.
@@ -728,7 +744,10 @@ and reads only the kernel, the read-only root and directory entries on
    so nothing runs under its service's ids, and the service has no
    launcher when it next needs a start (see "A launcher that dies cannot
    be replaced" below). Refusing to boot would cost every other service
-   for one; nothing is gained by it.
+   for one; nothing is gained by it. Just before a service's launcher is
+   forked, PID 1 looks for its `env_unless` file, if it has one, and
+   records `env_unless` with the service's name when it finds it; the
+   launcher is told and holds that for the boot.
 10. Run phase 0: send `start` to the firewall's launcher and wait up to 30 s
     for the loader to exit 0. Anything else is `emergency`. The launcher
     runs the service's `exec` with one more argument, the scope: the role
@@ -1513,7 +1532,8 @@ child is in the service's `run` cgroup from its first instruction, then:
 8. Waits for one byte on a close-on-exec pipe, which the launcher writes
    when PID 1 sends `go`. End of file instead means `_exit`.
 9. `execve` with an environment built from nothing: the config's `env`, then
-   the `join_env` values the launcher checked.
+   the `join_env` values the launcher checked, less the `env_unless` names
+   on a boot that found its file.
 
 Any failing step makes the child `_exit(127)` before `execve`, after writing
 the step and errno to the error pipe. The launcher reports it, and the

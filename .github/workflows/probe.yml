@@ -17,9 +17,10 @@ jobs:
         with:
           persist-credentials: false
       - run: |
+          set +e
           sw_vers; uname -a; sysctl hw.ncpu hw.memsize kern.hv_support; which -a python3; /usr/bin/python3 --version; python3 --version
           time HOMEBREW_NO_AUTO_UPDATE=1 brew install qemu > /tmp/brew.log 2>&1 || tail -30 /tmp/brew.log
-          qemu-system-aarch64 --version; ls -la $(brew --prefix)/share/qemu | grep -i edk2; codesign -d --entitlements - $(which qemu-system-aarch64) 2>&1 | tail -20
+          qemu-system-aarch64 --version; find -L $(brew --prefix)/share $(brew --prefix)/Cellar/qemu \( -iname '*edk2*' -o -iname '*aavmf*' \) | grep -v '/man' ; codesign -d --entitlements - $(which qemu-system-aarch64) 2>&1 | tail -20
       - run: probe/run.sh vmnet-host
         timeout-minutes: 3
       - run: probe/run.sh vmnet-shared

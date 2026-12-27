@@ -231,7 +231,7 @@ class FakeGitHub:
         self.names: dict[int, str] = {}
         self.breaks, self.said = breaks, []
 
-    def run(self, args, stdout=None, **_):
+    def run(self, args, stdout=None, text=False, **_):
         assert args[:2] == ["gh", "api"]
         args = args[2:]
         method = args[args.index("--method") + 1] if "--method" in args else "GET"
@@ -265,7 +265,10 @@ class FakeGitHub:
         out = out.encode() if isinstance(out, str) else out
         if stdout is not None and hasattr(stdout, "write"):
             stdout.write(out)
-        return subprocess.CompletedProcess(args, 0, out.decode("latin-1"), "")
+        # A log or a program may hold escape sequences: gh asks for a flag.
+        if where.startswith("releases/assets/") and "--allow-escape-sequences" not in args:
+            return subprocess.CompletedProcess(args, 1, b"", b"pass --allow-escape-sequences to output it anyway")
+        return subprocess.CompletedProcess(args, 0, out.decode("latin-1") if text else out, "")
 
 
 class Publishing(Made):

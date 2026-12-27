@@ -153,6 +153,19 @@ def gh(*args: str) -> str:
     return r.stdout
 
 
+def gh_bytes(path: str, *args: str) -> bytes:
+    """What GitHub answers, as it is. gh refuses a log or a program with a
+    terminal's escape sequences in it unless told to go on, and an older gh
+    doesn't know the flag."""
+    for flag in ([], ["--allow-escape-sequences"]):
+        r = subprocess.run(["gh", "api", *flag, *args, f"repos/{REPOSITORY}/{path}"], capture_output=True)
+        if r.returncode == 0:
+            return r.stdout
+        if b"--allow-escape-sequences" not in r.stderr:
+            break
+    raise ReleaseError(f"gh api {path}: {r.stderr.decode(errors='replace').strip()}")
+
+
 def api(path: str, *args: str):
     return json.loads(gh("api", f"repos/{REPOSITORY}/{path}", *args) or "null")
 
@@ -297,7 +310,7 @@ def runner_images(run: int, wanted: re.Pattern | None) -> list[dict]:
     for job in pages(f"actions/runs/{run}/jobs?filter=latest", "jobs"):
         if job["conclusion"] != "success" or (wanted and not wanted.fullmatch(job["name"])):
             continue
-        out.append({"job": job["name"], "url": job["html_url"], **runner_image(gh("api", f"repos/{REPOSITORY}/actions/jobs/{job['id']}/logs"))})
+        out.append({"job": job["name"], "url": job["html_url"], **runner_image(gh_bytes(f"actions/jobs/{job['id']}/logs").decode(errors="replace"))})
     return sorted(out, key=lambda j: j["job"])
 
 
@@ -549,9 +562,8 @@ def publish(version: str, commit: str, folder: pathlib.Path, text: pathlib.Path)
             for asset in pages(f"releases/{draft}/assets", None):
                 if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", asset["name"]):
                     fail(f"the draft has a file called {asset['name']!r}")
-                with (pathlib.Path(back) / asset["name"]).open("wb") as f:
-                    subprocess.run(["gh", "api", "-H", "Accept: application/octet-stream",
-                                    f"repos/{REPOSITORY}/releases/assets/{asset['id']}"], stdout=f, check=True)
+                (pathlib.Path(back) / asset["name"]).write_bytes(
+                    gh_bytes(f"releases/assets/{asset['id']}", "-H", "Accept: application/octet-stream"))
             check(pathlib.Path(back), version, commit, deep=True, signed=True)
             for name in SIGNATURES:
                 if sha256(pathlib.Path(back) / name) != sha256(folder / name):

@@ -175,6 +175,19 @@ class Firmware(unittest.TestCase):
                 self.found("11.2.0", "x86_64", "edk2-x86_64-code.fd")
 
 
+class CommandLine(unittest.TestCase):
+    def test_what_follows_fx_and_shop_goes_on_as_it_is(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, {"NINELIVES_DEV": folder}), \
+                mock.patch.object(dc, "accelerator", return_value="tcg"), \
+                mock.patch.object(dc.Cluster, "shop", return_value=0) as shop, \
+                mock.patch.object(dc.Cluster, "fx_command", return_value=0) as fx:
+            dc.main(["shop", "--order", "1450"])
+            dc.main(["fx", "why", "/proc/order-check@2", "--help"])
+            dc.main(["shop"])
+        self.assertEqual([c.args[0] for c in shop.call_args_list], [["--order", "1450"], []])
+        fx.assert_called_once_with(["why", "/proc/order-check@2", "--help"])
+
+
 class Accelerator(unittest.TestCase):
     def test_a_kvm_that_is_not_ours_to_use_is_said_and_not_worked_around(self):
         for there, ours, what in ((True, True, "kvm"), (False, False, "tcg"), (True, False, None)):

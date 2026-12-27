@@ -88,6 +88,7 @@ QEMU_FIRST, QEMU_RECONNECTS = (7, 2), (9, 2)
 TOKEN_EVERY = 240
 SLEPT = 60
 APP_NAME = "NineLives mission control"
+REPOSITORY, KIT = "GetFelix/ninelives", "ninelives-dev-kit-macos-aarch64"
 
 
 class Stop(Exception):
@@ -809,8 +810,34 @@ class Cluster:
         self.kit.check()
 
     def fetch_kit(self) -> None:
-        """The newest kit that main's CI made (.github/workflows/mac-kit.yml)."""
-        raise Stop("no kit: give one with --kit")
+        """The newest kit that CI made of main (.github/workflows/dev-kit.yml).
+        GitHub gives a run's files only to someone who is signed in."""
+        if arch() != "aarch64" or not MAC:
+            raise Stop("CI makes a kit for Apple silicon only. Make one here with scripts/dev_kit.sh, and give it with --kit")
+        if shutil.which("gh") is None:
+            raise Stop("the images and tools come from GitHub with gh: brew install gh")
+
+        def gh(*argv: str) -> str:
+            done = subprocess.run(["gh", *argv], capture_output=True, text=True)
+            if done.returncode != 0:
+                raise Stop(f"gh {' '.join(argv[:2])}: {done.stderr.strip()[-400:]}\nIf you aren't signed in: gh auth login")
+            return done.stdout.strip()
+
+        found = gh("run", "list", "--repo", REPOSITORY, "--workflow", "dev-kit.yml", "--branch", "main", "--status",
+                   "success", "--limit", "1", "--json", "databaseId", "--jq", ".[0].databaseId")
+        if not found:
+            raise Stop(f"no kit is kept at {REPOSITORY} now: they go after 90 days")
+        say("Fetching the machine images and tools, about 250 MB, once.")
+        fresh = self.root / "kit.new"
+        shutil.rmtree(fresh, ignore_errors=True)
+        fresh.mkdir()
+        gh("run", "download", found, "--repo", REPOSITORY, "--name", KIT, "--dir", str(fresh))
+        subprocess.run(["tar", "-xzf", str(fresh / f"{KIT}.tar.gz"), "-C", str(fresh)], check=True)
+        (fresh / f"{KIT}.tar.gz").unlink()
+        if self.kit.root.is_symlink():
+            self.kit.root.unlink()
+        shutil.rmtree(self.kit.root, ignore_errors=True)
+        fresh.replace(self.kit.root)
 
     def status(self) -> None:
         state = self.state()

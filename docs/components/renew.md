@@ -10,8 +10,8 @@ binary (`renewd.rs`). The production image runs `renew-controlplane`,
 For it, a development issuer may be provisioned with a shorter leaf lifetime
 (the request's optional last record, 10 minutes to a day; a production
 issuer keeps 24 hours), and the helper's jitter is at most a quarter of a
-certificate's life, so a 15-minute certificate is renewed between minute 7
-and minute 11.
+certificate's life. A 15-minute certificate lives 20 minutes with its
+5-minute backdate, so it is renewed 5 to 10 minutes after it was signed.
 
 `nl-renew` keeps one service's certificates alive after the join. The
 issuer's side of every message is fixed in the [issuer design](issuer.md#renewal)

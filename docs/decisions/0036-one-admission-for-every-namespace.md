@@ -46,7 +46,7 @@ workload it accepts names the namespace it runs in. `default`, and a plugin's
   person who leaves it out means `default`. Only an operator starts a program in
   `system`.
 - **Who may.** Running a program needs a grant, `workload.run`, on
-  `<namespace>.<id>`, written as an image's name is. So `workload.run=default.shop-.*`
+  `<namespace>_<id>`, written as an image's name is. So `workload.run=default_shop-.*`
   is every program in `default` whose name begins with `shop-`, and says nothing of
   `system`. Without the grant a workload request is refused, a plain felixd one too.
 - **What a program may read** is checked against the streams of its own namespace.

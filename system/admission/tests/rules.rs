@@ -218,8 +218,8 @@ fn every_type_needs_its_own_grant() {
         ("node/poweroff", "core-2", stop(120)),
         ("node/forget", "core-2", json!({})),
         ("machine/labels", "core-2", json!({"labels": {"gpu": true}})),
-        ("library/offer", "acme.importer", offer("1.0.0", 'a')),
-        ("library/withdraw", "acme.importer", offer("1.0.0", 'a')),
+        ("library/offer", "acme_importer", offer("1.0.0", 'a')),
+        ("library/withdraw", "acme_importer", offer("1.0.0", 'a')),
         (
             "app/start",
             "shop",
@@ -670,23 +670,23 @@ fn a_version_of_an_entry_is_one_manifest_for_good() {
         admission.ask(ANA, kind, key, offer(version, hash))
     };
     assert_eq!(
-        ask("library/withdraw", "acme.importer", "1.0.0", 'a'),
+        ask("library/withdraw", "acme_importer", "1.0.0", 'a'),
         "no_such"
     );
-    assert_eq!(ask("library/offer", "acme.importer", "1.0.0", 'a'), "ok");
+    assert_eq!(ask("library/offer", "acme_importer", "1.0.0", 'a'), "ok");
     assert_eq!(
-        ask("library/offer", "acme.importer", "1.0.0", 'b'),
+        ask("library/offer", "acme_importer", "1.0.0", 'b'),
         "another_manifest"
     );
-    assert_eq!(ask("library/offer", "acme.importer", "1.1.0", 'b'), "ok");
-    assert_eq!(ask("library/withdraw", "acme.importer", "1.0.0", 'a'), "ok");
+    assert_eq!(ask("library/offer", "acme_importer", "1.1.0", 'b'), "ok");
+    assert_eq!(ask("library/withdraw", "acme_importer", "1.0.0", 'a'), "ok");
     assert_eq!(
-        ask("library/offer", "acme.importer", "1.0.0", 'b'),
+        ask("library/offer", "acme_importer", "1.0.0", 'b'),
         "another_manifest"
     );
-    assert_eq!(ask("library/offer", "acme.importer", "1.0.0", 'a'), "ok");
+    assert_eq!(ask("library/offer", "acme_importer", "1.0.0", 'a'), "ok");
     assert_eq!(
-        ask("library/offer", "getfelix.map", "1.0.0", 'a'),
+        ask("library/offer", "getfelix_map", "1.0.0", 'a'),
         "signed_publisher"
     );
 }
@@ -922,9 +922,13 @@ fn an_app_needs_the_grants_of_all_that_is_in_it() {
     let mut admission = Admission::new(&[
         (
             ANA,
-            &["app.start=.*", "vm.create=shop-.*", "workload.run=system.*"],
+            &[
+                "app.start=.*",
+                "vm.create=shop-.*",
+                "workload.run=system_.*",
+            ],
         ),
-        (BEN, &["app.start=.*", "workload.run=system.*"]),
+        (BEN, &["app.start=.*", "workload.run=system_.*"]),
     ]);
     let before = admission.owners.clone();
     for (who, missing) in [
@@ -957,14 +961,14 @@ fn a_program_in_an_app_needs_a_grant_to_run_there() {
         .collect();
     let bens: Vec<&str> = all.iter().map(String::as_str).collect();
     let mut anas = bens.clone();
-    anas.push("workload.run=system.shop-desk");
+    anas.push("workload.run=system_shop-desk");
     let mut admission = Admission::new(&[(ANA, &anas), (BEN, &bens)]);
     let lacks = |decided: &[Decision], id: &str| {
         assert_eq!(decided.len(), 1);
         assert_eq!(word(&decided[0]), "no_grant");
         let detail = detail(&decided[0]);
         assert!(
-            detail.contains(&format!("workload.run on system.{id}")),
+            detail.contains(&format!("workload.run on system_{id}")),
             "{detail}"
         );
     };

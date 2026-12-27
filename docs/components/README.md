@@ -6,7 +6,7 @@ code. The required sections are in
 
 | Component | Design | Status |
 |---|---|---|
-| init (PID 1) | [init.md](init.md) ([#46](https://github.com/GetFelix/ninelives/issues/46)) | Built in [`init/`](../../init/): boot, the drop, the data partition, cgroups, one sandboxed launcher per service, restart and ordered shutdown, with the test image's checks. The image starts no Felix service yet, so [#48](https://github.com/GetFelix/ninelives/issues/48)'s clean-shutdown test waits on [#6](https://github.com/GetFelix/ninelives/issues/6) |
+| init (PID 1) | [init.md](init.md) ([#46](https://github.com/GetFelix/ninelives/issues/46)) | Built in [`init/`](../../init/): boot, the drop, the data partition, cgroups, one sandboxed launcher per service, restart and ordered shutdown, with the test image's checks. [#48](https://github.com/GetFelix/ninelives/issues/48)'s clean-shutdown test is the formation test (`scripts/formation_test.py`) |
 | kernel configuration | [kernel.md](kernel.md) ([#3](https://github.com/GetFelix/ninelives/issues/3)) | In review ([0001](../decisions/0001-linux-kernel.md), [0007](../decisions/0007-kernel-from-upstream-source.md)) |
 | Data partition | [data.md](data.md) ([#4](https://github.com/GetFelix/ninelives/issues/4)) | Built: the image build writes its filesystem and the init mounts it before the drop ([#4](https://github.com/GetFelix/ninelives/issues/4)). |
 | Volumes partition | [volumes-partition.md](volumes-partition.md) ([#584](https://github.com/GetFelix/ninelives/issues/584)) | Proposed: an empty XFS from the build, written by the init at first boot; not built |

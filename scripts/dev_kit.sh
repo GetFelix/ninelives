@@ -8,14 +8,9 @@
 # tools are built here from this commit (fx, admission and the ceremony, with
 # the feature that no image build turns on), from Felix's source at the version
 # the images run (felixctl, which Felix releases only as a container), or taken
-<<<<<<< HEAD
-# from felixd's releases (felixd, and the modules of the workload library). Every download is checked against the SHA-256 below or in
-# images/components.toml. APP is mission control's app bundle, for a Mac.
-=======
 # from felixd's releases (felixd, and the modules of the workload library).
 # Every download is checked against the SHA-256 below or in the library's
 # entries. APP is mission control's app bundle, for a Mac.
->>>>>>> dev/vm-cluster
 #
 # Runs on macOS and Linux. Needs rustup, cargo, curl and a C compiler.
 set -euo pipefail
@@ -31,11 +26,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 [[ -f $image && -f $issuer && -n $out ]] || { sed -n '2,6p' "$0" | cut -c3- >&2; exit 2; }
-<<<<<<< HEAD
-mkdir -p "$out"/{images,bin,wasm/library}
-=======
 mkdir -p "$out"/{images,bin,licenses,wasm/library}
->>>>>>> dev/vm-cluster
 out=$(cd "$out" && pwd)
 work=$(mktemp -d)
 
@@ -61,12 +52,9 @@ releases=https://github.com/GetFelix/felixd/releases/download
 fetch "$releases/$felixd/felixd-$felixd-$target.tar.gz" "$felixd_sha" "$work/felixd.tar.gz"
 mkdir "$work/felixd" && tar -xzf "$work/felixd.tar.gz" -C "$work/felixd"
 install -m 755 "$(find "$work/felixd" -type f -name felixd | head -n1)" "$out/bin/felixd"
-<<<<<<< HEAD
-=======
 for license in "$work"/felixd/LICENSE* "$work"/felixd/*/LICENSE*; do
   if [[ -f $license ]]; then install -m 644 "$license" "$out/licenses/felixd-$(basename "$license")"; fi
 done
->>>>>>> dev/vm-cluster
 for release in $library; do
   curl --retry 5 --retry-all-errors -fsSL "$releases/$release/SHA256SUMS" | grep '\.wasm$' | while read -r sha name; do
     if grep -qr "sha256:$sha" "$repo/library/entries"; then fetch "$releases/$release/$name" "$sha" "$out/wasm/library/$name"; fi

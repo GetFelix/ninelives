@@ -62,9 +62,19 @@ pub const BROKER_ROLE: &str = "role:ninelives.broker";
 /// every cluster-scope rule, not only node grants; Felix has no narrower
 /// right yet.
 pub const OPERATOR_ROLE: &str = "role:ninelives.operator";
+/// felixd's system service's own role here (`role:ninelives.<service>`).
+/// It reads Felix's feed of revoked principals, so that admission stops the
+/// programs of someone whose rights were taken away (felixd#394). felixd reads the
+/// tenant's own feed under `rbac.view` where Felix has it. Felix 0.8.1 has the
+/// cluster's feed only, under `node.view` over `cluster:*`, as the brokers on the same core
+/// machines already hold it. A cluster has one tenant, so the cluster's feed
+/// shows it nothing of anybody else's. Once a Felix with the tenant's feed is
+/// in the image, this rule can go.
+pub const FELIXD_SYSTEM_ROLE: &str = "role:ninelives.felixd-system";
 /// The cluster-scope rules the seed writes, by role.
-const CLUSTER_POLICIES: [(&str, &str); 6] = [
+const CLUSTER_POLICIES: [(&str, &str); 7] = [
     (BROKER_ROLE, "node.view"),
+    (FELIXD_SYSTEM_ROLE, "node.view"),
     (OPERATOR_ROLE, "tenant.manage"),
     (OPERATOR_ROLE, "node.view"),
     (OPERATOR_ROLE, "node.manage"),
@@ -74,13 +84,24 @@ const CLUSTER_POLICIES: [(&str, &str); 6] = [
 
 /// The namespace the system programs run in (0019).
 const SYSTEM: &str = "system";
-/// A thing's kind, its name in [`SYSTEM`], and what may be done with it.
+/// The namespace of the VMs' consoles, and of nothing else: Felix's right to
+/// make a stream is over one stream or a whole namespace, so in [`SYSTEM`] a
+/// machine that runs VMs could take the name of any program's stream.
+const CONSOLES: &str = "system-consoles";
+/// The namespace a service's rules are in.
+fn namespace(service: Service) -> &'static str {
+    match service {
+        Service::VmConsole => CONSOLES,
+        _ => SYSTEM,
+    }
+}
+/// A thing's kind, its name in its [`namespace`], and what may be done with it.
 type Rule = (&'static str, &'static str, &'static str);
 /// The machine's own services, each a group of its own (issuer.md,
 /// "Assertions"), granted `role:ninelives.<service>`. What each may do is all
 /// it does: Felix gives no token to a principal with no rights, so these are
 /// here and not left to an operator.
-const SERVICES: [(Service, &[Rule]); 7] = [
+const SERVICES: [(Service, &[Rule]); 12] = [
     // credentials.md. It reads the tenant's rules too ([`build`]).
     (
         Service::Credentials,
@@ -93,6 +114,14 @@ const SERVICES: [(Service, &[Rule]); 7] = [
             ("stream", "plg.credentials.out", "stream.publish"),
             ("cache", "credentials", "cache.read"),
             ("cache", "credentials", "cache.write"),
+            // Which machine sees to a volume on a storage box, and the password
+            // that box needs: what an ask for one is held against.
+            (
+                "cache",
+                "views/vm-placement/desired/storage-box.volume.*",
+                "cache.read",
+            ),
+            ("stream", "wl.vm-placement.out", "stream.subscribe"),
         ],
     ),
     (
@@ -111,7 +140,7 @@ const SERVICES: [(Service, &[Rule]); 7] = [
     ),
     // A machine's drivers read what is wanted from vm-placement and say what
     // is there (vm-placement.md, "A machine's drivers"). Their claims are in
-    // felixd's namespace, by felixd's own role for them ([`driver_role`]).
+    // felixd's namespace, by felixd's own role for them ([`felixd_roles`]).
     (
         Service::VmQemu,
         &[
@@ -134,6 +163,49 @@ const SERVICES: [(Service, &[Rule]); 7] = [
             ),
             ("stream", "wl.vm-placement.out", "stream.subscribe"),
             ("stream", "obs.storage-local", "stream.publish"),
+            // Which image a disk is made from, and a link to read it
+            // (vm-images.md). The answers are sealed to who asked.
+            ("cache", "views/images/out/entry/*", "cache.read"),
+            ("stream", "wl.images.out", "stream.subscribe"),
+            ("stream", "plg.vm.images.links.read", "stream.publish"),
+            ("stream", "plg.vm.images.links.reply", "stream.subscribe"),
+            // The steps of a backup, whose driver is in the same program: it
+            // opens the snapshots (vm-backup.md).
+            ("cache", "views/vm-backup/desired/vm-backup.*", "cache.read"),
+            ("stream", "wl.vm-backup.out", "stream.subscribe"),
+            ("stream", "obs.vm-backup", "stream.publish"),
+        ],
+    ),
+    // What volume-copies wants of this machine's copies. It says what is there
+    // and asks for a change of a record by the same stream, where
+    // volume-copies goes by who wrote (storage-replicated.md).
+    (
+        Service::StorageReplicated,
+        &[
+            (
+                "cache",
+                "views/volume-copies/desired/storage-replicated.*",
+                "cache.read",
+            ),
+            ("stream", "wl.volume-copies.out", "stream.subscribe"),
+            ("stream", "obs.storage-replicated", "stream.publish"),
+        ],
+    ),
+    // Volumes on storage boxes (storage-box.md). A box's password comes from
+    // `nl-credentials` by an ask, as the bucket's key does for `nl-links`.
+    (
+        Service::StorageBox,
+        &[
+            (
+                "cache",
+                "views/vm-placement/desired/storage-box.*",
+                "cache.read",
+            ),
+            ("stream", "wl.vm-placement.out", "stream.subscribe"),
+            ("stream", "obs.storage-box", "stream.publish"),
+            ("stream", "plg.credentials.ask", "stream.publish"),
+            ("stream", "plg.credentials.answer", "stream.subscribe"),
+            ("cache", "credentials/state/*", "cache.read"),
         ],
     ),
     // Which address each VM has, from what placed it and what gave it one.
@@ -162,17 +234,51 @@ const SERVICES: [(Service, &[Rule]); 7] = [
         Service::FelixdSystem,
         &[("stream", "wl.admission.out", "stream.subscribe")],
     ),
+    // vm-console.md, in a namespace of its own ([`CONSOLES`]). It makes its
+    // VMs' streams. It can't delete one, so what is written of who was at a
+    // console stays. What it reads and writes is its machine's alone, so the
+    // rules for that come with the machine's token (`fx issuer make-token`).
+    (Service::VmConsole, &[("stream", "*", "stream.create")]),
+    // vm-images.md, "Who may read and write". It gets the bucket's key from
+    // `nl-credentials` by an ask, whose answer is sealed to it. Which version
+    // there is to ask for is under `state/`; the sealed values aren't.
+    (
+        Service::Links,
+        &[
+            ("stream", "wl.admission.out", "stream.subscribe"),
+            ("cache", "views/images/out/*", "cache.read"),
+            ("stream", "wl.images.out", "stream.subscribe"),
+            ("stream", "plg.vm.images.links.read", "stream.subscribe"),
+            ("stream", "plg.vm.images.links.reply", "stream.publish"),
+            ("stream", "plg.credentials.ask", "stream.publish"),
+            ("stream", "plg.credentials.answer", "stream.subscribe"),
+            ("cache", "credentials/state/*", "cache.read"),
+        ],
+    ),
+    // It looks at how an app's programs do as a person who may look at
+    // everything does, by felixd's own roles for that ([`felixd_roles`]).
+    // This read, as above, gives it a token before those have rules.
+    (
+        Service::Apps,
+        &[("stream", "wl.admission.out", "stream.subscribe")],
+    ),
 ];
 
-/// The role that `felixd init --grant-driver` gives the rules of a plugin's
-/// drivers, as [`FELIXD_NODE_ROLE`] is felixd's own; `None` for a service
-/// that is no driver.
-fn driver_role(service: Service) -> Option<String> {
+/// The roles of felixd's own that a service is given beside its rules: a
+/// driver those that `felixd init --grant-driver` writes the rules of, one for
+/// each plugin it is the driver of, and `apps` those of a person who may look
+/// at everything, in both namespaces that programs run in.
+fn felixd_roles(service: Service) -> &'static [&'static str] {
     match service {
-        Service::VmQemu | Service::StorageLocal => {
-            Some(format!("role:felixd.default.driver-{}", service.name()))
-        }
-        _ => None,
+        Service::VmQemu => &["role:felixd.default.driver-vm-qemu"],
+        Service::StorageLocal => &[
+            "role:felixd.default.driver-storage-local",
+            "role:felixd.default.driver-vm-backup",
+        ],
+        Service::StorageReplicated => &["role:felixd.default.driver-storage-replicated"],
+        Service::StorageBox => &["role:felixd.default.driver-storage-box"],
+        Service::Apps => &["role:felixd.system.viewer", "role:felixd.default.viewer"],
+        _ => &[],
     }
 }
 
@@ -289,13 +395,16 @@ pub fn build(inputs: &Inputs<'_>) -> Result<Vec<u8>, SeedError> {
     ];
     for (service, rules) in SERVICES {
         let role = format!("role:ninelives.{}", service.name());
+        let namespace = namespace(service);
         for (thing, name, action) in rules {
             policies.push(format!(
-                r#"{{"subject":"{role}","object":"{thing}:{tenant}/{SYSTEM}/{name}","action":"{action}"}}"#
+                r#"{{"subject":"{role}","object":"{thing}:{tenant}/{namespace}/{name}","action":"{action}"}}"#
             ));
         }
         groupings.push((group(service.name()), role));
-        groupings.extend(driver_role(service).map(|role| (group(service.name()), role)));
+        for role in felixd_roles(service) {
+            groupings.push((group(service.name()), (*role).to_owned()));
+        }
     }
     policies.push(format!(
         r#"{{"subject":"role:ninelives.{}","object":"tenant:{tenant}","action":"rbac.view"}}"#,

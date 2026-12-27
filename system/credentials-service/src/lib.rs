@@ -9,6 +9,7 @@
 //! - [`files::Files`]: the book, the sealing key and the certificate, on the
 //!   disk.
 //! - [`felix`]: the streams and the cache.
+//! - [`work`]: what a machine's work uses, by the records there are.
 //! - [`keeper`]: all of these together.
 //! - [`config`]: what the service is started with.
 
@@ -21,6 +22,7 @@ pub mod felix;
 pub mod files;
 pub mod keeper;
 pub mod rules;
+pub mod work;
 
 /// What goes wrong is said there.
 pub const LOG: nl_machine_felix::log::Log = nl_machine_felix::log::Log("nl-credentials");

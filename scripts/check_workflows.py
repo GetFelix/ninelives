@@ -18,7 +18,9 @@ docs/components/image.md, "Actions hygiene". A workflow fails on:
 - a release job that can run on anything but a push of a `v*` tag, or that
   restores a cache (`actions/cache`, or a `cache` input to another Action);
 - a `run` step that downloads with curl or wget and pipes it into a shell,
-  or does not check a SHA-256 (`sha256sum -c`) in the same step.
+  or does not check a SHA-256 (`sha256sum -c`) in the same step;
+- a job that the workflow's `ci-ok` job doesn't wait for, since `ci-ok` is
+  all that a merge requires. UNGATED names those that are left out on purpose.
 
 A release job is one that can sign or publish: it holds `id-token`,
 `attestations` or `packages` write. The Pages deployment is the one
@@ -341,6 +343,9 @@ PINNED_IMAGE = re.compile(r"[^@\s$]+@sha256:[0-9a-f]{64}")
 SIGNING = ("id-token", "attestations", "packages")
 DOWNLOAD = re.compile(r"\b(curl|wget)\b")
 PIPE_TO_SHELL = re.compile(r"\|\s*(sudo\s+)?(\S*/)?(sh|bash|dash|zsh|python3?|perl)\b")
+# Jobs of ci.yml that may fail without holding up a merge, each for the reason
+# above it there.
+UNGATED = {"felixd-main", "image-test-felixd-main", "smoke-felixd-main", "felixd-main-report", "sizes"}
 HASH_CHECK = re.compile(r"\bsha256sum\s+(-c|--check)\b")
 
 
@@ -397,6 +402,12 @@ def check(wf, name: str) -> list[str]:
     jobs = wf.get("jobs")
     if not isinstance(jobs, dict) or not jobs:
         return problems + [f"{name}: no jobs"]
+    if "ci-ok" in jobs:
+        needs = (jobs["ci-ok"] or {}).get("needs") or []
+        needs = {needs} if isinstance(needs, str) else set(needs)
+        for job_name in jobs:
+            if job_name != "ci-ok" and job_name not in needs | UNGATED:
+                problems.append(f"{name}: ci-ok does not wait for job {job_name}")
     for job_name, job in jobs.items():
         at = f"{name}: job {job_name}"
         if not isinstance(job, dict):

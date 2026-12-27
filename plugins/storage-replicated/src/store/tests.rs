@@ -147,3 +147,81 @@ fn a_copy_that_failed_stays_refused_after_a_restart() {
     assert!(!store.has_failed("v1"));
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// Opened with no lengths, a store keeps nothing it finds; each copy is
+/// adopted once its record says how long it is, and only at that length.
+#[test]
+fn a_copy_found_at_start_is_adopted_at_its_records_length() {
+    let root = crate::copy::tests::dir("adopt");
+    let store = Store::open(&root, &BTreeMap::new(), holder_at(1)).unwrap();
+    let id = store.make("v1", 2 * REGION).unwrap();
+    store.make("v2", REGION).unwrap();
+    drop(store);
+    let store = Store::open(&root, &BTreeMap::new(), holder_at(1)).unwrap();
+    assert!(store.volumes().is_empty());
+    assert_eq!(store.on_disk().unwrap(), ["v1", "v2"]);
+    // Counted before any is kept.
+    assert_eq!(store.promised().unwrap(), 3 * REGION);
+    assert_eq!(store.copy_id("v1").unwrap(), Some(id));
+    assert!(store.adopt("v1", REGION).is_err());
+    store.adopt("v1", 2 * REGION).unwrap();
+    store.adopt("v1", 2 * REGION).unwrap();
+    assert_eq!(store.volumes(), ["v1"]);
+    assert!(store.adopt("v3", REGION).is_err());
+    assert!(store.adopt("../v1", REGION).is_err());
+    store.delete("v2").unwrap();
+    assert_eq!(store.on_disk().unwrap(), ["v1"]);
+    assert_eq!(store.promised().unwrap(), 2 * REGION);
+}
+
+/// The holder's own copy is taken at the record's epoch, kept across a
+/// restart, and no older holder's ticket gets in after it.
+#[test]
+fn the_holder_takes_its_own_copy_at_the_records_epoch() {
+    let root = crate::copy::tests::dir("store-hold");
+    let lengths = BTreeMap::from([("v1".to_owned(), 2 * REGION)]);
+    let store = Store::open(&root, &lengths, holder_at(1)).unwrap();
+    assert!(store.hold("v1", 4).is_err());
+    store.make("v1", 2 * REGION).unwrap();
+    let (gate, copy, ticket) = store.hold("v1", 4).unwrap();
+    assert_eq!(
+        ticket,
+        Ticket {
+            epoch: 4,
+            session: 1
+        }
+    );
+    assert_eq!(copy.length(), 2 * REGION);
+    assert!(gate.enter(ticket).is_ok());
+    assert!(
+        gate.enter(Ticket {
+            epoch: 3,
+            session: 9
+        })
+        .is_err()
+    );
+    // The same epoch again is the same holder; a lower one is fenced.
+    assert!(store.hold("v1", 4).is_ok());
+    assert!(store.hold("v1", 2).is_err());
+    drop(store);
+    let store = Store::open(&root, &lengths, holder_at(1)).unwrap();
+    assert!(store.hold("v1", 3).is_err());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A crash inside `make` leaves the state and no file. Its id is no copy's,
+/// so the service makes the copy again under a new one, never offering the
+/// record an id with nothing behind it.
+#[test]
+fn a_state_without_its_file_is_no_copy() {
+    let root = crate::copy::tests::dir("half-made");
+    let store = Store::open(&root, &BTreeMap::new(), holder_at(1)).unwrap();
+    let first = store.make("v1", REGION).unwrap();
+    drop(store);
+    std::fs::remove_file(root.join("volumes/v1.raw")).unwrap();
+    let store = Store::open(&root, &BTreeMap::new(), holder_at(1)).unwrap();
+    assert_eq!(store.copy_id("v1").unwrap(), None);
+    let second = store.make("v1", REGION).unwrap();
+    assert_ne!(first, second);
+    assert_eq!(store.copy_id("v1").unwrap(), Some(second));
+}

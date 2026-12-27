@@ -1,0 +1,66 @@
+# The seccomp profile of what signs links to the bucket (docs/components/init.md,
+# "Service profiles"), for the production image's `links` service
+# (images/production/init.toml). scripts/image_seccomp.py compiles it at image
+# build into /usr/lib/ninelives/seccomp/links.bpf for each architecture; a call
+# not listed here is refused with EKEYREJECTED.
+#
+# The tunnel's profile without its Unix socket: both are a Felix client (QUIC
+# through felix-client and quinn on tokio) that reads a few files. Tried under
+# `strace -f` on a Felix broker, with its keys asked for, replaced and ended and
+# links given to people and machines. Calls only aarch64 has are listed beside
+# their x86_64 forms; scripts/image_seccomp.py leaves out what an architecture
+# lacks.
+
+program = "/usr/lib/ninelives/nl-links"
+
+[[allow]]
+why = "Files: its token, certificate and roots, read again on each connection and for each ask"
+calls = ["openat", "open", "close", "statx", "newfstatat", "fstat", "lseek", "pread64", "access", "faccessat",
+         "faccessat2"]
+
+[[allow]]
+why = "Felix: QUIC to the brokers (felix-client, quinn), tokio's epoll loop and futex wakeups, as felixd's"
+calls = ["futex", "epoll_wait", "epoll_pwait", "epoll_create1", "epoll_ctl", "eventfd2", "recvmmsg", "sendmmsg",
+         "sendmsg", "recvmsg", "read", "write", "writev", "recvfrom", "sendto", "poll", "ppoll", "connect", "bind",
+         "getsockname", "getpeername", "getsockopt", "setsockopt", "shutdown", "fcntl"]
+
+[[allow]]
+why = "IPv4 and IPv6: datagram sockets for QUIC, which cannot listen on a port. It never connects to the bucket"
+calls = ["socket"]
+args = [{ arg = 0, in = [2, 10] }, { arg = 1, mask = 0xf, in = [2] }]   # AF_INET, AF_INET6; SOCK_DGRAM
+
+[[allow]]
+why = "std's set_nonblocking"
+calls = ["ioctl"]
+args = [{ arg = 1, in = [0x5421] }]   # FIONBIO
+
+[[allow]]
+why = "Threads: tokio's workers and blocking pool, glibc's pthread_create (clone3 only; seccomp cannot read its flags, see init.md)"
+calls = ["clone3", "sched_getaffinity", "sched_yield"]
+
+[[allow]]
+why = "Thread names and glibc's named mappings"
+calls = ["prctl"]
+args = [{ arg = 0, in = [15, 0x53564d41] }]   # PR_SET_NAME, PR_SET_VMA
+
+[[allow]]
+why = "tokio's signal driver wakes its loop through a Unix socket pair"
+calls = ["socketpair"]
+args = [{ arg = 0, in = [1] }]   # AF_UNIX
+
+[[allow]]
+why = "Memory: glibc's allocator"
+calls = ["mmap", "munmap", "mprotect", "madvise", "mremap", "brk"]
+
+[[allow]]
+why = "Signals: std's and tokio's handlers, abort"
+calls = ["rt_sigaction", "rt_sigprocmask", "rt_sigreturn", "sigaltstack", "tgkill", "restart_syscall"]
+
+[[allow]]
+why = "Time and randomness: clock_gettime and gettimeofday only when the clock source has no vDSO"
+calls = ["clock_gettime", "gettimeofday", "clock_nanosleep", "nanosleep", "getrandom"]
+
+[[allow]]
+why = "Start and exit: the dynamic loader, std's runtime setup, the launcher's execve"
+calls = ["execve", "arch_prctl", "set_tid_address", "set_robust_list", "rseq", "prlimit64", "getpid", "gettid",
+         "uname", "exit", "exit_group"]

@@ -9,6 +9,7 @@
 
 pub mod tls;
 
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -94,6 +95,37 @@ impl Felix {
         .await
         .context("connect to Felix")
     }
+
+    /// The address by which this machine reaches the brokers, which is the
+    /// one other machines reach it by: they are all on the machines' network.
+    /// The kernel says it for a socket that is connected and sends nothing,
+    /// so it's today's, also where DHCP gives another one later.
+    pub async fn own_address(&self) -> Result<IpAddr> {
+        for broker in &self.brokers {
+            let found = match broker {
+                Seed::Addr(address) => vec![*address],
+                Seed::Name(name) => match tokio::net::lookup_host(name).await {
+                    Ok(found) => found.collect(),
+                    Err(_) => continue,
+                },
+            };
+            if let Some(own) = found.into_iter().find_map(towards) {
+                return Ok(own);
+            }
+        }
+        bail!("no broker is reached from an address that other machines can reach")
+    }
+}
+
+fn towards(broker: SocketAddr) -> Option<IpAddr> {
+    let any: IpAddr = match broker {
+        SocketAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
+        SocketAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
+    };
+    let socket = std::net::UdpSocket::bind((any, 0)).ok()?;
+    socket.connect(broker).ok()?;
+    let own = socket.local_addr().ok()?.ip();
+    (!own.is_unspecified() && !own.is_loopback()).then_some(own)
 }
 
 /// Which machine a service runs on: `FELIXD_NODE_ID`, its name as the

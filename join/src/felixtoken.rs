@@ -101,11 +101,24 @@ pub enum TokenService {
     /// The control plane token of the same felixd: whichever core machine
     /// runs admission makes the streams of what it accepts.
     FelixdSystemControlPlane,
+    /// The broker token of what hands VMs' consoles over.
+    VmConsole,
+    /// The same service's token for the control plane, where it makes the
+    /// streams of a VM's console.
+    VmConsoleControl,
+    /// The broker token of what signs links to the images' bucket.
+    Links,
+    /// The broker token of what does the steps of an app's update.
+    Apps,
+    /// The broker token of what keeps VM disks' copies.
+    StorageReplicated,
+    /// The broker token of what opens volumes on storage boxes.
+    StorageBox,
 }
 
 impl TokenService {
     /// Every one of them.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 17] = [
         Self::Felixd,
         Self::Broker,
         Self::Credentials,
@@ -117,6 +130,12 @@ impl TokenService {
         Self::GuestDhcp,
         Self::FelixdSystem,
         Self::FelixdSystemControlPlane,
+        Self::VmConsole,
+        Self::VmConsoleControl,
+        Self::Links,
+        Self::Apps,
+        Self::StorageReplicated,
+        Self::StorageBox,
     ];
 
     /// Those that a machine of `role` may hold tokens for, whether or not its
@@ -128,8 +147,8 @@ impl TokenService {
     }
 
     /// The Felix tokens of the service named on the command line: none, one, or
-    /// two, since a refresh token is for one audience and `credentials` and
-    /// `felixd-system` reach both.
+    /// two, since a refresh token is for one audience and `credentials`,
+    /// `felixd-system` and `vm-console` reach both.
     pub fn from_name(name: &str) -> impl Iterator<Item = Self> {
         Self::ALL.into_iter().filter(move |s| s.dir() == name)
     }
@@ -147,6 +166,11 @@ impl TokenService {
             Self::StorageLocal => "storage-local",
             Self::GuestDhcp => "guest-dhcp",
             Self::FelixdSystem | Self::FelixdSystemControlPlane => "felixd-system",
+            Self::VmConsole | Self::VmConsoleControl => "vm-console",
+            Self::Links => "links",
+            Self::Apps => "apps",
+            Self::StorageReplicated => "storage-replicated",
+            Self::StorageBox => "storage-box",
         }
     }
 
@@ -156,7 +180,7 @@ impl TokenService {
         match self {
             Self::Broker => "node.jwt",
             Self::FelixdSystemControlPlane => "controlplane.jwt",
-            Self::CredentialsControl => "control.jwt",
+            Self::CredentialsControl | Self::VmConsoleControl => "control.jwt",
             _ => "token.jwt",
         }
     }
@@ -167,7 +191,7 @@ impl TokenService {
         match self {
             Self::Broker => "node-refresh.jwt",
             Self::FelixdSystemControlPlane => "controlplane-refresh.jwt",
-            Self::CredentialsControl => "control-refresh.jwt",
+            Self::CredentialsControl | Self::VmConsoleControl => "control-refresh.jwt",
             _ => "refresh.jwt",
         }
     }
@@ -176,9 +200,10 @@ impl TokenService {
     #[must_use]
     pub fn audience(self) -> &'static str {
         match self {
-            Self::Broker | Self::CredentialsControl | Self::FelixdSystemControlPlane => {
-                "felix-controlplane"
-            }
+            Self::Broker
+            | Self::CredentialsControl
+            | Self::FelixdSystemControlPlane
+            | Self::VmConsoleControl => "felix-controlplane",
             _ => "felix-broker",
         }
     }
@@ -197,6 +222,11 @@ impl TokenService {
             Self::StorageLocal => Kind::StorageLocalClient,
             Self::GuestDhcp => Kind::GuestDhcpClient,
             Self::FelixdSystem | Self::FelixdSystemControlPlane => Kind::FelixdSystemClient,
+            Self::VmConsole | Self::VmConsoleControl => Kind::VmConsoleClient,
+            Self::Links => Kind::LinksClient,
+            Self::Apps => Kind::AppsClient,
+            Self::StorageReplicated => Kind::StorageReplicatedClient,
+            Self::StorageBox => Kind::StorageBoxClient,
         }
     }
 

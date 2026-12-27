@@ -179,9 +179,14 @@ impl Store {
         self.volumes.with_file_name("state").join(volume)
     }
 
-    /// The copy's id, from its state file.
+    /// The copy's id, from its state file. A state without its file is what
+    /// a crash in the middle of `make` or `delete` leaves: no copy.
     pub fn copy_id(&self, volume: &str) -> io::Result<Option<String>> {
-        Ok(self.states.read(volume)?.map(|s| s.copy))
+        let Some(state) = self.states.read(volume)? else {
+            return Ok(None);
+        };
+        let file = self.volumes.join(format!("{volume}.raw"));
+        Ok(file.try_exists()?.then_some(state.copy))
     }
 
     /// Whether a write or flush failed on this machine's copy, now or before
@@ -194,6 +199,86 @@ impl Store {
     /// The copies kept here.
     pub fn volumes(&self) -> Vec<String> {
         self.kept().keys().cloned().collect()
+    }
+
+    /// The copies on disk, kept or not: every volume with a state file. At
+    /// start the service knows no lengths until it has read the records, so
+    /// it opens the store with none and adopts each copy once its record
+    /// says how long it is.
+    pub fn on_disk(&self) -> io::Result<Vec<String>> {
+        let mut found = Vec::new();
+        for entry in fs::read_dir(self.volumes.with_file_name("state"))? {
+            let name = entry?.file_name();
+            if let Some(volume) = name.to_str().filter(|n| valid(n)) {
+                found.push(volume.to_owned());
+            }
+        }
+        found.sort();
+        Ok(found)
+    }
+
+    /// The bytes the copies on disk were made for, kept or not: their files'
+    /// lengths, which don't change.
+    pub fn promised(&self) -> io::Result<u64> {
+        let mut all = 0_u64;
+        for entry in fs::read_dir(&self.volumes)? {
+            match entry?.metadata() {
+                Ok(file) => all = all.saturating_add(file.len()),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(all)
+    }
+
+    /// Keeps the copy of `volume` found on disk, at the length its record
+    /// has, as [`Store::open`] does with the lengths it is given. Nothing if
+    /// it is kept already. A copy whose file isn't that long is an error.
+    pub fn adopt(&self, volume: &str, length: u64) -> io::Result<()> {
+        if !valid(volume) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "volume id"));
+        }
+        let mut kept = self.kept();
+        if kept.contains_key(volume) {
+            return Ok(());
+        }
+        let state = self.states.read(volume)?.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("state/{volume} is missing"),
+            )
+        })?;
+        let copy = CopyFile::open(&self.volumes.join(format!("{volume}.raw")), length)?;
+        let gate = Gate::new(state.epoch);
+        if state.failed {
+            gate.fail();
+        }
+        kept.insert(
+            volume.to_owned(),
+            Kept {
+                gate: Arc::new(gate),
+                copy: Arc::new(copy),
+            },
+        );
+        Ok(())
+    }
+}
+
+impl Store {
+    /// Takes this machine's copy of `volume` for its own holder, opened at
+    /// `epoch` by the record: raises the copy's gate to the holder's ticket,
+    /// durably, which waits for a write in hand and ends an older holder's
+    /// session here. A keeper's session at that epoch is the other copy's,
+    /// and never this machine's, so the holder's ticket is session 1.
+    pub fn hold(&self, volume: &str, epoch: u64) -> io::Result<(Arc<Gate>, Arc<CopyFile>, Ticket)> {
+        let kept = self.kept().get(volume).cloned().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, format!("{volume}: no copy here"))
+        })?;
+        let ticket = Ticket { epoch, session: 1 };
+        kept.gate
+            .raise(ticket, |e| self.states.raise(volume, e))
+            .map_err(|r| io::Error::other(format!("{volume}: the copy's gate: {r:?}")))?;
+        Ok((kept.gate, kept.copy, ticket))
     }
 }
 

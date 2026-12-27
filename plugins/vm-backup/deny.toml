@@ -18,6 +18,7 @@ exceptions = [
     { name = "ring", allow = ["ISC"] },
     { name = "untrusted", allow = ["ISC"] },
     { name = "rustls-webpki", allow = ["ISC"] },
+    { name = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
     { name = "subtle", allow = ["BSD-3-Clause"] },
 ]
 

@@ -1,7 +1,7 @@
 //! The S3 transport against a local TLS server: certificates made with
 //! `openssl` for the test, so no key is kept in the repository.
 
-#![cfg(all(feature = "host", target_os = "linux"))]
+#![cfg(all(feature = "standin", target_os = "linux"))]
 #![deny(unsafe_code)]
 #![allow(
     clippy::unwrap_used,
@@ -13,8 +13,6 @@
 
 use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -22,104 +20,11 @@ use nl_vm_backup::http::Response;
 use nl_vm_backup::https::{Tls, TransportError, send};
 use nl_vm_backup::repo::{S3Store, Store as _, StoreError};
 use nl_vm_backup::s3::{Credentials, Endpoint, Request};
-use rustls::pki_types::pem::PemObject as _;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use rustls::{ServerConfig, ServerConnection, StreamOwned};
+use nl_vm_backup::standin::Pki;
+use rustls::{ServerConnection, StreamOwned};
 
-struct Pki {
-    dir: PathBuf,
-}
-
-impl Drop for Pki {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
-
-fn openssl(dir: &Path, args: &[&str]) {
-    let ok = Command::new("openssl")
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .expect("openssl, which this test needs")
-        .status
-        .success();
-    assert!(ok, "openssl {args:?}");
-}
-
-/// A CA, a server certificate for localhost and 127.0.0.1 signed by it,
-/// and an unrelated CA.
 fn pki(name: &str) -> Pki {
-    let dir =
-        std::env::temp_dir().join(format!("nl-vm-backup-https-{}-{name}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let ec = [
-        "-newkey",
-        "ec",
-        "-pkeyopt",
-        "ec_paramgen_curve:P-256",
-        "-nodes",
-    ];
-    for (ca, cn) in [("ca", "test CA"), ("other", "another CA")] {
-        let key = format!("{ca}.key");
-        let pem = format!("{ca}.pem");
-        let subj = format!("/CN={cn}");
-        let mut args = vec!["req", "-x509"];
-        args.extend(ec);
-        args.extend([
-            "-keyout",
-            &key,
-            "-out",
-            &pem,
-            "-days",
-            "2",
-            "-subj",
-            &subj,
-            "-addext",
-            "basicConstraints=critical,CA:TRUE",
-            "-addext",
-            "keyUsage=critical,keyCertSign",
-        ]);
-        openssl(&dir, &args);
-    }
-    let mut args = vec!["req"];
-    args.extend(ec);
-    args.extend([
-        "-keyout",
-        "server.key",
-        "-out",
-        "server.csr",
-        "-subj",
-        "/CN=localhost",
-    ]);
-    openssl(&dir, &args);
-    std::fs::write(
-        dir.join("ext.cnf"),
-        "subjectAltName=DNS:localhost,IP:127.0.0.1\nbasicConstraints=critical,CA:FALSE\n\
-         extendedKeyUsage=serverAuth\nkeyUsage=critical,digitalSignature\n",
-    )
-    .unwrap();
-    openssl(
-        &dir,
-        &[
-            "x509",
-            "-req",
-            "-in",
-            "server.csr",
-            "-CA",
-            "ca.pem",
-            "-CAkey",
-            "ca.key",
-            "-CAcreateserial",
-            "-out",
-            "server.pem",
-            "-days",
-            "2",
-            "-extfile",
-            "ext.cnf",
-        ],
-    );
-    Pki { dir }
+    Pki::new(&format!("https-{name}")).unwrap()
 }
 
 /// Serves one connection: reads a request head and its body, then writes
@@ -145,23 +50,9 @@ fn accept(
     count: usize,
     mut with: impl FnMut(StreamOwned<ServerConnection, TcpStream>) + Send + 'static,
 ) -> u16 {
-    let chain: Vec<CertificateDer<'static>> =
-        CertificateDer::pem_file_iter(pki.dir.join("server.pem"))
-            .unwrap()
-            .map(Result::unwrap)
-            .collect();
-    let key = PrivateKeyDer::from_pem_file(pki.dir.join("server.key")).unwrap();
-    #[allow(deprecated)]
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let config = ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(chain, key)
-        .unwrap();
+    let config = pki.server().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    let config = Arc::new(config);
     std::thread::spawn(move || {
         for _ in 0..count {
             let (tcp, _) = listener.accept().unwrap();

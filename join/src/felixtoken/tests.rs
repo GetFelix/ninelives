@@ -581,6 +581,14 @@ fn a_helper_keeps_every_token_of_its_service_each_in_files_of_its_own() {
     files.dedup();
     assert_eq!(files.len(), count);
 
+    let console: Vec<_> = TokenService::from_name("vm-console").collect();
+    assert_eq!(
+        console,
+        [TokenService::VmConsole, TokenService::VmConsoleControl]
+    );
+    let audiences: Vec<_> = console.iter().map(|s| s.audience()).collect();
+    assert_eq!(audiences, ["felix-broker", "felix-controlplane"]);
+
     let system: Vec<_> = TokenService::from_name("felixd-system").collect();
     assert_eq!(
         system,

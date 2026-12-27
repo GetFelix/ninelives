@@ -1,6 +1,7 @@
 """The formation test's pieces (scripts/formation_test.py): its machines and
 their addresses, what it reads from consoles, its checks, and the VM
 supervisor's protocol with a stand-in for qemu."""
+import hashlib
 import json
 import pathlib
 import ssl
@@ -79,9 +80,12 @@ def good_run(ms: list[ft.Machine]):
             lines += [rec(service="form", state="exited", code=75), rec(service="form", state="exited", code=0)]
             approvals[m.name] = "done"
         consoles[m.name] = console(*lines)
+        # A founder's felixd waits out its backoff after `felixd init`; a
+        # storage machine's joins after it and exchanges.
+        felixd = NO_GRANTS if m.role == "core" else ft.EXCHANGED
         outputs = {ft.BROKER[m.role]: "starting\n" + registered_line(m),
                    "renew-broker": f"nl-renew broker: {ft.EXCHANGED}\n",
-                   "renew-felixd": f"nl-renew felixd: {NO_GRANTS}\n"}
+                   "renew-felixd": f"nl-renew felixd: {felixd}\n"}
         formed = None
         if m.role == "core":
             formed = (ft.EXISTS if made else ft.MADE) + "\n"
@@ -141,6 +145,10 @@ class TheImages(unittest.TestCase):
         self.assertTrue(env["FELIX_INTERNAL_BIND"].endswith(f":{ft.INTERNAL_PORT}"))
         self.assertIn(f"udp/{ft.CLIENT_PORT}", self.services["broker-storage"]["listen"])
         self.assertTrue(self.services["control-plane"]["env"]["FELIX_CONTROLPLANE_BIND"].endswith(f":{ft.API_PORT}"))
+
+    def test_what_a_broker_answered_is_on_disk(self):
+        for name in ("broker", "broker-storage"):
+            self.assertEqual(self.services[name]["env"]["FELIX_DURABLE_FSYNC_MODE"], "on_commit", name)
 
     def test_the_join_takes_every_env_name_the_issuer_sends(self):
         join = self.services["join"]["exec"]
@@ -333,16 +341,14 @@ class Checks(unittest.TestCase):
         self.assertEqual(ft.registered_errors(m, "starting\n"),
                          ["storage-1: broker-storage never registered with the control plane"])
 
-    def test_a_storage_brokers_registration_is_reported_not_checked(self):
+    def test_every_broker_must_register_a_storage_one_included(self):
         ms = ft.machines(1, 1)
         consoles, approvals, data, zeroed = good_run(ms)
         refused = "ERROR registration failed: 403 missing node.manage on node:storage-1 or cluster:*\n"
         data["storage-1"]["outputs"]["broker-storage"] = refused
-        self.assertEqual(ft.verdict(ms, consoles, approvals, data, zeroed), [])
-        self.assertEqual(ft.registration(ms[1], refused), "refused: missing node.manage over its node")
-        self.assertEqual(ft.registration(ms[1], registered_line(ms[1])), "registered at 10.77.0.21:5001")
-        self.assertEqual(ft.registration(ms[1], ""), "not registered")
-        # A founder's broker is checked.
+        self.assertEqual(ft.verdict(ms, consoles, approvals, data, zeroed),
+                         ["storage-1: broker-storage was refused for want of node.manage over its node"])
+        data["storage-1"]["outputs"]["broker-storage"] = registered_line(ms[1])
         data["core-1"]["outputs"]["broker"] = "starting\n"
         self.assertEqual(ft.verdict(ms, consoles, approvals, data, zeroed),
                          ["core-1: broker never registered with the control plane"])
@@ -354,7 +360,9 @@ class Checks(unittest.TestCase):
                          ["core-1: renew-broker never exchanged an assertion for Felix tokens; it last said: refused: retry",
                           "core-1: renew-felixd never exchanged an assertion for Felix tokens; it last said: nothing"])
 
-    def test_only_felixd_may_lack_its_grants(self):
+    def test_only_a_founders_felixd_may_lack_its_grants(self):
+        storage = ft.machines(1, 1)[1]
+        self.assertEqual(len(ft.exchange_errors(storage, {"renew-broker": ft.EXCHANGED, "renew-felixd": NO_GRANTS})), 1)
         m = ft.machines(1, 1)[0]
         self.assertEqual(ft.exchange_errors(m, {"renew-broker": ft.EXCHANGED, "renew-felixd": NO_GRANTS}), [])
         self.assertEqual(len(ft.exchange_errors(m, {"renew-broker": NO_GRANTS, "renew-felixd": NO_GRANTS})), 1)
@@ -372,9 +380,9 @@ class Checks(unittest.TestCase):
         text = "FELIXD_NODE_ID=core-1\nFELIX_BOOTSTRAP_TOKEN=" + "ab" * 32 + "\n"
         self.assertEqual(ft.redacted_env(text), "FELIXD_NODE_ID=core-1\nFELIX_BOOTSTRAP_TOKEN=(redacted)\n")
 
-    def test_what_waits_on_slice_6_is_named(self):
-        self.assertTrue(any("felixd takes its Felix tokens and registers" in w for w in ft.WAITING))
-        self.assertTrue(any("publishes and reads" in w for w in ft.WAITING))
+    def test_only_the_founders_felixd_is_left_waiting(self):
+        self.assertEqual(len(ft.WAITING), 1)
+        self.assertIn("founders' felixd", ft.WAITING[0])
 
 
 class AMachineCannotGrant(unittest.TestCase):
@@ -551,3 +559,63 @@ class Supervisor(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TheOperatorsSteps(unittest.TestCase):
+    def test_the_cluster_root_is_read_from_the_provisioning_answer(self):
+        body = b"".join(t.to_bytes(2, "big") + len(c).to_bytes(2, "big") + c
+                        for t, c in ((1, b"code"), (ft.ANSWER_CLUSTER_ROOT, b"root-der"), (13, b"people")))
+        head = ft.ANSWER_MAGIC + (1).to_bytes(2, "big") + bytes(2) + len(body).to_bytes(4, "big") + body
+        data = head + hashlib.sha256(head).digest()
+        data += bytes((1 << 20) - len(data))
+        self.assertEqual(ft.framed_records(data, ft.ANSWER_MAGIC)[ft.ANSWER_CLUSTER_ROOT], [b"root-der"])
+        with self.assertRaises(ValueError):
+            ft.framed_records(data, b"NLJOIN01")
+        broken = bytearray(data)
+        broken[20] ^= 1
+        with self.assertRaises(ValueError):
+            ft.framed_records(bytes(broken), ft.ANSWER_MAGIC)
+
+    def test_pem_wraps_at_64(self):
+        text = ft.pem(bytes(100), "CERTIFICATE")
+        lines = text.splitlines()
+        self.assertEqual(lines[0], "-----BEGIN CERTIFICATE-----")
+        self.assertEqual(lines[-1], "-----END CERTIFICATE-----")
+        self.assertEqual([len(x) for x in lines[1:-1]], [64, 64, 8])
+
+    def test_make_tokens_grant_must_be_the_nodes_rule_and_grouping_alone(self):
+        m = ft.machines(1, 1)[1]
+        good = ("granted node.manage over node:storage-1 to role:node-storage-1, and role:node-storage-1 to "
+                f"group:{ft.ISSUER_NAME}#node-storage-1 at the control plane\n"
+                "made storage token " + "ab" * 16 + " for node storage-1; its config is in /x\n")
+        self.assertEqual(ft.grant_errors(m, good), [])
+        self.assertEqual(ft.token_line(good), ("storage", "ab" * 16, "storage-1"))
+        self.assertTrue(ft.grant_errors(m, good.replace("node:storage-1", "cluster:*")))
+        self.assertTrue(ft.grant_errors(m, good + "granted node.manage over node:storage-2 to x\n"))
+        self.assertIn("no grant line", ft.grant_errors(m, "made storage token\n")[0])
+
+    def test_felixctl_is_the_operator_at_the_storage_brokers_and_the_first_control_plane(self):
+        ms = ft.machines(3, 2)
+        env = ft.felixctl_env(ms, "/operator", "formation-check")
+        self.assertEqual(env["FELIX_BROKERS"], "10.77.0.21:5000,10.77.0.22:5000")
+        self.assertEqual(env["FELIX_CONTROLPLANE_URL"], "https://10.77.0.11:8443")
+        self.assertEqual(env["FELIX_SERVER_NAME"], f"broker.{ft.ISSUER_NAME}")
+        self.assertEqual(env["FELIX_NAMESPACE"], "formation-check")
+        for name in ("FELIX_CLIENT_CERT_FILE", "FELIX_CONTROLPLANE_CLIENT_CERT"):
+            self.assertEqual(env[name], "/operator/operator.pem")
+        for value in env.values():
+            self.assertNotIn("eyJ", value)
+
+    def test_every_step_must_hold(self):
+        ms = ft.machines(1, 1)
+        good = {"grants": {"storage-1": []}, "registered": {"storage-1": 200}, "init": 0,
+                "felixd": "written", "record": "read back"}
+        self.assertEqual(ft.operator_errors(ms, good), [])
+        self.assertEqual(len(ft.operator_errors(ms, {})), 5)
+        bad = dict(good, registered={"storage-1": 404}, init="fx cluster init: exit 2", stopped="RuntimeError: x")
+        errors = ft.operator_errors(ms, bad)
+        self.assertEqual(len(errors), 3)
+        self.assertIn("does not answer for its node (404)", errors[1])
+
+    def test_felixctl_is_pinned_by_digest(self):
+        self.assertIn("@sha256:", ft.felixctl_pin())

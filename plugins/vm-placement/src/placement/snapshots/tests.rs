@@ -494,3 +494,95 @@ fn a_machine_gone_for_good_leaves_none_behind() {
     assert!(said.contains(&Outcome::Deleted));
     assert!(run.p.vols.is_empty() && run.p.promised.is_empty());
 }
+
+/// volumes-and-networks.md, "Quotas": what is promised for a snapshot counts, and
+/// for each copy of a volume of two.
+#[test]
+fn a_snapshot_counts_toward_its_owners_quota() {
+    let mut run = run();
+    let quota = json!({"volumes_gib": 25});
+    let cause = Cause {
+        stream: "wl.admission.out".to_owned(),
+        offset: 0,
+        request: 0,
+    };
+    let set = run.p.quota(cause, nl_quota::SET, "everyone", &quota);
+    assert_eq!(set.map(|out| out.len()), Some(2));
+    let has = |run: &Run| run.p.used["ann"].volumes_gib;
+    run.ask("volume/snapshot", "data", named("a"));
+    run.drive();
+    assert_eq!(has(&run), 20);
+    for (kind, name, body) in [
+        ("volume/snapshot", "data", named("b")),
+        ("volume/grow", "data", json!({"size_gib": 16})),
+        (
+            "volume/create",
+            "more",
+            json!({"size_gib": 10, "from": "data/a"}),
+        ),
+        ("volume/create", "two", json!({"size_gib": 3, "copies": 2})),
+    ] {
+        assert_eq!(run.refused(kind, name, body), "over_quota", "{kind}");
+    }
+    run.ask("volume/grow", "data", json!({"size_gib": 12}));
+    run.drive();
+    assert_eq!(has(&run), 22);
+    run.ask("volume/delete-snapshot", "data", named("a"));
+    run.drive();
+    assert_eq!(has(&run), 12);
+    run.ask("volume/create", "two", json!({"size_gib": 3, "copies": 2}));
+    assert_eq!(has(&run), 18);
+    assert_eq!(run.p.used["ann"].volumes, 2);
+}
+
+/// A volume from one disk of a backup is placed at once, and its machine is
+/// told which disk to write into it before it is the volume.
+#[test]
+fn a_volume_is_made_from_a_backup_where_there_is_room() {
+    let mut run = run();
+    let backup = json!({"vm": "db", "id": "b-20261226", "disk": 0});
+    let from = |gib: u32| json!({"size_gib": gib, "backup": backup.clone()});
+    let mut both = from(10);
+    both["image"] = json!("library/debian");
+    assert_eq!(run.refused("volume/create", "back", both), "body");
+    let mut both = from(10);
+    both["from"] = json!("data/a");
+    assert_eq!(run.refused("volume/create", "back", both), "body");
+    let mut far = from(10);
+    far["backup"]["disk"] = json!(8);
+    assert_eq!(run.refused("volume/create", "back", far), "body");
+    let mut two = from(10);
+    two["copies"] = json!(2);
+    assert_eq!(run.refused("volume/create", "back", two), "not_supported");
+    assert_eq!(run.refused("volume/create", "back", from(1000)), "no_room");
+
+    let made = Outcome::Made {
+        host: Some("node-1".to_owned()),
+    };
+    assert_eq!(run.ask("volume/create", "back", from(10)), [made]);
+    let id = format!("v{:x}", run.offset);
+    let entry = run.entry(&id).clone();
+    assert_eq!(entry["backup"], backup);
+    assert_eq!(entry["length"], 10u64 << 30);
+    assert!(entry.get("owner").is_none());
+    assert!(entry.get("image").is_none());
+    assert_eq!(run.room(), (20, 3));
+    let out = run.p.vols["back"].out();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.write()).unwrap()["backup"],
+        backup
+    );
+    run.drive();
+
+    // It is a volume like any other once it is there.
+    run.ask(
+        "vm/create",
+        "web",
+        vm(json!([{"volume": "back", "boot": true}])),
+    );
+    let entry = run.entry(&id);
+    assert_eq!(entry["owner"], "web");
+    assert_eq!(entry["backup"], backup);
+    run.drive();
+    assert_eq!(run.p.vms["web"].phase, Phase::Live);
+}

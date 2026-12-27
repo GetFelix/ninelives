@@ -219,6 +219,23 @@ pub trait Log {
     ) -> Result<Option<u64>, ReadError>;
 }
 
+/// The records of a stream as they come. A stream that is kept in memory can be
+/// read in no other way: Felix has no page and no end of it to give.
+#[allow(async_fn_in_trait)] // As [`Log`].
+pub trait Live {
+    type Records: Records;
+
+    /// From the next record on. It has begun when this returns.
+    async fn follow(&self, stream: &StreamRef) -> Result<Self::Records, ReadError>;
+}
+
+/// See [`Live`].
+#[allow(async_fn_in_trait)] // As [`Log`].
+pub trait Records {
+    /// The next record, whenever that is.
+    async fn next(&mut self) -> Result<Vec<u8>, ReadError>;
+}
+
 /// A borrowed reader reads as the one it borrows, as [`crate::cluster::Caches`]
 /// does, so one reader can stand in for two namespaces' where they are the
 /// same.

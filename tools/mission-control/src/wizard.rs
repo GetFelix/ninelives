@@ -188,7 +188,7 @@ const LABEL: &str = "1 to 63 of a-z, 0-9 and -, starting with a letter and not e
 pub(crate) fn room(m: &Machine, objects: &[Object]) -> (u32, u32) {
     let on: Vec<&Object> = objects
         .iter()
-        .filter(|o| o.host == Some(m.id) && o.parent.is_none() && o.field("vcpus").is_some())
+        .filter(|o| o.host.as_deref() == Some(m.id) && o.field("vcpus").is_some())
         .collect();
     let vcpus = on
         .iter()
@@ -228,6 +228,8 @@ pub(crate) fn plan(
     may: Result<(), String>,
 ) -> Vec<Check> {
     let name = value(values, "name");
+    // A volume may have a VM's name.
+    let taken = |o: &Object| o.name == name && plugin.kinds.iter().any(|k| k.kind == o.kind);
     let mut checks = vec![Check {
         what: "Grant",
         result: may.map(|()| "your role holds it".to_string()),
@@ -236,7 +238,7 @@ pub(crate) fn plan(
         what: "Name",
         result: if !good_name(name) {
             Err(LABEL.to_string())
-        } else if objects.iter().any(|o| o.name == name) {
+        } else if objects.iter().any(taken) {
             Err(format!("{name} exists already"))
         } else {
             Ok(name.to_string())
@@ -359,6 +361,10 @@ mod tests {
         let mut v = defaults(&fields);
         set(&mut v, "name", "build-runner");
         assert!(!admitted(&check(&v)));
+        // A volume of that name does not take it.
+        let mut v = defaults(&fields);
+        set(&mut v, "name", "pgdata");
+        assert!(admitted(&check(&v)));
         let mut v = defaults(&fields);
         set(&mut v, "name", "Web_1");
         assert!(!admitted(&check(&v)));

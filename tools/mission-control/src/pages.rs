@@ -58,7 +58,13 @@ pub(crate) fn waits(route: &Route) -> Option<(&'static str, &'static str)> {
         | Route::Library { .. }
         | Route::Entry { .. }
         | Route::Start { .. }
-        | Route::Names { .. } => {
+        | Route::Names { .. }
+        | Route::Machines { .. }
+        | Route::Node { .. }
+        | Route::Audit {} => {
+            return None;
+        }
+        Route::Resources { noun } | Route::Resource { noun, .. } if resource::live(noun) => {
             return None;
         }
         Route::Cluster {} => (
@@ -73,21 +79,17 @@ pub(crate) fn waits(route: &Route) -> Option<(&'static str, &'static str)> {
             "Stats",
             "It shows the last day, and no collector keeps that yet.",
         ),
-        Route::Create { .. } | Route::Resources { .. } | Route::Resource { .. } => (
+        Route::Create { .. } => (
             "Resources",
-            "Virtual machines, volumes and networks are not managed by a cluster yet.",
+            "Virtual machines, volumes and networks cannot be made from here yet.",
         ),
-        Route::Machines { .. } | Route::Node { .. } => (
-            "Machines",
-            "It drains and reboots machines, and the service that does that is not deployed yet.",
+        Route::Resources { .. } | Route::Resource { .. } => (
+            "Resources",
+            "A cluster keeps virtual machines, volumes and networks, and nothing by this name.",
         ),
         Route::Access {} => (
             "Access",
             "It needs Felix's access API, which mission control does not call yet.",
-        ),
-        Route::Audit {} => (
-            "Audit",
-            "It needs Felix's audit API, which mission control does not call yet.",
         ),
     })
 }
@@ -123,8 +125,10 @@ fn PageHead(
     let session = use_context::<Signal<Session>>();
     let place = use_context::<Place>();
     let tenant = place.tenant(&session.read()).to_string();
+    let crate::shell::Opened(mut opened) = use_context();
     use_effect(use_reactive((&title,), move |(title,)| {
         crate::page::name(if is_overview { "" } else { &title });
+        opened.set(title);
     }));
     rsx! {
         div { class: "page-head",
@@ -149,5 +153,41 @@ fn PageHead(
             }
             div { class: "actions", {actions} }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pages_of(noun: &str) -> [Route; 2] {
+        let noun = noun.to_string();
+        let one = Route::Resource {
+            noun: noun.clone(),
+            name: "pgdata".to_string(),
+        };
+        [Route::Resources { noun }, one]
+    }
+
+    #[test]
+    fn a_cluster_has_no_page_for_a_noun_it_does_not_keep() {
+        for route in pages_of("record") {
+            let (title, why) = waits(&route).unwrap();
+            assert_eq!(title, "Resources", "{route:?}");
+            assert!(why.contains("nothing by this name"));
+        }
+    }
+
+    #[test]
+    fn a_clusters_resources_have_pages_and_none_can_be_made_there() {
+        for noun in ["vm", "volume", "network"] {
+            for route in pages_of(noun) {
+                assert_eq!(waits(&route), None, "{route:?}");
+            }
+        }
+        let create = Route::Create {
+            noun: "volume".to_string(),
+        };
+        assert!(waits(&create).unwrap().1.contains("cannot be made"));
     }
 }

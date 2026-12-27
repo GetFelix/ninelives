@@ -54,6 +54,14 @@ pub enum Service {
     GuestDhcp,
     /// felixd for the system programs, on core machines (0019).
     FelixdSystem,
+    /// What hands a VM's console over.
+    VmConsole,
+    /// What signs links to the images' bucket.
+    Links,
+    /// What does the steps of an app's update.
+    Apps,
+    /// What opens volumes on storage boxes.
+    StorageBox,
 }
 
 impl Service {
@@ -73,6 +81,10 @@ impl Service {
             "storage-local" => Some(Self::StorageLocal),
             "guest-dhcp" => Some(Self::GuestDhcp),
             "felixd-system" => Some(Self::FelixdSystem),
+            "vm-console" => Some(Self::VmConsole),
+            "links" => Some(Self::Links),
+            "apps" => Some(Self::Apps),
+            "storage-box" => Some(Self::StorageBox),
             _ => None,
         }
     }
@@ -92,6 +104,10 @@ impl Service {
             Self::StorageLocal => "storage-local",
             Self::GuestDhcp => "guest-dhcp",
             Self::FelixdSystem => "felixd-system",
+            Self::VmConsole => "vm-console",
+            Self::Links => "links",
+            Self::Apps => "apps",
+            Self::StorageBox => "storage-box",
         }
     }
 
@@ -106,7 +122,7 @@ impl Service {
                 Kind::BrokerControlPlaneClient,
             ],
             Self::ControlPlane => &[Kind::ControlPlaneApi, Kind::ControlPlaneRaft],
-            Self::StorageReplicated => &[Kind::StoragePeer],
+            Self::StorageReplicated => &[Kind::StoragePeer, Kind::StorageReplicatedClient],
             Self::Credentials => &[Kind::Credentials, Kind::CredentialsClient],
             Self::Figures => &[Kind::FiguresClient],
             Self::Tunnel => &[Kind::TunnelClient],
@@ -114,6 +130,10 @@ impl Service {
             Self::StorageLocal => &[Kind::StorageLocalClient],
             Self::GuestDhcp => &[Kind::GuestDhcpClient],
             Self::FelixdSystem => &[Kind::FelixdSystemClient],
+            Self::VmConsole => &[Kind::VmConsoleClient],
+            Self::Links => &[Kind::LinksClient],
+            Self::Apps => &[Kind::AppsClient],
+            Self::StorageBox => &[Kind::StorageBoxClient],
         }
     }
 
@@ -125,7 +145,7 @@ impl Service {
             Self::Felixd => Kind::FelixdClient,
             Self::Broker => Kind::BrokerInternal,
             Self::ControlPlane => Kind::ControlPlaneRaft,
-            Self::StorageReplicated => Kind::StoragePeer,
+            Self::StorageReplicated => Kind::StorageReplicatedClient,
             Self::Credentials => Kind::CredentialsClient,
             Self::Figures => Kind::FiguresClient,
             Self::Tunnel => Kind::TunnelClient,
@@ -133,6 +153,10 @@ impl Service {
             Self::StorageLocal => Kind::StorageLocalClient,
             Self::GuestDhcp => Kind::GuestDhcpClient,
             Self::FelixdSystem => Kind::FelixdSystemClient,
+            Self::VmConsole => Kind::VmConsoleClient,
+            Self::Links => Kind::LinksClient,
+            Self::Apps => Kind::AppsClient,
+            Self::StorageBox => Kind::StorageBoxClient,
         }
     }
 

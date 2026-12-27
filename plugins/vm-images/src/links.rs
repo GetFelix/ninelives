@@ -1,5 +1,5 @@
 //! Asking `nl-links` for signed links (vm-images.md, "Signed links"): the
-//! request on `plg.vm.images.links`, and the answer on its reply stream,
+//! request on [`READ`] or through admission, and the answer on [`REPLY`],
 //! sealed to a key the requester made for that request alone, so no one
 //! else who reads the stream can use a link, and nothing keeps one.
 //!
@@ -18,6 +18,11 @@ use std::fmt;
 pub use sealed::{Opener, SealError, seal};
 
 use crate::ImageId;
+
+/// Machines' requests to read an image, a [`Request`] each.
+pub const READ: &str = "plg.vm.images.links.read";
+/// The answers, a [`reply`] each. In memory, and gone after a minute.
+pub const REPLY: &str = "plg.vm.images.links.reply";
 use crate::record::{base64, unbase64};
 
 /// What a link is for.

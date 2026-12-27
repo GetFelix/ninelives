@@ -250,8 +250,7 @@ Felix records the groups at exchange and re-runs RBAC on them at each refresh
 ([`refresh.rs`](https://github.com/GetFelix/felix/blob/v0.8.1/services/felix-controlplane-service/src/auth/refresh.rs)),
 so a grouping removed in Felix ends at the next refresh (15 minutes at most),
 but removal from a group at the IdP shows only at the next sign-in, 12 hours
-at most. That corrects 0016's "a removed group stops working at the next
-refresh". To cut someone off now: remove them at the IdP, then **End
+at most. To cut someone off now: remove them at the IdP, then **End
 sessions** on the Access page (`POST /v1/tenants/T/refresh-tokens/revoke`,
 `tenant.manage:tenant:T`): brokers end their streams within one sync and
 control-plane tokens lapse within 15 minutes. End sessions alone is not a ban:

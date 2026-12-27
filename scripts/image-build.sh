@@ -310,7 +310,7 @@ kernel_version=$(toml "$repo/kernel/VERSION" version)
 python3 -I "$repo/scripts/image_assemble.py" --root "$root" --kernel "$kernel_dir/$(toml "$repo/images/qemu-$NL_ARCH/target.toml" kernel_file)" --kernel-version "$kernel_version" \
   --commit "$COMMIT" --source-date-epoch "$SOURCE_DATE_EPOCH" --out "$out" --name "$name" --variant "$variant"
 
-python3 -I "$repo/scripts/image_inventory.py" --meta "$meta" --store "$store" --kernel-dir "$kernel_dir" \
+python3 -I "$repo/scripts/image_inventory.py" --meta "$meta" --store "$store" --kernel-dir "$kernel_dir" --variant "$variant" \
   --commit "$COMMIT" --source-date-epoch "$SOURCE_DATE_EPOCH" --init "$init_bin" "${issuer_args[@]}" "${join_args[@]}" --output "$out/$name.inventory.json"
 cp "$meta/origins.json" "$out/$name.origins.json"
 if ! python3 -I "$repo/scripts/check_image.py" --image "$out/$name.raw" --meta "$meta" --commit "$COMMIT" --kernel "$kernel_dir" --source-date-epoch "$SOURCE_DATE_EPOCH" --variant "$variant"; then

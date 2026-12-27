@@ -102,6 +102,13 @@ fn records() -> Vec<Record> {
         let (n, vm) = (1 + roll(6), format!("vm{}", roll(12)));
         let name = format!("n{n}");
         all.push(match roll(12) {
+            0 if roll(4) == 0 => {
+                let body = json!({"networks": roll(4)});
+                let quota = asked(at, "quota", "everyone", body);
+                let payload = quota.payload.replace("network/quota@1", "quota/set@1");
+                assert_ne!(payload, quota.payload);
+                Record { payload, ..quota }
+            }
             0 => asked(at, "delete", &name, json!({})),
             1 => {
                 let mut body = network(n);
@@ -250,7 +257,7 @@ fn a_large_cluster_stays_far_below_the_limits() {
         step(&mut workload, placed(1_000 + vm, &name, Some(cards)));
     }
     let out = step(&mut workload, asked(9_000, "create", "large", network(1)));
-    assert_eq!(out.len(), 102);
+    assert_eq!(out.len(), 103);
     for n in 0..49 {
         let out = step(&mut workload, placed(9_001 + n, "other", None));
         assert_eq!(out.len(), 100);
@@ -338,7 +345,7 @@ fn no_more_networks_than_stay_within_the_limits() {
             &asked(n, "create", &format!("n{n}"), small(n)),
         )
         .unwrap();
-        assert_eq!(out.len(), 2, "{out:?}");
+        assert_eq!(out.len(), 3, "{out:?}");
     }
     let limit = Limits::default().fuel_per_call;
     let fuel = workload.step_fuel();
@@ -365,7 +372,8 @@ fn no_more_networks_than_stay_within_the_limits() {
     .enumerate()
     {
         let out = run(&mut workload, most + 1 + n as u64, record).unwrap();
-        assert_eq!(out.len(), 2, "{out:?}");
+        // Two of them change how many there are.
+        assert_eq!(out.len(), if n == 0 { 2 } else { 3 }, "{out:?}");
         assert!(workload.step_fuel() < limit / 3);
     }
 }

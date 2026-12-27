@@ -17,8 +17,8 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use felix_client::{
     AuthError, BrokerError, CacheWatchFilter, CacheWatchItem, Client, ClientConfig, ClientIdentity,
-    ClusterCacheWatch, Connection, CursorErrorReason, ErrorCode, ReconnectPolicy, Seed,
-    SubscribeCursorError, TokenFuture, TokenProvider, quic_client_config,
+    ClusterCacheWatch, ClusterSubscription, Connection, CursorErrorReason, ErrorCode,
+    ReconnectPolicy, Seed, SubscribeCursorError, TokenFuture, TokenProvider, quic_client_config,
     quic_client_config_with_identity, root_store_from_pem_file,
 };
 use tokio::sync::watch;
@@ -29,7 +29,7 @@ use crate::cluster::Caches;
 use crate::conn::{Broker, Conn, read_token};
 use crate::path::{Space, StreamRef};
 use crate::settings::Setting;
-use crate::walk::{Log, Page, ReadError, Rec};
+use crate::walk::{Live, Log, Page, ReadError, Rec, Records};
 
 /// Streams have one shard, as felixd uses them.
 const SHARD: u32 = 0;
@@ -303,6 +303,29 @@ impl Felix {
         match stream.space {
             Space::Workload => &self.namespace,
             Space::System => &self.system,
+        }
+    }
+}
+
+impl Live for Felix {
+    type Records = Followed;
+
+    async fn follow(&self, stream: &StreamRef) -> Result<Followed, ReadError> {
+        let namespace = self.namespace_of(stream);
+        let follow = self.client.subscribe(&self.tenant, namespace, &stream.name);
+        self.bounded(follow).await.map(Followed)
+    }
+}
+
+/// [`Records`] on Felix.
+pub struct Followed(ClusterSubscription);
+
+impl Records for Followed {
+    async fn next(&mut self) -> Result<Vec<u8>, ReadError> {
+        match self.0.next_event().await {
+            Ok(Some(event)) => Ok(event.payload.to_vec()),
+            Ok(None) => Err(ReadError::Failed("the stream ended".to_owned())),
+            Err(error) => Err(read_error(&error)),
         }
     }
 }
@@ -594,6 +617,7 @@ mod tests {
         assert_eq!(
             calls,
             [
+                "subscribe",
                 "read",
                 "cache_get",
                 "read",

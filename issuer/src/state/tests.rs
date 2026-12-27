@@ -842,9 +842,9 @@ fn a_core_node_joined_after_form_gets_the_next_number_once() {
     // the order they join, whatever their tokens' order.
     s.apply(&testutil::joined(11, Role::Core, "c1", 300, 300))
         .unwrap();
-    s.apply(&testutil::joined(13, Role::Core, "c3", 310, 310))
+    s.apply(&testutil::joined(13, Role::Core, "c3", 320, 320))
         .unwrap();
-    s.apply(&testutil::joined(12, Role::Core, "c2", 320, 320))
+    s.apply(&testutil::joined(12, Role::Core, "c2", 340, 340))
         .unwrap();
     assert_eq!(s.member("c1"), Some(1));
     assert_eq!(s.member("c3"), Some(2));
@@ -870,14 +870,14 @@ fn a_core_node_joined_after_form_gets_the_next_number_once() {
     assert_eq!(s.next_member(), Some(4));
     s.apply(&testutil::token_made(14, Role::Core, "c4"))
         .unwrap();
-    s.apply(&testutil::joined(14, Role::Core, "c4", 330, 330))
+    s.apply(&testutil::joined(14, Role::Core, "c4", 360, 360))
         .unwrap();
     assert_eq!(s.member("c4"), Some(4));
     // A later incarnation keeps its number (whether the old one is still
     // active is the join's check, which knows the clock).
     s.apply(&testutil::token_made(15, Role::Core, "c3"))
         .unwrap();
-    s.apply(&testutil::joined(15, Role::Core, "c3", 340, 340))
+    s.apply(&testutil::joined(15, Role::Core, "c3", 380, 380))
         .unwrap();
     assert_eq!(s.member("c3"), Some(2));
     assert_eq!(s.next_member(), Some(5));

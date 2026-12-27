@@ -1,8 +1,8 @@
 //! Starts an entry and stops a program on a cluster, as the person using the
-//! app. In the desktop build only, and the only file that names
-//! `ninelives-start`'s writes (I2).
+//! app. In the desktop build only. With src/running.rs, the only file that
+//! names `ninelives-start` (I2).
 //!
-//! It never uploads a module: a cluster without it says so, and
+//! It never uploads an entry's module: a cluster without it says so, and
 //! `fx library start --module` puts it there.
 
 use std::cell::RefCell;
@@ -79,13 +79,24 @@ impl Checked {
     }
 }
 
+/// An answer that has a way to say it is not there yet.
+pub(crate) trait Waiting {
+    fn looking() -> Self;
+}
+
+impl Waiting for Look {
+    fn looking() -> Look {
+        Look::Looking
+    }
+}
+
 /// Tells `say` what `ask` answers: once `now` has stood still for a pause,
 /// and again every few seconds. An answer about what `now` no longer is
 /// is given up at once, however slow the cluster is.
-async fn keep<K: PartialEq, F: Future<Output = Look>>(
+pub(crate) async fn keep<K: PartialEq, T: Waiting, F: Future<Output = T>>(
     now: impl Fn() -> K,
     ask: impl Fn() -> F,
-    mut say: impl FnMut(Look),
+    mut say: impl FnMut(T),
 ) {
     let mut asked = None;
     let mut left = 0u32;
@@ -94,7 +105,7 @@ async fn keep<K: PartialEq, F: Future<Output = Look>>(
         if !same(&asked) {
             asked = Some(now());
             left = 0;
-            say(Look::Looking);
+            say(T::looking());
         } else if left == 0 {
             let mut answer = pin!(ask());
             let found = loop {
@@ -260,7 +271,7 @@ fn said(reasons: &[Reason]) -> Vec<String> {
 }
 
 /// `text`, some of it from the cluster, safe to show and as a sentence.
-fn sentence(text: &str) -> String {
+pub(crate) fn sentence(text: &str) -> String {
     let text = cut(text.trim(), MOST);
     let mut chars = text.chars();
     let Some(first) = chars.next() else {
@@ -427,8 +438,9 @@ mod tests {
         "Felix::over",
     ];
 
-    /// The rest of the app reads. This file is the one that asks, and it asks
-    /// for a start or a stop and nothing else.
+    /// The rest of the app reads. This file asks for a start or a stop, and
+    /// running.rs for a run of the person's own module, which `ninelives-start`
+    /// uploads. Neither names a write.
     #[test]
     fn i2_nothing_else_in_the_app_can_write() {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -441,7 +453,10 @@ mod tests {
                     dirs.push(path);
                     continue;
                 }
-                if path.extension().is_none_or(|e| e != "rs") || path.ends_with("src/starting.rs") {
+                let asks = ["src/starting.rs", "src/running.rs"];
+                if path.extension().is_none_or(|e| e != "rs")
+                    || asks.iter().any(|f| path.ends_with(f))
+                {
                     continue;
                 }
                 seen += 1;
@@ -452,13 +467,17 @@ mod tests {
             }
         }
         assert!(seen > 40, "read {seen} files");
-        let own = include_str!("starting.rs").split("#[cfg(test)]").next();
-        let own = own.unwrap_or_default();
-        for name in ["put_module", "publish", "cache_put", "Submitter"] {
-            assert!(!own.contains(name), "starting.rs names {name}");
-        }
-        for name in REACHES.iter().filter(|n| **n != "ninelives_start") {
-            assert!(!own.contains(name), "starting.rs names {name}");
+        for (file, source) in [
+            ("starting.rs", include_str!("starting.rs")),
+            ("running.rs", include_str!("running.rs")),
+        ] {
+            let own = source.split("#[cfg(test)]").next().unwrap_or_default();
+            for name in ["put_module", "publish", "cache_put", "Submitter"] {
+                assert!(!own.contains(name), "{file} names {name}");
+            }
+            for name in REACHES.iter().filter(|n| **n != "ninelives_start") {
+                assert!(!own.contains(name), "{file} names {name}");
+            }
         }
     }
 }

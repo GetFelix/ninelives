@@ -159,6 +159,9 @@ pub struct Resource {
     pub at: u64,
     /// Its `observed` entry, if its driver has written one.
     pub observed: Option<Vec<u8>>,
+    /// The machine that wrote `observed` isn't in felixd's `nodes` cache, so
+    /// it is lost or off, and `observed` is only what it said last.
+    pub silent: bool,
 }
 
 /// A kind's resources, by name.
@@ -329,6 +332,7 @@ pub async fn list<C: Log + Caches, D: Caches>(
                     desired: wanted.value,
                     at: wanted.at,
                     observed: None,
+                    silent: false,
                 };
                 listed.resources.insert(name.to_owned(), resource);
             }
@@ -338,15 +342,19 @@ pub async fn list<C: Log + Caches, D: Caches>(
     if listed.resources.is_empty() {
         return Ok(listed);
     }
-    let observed = drivers.entries(names::OBSERVED).await?;
+    let entries = drivers.entries(names::OBSERVED).await?;
+    let nodes = drivers.entries(names::NODES).await?;
     for (name, resource) in &mut listed.resources {
-        let entry = observed.get(&kind.key(name)).filter(|v| !v.is_empty());
+        let entry = entries.get(&kind.key(name)).filter(|v| !v.is_empty());
         resource.observed = entry.cloned();
+        resource.silent = entry
+            .and_then(|e| observed(e).ok())
+            .is_some_and(|o| !nodes.contains_key(&o.host));
     }
     Ok(listed)
 }
 
-/// Resource `name` of `kind`, with two key reads and no listing, each in
+/// Resource `name` of `kind`, with three key reads and no listing, each in
 /// the namespace [`list`] reads it in. `None` when its controller's view
 /// holds no value for it: never made, or deleted.
 pub async fn one<C: Log, D: Log>(
@@ -359,12 +367,18 @@ pub async fn one<C: Log, D: Log>(
     let Some(wanted) = wanted(control, kind.desired_by, &key).await? else {
         return Ok(None);
     };
-    let observed = drivers.cache_get(names::OBSERVED, &key).await?;
-    let observed = observed.filter(|v| !v.is_empty());
+    let entry = drivers.cache_get(names::OBSERVED, &key).await?;
+    let entry = entry.filter(|v| !v.is_empty());
+    let host = entry.as_deref().and_then(|e| observed(e).ok());
+    let silent = match host {
+        Some(o) => drivers.cache_get(names::NODES, &o.host).await?.is_none(),
+        None => false,
+    };
     Ok(Some(Resource {
         desired: wanted.value,
         at: wanted.at,
-        observed,
+        observed: entry,
+        silent,
     }))
 }
 

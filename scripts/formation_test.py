@@ -3,8 +3,10 @@
 formation.md, slice 5; join.md, "Test plan").
 
   formation_test.py run --image PRODUCTION.raw --issuer-image ISSUER.raw
-                        --ceremony-bin nl-test-ceremony --out DIR
-                        [--work DIR] [--founders 1|3|5] [--storage N]
+                        --ceremony-bin nl-test-ceremony --fx-bin fx
+                        --felixd felixd --admission admission.wasm --out DIR
+                        [--felixctl IMAGE@sha256:...] [--work DIR]
+                        [--founders 1|3|5] [--storage N]
   formation_test.py vms --work DIR --out DIR --qemu Q --ovmf-code F --ovmf-vars F
                                                   (inside the pinned container; run starts it)
 
@@ -24,11 +26,10 @@ operator's tools write there:
      boots again: provisioning takes the answers, and the issuer serves on
      10.77.0.2:7443 and nl-people on 10.77.0.2:7444.
   3. As the ceremony's operator, over the issuer's port: a core token with
-     its fixed address for each founding core machine, a storage token with
-     its fixed address for each storage machine, then Form with the
+     its fixed address for each founding core machine, then Form with the
      founders in member order (formation.md, "The founding set").
   4. Each token's join config goes onto its machine's config partition
-     (join.md, "Who writes it"), and every machine boots. Each core join is
+     (join.md, "Who writes it"), and the founders boot. Each core join is
      held for approval: its console shows the fingerprint, and the operator
      approves the token with it (join.md, "Core joins wait for an
      operator").
@@ -39,6 +40,17 @@ operator's tools write there:
   6. The operator gets a People certificate from nl-people (Certify, as
      `fx` does: sign-in.md, "Operators' certificates") and, from the host,
      offers it in a TLS handshake to each listener on TCP (sign-in.md, I7).
+  7. With fx, as an operator does (formation.md, "Operators' Felix
+     access"): `fx cluster token` gets the operator's People certificate and
+     Felix token; `fx issuer make-token storage` writes each storage
+     machine's node grant at the control plane and makes its token, and the
+     storage machines boot and join, after formation (formation.md, "A
+     storage machine joined after formation"); once each storage broker is
+     registered, `fx cluster init` runs `felixd init` with felixd's release
+     and an admission module built from its source.
+  8. As that operator, with felixctl's pinned image: the first storage
+     machine's felixd is in felixd's nodes cache, and a record published to
+     a new stream through the storage brokers is read back.
 
 Each machine's NIC is a tap on the bridge with a MAC whose last byte is its
 address's: the issuer is 10.77.0.2, core machine N 10.77.0.(10+N) and
@@ -66,15 +78,9 @@ machines wrote on their data partitions:
     and each founder's broker logged that it registered with the control
     plane at that address;
   - every broker's renewal helper exchanged an assertion for Felix tokens,
-    and felixd's got as far as Felix's "no permissions": its role has none
-    until `felixd init`;
-  - a machine cannot grant: the first storage machine is powered off once
-    the rest are checked. Its broker's own refresh token and client
-    certificate, from its data partition, get a control-plane token as the
-    broker does, and that is refused (403) when it tries to write a rule or
-    a grouping at a founder's control plane
-    (formation.md, "A storage machine joined after formation": only the
-    operator role holds those rights);
+    and so did felixd's on each storage machine; a founder's felixd got at
+    least as far as Felix's "no permissions": its role had none until
+    `felixd init`;
   - the People certificate completes a handshake at each founder's
     control-plane API, which reads trust/client-ca.pem (the cluster root
     and the People root the join wrote: join.md, J5), and is refused for
@@ -82,17 +88,25 @@ machines wrote on their data partitions:
     nl-people's and at each founder's Raft port (I7). The brokers' client
     and internal listeners are QUIC, which this host has no client for;
     the init's config check holds trust/client-ca.pem to their client CA
-    settings and the API's (init/src/config/felix.rs).
+    settings and the API's (init/src/config/felix.rs);
+  - fx's make-token wrote each storage machine's grant, `node.manage` over
+    its node for its own role and that role's grouping, and nothing else;
+    each storage broker registered (the control plane answers for its node,
+    and its own output says so at its address); `fx cluster init` exited 0;
+    the first storage machine's felixd took its tokens and wrote itself to
+    felixd's nodes cache; and the record came back;
+  - a machine cannot grant: the first storage machine is powered off once
+    the rest are checked, and its broker's own control-plane token and
+    client certificate, from its data partition, are refused (403) when
+    they try to write a rule or a grouping at a founder's control plane
+    (formation.md, "A storage machine joined after formation": only the
+    operator role holds those rights).
 
-Not checked yet, and listed as `waiting` in the result: felixd taking its
-tokens and registering, and a client publishing and reading a record through a storage broker.
-Both need a Felix token for an operator: felixd's namespace and caches come
-from `felixd init` with a tenant admin's token, and a client's grants from
-the same admin. Operators get that token from an assertion the issuer
-signs on an Admin connection (formation.md, "Operators' Felix access"),
-which is slice 6 and not built. A storage broker's registration is
-formation.md's open point: its node grant is in no seed, so the result
-reports what Felix did with it under `open` instead of checking it.
+Not waited for, and listed as `waiting` in the result: the founders'
+felixd. Their renewal helpers were refused before `felixd init` and wait up
+to an hour between tries (formation.md, "how soon felixd starts after
+`felixd init`"), so the run checks felixd on the storage machine, which
+joined just before it.
 
 Once the machines are down, each one's service output, which the init keeps
 on its data partition, is copied to DIR/<machine>/, and the bootstrap token
@@ -106,6 +120,7 @@ import argparse
 import base64
 import contextlib
 import dataclasses
+import hashlib
 import http.client
 import json
 import os
@@ -118,6 +133,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import urllib.parse
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -176,13 +192,26 @@ ANSI = re.compile(r"\x1b\[[0-9;]*m")
 # nl-test-ceremony make-token's line (issuer/src/bin/nl-test-ceremony.rs).
 MADE_TOKEN = re.compile(r"^made (core|storage|worker) token ([0-9a-f]{32}) for node (\S+);")
 WAITING = [
-    "felixd takes its Felix tokens and registers: needs `felixd init`, run with a tenant admin's token, which operators get from an "
-    "issuer assertion on an Admin connection (formation.md, slice 6, not built)",
-    "a client publishes and reads a record through a storage broker: needs the same admin token for its "
-    "stream and grants",
-    "a storage broker registers: its node needs node.manage over node:<id>, which the seed gives founders "
-    "only (formation.md, open point on storage nodes); the run reports what Felix did as `open`",
+    "the founders' felixd takes its tokens and registers: their renewal helpers were refused before `felixd init` "
+    "and back off up to an hour (formation.md, open point on how soon felixd starts), so only the storage "
+    "machine's felixd is checked",
 ]
+# What fx's make-token prints for a storage machine's grant
+# (tools/fx/src/controlplane.rs, grant_text).
+FX_GRANTED = "granted node.manage over node:{n} to role:node-{n}, and role:node-{n} to group:{iss}#node-{n} at the control plane"
+# The provisioning answer's layout and its cluster root's tag
+# (issuer/src/provision.rs, frame and answer_tag), for fx's --ca-file.
+ANSWER_MAGIC, ANSWER_CLUSTER_ROOT = b"NLISSA01", 5
+# felixd's namespace and the cache its nodes write themselves to
+# (felixd's crates/core/src/names.rs), and the stream the client check
+# makes, in a namespace of its own.
+FELIXD_NAMESPACE, NODES_CACHE = "default", "nodes"
+CHECK_NAMESPACE, CHECK_STREAM = "formation-check", "probe"
+# How long a storage machine has to join and register after it boots, and
+# its felixd to write its node after `felixd init`: its renewal helper was
+# refused before init and tries again after 60, 120, then 240 s
+# (join/src/felixtoken.rs, backoff).
+STORAGE_TIMEOUT, FELIXD_TIMEOUT, FELIXCTL_TIMEOUT = 600, 900, 120
 # Felix's refusal of a registration without node.manage over the node
 # (felix-controlplane-service, api/nodes.rs, require_node_manage).
 NO_NODE_GRANT = "missing node.manage"
@@ -518,18 +547,9 @@ def registered_errors(m: Machine, output: str) -> list[str]:
             return []
     if REGISTERED in output:
         return [f"{m.name}: {BROKER[m.role]} registered, but not at {advertised}"]
-    return [f"{m.name}: {BROKER[m.role]} never registered with the control plane"]
-
-
-def registration(m: Machine, output: str) -> str:
-    """What became of a broker's registration, for formation.md's open
-    point on storage nodes: registered, refused for want of its node grant,
-    or neither."""
-    if not registered_errors(m, output):
-        return f"registered at {m.address}:{INTERNAL_PORT}"
     if NO_NODE_GRANT in output:
-        return "refused: missing node.manage over its node"
-    return "not registered"
+        return [f"{m.name}: {BROKER[m.role]} was refused for want of node.manage over its node"]
+    return [f"{m.name}: {BROKER[m.role]} never registered with the control plane"]
 
 
 def exchange_errors(m: Machine, outputs: dict[str, str]) -> list[str]:
@@ -539,7 +559,10 @@ def exchange_errors(m: Machine, outputs: dict[str, str]) -> list[str]:
     errors = []
     for helper in EXCHANGERS[m.role]:
         output = outputs.get(helper, "")
-        if EXCHANGED in output or helper == "renew-felixd" and NO_FELIXD_GRANTS.search(output):
+        # A storage machine joins after formation, and its felixd is checked
+        # once `felixd init` gave felixd's role its grants.
+        waits = helper == "renew-felixd" and m.role == "core"
+        if EXCHANGED in output or waits and NO_FELIXD_GRANTS.search(output):
             continue
         last = (output.splitlines() or ["nothing"])[-1]
         errors.append(f"{m.name}: {helper} never exchanged an assertion for Felix tokens; it last said: {last}")
@@ -582,10 +605,103 @@ def verdict(ms: list[Machine], consoles: dict[str, list[dict]], approvals: dict[
         d = data.get(m.name, {})
         errors += env_errors(m, ms, d.get("env"))
         outputs = d.get("outputs", {})
-        if m.role == "core":
-            errors += registered_errors(m, outputs.get(BROKER[m.role], ""))
+        errors += registered_errors(m, outputs.get(BROKER[m.role], ""))
         errors += exchange_errors(m, outputs)
     errors += form_errors({m.name: data.get(m.name, {}).get("formed") for m in ms if m.role == "core"})
+    return errors
+
+
+# --- the operator's steps, with fx and felixctl ------------------------------------
+
+def framed_records(data: bytes, magic: bytes) -> dict[int, list[bytes]]:
+    """The records of a partition in the issuer's and the join's layout
+    (magic, version 1, no flags, the body's length, the body, its SHA-256),
+    by tag; ValueError if the layout is broken."""
+    if data[:8] != magic:
+        raise ValueError("not this partition's magic")
+    version, flags = int.from_bytes(data[8:10], "big"), int.from_bytes(data[10:12], "big")
+    n = int.from_bytes(data[12:16], "big")
+    if version != 1 or flags != 0 or not 0 < n <= len(data) - 48:
+        raise ValueError("version, flags or body length")
+    if hashlib.sha256(data[:16 + n]).digest() != data[16 + n:48 + n]:
+        raise ValueError("digest")
+    body, out = data[16:16 + n], {}
+    while body:
+        if len(body) < 4:
+            raise ValueError("a record runs past the body")
+        tag, length = int.from_bytes(body[:2], "big"), int.from_bytes(body[2:4], "big")
+        if len(body) < 4 + length:
+            raise ValueError("a record runs past the body")
+        out.setdefault(tag, []).append(body[4:4 + length])
+        body = body[4 + length:]
+    return out
+
+
+def pem(der: bytes, label: str) -> str:
+    text = base64.b64encode(der).decode()
+    return (f"-----BEGIN {label}-----\n" + "".join(text[i:i + 64] + "\n" for i in range(0, len(text), 64))
+            + f"-----END {label}-----\n")
+
+
+def write_private(path: pathlib.Path, text: str) -> None:
+    """A new file only its owner reads, as fx wants its keys."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+
+
+def grant_errors(m: Machine, said: str) -> list[str]:
+    """fx's make-token output must name exactly the node's grant: its rule
+    and its grouping, as the seed writes a founder's."""
+    want = FX_GRANTED.format(n=m.name, iss=ISSUER_NAME)
+    lines = [line.strip() for line in said.splitlines() if line.startswith("granted ")]
+    if lines != [want]:
+        return [f"{m.name}: fx make-token did not write exactly its node's grant: {lines or 'no grant line'}"]
+    return []
+
+
+def felixctl_env(ms: list[Machine], files: str, namespace: str) -> dict[str, str]:
+    """felixctl's settings as the operator, with the files under `files`
+    (its token directory as the container sees it): the storage brokers and
+    the first founder's control plane, the operator's People certificate on
+    both, the cluster root for both servers."""
+    env = cluster_env(ms)
+    return {
+        "HOME": "/tmp", "NO_COLOR": "1",
+        "FELIX_BROKERS": ",".join(f"{m.address}:{CLIENT_PORT}" for m in ms if m.role == "storage"),
+        "FELIX_SERVER_NAME": env["FELIX_SERVER_NAME"], "FELIX_AUTH_TENANT": env["FELIX_AUTH_TENANT"],
+        "FELIX_NAMESPACE": namespace,
+        "FELIX_AUTH_TOKEN_FILE": f"{files}/broker.jwt", "FELIX_CA_FILE": f"{files}/cluster.pem",
+        "FELIX_CLIENT_CERT_FILE": f"{files}/operator.pem", "FELIX_CLIENT_KEY_FILE": f"{files}/operator-key.pem",
+        "FELIX_CONTROLPLANE_URL": env["FELIX_CONTROLPLANE_URL"],
+        "FELIX_CONTROLPLANE_TOKEN_FILE": f"{files}/controlplane.jwt",
+        "FELIX_CONTROLPLANE_CA": f"{files}/cluster.pem",
+        "FELIX_CONTROLPLANE_CLIENT_CERT": f"{files}/operator.pem",
+        "FELIX_CONTROLPLANE_CLIENT_KEY": f"{files}/operator-key.pem",
+    }
+
+
+def operator_errors(ms: list[Machine], got: dict) -> list[str]:
+    """Why the operator's steps do not show a storage machine admitted after
+    formation, felixd running on it and a record through its broker: `got`
+    is what each step came to (Run.operator_steps)."""
+    errors = []
+    if "stopped" in got:
+        errors.append(f"the operator's steps stopped: {got['stopped']}")
+    for m in ms:
+        if m.role != "storage":
+            continue
+        errors += got.get("grants", {}).get(m.name, [f"{m.name}: fx make-token was not run"])
+        if got.get("registered", {}).get(m.name) != 200:
+            errors.append(f"{m.name}: the control plane does not answer for its node "
+                          f"({got.get('registered', {}).get(m.name, 'not asked')})")
+    if got.get("init") != 0:
+        errors.append(f"fx cluster init did not exit 0 ({got.get('init', 'not run')})")
+    first = next(m for m in ms if m.role == "storage")
+    if got.get("felixd") != "written":
+        errors.append(f"{first.name}: felixd is not in felixd's nodes cache ({got.get('felixd', 'not asked')})")
+    if got.get("record") != "read back":
+        errors.append(f"a record through the storage brokers: {got.get('record', 'not tried')}")
     return errors
 
 
@@ -768,6 +884,8 @@ class Run:
         self.dhcp: dhcp_server.Server | None = None
         self.refused: dict[str, dict[str, str]] = {}
         self.people: dict[str, tuple[bool, str]] = {}
+        self.operator: dict = {}
+        self.fx_dir = self.work / "fx"
 
     # the ceremony
 
@@ -904,8 +1022,10 @@ class Run:
         log("issuer and nl-people provisioned and serving")
 
     def tokens_made(self) -> None:
+        """The founders' tokens and Form, as the ceremony's operator. The
+        storage machines' tokens come later, from fx (operator_steps)."""
         self.configs.mkdir(mode=0o700)
-        for m in self.ms:
+        for m in [m for m in self.ms if m.role == "core"]:
             said = self.admin("make-token", "--role", m.role, "--node", m.name, "--address", m.address,
                               "--out", str(self.configs / m.name))
             role, token, node = token_line(said)
@@ -917,15 +1037,16 @@ class Run:
         log(self.admin("form", *[x for n in founders for x in ("--node", n)]))
 
     def joined(self) -> str | None:
-        """Boot every machine with its config, approve each core join from
-        its console, and wait for every join to finish."""
-        for m in self.ms:
+        """Boot the founders with their configs, approve each core join from
+        its console, and wait for every join and form to finish."""
+        founders = [m for m in self.ms if m.role == "core"]
+        for m in founders:
             jt.write_config(self.disk(m), (self.configs / m.name).read_bytes())
-        for m in self.ms:
+        for m in founders:
             self.boot(m)
 
         def done():
-            for m in self.ms:
+            for m in founders:
                 recs = self.console(m)
                 if m.role == "core" and m.name not in self.approvals and (fp := fingerprint(recs)):
                     try:
@@ -938,12 +1059,12 @@ class Run:
                     return f"{m.name}'s join failed"
                 if self.exited(m):
                     return f"{m.name} powered off"
-            return all(exited_zero(self.console(m), JOIN) for m in self.ms)
+            return all(exited_zero(self.console(m), JOIN) for m in founders)
 
         got = within(JOIN_TIMEOUT, done, every=3)
         if got is not True:
             return f"the joins did not all finish ({got or f'{JOIN_TIMEOUT} s'})"
-        log("every machine joined")
+        log("every founder joined")
         cores = [m for m in self.ms if m.role == "core"]
 
         def formed():
@@ -959,11 +1080,194 @@ class Run:
         time.sleep(SETTLE)
         return None
 
+    def people_handshakes(self) -> None:
+        """The operator's Certify at nl-people, then the People certificate
+        offered to each listener (sign-in.md, I7)."""
+        iss = issuer_machine()
+        cert = self.work / "operator-people.pem"
+        log(self.admin("certify", "--address", f"{iss.address}:{PEOPLE_PORT}", "--out", str(cert)))
+        key = self.work / "operator-key.pem"
+        der = (self.state / "operator.key").read_bytes()
+        fd = os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            text = base64.b64encode(der).decode()
+            f.write("-----BEGIN PRIVATE KEY-----\n"
+                    + "".join(text[i:i + 64] + "\n" for i in range(0, len(text), 64))
+                    + "-----END PRIVATE KEY-----\n")
+        for name, address, port, takes, alpn in people_listeners(self.ms):
+            got = handshake(address, port, cert, key, alpn)
+            self.people[name] = (takes, got)
+            log(f"People certificate at {name} ({address}:{port}): {got}")
+
+    # the operator, with fx and felixctl
+
+    def fx(self, *argv: str, timeout: float = 300) -> str:
+        """fx as the operator; its output, or RuntimeError with what it said."""
+        p = subprocess.run([str(self.args.fx_bin), *argv], capture_output=True, text=True, timeout=timeout,
+                           env={"PATH": "/usr/bin:/bin", "HOME": str(self.fx_dir)})
+        if p.returncode != 0:
+            raise RuntimeError(f"fx {' '.join(argv[:2])}: exit {p.returncode}: {scrubbed(p.stderr.strip())[-600:]}")
+        return p.stdout
+
+    def fx_settings(self) -> None:
+        """The operator's files for fx: their certificate and key as PEM,
+        the issuer root's pin from a founder's join config, and the cluster
+        root, the control plane's CA, from the provisioning answer."""
+        self.fx_dir.mkdir(mode=0o700)
+        (self.fx_dir / "tokens").mkdir(mode=0o700)
+        write_private(self.fx_dir / "operator-cert.pem", pem((self.state / "operator.der").read_bytes(), "CERTIFICATE"))
+        shutil.copyfile(self.work / "operator-key.pem", self.fx_dir / "operator-key.pem")
+        os.chmod(self.fx_dir / "operator-key.pem", 0o600)
+        answer = framed_records((self.state / "answer").read_bytes(), ANSWER_MAGIC)
+        (self.fx_dir / "cluster.pem").write_text(pem(answer[ANSWER_CLUSTER_ROOT][0], "CERTIFICATE"))
+        first = next(m for m in self.ms if m.role == "core")
+        root = jt.pins((self.configs / first.name).read_bytes())["issuer"].hex()
+        env = cluster_env(self.ms)
+        self.issuer_settings = ["--issuer", f"{issuer_machine().address}:{ISSUER_PORT}", "--issuer-name", ISSUER_NAME,
+                                "--issuer-root", root, "--operator-cert", str(self.fx_dir / "operator-cert.pem"),
+                                "--operator-key", str(self.fx_dir / "operator-key.pem")]
+        self.cp_settings = ["--control-plane", urllib.parse.urlsplit(env["FELIX_CONTROLPLANE_URL"]).netloc,
+                            "--tenant", env["FELIX_AUTH_TENANT"], "--ca-file", str(self.fx_dir / "cluster.pem")]
+
+    def operator_token(self, audience: str) -> pathlib.Path:
+        """The operator's Felix token for `audience`, kept good by fx; its
+        People certificate is beside it."""
+        self.fx("cluster", "token", "--audience", audience, "--token-dir", str(self.fx_dir / "tokens"),
+                *self.issuer_settings, *self.cp_settings)
+        return self.fx_dir / "tokens" / CLUSTER / f"{audience}.jwt"
+
+    def cp_get(self, path: str) -> int | str:
+        """A GET at the first founder's control plane as the operator: its
+        status, or why there was none."""
+        token = self.operator_token("controlplane").read_text().strip()
+        url = urllib.parse.urlsplit(cluster_env(self.ms)["FELIX_CONTROLPLANE_URL"])
+        ctx = ssl.create_default_context(ssl.Purpose.SERVER_AUTH, cafile=str(self.fx_dir / "cluster.pem"))
+        ctx.load_cert_chain(str(self.fx_dir / "tokens" / CLUSTER / "operator.pem"), str(self.fx_dir / "operator-key.pem"))
+        conn = http.client.HTTPSConnection(url.hostname, url.port, context=ctx, timeout=30)
+        try:
+            conn.request("GET", path, headers={"Authorization": f"Bearer {token}"})
+            return conn.getresponse().status
+        except (OSError, ssl.SSLError, http.client.HTTPException) as e:
+            return f"{type(e).__name__}: {e}"
+        finally:
+            conn.close()
+
+    def felixctl(self, *argv: str, namespace: str = FELIXD_NAMESPACE, stdin: str | None = None) -> tuple[int, str]:
+        """felixctl from its pinned image as the operator, on the host's
+        network, with fresh copies of the operator's tokens."""
+        cp, broker = self.operator_token("controlplane"), self.operator_token("broker")
+        files = pathlib.Path(tempfile.mkdtemp(prefix="formation-felixctl-"))
+        try:
+            for src, name in ((cp, "controlplane.jwt"), (broker, "broker.jwt"),
+                              (self.fx_dir / "cluster.pem", "cluster.pem"),
+                              (self.fx_dir / "tokens" / CLUSTER / "operator.pem", "operator.pem"),
+                              (self.fx_dir / "operator-key.pem", "operator-key.pem")):
+                shutil.copyfile(src, files / name)
+            env = felixctl_env(self.ms, "/operator", namespace)
+            cmd = ["docker", "run", "--rm", "-i", "--network", "host", "--user", "0:0",
+                   "-v", f"{files}:/operator:ro", *[x for k, v in env.items() for x in ("-e", f"{k}={v}")],
+                   self.args.felixctl, *argv]
+            try:
+                p = subprocess.run(cmd, input=stdin or "", capture_output=True, text=True, timeout=FELIXCTL_TIMEOUT)
+                return p.returncode, scrubbed(p.stdout + p.stderr)
+            except subprocess.TimeoutExpired:
+                return 124, f"felixctl {' '.join(argv)}: timed out"
+        finally:
+            shutil.rmtree(files, ignore_errors=True)
+
+    def operator_steps(self) -> None:
+        """Steps 7 and 8: the storage machines admitted after formation with
+        fx, `felixd init`, felixd on a storage machine, and a record through
+        the storage brokers. What each came to goes in self.operator."""
+        got = self.operator
+        got["grants"], got["registered"] = {}, {}
+        try:
+            self.fx_settings()
+            storage = [m for m in self.ms if m.role == "storage"]
+            for m in storage:
+                cp = self.operator_token("controlplane")
+                said = self.fx("issuer", "make-token", "storage", m.name, "--address", m.address,
+                               "--out", str(self.configs / m.name), "--yes", *self.issuer_settings, *self.cp_settings,
+                               "--token-file", str(cp),
+                               "--cert-file", str(self.fx_dir / "tokens" / CLUSTER / "operator.pem"),
+                               "--key-file", str(self.fx_dir / "operator-key.pem"))
+                log(scrubbed(said.strip()))
+                role, token, node = token_line(said)
+                if (role, node) != ("storage", m.name):
+                    raise RuntimeError(f"fx make-token for {m.name} said {said!r}")
+                self.tokens[m.name] = token
+                got["grants"][m.name] = grant_errors(m, said)
+                jt.write_config(self.disk(m), (self.configs / m.name).read_bytes())
+                self.boot(m)
+
+            def joined():
+                for m in storage:
+                    if failed(self.console(m), JOIN):
+                        return f"{m.name}'s join failed"
+                return all(exited_zero(self.console(m), JOIN) for m in storage)
+
+            if within(STORAGE_TIMEOUT, joined, every=3) is not True:
+                raise RuntimeError("the storage machines did not all join")
+            log("every storage machine joined, after formation")
+            for m in storage:
+                within(STORAGE_TIMEOUT, lambda m=m: self.cp_get(f"/v1/nodes/{m.name}") == 200, every=10)
+                got["registered"][m.name] = self.cp_get(f"/v1/nodes/{m.name}")
+                log(f"{m.name}'s broker at the control plane: {got['registered'][m.name]}")
+            env = cluster_env(self.ms)
+            try:
+                said = self.fx("cluster", "init", "--felixd", str(self.args.felixd),
+                               "--admission", str(self.args.admission),
+                               "--brokers", ",".join(f"{m.address}:{CLIENT_PORT}" for m in storage),
+                               "--server-name", env["FELIX_SERVER_NAME"],
+                               "--replication-factor", "1", "--yes", "--token-dir", str(self.fx_dir / "tokens"),
+                               *self.issuer_settings, *self.cp_settings, timeout=600)
+                log(scrubbed(said.strip())[-2000:])
+                got["init"] = 0
+            except RuntimeError as e:
+                got["init"] = str(e)
+                return
+            first = storage[0]
+            last = [0, ""]
+
+            def written():
+                last[:] = self.felixctl("cache", "get", NODES_CACHE, first.name)
+                return last[0] == 0 and bool(last[1].strip())
+
+            got["felixd"] = "written" if within(FELIXD_TIMEOUT, written, every=15) else \
+                f"exit {last[0]}: {last[1].strip()[-300:]}"
+            log(f"{first.name}'s felixd in {NODES_CACHE}: {got['felixd']}")
+            nonce = f"formation-{os.getpid()}-{time.time_ns()}"
+            for argv in (("namespace", "create", CHECK_NAMESPACE),
+                         ("stream", "create", CHECK_STREAM, "--replication", "1")):
+                code, out = self.felixctl(*argv, namespace=CHECK_NAMESPACE)
+                if code != 0:
+                    got["record"] = f"felixctl {' '.join(argv)}: exit {code}: {out.strip()[-300:]}"
+                    return
+            # A stream made a moment ago has no broker yet.
+            for _ in range(12):
+                code, out = self.felixctl("pub", CHECK_STREAM, nonce, namespace=CHECK_NAMESPACE)
+                if code == 0:
+                    break
+                time.sleep(5)
+            if code != 0:
+                got["record"] = f"felixctl pub: exit {code}: {out.strip()[-300:]}"
+                return
+            code, out = self.felixctl("sub", CHECK_STREAM, "--from", "earliest", "--count", "1",
+                                      namespace=CHECK_NAMESPACE)
+            got["record"] = "read back" if code == 0 and nonce in out else \
+                f"felixctl sub: exit {code}: {out.strip()[-300:]}"
+            log(f"a record through the storage brokers: {got['record']}")
+        except (RuntimeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
+            got["stopped"] = f"{type(e).__name__}: {e}"
+
     def machine_cannot_grant(self) -> None:
         """The first storage machine powered off, its broker's own refresh
         token and client certificate read from its data partition, and both
         used at the first founder's control plane, which is still up."""
         m = next(x for x in self.ms if x.role == "storage")
+        if m.name not in self.runs:
+            self.refused[m.name] = {"read": "it never booted"}
+            return
         self.power_off(m)
         creds = pathlib.Path(tempfile.mkdtemp(prefix="formation-creds-"))
         try:
@@ -984,24 +1288,6 @@ class Run:
             log(f"{m.name}'s own token writing a rule and a grouping: {self.refused[m.name]}")
         finally:
             shutil.rmtree(creds, ignore_errors=True)
-    def people_handshakes(self) -> None:
-        """The operator's Certify at nl-people, then the People certificate
-        offered to each listener (sign-in.md, I7)."""
-        iss = issuer_machine()
-        cert = self.work / "operator-people.pem"
-        log(self.admin("certify", "--address", f"{iss.address}:{PEOPLE_PORT}", "--out", str(cert)))
-        key = self.work / "operator-key.pem"
-        der = (self.state / "operator.key").read_bytes()
-        fd = os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w") as f:
-            text = base64.b64encode(der).decode()
-            f.write("-----BEGIN PRIVATE KEY-----\n"
-                    + "".join(text[i:i + 64] + "\n" for i in range(0, len(text), 64))
-                    + "-----END PRIVATE KEY-----\n")
-        for name, address, port, takes, alpn in people_listeners(self.ms):
-            got = handshake(address, port, cert, key, alpn)
-            self.people[name] = (takes, got)
-            log(f"People certificate at {name} ({address}:{port}): {got}")
 
     # after the run
 
@@ -1092,6 +1378,7 @@ class Run:
             why = self.joined()
             if why is None:
                 self.people_handshakes()
+                self.operator_steps()
                 self.machine_cannot_grant()
         except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as e:
             why = f"{type(e).__name__}: {e}"
@@ -1123,27 +1410,33 @@ class Run:
             storage = next(x for x in self.ms if x.role == "storage")
             errors += refusal_errors(storage, self.refused.get(storage.name, {}))
             errors += people_errors(self.people)
+            errors += operator_errors(self.ms, self.operator)
             if not zeroed(self.disk(issuer_machine())):
                 errors.append("the issuer's config partition is not zeroed after provisioning")
         os.system(f"chmod -R a+rX {self.out}")
         self.report(bool(errors))
-        open_ = {m.name: registration(m, data.get(m.name, {}).get("outputs", {}).get(BROKER[m.role], ""))
-                 for m in self.ms if m.role == "storage"}
         result = {"ok": not errors, "seconds": round(time.monotonic() - start),
                   "founders": self.args.founders, "storage": self.args.storage,
-                  **({"errors": errors} if errors else {}), "open": open_,
-                  "machine_grants": self.refused,
-                  "people": {name: got for name, (_, got) in self.people.items()}, "waiting": WAITING}
+                  **({"errors": errors} if errors else {}),
+                  "people": {name: got for name, (_, got) in self.people.items()},
+                  "operator": self.operator, "machine_grants": self.refused, "waiting": WAITING}
         print("formation-result: " + json.dumps(result), flush=True)
         return 0 if not errors else 1
+
+
+def felixctl_pin() -> str:
+    """felixctl's image, as images/tools.toml pins it for the smoke test."""
+    with (REPO / "images" / "tools.toml").open("rb") as f:
+        return tomllib.load(f)["smoke"]["felixctl"]
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run")
-    for flag in ("--image", "--issuer-image", "--ceremony-bin", "--out"):
+    for flag in ("--image", "--issuer-image", "--ceremony-bin", "--fx-bin", "--felixd", "--admission", "--out"):
         r.add_argument(flag, type=pathlib.Path, required=True)
+    r.add_argument("--felixctl", default=felixctl_pin(), help="default: images/tools.toml's [smoke] felixctl")
     r.add_argument("--work", type=pathlib.Path)
     r.add_argument("--founders", type=int, default=1, choices=FOUNDERS)
     r.add_argument("--storage", type=int, default=1)
@@ -1157,8 +1450,10 @@ def main() -> int:
         return vms(args)
     if os.geteuid() != 0:
         raise SystemExit("run needs root: the bridge, the taps, the DHCP server and the data partitions' mounts")
-    for flag in ("image", "issuer_image", "ceremony_bin", "out"):
+    for flag in ("image", "issuer_image", "ceremony_bin", "fx_bin", "felixd", "admission", "out"):
         setattr(args, flag, getattr(args, flag).resolve())
+    if not args.felixctl.partition("@sha256:")[2]:
+        raise SystemExit("--felixctl must be pinned by digest")
     machines(args.founders, args.storage)
     if args.work is None:
         args.work = pathlib.Path(tempfile.mkdtemp(prefix="ninelives-formation-"))

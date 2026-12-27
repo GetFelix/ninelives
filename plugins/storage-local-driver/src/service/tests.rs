@@ -14,12 +14,13 @@ fn the_needed_and_the_defaults() {
     assert_eq!(a.root, PathBuf::from(ROOT));
     assert_eq!(a.attach, PathBuf::from(ATTACH));
     assert_eq!((a.capacity, a.image_limit), (None, None));
-    assert_eq!(a.namespace, "default");
+    assert_eq!((a.namespace.as_str(), a.backup), ("default", None));
     let a = Args::parse(&args(
-        "--state /s --vm-driver 941 --root /r --capacity-bytes 1000 --image-limit-bytes 10",
+        "--state /s --vm-driver 941 --root /r --capacity-bytes 1000 --image-limit-bytes 10 --backup /run/b",
     ))
     .unwrap();
     assert_eq!((a.capacity, a.image_limit), (Some(1000), Some(10)));
+    assert_eq!(a.backup, Some(PathBuf::from("/run/b")));
 }
 
 #[test]
@@ -33,6 +34,7 @@ fn refused() {
         "--state /s --vm-driver 941 --capacity-bytes -1",
         "--state /s --vm-driver 941 --root /a --root /b",
         "--state /s --vm-driver 941 --namespace a/b",
+        "--state /s --vm-driver 941 --backup b",
         "--state /s --vm-driver 941 --other 1",
         "--state /s --vm-driver",
     ] {

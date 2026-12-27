@@ -2,7 +2,10 @@
 //! leases it holds, and each operation on it previewed as the exact request,
 //! who carries it out, the grants it needs and admission's answer, quorum
 //! check included. Issuer actions are offered in the desktop and mobile
-//! builds only. Nothing is sent in this build.
+//! builds only. Nothing is sent in this build. That is the sample's page; a
+//! cluster's is in `found`, and has no operations.
+
+mod found;
 
 use dioxus::prelude::*;
 
@@ -55,6 +58,15 @@ fn request_id(id: &str, action: Action) -> String {
 
 #[component]
 pub(crate) fn Node(id: String) -> Element {
+    if use_context::<Feed>().whole {
+        rsx! { Sample { id } }
+    } else {
+        rsx! { found::Node { id } }
+    }
+}
+
+#[component]
+fn Sample(id: String) -> Element {
     let session = use_context::<Signal<Session>>();
     // The router reuses this page between machines, so a pick is kept with
     // the machine it was made on.

@@ -14,6 +14,9 @@ in the image. The design is [docs/components/fx.md](../../docs/components/fx.md)
 commands but Log. So are `fx library list`, `show` and `start`, `fx ls`, `fx cat`, `fx bind` and `fx unbind`, and the
 computed paths `/vm` and `/node`.
 
+From a fresh cluster to a running VM with fx, step by step:
+[docs/guides/first-vm.md](../../docs/guides/first-vm.md).
+
 ## What it does
 
 ```sh

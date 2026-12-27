@@ -1,0 +1,67 @@
+[package]
+name = "nl-storage-box-driver"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+description = "ninelives:storage-box's service on a machine: volumes on a storage box, from desired state, through felixd-driver (#586)"
+publish = false
+
+[[bin]]
+name = "nl-storage-box"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.104"
+# felixd's driver runtime, at the commit the VM driver pins.
+felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "3742f7b4611f3e1a0d386aae0b32383fcb2c1558" }
+# The boxes' protocols and the disk that waits for one, and the NBD server.
+nl-storage-box = { path = "../storage-box" }
+nl-storage-replicated = { path = "../storage-replicated" }
+# The host loop, shared with the VM driver.
+nl-driver-host = { path = "../driver-host" }
+# The boxes' passwords: which there are, and the ask for one.
+nl-machine-felix = { path = "../../system/machine-felix", features = ["credentials"] }
+nl-credentials = { path = "../../system/credentials" }
+felix-client = "0.8.1"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
+# The service: the host loop's runtime and its connection, and its log lines.
+felixd-core = { git = "https://github.com/GetFelix/felixd", rev = "3742f7b4611f3e1a0d386aae0b32383fcb2c1558" }
+tokio = { version = "1.54.1", features = ["macros", "rt", "sync", "time"] }
+tracing = { version = "0.1.44", default-features = false, features = ["std"] }
+tracing-subscriber = { version = "0.3.20", default-features = false, features = ["fmt", "std"] }
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["macros", "rt"] }
+
+[lints]
+workspace = true
+
+[workspace]
+members = ["."]
+resolver = "3"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unreachable_pub = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+exit = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+mod_module_files = "deny"
+
+[profile.release]
+overflow-checks = true

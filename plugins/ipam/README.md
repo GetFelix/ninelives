@@ -14,7 +14,7 @@ A request to make, change or delete a network (`Input::Request`, volumes-and-net
 
 `NetworkRequest::Copy { of, copy }` makes a network for a copy of an app ([copies-and-undo.md](../../docs/components/copies-and-undo.md), "Cut off"): `of`'s range, pool and DNS servers, no gateway, and always a number of the tunnel. Only VMs of that copy get a lease on it, and they get none anywhere else.
 
-`controller::Controller` is all this over records: admission's decisions and vm-placement's `nics/<vm>` in, `network/<name>`, `lease/<vm>/<nic>` and an answer to each request out. [`system/controllers/`](../../system/controllers/) makes a felixd workload of it.
+`controller::Controller` is all this over records: admission's decisions and vm-placement's `nics/<vm>` in, `network/<name>`, `lease/<vm>/<nic>` and an answer to each request out. It knows whose each network is, refuses one that would take a person over their [quota](../quota/), and writes `used/<person>`. [`system/controllers/`](../../system/controllers/) makes a felixd workload of it.
 
 **Not yet:** what becomes of such a network when a copy is kept; a request that makes one; something that wakes the controller when a quarantine ends and no other record comes.
 

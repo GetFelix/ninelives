@@ -70,7 +70,9 @@ class Profiles(unittest.TestCase):
     def test_the_compute_profile(self):
         p = ic.load_profile("compute")
         self.assertEqual(p, {"profile": "compute", "kernel": "compute", "volumes": True, "arch": ["x86_64"],
-                             "programs": ["nl-net-bridge", "nl-guest-dhcp", "nl-vm-driver", "nl-storage-local"]})
+                             "programs": ["nl-net-bridge", "nl-guest-dhcp", "nl-vm-driver", "nl-storage-local",
+                                          "nl-storage-replicated", "nl-disk-relay", "nl-storage-box",
+                                          "nl-backup", "nl-tunnel"]})
         self.assertTrue(ic.kernel_resolved("x86_64", p).exists())
         self.assertEqual(ic.kernel_resolved("x86_64", ic.BASE_PROFILE).name, "qemu-x86_64.config")
 
@@ -87,7 +89,7 @@ class Profiles(unittest.TestCase):
 
     def test_its_programs_are_pinned_executables_of_its_own(self):
         # Each program the profile installs is in its executables.toml, with
-        # its libraries pinned, and only there: the base image has none.
+        # its libraries pinned, and only there: no other image has one.
         compute = ic.load_profile("compute")
         own = ic.load_toml(ic.IMAGES / "profiles" / "compute" / "executables.toml")["executable"]
         paths = {e["path"] for e in own}
@@ -95,6 +97,26 @@ class Profiles(unittest.TestCase):
             self.assertIn(f"{ic.JOIN_DIR}/{name}", paths, name)
         base = {e["path"] for e in ic.load_toml(ic.IMAGES / "executables.toml")["executable"]}
         self.assertFalse({f"{ic.JOIN_DIR}/{n}" for n in ic.PROGRAMS} & base)
+
+    def test_every_profiles_production_image_has_what_a_joined_machine_runs(self):
+        own = list(ic.PRODUCTION_PROGRAMS)
+        self.assertEqual(own, ["nl-credentials", "nl-links", "nl-figures"])
+        paths = [f"{ic.JOIN_DIR}/{name}" for name in own]
+        for profile in (ic.BASE_PROFILE, ic.load_profile("compute")):
+            for variant in ic.VARIANTS:
+                has = own if variant == "production" else []
+                programs = ic.variant_programs(variant, profile)
+                self.assertEqual(list(programs), has + list(profile["programs"]), variant)
+                for arch in profile["arch"]:
+                    target = ic.load_toml(ic.target_path(arch))
+                    listed = [e["path"] for e in ic.for_arch(ic.variant_executables(variant, target, profile=profile), arch)
+                              if e["path"] in paths]
+                    self.assertEqual(listed, paths if has else [], (variant, arch))
+        # No profile installs one by itself, which would put it in there twice.
+        for name in own:
+            (self.dir / "p.toml").write_text(f'profile = "p"\nprograms = ["{name}"]\n')
+            with self.assertRaises(ValueError):
+                ic.load_profile("p", self.dir)
 
     def test_nl_profile_picks_it(self):
         old = os.environ.get("NL_PROFILE")
@@ -165,9 +187,9 @@ class ProfileLists(unittest.TestCase):
                          {e["path"] for e in ic.variant_executables("production", self.target, profile=ic.BASE_PROFILE)})
 
     def test_the_compute_services_are_the_production_images_only(self):
-        # [guest] in every variant; the four services and their users only
+        # [guest] in every variant; the five services and their users only
         # where a join gives them a role and Felix's settings.
-        services = ("net-bridge", "storage-local", "guest-dhcp", "vm-qemu")
+        services = ("net-bridge", "storage-local", "guest-dhcp", "tunnel", "vm-qemu")
         for variant in ("production", "test", "development"):
             config = ic.tomllib.loads(ic.variant_init_config(variant, profile=self.compute).decode())
             names = {s["name"] for s in config["service"]}
@@ -198,6 +220,62 @@ class ProfileLists(unittest.TestCase):
         at = dhcp["exec"].index("--lease-seconds")
         self.assertEqual(int(dhcp["exec"][at + 1]), config["guest"]["lease_s"])
 
+    def test_net_bridge_takes_each_of_its_peers_uids(self):
+        config = ic.tomllib.loads(ic.variant_init_config("production", profile=self.compute).decode())
+        services = {s["name"]: s for s in config["service"]}
+        bridge = services["net-bridge"]
+        for flag, name in (("--driver", "vm-qemu"), ("--responder", "guest-dhcp"), ("--tunnel", "tunnel")):
+            peer = services[name]
+            self.assertEqual(int(bridge["exec"][bridge["exec"].index(flag) + 1]), peer["uid"], name)
+            # Its socket's directory lets them in by this group.
+            self.assertIn(bridge["run_dir"]["gid"], peer["groups"], name)
+
+    def test_a_disk_goes_from_the_driver_to_the_relay_to_the_service(self):
+        config = ic.tomllib.loads(ic.variant_init_config("production", profile=self.compute).decode())
+        services = {s["name"]: s for s in config["service"]}
+
+        def flag(name, flag):
+            command = services[name]["exec"]
+            return command[command.index(flag) + 1]
+        for name, peer in (("storage-local", "vm-qemu"), ("disk-relay", "vm-qemu"), ("storage-replicated", "disk-relay"),
+                           ("box-relay", "vm-qemu"), ("storage-box", "box-relay")):
+            self.assertEqual(int(flag(name, "--vm-driver")), services[peer]["uid"], name)
+            self.assertIn(services[name]["run_dir"]["gid"], services[peer]["groups"], name)
+        for relay, service in (("disk-relay", "storage-replicated"), ("box-relay", "storage-box")):
+            self.assertEqual(flag(relay, "--service"), f"/run/ninelives/{service}/attach")
+            # The VM driver has the relays' sockets at these paths built in.
+            self.assertEqual(flag(relay, "--attach"), f"/run/ninelives/{relay}/attach")
+
+    def test_only_storage_boxs_service_reaches_the_boxes_ports(self):
+        config = ic.tomllib.loads(ic.variant_init_config("production", profile=self.compute).decode())
+        for port in ("tcp/111", "tcp/635", "tcp/892", "tcp/2049", "tcp/3260", "tcp/20048"):
+            self.assertEqual([s["name"] for s in config["service"] if port in s.get("connect", [])], ["storage-box"])
+
+    def test_storage_local_alone_has_images_fetched(self):
+        config = ic.tomllib.loads(ic.variant_init_config("production", profile=self.compute).decode())
+        services = {s["name"]: s for s in config["service"]}
+        backup, store = services["backup"], services["storage-local"]
+
+        def flag(service, flag):
+            return service["exec"][service["exec"].index(flag) + 1]
+        self.assertEqual(flag(store, "--backup"), flag(backup, "--socket"))
+        self.assertEqual(int(flag(backup, "--peer")), store["uid"])
+        self.assertEqual([s["name"] for s in config["service"] if backup["run_dir"]["gid"] in s.get("groups", [])], ["storage-local"])
+        # The bucket is reached by it and not by who has the volumes.
+        self.assertIn("tcp/443", backup["connect"])
+        self.assertEqual(store["connect"], ["udp/5000"])
+
+    def test_what_shares_the_volumes_partition_reads_what_the_others_promised(self):
+        config = ic.tomllib.loads(ic.variant_init_config("production", profile=self.compute).decode())
+        stores = {s["name"]: s for s in config["service"] if s.get("volumes_dir")}
+        self.assertEqual(sorted(stores), ["storage-local", "storage-replicated"])
+        for name, other in (("storage-local", "storage-replicated"), ("storage-replicated", "storage-local")):
+            s = stores[name]
+            says = {f: s["exec"][s["exec"].index(f) + 1] for f in ("--promised", "--beside")}
+            self.assertEqual(says, {"--promised": f"/run/ninelives/{name}/promised", "--beside": f"/run/ninelives/{other}/promised"})
+            self.assertIn(stores[other]["run_dir"]["gid"], s["groups"])
+            self.assertIn(f"/run/ninelives/{other}", s["landlock"]["read"])
+
     def test_the_joins_list_is_every_services_join_env(self):
         for profile in (ic.BASE_PROFILE, self.compute):
             config = ic.tomllib.loads(ic.variant_init_config("production", profile=profile).decode())
@@ -206,6 +284,36 @@ class ProfileLists(unittest.TestCase):
             want = sorted({n for s in config["service"] for n in s.get("join_env", [])}, key=str.encode)
             self.assertEqual(listed, want)
         self.assertIn("NINELIVES_INCARNATION", listed)
+
+    def test_a_profiles_service_takes_the_place_of_one_of_its_name(self):
+        base = ic.tomllib.loads(ic.variant_init_config("production", profile=ic.BASE_PROFILE).decode())
+        compute = ic.tomllib.loads(ic.variant_init_config("production", profile=self.compute).decode())
+        names = [s["name"] for s in compute["service"]]
+        self.assertEqual(names.count("figures"), 1)
+        figures = {s["name"]: s for s in compute["service"]}["figures"]
+        self.assertEqual(figures["env"]["NL_FIGURES_PORTS"], "vm-driver=127.0.0.1:9102")
+        self.assertEqual(figures["connect_local"], ["tcp/9102"])
+        was = {s["name"]: s for s in base["service"]}["figures"]
+        self.assertNotIn("NL_FIGURES_PORTS", was["env"])
+        # A role variant runs its service's exec, so the two differ in nothing
+        # else that init check holds them to.
+        for key in ("exec", "uid", "gid", "seccomp", "phase", "kind", "roles"):
+            self.assertEqual(figures[key], was[key], key)
+        vm_qemu = {s["name"]: s for s in compute["service"]}["vm-qemu"]
+        port = vm_qemu["exec"][vm_qemu["exec"].index("--metrics") + 1]
+        self.assertEqual(f"vm-driver={port}", figures["env"]["NL_FIGURES_PORTS"])
+        self.assertEqual(vm_qemu["listen_local"], ["tcp/" + port.rsplit(":", 1)[1]])
+
+    def test_without_services_cuts_a_table_and_its_comment_only(self):
+        text = (b'[machine]\nrole = "x"\n\n# a\n[[service]]\nname = "a"\n\n'
+                b'# b, two lines\n# of it\n[[service]]\nname = "b"\n[service.children]\nexec = "/q"\n\n'
+                b'[[service]]\nname = "c"\n')
+        cut = ic.without_services(text, ["b"])
+        self.assertEqual(cut, b'[machine]\nrole = "x"\n\n# a\n[[service]]\nname = "a"\n\n[[service]]\nname = "c"\n')
+        self.assertEqual(ic.without_services(text, ["z"]), text)
+        both = ic.tomllib.loads(ic.without_services(text, ["a", "c"]).decode())
+        self.assertEqual([s["name"] for s in both["service"]], ["b"])
+        self.assertEqual(both["machine"], {"role": "x"})
 
     def test_with_join_env_rewrites_only_the_joins_list(self):
         text = (b'[[service]]\nname = "join"\nfirst_boot = true\nexec = ["/j", "--join-env", "A"]\n'

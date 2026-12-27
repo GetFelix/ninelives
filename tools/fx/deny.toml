@@ -26,6 +26,10 @@ allow = [
     "Unicode-3.0",
 ]
 confidence-threshold = 0.93
+# Which certificate authorities the public web trusts, as data: nl-vm-backup's.
+exceptions = [
+    { name = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
+]
 
 [bans]
 multiple-versions = "deny"

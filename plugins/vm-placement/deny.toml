@@ -14,7 +14,7 @@ confidence-threshold = 0.93
 [bans]
 multiple-versions = "deny"
 wildcards = "deny"
-# nl-vm-qemu by path, in this repository.
+# nl-vm-qemu and nl-quota by path, in this repository.
 allow-wildcard-paths = true
 
 [sources]

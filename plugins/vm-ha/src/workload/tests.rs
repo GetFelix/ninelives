@@ -271,3 +271,31 @@ fn a_report_stamped_far_ahead_moves_nothing() {
         }
     }
 }
+
+/// Placement's `spread` reaches the step, and a move that can't keep it
+/// says so: web's disk has its other copy only on b, where `db` of the same
+/// group runs.
+#[test]
+fn a_move_beside_its_group_says_so() {
+    let mut log = cluster(true);
+    let spread = |machine: &str, disks: Value| {
+        json!({"format": 1, "machine": machine, "start": 1, "vcpus": 1, "memory_mib": 512,
+            "disks": disks, "spread": "ann/web"})
+    };
+    log.put(T0, PLACEMENT, "ha/web", spread("a", json!(["v1"])));
+    log.put(T0, PLACEMENT, "ha/db", spread("b", json!([])));
+    let out = without_a(&mut log, 10);
+    let report = json_of(find(&out, "report/web").unwrap());
+    assert_eq!(
+        (report["state"].as_str(), report["to"].as_str()),
+        (Some("moving"), Some("b"))
+    );
+    assert_eq!(report["apart"], false);
+    let out = log.put(
+        T0 + 11 * 60_000,
+        NETWORK,
+        "port/web",
+        json!({"format": 1, "machine": "b"}),
+    );
+    assert_eq!(json_of(find(&out, "report/web").unwrap())["apart"], false);
+}

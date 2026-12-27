@@ -52,7 +52,7 @@ class Scripts(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "no node to read them with")
     def test_what_runs_in_the_page_is_javascript(self):
         for name in ("READY", "LOOK", "AXE", "MIDDLE", "PRESS", "SHOWS", "TAB", "PLACES", "OPEN", "ENTRIES",
-                     "DRAWER"):
+                     "DRAWER", "READY_MS", "TIMED", "ELEMENTS", "CONTROLS", "FOCUS"):
             with self.subTest(name):
                 read = subprocess.run(["node", "-e", "new Function(require('fs').readFileSync(0, 'utf8'))"],
                                       input=getattr(mp, name), text=True, capture_output=True, timeout=30)
@@ -84,6 +84,27 @@ class Problems(unittest.TestCase):
         self.assertIn("panicked", mp.problems(seen(), ["panicked at src/main.rs"])[0])
 
 
+class Keyboard(unittest.TestCase):
+    def stop(self, i, **changes) -> dict:
+        return {"stop": i, "name": f'a "{i}"', "seen": True, "marked": True, **changes}
+
+    def test_a_page_whose_every_control_is_reached_seen_and_marked_is_fine(self):
+        # -1 is a box the browser lets the focus into so that the keys scroll it.
+        self.assertEqual(mp.tab_problems({"due": ["a", "b"], "mouse": []},
+                                         [self.stop(0), self.stop(-1), self.stop(1)]), [])
+
+    def test_each_fault_is_named(self):
+        due = {"due": ["a", "b"], "mouse": []}
+        self.assertEqual(mp.tab_problems(due, [self.stop(0)]), ["the Tab key never reaches b"])
+        self.assertIn('hidden or covered, on a "1"', mp.tab_problems(due, [self.stop(0), self.stop(1, seen=False)])[0])
+        self.assertIn('marks the focus on a "0"', mp.tab_problems(due, [self.stop(0, marked=False), self.stop(1)])[0])
+        self.assertEqual(mp.tab_problems({"due": [], "mouse": ["td"]}, []), ["only the mouse can use td"])
+
+    def test_a_long_list_is_cut(self):
+        said = mp.tab_problems({"due": [str(i) for i in range(9)], "mouse": []}, [])
+        self.assertEqual(said, ["the Tab key never reaches 0, 1, 2, 3, 4 and 4 more"])
+
+
 class Tabs(unittest.TestCase):
     def look(self, entries, tabs, on=None) -> dict:
         return {"entries": entries, "tabs": tabs, "tabsOn": tabs if on is None else on}
@@ -103,6 +124,10 @@ class Tabs(unittest.TestCase):
         for route, address, _ in mp.PAGES:
             mp.entry_due(route, address)  # Raises for a route no list has.
         self.assertEqual(mp.entry_due("/r/:noun/:name", "/r/vm/a"), "Virtual machines")
+        # A cluster has the same entries as the sample.
+        self.assertEqual(mp.entry_due("/r/:noun", "/r/network?state=ready"), "Networks")
+        self.assertEqual(mp.entry_due("/r/:noun/:name", "/r/vm/db?state=failed"), "Virtual machines")
+        self.assertEqual(mp.entry_due("/r/:noun/:name", "/r/volume/ledger?state=empty"), "Volumes")
         self.assertIn("sidebar marks ['Run']", mp.nav_problems("/stats", "/stats", self.look(["Run"], []))[0])
         self.assertIn("not []", mp.nav_problems("/names/:..path", "/names", self.look(["Programs"], []))[0])
         self.assertEqual(mp.nav_problems("/", "/?state=connect", self.look([], [])), [])
@@ -123,6 +148,7 @@ class States(unittest.TestCase):
         self.assertEqual(mp.state_problems("/?state=ready", "temp-alerts", "LIVE"), [])
         self.assertIn("14:05:00", mp.state_problems("/?state=ready", "14:05:00", "LIVE")[0])
         self.assertIn("temp-alerts", mp.state_problems("/?state=refused", "temp-alerts", "NOT LIVE")[0])
+        self.assertIn("pgdata", mp.state_problems("/r/volume?state=ready", "pgdata 200 GiB", "LIVE")[0])
 
     def test_only_a_current_page_is_live_and_the_word_can_be_seen(self):
         for state in ("ready", "empty"):
@@ -137,6 +163,45 @@ class States(unittest.TestCase):
         sample = (ROUTER.parent / "data.rs").read_text(encoding="utf-8")
         for name in mp.SAMPLE_WORKLOADS:
             self.assertIn(f'"{name}"', sample)
+        # Where each kind's names are: the whole sample's, and those of `?state=`.
+        kept = {"vm": ("plugins.rs", "vms.rs"), "volume": ("volumes.rs", "volumes/kept.rs"),
+                "network": ("networks.rs", "networks/kept.rs")}
+        for route, address, _ in mp.PAGES:
+            if route == "/r/:noun/:name":
+                noun, _, name = address.removeprefix("/r/").partition("/")
+                name, _, state = name.partition("?")
+                if not name.startswith("no-such-"):
+                    text = (ROUTER.parent / kept[noun][1 if state else 0]).read_text(encoding="utf-8")
+                    self.assertIn(f'"{name}"', text)
+
+
+def measured(kind: str = "press", ms=20.0, elements: int = 900) -> dict:
+    return {"what": "/x", "kind": kind, "ms": ms, "elements": elements}
+
+
+class AtSize(unittest.TestCase):
+    def test_each_limit_is_named(self):
+        self.assertEqual(mp.size_problems([measured(), measured("ready", mp.MAX_READY_MS, mp.MAX_ELEMENTS)]), [])
+        self.assertIn("over 500", mp.size_problems([measured(ms=501.0)])[0])
+        self.assertIn("over 5000", mp.size_problems([measured("ready", 5001.0)])[0])
+        self.assertIn("4001 elements", mp.size_problems([measured(elements=4001)])[0])
+        self.assertIn("never shown", mp.size_problems([measured(ms=None)])[0])
+
+    def test_the_numbers_are_in_the_report(self):
+        sized = {**result("at size"), "measured": [measured(ms=20.4), measured(ms=None)]}
+        text = mp.report([sized], {}, {})[0]
+        self.assertIn("| /x | 20 | 900 |", text)
+        self.assertIn("| /x | never | 900 |", text)
+
+    def test_the_filters_and_tables_it_names_are_the_apps(self):
+        pages = ROUTER.parent / "pages"
+        app = (pages / "programs.rs").read_text(encoding="utf-8") + (pages / "machines" / "found.rs").read_text(
+            encoding="utf-8")
+        filters = [p for _, _, presses in mp.AT_SIZE for p in presses if p[0] == "filter"]
+        self.assertEqual(len(filters), 2)
+        for _, label, _, table in filters:
+            self.assertIn(f'"aria-label": "{label}"', app)
+            self.assertIn(f'label: "{table}"', app)
 
 
 class Report(unittest.TestCase):

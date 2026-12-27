@@ -65,6 +65,15 @@
       </div>
       <aside class="arch-side">
         <section><h2>Where it stands</h2><p>{{ p.today }}</p></section>
+        {%- if v.latest[p.id] %}
+        <section><h2>Latest changes</h2>
+          <ul class="latest">
+            {%- for c in v.latest[p.id] %}
+            <li><time datetime="{{ c.date }}">{{ c.when }}</time><a href="{{ c.url }}">{{ c.title }}</a></li>
+            {%- endfor %}
+          </ul>
+        </section>
+        {%- endif %}
         <section><h2>Decisions</h2>
           <ul>
             {%- for d in v.decisions %}{% if d.n in p.records %}

@@ -8,6 +8,7 @@ use crate::Route;
 use crate::audit::Outcome;
 use crate::data::{Stand, Tally, Workload};
 use crate::feed::{Feed, Host, Read};
+use crate::rows::{self, ShowMore};
 use crate::ui::{AreaChart, Donut, Gauge, Kpi, Panel, Part, ReadNotice, Scroll};
 
 /// Effect time p95 over the last 24 h, one value an hour, seconds.
@@ -100,7 +101,8 @@ fn sections(tally: Option<&Tally>) -> [Section; 6] {
 pub(crate) struct Need {
     what: String,
     detail: String,
-    since: String,
+    /// When, if the records it is worked out from say so.
+    since: Option<String>,
     page: Route,
     page_name: &'static str,
 }
@@ -127,7 +129,7 @@ fn sample_needs() -> Vec<Need> {
     let need = |what: &str, detail: &str, since: &str, page, page_name| Need {
         what: what.to_string(),
         detail: detail.to_string(),
-        since: since.to_string(),
+        since: Some(since.to_string()),
         page,
         page_name,
     };
@@ -169,16 +171,16 @@ fn found_needs(workloads: &Read<Vec<Workload>>, machines: &Read<Vec<Host>>) -> N
             .map(|w| Need {
                 what: format!("{} needs an operator.", w.name),
                 detail: format!("State: {}.", w.state),
-                since: "–".to_string(),
+                since: None,
                 page: Route::Programs {},
                 page_name: "Programs",
             })
             .chain(lost.map(|m| Need {
                 what: format!("{} stopped reporting.", m.id),
                 detail: "What it held moves to another machine when its leases end.".to_string(),
-                since: "–".to_string(),
-                page: Route::Programs {},
-                page_name: "Programs",
+                since: None,
+                page: Route::Node { id: m.id.clone() },
+                page_name: "Machine",
             }))
             .collect(),
         // One that could not be read may need someone too.
@@ -197,6 +199,10 @@ pub(crate) fn Overview() -> Element {
     let feed = use_context::<Feed>();
     let whole = feed.whole;
     let Needs { items: needs, sure } = needs(&feed);
+    let dated = needs.iter().any(|n| n.since.is_some());
+    let mut asked = use_signal(|| rows::PAGE);
+    let all_needs = needs.len();
+    let drawn = rows::drawn(all_needs, asked());
     let hosts = feed.machines.read();
     let (up, of_hosts, lost) = match hosts.value() {
         Some(all) => {
@@ -352,18 +358,22 @@ pub(crate) fn Overview() -> Element {
                         thead {
                             tr {
                                 th { style: "width:60%", "What" }
-                                th { style: "width:20%", "Since" }
+                                if dated {
+                                    th { style: "width:20%", "Since" }
+                                }
                                 th { style: "width:20%", "Where" }
                             }
                         }
                         tbody {
-                            for n in needs {
+                            for n in needs.into_iter().take(drawn) {
                                 tr { key: "{n.what}",
                                     td {
                                         span { class: "warn", {n.what} }
                                         " {n.detail}"
                                     }
-                                    td { class: "mono", {n.since} }
+                                    if dated {
+                                        td { class: "mono", {n.since.unwrap_or_else(|| "–".to_string())} }
+                                    }
                                     td {
                                         Link { to: n.page, {n.page_name} }
                                     }
@@ -371,6 +381,11 @@ pub(crate) fn Overview() -> Element {
                             }
                         }
                     }
+                }
+                ShowMore {
+                    shown: drawn,
+                    all: all_needs,
+                    onmore: move |_| asked.set(rows::after(drawn)),
                 }
                 }
             }
@@ -514,6 +529,9 @@ mod tests {
                 "worker-2 stopped reporting."
             ]
         );
+        // Each leads to where it is shown, and a lost machine to its own page.
+        let pages: Vec<_> = n.items.iter().map(|n| n.page.to_string()).collect();
+        assert_eq!(pages, ["/programs", "/machines/worker-2"]);
         assert!(n.sure);
     }
 

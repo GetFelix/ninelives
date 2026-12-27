@@ -259,7 +259,10 @@ async fn run(form: Form) -> Check {
 /// A feed that follows the cluster a form names.
 #[cfg(all(feature = "desktop", unix))]
 pub(crate) fn follow(form: Form) -> Feed {
-    let feed = Feed::unread();
+    let feed = Feed {
+        reads_up_to: Some(ninelives_reader::formats::NEWEST),
+        ..Feed::unread()
+    };
     crate::follow::begin(form, feed);
     feed
 }

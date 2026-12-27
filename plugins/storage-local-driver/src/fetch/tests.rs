@@ -55,7 +55,7 @@ struct Fake {
 }
 
 impl ImageSource for Fake {
-    async fn record(&self, _: &ImageId) -> anyhow::Result<Option<Record>> {
+    async fn record(&self, _: &ImageId, _: &VolumeId) -> anyhow::Result<Option<Record>> {
         Ok(self.record.clone())
     }
 
@@ -233,8 +233,8 @@ fn an_answer_opens_only_for_its_request() {
 struct Stuck(Fake, StdMutex<bool>);
 
 impl ImageSource for Stuck {
-    async fn record(&self, id: &ImageId) -> anyhow::Result<Option<Record>> {
-        self.0.record(id).await
+    async fn record(&self, id: &ImageId, ns: &VolumeId) -> anyhow::Result<Option<Record>> {
+        self.0.record(id, ns).await
     }
 
     async fn ask(&self, request: Request) -> anyhow::Result<Vec<u8>> {

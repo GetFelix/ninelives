@@ -203,11 +203,17 @@ class KernelOffset(unittest.TestCase):
         errors = bi.verdict(log, "verity", "x86_64")
         self.assertTrue(any("never printed the kernel offset" in e for e in errors), errors)
 
-    def test_disabled_or_zero_fails(self):
+    def test_disabled_fails(self):
         last = VERITY_PANIC.split("\n")[-1]
-        for line in ("[    0.72] Kernel Offset: disabled", "[    0.72] Kernel Offset: 0x0 from 0xffffffff81000000"):
-            errors = bi.verdict(VERITY_PANIC.replace(last, line), "verity", "x86_64")
-            self.assertTrue(any("KASLR is off" in e for e in errors), (line, errors))
+        errors = bi.verdict(VERITY_PANIC.replace(last, "[    0.72] Kernel Offset: disabled"), "verity", "x86_64")
+        self.assertTrue(any("KASLR is off" in e for e in errors), errors)
+
+    def test_zero_is_a_slot_of_its_own_but_not_twice(self):
+        zero = VERITY_PANIC.replace("0x2a600000", "0x0")
+        self.assertEqual(bi.verdict(zero, "verity", "x86_64"), [])
+        self.assertEqual(bi.verdict(zero, "verity", "x86_64", VERITY_PANIC), [])
+        errors = bi.verdict(zero, "verity", "x86_64", zero)
+        self.assertTrue(any("same kernel offset 0x0" in e for e in errors), errors)
 
     def test_two_offsets_in_one_boot_fail(self):
         errors = bi.verdict(VERITY_PANIC + "\n" + VERITY_PANIC.split("\n")[-1], "verity", "x86_64")
@@ -1164,7 +1170,9 @@ class Unprovisioned(unittest.TestCase):
     def test_a_service_that_needs_the_join_starting_still_fails(self):
         self.assertEqual(bi.AFTER_JOIN, {"nl-tpm", "renew-controlplane", "renew-broker", "renew-felixd",
                                          "renew-felixd-system", "control-plane", "form", "broker",
-                                         "broker-storage", "felixd", "felixd-system"})
+                                         "broker-storage", "felixd", "felixd-system", "renew-credentials",
+                                         "credentials", "renew-links", "links", "renew-figures",
+                                         "figures", "figures-core", "figures-storage"})
         for name in sorted(bi.AFTER_JOIN):
             log = "\n".join([HEALTHY, DROP, READY, JOIN_REFUSED, rec("degraded", service=name, state="starting")])
             self.assertFalse(bi.unprovisioned(log), name)
@@ -1966,6 +1974,21 @@ class NtpVerdicts(unittest.TestCase):
         self.assertIn("+3600.0 s off this host's at a record read 30 s into the boot", errors[0])
         self.assertIn("toward the rogue NTP server's +3600 s", errors[0])
         self.assertIn("moved 3600.0 s against its monotonic clock", errors[1])
+
+    def test_one_record_that_lost_digits_on_the_serial_line_is_passed_over(self):
+        lost = steady()
+        host, mono, wall = lost[4]
+        lost[4] = (host, mono, wall // 100_000)
+        self.assertEqual(bi.ntp_errors("", lost, [], GOOD_CAPTURE), [])
+        self.assertEqual(len(bi.undamaged(lost)), len(lost) - 1)
+        # Two in a row, the last one, or a clock that stays where it was moved
+        # to are no such thing.
+        for wrong in ([4, 5], [len(lost) - 1], range(4, len(lost))):
+            moved = steady()
+            for i in wrong:
+                host, mono, wall = moved[i]
+                moved[i] = (host, mono, wall + HOUR_MS)
+            self.assertNotEqual(bi.ntp_errors("", moved, [], GOOD_CAPTURE), [], wrong)
 
     def test_a_clock_slewed_off_without_a_step_fails_on_the_offset(self):
         samples = [(h, m, w + i * 4000) for i, (h, m, w) in enumerate(steady())]

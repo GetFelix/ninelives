@@ -2,10 +2,11 @@
 //! export an auditor takes away (decision 0016).
 //!
 //! The sources keep their own numbering: the control plane's audit log has
-//! gapless sequence numbers and keeps the newest 10,000 (Felix's audit-log
-//! page), and NineLives' records are offsets on their streams. An export is
-//! only what the person read, so it says which ranges it read from each
-//! source and where it knows records are missing.
+//! gapless sequence numbers from 1 and keeps the newest 10,000 (Felix's
+//! audit-log page), and NineLives' records are offsets from 0 on their
+//! streams. An export is only what the person read, so it says which ranges it
+//! read from each source, where records are missing and which sources it did
+//! not read.
 
 use sha2::{Digest, Sha256};
 
@@ -97,23 +98,56 @@ pub(crate) struct Entry {
     pub(crate) why: Option<String>,
 }
 
-/// What was read from one source: the records after `after`, up to and
-/// including `last`, while the source still kept `oldest` and up.
+/// The most requests a read of a cluster takes.
+pub(crate) const LAST: u64 = 2_048;
+
+/// What was read from one source.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Read {
     pub(crate) source: Source,
-    pub(crate) after: u64,
+    /// The first record asked for: the source's own first, or further on.
+    pub(crate) wanted: u64,
+    /// The oldest the source still kept.
     pub(crate) oldest: u64,
-    pub(crate) last: u64,
+    /// The first record read. Later than `wanted` and `oldest` when the read
+    /// stopped at its limit.
+    pub(crate) first: u64,
+    /// The last record read, when any was.
+    pub(crate) last: Option<u64>,
 }
 
 impl Read {
     /// The records known to be missing: trimmed before they were read, as
     /// Felix's `oldest_seq` reports. `None` when nothing is missing.
     pub(crate) fn gap(&self) -> Option<(u64, u64)> {
-        let wanted = self.after.checked_add(1)?;
-        (wanted < self.oldest).then(|| (wanted, self.oldest.saturating_sub(1)))
+        let end = self.oldest.checked_sub(1)?;
+        (self.wanted <= end).then_some((self.wanted, end))
     }
+
+    /// Older records the source still has and this read left out.
+    pub(crate) fn unread(&self) -> Option<(u64, u64)> {
+        let held = self.wanted.max(self.oldest);
+        let end = self.first.checked_sub(1)?;
+        (held <= end).then_some((held, end))
+    }
+}
+
+/// The sources none of `reads` is of.
+pub(crate) fn not_read(reads: &[Read]) -> Vec<Source> {
+    Source::ALL
+        .into_iter()
+        .filter(|s| !reads.iter().any(|r| r.source == *s))
+        .collect()
+}
+
+/// Everything one look at the audit found, and who looked when.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct Timeline {
+    pub(crate) reads: Vec<Read>,
+    pub(crate) entries: Vec<Entry>,
+    pub(crate) by: String,
+    pub(crate) at_ms: u64,
+    pub(crate) tenant: String,
 }
 
 /// Every source's records in one timeline: by time, then source, then the
@@ -251,49 +285,65 @@ fn manifest_lines(taken: &Taken, reads: &[Read], count: usize, sha: &str) -> Vec
         format!("records: {count}, sha256 {sha}"),
     ];
     for r in reads {
-        lines.push(match r.gap() {
-            Some((from, to)) => format!(
-                "{}: read {}..={}, MISSING {from}..={to} (trimmed before it was read)",
-                r.source.id(),
-                r.after.saturating_add(1),
-                r.last
-            ),
-            None => format!(
-                "{}: read {}..={}, complete",
-                r.source.id(),
-                r.after.saturating_add(1),
-                r.last
-            ),
-        });
+        let mut line = match r.last {
+            Some(last) => format!("{}: read {}..={last}", r.source.id(), r.first),
+            None => format!("{}: read no records", r.source.id()),
+        };
+        if let Some((from, to)) = r.gap() {
+            line.push_str(&format!(
+                ", MISSING {from}..={to} (trimmed before it was read)"
+            ));
+        }
+        if let Some((from, to)) = r.unread() {
+            line.push_str(&format!(
+                ", NOT READ {from}..={to} (older than the read's limit)"
+            ));
+        }
+        if r.gap().is_none() && r.unread().is_none() {
+            line.push_str(", complete");
+        }
+        lines.push(line);
+    }
+    for source in not_read(reads) {
+        lines.push(format!(
+            "{}: NOT READ, none of its records are in this export",
+            source.id()
+        ));
     }
     lines
 }
 
 fn manifest_json(taken: &Taken, reads: &[Read], count: usize, sha: &str) -> String {
+    let range = |found: Option<(u64, u64)>| match found {
+        Some((from, to)) => format!("{{\"from\":{from},\"to\":{to}}}"),
+        None => "null".to_string(),
+    };
     let sources: Vec<String> = reads
         .iter()
         .map(|r| {
-            let gap = match r.gap() {
-                Some((from, to)) => format!("{{\"from\":{from},\"to\":{to}}}"),
-                None => "null".to_string(),
+            let (first, last) = match r.last {
+                Some(last) => (r.first.to_string(), last.to_string()),
+                None => ("null".to_string(), "null".to_string()),
             };
             format!(
-                "{{\"source\":{},\"after\":{},\"last\":{},\"oldest_kept\":{},\"missing\":{gap}}}",
+                "{{\"source\":{},\"first\":{first},\"last\":{last},\"oldest_kept\":{},\"missing\":{},\"unread\":{}}}",
                 json_str(r.source.id()),
-                r.after,
-                r.last,
-                r.oldest
+                r.oldest,
+                range(r.gap()),
+                range(r.unread())
             )
         })
         .collect();
+    let others: Vec<String> = not_read(reads).iter().map(|s| json_str(s.id())).collect();
     format!(
-        "{{\"manifest\":{{\"kind\":\"ninelives-audit\",\"version\":1,\"taken_by\":{},\"taken_at_ms\":{},\"tenant\":{},\"filter\":{},\"records\":{count},\"sha256\":{},\"sources\":[{}]}}}}",
+        "{{\"manifest\":{{\"kind\":\"ninelives-audit\",\"version\":1,\"taken_by\":{},\"taken_at_ms\":{},\"tenant\":{},\"filter\":{},\"records\":{count},\"sha256\":{},\"sources\":[{}],\"not_read\":[{}]}}}}",
         json_str(&taken.by),
         taken.at_ms,
         json_str(&taken.tenant),
         json_str(&taken.filter),
         json_str(sha),
-        sources.join(",")
+        sources.join(","),
+        others.join(",")
     )
 }
 
@@ -409,19 +459,72 @@ mod tests {
         assert_eq!(order, ["d", "a", "c", "b"]);
     }
 
+    fn read(source: Source, wanted: u64, oldest: u64, first: u64, last: Option<u64>) -> Read {
+        Read {
+            source,
+            wanted,
+            oldest,
+            first,
+            last,
+        }
+    }
+
     #[test]
     fn gaps_are_what_was_trimmed_before_the_read() {
-        let r = |after, oldest| Read {
-            source: Source::ControlPlane,
-            after,
-            oldest,
-            last: 20_000,
-        };
-        assert_eq!(r(0, 1).gap(), None);
-        assert_eq!(r(5, 3).gap(), None);
-        assert_eq!(r(0, 10_001).gap(), Some((1, 10_000)));
-        assert_eq!(r(9_999, 10_001).gap(), Some((10_000, 10_000)));
-        assert_eq!(r(u64::MAX, 1).gap(), None);
+        let r = |wanted, oldest| read(Source::ControlPlane, wanted, oldest, oldest, Some(20_000));
+        assert_eq!(r(1, 1).gap(), None);
+        assert_eq!(r(6, 3).gap(), None);
+        assert_eq!(r(1, 10_001).gap(), Some((1, 10_000)));
+        assert_eq!(r(10_000, 10_001).gap(), Some((10_000, 10_000)));
+        assert_eq!(r(u64::MAX, 0).gap(), None);
+    }
+
+    #[test]
+    fn offset_0_is_neither_lost_nor_reported_missing() {
+        let whole = read(Source::Intake, 0, 0, 0, Some(0));
+        assert_eq!((whole.gap(), whole.unread()), (None, None));
+        let trimmed = read(Source::Intake, 0, 1, 1, Some(4));
+        assert_eq!((trimmed.gap(), trimmed.unread()), (Some((0, 0)), None));
+        let stopped = read(Source::Intake, 0, 0, 1, Some(4));
+        assert_eq!((stopped.gap(), stopped.unread()), (None, Some((0, 0))));
+        let text = export(Format::Csv, &taken(), &[whole], &[]);
+        assert!(
+            text.contains("\"# sys.intake: read 0..=0, complete\""),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_read_that_stopped_at_its_limit_is_not_called_complete() {
+        let reads = [read(Source::Intake, 0, 10, 100, Some(2_147))];
+        let csv = export(Format::Csv, &taken(), &reads, &[]);
+        assert!(
+            csv.contains(
+                "\"# sys.intake: read 100..=2147, MISSING 0..=9 (trimmed before it was read), NOT READ 10..=99 (older than the read's limit)\""
+            ),
+            "{csv}"
+        );
+        assert!(!csv.contains("complete"));
+        let jsonl = export(Format::JsonLines, &taken(), &reads, &[]);
+        assert!(
+            jsonl.contains("\"unread\":{\"from\":10,\"to\":99}"),
+            "{jsonl}"
+        );
+    }
+
+    #[test]
+    fn every_export_names_the_sources_it_did_not_read() {
+        let reads = [read(Source::Intake, 0, 0, 0, None)];
+        let csv = export(Format::Csv, &taken(), &reads, &[]);
+        assert!(csv.contains("\"# sys.intake: read no records, complete\""));
+        for id in ["felix.audit", "sys.nodeops", "sys.plugins", "issuer.admin"] {
+            let line = format!("\"# {id}: NOT READ, none of its records are in this export\"");
+            assert!(csv.contains(&line), "{csv}");
+        }
+        let jsonl = export(Format::JsonLines, &taken(), &reads, &[]);
+        assert!(jsonl.contains(
+            "\"not_read\":[\"felix.audit\",\"sys.nodeops\",\"sys.plugins\",\"issuer.admin\"]"
+        ));
     }
 
     #[test]
@@ -481,37 +584,27 @@ mod tests {
             e(Source::Intake, 1_043, 6, "b"),
         ]);
         let reads = [
-            Read {
-                source: Source::ControlPlane,
-                after: 0,
-                oldest: 10_001,
-                last: 10_001,
-            },
-            Read {
-                source: Source::Intake,
-                after: 1_042,
-                oldest: 0,
-                last: 1_043,
-            },
+            read(Source::ControlPlane, 1, 10_001, 10_001, Some(10_001)),
+            read(Source::Intake, 1_043, 0, 1_043, Some(1_043)),
         ];
         let jsonl = export(Format::JsonLines, &taken(), &reads, &entries);
         let lines: Vec<&str> = jsonl.lines().collect();
         assert_eq!(lines.len(), 3);
         assert!(lines[0].starts_with("{\"manifest\":{\"kind\":\"ninelives-audit\""));
         assert!(lines[0].contains("\"missing\":{\"from\":1,\"to\":10000}"));
-        assert!(lines[0].contains("\"source\":\"sys.intake\",\"after\":1042,\"last\":1043,\"oldest_kept\":0,\"missing\":null"));
+        assert!(lines[0].contains("\"source\":\"sys.intake\",\"first\":1043,\"last\":1043,\"oldest_kept\":0,\"missing\":null"));
         assert!(lines[0].contains(&format!("\"sha256\":\"{}\"", digest(&entries))));
         assert!(lines[1].contains("\"seq\":10001"));
 
         let csv = export(Format::Csv, &taken(), &reads, &entries);
         assert!(csv.contains(
-            "\"# felix.audit: read 1..=10001, MISSING 1..=10000 (trimmed before it was read)\""
+            "\"# felix.audit: read 10001..=10001, MISSING 1..=10000 (trimmed before it was read)\""
         ));
         assert!(csv.contains(&digest(&entries)));
         // Manifest, header and one row per record.
         assert_eq!(
             csv.matches("\r\n").count(),
-            4 + reads.len() + 1 + entries.len()
+            4 + Source::ALL.len() + 1 + entries.len()
         );
     }
 

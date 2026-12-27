@@ -45,6 +45,7 @@ fn three(fenced: bool) -> Step {
         need: NEED,
         disks: vec!["d1".into()],
         grace_s: None,
+        group: None,
     });
     s
 }
@@ -87,7 +88,13 @@ fn a_vm_moves_to_its_disks_other_copy_after_the_grace_and_its_port() {
     );
     assert_eq!(
         reports(&out),
-        vec![("vm1".into(), Report::Moving { to: "b".into() })]
+        vec![(
+            "vm1".into(),
+            Report::Moving {
+                to: "b".into(),
+                beside: false,
+            }
+        )]
     );
     // Nothing starts until the port has moved; then a new, higher start.
     assert!(s.step(Input::Tick { at: 1000 }).is_empty());
@@ -172,6 +179,7 @@ fn with_no_room_or_lease_where_the_copy_is_it_waits_then_moves() {
         },
         disks: vec![],
         grace_s: None,
+        group: None,
     });
     s.step(Input::Lease {
         machine: "a".into(),
@@ -192,6 +200,7 @@ fn with_no_room_or_lease_where_the_copy_is_it_waits_then_moves() {
         },
         disks: vec![],
         grace_s: None,
+        group: None,
     });
     let out = s.step(Input::Tick { at: 400 });
     assert_eq!(
@@ -219,6 +228,7 @@ fn vms_move_in_the_order_they_were_made_and_count_each_other() {
         need: NEED,
         disks: vec!["d2".into()],
         grace_s: None,
+        group: None,
     });
     s.step(Input::Volume {
         id: "d3".into(),
@@ -232,6 +242,7 @@ fn vms_move_in_the_order_they_were_made_and_count_each_other() {
         need: NEED,
         disks: vec!["d3".into()],
         grace_s: None,
+        group: None,
     });
     s.step(Input::Lease {
         machine: "a".into(),
@@ -243,8 +254,20 @@ fn vms_move_in_the_order_they_were_made_and_count_each_other() {
     assert_eq!(
         reports(&out),
         vec![
-            ("vm1".into(), Report::Moving { to: "b".into() }),
-            ("vm2".into(), Report::Moving { to: "b".into() }),
+            (
+                "vm1".into(),
+                Report::Moving {
+                    to: "b".into(),
+                    beside: false,
+                }
+            ),
+            (
+                "vm2".into(),
+                Report::Moving {
+                    to: "b".into(),
+                    beside: false,
+                }
+            ),
             ("vm3".into(), Report::Waiting),
         ]
     );
@@ -260,6 +283,7 @@ fn a_shorter_grace_and_a_refused_open() {
         need: NEED,
         disks: vec!["d1".into()],
         grace_s: Some(5),
+        group: None,
     });
     s.step(Input::Lease {
         machine: "a".into(),
@@ -351,6 +375,7 @@ fn a_placement_older_than_the_move_is_passed_over() {
         need: NEED,
         disks: vec!["d1".into()],
         grace_s: Some(30),
+        group: None,
     });
     let out = s.step(Input::PortMoved {
         vm: "vm1".into(),
@@ -365,6 +390,7 @@ fn a_placement_older_than_the_move_is_passed_over() {
         need: NEED,
         disks: vec!["d1".into()],
         grace_s: None,
+        group: None,
     });
     assert!(s.step(Input::Tick { at: 1000 }).is_empty());
 }
@@ -385,6 +411,7 @@ fn a_changed_vm_keeps_its_turn() {
             need: NEED,
             disks: vec![id.into()],
             grace_s: None,
+            group: None,
         });
     }
     // vm1 gets a longer grace; it was still made first.
@@ -395,6 +422,7 @@ fn a_changed_vm_keeps_its_turn() {
         need: NEED,
         disks: vec!["d1".into()],
         grace_s: Some(70),
+        group: None,
     });
     s.step(Input::Lease {
         machine: "a".into(),
@@ -406,4 +434,108 @@ fn a_changed_vm_keeps_its_turn() {
         .map(|(vm, _)| vm)
         .collect();
     assert_eq!(order, ["vm1", "vm2", "vm3"]);
+}
+
+fn placed(s: &mut Step, vm: &str, machine: &str, memory_mib: u64, group: Option<&str>) {
+    s.step(Input::Placed {
+        vm: vm.into(),
+        machine: machine.into(),
+        start: 1,
+        need: Need {
+            vcpus: 1,
+            memory_mib,
+        },
+        disks: Vec::new(),
+        grace_s: None,
+        group: group.map(str::to_owned),
+    });
+}
+
+fn lose(s: &mut Step, machine: &str) -> Vec<Output> {
+    s.step(Input::Lease {
+        machine: machine.into(),
+        held: false,
+        at: 100,
+    });
+    s.step(Input::Tick { at: 100 + GRACE_S })
+}
+
+/// A spread is a wish, weaker than staying up: a VM starts again apart from
+/// its group where there is a machine for it, even one with less room, and
+/// beside one where there is none, which its report says.
+#[test]
+fn a_spread_group_starts_again_apart_where_it_can() {
+    let mut s = three(true);
+    s.step(Input::Deleted { vm: "vm1".into() });
+    placed(&mut s, "web1", "a", 1024, Some("ann/web"));
+    placed(&mut s, "web2", "b", 1024, Some("ann/web"));
+    // c has less room left than b.
+    placed(&mut s, "big", "c", 1536, None);
+    // Another owner's group of the same name is another group.
+    placed(&mut s, "bobs", "c", 512, Some("bob/web"));
+    let out = lose(&mut s, "a");
+    assert_eq!(
+        reports(&out),
+        vec![(
+            "web1".into(),
+            Report::Moving {
+                to: "c".into(),
+                beside: false,
+            }
+        )]
+    );
+    let out = s.step(Input::PortMoved {
+        vm: "web1".into(),
+        machine: "c".into(),
+    });
+    assert_eq!(
+        reports(&out),
+        vec![(
+            "web1".into(),
+            Report::Moved {
+                to: "c".into(),
+                start: 2,
+                beside: false,
+            }
+        )]
+    );
+
+    // Now b goes too: web2 has only c, where web1 is.
+    let out = lose(&mut s, "b");
+    assert_eq!(
+        reports(&out),
+        vec![(
+            "web2".into(),
+            Report::Moving {
+                to: "c".into(),
+                beside: true,
+            }
+        )]
+    );
+    let out = s.step(Input::PortMoved {
+        vm: "web2".into(),
+        machine: "c".into(),
+    });
+    assert!(matches!(
+        &reports(&out)[0].1,
+        Report::Moved { beside: true, .. }
+    ));
+}
+
+/// Two of a group that lose their machine together go to different ones.
+#[test]
+fn a_group_that_moves_at_once_is_kept_apart() {
+    let mut s = three(true);
+    s.step(Input::Deleted { vm: "vm1".into() });
+    placed(&mut s, "web1", "a", 1024, Some("ann/web"));
+    placed(&mut s, "web2", "a", 1024, Some("ann/web"));
+    let out = lose(&mut s, "a");
+    let to: BTreeSet<String> = reports(&out)
+        .into_iter()
+        .map(|(_, r)| match r {
+            Report::Moving { to, beside: false } => to,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(to, set(&["b", "c"]));
 }

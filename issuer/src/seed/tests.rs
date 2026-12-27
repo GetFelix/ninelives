@@ -46,6 +46,7 @@ const EXPECTED: &str = concat!(
     r#""initial_admin_principals":["group:issuer.lab.example#operators"],"#,
     r#""policies":["#,
     r#"{"subject":"role:ninelives.broker","object":"cluster:*","action":"node.view"},"#,
+    r#"{"subject":"role:ninelives.felixd-system","object":"cluster:*","action":"node.view"},"#,
     r#"{"subject":"role:ninelives.operator","object":"cluster:*","action":"tenant.manage"},"#,
     r#"{"subject":"role:ninelives.operator","object":"cluster:*","action":"node.view"},"#,
     r#"{"subject":"role:ninelives.operator","object":"cluster:*","action":"node.manage"},"#,
@@ -59,6 +60,8 @@ const EXPECTED: &str = concat!(
     r#"{"subject":"role:ninelives.credentials","object":"stream:cluster/system/plg.credentials.out","action":"stream.publish"},"#,
     r#"{"subject":"role:ninelives.credentials","object":"cache:cluster/system/credentials","action":"cache.read"},"#,
     r#"{"subject":"role:ninelives.credentials","object":"cache:cluster/system/credentials","action":"cache.write"},"#,
+    r#"{"subject":"role:ninelives.credentials","object":"cache:cluster/system/views/vm-placement/desired/storage-box.volume.*","action":"cache.read"},"#,
+    r#"{"subject":"role:ninelives.credentials","object":"stream:cluster/system/wl.vm-placement.out","action":"stream.subscribe"},"#,
     r#"{"subject":"role:ninelives.figures","object":"stream:cluster/system/inputs.figures","action":"stream.publish"},"#,
     r#"{"subject":"role:ninelives.tunnel","object":"stream:cluster/system/inputs.tunnel","action":"stream.publish"},"#,
     r#"{"subject":"role:ninelives.tunnel","object":"stream:cluster/system/wl.tunnel.out","action":"stream.subscribe"},"#,
@@ -69,11 +72,37 @@ const EXPECTED: &str = concat!(
     r#"{"subject":"role:ninelives.storage-local","object":"cache:cluster/system/views/vm-placement/desired/storage-local.*","action":"cache.read"},"#,
     r#"{"subject":"role:ninelives.storage-local","object":"stream:cluster/system/wl.vm-placement.out","action":"stream.subscribe"},"#,
     r#"{"subject":"role:ninelives.storage-local","object":"stream:cluster/system/obs.storage-local","action":"stream.publish"},"#,
+    r#"{"subject":"role:ninelives.storage-local","object":"cache:cluster/system/views/images/out/entry/*","action":"cache.read"},"#,
+    r#"{"subject":"role:ninelives.storage-local","object":"stream:cluster/system/wl.images.out","action":"stream.subscribe"},"#,
+    r#"{"subject":"role:ninelives.storage-local","object":"stream:cluster/system/plg.vm.images.links.read","action":"stream.publish"},"#,
+    r#"{"subject":"role:ninelives.storage-local","object":"stream:cluster/system/plg.vm.images.links.reply","action":"stream.subscribe"},"#,
+    r#"{"subject":"role:ninelives.storage-local","object":"cache:cluster/system/views/vm-backup/desired/vm-backup.*","action":"cache.read"},"#,
+    r#"{"subject":"role:ninelives.storage-local","object":"stream:cluster/system/wl.vm-backup.out","action":"stream.subscribe"},"#,
+    r#"{"subject":"role:ninelives.storage-local","object":"stream:cluster/system/obs.vm-backup","action":"stream.publish"},"#,
+    r#"{"subject":"role:ninelives.storage-replicated","object":"cache:cluster/system/views/volume-copies/desired/storage-replicated.*","action":"cache.read"},"#,
+    r#"{"subject":"role:ninelives.storage-replicated","object":"stream:cluster/system/wl.volume-copies.out","action":"stream.subscribe"},"#,
+    r#"{"subject":"role:ninelives.storage-replicated","object":"stream:cluster/system/obs.storage-replicated","action":"stream.publish"},"#,
+    r#"{"subject":"role:ninelives.storage-box","object":"cache:cluster/system/views/vm-placement/desired/storage-box.*","action":"cache.read"},"#,
+    r#"{"subject":"role:ninelives.storage-box","object":"stream:cluster/system/wl.vm-placement.out","action":"stream.subscribe"},"#,
+    r#"{"subject":"role:ninelives.storage-box","object":"stream:cluster/system/obs.storage-box","action":"stream.publish"},"#,
+    r#"{"subject":"role:ninelives.storage-box","object":"stream:cluster/system/plg.credentials.ask","action":"stream.publish"},"#,
+    r#"{"subject":"role:ninelives.storage-box","object":"stream:cluster/system/plg.credentials.answer","action":"stream.subscribe"},"#,
+    r#"{"subject":"role:ninelives.storage-box","object":"cache:cluster/system/credentials/state/*","action":"cache.read"},"#,
     r#"{"subject":"role:ninelives.guest-dhcp","object":"cache:cluster/system/views/vm-placement/desired/vm-qemu.*","action":"cache.read"},"#,
     r#"{"subject":"role:ninelives.guest-dhcp","object":"stream:cluster/system/wl.vm-placement.out","action":"stream.subscribe"},"#,
     r#"{"subject":"role:ninelives.guest-dhcp","object":"cache:cluster/system/views/ipam/out/*","action":"cache.read"},"#,
     r#"{"subject":"role:ninelives.guest-dhcp","object":"stream:cluster/system/wl.ipam.out","action":"stream.subscribe"},"#,
     r#"{"subject":"role:ninelives.felixd-system","object":"stream:cluster/system/wl.admission.out","action":"stream.subscribe"},"#,
+    r#"{"subject":"role:ninelives.vm-console","object":"stream:cluster/system-consoles/*","action":"stream.create"},"#,
+    r#"{"subject":"role:ninelives.links","object":"stream:cluster/system/wl.admission.out","action":"stream.subscribe"},"#,
+    r#"{"subject":"role:ninelives.links","object":"cache:cluster/system/views/images/out/*","action":"cache.read"},"#,
+    r#"{"subject":"role:ninelives.links","object":"stream:cluster/system/wl.images.out","action":"stream.subscribe"},"#,
+    r#"{"subject":"role:ninelives.links","object":"stream:cluster/system/plg.vm.images.links.read","action":"stream.subscribe"},"#,
+    r#"{"subject":"role:ninelives.links","object":"stream:cluster/system/plg.vm.images.links.reply","action":"stream.publish"},"#,
+    r#"{"subject":"role:ninelives.links","object":"stream:cluster/system/plg.credentials.ask","action":"stream.publish"},"#,
+    r#"{"subject":"role:ninelives.links","object":"stream:cluster/system/plg.credentials.answer","action":"stream.subscribe"},"#,
+    r#"{"subject":"role:ninelives.links","object":"cache:cluster/system/credentials/state/*","action":"cache.read"},"#,
+    r#"{"subject":"role:ninelives.apps","object":"stream:cluster/system/wl.admission.out","action":"stream.subscribe"},"#,
     r#"{"subject":"role:ninelives.credentials","object":"tenant:cluster","action":"rbac.view"},"#,
     r#"{"subject":"role:node-core-a","object":"node:core-a","action":"node.manage"},"#,
     r#"{"subject":"role:ninelives.machines","object":"stream:cluster/system.sys/ask.machine.core=core-a","action":"stream.publish"},"#,
@@ -92,8 +121,18 @@ const EXPECTED: &str = concat!(
     r#"{"user":"group:issuer.lab.example#vm-qemu","role":"role:felixd.default.driver-vm-qemu"},"#,
     r#"{"user":"group:issuer.lab.example#storage-local","role":"role:ninelives.storage-local"},"#,
     r#"{"user":"group:issuer.lab.example#storage-local","role":"role:felixd.default.driver-storage-local"},"#,
+    r#"{"user":"group:issuer.lab.example#storage-local","role":"role:felixd.default.driver-vm-backup"},"#,
+    r#"{"user":"group:issuer.lab.example#storage-replicated","role":"role:ninelives.storage-replicated"},"#,
+    r#"{"user":"group:issuer.lab.example#storage-replicated","role":"role:felixd.default.driver-storage-replicated"},"#,
+    r#"{"user":"group:issuer.lab.example#storage-box","role":"role:ninelives.storage-box"},"#,
+    r#"{"user":"group:issuer.lab.example#storage-box","role":"role:felixd.default.driver-storage-box"},"#,
     r#"{"user":"group:issuer.lab.example#guest-dhcp","role":"role:ninelives.guest-dhcp"},"#,
     r#"{"user":"group:issuer.lab.example#felixd-system","role":"role:ninelives.felixd-system"},"#,
+    r#"{"user":"group:issuer.lab.example#vm-console","role":"role:ninelives.vm-console"},"#,
+    r#"{"user":"group:issuer.lab.example#links","role":"role:ninelives.links"},"#,
+    r#"{"user":"group:issuer.lab.example#apps","role":"role:ninelives.apps"},"#,
+    r#"{"user":"group:issuer.lab.example#apps","role":"role:felixd.system.viewer"},"#,
+    r#"{"user":"group:issuer.lab.example#apps","role":"role:felixd.default.viewer"},"#,
     r#"{"user":"group:issuer.lab.example#node-core-a","role":"role:node-core-a"},"#,
     r#"{"user":"group:issuer.lab.example#node-core-b","role":"role:node-core-b"}]}"#,
 );
@@ -279,6 +318,18 @@ fn only_operators_may_write_rules_or_groupings() {
         ]
     );
     assert!(seed.contains(r#""initial_admin_principals":["group:issuer.lab.example#operators"]"#));
+
+    // felixd's system service reads the cluster's feed of revoked principals,
+    // with node.view over cluster:* and no other cluster-scope rule.
+    let felixd_system = held(&rules, &groupings, &group("felixd-system"));
+    assert!(felixd_system.contains(&cluster("node.view")));
+    assert_eq!(
+        felixd_system
+            .iter()
+            .filter(|(_, object)| object == "cluster:*")
+            .count(),
+        1
+    );
 
     // A machine's groups: a broker reads the catalog, a founder's node
     // manages that node alone, felixd's role has no rule until `felixd init`.

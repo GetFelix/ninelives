@@ -480,7 +480,8 @@ those of one group together.
 
 The widget set is mission control's, versioned, and small, because it is
 what lets any plugin have screens without running code in the client:
-`fields`, `table`, `timeline`, `chart` (from metrics the plugin's services
+`fields`, `table` (the resources of another kind that are attached to this one),
+`rows` (a short list of its own, such as a volume's snapshots), `timeline`, `chart` (from metrics the plugin's services
 export), `history` and `why` (first-party, for every resource), `console`
 (a terminal stream through a proxy the plugin declares), `log` (text lines
 from a stream the plugin names), and `form` (generated from a request

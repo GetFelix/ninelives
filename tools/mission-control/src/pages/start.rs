@@ -529,7 +529,7 @@ fn SettingField(
 /// One field, its hint and what is wrong with it. `needed` leaves out
 /// "(optional)"; `required` is said to a screen reader.
 #[component]
-fn Input(
+pub(crate) fn Input(
     place: String,
     label: String,
     hint: String,

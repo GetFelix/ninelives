@@ -17,8 +17,8 @@ use std::net::Ipv4Addr;
 
 use anyhow::{Context as _, Result, bail};
 use nl_vm_qemu::{
-    Addressing, App, Bus, CloudInit, Desired, Disk, Firmware, Mac, Nic, Power, Qemu, Source, Stop,
-    VmId, VmSpec,
+    Addressing, App, Bus, CloudInit, Desired, Disk, Firmware, Mac, Nic, Power, Provider, Qemu,
+    Source, Stop, VmId, VmSpec,
 };
 use serde::Deserialize;
 
@@ -161,6 +161,13 @@ struct DiskWire {
     /// controller checked; only with `image`.
     #[serde(default)]
     namespace: Option<String>,
+    /// The service that opens the volume, with the start it is opened for:
+    /// `storage-replicated` for one of two copies, `storage-box` for one on a
+    /// storage box (vm-placement.md). None for storage-local's.
+    #[serde(default)]
+    provider: Option<String>,
+    #[serde(default)]
+    start: Option<u64>,
     #[serde(default)]
     bus: BusWire,
     serial: String,
@@ -322,8 +329,20 @@ pub fn vm_desired(id: &VmId, version: u64, bytes: &[u8]) -> Result<Desired> {
             .into_iter()
             .map(|d| {
                 let source = match (d.volume, d.image, d.namespace) {
-                    (Some(v), None, None) => Source::Volume(v),
-                    (None, Some(id), Some(namespace)) => Source::Image { id, namespace },
+                    (Some(volume), None, None) => {
+                        let by = d.provider.as_deref().map(Provider::named);
+                        match (by, d.start) {
+                            (None, None) => Source::Volume(volume),
+                            (Some(Some(by)), Some(start)) => Source::Served { by, volume, start },
+                            _ => bail!(
+                                "disk {:?}: a provider this driver doesn't know, or one without its start",
+                                d.serial
+                            ),
+                        }
+                    }
+                    (None, Some(id), Some(namespace)) if d.provider.is_none() && d.start.is_none() => {
+                        Source::Image { id, namespace }
+                    }
                     _ => bail!(
                         "disk {:?} names neither or both of a volume and an image, \
                          or an image without its namespace",

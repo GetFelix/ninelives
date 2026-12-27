@@ -20,6 +20,7 @@ use std::io::Read as _;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
+use nl_vm_placement::body::OnStorage;
 use serde_json::{Map, Value, json};
 
 use ninelives_reader::path::valid_id;
@@ -48,12 +49,24 @@ const MAX_VOLUME_NAME: usize = 64;
 const MAX_FILE: u64 = 64 << 10;
 
 /// The fields of a description, and of one of its disks.
-const FIELDS: [&str; 6] = ["vcpus", "memory_mib", "disks", "nics", "cloud_init", "on"];
-const DISK_FIELDS: [&str; 7] = [
+const FIELDS: [&str; 8] = [
+    "vcpus",
+    "memory_mib",
+    "disks",
+    "nics",
+    "cloud_init",
+    "on",
+    "machine",
+    "spread",
+];
+/// Longest `spread`, as `vm-placement` takes it.
+const MAX_SPREAD: usize = 32;
+const DISK_FIELDS: [&str; 8] = [
     "size_gib",
     "volume",
     "name",
     "image",
+    "storage",
     "serial",
     "boot",
     "read_only",
@@ -80,6 +93,10 @@ struct Flags {
     volumes: Option<String>,
     seen: Option<String>,
     wait: Option<String>,
+    within: Option<String>,
+    force: bool,
+    machine: Option<String>,
+    spread: Option<String>,
     disks: Vec<String>,
     networks: Vec<String>,
     labels: Vec<String>,
@@ -98,6 +115,10 @@ impl Flags {
             ("--host-name", self.host_name.is_some()),
             ("--volumes", self.volumes.is_some()),
             ("--if", self.seen.is_some()),
+            ("--within", self.within.is_some()),
+            ("--force", self.force),
+            ("--machine", self.machine.is_some()),
+            ("--spread", self.spread.is_some()),
             ("--disk", !self.disks.is_empty()),
             ("--network", !self.networks.is_empty()),
             ("--label", !self.labels.is_empty()),
@@ -143,6 +164,11 @@ pub(crate) fn parse(
             "--volumes" => once(&mut flags.volumes, value()?)?,
             "--if" => once(&mut flags.seen, value()?)?,
             "--wait-secs" => once(&mut flags.wait, value()?)?,
+            "--within" => once(&mut flags.within, value()?)?,
+            "--force" if flags.force => return Err("--force given twice".to_owned()),
+            "--force" => flags.force = true,
+            "--machine" => once(&mut flags.machine, value()?)?,
+            "--spread" => once(&mut flags.spread, value()?)?,
             "--disk" => flags.disks.push(value()?),
             "--network" => flags.networks.push(value()?),
             "--label" => flags.labels.push(value()?),
@@ -163,7 +189,7 @@ pub(crate) fn parse(
             word => words.push(word),
         }
     }
-    let usage = "give fx vm create|start|stop|delete|reconfigure|describe <name>, or fx vm import \
+    let usage = "give fx vm create|start|stop|restart|delete|reconfigure|describe <name>, or fx vm import \
                  <file> --dry-run";
     let (word, name) = match words.as_slice() {
         [word, name] => (*word, vm_name(name)?),
@@ -182,10 +208,13 @@ pub(crate) fn parse(
             "--network",
             "--label",
             "--ssh-key",
+            "--machine",
+            "--spread",
         ],
-        "reconfigure" => &["-f", "--vcpus", "--memory", "--if"],
+        "reconfigure" => &["-f", "--vcpus", "--memory", "--if", "--machine", "--spread"],
         "delete" => &["--volumes"],
-        "start" | "stop" | "describe" => &[],
+        "stop" | "restart" => &["--force", "--within"],
+        "start" | "describe" => &[],
         _ => return Err(usage.to_owned()),
     };
     if let Some(flag) = flags.given().into_iter().find(|f| !takes.contains(f)) {
@@ -216,7 +245,7 @@ pub(crate) fn parse(
         },
         "reconfigure" => reconfigure(name, &flags)?,
         "start" => Ask::VmStart { name },
-        "stop" => Ask::VmStop { name },
+        "stop" | "restart" => stop(word, name, &flags)?,
         _ => Ask::VmDelete {
             volumes: match flags.volumes.as_deref() {
                 Some("keep") => AfterDelete::Keep,
@@ -258,6 +287,41 @@ fn create(name: &str, flags: &Flags) -> Result<Value, String> {
     Ok(body)
 }
 
+/// A stop, or a restart's stop: clean unless `--force`, within the driver's own time unless
+/// `--within` gives one, at most an hour as vm-qemu reads it.
+fn stop(word: &str, name: String, flags: &Flags) -> Result<Ask, String> {
+    let within_s = flags
+        .within
+        .as_deref()
+        .map(|w| {
+            w.parse::<u32>()
+                .ok()
+                .filter(|s| (1..=nl_vm_placement::body::MAX_STOP_S).contains(s))
+                .ok_or("--within is the seconds the guest has to power down, 1 to 3600")
+        })
+        .transpose()?;
+    if flags.force && within_s.is_some() {
+        return Err(
+            "--force ends the VM at once, and --within is how long a clean stop waits: give one"
+                .to_owned(),
+        );
+    }
+    let forced = flags.force;
+    Ok(if word == "restart" {
+        Ask::VmRestart {
+            name,
+            forced,
+            within_s,
+        }
+    } else {
+        Ask::VmStop {
+            name,
+            forced,
+            within_s,
+        }
+    })
+}
+
 fn reconfigure(name: String, flags: &Flags) -> Result<Ask, String> {
     let seen = flags
         .seen
@@ -267,11 +331,12 @@ fn reconfigure(name: String, flags: &Flags) -> Result<Ask, String> {
                 .map_err(|_| "--if is a request's offset on sys.intake, as fx vm describe says")
         })
         .transpose()?;
+    let place = flags.machine.is_some() || flags.spread.is_some();
     if let Some(path) = &flags.file {
-        if flags.vcpus.is_some() || flags.memory.is_some() {
+        if flags.vcpus.is_some() || flags.memory.is_some() || place {
             return Err(
-                "give the description whole with -f, or another size with --vcpus and \
-                 --memory, not both"
+                "give the description whole with -f, or what changes with --vcpus, --memory, \
+                 --machine or --spread, not both"
                     .to_owned(),
             );
         }
@@ -285,6 +350,22 @@ fn reconfigure(name: String, flags: &Flags) -> Result<Ask, String> {
     }
     if seen.is_some() {
         return Err("--if goes with -f".to_owned());
+    }
+    if place {
+        if flags.vcpus.is_some() || flags.memory.is_some() {
+            return Err(
+                "change its size or where it runs, one at a time: --vcpus and --memory, or \
+                 --machine and --spread"
+                    .to_owned(),
+            );
+        }
+        return Ok(Ask::Vm {
+            vm: name,
+            change: Change::Place {
+                machine: flags.machine.as_deref().map(machine).transpose()?,
+                spread: flags.spread.as_deref().map(spread).transpose()?,
+            },
+        });
     }
     // Both are within their limits, so they fit.
     let vcpus = flags
@@ -301,8 +382,8 @@ fn reconfigure(name: String, flags: &Flags) -> Result<Ask, String> {
         .and_then(|m| u32::try_from(m).ok());
     if vcpus.is_none() && memory_mib.is_none() {
         return Err(
-            "say what changes: --vcpus, --memory, or the description whole with -f, as fx vm \
-             describe prints it"
+            "say what changes: --vcpus, --memory, --machine, --spread, or the description \
+             whole with -f, as fx vm describe prints it"
                 .to_owned(),
         );
     }
@@ -416,6 +497,12 @@ fn from_flags(name: &str, flags: &Flags) -> Result<Value, String> {
     if !flags.labels.is_empty() {
         body.insert("on".to_owned(), json!(flags.labels));
     }
+    if let Some(m) = &flags.machine {
+        body.insert("machine".to_owned(), machine(m)?.into());
+    }
+    if let Some(s) = &flags.spread {
+        body.insert("spread".to_owned(), spread(s)?.into());
+    }
     match &flags.user {
         Some(user) => {
             let mut keys = Vec::new();
@@ -493,7 +580,8 @@ fn nic(text: &str) -> Result<Value, String> {
 }
 
 /// One `--disk`: `new:<size>` or a volume's name, then `,`-separated
-/// `image=`, `name=` (new ones only), `serial=`, `boot` and `ro`.
+/// `image=`, `name=`, `storage=`, `lun=` (new ones only), `serial=`, `boot` and
+/// `ro`.
 fn disk(text: &str) -> Result<Value, String> {
     let mut parts = text.split(',');
     let first = parts.next().unwrap_or("");
@@ -508,12 +596,21 @@ fn disk(text: &str) -> Result<Value, String> {
             false
         }
     };
+    let (mut storage, mut lun) = (None, None);
     for part in parts {
         let (key, value) = match part.split_once('=') {
             Some((key, value)) => (key, Some(value)),
             None => (part, None),
         };
+        let twice = || format!("--disk {}: {key} given twice", escape(text.as_bytes()));
         let field = match (key, value) {
+            ("storage" | "lun", Some(value)) if new => {
+                let of = if key == "lun" { &mut lun } else { &mut storage };
+                if of.replace(value).is_some() {
+                    return Err(twice());
+                }
+                continue;
+            }
             ("image", Some(_)) if new => "image",
             ("name", Some(_)) if new => "name",
             ("serial", Some(_)) => "serial",
@@ -521,8 +618,8 @@ fn disk(text: &str) -> Result<Value, String> {
             ("ro", None) => "read_only",
             _ => {
                 return Err(format!(
-                    "--disk {}: {} is not one of image=, name= (for a new disk), serial=, boot \
-                     or ro",
+                    "--disk {}: {} is not one of image=, name=, storage=, lun= (for a new disk), \
+                     serial=, boot or ro",
                     escape(text.as_bytes()),
                     escape(part.as_bytes())
                 ));
@@ -533,11 +630,27 @@ fn disk(text: &str) -> Result<Value, String> {
             None => Value::Bool(true),
         };
         if disk.insert(field.to_owned(), value).is_some() {
+            return Err(twice());
+        }
+    }
+    match (storage, lun) {
+        (Some(name), lun) => {
+            let mut on = Map::from_iter([("name".to_owned(), Value::from(name))]);
+            if let Some(lun) = lun {
+                let lun = lun
+                    .parse::<u16>()
+                    .map_err(|_| format!("--disk {}: lun= is a number", escape(text.as_bytes())))?;
+                on.insert("lun".to_owned(), lun.into());
+            }
+            disk.insert("storage".to_owned(), on.into());
+        }
+        (None, Some(_)) => {
             return Err(format!(
-                "--disk {}: {key} given twice",
+                "--disk {}: lun= is a disk of the box that storage= names",
                 escape(text.as_bytes())
             ));
         }
+        (None, None) => {}
     }
     Ok(Value::Object(disk))
 }
@@ -593,6 +706,32 @@ fn gib(text: &str) -> Result<u64, String> {
                 escape(text.as_bytes())
             )
         })
+}
+
+/// `--machine`: a machine's name, as `vm-placement` takes one.
+fn machine(name: &str) -> Result<String, String> {
+    match valid_id(name) {
+        true => Ok(name.to_owned()),
+        false => Err(format!(
+            "--machine {} is not a machine's name: 1 to 64 of a-z, 0-9 and '-'",
+            escape(name.as_bytes())
+        )),
+    }
+}
+
+/// `--spread`: a group's name, shorter than a machine's.
+fn spread(name: &str) -> Result<String, String> {
+    match spread_ok(name) {
+        true => Ok(name.to_owned()),
+        false => Err(format!(
+            "--spread {} is not 1 to {MAX_SPREAD} of a-z, 0-9 and '-'",
+            escape(name.as_bytes())
+        )),
+    }
+}
+
+fn spread_ok(name: &str) -> bool {
+    name.len() <= MAX_SPREAD && valid_id(name)
 }
 
 fn vm_name(name: &str) -> Result<String, String> {
@@ -692,9 +831,9 @@ pub(crate) fn check(body: &Value) -> Result<(), String> {
                 }
             }
             (None, Some(_)) => {
-                if image.is_some() || name.is_some() {
+                if image.is_some() || name.is_some() || d.contains_key("storage") {
                     return Err(format!(
-                        "disk {i} names a volume, so it has no image or name of its own"
+                        "disk {i} names a volume, so it has no image, name or storage of its own"
                     ));
                 }
             }
@@ -713,6 +852,16 @@ pub(crate) fn check(body: &Value) -> Result<(), String> {
         }
         if image.is_some_and(|i| !image_ok(i)) {
             return Err(format!("disk {i}'s image is not <namespace>/<id>"));
+        }
+        if let Some(storage) = d.get("storage") {
+            let on: OnStorage = serde_json::from_value(storage.clone())
+                .map_err(|e| format!("disk {i}'s storage does not read: {e}"))?;
+            on.check().map_err(|e| format!("disk {i}: {e}"))?;
+            if image.is_some() {
+                return Err(format!(
+                    "disk {i} is on a storage box, which has no image filled in yet"
+                ));
+            }
         }
         if text("serial")?.is_some_and(|s| !serial_ok(s)) {
             return Err(format!(
@@ -763,6 +912,19 @@ pub(crate) fn check(body: &Value) -> Result<(), String> {
                  and '-'"
             ));
         }
+    }
+    // Null is none, as vm-placement reads it.
+    if let Some(m) = fields.get("machine").filter(|m| !m.is_null())
+        && !m.as_str().is_some_and(valid_id)
+    {
+        return Err("machine is not a name: 1 to 64 of a-z, 0-9 and '-'".to_owned());
+    }
+    if let Some(s) = fields.get("spread").filter(|s| !s.is_null())
+        && !s.as_str().is_some_and(spread_ok)
+    {
+        return Err(format!(
+            "spread is not 1 to {MAX_SPREAD} of a-z, 0-9 and '-'"
+        ));
     }
     if let Some(c) = cloud_init {
         if !c.get("user").is_some_and(Value::is_string) {

@@ -51,6 +51,9 @@ pub enum Input {
         need: Need,
         disks: Vec<String>,
         grace_s: Option<i64>,
+        /// Its owner's spread group, `<owner>/<spread>`: VMs of one group
+        /// start again apart where there is a choice.
+        group: Option<String>,
     },
     /// The VM was deleted: it never starts again and frees its room.
     Deleted {
@@ -82,19 +85,22 @@ pub enum Input {
 /// Why a VM did not move, or what became of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Report {
-    /// Its port is moving to `to`; the start follows.
+    /// Its port is moving to `to`; the start follows. `beside`: its
+    /// `spread` couldn't be kept, so another VM of its group runs on `to`.
     Moving {
         to: String,
+        #[serde(default)]
+        beside: bool,
     },
     Moved {
         to: String,
         start: u64,
+        #[serde(default)]
+        beside: bool,
     },
     /// A disk whose provider can't fence the old copy: a person decides,
     /// with a restore from backup offered.
-    Lost {
-        disk: String,
-    },
+    Lost { disk: String },
     /// No machine with a current copy of every disk has room, or has its
     /// lease. It moves when one does.
     Waiting,
@@ -132,6 +138,7 @@ struct Vm {
     /// Placed in this order, so VMs move in the order they were made.
     order: u64,
     state: Option<Report>,
+    group: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -207,6 +214,7 @@ impl Step {
                 need,
                 disks,
                 grace_s,
+                group,
             } => {
                 let order = match self.vms.get(&vm) {
                     // Placement had not seen the move when it wrote this:
@@ -237,6 +245,7 @@ impl Step {
                         grace_s: grace_s.unwrap_or(GRACE_S).max(0),
                         order,
                         state,
+                        group,
                     },
                 );
                 Vec::new()
@@ -273,7 +282,7 @@ impl Step {
         let mut used: BTreeMap<String, Need> = BTreeMap::new();
         for v in self.vms.values() {
             add(&mut used, &v.machine, v.need);
-            if let Some(Report::Moving { to }) = &v.state
+            if let Some(Report::Moving { to, .. }) = &v.state
                 && *to != v.machine
             {
                 add(&mut used, to, v.need);
@@ -361,13 +370,23 @@ impl Step {
                 .get(m)
                 .map_or(0, |f| f.memory_mib.saturating_sub(taken))
         };
+        // Where the others of its spread group run or are going. A spread is
+        // a wish, weaker than staying up: apart where there is a choice, and
+        // beside one where there is none.
+        let group = self.group_on(name, vm.group.as_deref());
         let best = hosts
             .unwrap_or_else(|| self.machines.keys().collect())
             .into_iter()
             .filter(|m| **m != vm.machine && self.leases.contains(*m))
             .filter(|m| self.fits(used, m, vm.need))
-            .max_by(|a, b| left(a).cmp(&left(b)).then_with(|| b.cmp(a)))
+            .max_by(|a, b| {
+                let apart = |m: &String| !group.contains(m);
+                (apart(a).cmp(&apart(b)))
+                    .then_with(|| left(a).cmp(&left(b)))
+                    .then_with(|| b.cmp(a))
+            })
             .cloned();
+        let beside = best.as_ref().is_some_and(|b| group.contains(b));
         let (from, need, waiting) = (
             vm.machine.clone(),
             vm.need,
@@ -387,7 +406,7 @@ impl Step {
                     from,
                     to: to.clone(),
                 }];
-                out.extend(self.report(name, Report::Moving { to }));
+                out.extend(self.report(name, Report::Moving { to, beside }));
                 out
             }
         }
@@ -397,9 +416,10 @@ impl Step {
         let Some(vm) = self.vms.get_mut(name) else {
             return Vec::new();
         };
-        if !matches!(&vm.state, Some(Report::Moving { to }) if to == machine) {
-            return Vec::new();
-        }
+        let beside = match &vm.state {
+            Some(Report::Moving { to, beside }) if to == machine => *beside,
+            _ => return Vec::new(),
+        };
         let Some(start) = vm.start.checked_add(1) else {
             return Vec::new();
         };
@@ -408,6 +428,7 @@ impl Step {
         vm.state = Some(Report::Moved {
             to: machine.to_owned(),
             start,
+            beside,
         });
         vec![
             Output::Start {
@@ -420,9 +441,25 @@ impl Step {
                 report: Report::Moved {
                     to: machine.to_owned(),
                     start,
+                    beside,
                 },
             },
         ]
+    }
+
+    /// The machines that the other VMs of `group` run on, or are moving to.
+    fn group_on(&self, name: &str, group: Option<&str>) -> BTreeSet<String> {
+        let Some(group) = group else {
+            return BTreeSet::new();
+        };
+        self.vms
+            .iter()
+            .filter(|(other, v)| *other != name && v.group.as_deref() == Some(group))
+            .map(|(_, v)| match &v.state {
+                Some(Report::Moving { to, .. }) => to.clone(),
+                _ => v.machine.clone(),
+            })
+            .collect()
     }
 
     fn report(&mut self, name: &str, report: Report) -> Vec<Output> {

@@ -1,7 +1,7 @@
 # Mission control
 
 Decisions: [0012](../decisions/0012-mission-control-is-a-dioxus-client.md)
-and [0016](../decisions/0016-mission-control-for-teams.md) (proposed). Code: [tools/mission-control](../../tools/mission-control/).
+and [0016](../decisions/0016-mission-control-for-teams.md). Code: [tools/mission-control](../../tools/mission-control/).
 
 ## What it does
 
@@ -9,7 +9,7 @@ Mission control shows a NineLives cluster on one screen, in a browser, as a
 desktop app or on a phone. Its main pages each answer a question: Overview
 (where the cluster stands and what needs you), Programs (is each program keeping
 up, with its records, lease history, effects, spec and state), Run (start new
-work: plan it against admission, then submit), Cluster (which machines are up and
+work: an entry of the Library, or a WebAssembly module of your own), Cluster (which machines are up and
 what each runs, at any past moment), Capacity (how much room is left and what
 happens if a machine is lost), Requests (what was asked for, and admission's
 answers), Why (what caused this record, the same walk as `fx why`) and Stats (how
@@ -78,20 +78,21 @@ tokens, at every width from a phone to a wall screen.
   pages. Datacenter
   (cluster scope, only for people with `cluster:*` grants), then tenants, then
   machines and what runs on each, then the resource types enabled plugins
-  declare (VMs under their host, volumes, networks). It opens as the tree of
+  declare (VMs under their host, volumes and networks under the cluster). It opens as the tree of
   names, as `fx ls` lists it, and can be grouped, like Proxmox's, by machine,
   by tenant, by tag and by state (needs you, degraded, healthy). Each row shows
   the object's state as a dot and a word, never colour alone. The tree takes
   the height the pages leave and scrolls in it, with the mouse or, once the
   focus is on it, with the arrow keys. It is never lower than four rows: in a
   window too short for that, the whole column scrolls.
-- **Pages**, at the top of the same column: Overview first, then four
+- **Pages**, at the top of the same column: Overview first, then five
   groups with a line between them. Each group has a name for a screen reader.
 
   | Group | Entries |
   |---|---|
   | Programs | Programs, Library, Run |
-  | Machines | Machines, then each resource type an enabled plugin declares (virtual machines, volumes, networks) |
+  | Machines | Machines |
+  | Infrastructure | Virtual machines, Volumes, Networks: each resource type an enabled plugin declares, in the group it names. Images join once they have a page |
   | Activity | Activity, Stats |
   | Access | Access |
 
@@ -141,28 +142,45 @@ Access page lists each enabled plugin's grants and which roles hold them,
 and a tenant admin adds them to a role like any other line. Installing a
 plugin never changes a role by itself.
 
+### Size
+
+It is made for a cluster of 500 machines and 5,000 programs, and checked at that
+size. A long list draws its first 100 rows. Below them is "Show 100 more" and how
+many are shown, such as "100 of 5,000 shown". This holds for All programs,
+Machines on a cluster, the programs a machine holds and Overview's "Needs you".
+Changing a filter goes back to 100 rows. These lists put what needs a person
+first, so it is in the first rows. A program picked from outside the drawn rows
+still opens below the table.
+
+The tree shows at most 50 rows under one heading, then a line such as "450 more"
+that opens a page with the whole list. Under Machine and Tenant, a heading that
+is cut keeps what needs attention.
+
 ## What it does not do
 
 - It does not fill every page from a cluster yet. The desktop build shows a
-  cluster on Overview, Programs, Names, Requests, Why, the resource tree and the
-  request strip, starts entries from the Library and stops a program from
-  Programs. Run opens the Library and gives the `fx run` command, and starts
-  nothing itself;
-  every other page says "not available yet" and what it waits for. The web
+  cluster on Overview, Programs, Machines and each machine's page, Virtual
+  machines, Volumes, Networks and a page for each of those, Names,
+  Requests, Why, Audit (one of its sources), the resource tree and the request
+  strip, starts entries from the Library, runs a module of the person's own from
+  Run and stops a program from Programs; every other page says "not available
+  yet" and what it waits for. The web
   build, and the sample opened from the first screen, show a fixed sample
   cluster and say so.
 - It never runs on a NineLives machine and is never served by one (S1, S7).
 - It does not manage machines in this build. Drain, reboot, power, join
   tokens and revocation are designed in
-  [0014](../decisions/0014-mission-control-manages-machines.md). Machines and
-  each node page preview them (the request, who carries it out, the grants
-  and admission's answer) and send nothing.
+  [0014](../decisions/0014-mission-control-manages-machines.md). The sample's
+  Machines and node pages preview them (the request, who carries it out, the
+  grants and admission's answer) and send nothing. On a cluster those two pages
+  only read, and say that the operations come later.
 - It keeps nothing of its own. Every figure comes from records or the
   metrics a reader is allowed to see, and nothing it shows is cached past the
   page.
 - It does not write anything fx cannot: `fx run`'s spec through intake, a
   stop request for one workload, and the machine operations in 0014. In this
-  build the start of a library entry and the stop of one program are wired up.
+  build the start of a library entry, the run of a module of one's own and the
+  stop of one program are wired up.
 - It does not invent a look. Colours, type, spacing and radii are the shared
   tokens; the specimen sets the component shapes.
 - It has no users, groups, roles, passwords, second factors or sessions of
@@ -212,9 +230,16 @@ and client certificate:
 | How far behind a workload is | its last output, latest snapshot or merge log, against the ends of its inputs |
 | Machines | the `nodes` and `drains` caches |
 | Requests | the last 50 on `sys.intake`, for workloads and for VMs, volumes, networks and the like, and admission's answers on `wl.admission.out`. The copies of rules and revocations that nodes write there are no requests, and are left out |
+| Virtual machines | Where each is and what its machine refuses: `vm-placement`'s records on `wl.vm-placement.out`, in the namespace `system`. How it runs: `vm-placement`'s view in the `views` cache there, and the `observed` cache in the namespace the app is connected to |
+| Volumes | `vm-placement`'s records of them on the same stream |
+| Networks and leases | The address controller's records on `wl.ipam.out`, in `system` |
 
 It looks every two seconds, and every read is bounded, so a look costs the
-same however long the streams are. What a bound leaves out is shown as "not
+same however long the streams are. A record is read once: while a stream has
+not moved, a look asks only where it ends. After a look that took longer than
+two seconds it rests for as long as the look took. Over a link with a 20 ms
+round trip, 5,000 programs take under 10 seconds the first time and under 6
+after that, and a test holds it to both. What a bound leaves out is shown as "not
 known", and so is how far behind a workload is when an input it has read from is
 gone, or when a machine has it and it has no output stream. Lease history and
 effects are not read yet. Machine figures (CPU, memory, disk, network) need the
@@ -230,6 +255,39 @@ records are certainly waiting: nothing has run it yet, or its merge log has not
 taken them. An input is waiting until the workload has stepped through it, so
 for one with several inputs or effects this includes what is merged and not yet
 stepped.
+
+**Machines on a cluster.** Machines lists every machine with an entry in
+`nodes`, and every machine that stopped reporting (see below). Those that need a
+person come first: stopped reporting, then an entry this build cannot read, then
+one that takes no work because it cannot read its drain mark, then draining. The
+rest follow by name. Each row has its state, the programs whose leases name it
+out of how many it takes, its labels and its version. The filter matches names,
+states, labels and versions, and is part of the page's address. A machine's name
+opens its page.
+
+A machine's page shows what its entry says: version, how many programs it takes
+and how many it counts that it holds, which programs it claims, labels, the
+effects it performs, record level and determinism ABI, cores and memory, and a
+hash that changes when the machine reboots. It says whether the machine is
+marked to drain and whether it has read a drain mark. Below are the programs it
+holds, each linking to Programs, and the virtual machines last seen on it, each
+linking to its page.
+
+What a cluster does not show:
+
+- CPU, memory and disk use, the image version and hardware beyond cores and
+  memory are not recorded.
+- There is no history of leases.
+- An entry carries no time. "Last seen" is when this app last read it, so for
+  a machine lost before the app opened there is none.
+- Drain, reboot, power off and revoke are not offered, and nothing is written.
+
+The pages use the look the feed already takes, so they add no connection and no
+polling. When the list cannot be read, the page says why: being read, out of
+date with the time it was read, refused with the grant it needs
+(`cache.read` on `nodes` and `drains`), or failed. If the look fails before it
+reaches the machines, the page says the programs could not be read. A machine
+that is not in the list gets a page that says so.
 
 **Why on a cluster.** Why follows any record back with the walk `fx why` does,
 from an address such as `/why?from=/proc/stats@41`. The path is the one `fx why`
@@ -267,9 +325,9 @@ meanwhile. When the answer to the request itself is lost, the page says that it 
 arrived and where to look, and never that nothing was sent.
 
 The checks and the request are `ninelives-start`'s, which `fx library start`
-uses too, so both start the same thing or refuse it for the same reason. The app
-never uploads a module: when a cluster lacks one, `fx library start --module`
-puts it there.
+uses too, so both start the same thing or refuse it for the same reason. Starting
+an entry never uploads its module: when a cluster lacks one, `fx library start
+--module` puts it there.
 
 **Stopping a program.** On a cluster, the program picked on Programs has a Stop
 button, unless it is one of the cluster's own or is stopped already. Pressing it
@@ -316,10 +374,145 @@ tree counts it as lost and the Machine grouping still lists it. Not built
 yet: the tree at a past moment, and binding a name. Without the name service
 the page says it is not running and shows the rest.
 
+**Volumes and networks** (`/r/volume`, `/r/network`, and a page for each). Both
+are things of their own, with a path and a history, and stay when a VM goes
+([volumes-and-networks.md](volumes-and-networks.md)). What a cluster shows of them,
+and of its virtual machines (`/r/vm`), is under "Virtual machines, volumes and
+networks on a cluster" below. Nothing here makes, attaches or detaches anything yet.
+
+On the sample, a volume's page starts with its state, what that means and the VM it is attached
+to. Under that are its size, the room set aside for it and what is used of it, its
+machine, the VM it was made for, its owner, its snapshots and its history. Each
+snapshot sets the volume's whole size aside again (0033).
+
+| State | What it means |
+|---|---|
+| attached | One VM has it, and no other can use it |
+| free | No VM has it. A VM that is given it runs on its machine |
+| not placed | It is on no machine and takes no room until a VM uses it |
+| detaching | It was detached, and the VM still has it open |
+| machine down | Its only copy is on a machine that does not report |
+| deleting | Its machine has not said yet that the file is gone |
+
+A network's page has its kind (private or LAN), its VLAN or tunnel, its range and
+how much of it is in use, its gateway and DNS servers, its leases, and which
+machines hear each other on its VLAN. A lease is an address, the VM and card that
+have it, and the decision that gave it, or why the card got none. When a switch
+drops the VLAN the page names the machines and what to do. On a VLAN it says that
+a VLAN is not encrypted. A VM's page lists its disks and its network cards, and
+each links to the volume or the network, as those link back to the VM.
+
+The sample's volumes and networks are in `src/volumes.rs` and `src/networks.rs`,
+with the fields of the records they are read from. The pages are drawn from
+what the plugins declare, by `src/pages/resource.rs`.
+
+**Virtual machines, volumes and networks on a cluster.** The lists and the pages come
+from the records that `vm-placement` and the address controller keep, and only read.
+The first look reads each of the two streams from the start, or its last 1,048,576
+records; each later look reads what is new. A cluster has these records once its
+controllers run, which `fx cluster init --programs` starts
+([system/controllers](../../system/controllers/README.md)). Until then the lists are
+empty.
+
+What needs a person comes first in each list, and a Problem column says what it is,
+in the machine's own words where a machine gave a reason. When older records were
+not read, or a name cannot be shown, the page says that something may be missing.
+
+*Volumes.* The list has each volume's state, size, machine, VM and owner. First is one
+whose machine cannot do what was asked, then one whose
+machine is down, then one whose record this build cannot read. A volume's page
+adds what its state means, its image, its file and the decision that made it.
+
+- A volume's machine is down when Machines says that it stopped reporting. If the
+  machines cannot be read, or the machine is not among them, the page says that it
+  does not know whether the machine is up.
+- The decision is on admission's log in `system`. Its link opens Why when the app is
+  connected to `system`. In another namespace the same offset is another record, so
+  there the page gives the `fx why` command.
+- Reading needs `stream.subscribe` on `wl.vm-placement.out` in `system`. Without it
+  the page names that grant, and the other pages work as before.
+- A volume that is kept on two machines reads "two machines". The page does not say
+  yet which they are, or whether both are up.
+
+The records do not hold the room a volume uses, the VM it was made for or its
+history, and the pages do not show its snapshots yet. They say so once. Nor do they
+say that a detach is under way: a volume reads as free while the VM it was detached
+from may still have it open.
+
+*Virtual machines.* What is known of one comes from two reads, each with a grant of
+its own: where it is, who owns it and what its machine refuses
+(`stream.subscribe` on `wl.vm-placement.out` in `system`), and what it should be and
+what its machine last said of it (`cache.read` on `views` in `system` and on
+`observed`). With only one of them the page shows what that one holds, and names the
+grant for the other.
+
+| State | What it means |
+|---|---|
+| running, starting, stopping, stopped | What its machine says. One that is wanted off and still runs is stopping |
+| waiting to start | It is wanted on, and its machine has not started it or said anything of it |
+| being made | `vm-placement` has placed it, and its disks are not all there yet |
+| paused | Its machine's disk is full, or has no room for a copy |
+| crashed, fenced | It ended without being asked to, or its machine lost the right to run it |
+| machine down | Its machine does not report. If its disks are all kept on two machines, vm-ha starts it on the other one |
+
+A VM's page has its machine, vCPUs, memory, owner and the decision that made it, its
+disks, each linking to its volume, and its network cards with their addresses, or
+why a card has none. When a VM was changed after it started, the page says that it takes the change at its
+next start. A disk that `vm-placement` gave it and that is not in its entry yet reads
+"not handed over yet".
+
+*Networks.* The list has each network's kind, range, how much of it is in use and its
+gateway. A network's page adds its DNS servers, the decision that made it and its
+leases: the address, VM, card, MAC and decision of each, or why the card got none.
+Reading needs `stream.subscribe` on `wl.ipam.out` in `system`.
+
+The records do not hold what a VM uses of its CPU and memory, its console, whether
+the machines hear each other on a network, or any history, so the pages leave these
+out and say so once.
+
 **Requests** (`/activity`) lists the last 50 requests with admission's answers.
 
-**Run on a cluster** starts nothing itself yet. It leads to the Library, gives the
-`fx run` command for a module of one's own, and links to Requests.
+**Run on a cluster** leads to the Library and has a form that does what `fx run`
+does with a module of your own. You choose a `.wasm` file, of at most 64 MiB (a
+larger one is turned away before it is read), give the program a name (the
+file's is suggested), say which streams it reads and how many machines keep what
+it writes, and add the module's settings, one `name=value` a line. Under More
+are how often it saves its state, the fuel for one record and the memory it may
+use, filled with felixd's defaults.
+
+Beside the form, **Can it run?** shows what the check found. The app reads the
+module without compiling or running it: that it is a valid component, that it
+imports nothing, which workload contract it is on, and whether that contract
+takes settings. The rule and its words are felixd's, and a test of fx's holds
+the two together. Then the app looks at the cluster: whether admission runs, whether the streams exist, whether
+a program of that name already has other settings, inputs or a module, and, for
+a module that needs a recent felixd, whether the machines have it. Every reason
+is listed at once. The check is repeated when the form changes and every ten
+seconds, and Run stays off until it has passed for exactly what is typed.
+
+The app does not compile the module, unlike `fx run`: a desktop app should not
+carry a Wasm engine, and the cluster checks the module anyway. So the cluster is
+the first to run it. A module has no list of the settings it knows, and one it
+does not accept, like anything else only running it would find, shows as a failed
+program with the reason. The page says this before you press Run, and an accepted
+request does not mean the program runs well.
+
+Under it are the request as it will be sent and the `fx run` command for the
+same. `fx run` has no flag for copies or for the fields under More, so when you
+change one the page says the command would ask for the default.
+
+Run uploads the module to the `modules` cache under its sha256 and sends one
+request to `sys.intake`, both as you, then waits up to 30 seconds for
+admission's answer. The answer links to the program and to Why. When the module
+was stored and the request was refused or its answer lost, the page says so. When
+your token may not write one of the two, it names the grant: `cache.write` on the
+`modules` cache, or `stream.publish` on `sys.intake`.
+
+The upload adds no authority. It uses your own grant, the same writes `fx run`
+makes, and the module's key is the hash of its bytes: a felixd that reads it
+checks the hash, so a wrong value under a key is refused, and storing a module
+starts nothing until admission accepts a request that names it. The checks, the
+upload and the request are `ninelives-start`'s, which `fx run` calls too.
 
 A machine is lost when its entry in `nodes` goes away, which felixd lets
 happen when the machine stops renewing it. It stays listed as lost for an
@@ -327,17 +520,13 @@ hour, unless it was drained first. Mission control keeps nothing between
 starts, so after a start it finds only the lost machines a lease still names.
 
 The pages read a `Feed` (`src/feed.rs`): the machines, the workloads, the
-requests, the names and the virtual machines, each with how much is known of
+requests, the names, the virtual machines, the volumes and the networks, each with how much is known of
 it: being read, current, out of date, refused or failed. `src/follow.rs` fills it from a cluster. A page that a
 cluster does not fill says "not available yet" and what it waits for (`waits`
 in `src/pages.rs`). To see this without a
 cluster, add `?state=` and one of `ready`, `empty`, `loading`, `stale`,
 `refused` or `failed` to a page's address in the web build. It is still the
 sample, and still says so.
-
-**Writes (planned, not built).** Submit on Run writes one request to
-`sys.intake`, the same request `fx run` writes. It shows the exact request
-before it is sent, and admission decides.
 
 **Operations (designed, previewed, not sent).** Every operation on a machine
 or a VM is a request made with the person's own credentials and decided by
@@ -405,14 +594,31 @@ page shows the sample tenant's roles and who reaches what, and its changes
 are previews. `src/access.rs` parses `action:object` grants and answers
 "may this person do X on Y, and if not, which grant is missing".
 
-**Audit (planned, not built).** The control plane's `GET /v1/audit` (cluster
-scope, `audit.view:cluster:*`) and NineLives' own records: intake requests
-and admission's answers, machine requests and `nl-ops` outcomes among them (0014),
-`sys.plugins` requests and admission's answers (0015), and the issuer's Admin
-log. `src/audit.rs` merges them into one timeline,
-filters it, and writes the export: JSON Lines or CSV, each led by a manifest
-of sources, sequence ranges, gaps, who exported it and when, and a SHA-256 of
-the records.
+**Audit.** One timeline of who asked for what, with a text filter, source
+filters, "Refused only", a table of what was read, and two exports: JSON Lines
+or CSV, each led by a manifest. The manifest says who exported it and when,
+the range read from each source, any records that are missing or were left
+out, the sources not read, and a SHA-256 of the records. `src/audit.rs` holds
+the merge, the filter and the export.
+
+On a cluster the desktop app reads one source: the requests on `sys.intake`
+and admission's answers. It reads them when the page opens and on "Read
+again", on a connection of its own, and takes the last 2,048 records there. The
+copies of rules and revocations that nodes put there are not listed, unless
+admission refused one. Each row links to Why. The exporter's name is the `sub` claim of the token, or "not
+known" when the token has none. The manifest tells two things apart:
+
+- **Missing** records were trimmed before the read, so Felix no longer has
+  them.
+- Records **not read** are older than the 2,048 limit. Felix still has them.
+
+An answer that may lie before the part of admission's output that was read
+shows as "not known", never as "waiting".
+
+Not built yet: the control plane's `GET /v1/audit` (cluster scope,
+`audit.view:cluster:*`), machine requests and what `nl-ops` did (0014),
+`sys.plugins` requests and their answers (0015), and the issuer's Admin log.
+The page and every export say these were not read. The sample shows all five.
 
 **Views.** A table's filters, columns, sort and the tree's grouping are kept
 in the page's address (`?view=` with the filter terms), so a view is a link.
@@ -421,7 +627,11 @@ in the page's address (`?view=` with the filter terms), so a view is a link.
 through `src/page.rs`. The web build calls the browser's interfaces, because
 the content security policy a host sends with it
 ([`csp.txt`](../../tools/mission-control/csp.txt), 0020) lets no string run as
-code. The desktop and mobile builds use a script in the system's web view.
+code. The desktop and mobile builds use a script in the system's web view for
+the keys. They write the export themselves, to a new file in the person's
+Downloads folder, or in the home directory when there is none, that only the
+person may read, and the page says where it is. The web view could not: the
+window opens no address but the app's own, and a download has another.
 
 **Builds.** `--features web` (the default), `desktop` or `mobile`, built with
 `dx`. Keys: `[` and `]` step the moment, `L` returns to live, `Ctrl K`
@@ -445,11 +655,12 @@ until the reader can check who may read a file there.
 - I1. Every page shows that the data is a sample while it is one: the top bar
   carries a "Sample data" chip on every route.
 - I2. The web build sends nothing, and links no network client. The desktop
-  build connects to the brokers its settings name. It reads, and it writes two
-  things, each a request on `sys.intake`: one that starts an entry of the
-  library, when the person presses Start, and one that stops a program, when
-  the person confirms it. Submit is disabled in both builds, and nothing is
-  sent while the sample is open.
+  build connects to the brokers its settings name. It reads, and it writes only
+  when the person asks: a request on `sys.intake` that starts an entry of the
+  library (Start), one that stops a program (once confirmed), and, for a module
+  of the person's own (Run), the module to the `modules` cache and one request.
+  Submit on the sample's Run is disabled, and nothing is sent while the sample
+  is open.
 - I3. One moment for every page. Picking a moment on Cluster or Why changes
   the moment every other page shows, and the top-bar button returns all of
   them to live.
@@ -467,7 +678,8 @@ until the reader can check who may read a file there.
 - I8. One tenant at a time: switching tenants drops every record and token of
   the previous tenant before the new tenant's are shown.
 - I9. An audit export holds only records the person read, in sequence order
-  per source, and its manifest names every gap; a CSV cell never starts with
+  per source, and its manifest names every gap, everything a read limit left
+  out and every source not read; a CSV cell never starts with
   `=`, `+`, `-`, `@`, a tab or a carriage return unescaped.
 - I10. A bulk action is one request per selected object, each with its own
   admission verdict shown before sending; machine operations in one bulk
@@ -499,6 +711,11 @@ until the reader can check who may read a file there.
   already signed in keep working until their Felix token expires, then are
   asked to sign in again. Nothing is cached that would let a page work
   signed out.
+- **The cluster is newer than the app.** When a machine runs a felixd whose
+  records this app was not built to read, Overview says so, with both versions,
+  and that a newer app reads them. A record in a form the app does not know is
+  shown as not readable, never guessed at, and the rest goes on working. An
+  older cluster needs no message: the app reads what every earlier felixd wrote.
 - **A token expires mid-action** (planned). The request is refused by Felix,
   the page says so and offers to sign in again; a bulk action stops at the
   first refusal and shows which requests went and which did not.
@@ -506,14 +723,33 @@ until the reader can check who may read a file there.
   refresh; mission control re-reads the token's permissions after each
   refresh, so a control greys out within one token lifetime. Until then a
   request is refused by Felix, which is the check that counts.
-- **Audit records were trimmed before they were read.** The export's manifest
-  names the missing range; the export is never presented as complete.
+- **Audit records were trimmed before they were read.** The page and the
+  export's manifest name the missing range; the export is never presented as
+  complete.
+- **There are more requests than the Audit page reads.** The page and the
+  manifest say older ones exist and were not read, apart from any that were
+  trimmed.
+- **The Audit page cannot read the requests.** It says why, or names the grant
+  the token lacks, and shows no records and no export. A broker that just came
+  up may not know the stream yet: that is an error too, never an empty audit.
+  "Read again" tries again.
 - **The answer to a start is lost, or does not come in 30 seconds.** The page
   says that the request may have arrived, or that it stands and may still be
   accepted, and to look under Activity before trying again. It is never sent again by
   itself. The answer is kept while the app is open, also when the person goes to
   another page or back to the connection settings, and the next start form
   shows it.
+- **A module of one's own is refused by the checks.** The page lists why, and
+  nothing is written.
+- **The token may not write the module, or may not publish the request.** The
+  page names the grant. If the module was stored before the request was refused,
+  it says that the module is stored and nothing runs from it.
+- **The upload of a module fails part way.** The page says that part of it may be
+  stored and that no request was sent. Trying again writes the same keys.
+- **The answer to a run request is lost, or does not come in 30 seconds.** The
+  page says that the module is stored, that it is not known whether anything
+  runs, and to look under Activity before trying again. It is never sent again
+  by itself. The answer is kept while the app is open.
 - **The answer to a stop is lost, or does not come in 30 seconds.** The page
   says that the program may have been asked to stop, or was asked, and to look
   under Activity before trying again. It is never sent again by itself.
@@ -537,18 +773,29 @@ Everything it shows from the log is rendered as text, never as markup, so a
 record cannot inject a page element. The Why page and the record views show
 payloads as escaped text or hex.
 
+The desktop build parses the module a person chooses, to read its imports and
+exports. It compiles and runs none of it.
+
 For teams (0016): who a person is comes from the tenant's IdP and what they
 may do from Felix's RBAC and admission's grants, so a compromised or buggy
 mission control can do no more than the person's own token. The threats it
-adds are on the client, which the [threat model](../threat-model.md) does
-not cover yet:
+adds are on the client, in the threat model's section on
+[the person's computer](../threat-model.md#the-computer-of-the-person) (T110 to
+T120). In short:
 
-- **A malicious script in the page** reads the token from memory. Defences:
-  no third-party script, a content security policy that allows only the
-  app's own files and the cluster's endpoints, no record rendered as markup,
-  and tokens narrowed to the pages' permissions and short lived.
-- **A stolen refresh token** (desktop, mobile) is kept in the platform key
-  store, never in a file, and is revoked with the person's Felix principal.
+- **A malicious script in the page** could press the person's buttons. The
+  token stays in the app outside the page, but Dioxus would give the page any
+  file it asks for, so the policy has to stop it asking. Defences:
+  no third-party script, no record rendered as markup, and a content security
+  policy. The browser build's (`csp.txt`) allows only the app's own files. The
+  desktop build's (`DESKTOP_POLICY` in `src/main.rs`) names the
+  few addresses the app needs, so the page can ask for no other file and
+  connect to no other computer; it has to allow inline script, which Dioxus
+  starts from. It is not a wall: T111 lists the ways out
+  that it leaves, one of which is the connect form.
+- **A stolen refresh token.** Mission Control holds none yet. Signing in will
+  keep it in the platform key store, never in a file, and it is revoked with
+  the person's Felix principal.
 - **An IdP that asserts any group** gets only grants made to
   `group:<that issuer>#...`, because Felix prefixes every group with its
   issuer; adding an issuer needs `tenant.manage`.
@@ -575,12 +822,22 @@ not cover yet:
   not move, the back button returns, and `/workloads` opens Programs.
   At 1440 and 1024 px, and in the open drawer at 390, every entry has to be inside
   the window without scrolling.
+- Run a module: unit tests in `tools/start` hold the checks, the refusals and
+  the shown request to what is published, against a cluster in memory. In the
+  desktop build, tests in `src/running.rs` cover a module that is too large, not
+  WebAssembly, on a contract the form can't run, or given settings its contract
+  does not take,
+  the form becoming the request, and what each refusal leaves behind. Tests in
+  `src/run.rs` cover the form, one request at a time and the wording of each
+  outcome. The page check opens each state of the form by address
+  (`/run?state=run-refused`).
 - I2: the buttons are rendered with `disabled`. `mission-control.yml` lists
   the web build's crates and fails if the reader or a network client is among
   them. In the desktop build a unit test reads the app's source: only
-  `src/starting.rs` may name `ninelives-start`, and it may not name an upload or
-  a publish of its own. That crate's tests hold it to a request on `sys.intake`
-  and a module. The reader's own tests hold it to calls that read.
+  `src/starting.rs` and `src/running.rs` may name `ninelives-start`, and neither
+  may name an upload or a publish of its own. That crate's tests hold it to a
+  request on `sys.intake` and a module. The reader's own tests hold it to calls
+  that read.
 - I3: a unit test on the shared moment; manually, `[` on Cluster then Why.
 - I4: a CI check compares `assets/tokens.css` with the shared file's hash
   when the shared file has a home in a repository.
@@ -588,19 +845,47 @@ not cover yet:
   temp-stats holder at each moment, needs-operator first) and in the pages
   (the lose-a-machine simulator, the presets' admission verdicts, the
   heatmap's timeouts).
+- Size: `?state=big` on the web build is the sample with 500 machines and 5,000
+  programs (`src/feed/big.rs`). The page script opens Overview, Programs and
+  Machines with it at 1440 px, presses the tree's groupings and two sidebar
+  entries and types into both filters. It fails at more than 4,000 elements,
+  5 s to draw a page or 500 ms to answer a press.
 - Chart geometry is tested in `src/chart.rs` without a renderer.
 - I6, I7: unit tests in `src/access.rs`: each role template allows what its
   table row says and nothing it does not; Felix's wildcard and implication
   cases; `node.view:*` does not reach cluster scope; a missing grant is named.
 - I8: a unit test on the session: switching tenants clears the previous
   tenant's state.
-- I9: unit tests in `src/audit.rs`: merge order, gap detection, the manifest
-  hash, and CSV escaping of `=`, `+`, `-`, `@`, tab, carriage return, quotes
-  and newlines.
+- I9: unit tests in `src/audit.rs`: merge order, gap detection with offsets
+  from 0, the manifest for a partial read and for sources not read, the hash,
+  and CSV escaping of `=`, `+`, `-`, `@`, tab, carriage return, quotes and
+  newlines. `src/auditing.rs` tests how a read becomes entries. The reader's
+  `requests` tests cover a window smaller than the stream, a trimmed, empty or
+  missing stream, and an answer outside what was read.
 - I10: unit tests on the bulk plan: one request per row, one set id for
   machine operations, a set refused when together it breaks quorum.
 - I11: a round-trip test on the view encoding.
-- The node page: unit tests in `src/nodeops.rs`. A reboot names the machine,
+- Volumes and networks: unit tests in `src/volumes.rs` and `src/networks.rs` for
+  each state and its sentence, the room set aside, the addresses in use, and the
+  machines that don't hear each other. Those in `src/plugins.rs` check that a VM and
+  its disks and networks lead to each other, and that every field a page declares
+  is filled. `scripts/mission_control_pages.py` opens a volume in each state and
+  each kind of network, and fails if a cluster's page shows one of the sample's.
+- Virtual machines, volumes and networks on a cluster: tests in `src/vms/read.rs`,
+  `src/volumes/read.rs` and `src/networks/read.rs` turn the reader's records into what
+  the pages show. Those in `src/vms/tests.rs`, `src/volumes/kept.rs` and
+  `src/networks/kept.rs` hold each state and what is said of records that were not
+  read, or of the one read that is missing. Tests in `src/pages/resource/` hold the
+  order, the counts, a machine that is not known to be up, a disk that is not handed
+  over, and where a decision leads. Those in `src/follow/tests.rs` check that one of
+  them that cannot be read changes nothing else. The page script opens every list and
+  page in every `?state=`.
+- Machines on a cluster: tests in `src/follow/tests.rs` turn a look into the
+  pages' machines (draining, an entry that cannot be read, a lost machine and
+  its leases). Tests in `src/pages/machines/found.rs` hold the order, the counts
+  and the filter, and in `src/pages/node/found.rs` what a machine's page lists.
+  The page script opens both pages in every `?state=`.
+- The sample's node page: unit tests in `src/nodeops.rs`. A reboot names the machine,
   its boot, a deadline and the request id; a lost machine cannot be rebooted
   but can be drained; drains are marks in `drains`; an undrain needs a mark;
   the issuer's commands name the node.
@@ -611,8 +896,6 @@ not cover yet:
   read the control-plane audit log.
 - Step-up sign-in (asking the IdP for a fresh login before a reimage or a
   revoke) needs Felix to check `auth_time` or `acr` at exchange.
-- The client threats above belong in the threat model; a section for clients
-  (fx and mission control) is still to write.
 - How the web build is served for a team: a static site anyone can load is
   harmless while it reads nothing, but the hosting choice matters once it
   holds credentials.

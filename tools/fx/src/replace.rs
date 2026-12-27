@@ -130,7 +130,9 @@ pub(crate) fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Re
         Some("replace") => {}
         _ => {
             return Err(
-                "give fx node replace <id> --role <core|storage|worker> --reason <text>".to_owned(),
+                "give fx node replace <id> --role <core|storage|worker> --reason <text>, or \
+                 fx node forget <machine> --machine-off"
+                    .to_owned(),
             );
         }
     }

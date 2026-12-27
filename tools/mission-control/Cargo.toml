@@ -40,10 +40,12 @@ web-sys = { version = "0.3.107", optional = true, features = [
   "Window",
 ] }
 
-# Reads a cluster as the person using the app, and starts an entry of the
-# library as `fx library start` does: ninelives-start can write a request on
-# `sys.intake` and a module, and src/starting.rs asks it for a start or a stop
-# alone. For the desktop build only. The web build sends nothing (I2, decision 0020), so WebAssembly
+# Reads a cluster as the person using the app, starts an entry of the library
+# as `fx library start` does and runs the person's own module as `fx run` does:
+# ninelives-start can write a request on `sys.intake` and a module, and
+# src/starting.rs and src/running.rs are all that ask it. It reads a module
+# without compiling it: the app carries no Wasm engine. For the desktop build
+# only. The web build sends nothing (I2, decision 0020), so WebAssembly
 # cannot link it with any feature; mission-control.yml checks that too. Nor can
 # Windows, where the reader cannot yet check who may read a secret file.
 [target.'cfg(unix)'.dependencies]

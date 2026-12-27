@@ -183,7 +183,7 @@ pub(crate) fn fault(what: &str) -> String {
 }
 
 /// `text` as one word of a shell's command.
-fn quoted(text: &str) -> String {
+pub(crate) fn quoted(text: &str) -> String {
     let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_./=,:@%+".contains(&b);
     if !text.is_empty() && text.bytes().all(plain) {
         text.to_string()

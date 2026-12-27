@@ -1,11 +1,13 @@
 # 0016: Mission control for teams: Felix's roles, tenants and sign-in, no server of its own
 
-**Status:** Proposed. The access, audit and console pieces of
+**Status:** Accepted, 2026-12-26. The access, audit and console pieces of
 [mission control](../components/mission-control.md) depend on it. Builds on
 [0011](0011-fx-is-a-client.md), [0012](0012-mission-control-is-a-dioxus-client.md),
 [0014](0014-mission-control-manages-machines.md) (mission control manages
 machines) and [0015](0015-plugins.md) (everything beyond running workloads
-is a plugin, proposed).
+is a plugin). [0031](0031-one-intake.md) moved requests about machines to
+`sys.intake`, and [0020](0020-browser-read-path.md) keeps a browser tab off a
+live cluster; this record is written to both.
 
 ## Context
 
@@ -37,15 +39,17 @@ Felix already has the parts a team needs, enforced where the data is:
 - **Sign-in.** A tenant trusts one or more OIDC issuers. The control plane
   exchanges an IdP token for a Felix token, maps the IdP's `groups_claim` to
   `group:<issuer>#<name>`, and can narrow the token to named `action:object`
-  pairs. Refresh re-reads current RBAC, so a removed group stops working at the
-  next refresh.
+  pairs. Refresh re-reads current RBAC, so a grouping removed in Felix stops
+  working at the next refresh. Removing someone from a group at the IdP shows
+  only at their next sign-in.
 - **Audit.** The control plane records every change through its API and every
   refused credential, gapless and committed through Raft, readable with
   `audit.view:cluster:*` from `GET /v1/audit`
   ([Felix audit log](https://github.com/GetFelix/felix/blob/main/docs-site/src/content/docs/security/audit-log.md)).
 
 NineLives adds its own records on top: intake requests and admission's
-answers, 0014's `sys.nodeops` requests and what `nl-ops` did with them,
+answers, which since 0031 include 0014's requests about machines, what
+`nl-ops` did with them,
 0015's `sys.plugins` requests (install, enable, upgrade, disable, remove)
 with admission's answers, and the issuer's Admin log, which also records
 changes to the trusted publisher list.
@@ -99,11 +103,11 @@ In detail:
 4. **Sign-in is OIDC through Felix's exchange.** Mission control is a public
    OIDC client (no client secret) using the authorization code flow with PKCE
    against an issuer the tenant already trusts, then exchanges the IdP's token
-   at the control plane, narrowed to the permissions the pages need. The web
-   build keeps tokens in memory only, never in `localStorage`, cookies or the
-   URL, and signs in again through the IdP's own session when a page reloads.
-   The desktop and mobile builds keep the Felix refresh token in the
-   platform's key store. Groups come from the IdP's `groups_claim`; there is
+   at the control plane, narrowed to the permissions the pages need. The
+   desktop and mobile builds sign in and keep the Felix refresh token in the
+   platform's key store. A browser tab reads no cluster (0020), so it signs
+   in to nothing; if 0020's option B is ever built, its tokens stay in memory
+   only, never in `localStorage`, cookies or the URL. Groups come from the IdP's `groups_claim`; there is
    no user sync, no local password and no second-factor store, because the
    IdP has them.
 5. **An audit export is a read.** The Audit page merges the control plane's
@@ -119,9 +123,12 @@ In detail:
    shown as a table of verdicts before anything is sent, and sent one by one
    with the same credentials. A plugin's declared actions (stop twenty VMs)
    work the same way, one request per resource from its declaration.
-   Machine operations in a bulk set carry one set id, and admission plans the set as a whole, so twenty drains that are each
-   safe alone are refused when together they would take the control plane
-   below a majority (0014's quorum rule, applied to the set).
+   Machine operations in a bulk set carry one set id in each request's body
+   (typed requests on `sys.intake`, 0031), and admission plans the set as a
+   whole, so twenty drains that are each safe alone are refused when together
+   they would take the control plane below a majority (0014's quorum rule,
+   applied to the set). Admission does not read set ids yet; until it does,
+   mission control sends no set larger than one machine.
 7. **A saved view is a link.** A view (filters, columns, sort, the tree's
    grouping) is encoded in the page's address, so it can be bookmarked and
    shared and needs no storage. Team-wide views, when they come, are records
@@ -145,11 +152,9 @@ model.
 
 **A browser session cookie held by a small gateway.** Keeps tokens out of the
 page's JavaScript, which matters against cross-site scripting. Not turned
-down, only not decided here: it is the same question as how a browser presents
-a Felix client certificate (0012's open question, #274), and a gateway that
-holds sessions has to be designed as a security boundary. Until then, tokens
-in memory, a strict content security policy and no third-party script are the
-defence.
+down, only not decided here: it is 0020's option B, which 0020 did not
+choose, and a gateway that holds sessions has to be designed as a security
+boundary.
 
 **SAML and LDAP.** Proxmox supports LDAP and AD realms with group sync.
 Turned down for now: Felix exchanges OIDC tokens only, and every common
@@ -184,6 +189,11 @@ export against the cluster again later.
   narrowed. A token stolen from a page works until it expires, as one stolen
   from `fx` would.
 - Mission control adds no requirement to the image and no listener anywhere.
+- Admission gains one rule to build: planning a set of machine operations as
+  a whole. Until it has it, bulk machine operations go one machine at a time.
+- Sessions through the web gateway ([0030](0030-web-software-in-a-vm.md))
+  are NineLives records too; the Audit page reads them once the gateway
+  writes them.
 - The Access page reads admission's grant names from the base policy plus
   every enabled plugin's fragment (0015), so what it lists grows with the
   plugins a cluster runs and shows nothing for those it doesn't.

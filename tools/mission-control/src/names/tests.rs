@@ -5,6 +5,7 @@ fn thing(id: &str, says: &str) -> Thing {
         id: id.to_string(),
         says: says.to_string(),
         dot: "ok",
+        host: None,
     }
 }
 

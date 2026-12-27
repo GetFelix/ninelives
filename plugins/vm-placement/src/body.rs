@@ -11,6 +11,10 @@ use std::net::Ipv4Addr;
 
 use serde::{Deserialize, Serialize};
 
+mod storage;
+
+pub use storage::{OnStorage, Storage, storage};
+
 /// Largest disk, in GiB.
 pub const MAX_DISK_GIB: u32 = 65_536;
 /// Most labels a create may ask a machine for.
@@ -56,6 +60,9 @@ pub struct DiskAsk {
     /// or `namespace/id`.
     #[serde(default)]
     pub image: Option<String>,
+    /// The storage box that a new volume is on, in place of a machine.
+    #[serde(default)]
+    pub storage: Option<OnStorage>,
     /// What the guest sees, `/dev/disk/by-id/virtio-<serial>`: 1 to 20 of
     /// `A-Z`, `a-z`, `0-9` and `-`. The volume's name when that fits, else the
     /// `disk<n>` a default name ends in, else the volume's id.
@@ -98,7 +105,7 @@ fn yes() -> bool {
 }
 
 /// Where a volume made by itself goes, when the person decides early.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OnAsk {
     #[serde(default)]
@@ -118,17 +125,38 @@ pub struct VolumeAsk {
     /// ([`snapshot_of`]).
     #[serde(default)]
     pub from: Option<String>,
+    /// One disk of a backup to fill it from, in place of an image or a
+    /// snapshot (vm-backup.md, "Restore"): a restore always makes a new
+    /// volume.
+    #[serde(default)]
+    pub backup: Option<BackupAsk>,
     /// How many machines hold it: 1, and 2 once replicated volumes are
     /// measured (0022).
     #[serde(default = "one")]
     pub copies: u8,
     #[serde(default)]
     pub on: Option<OnAsk>,
+    /// The storage box that it is on, in place of a machine.
+    #[serde(default)]
+    pub storage: Option<OnStorage>,
 }
 
 fn one() -> u8 {
     1
 }
+
+/// One disk of a VM's backup: the VM by name, the backup's id as
+/// vm-backup's record has it, and the disk's place in the backup, from 0.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackupAsk {
+    pub vm: String,
+    pub id: String,
+    pub disk: u8,
+}
+
+/// The most disks a backup has, as a VM has (vm-qemu).
+pub const MAX_BACKUP_DISKS: u8 = 8;
 
 /// The body of `volume/grow@1`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -374,6 +402,18 @@ pub fn volume(value: &serde_json::Value) -> Result<VolumeAsk, BodyError> {
             return Err(BodyError::Limit("a volume is of an image or a snapshot"));
         }
     }
+    if let Some(b) = &ask.backup {
+        if ask.image.is_some() || ask.from.is_some() {
+            return Err(BodyError::Limit(
+                "a volume is of an image, a snapshot or a backup",
+            ));
+        }
+        if !vm_name_ok(&b.vm) || !backup_id_ok(&b.id) || b.disk >= MAX_BACKUP_DISKS {
+            return Err(BodyError::Limit(
+                "backup is {vm, id, disk}: a VM's name, a backup's id, a disk from 0 to 7",
+            ));
+        }
+    }
     if !(1..=2).contains(&ask.copies) {
         return Err(BodyError::Limit("copies is not 1 or 2"));
     }
@@ -385,6 +425,19 @@ pub fn volume(value: &serde_json::Value) -> Result<VolumeAsk, BodyError> {
         return Err(BodyError::Limit(
             "on.machine is not a name, or more than 16 labels or one not a name",
         ));
+    }
+    if let Some(storage) = &ask.storage {
+        storage.check()?;
+        if ask.on.is_some() || ask.copies != 1 {
+            return Err(BodyError::Limit(
+                "a volume on a storage box is on no machine, and has no copies",
+            ));
+        }
+        if ask.from.is_some() || ask.backup.is_some() {
+            return Err(BodyError::Limit(
+                "a volume on a storage box is not filled from a snapshot or a backup",
+            ));
+        }
     }
     Ok(ask)
 }
@@ -419,6 +472,36 @@ pub fn empty(value: &serde_json::Value) -> Result<Empty, BodyError> {
     parse(value)
 }
 
+/// The most labels a machine is given by `machine/labels@1`, and so the most
+/// one request names: as many as its image may give it.
+pub const MAX_MACHINE_LABELS: usize = 64;
+
+/// The body of `machine/labels@1` (vm-placement.md, "Labels an operator
+/// sets"): for each label named, `true` when the machine carries it, `false`
+/// when it doesn't whatever its image says, and `null` to take back what was
+/// set, so that the image's word counts again. A label it doesn't name stays
+/// as it was.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LabelsAsk {
+    pub labels: BTreeMap<String, Option<bool>>,
+}
+
+/// A `machine/labels@1` body, checked: 1 to 64 labels, each a name as a VM's
+/// `on` and a machine's image name them.
+pub fn labels(value: &serde_json::Value) -> Result<LabelsAsk, BodyError> {
+    let ask: LabelsAsk = parse(value)?;
+    if ask.labels.is_empty() || ask.labels.len() > MAX_MACHINE_LABELS {
+        return Err(BodyError::Limit("labels names 1 to 64 labels"));
+    }
+    if ask.labels.keys().any(|l| !name_ok(l)) {
+        return Err(BodyError::Limit(
+            "a label is not 1 to 64 of a-z, 0-9 and '-'",
+        ));
+    }
+    Ok(ask)
+}
+
 fn name_ok(s: &str) -> bool {
     nl_vm_qemu::VmId::new(s).is_ok()
 }
@@ -426,6 +509,17 @@ fn name_ok(s: &str) -> bool {
 /// A VM's name: 1 to 64 of `a-z`, `0-9` and `-`.
 pub fn vm_name_ok(s: &str) -> bool {
     name_ok(s)
+}
+
+/// A backup's id, as nl-backup takes one: 1 to 128 of ASCII letters,
+/// digits, `-`, `_` and `.`, and not `.` or `..`.
+pub fn backup_id_ok(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        && s != "."
+        && s != ".."
 }
 
 /// A volume's name: 1 to 64 of `a-z`, `0-9` and `-`.
@@ -549,9 +643,9 @@ impl VmAsk {
                     if !volume_name_ok(v) {
                         return Err(BodyError::Limit("a disk's volume is not a volume name"));
                     }
-                    if d.image.is_some() || d.name.is_some() {
+                    if d.image.is_some() || d.name.is_some() || d.storage.is_some() {
                         return Err(BodyError::Limit(
-                            "a disk that names a volume has no image or name of its own",
+                            "a disk that names a volume has no image, name or storage of its own",
                         ));
                     }
                 }
@@ -566,6 +660,9 @@ impl VmAsk {
                 if !named.insert(n) {
                     return Err(BodyError::Limit("a volume is named twice"));
                 }
+            }
+            if let Some(storage) = &d.storage {
+                storage.check()?;
             }
             if d.image.as_deref().is_some_and(|i| !image_ok(i)) {
                 return Err(BodyError::Limit("a disk's image is not namespace/name"));
@@ -616,6 +713,7 @@ impl VmAsk {
     pub fn need(&self) -> Need {
         self.disks
             .iter()
+            .filter(|d| d.storage.is_none())
             .filter_map(|d| d.size_gib.map(|g| Need::volume(gib(g))))
             .fold(self.base(), Need::plus)
     }

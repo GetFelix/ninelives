@@ -102,7 +102,7 @@ pub(crate) fn civil(days: i64) -> (i64, i64, i64) {
 /// (year, month, day) to days since 1970-01-01, Howard Hinnant's
 /// days-from-civil: the inverse of [`civil`]. `None` outside 1970 to 9999
 /// or for a day the month does not have.
-#[cfg(all(feature = "host", target_os = "linux"))]
+#[cfg(all(feature = "upload", unix))]
 #[expect(
     clippy::arithmetic_side_effects,
     reason = "every input is range-checked first, so values stay small"

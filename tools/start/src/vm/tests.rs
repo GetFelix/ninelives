@@ -160,6 +160,42 @@ fn an_imported_vm_keeps_its_buses_and_loses_its_start() {
 }
 
 #[test]
+fn a_machine_and_a_spread_are_set_and_the_rest_kept() {
+    let pin = Change::Place {
+        machine: Some("pve-2".to_owned()),
+        spread: None,
+    };
+    let request = change(pin).unwrap();
+    assert_eq!(request.body["machine"], "pve-2");
+    assert!(request.body.get("spread").is_none());
+    assert_eq!(
+        request.body["disks"][0],
+        json!({"volume": "db-disk0", "boot": true})
+    );
+    let both = Change::Place {
+        machine: Some("pve-2".to_owned()),
+        spread: Some("db".to_owned()),
+    };
+    let request = change(both).unwrap();
+    assert_eq!(
+        (
+            request.body["machine"].clone(),
+            request.body["spread"].clone()
+        ),
+        (json!("pve-2"), json!("db"))
+    );
+    // What it says already is no change.
+    let mut pinned = described();
+    pinned.body["spread"] = json!("db");
+    let same = Change::Place {
+        machine: None,
+        spread: Some("db".to_owned()),
+    };
+    let error = reconfigure("db", &pinned, &disks(), &same).unwrap_err();
+    assert!(error.contains("says so already"), "{error}");
+}
+
+#[test]
 fn by_volume_is_the_description_as_a_reconfigure_names_it() {
     assert_eq!(
         by_volume(&described(), &disks()).unwrap(),

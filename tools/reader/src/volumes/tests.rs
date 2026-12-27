@@ -80,6 +80,11 @@ fn a_record_from_vm_placement_decodes() {
             vm: None,
             deleting: false,
             refused: None,
+            copies: 1,
+            snapshots: Vec::new(),
+            restoring: None,
+            from: None,
+            storage: None,
         }
     );
     let disk = decode(DISK.as_bytes()).unwrap();
@@ -97,6 +102,45 @@ fn a_record_from_vm_placement_decodes() {
     assert_eq!(
         decode(waits.as_bytes()).unwrap().refused.as_deref(),
         Some("no room")
+    );
+}
+
+/// A volume made from another's snapshot, with two of its own, one being
+/// taken, and a roll back under way, as `VolumeOut::write` writes it: keys in
+/// order, `state` only while a snapshot isn't just there.
+const SNAPPED: &str = r#"{"format":1,"from":"pg/monday","host":"pve-2","id":"v20","length":2147483648,"made":20,"owner":"ann","restoring":"first","snapshots":[{"length":1073741824,"made":21,"name":"first"},{"length":2147483648,"made":22,"name":"second","state":"taking"}]}"#;
+
+#[test]
+fn a_volumes_snapshots_roll_back_and_source_are_read() {
+    let v = decode(SNAPPED.as_bytes()).unwrap();
+    assert_eq!(v.from.as_deref(), Some("pg/monday"));
+    assert_eq!(v.restoring.as_deref(), Some("first"));
+    assert_eq!(
+        v.snapshots,
+        [
+            Snapshot {
+                name: "first".to_owned(),
+                length: 1 << 30,
+                made: 21,
+                state: None,
+            },
+            Snapshot {
+                name: "second".to_owned(),
+                length: 2 << 30,
+                made: 22,
+                state: Some("taking".to_owned()),
+            },
+        ]
+    );
+    let bad = r#"{"format":1,"id":"v","length":1,"owner":"o","made":1,"snapshots":[{"name":"a"}]}"#;
+    assert_eq!(
+        decode(bad.as_bytes()).unwrap_err(),
+        "a snapshot's no length"
+    );
+    let bad = r#"{"format":1,"id":"v","length":1,"owner":"o","made":1,"snapshots":{}}"#;
+    assert_eq!(
+        decode(bad.as_bytes()).unwrap_err(),
+        "snapshots is not a list"
     );
 }
 
@@ -147,6 +191,31 @@ fn every_volume_is_its_latest_record() {
     );
     assert_eq!(volumes.unnamed(), 1);
     assert_eq!((volumes.from, volumes.next, volumes.whole), (0, 12, true));
+}
+
+#[test]
+fn a_vms_latest_record_is_folded_beside_the_volumes() {
+    let vm =
+        |step, name: &str, value: &str| out(step, "out", &format!("vm/{name}"), value.as_bytes());
+    let mut log = placement();
+    let read = run(Volumes::read(&log)).unwrap();
+    // The one there has a record that says nothing.
+    assert_eq!(read.vms["db"].at, 4);
+    assert_eq!(read.vms["db"].value, Err("no host".to_owned()));
+    let web = r#"{"format":1,"host":"pve-2","made":9,"owner":"ann","refused":"its disk web-disk0: no room"}"#;
+    log.put(STREAM, 12, vm(15, "web", web));
+    log.put(STREAM, 13, vm(16, "db", ""));
+    log.put(STREAM, 14, out(16, "out", "nics/web", b"{}"));
+    let mut read = read;
+    run(read.more(&log)).unwrap();
+    assert_eq!(read.vms.keys().collect::<Vec<_>>(), ["web"]);
+    let placed = Placed {
+        host: "pve-2".to_owned(),
+        owner: "ann".to_owned(),
+        made: 9,
+        refused: Some("its disk web-disk0: no room".to_owned()),
+    };
+    assert_eq!(read.vms["web"].value, Ok(placed));
 }
 
 #[test]
@@ -222,8 +291,11 @@ fn one_reads_back_for_a_volumes_latest_record() {
 fn keys_and_streams_are_named_as_the_design_names_them() {
     assert_eq!(stream(), STREAM);
     assert_eq!(key("pg"), "volume/pg");
-    assert_eq!(file_key("v7"), "storage-local.volume.v7");
-    assert_eq!(events(), "obs.storage-local");
+    assert_eq!(file_key(PLUGIN, "v7"), "storage-local.volume.v7");
+    assert_eq!(events(PLUGIN), "obs.storage-local");
+    let boxed = MADE.replace('}', r#","storage":"nas"}"#);
+    let boxed = decode(boxed.as_bytes()).unwrap();
+    assert_eq!(boxed.file_key(), "storage-box.volume.v7");
     assert_eq!(NAMESPACE, "system");
 }
 
@@ -238,16 +310,27 @@ fn what_is_wanted_of_a_file_is_in_vm_placements_view() {
         view_entry(9, &entry),
     );
     put_view(&mut system, "storage-local.volume.v7", view_entry(4, b""));
-    let found = run(wanted(&system, "v8-d0")).unwrap().unwrap();
+    let found = run(wanted(&system, "storage-local.volume.v8-d0"))
+        .unwrap()
+        .unwrap();
     assert_eq!((found.at, found.value), (9, entry));
     // Deleted, and never on a machine.
-    assert_eq!(run(wanted(&system, "v7")).unwrap(), None);
-    assert_eq!(run(wanted(&system, "v6")).unwrap(), None);
+    assert_eq!(
+        run(wanted(&system, "storage-local.volume.v7")).unwrap(),
+        None
+    );
+    assert_eq!(
+        run(wanted(&system, "storage-local.volume.v6")).unwrap(),
+        None
+    );
     // The old desired cache is not read.
     let mut old = MemLog::default();
     old.caches.insert(
-        ("desired".to_owned(), file_key("v8-d0")),
+        ("desired".to_owned(), file_key(PLUGIN, "v8-d0")),
         b"{\"format\":1}".to_vec(),
     );
-    assert_eq!(run(wanted(&old, "v8-d0")).unwrap(), None);
+    assert_eq!(
+        run(wanted(&old, "storage-local.volume.v8-d0")).unwrap(),
+        None
+    );
 }

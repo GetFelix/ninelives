@@ -1,11 +1,11 @@
 # admission
 
-NineLives' admission ([admission.md](../../docs/components/admission.md), [#504](https://github.com/GetFelix/ninelives/issues/504)): felixd's, with a rule for each request about VMs, volumes, networks, machines, library entries, apps and alert rules. A cluster runs it in place of felixd's own module.
+NineLives' admission ([admission.md](../../docs/components/admission.md), [#504](https://github.com/GetFelix/ninelives/issues/504)): felixd's, with a rule for each request about VMs, volumes, networks, machines, library entries, apps, alert rules and stored credentials. A cluster runs it in place of felixd's own module.
 
 | File | Holds |
 |---|---|
 | `src/lib.rs` | `TYPES`, the table: each request type, its grant, the further grants it may ask for, its rule |
-| `src/vms.rs`, `volumes.rs`, `networks.rs`, `machines.rs`, `library.rs`, `apps.rs`, `alerts.rs` | The rules |
+| `src/vms.rs`, `volumes.rs`, `networks.rs`, `machines.rs`, `library.rs`, `apps.rs`, `alerts.rs`, `credentials.rs` | The rules |
 | `src/sys.rs` | The component: felixd's workload contract 0.5 around `felixd_core::admission::step`, and the snapshots, whose layout is that of felixd's module |
 
 To add a type, write its rule beside the others and add it to `TYPES`. A test holds the table to one rule a type and to grants that a pattern can tell apart, and another asks for a body it takes.

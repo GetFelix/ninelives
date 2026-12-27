@@ -253,9 +253,19 @@ fn ls_vm_lists_the_vms_desired_with_what_was_observed() {
         text(&listing),
         "/vm/  computed: vm-qemu's vms\n\
          db-1/  wants on; not observed yet\n\
-         web-1/  wants on; running on h1 (acted on desired version 4)\n\
-         vm: 2 from views keys vm-placement/desired/vm-qemu.vm.* in system, each with its observed entry here\n"
+         web-1/  wants on; running on h1 (acted on desired version 4), which is lost or off: this is what it said last\n\
+         vm: 2 from views keys vm-placement/desired/vm-qemu.vm.* in system, each with its observed entry here, \
+         and vm-placement's vm/* records on wl.vm-placement.out in system, offsets 0 to 7\n"
     );
+    let mut up = c;
+    let node = br#"{"version":"0.2.0-preview.4","max_workloads":8,"held":1}"#;
+    put(&mut up.log, "nodes", "h1", node);
+    let shown = text(&ls_of(&up, "/vm").unwrap());
+    assert!(
+        shown.contains("running on h1 (acted on desired version 4)\n"),
+        "{shown}"
+    );
+    let c = up;
     // The same records the reader lists for mission control.
     let listed = run(resources::list(
         &c.control,
@@ -265,6 +275,157 @@ fn ls_vm_lists_the_vms_desired_with_what_was_observed() {
     .unwrap();
     let names: Vec<&String> = listed.resources.keys().collect();
     assert_eq!(names, ["db-1", "web-1"]);
+}
+
+/// vm-placement's `out` output keyed `vm/<name>`, as `Whereabouts::write`
+/// writes it; an empty value is a deleted VM's.
+fn placed_out(step: u64, name: &str, value: &[u8]) -> Vec<u8> {
+    let header = OutputHeader {
+        input_offset: step,
+        index: 0,
+    };
+    let key = format!("vm/{name}");
+    let addressed = Addressed {
+        name: "out",
+        key: Some(key.as_bytes()),
+        payload: value,
+    };
+    output::encode_addressed(header, 2, addressed).unwrap()
+}
+
+/// The cluster, and vm-placement's records: web-1 on h1, whose machine now
+/// refuses to start it; new-1 placed on h2, whose disk h2 refuses, so it has
+/// no entry; next-1 placed and waiting for its disk; gone-1 placed and
+/// deleted.
+fn with_records() -> Cluster {
+    let mut c = cluster();
+    let node = br#"{"version":"0.2.0-preview.4","max_workloads":8,"held":1}"#;
+    put(&mut c.log, "nodes", "h1", node);
+    let records: [(&str, &[u8]); 6] = [
+        (
+            "web-1",
+            br#"{"format":1,"host":"h1","made":4,"owner":"ann","refused":"its firmware file is missing"}"#,
+        ),
+        (
+            "new-1",
+            br#"{"format":1,"host":"h2","made":20,"owner":"ann","refused":"its disk new-1-disk0: no room in the pool"}"#,
+        ),
+        (
+            "next-1",
+            br#"{"format":1,"host":"h1","made":21,"owner":"bo"}"#,
+        ),
+        ("gone-1", br#"{"format":1,"host":"h1","made":22,"owner":"bo"}"#),
+        ("gone-1", b""),
+        ("bad-1", b"{not json"),
+    ];
+    for (i, (name, value)) in records.into_iter().enumerate() {
+        let at = 7 + i as u64;
+        c.control
+            .put(PLACEMENT, at, placed_out(20 + at, name, value));
+    }
+    c
+}
+
+#[test]
+fn a_vm_whose_disk_its_machine_refuses_is_listed_with_the_reason() {
+    let c = with_records();
+    let listing = ls_of(&c, "/vm").unwrap();
+    assert_eq!(
+        names_of(&listing),
+        ["bad-1", "db-1", "new-1", "next-1", "web-1"]
+    );
+    assert_eq!(
+        text(&listing),
+        "/vm/  computed: vm-qemu's vms\n\
+         bad-1/  vm-placement's record unreadable: not JSON: key must be a string at line 1 column 2 (wl.vm-placement.out@12)\n\
+         db-1/  wants on; not observed yet\n\
+         new-1/  refused: placed on h2, of ann, made by decision 20, and not on its machine's list yet: its machine refuses: its disk new-1-disk0: no room in the pool\n\
+         next-1/  waiting: placed on h1, of bo, made by decision 21, and not on its machine's list yet: it waits for its disks to be there\n\
+         web-1/  wants on; running on h1 (acted on desired version 4); its machine refuses: its firmware file is missing\n\
+         vm: 2 from views keys vm-placement/desired/vm-qemu.vm.* in system, each with its observed entry here, \
+         and vm-placement's vm/* records on wl.vm-placement.out in system, offsets 0 to 13; 3 more placed by \
+         vm-placement and not on a machine's list yet, from its records\n"
+    );
+    // A program reads the state and the reason from the record's fields.
+    let parsed: Value = serde_json::from_str(&json(&listing)).unwrap();
+    let new = &parsed["entries"][2];
+    assert_eq!(new["name"], "new-1");
+    assert_eq!(new["record"]["state"], "refused");
+    assert_eq!(new["record"]["host"], "h2");
+    assert_eq!(
+        new["record"]["refused"],
+        "its disk new-1-disk0: no room in the pool"
+    );
+    assert_eq!(new["record"]["offset"], 8);
+    assert_eq!(parsed["entries"][3]["record"]["state"], "waiting");
+}
+
+#[test]
+fn a_refused_vm_is_shown_by_its_record_and_has_no_spec_or_state() {
+    let c = with_records();
+    let listing = ls_of(&c, "/vm/new-1").unwrap();
+    assert_eq!(
+        listing.heading,
+        "computed: vm-qemu vm new-1, refused: placed on h2, of ann, made by decision 20, and not \
+         on its machine's list yet: its machine refuses: its disk new-1-disk0: no room in the pool"
+    );
+    assert_eq!(names_of(&listing), ["state", "spec", "log"]);
+    assert!(
+        listing
+            .from
+            .ends_with(", and vm-placement's out output vm/new-1 at wl.vm-placement.out@8"),
+        "{}",
+        listing.from
+    );
+    let record = cat_of(&c, "/vm/new-1").unwrap();
+    let cat::Shown::Records {
+        stream, records, ..
+    } = &record.shown
+    else {
+        panic!("its record");
+    };
+    assert_eq!(stream.name, PLACEMENT);
+    assert_eq!(records.iter().map(|r| r.offset).collect::<Vec<_>>(), [8]);
+    let cat::Through::Computed { points } = &record.through else {
+        panic!("computed");
+    };
+    assert_eq!(
+        points,
+        "vm-placement's out output vm/new-1 in system, wl.vm-placement.out@8: on h2, of ann, made \
+         by decision 20; its machine refuses: its disk new-1-disk0: no room in the pool"
+    );
+    for file in ["spec", "state"] {
+        let error = cat_of(&c, &format!("/vm/new-1/{file}")).unwrap_err();
+        assert!(
+            error.starts_with(&format!(
+                "vm-qemu vm new-1 has no {file} yet: refused: placed on h2"
+            )),
+            "{error}"
+        );
+        assert!(
+            error.ends_with("fx cat /vm/new-1 shows vm-placement's record of it"),
+            "{error}"
+        );
+    }
+    // A VM on its machine's list says what its machine refuses too, and its
+    // record is shown the same way.
+    let web = ls_of(&c, "/vm/web-1").unwrap();
+    assert_eq!(
+        web.heading,
+        "computed: vm-qemu vm web-1; its machine refuses: its firmware file is missing"
+    );
+    let record = cat_of(&c, "/vm/web-1").unwrap();
+    let cat::Through::Computed { points } = &record.through else {
+        panic!("computed");
+    };
+    assert!(points.contains("wl.vm-placement.out@7: on h1"), "{points}");
+    // A deleted one is gone, and one never placed has no record.
+    for gone in ["/vm/gone-1", "/vm/never-1"] {
+        assert!(
+            ls_of(&c, gone).unwrap_err().starts_with("no vm-qemu vm"),
+            "{gone}"
+        );
+    }
 }
 
 #[test]

@@ -8,6 +8,7 @@
 //! peer fails, nothing is answered until the record has dropped it.
 
 use std::io::{Read, Write};
+use std::sync::Arc;
 
 use crate::copy::CopyFile;
 use crate::frame::{Frame, MAX_HASH_REGIONS, REGION};
@@ -55,9 +56,9 @@ pub enum Progress {
 pub type Connect<S> = Box<dyn FnMut(Ticket) -> Result<PeerSession<S>, PeerError> + Send>;
 
 pub struct Volume<S> {
-    gate: Gate,
+    gate: Arc<Gate>,
     ticket: Ticket,
-    copy: CopyFile,
+    copy: Arc<CopyFile>,
     state: State,
     regions: Regions,
     peer: Option<PeerSession<S>>,
@@ -76,14 +77,22 @@ impl<S: Read + Write> Volume<S> {
     /// first one or after a clean close, when the copies are equal and
     /// flushed; after any other open only the opener's copy counts, and the
     /// volume starts with `one`.
-    pub fn both(gate: Gate, ticket: Ticket, copy: CopyFile, peer: PeerSession<S>) -> Self {
+    ///
+    /// The gate and the copy are shared with the store, whose keeper fences
+    /// the copy by the same gate when another machine holds the volume.
+    pub fn both(
+        gate: impl Into<Arc<Gate>>,
+        ticket: Ticket,
+        copy: impl Into<Arc<CopyFile>>,
+        peer: PeerSession<S>,
+    ) -> Self {
         let mut regions = Regions::new();
         regions.equal();
         let process = peer.process();
         Volume {
-            gate,
+            gate: gate.into(),
             ticket,
-            copy,
+            copy: copy.into(),
             state: State::Both,
             regions,
             peer: Some(peer),
@@ -104,11 +113,11 @@ impl<S: Read + Write> Volume<S> {
     }
 
     /// A volume opened with only its own copy current.
-    pub fn one(gate: Gate, ticket: Ticket, copy: CopyFile) -> Self {
+    pub fn one(gate: impl Into<Arc<Gate>>, ticket: Ticket, copy: impl Into<Arc<CopyFile>>) -> Self {
         Volume {
-            gate,
+            gate: gate.into(),
             ticket,
-            copy,
+            copy: copy.into(),
             state: State::One,
             regions: Regions::new(),
             peer: None,
@@ -122,6 +131,12 @@ impl<S: Read + Write> Volume<S> {
 
     pub fn state(&self) -> State {
         self.state
+    }
+
+    /// The ticket of the last session to the peer: a new one, after the
+    /// peer failed, has to be higher.
+    pub fn peer_ticket(&self) -> Ticket {
+        self.peer_ticket
     }
 
     /// Whether a write or flush failed on this machine's copy: the volume is

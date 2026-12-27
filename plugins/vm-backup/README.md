@@ -46,15 +46,26 @@ nl-backup --config PATH [--timeout SECS] STEP
   image-fetch --record-fd FD --link-fd FD --out-fd FD   a VM image by a signed link
 ```
 
+`nl-backup serve [--config PATH] --socket PATH --peer UID` does the same steps for a service on the machine, each a message to its socket ([vm-backup.md](../../docs/components/vm-backup.md#nl-backups-socket)). Without a config it does `image-fetch` alone, from the bucket each link names, which is how the compute image runs it (`backup`). `call`, with the feature of that name and nothing else, is the caller's side.
+
+With `standin`, for tests, there is a bucket on this machine: HTTPS on a port of its own, with certificates that `openssl` makes, and only signed links are let in.
+
 The config is `name value` lines: `endpoint`, `port` (optional), `region`, `bucket`, `prefix`, `ca`, and the paths of three secret files, `access-key-file`, `secret-key-file` and `repository-key-file` (64 hex digits). The config holds no secret itself, so the files can come from whichever secret source the cluster settles on (vm-backup.md, "Keys and credentials").
 
-Not yet: the init service entry and user, and the host side that runs it (storage-local's descriptors, the VM driver's steps), which come with #264's runtime.
+Not yet: the config of a repository on a machine, and the backup and restore steps' side in storage-local's driver.
 
 ```
-cargo test --features host
+cargo test --features standin
 ```
 
 ### Images
+
+With the feature `share`, the repository can be on an NFS share in place of
+a bucket (`share::ShareStore`, over storage-box's NFS client): the config
+names `nfs-address` and `nfs-path`, objects are written under a first name
+and then linked or renamed to their key, and a listing's clock is the box's
+([vm-backup.md](../../docs/components/vm-backup.md), "As built: a repository
+on an NFS share").
 
 `image-fetch` puts a VM image into a descriptor storage-local made
 ([vm-images.md](../../docs/components/vm-images.md), "Fetching onto a

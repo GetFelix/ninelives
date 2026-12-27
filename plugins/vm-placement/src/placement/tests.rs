@@ -9,7 +9,7 @@ use serde_json::json;
 use super::*;
 use crate::pick::PLUGINS;
 
-fn cause(offset: u64) -> Cause {
+pub(super) fn cause(offset: u64) -> Cause {
     Cause {
         stream: "wl.admission.out".to_owned(),
         offset,
@@ -17,7 +17,7 @@ fn cause(offset: u64) -> Cause {
     }
 }
 
-fn machine(memory_mib: u64) -> Machine {
+pub(super) fn machine(memory_mib: u64) -> Machine {
     Machine {
         vcpus: 16,
         memory_mib,
@@ -29,7 +29,7 @@ fn machine(memory_mib: u64) -> Machine {
     }
 }
 
-fn decision(offset: u64, name: &str, kind: &str, body: serde_json::Value) -> Input {
+pub(super) fn decision(offset: u64, name: &str, kind: &str, body: serde_json::Value) -> Input {
     Input::Decision {
         cause: cause(offset),
         by: "ann".to_owned(),
@@ -62,12 +62,20 @@ fn create(offset: u64, name: &str, memory_mib: u32, size_gib: u32) -> Input {
 fn cluster() -> Placement {
     let mut p = Placement::new();
     for (host, mem) in [("pve-1", 8192), ("pve-2", 16_384)] {
+        // Nothing but its labels, the first time it is heard.
+        let out = p.step(Input::Machine {
+            host: host.to_owned(),
+            facts: Some(machine(mem)),
+        });
         assert!(
-            p.step(Input::Machine {
-                host: host.to_owned(),
-                facts: Some(machine(mem)),
-            })
-            .is_empty()
+            matches!(
+                &out[..],
+                [Output::Labels {
+                    labels: Some(_),
+                    ..
+                }]
+            ),
+            "{out:?}"
         );
     }
     p.step(Input::Network {
@@ -93,7 +101,7 @@ pub(super) fn image(name: &str, n: u8, length: u64) -> Input {
     }
 }
 
-fn answers(out: &[Output]) -> Vec<&Answer> {
+pub(super) fn answers(out: &[Output]) -> Vec<&Answer> {
     out.iter()
         .filter_map(|o| match o {
             Output::Answer(a) => Some(a),
@@ -102,7 +110,7 @@ fn answers(out: &[Output]) -> Vec<&Answer> {
         .collect()
 }
 
-fn desired(out: &[Output]) -> Vec<(&str, Option<serde_json::Value>)> {
+pub(super) fn desired(out: &[Output]) -> Vec<(&str, Option<serde_json::Value>)> {
     out.iter()
         .filter_map(|o| match o {
             Output::Desired { key, value } => Some((
@@ -127,7 +135,7 @@ fn volume(host: &str, id: &str, length: Option<u64>, owner: &str) -> Input {
     }
 }
 
-fn outcome(p: &mut Placement, input: Input) -> Outcome {
+pub(super) fn outcome(p: &mut Placement, input: Input) -> Outcome {
     answers(&p.step(input))[0].outcome.clone()
 }
 
@@ -932,7 +940,19 @@ pub(super) fn whole(p: &Placement) {
     copies::tests::whole(p, &mut lists);
     snapshots::tests::whole(p);
     assert_eq!(p.promised, promised);
-    let unplaced = p.vols.values().filter(|v| v.host.is_none()).count();
+    let mut used: BTreeMap<String, Used> = BTreeMap::new();
+    let vms = p.vms.values().map(|vm| (&vm.owner, vm.used()));
+    let vols = p.vols.values().map(|v| (&v.by, v.used()));
+    for (person, one) in vms.chain(vols).filter(|(_, one)| !one.is_none()) {
+        let all = used.entry(person.clone()).or_default();
+        *all = all.plus(&one);
+    }
+    assert_eq!(p.used, used);
+    let unplaced = p
+        .vols
+        .values()
+        .filter(|v| v.host.is_none() && v.rare.two.is_none());
+    let unplaced = unplaced.count();
     assert_eq!(p.unplaced as usize, unplaced);
     assert_eq!(p.files, files);
     let some = |l: &BTreeMap<String, Lists>| -> Vec<(String, Lists)> {
@@ -964,7 +984,7 @@ fn no_step_leaves_anything_out() {
     let mut told: Vec<(String, Option<serde_json::Value>)> = Vec::new();
     let mut hosts: BTreeMap<String, String> = BTreeMap::new();
     let mut counts: BTreeMap<String, u32> = BTreeMap::new();
-    for offset in 0..16_000 {
+    for offset in 0..24_000 {
         let mut some = || match roll(6) {
             0 => format!("try{}-a", roll(2)),
             n => format!("vm{n}"),
@@ -982,6 +1002,23 @@ fn no_step_leaves_anything_out() {
         };
         let plain =
             json!({"vcpus": 1, "memory_mib": 256, "disks": [{"size_gib": 2, "boot": true}]});
+        if roll(40) == 0 {
+            // One that some of what is there may be over already.
+            let quota = json!({"vms": roll(4), "volumes_gib": roll(12)});
+            let gone = roll(8) != 0;
+            let kind = if gone {
+                nl_quota::DELETE
+            } else {
+                nl_quota::SET
+            };
+            assert_eq!(
+                p.quota(cause(offset), kind, "everyone", &quota)
+                    .unwrap()
+                    .len(),
+                2
+            );
+        }
+        let had = p.used.clone();
         let out = match roll(32) {
             0 | 1 => p.step(decision(offset, &name, "ninelives:vm/create@1", vm(""))),
             2 => p.step(decision(offset, &name, "ninelives:vm/create@1", plain)),
@@ -1093,6 +1130,10 @@ fn no_step_leaves_anything_out() {
             }
         };
         whole(&p);
+        for (person, has) in &p.used {
+            let had = had.get(person).copied().unwrap_or_default();
+            assert_eq!(p.quotas.of(person).allows(&had, &had, has), Ok(()));
+        }
         for o in out {
             match o {
                 Output::Desired { key, value } if !key.contains(".host.") => {
@@ -1143,6 +1184,7 @@ fn no_step_leaves_anything_out() {
         "copying",
         "copied",
         "given_up",
+        "over_quota",
         "Taking",
         "Taken",
         "Restoring",
@@ -1614,6 +1656,93 @@ fn firmware_buses_and_a_create_left_off() {
     );
 }
 
+fn used(vms: u64, memory_mib: u64, volumes: u64, volumes_gib: u64) -> Used {
+    Used {
+        vms,
+        vcpus: 2 * vms,
+        memory_mib,
+        volumes,
+        volumes_gib,
+        networks: 0,
+    }
+}
+
+fn set(p: &mut Placement, of: &str, quota: serde_json::Value) {
+    assert!(p.quota(cause(0), nl_quota::SET, of, &quota).is_some());
+}
+
+/// volumes-and-networks.md, "Quotas".
+#[test]
+fn what_would_take_a_person_over_their_quota_is_refused() {
+    let mut p = cluster();
+    let first = p.step(create(1, "web", 2048, 10));
+    let has = Output::Used {
+        person: "ann".to_owned(),
+        used: Some(used(1, 2048, 1, 10)),
+    };
+    assert!(first.contains(&has));
+    // It is less than she has, and that stays as it is.
+    set(&mut p, "everyone", json!({"memory_mib": 1024}));
+    let web = |offset, memory_mib| {
+        let disks = json!([{"volume": "web-disk0", "boot": true}]);
+        let kind = "ninelives:vm/reconfigure@1";
+        vm(offset, "web", kind, memory_mib, disks)
+    };
+    let over =
+        |what, would, limit| Outcome::Refused(Refusal::OverQuota(Over { what, would, limit }));
+    let memory = |would| over(nl_quota::What::MemoryMib, would, 1024);
+    assert_eq!(outcome(&mut p, web(2, 2050)), memory(2050));
+    assert_eq!(outcome(&mut p, web(3, 1536)), Outcome::Changed);
+    assert_eq!(outcome(&mut p, web(4, 2048)), memory(2048));
+
+    // Every way to have more of a volume, and another person is not her.
+    set(&mut p, "ann", json!({"volumes": 2, "volumes_gib": 30}));
+    let volume = |offset, name, kind: &str, gib: u32| {
+        let kind = format!("ninelives:volume/{kind}@1");
+        decision(offset, name, &kind, json!({"size_gib": gib}))
+    };
+    let gib = |would| over(nl_quota::What::VolumesGib, would, 30);
+    assert_eq!(outcome(&mut p, volume(5, "d", "create", 21)), gib(31));
+    let made = Outcome::Made { host: None };
+    assert_eq!(outcome(&mut p, volume(6, "d", "create", 19)), made);
+    assert_eq!(outcome(&mut p, volume(7, "d", "grow", 21)), gib(31));
+    assert_eq!(
+        outcome(&mut p, volume(8, "d", "grow", 20)),
+        Outcome::Changed
+    );
+    let third = over(nl_quota::What::Volumes, 3, 2);
+    assert_eq!(outcome(&mut p, create(9, "db", 512, 1)), third);
+    let mut disks = json!([{"volume": "web-disk0", "boot": true}, {"size_gib": 1}]);
+    let kind = "ninelives:vm/reconfigure@1";
+    assert_eq!(
+        outcome(&mut p, vm(10, "web", kind, 512, disks.clone())),
+        third
+    );
+    // One that she has is no more than she has.
+    disks[1] = json!({"volume": "d"});
+    assert_eq!(
+        outcome(&mut p, vm(11, "web", kind, 512, disks)),
+        Outcome::Changed
+    );
+    let mut bens = create(12, "bens", 1024, 40);
+    if let Input::Decision { by, .. } = &mut bens {
+        *by = "ben".to_owned();
+    }
+    assert!(matches!(outcome(&mut p, bens), Outcome::Placed { .. }));
+
+    // A volume is counted until it is gone.
+    p.step(vm(
+        13,
+        "web",
+        kind,
+        512,
+        json!([{"volume": "web-disk0", "boot": true}]),
+    ));
+    let gone = decision(14, "d", "ninelives:volume/delete@1", json!({}));
+    assert_eq!(outcome(&mut p, gone), Outcome::Deleting);
+    assert_eq!(p.used["ann"], used(1, 512, 2, 30));
+}
+
 /// An ISO in a CD drive (vm-images.md, "A VM names an image"): found by name
 /// or id when asked for, kept by id, written as a read-only CD after the
 /// disks; an installer boots from it, and a reconfigure takes it out.
@@ -1782,6 +1911,13 @@ fn a_named_machine_and_a_disk_of_two_copies() {
         "disks": [{"volume": "data", "boot": true}]});
     let told = ha(&p.step(decision(4, "db", "ninelives:vm/reconfigure@1", free))).unwrap();
     assert!(!told.stays && grace(&told).is_null());
+    // A spread group, by its owner, so that vm-ha keeps it apart too.
+    let spread = json!({"vcpus": 1, "memory_mib": 1024, "spread": "web",
+        "disks": [{"volume": "data", "boot": true}]});
+    let told = ha(&p.step(decision(5, "db", "ninelives:vm/reconfigure@1", spread))).unwrap();
+    assert_eq!(told.spread.as_deref(), Some("ann/web"));
+    let written = serde_json::from_slice::<serde_json::Value>(&told.write()).unwrap();
+    assert_eq!(written["spread"], "ann/web");
 }
 
 /// A volume of two copies (0022): volume-copies places it; a VM goes only
@@ -1907,6 +2043,18 @@ fn a_volume_of_two_copies_and_its_vm() {
     );
     let keys: Vec<&str> = desired(&out).iter().map(|(k, _)| *k).collect();
     assert!(keys.contains(&"storage-local.volume.v4-vars"), "{keys:?}");
+    // Which was made before, on pve-1: said to be one to make anew, or
+    // pve-9's driver would take it for a lost disk.
+    let vars = |out: &[Output]| {
+        let all = desired(out).into_iter();
+        let mut vars = all.filter(|(k, _)| k.ends_with("-vars"));
+        vars.next().unwrap().1.clone().unwrap()
+    };
+    assert_eq!(
+        vars(&out),
+        json!({"format": 1, "host": "pve-9", "owner": "db", "length": crate::VARS_BYTES,
+            "anew": true})
+    );
     assert_eq!(p.host_of("db"), Some("pve-9"));
     let out = p.step(volume("pve-9", "v4-vars", Some(crate::VARS_BYTES), "db"));
     let entry = desired(&out)[0].1.clone().unwrap();
@@ -2090,7 +2238,16 @@ fn a_machine_gone_for_good_takes_what_it_had_with_it() {
     quiet(&mut p, 300_000);
     assert_eq!(refused(outcome(&mut p, forget(5))), "not_quiet");
     quiet(&mut p, 450_000);
+    let gpu = json!({"labels": {"gpu": true}});
+    p.step(decision(0x31, "pve-2", LABELS, gpu));
     let out = p.step(forget(6));
+    // Its labels go with it: another machine of its name starts from its image's.
+    let labels = out.iter().find_map(|o| match o {
+        Output::Labels { host, labels } => Some((host.as_str(), labels.is_some())),
+        _ => None,
+    });
+    assert_eq!(labels, Some(("pve-2", false)));
+    assert!(p.labels.is_empty());
     let all = answers(&out);
     // The forget says what went, and web-2's own delete ends.
     assert_eq!(all.len(), 2, "{all:?}");
@@ -2301,4 +2458,148 @@ fn a_volume_of_two_copies_outlives_a_forgotten_machine() {
     );
     assert_eq!(of_two(&out), ["ha db gone"]);
     assert_eq!(p.volume("data").unwrap().attached, None);
+}
+
+/// vm-placement.md, "Labels an operator sets": a label set on a machine wins
+/// over its image's, `false` takes an image's away, `null` gives the image's
+/// word back, and a VM that asks for a label goes only where it is now.
+#[test]
+fn labels_an_operator_sets_win_over_the_images() {
+    let mut p = cluster();
+    let image = |p: &mut Placement, labels: &[&str]| {
+        let mut m = machine(8192);
+        m.labels = labels.iter().map(|l| (*l).to_owned()).collect();
+        p.step(Input::Machine {
+            host: "pve-1".to_owned(),
+            facts: Some(m),
+        })
+    };
+    let said = |out: &[Output]| -> Vec<(String, Option<serde_json::Value>)> {
+        out.iter()
+            .filter_map(|o| match o {
+                Output::Labels { host, labels } => Some((
+                    host.clone(),
+                    labels
+                        .as_ref()
+                        .map(|l| serde_json::from_slice(&l.write()).unwrap()),
+                )),
+                _ => None,
+            })
+            .collect()
+    };
+    // The image's labels are written when they change, and not again.
+    let out = image(&mut p, &["ssd"]);
+    let ssd = json!({"format": 1, "image": ["ssd"], "set": {}, "labels": ["ssd"]});
+    assert_eq!(said(&out), [("pve-1".to_owned(), Some(ssd))]);
+    assert_eq!(said(&image(&mut p, &["ssd"])), []);
+
+    let set = |offset, host: &str, labels: serde_json::Value| {
+        decision(offset, host, LABELS, json!({ "labels": labels }))
+    };
+    let on = |offset, name: &str, labels: &[&str]| {
+        decision(
+            offset,
+            name,
+            "ninelives:vm/create@1",
+            json!({"vcpus": 1, "memory_mib": 1024,
+                   "disks": [{"size_gib": 1, "boot": true}], "on": labels}),
+        )
+    };
+    let placed = |o: Outcome| match o {
+        Outcome::Placed { host } => host,
+        o => panic!("{o:?}"),
+    };
+    // No machine has a gpu yet.
+    let out = p.step(on(1, "a", &["gpu"]));
+    let a = answers(&out)[0];
+    assert_eq!(a.outcome, Outcome::Refused(Refusal::NoRoom));
+    assert!(
+        (a.passed.iter()).all(|(_, r)| *r == Reason::NoLabel("gpu".to_owned())),
+        "{a:?}"
+    );
+    // Set on pve-1, it goes there, though pve-2 has more room.
+    let out = p.step(set(2, "pve-1", json!({"gpu": true})));
+    let both = ["gpu", "ssd"].map(str::to_owned).into();
+    assert_eq!(answers(&out)[0].outcome, Outcome::Labelled { labels: both });
+    let gpu = json!({"format": 1, "image": ["ssd"], "set": {"gpu": true},
+                     "labels": ["gpu", "ssd"]});
+    assert_eq!(said(&out), [("pve-1".to_owned(), Some(gpu.clone()))]);
+    assert_eq!(placed(outcome(&mut p, on(3, "b", &["gpu"]))), "pve-1");
+    // A label set wins over a new word of the image's.
+    let out = image(&mut p, &["ssd", "nvme"]);
+    let nvme = json!({"format": 1, "image": ["nvme", "ssd"], "set": {"gpu": true},
+                      "labels": ["gpu", "nvme", "ssd"]});
+    assert_eq!(said(&out), [("pve-1".to_owned(), Some(nvme))]);
+    image(&mut p, &["ssd"]);
+
+    // false takes the image's ssd away; null gives it back.
+    p.step(set(4, "pve-1", json!({"ssd": false})));
+    let out = p.step(on(5, "c", &["ssd"]));
+    assert_eq!(answers(&out)[0].outcome, Outcome::Refused(Refusal::NoRoom));
+    let out = p.step(set(6, "pve-1", json!({"ssd": null})));
+    assert_eq!(said(&out), [("pve-1".to_owned(), Some(gpu))]);
+    assert_eq!(placed(outcome(&mut p, on(7, "c", &["ssd"]))), "pve-1");
+
+    // b stays where it is without its gpu, but can't grow there.
+    p.step(set(8, "pve-1", json!({"gpu": null})));
+    let grown = json!({"vcpus": 2, "memory_mib": 1024,
+        "disks": [{"volume": "b-disk0", "boot": true}], "on": ["gpu"]});
+    let out = p.step(decision(
+        9,
+        "b",
+        "ninelives:vm/reconfigure@1",
+        grown.clone(),
+    ));
+    assert!(
+        matches!(&answers(&out)[0].outcome,
+            Outcome::Refused(Refusal::NoRoomHere(Reason::NoLabel(l))) if l == "gpu"),
+        "{out:?}"
+    );
+    p.step(set(10, "pve-1", json!({"gpu": true})));
+    let out = p.step(decision(11, "b", "ninelives:vm/reconfigure@1", grown));
+    assert_eq!(answers(&out)[0].outcome, Outcome::Changed, "{out:?}");
+    // With every one taken back, nothing is kept.
+    p.step(set(12, "pve-1", json!({"gpu": null})));
+    assert!(p.labels.is_empty());
+
+    // A machine that was never heard from, and too many.
+    let refused = |o: Outcome| match o {
+        Outcome::Refused(r) => r.word(),
+        o => panic!("{o:?}"),
+    };
+    let out = p.step(set(13, "pve-9", json!({"gpu": true})));
+    assert_eq!(refused(answers(&out)[0].outcome.clone()), "no_machine");
+    assert_eq!(said(&out), []);
+    let many: serde_json::Map<String, serde_json::Value> =
+        (0..64).map(|n| (format!("l{n}"), json!(true))).collect();
+    let out = p.step(set(14, "pve-2", serde_json::Value::Object(many)));
+    assert!(matches!(answers(&out)[0].outcome, Outcome::Labelled { .. }));
+    let out = p.step(set(15, "pve-2", json!({"one-more": true})));
+    assert_eq!(refused(answers(&out)[0].outcome.clone()), "too_many_labels");
+    assert_eq!(said(&out), []);
+    // Taking one back and setting another is fine.
+    let out = p.step(set(16, "pve-2", json!({"l0": null, "one-more": false})));
+    assert!(matches!(answers(&out)[0].outcome, Outcome::Labelled { .. }));
+}
+
+/// What a `machine/labels@1` body may hold.
+#[test]
+fn a_labels_body_names_one_to_64_labels() {
+    let read = |body| action(LABELS, &body).unwrap();
+    assert!(read(json!({"labels": {"gpu": true, "ssd": false, "rack-a": null}})).is_ok());
+    let many: serde_json::Map<String, serde_json::Value> =
+        (0..65).map(|n| (format!("l{n}"), json!(true))).collect();
+    for bad in [
+        json!({"labels": {}}),
+        json!({"labels": {"GPU": true}}),
+        json!({"labels": {"a b": true}}),
+        json!({"labels": {"gpu": "yes"}}),
+        json!({"labels": ["gpu"]}),
+        json!({"labels": {"gpu": true}, "why": "new card"}),
+        json!({"gpu": true}),
+        json!({"labels": serde_json::Value::Object(many)}),
+    ] {
+        assert!(read(bad.clone()).is_err(), "{bad}");
+    }
+    assert_eq!(Of::kind(LABELS), Of::Machine);
 }

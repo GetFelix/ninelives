@@ -130,6 +130,38 @@ Two things stay as the build made them. The journal is the one of a 128 MiB
 filesystem. And on the compute image the partition doesn't grow, since the
 volumes begin right behind it.
 
+### What a power cut costs
+
+Felix's brokers run with `FELIX_DURABLE_FSYNC_MODE = on_commit`: a write is
+answered once it is on the disk of every copy that counts, so a record that
+was answered is there after the power comes back. Felix's own default is
+`periodic`, which answers first and syncs every 250 ms. That is a fair trade
+for a stream of measurements and the wrong one here, for two reasons.
+
+**The log is the state.** A workload's effects, an address given to a VM and
+a volume's owner are records. If one is lost after its answer, the program
+does the effect again, or the address goes to a second VM.
+
+**Copies don't help when the building loses power.** Under `periodic`, a
+broker that crashed can't say which records it had answered, so it gives its
+storage a new identity. When one copy of three does that, it catches up from
+the others. When all of them do, no group forms again until an operator
+re-forms each shard, and that can drop records. A cluster on one power supply
+is the usual case for a home lab. Under `on_commit` nothing changes identity
+and the shards open as they were.
+
+The cost is one disk flush in front of each answer, which publishers on a
+shard share. On a drive with power-loss protection that is tens of
+microseconds. On a consumer SSD it is up to a few milliseconds. Those are
+estimates: the slowdown isn't measured on a real drive yet. **Decided
+2026-12-26:** sync first, and small writes are that much slower. Felix has one
+setting for a whole broker; a setting for each stream would let a tenant pick
+`periodic` for data it can lose.
+
+It has to be so from a broker's first start. A data directory that ran under
+`periodic` keeps a mark of it that Felix never removes, and goes on changing
+identity after each crash.
+
 ## Invariants
 
 - **D1.** Two builds of one commit and target write the same data
@@ -143,6 +175,8 @@ volumes begin right behind it.
   an ext4 filesystem. Growing is the kernel's.
 - **D4.** The filesystem is only ever mounted with `nosuid`, `nodev`,
   `noexec` and `prjquota`.
+- **D5.** Every broker in the production image runs with
+  `FELIX_DURABLE_FSYNC_MODE = on_commit`.
 
 ## Failure modes
 

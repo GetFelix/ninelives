@@ -198,37 +198,19 @@ impl Session {
 /// control plane had trimmed records 1 to 10,000 before this read, which the
 /// export reports.
 pub(crate) fn audit() -> (Vec<Read>, Vec<Entry>) {
+    let read = |source, wanted, oldest, first, last| Read {
+        source,
+        wanted,
+        oldest,
+        first,
+        last: Some(last),
+    };
     let reads = vec![
-        Read {
-            source: Source::ControlPlane,
-            after: 0,
-            oldest: 10_001,
-            last: 10_418,
-        },
-        Read {
-            source: Source::Intake,
-            after: 1_037,
-            oldest: 0,
-            last: 1_044,
-        },
-        Read {
-            source: Source::NodeOps,
-            after: 0,
-            oldest: 0,
-            last: 3,
-        },
-        Read {
-            source: Source::Plugins,
-            after: 0,
-            oldest: 0,
-            last: 4,
-        },
-        Read {
-            source: Source::Issuer,
-            after: 0,
-            oldest: 0,
-            last: 58,
-        },
+        read(Source::ControlPlane, 1, 10_001, 10_001, 10_418),
+        read(Source::Intake, 1_038, 0, 1_038, 1_044),
+        read(Source::NodeOps, 1, 0, 1, 3),
+        read(Source::Plugins, 1, 0, 1, 4),
+        read(Source::Issuer, 1, 0, 1, 58),
     ];
     let x = |source, seq, s, who: &str, what: &str, object: &str, outcome, detail: &str| Entry {
         source,
@@ -463,7 +445,7 @@ mod tests {
         // Every record sits inside what was read from its source.
         for e in &entries {
             let r = reads.iter().find(|r| r.source == e.source).unwrap();
-            assert!(e.seq > r.after && e.seq <= r.last, "{e:?}");
+            assert!(e.seq >= r.first && Some(e.seq) <= r.last, "{e:?}");
         }
         // Only the control plane has a gap.
         let gaps: Vec<_> = reads.iter().filter(|r| r.gap().is_some()).collect();

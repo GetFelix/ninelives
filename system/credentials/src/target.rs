@@ -30,7 +30,7 @@ pub enum Target {
 /// A service of ours that asks for credentials.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Service {
-    /// The storage service of a machine that has volumes on a box.
+    /// `nl-storage-box`, on a machine that has volumes on a storage box.
     Storage,
     /// `felixd-http`.
     Http,
@@ -44,7 +44,7 @@ impl Service {
     /// As its principal names it (0009).
     pub fn name(self) -> &'static str {
         match self {
-            Service::Storage => "storage-remote",
+            Service::Storage => "storage-box",
             Service::Http => "felixd-http",
             Service::Links => "links",
         }

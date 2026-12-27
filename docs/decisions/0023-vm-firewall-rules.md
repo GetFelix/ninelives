@@ -1,6 +1,6 @@
 # 0023: Per-VM firewall rules as data, not as packet filter writes
 
-**Status:** Proposed, 2026-12-25 ([#340](https://github.com/GetFelix/ninelives/issues/340)).
+**Status:** Accepted, 2026-12-27. Not built yet ([#340](https://github.com/GetFelix/ninelives/issues/340)).
 
 ## Context
 

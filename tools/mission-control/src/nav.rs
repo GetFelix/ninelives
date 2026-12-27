@@ -7,8 +7,18 @@ use crate::library::find::Find;
 use crate::plugins::{self, Plugin};
 use crate::view::View;
 
-/// An entry of the sidebar. The resource types that plugins declare are listed
-/// after Machines, and are not here.
+/// The page `route` opens: its address without what follows `?`, which a filter
+/// changes while the person types.
+pub(crate) fn path(route: &Route) -> String {
+    let address = route.to_string();
+    match address.split_once('?') {
+        Some((path, _)) => path.to_string(),
+        None => address,
+    }
+}
+
+/// An entry of the sidebar. The resource types that plugins declare are in
+/// groups of their own after Machines, and are not here.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Item {
     Overview,
@@ -392,7 +402,20 @@ mod tests {
                 }
             }
         }
-        assert_eq!(waiting, ["Machines", "Cluster", "Capacity", "Audit"]);
+        assert_eq!(waiting, ["Cluster", "Capacity"]);
+        assert_eq!(crate::pages::waits(&node()), None);
+    }
+
+    #[test]
+    fn a_filter_is_not_another_page() {
+        for (address, page) in [
+            ("/machines?filter=worker", "/machines"),
+            ("/library?find=alert", "/library"),
+            ("/names/plant", "/names/plant"),
+        ] {
+            let route = address.parse::<Route>().ok();
+            assert_eq!(route.as_ref().map(path).as_deref(), Some(page), "{address}");
+        }
     }
 
     #[test]
@@ -432,6 +455,15 @@ mod tests {
         assert_eq!(named("apps", &sample), None);
         // Nothing of a plugin is found where none is enabled.
         assert_eq!(named("volumes", &[]), None);
+        let volumes = Route::Resources {
+            noun: "volume".to_string(),
+        };
+        assert_eq!(named("volumes", &plugins::live()), Some(volumes));
+        let networks = Route::Resources {
+            noun: "network".to_string(),
+        };
+        assert_eq!(named("networks", &plugins::live()), Some(networks));
+        assert_eq!(named("records", &plugins::live()), None);
     }
 
     #[test]

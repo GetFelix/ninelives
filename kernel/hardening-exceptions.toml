@@ -373,6 +373,14 @@ type = "sysctl"
 arch = ["x86_64", "aarch64"]
 reason = "Owned by the network design, which sets the network sysctls."
 
+# The compute profile only.
+
+[[exception]]
+option = "CONFIG_AIO"
+arch = ["x86_64", "aarch64"]
+profiles = ["compute"]
+reason = "0021: QEMU serves a VM's disks with native AIO. Its seccomp profile is the only one that allows the calls."
+
 # aarch64 only.
 
 [[exception]]

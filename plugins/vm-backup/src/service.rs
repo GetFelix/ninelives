@@ -42,14 +42,24 @@ pub const MAX_TIMEOUT: Duration = Duration::from_secs(24 * 3600);
 /// `port` is optional (443). The secrets are files, not values, so the
 /// config itself holds nothing secret and the files can come from
 /// whichever secret source the cluster settles on.
+///
+/// With `nfs-address` and `nfs-path`, and maybe `nfs-user` and `nfs-group`
+/// (numbers, 0 when left out), the repository is on that NFS share in place
+/// of the bucket, under the same `prefix` (`crate::share`, with the feature
+/// `share`). The bucket's
+/// lines then serve only an image's fetch, and the two key files may be
+/// left out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     pub endpoint: Endpoint,
     pub prefix: String,
     pub ca: String,
-    pub access_key_file: String,
-    pub secret_key_file: String,
+    /// Without a share, both are there.
+    pub access_key_file: Option<String>,
+    pub secret_key_file: Option<String>,
     pub repository_key_file: String,
+    /// The share that holds the repository, if not the bucket.
+    pub share: Option<ShareTarget>,
 }
 
 /// Why the config, a secret or the command line was refused.
@@ -94,81 +104,158 @@ fn prefix_ok(p: &str) -> bool {
         })
 }
 
+/// The values of a config's lines, a name and a value each, in the order of
+/// `names`. `#` starts a comment.
+pub fn lines<const N: usize>(
+    text: &str,
+    names: [&str; N],
+) -> Result<[Option<String>; N], UsageError> {
+    let mut fields = [const { None }; N];
+    for (n, line) in text.lines().enumerate() {
+        let number = n.saturating_add(1);
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (name, value) = line
+            .split_once(char::is_whitespace)
+            .map(|(n, v)| (n, v.trim()))
+            .ok_or(UsageError::Config(number, "no value"))?;
+        if value.is_empty() || value.contains(char::is_whitespace) {
+            return Err(UsageError::Config(number, "one value, no spaces"));
+        }
+        let slot = names
+            .iter()
+            .position(|known| *known == name)
+            .and_then(|i| fields.get_mut(i))
+            .ok_or(UsageError::Config(number, "unknown name"))?;
+        if slot.is_some() {
+            return Err(UsageError::Config(number, "name given twice"));
+        }
+        *slot = Some(value.to_owned());
+    }
+    Ok(fields)
+}
+
+/// Where the bucket is and the prefix in it, from the lines `endpoint`,
+/// `port`, `region`, `bucket` and `prefix`.
+pub fn bucket(fields: [Option<String>; 5]) -> Result<(Endpoint, String), UsageError> {
+    let [endpoint, port, region, bucket, prefix] = fields;
+    let port = port
+        .map(|p| p.parse::<u16>())
+        .transpose()
+        .map_err(|_| UsageError::Missing("valid port"))?;
+    let endpoint = Endpoint {
+        host: endpoint.ok_or(UsageError::Missing("endpoint"))?,
+        port,
+        region: region.ok_or(UsageError::Missing("region"))?,
+        bucket: bucket.ok_or(UsageError::Missing("bucket"))?,
+    };
+    endpoint
+        .check()
+        .map_err(|_| UsageError::Missing("valid endpoint, port, region and bucket"))?;
+    let prefix = prefix.ok_or(UsageError::Missing("prefix"))?;
+    if !prefix_ok(&prefix) {
+        return Err(UsageError::Missing("valid prefix"));
+    }
+    Ok((endpoint, prefix))
+}
+
+/// Where an NFS share is that holds the repository.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareTarget {
+    pub address: std::net::IpAddr,
+    pub path: String,
+    pub user: u32,
+    pub group: u32,
+}
+
+/// The share from the lines `nfs-address`, `nfs-path`, `nfs-user` and
+/// `nfs-group`, if the config names one.
+fn share_target(
+    address: Option<String>,
+    path: Option<String>,
+    user: Option<String>,
+    group: Option<String>,
+) -> Result<Option<ShareTarget>, UsageError> {
+    let (address, path) = match (address, path) {
+        (None, None) if user.is_none() && group.is_none() => return Ok(None),
+        (Some(a), Some(p)) => (a, p),
+        _ => return Err(UsageError::Missing("both nfs-address and nfs-path")),
+    };
+    let address = address
+        .parse()
+        .map_err(|_| UsageError::Missing("valid nfs-address, an IP address"))?;
+    if !path_ok(&path) || path.len() > 1024 {
+        return Err(UsageError::Missing("absolute nfs-path"));
+    }
+    let number = |n: Option<String>, what| {
+        n.map_or(Ok(0), |n| n.parse::<u32>())
+            .map_err(|_| UsageError::Missing(what))
+    };
+    Ok(Some(ShareTarget {
+        address,
+        path,
+        user: number(user, "valid nfs-user, a number")?,
+        group: number(group, "valid nfs-group, a number")?,
+    }))
+}
+
+/// The absolute path that a config's line `name` gives.
+pub fn file(value: Option<String>, name: &'static str) -> Result<String, UsageError> {
+    value
+        .filter(|p| path_ok(p))
+        .ok_or(UsageError::Missing(name))
+}
+
 impl Config {
     pub fn parse(text: &str) -> Result<Self, UsageError> {
-        let mut fields: [Option<String>; 9] = Default::default();
-        const NAMES: [&str; 9] = [
-            "endpoint",
-            "port",
-            "region",
-            "bucket",
-            "prefix",
-            "ca",
-            "access-key-file",
-            "secret-key-file",
-            "repository-key-file",
-        ];
-        for (n, line) in text.lines().enumerate() {
-            let number = n.saturating_add(1);
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            let (name, value) = line
-                .split_once(char::is_whitespace)
-                .map(|(n, v)| (n, v.trim()))
-                .ok_or(UsageError::Config(number, "no value"))?;
-            if value.is_empty() || value.contains(char::is_whitespace) {
-                return Err(UsageError::Config(number, "one value, no spaces"));
-            }
-            let slot = NAMES
-                .iter()
-                .position(|known| *known == name)
-                .and_then(|i| fields.get_mut(i))
-                .ok_or(UsageError::Config(number, "unknown name"))?;
-            if slot.is_some() {
-                return Err(UsageError::Config(number, "name given twice"));
-            }
-            *slot = Some(value.to_owned());
-        }
         let [
             endpoint,
             port,
             region,
-            bucket,
+            at,
             prefix,
             ca,
             access,
             secret,
             repo,
-        ] = fields;
-        let port = port
-            .map(|p| p.parse::<u16>())
-            .transpose()
-            .map_err(|_| UsageError::Missing("valid port"))?;
-        let endpoint = Endpoint {
-            host: endpoint.ok_or(UsageError::Missing("endpoint"))?,
-            port,
-            region: region.ok_or(UsageError::Missing("region"))?,
-            bucket: bucket.ok_or(UsageError::Missing("bucket"))?,
-        };
-        endpoint
-            .check()
-            .map_err(|_| UsageError::Missing("valid endpoint, port, region and bucket"))?;
-        let prefix = prefix.ok_or(UsageError::Missing("prefix"))?;
-        if !prefix_ok(&prefix) {
-            return Err(UsageError::Missing("valid prefix"));
-        }
-        let file = |v: Option<String>, name: &'static str| {
-            v.filter(|p| path_ok(p)).ok_or(UsageError::Missing(name))
+            address,
+            path,
+            user,
+            group,
+        ] = lines(
+            text,
+            [
+                "endpoint",
+                "port",
+                "region",
+                "bucket",
+                "prefix",
+                "ca",
+                "access-key-file",
+                "secret-key-file",
+                "repository-key-file",
+                "nfs-address",
+                "nfs-path",
+                "nfs-user",
+                "nfs-group",
+            ],
+        )?;
+        let (endpoint, prefix) = bucket([endpoint, port, region, at, prefix])?;
+        let share = share_target(address, path, user, group)?;
+        let key_file = |value: Option<String>, name| match (&share, value) {
+            (Some(_), None) => Ok(None),
+            (_, value) => file(value, name).map(Some),
         };
         Ok(Self {
             endpoint,
             prefix,
             ca: file(ca, "absolute ca path")?,
-            access_key_file: file(access, "absolute access-key-file path")?,
-            secret_key_file: file(secret, "absolute secret-key-file path")?,
+            access_key_file: key_file(access, "absolute access-key-file path")?,
+            secret_key_file: key_file(secret, "absolute secret-key-file path")?,
             repository_key_file: file(repo, "absolute repository-key-file path")?,
+            share,
         })
     }
 
@@ -189,27 +276,26 @@ fn secret_text(bytes: &[u8]) -> Option<&str> {
         .flatten()
 }
 
-/// The repository key from its file: 64 hex digits, one trailing newline
-/// at most.
+/// The repository key from its file.
 pub fn repository_key(bytes: &[u8]) -> Result<RepoKey, UsageError> {
     let bad = UsageError::Secret("repository-key-file");
-    let text = secret_text(bytes).ok_or_else(|| bad.clone())?;
-    if text.len() != 64 {
-        return Err(bad);
+    let key = key_of(bytes).ok_or_else(|| bad.clone())?;
+    RepoKey::new(&key).map_err(|_| bad)
+}
+
+/// A key from its file: 64 hex digits, one trailing newline at most.
+pub fn key_of(bytes: &[u8]) -> Option<[u8; 32]> {
+    let text = secret_text(bytes)?;
+    // from_str_radix takes a sign too.
+    if text.len() != 64 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
     }
     let mut key = [0u8; 32];
     for (i, byte) in key.iter_mut().enumerate() {
         let at = i.saturating_mul(2);
-        let pair = text
-            .get(at..at.saturating_add(2))
-            .ok_or_else(|| bad.clone())?;
-        // from_str_radix takes a sign too.
-        if !pair.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(bad);
-        }
-        *byte = u8::from_str_radix(pair, 16).map_err(|_| bad.clone())?;
+        *byte = u8::from_str_radix(text.get(at..at.saturating_add(2))?, 16).ok()?;
     }
-    RepoKey::new(&key).map_err(|_| bad)
+    Some(key)
 }
 
 /// One step, as the command line names it. Descriptors are numbers here;
@@ -230,6 +316,14 @@ pub enum Step {
         vm: String,
         backup: String,
         disks: Vec<(String, i32)>,
+    },
+    /// One disk, by its place in the manifest, into a new volume at least
+    /// as long (`restore --into N=FD`): a volume made from a backup.
+    RestoreOne {
+        vm: String,
+        backup: String,
+        disk: usize,
+        fd: i32,
     },
     /// Whether a backup's manifest is in the bucket: the probe for a backup
     /// whose outcome is unknown (B2: the manifest goes last).
@@ -253,26 +347,41 @@ pub enum Step {
     },
 }
 
-/// A command line: the config file, the step and its time limit.
+/// Where a step finds the bucket, the repository and what it trusts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Told {
+    /// The config at this path.
+    Config(String),
+    /// Nothing is configured: an image comes from where its link says, over
+    /// TLS to the public certificate authorities and those in this file.
+    /// Every other step needs a config.
+    Link(Option<String>),
+}
+
+/// A command line: where from, the step and its time limit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Command {
-    pub config: String,
+    pub told: Told,
     pub timeout: Duration,
     pub step: Step,
 }
 
 pub const USAGE: &str = "usage: nl-backup --config PATH [--timeout SECS] STEP
+       nl-backup serve [--config PATH | --ca PATH] --socket PATH --peer UID
 steps:
   check
   back-up --vm VM --backup ID --time SECS --spec-fd FD --disk SERIAL=FD...
   restore --vm VM --backup ID --disk SERIAL=FD...
+  restore --vm VM --backup ID --into N=FD
   has --vm VM --backup ID
   list
   delete --vm VM --backup ID
   collect
   image-fetch --record-fd FD --link-fd FD --out-fd FD
 the time limit holds for back-up, restore, collect and image-fetch
-descriptors are inherited, 3 or more, each named once";
+descriptors are inherited, 3 or more, each named once
+serve with no --config does image-fetch alone, from the bucket each link names,
+and trusts the public certificate authorities and those in the file --ca";
 
 fn args_err(why: impl Into<String>) -> UsageError {
     UsageError::Args(why.into())
@@ -298,6 +407,14 @@ fn id_ok(s: &str) -> bool {
 
 impl Command {
     pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Self, UsageError> {
+        Self::parse_from(args, None)
+    }
+
+    /// [`Command::parse`], where a line with no `--config` is `without`'s.
+    pub(crate) fn parse_from<I: IntoIterator<Item = String>>(
+        args: I,
+        without: Option<Told>,
+    ) -> Result<Self, UsageError> {
         let mut config = None;
         let mut timeout = None;
         let mut step = None;
@@ -309,6 +426,7 @@ impl Command {
         let mut record_fd = None;
         let mut link_fd = None;
         let mut out_fd = None;
+        let mut into = None;
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             let mut value = |name: &str| {
@@ -359,6 +477,10 @@ impl Command {
                     once(&out_fd, "--out-fd")?;
                     out_fd = Some(value("--out-fd")?);
                 }
+                "--into" => {
+                    once(&into, "--into")?;
+                    into = Some(value("--into")?);
+                }
                 "--disk" => {
                     let v = value("--disk")?;
                     let (serial, fd) = v
@@ -378,10 +500,12 @@ impl Command {
                 }
             }
         }
-        let config = config.ok_or_else(|| args_err("no --config"))?;
-        if !path_ok(&config) {
-            return Err(args_err("--config is an absolute path"));
-        }
+        let told = match (config, without) {
+            (Some(config), _) if path_ok(&config) => Told::Config(config),
+            (Some(_), _) => return Err(args_err("--config is an absolute path")),
+            (None, Some(told)) => told,
+            (None, None) => return Err(args_err("no --config")),
+        };
         let timeout = match timeout {
             None => DEFAULT_TIMEOUT,
             Some(t) => t
@@ -416,6 +540,9 @@ impl Command {
             unused(vm.is_some(), "--vm")?;
             unused(backup.is_some(), "--backup")?;
         }
+        if step_name != "restore" {
+            unused(into.is_some(), "--into")?;
+        }
         if step_name != "image-fetch" {
             unused(record_fd.is_some(), "--record-fd")?;
             unused(link_fd.is_some(), "--link-fd")?;
@@ -433,10 +560,33 @@ impl Command {
                 vm: id(vm, "--vm")?,
                 backup: id(backup, "--backup")?,
             },
-            "restore" => Step::Restore {
-                vm: id(vm, "--vm")?,
-                backup: id(backup, "--backup")?,
-                disks: checked_disks(disks, None)?,
+            "restore" => match into {
+                None => Step::Restore {
+                    vm: id(vm, "--vm")?,
+                    backup: id(backup, "--backup")?,
+                    disks: checked_disks(disks, None)?,
+                },
+                Some(into) => {
+                    if !disks.is_empty() {
+                        return Err(args_err("restore takes --disk or --into, not both"));
+                    }
+                    let (n, fd) = into
+                        .split_once('=')
+                        .ok_or_else(|| args_err("--into is N=FD"))?;
+                    let disk = n
+                        .parse::<usize>()
+                        .ok()
+                        .filter(|n| *n < MAX_DISKS)
+                        .ok_or_else(|| {
+                            args_err(format!("--into's disk is 0 to {}", MAX_DISKS - 1))
+                        })?;
+                    Step::RestoreOne {
+                        vm: id(vm, "--vm")?,
+                        backup: id(backup, "--backup")?,
+                        disk,
+                        fd: fd_number(fd)?,
+                    }
+                }
             },
             "back-up" => {
                 let spec_fd = fd_number(&spec_fd.ok_or_else(|| args_err("no --spec-fd"))?)?;
@@ -469,8 +619,13 @@ impl Command {
             }
             other => return Err(args_err(format!("unknown step {other:?}"))),
         };
+        if matches!(told, Told::Link(_)) && !matches!(step, Step::ImageFetch { .. }) {
+            return Err(args_err(format!(
+                "{step_name}: this machine has no config of a repository"
+            )));
+        }
         Ok(Self {
-            config,
+            told,
             timeout,
             step,
         })
@@ -483,6 +638,7 @@ impl Command {
                 .chain(disks.iter().map(|(_, fd)| *fd))
                 .collect(),
             Step::Restore { disks, .. } => disks.iter().map(|(_, fd)| *fd).collect(),
+            Step::RestoreOne { fd, .. } => vec![*fd],
             Step::ImageFetch {
                 record_fd,
                 link_fd,
@@ -637,6 +793,20 @@ pub fn run<S: Store, F: std::os::fd::AsFd>(
                     .map(|d| format!("disk={} {} {}", d.serial, d.length, d.chunks.len())),
             );
             lines
+        }
+        Step::RestoreOne {
+            vm, backup, disk, ..
+        } => {
+            let (_, target) = taken
+                .disks
+                .first()
+                .ok_or_else(|| RepoError::Targets("no target".to_owned()))?;
+            let manifest = repo.restore_one(vm, backup, *disk, target, deadline)?;
+            let d = manifest.disks.get(*disk).ok_or(RepoError::NoBackup)?;
+            vec![
+                format!("time={}", manifest.time),
+                format!("disk={} {} {}", d.serial, d.length, d.chunks.len()),
+            ]
         }
         Step::Has { vm, backup } => match repo.manifest(vm, backup) {
             Ok(m) => vec!["present=yes".to_owned(), format!("time={}", m.time)],

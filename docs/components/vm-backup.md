@@ -40,8 +40,8 @@ on any compute machine, which is the path back when a machine is lost.
   overwritten ("Open questions").
 - Replicate disks or keep a VM running through a machine's loss: that is the
   two-machine disk design (0022).
-- Other targets. The interface below lets NFS or another NineLives machine
-  follow without changing the format.
+- Other targets than a bucket and an NFS share. The interface below lets
+  another NineLives machine follow without changing the format.
 
 ## Interfaces
 
@@ -114,6 +114,36 @@ Each step is a driver step under 0013: fenced, keyed, with an outcome on
 the action log. A backup's record on the log (VM, backup id, time, manifest
 key, bytes uploaded) is what retention plans over and what `fx why` shows.
 
+#### `nl-backup`'s socket
+
+`storage-local` holds the descriptors and has no way out of the machine, and
+`nl-backup` is the other way round. So neither starts the other: `nl-backup serve` reads a socket, `/run/ninelives/backup/steps`, and does a step for
+each message, at most four at a time.
+
+- The caller sends the step's command line in one datagram, with descriptors beside it: first
+  one end of a socket pair, where the answer goes, then the step's own. Those are
+  3, 4 and so on, in the order they were sent. `--config` is `nl-backup`'s own and is refused.
+- The answer is the status that the step's process would have exited with, and its output.
+- It serves one user, `storage-local`'s, by the uid that the kernel puts on each message, and drops
+  anybody else's.
+- It never listens or accepts, and its seccomp profile has neither call. It has TCP sockets, for the
+  bucket, and `listen` on one that isn't bound opens a port that Landlock doesn't see
+  ([init.md](init.md), "Service profiles").
+
+**Without a config** (`serve` with no `--config`, as the compute image runs it) it does
+`image-fetch` alone, and refuses every other step. An image comes from the bucket its link
+names, over TLS to the public certificate authorities, which are compiled in, or to the CAs in
+a file given with `--ca`. So a machine isn't told where the bucket is, and a bucket that moves
+is followed with the next link. The packet filter limits what it reaches by port and not by
+address ([firewall.md](firewall.md)), so a link is as good a word on that as a config: whoever
+could forge one gets a GET sent from the machine to a host whose certificate is good, and sees
+nothing of it, and its bytes are no image. A bucket on another port than 443, or with a
+CA of its own, isn't reached from the image yet, and neither is an NFS share.
+
+A step that ends without an answer says nothing about the step, which is then looked for in the
+bucket (`has`) or done again. A caller that goes away doesn't stop its step: that ends by its own
+`--timeout`.
+
 ### The controller
 
 `plugins/vm-backup`'s `controller` is the step, over the log's time alone
@@ -183,6 +213,41 @@ of without an outcome waits a week for it. The driver that runs the
 steps on each machine (the snapshot, the pause, `nl-backup` with its
 descriptors) and restore are not built yet.
 
+### As built: the steps on a machine
+
+Each machine's storage-local program runs the steps
+([`plugins/storage-local-driver`](../../plugins/storage-local-driver/)'s
+`backup`), beside its volumes and on the same store, since only the store
+takes a snapshot and hands out its descriptor (B6). It is a second plugin
+of the same host loop, `vm-backup`: it claims `<host>.vm-backup`, follows
+`vm-backup.host.<host>` in vm-backup's view, and holds each step's claim
+while it runs. `nl-backup` does the work over the socket it serves, so the
+program starts no process and holds none of the bucket's secrets.
+
+1. A step's status says `started`, and nothing more happens until the
+   controller writes its entry again with `go`.
+2. A backup takes a snapshot of every volume of the VM on this machine (its
+   owner is the VM), only while none of them is attached: until the pause of
+   0033 is measured and built, only a stopped VM is backed up, and a running
+   one fails with that reason. `nl-backup back-up` gets the snapshots'
+   descriptors, each disk's serial being its volume's id, a spec that lists
+   the disks and their lengths, and the go's `started_s` as the backup's
+   time. The snapshots are deleted whatever came of it. A prune runs
+   `delete` for each backup it names; a collection runs `collect`.
+3. Its status says how it ended: `backed_up`, `pruned`, `collected`, or
+   `failed` with `nl-backup`'s reason. What a step did is kept in a file per
+   step on the machine, so a restart neither runs it twice nor forgets that
+   it began. One under way when the program stopped ends `unknown`, and the
+   controller waits out its deadline: `nl-backup` may finish it unseen.
+4. Off the list, its file and any snapshot of its name go, and its claim
+   is let go of.
+
+What the machine's storage-local service needs beside its own rights: the
+claims and observed entries of plugin `vm-backup` in the driver caches, read
+of vm-backup's `desired` view in `system`, and publish on `obs.vm-backup`.
+Not built yet: the spec of the VM itself (its CPUs, memory and cards) in the
+backup, and restore.
+
 ### Retention and collection
 
 The controller plans which backups to keep with the policy's `last`,
@@ -227,6 +292,70 @@ and the spec differences from the VM as it is now. `nl-backup` checks every
 chunk's id against its bytes after decrypting and before writing; a missing
 or altered chunk stops the restore and names the chunk, and the new volumes
 are deleted.
+
+**As built: a volume from one disk of a backup.** A restore always makes a
+new volume and never writes over one (#336). It is `volume/create@1` with
+`"backup": {"vm", "id", "disk"}` in place of `image`, `disk` being the disk's
+place in the backup (plan-request-shapes.md, "Restore from a backup"), so
+placement and room are a create's. A VM comes back by restoring each of its
+disks so and making a VM that names the new volumes; restoring in place is
+a stop, a delete that keeps the volumes, and a create with the restored
+ones. On the machine the volume's entry names the backup, and
+`storage-local`:
+
+1. begins a file of the entry's length out of the store's sight
+   (`.<volume>.restore`), refused if the volume exists or there is no room;
+2. has `nl-backup restore --vm VM --backup ID --into N=FD` write the disk
+   into it, each chunk checked against its id (B3), refused when the disk is
+   longer than the volume (a longer volume reads as zeros past the disk);
+3. makes that file the volume with the create step (`CreateRestored`), which
+   flushes it and looks again at its length and the room.
+
+A restore that fails removes its file, and the volume's status says why
+(`its backup: chunk … missing or altered`, `no such backup`, …); it is tried
+again 10 minutes later, until somebody deletes the volume. A file left by a
+restore that stopped with the program goes at its next start. Not yet: the
+backup's record does not carry each disk's length, so a client sizing the
+volume reads the error or the backup's manifest.
+
+It needs `volume.create` on each new volume and `vm.backup` on the backed-up
+VM (vm-placement.md, "A volume's life").
+
+### As built: a repository on an NFS share
+
+In place of a bucket, a machine's config can name an NFS share (#586),
+for a home lab or a small company whose backups go to a NAS:
+
+```text
+nfs-address 10.0.0.5
+nfs-path /volume1/backups
+nfs-user 1109
+prefix cluster-a
+repository-key-file /var/lib/ninelives/credentials/nl-backup/repository-key
+```
+
+`nfs-user` and `nfs-group` are the numbers the box is told it is (0 when left
+out); NFS believes them, so the share should be open to the machines alone.
+The bucket's lines stay for an image's fetch; the two S3 key files may be left
+out. nl-backup speaks NFS version 3 itself, with storage-box's client (no
+mount, no kernel client, no root), and is built with the feature `share` for
+it.
+
+The format, the keys and the steps are the bucket's. A key's parts before its
+last are folders. An object is written whole under a name of its own in
+`<prefix>/tmp`, flushed with the box, and then given its key: by a hard link,
+which the box refuses if something has the key, where the bucket has a put
+with `If-None-Match`; or by a rename over it, where the bucket has a put. A
+reader never sees half an object. A first name left by a step that died is
+deleted when nl-backup opens the share a day later. A listing's times and its
+clock are the box's: the clock is a file in `tmp` that nl-backup has the box
+mark as changed now. A box that restarts during a write, or drops the
+connection, is asked again once on a new connection.
+
+Tests: the objects and a back up, restore and collection on nfs-ganesha
+(`share::tests`, in CI as root); the share holds sealed chunks only. Not yet:
+the config's lines from the cluster (who writes the machine's config), and a
+second target beside the first.
 
 ## Invariants
 
@@ -301,4 +430,5 @@ which restores from here when a volume's `hosts` leave it nowhere to start.
 - A shorter pause for a running VM: QEMU copying blocks before they are
   overwritten into the snapshot's file, and its dirty bitmaps to read only
   what changed.
-- Object lock and a second target (NFS or another NineLives machine).
+- Object lock, and a second target beside the first (a bucket and a share, or
+  another NineLives machine).

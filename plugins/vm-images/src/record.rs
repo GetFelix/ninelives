@@ -5,9 +5,9 @@
 #[cfg(test)]
 mod tests;
 
-use crate::ImageId;
-use crate::parts::Parts;
+use crate::parts::{PART, Parts};
 use crate::present::{Present, object_len};
+use crate::{Entry, ImageId};
 
 /// An image's id, length and blocks, and its object's parts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,6 +79,23 @@ pub fn unbase64(text: &str) -> Option<Vec<u8>> {
         out.extend_from_slice(bytes.get(1..keep)?);
     }
     (base64(&out) == text).then_some(out)
+}
+
+impl Entry {
+    /// What a fetch needs of it.
+    pub fn record(&self) -> Record {
+        let length = object_len(self.length, &self.present);
+        Record {
+            id: self.id,
+            length: self.length,
+            present: self.present.clone(),
+            object: Parts {
+                length,
+                part: PART,
+                parts: self.parts.clone(),
+            },
+        }
+    }
 }
 
 impl Record {

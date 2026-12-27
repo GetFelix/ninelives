@@ -91,6 +91,10 @@ struct VolumeWire {
     snapshots: Option<Vec<String>>,
     #[serde(default)]
     roll_back: Option<BackWire>,
+    #[serde(default)]
+    anew: bool,
+    #[serde(default)]
+    backup: Option<BackupSource>,
 }
 
 #[derive(Deserialize)]
@@ -105,6 +109,16 @@ struct FromWire {
 struct BackWire {
     to: String,
     number: u64,
+}
+
+/// One disk of a backup to fill a new volume from (vm-backup.md, "Restore"):
+/// the VM it is of, the backup's id, and the disk's place in the backup.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackupSource {
+    pub vm: String,
+    pub id: String,
+    pub disk: usize,
 }
 
 /// One volume, as the controller wants it.
@@ -125,6 +139,9 @@ pub struct Wanted {
     /// cloned while the copy is made, so one that isn't there is never made
     /// from this entry: an empty disk in its place would look like the real one.
     pub of_try: Option<VolumeId>,
+    /// The backup's disk to fill it from. With another source too, it is no
+    /// entry.
+    pub backup: Option<BackupSource>,
     /// The volume and its snapshot to fill it from.
     pub from: Option<(VolumeId, VolumeId)>,
     /// The snapshots it is to have. None says nothing about them, and then none
@@ -133,6 +150,9 @@ pub struct Wanted {
     /// The last roll back a person asked for: the snapshot, and its number,
     /// which is higher than that of any before.
     pub roll_back: Option<(VolumeId, u64)>,
+    /// It may be made again, empty, where one was before: the firmware
+    /// settings of a VM that starts on another machine when its own is lost.
+    pub anew: bool,
 }
 
 /// What each name starts with that the controller gives a snapshot. The driver
@@ -183,8 +203,11 @@ pub fn volume_wanted(bytes: &[u8]) -> Result<Wanted> {
     if from.is_some() && e.image.is_some() {
         bail!("a volume entry with an image and a snapshot to fill it from");
     }
+    if e.backup.is_some() && (e.image.is_some() || from.is_some() || e.of_try.is_some()) {
+        bail!("a volume entry with a backup and another source");
+    }
     let owner = e.owner.map(|vm| id("owner", vm)).transpose()?;
-    if owner.is_none() && from.is_none() {
+    if owner.is_none() && from.is_none() && e.backup.is_none() {
         bail!("a volume entry with no owner");
     }
     let snapshots = e.snapshots.map(|all| {
@@ -204,6 +227,8 @@ pub fn volume_wanted(bytes: &[u8]) -> Result<Wanted> {
         from,
         snapshots: snapshots.transpose()?,
         roll_back,
+        anew: e.anew,
+        backup: e.backup,
     })
 }
 

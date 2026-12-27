@@ -8,20 +8,23 @@ use ninelives_reader::cluster::{Look, Node, Unread, Workload as Found};
 use ninelives_reader::follow::{News, follow};
 use ninelives_reader::names::Unread as Unnamed;
 use ninelives_reader::requests::{Answer, Asked, Change};
-use ninelives_reader::status::State;
+use ninelives_reader::status::{NodeInfo, State};
 use ninelives_reader::walk::ReadError;
 
 use crate::audit::{Entry, Outcome, Source};
 use crate::connect::Form;
 use crate::data::{Lag, Stand, Workload, thousands};
-use crate::feed::{Feed, Host, Millis, Problem, Read};
+use crate::feed::{Feed, Host, Millis, Problem, Read, Report, Says};
 use crate::names::read;
+use crate::{networks, vms, volumes};
 
 /// How long a machine that stopped reporting stays listed. After that it is
 /// taken to be gone for good.
 const LOST_FOR_MS: Millis = 3_600_000;
 /// The most characters of a record's own words a page shows.
 const MOST: usize = 300;
+/// The most labels or effect kinds shown of one machine.
+const MOST_LISTED: usize = 32;
 
 /// Follows the cluster `form` names and fills `feed`, until the scope that
 /// calls this goes.
@@ -36,7 +39,7 @@ pub(crate) fn begin(form: Form, feed: Feed) {
     });
 }
 
-fn now() -> Millis {
+pub(crate) fn now() -> Millis {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     since.map_or(0, |d| {
         Millis::try_from(d.as_millis()).unwrap_or(Millis::MAX)
@@ -50,6 +53,10 @@ fn tell(feed: Feed, seen: &mut Seen, news: News, at: Millis) {
         again(feed.requests, failed(why), at);
         again(feed.names, failed(why), at);
         again(feed.vms, failed(why), at);
+        again(feed.placed, failed(why), at);
+        again(feed.runs, failed(why), at);
+        again(feed.volumes, failed(why), at);
+        again(feed.networks, failed(why), at);
     };
     match news {
         News::Cluster(Ok(Look { workloads, nodes })) => {
@@ -76,7 +83,7 @@ fn tell(feed: Feed, seen: &mut Seen, news: News, at: Millis) {
             feed.requests,
             asked
                 .map(|all| all.into_iter().map(entry).collect())
-                .map_err(|e| problem(e, "stream.read on sys.intake and wl.admission.out")),
+                .map_err(|e| problem(e, "stream.subscribe on sys.intake and wl.admission.out")),
             at,
         ),
         News::Names { own, found } => again(
@@ -87,15 +94,32 @@ fn tell(feed: Feed, seen: &mut Seen, news: News, at: Millis) {
             at,
         ),
         // The one kind there is: VMs.
-        News::Resources(_, listed) => again(
-            feed.vms,
-            listed
-                .map(|listed| read::vms(&listed))
-                .map_err(|e| problem(e, "cache.read on views and observed")),
+        News::Resources(_, listed) => {
+            let listed = listed.map_err(|e| problem(e, vms::RUNS_GRANT));
+            again(
+                feed.vms,
+                listed.as_ref().map(read::vms).map_err(Clone::clone),
+                at,
+            );
+            again(feed.runs, listed.map(|all| vms::read::runs(&all)), at);
+        }
+        // The records of where the VMs are, are on the same stream.
+        News::Volumes(found) => {
+            let found = found.map_err(|e| problem(e, volumes::kept::GRANT));
+            again(
+                feed.placed,
+                found.as_ref().map(vms::read::placed).map_err(Clone::clone),
+                at,
+            );
+            again(feed.volumes, found.map(|all| volumes::read::kept(&all)), at);
+        }
+        News::Networks(found) => again(
+            feed.networks,
+            found
+                .map(|found| networks::read::kept(&found))
+                .map_err(|e| problem(e, networks::kept::GRANT)),
             at,
         ),
-        // Volumes are not in the tree yet.
-        News::Volumes(_) => {}
         News::Slow => all("The cluster is slow to answer."),
         News::Lost(why) => all(&clean(&why)),
     }
@@ -128,8 +152,9 @@ fn unnamed(why: Unnamed) -> Problem {
             error: ReadError::Refused(_),
             ..
         } => Problem::Refused {
-            grant: "cache.read on workloads, and stream.read on wl.names.snap and wl.names.out"
-                .to_string(),
+            grant:
+                "cache.read on workloads, and stream.subscribe on wl.names.snap and wl.names.out"
+                    .to_string(),
         },
         why => Problem::Failed {
             why: clean(&why.to_string()),
@@ -153,7 +178,9 @@ fn said(error: &ReadError) -> String {
 /// Whether `c` moves, turns or hides the text around it.
 pub(crate) fn hides(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+        || matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}'
+            | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
 }
 
 /// Text from a record or a peer, safe to show in a line: no control
@@ -263,7 +290,7 @@ fn typed(kind: &str) -> String {
     clean(&said().unwrap_or_else(|| kind.to_string()))
 }
 
-fn entry(asked: Asked) -> Entry {
+pub(crate) fn entry(asked: Asked) -> Entry {
     let (what, object) = match asked.what {
         Some((id, Change::Run)) => ("run".to_string(), clean(&id)),
         Some((id, Change::Stop)) => ("stop".to_string(), clean(&id)),
@@ -309,6 +336,8 @@ struct Seen(BTreeMap<String, Last>);
 
 struct Last {
     at: Millis,
+    /// Its entry was read at `at`, not just a lease that names it.
+    entry: bool,
     /// It was marked to drain and held nothing, so it was let go on purpose.
     let_go: bool,
 }
@@ -324,6 +353,7 @@ impl Seen {
         for (id, node) in &nodes {
             let last = Last {
                 at,
+                entry: true,
                 let_go: node.draining && node.leases == 0,
             };
             self.0.insert(id.clone(), last);
@@ -334,24 +364,63 @@ impl Seen {
             .iter()
             .filter_map(|w| w.holder.as_ref().ok()?.as_ref())
         {
-            let unseen = Last { at, let_go: false };
+            let unseen = Last {
+                at,
+                entry: false,
+                let_go: false,
+            };
             self.0.entry(lease.owner.clone()).or_insert(unseen);
         }
         self.0.retain(|id, last| {
             nodes.contains_key(id) || (!last.let_go && at.saturating_sub(last.at) < LOST_FOR_MS)
         });
         self.0
-            .keys()
-            .map(|id| {
+            .iter()
+            .map(|(id, last)| {
                 let node = nodes.get(id);
+                let on_it = |w: &&Found| {
+                    let held = w.holder.as_ref().ok().and_then(Option::as_ref);
+                    held.is_some_and(|lease| lease.owner == *id)
+                };
                 Host {
                     id: clean(id),
                     group: "Machines".to_string(),
                     lost: node.is_none(),
                     word: node.map_or_else(|| "lost".to_string(), word),
+                    draining: node.is_some_and(|n| n.draining),
+                    holds: node
+                        .map_or_else(|| workloads.iter().filter(on_it).count(), |n| n.leases),
+                    report: match node.map(|n| &n.info) {
+                        Some(Ok(info)) => Report::Read(Box::new(says(info))),
+                        Some(Err(why)) => Report::Unreadable(clean(why)),
+                        None => Report::Gone {
+                            seen: last.entry.then_some(last.at),
+                        },
+                    },
                 }
             })
             .collect()
+    }
+}
+
+/// A machine's entry, its words cleaned.
+fn says(info: &NodeInfo) -> Says {
+    let labels = info.labels.iter().take(MOST_LISTED);
+    let serves = info.serves.iter().take(MOST_LISTED);
+    Says {
+        version: clean(&info.version),
+        max: info.max_workloads,
+        held: info.held,
+        blocked: info.blocked,
+        acked_drain: info.draining.is_some(),
+        claims: info.claims.name(),
+        labels: labels.map(|(k, v)| clean(&format!("{k}={v}"))).collect(),
+        serves: serves.map(|kind| clean(kind)).collect(),
+        abi: info.abi.as_deref().map(clean),
+        reads: info.reads,
+        cores: info.resources.cores,
+        memory_bytes: info.resources.memory_bytes,
+        boot: info.machine.as_deref().map(clean),
     }
 }
 

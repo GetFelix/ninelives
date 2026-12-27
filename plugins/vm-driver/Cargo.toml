@@ -33,7 +33,7 @@ nl-vm-console = { path = "../vm-console" }
 # The taps socket's messages, from the side that answers them.
 nl-net-bridge = { path = "../net-bridge" }
 # The pool socket's SCM_RIGHTS and its non-blocking flag, without unsafe.
-rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "net"] }
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "net", "process"] }
 # Several VMs paused side by side.
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
 serde = { version = "1.0.230", features = ["derive"] }

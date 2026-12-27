@@ -9,3 +9,26 @@ script = []
 
 [web.resource.dev]
 script = []
+
+# The desktop packages (.github/workflows/mission-control-packages.yml).
+[bundle]
+identifier = "dev.getfelix.ninelives.mission-control"
+publisher = "GetFelix"
+icon = ["../../docs/brand/mark-dark-512.png"]
+category = "DeveloperTool"
+short_description = "Where a NineLives cluster stands and what needs you"
+
+[bundle.deb]
+section = "admin"
+# What the app loads when it starts. CI installs the package where none of the
+# build's own packages are, so a missing one shows there.
+depends = ["libwebkit2gtk-4.1-0", "libgtk-3-0", "libxdo3"]
+desktop_template = "package/mission-control.desktop"
+
+[bundle.macos]
+bundle_name = "NineLives mission control"
+minimum_system_version = "13.0"
+# "-" is no identity: the signature says the app is whole, not who made it.
+# Without one, macOS calls a downloaded app damaged and never offers to open it.
+signing_identity = "-"
+hardened_runtime = false

@@ -3,8 +3,9 @@
 Status: **Design accepted, 2026-12-25**
 ([0034](../decisions/0034-credentials-are-sealed-to-the-core-machines.md)). The library
 is built in [`system/credentials/`](../../system/credentials/), and `nl-credentials`, the
-service, in [`system/credentials-service/`](../../system/credentials-service/). It is in no
-image yet, and `fx` and Mission Control can't set a credential yet.
+service, in [`system/credentials-service/`](../../system/credentials-service/). The
+production image runs it on core machines. `fx` and Mission Control can't set a credential
+yet.
 Its first user is storage on another box
 ([#586](https://github.com/GetFelix/ninelives/issues/586)). The probe behind it is
 [storage-sign-in](../experiments/storage-sign-in/README.md).
@@ -210,7 +211,7 @@ stream. It is in the tenant's Felix rules, whose store only core machines have:
 |---|---|
 | `stream.publish` on `stream:<tenant>/system.sys/ask.machine.core=<node>` | The issuer's seed for each founder ([formation.md](formation.md#the-cluster-tenant)). For one that comes later, the step that adds it to the control plane's own members |
 | the same on `ask.machine.left=<node>` | `fx node replace`, in step 4 ([replace-compromised.md](replace-compromised.md)) |
-| the same on `ask.credential.recovery=<the recovery key's public half, in hex>` | An operator |
+| the same on `ask.credential.recovery=<the recovery key's public half, in hex>` | `fx credential recovery-key`, by an operator |
 
 The role has no members, so the rules allow nothing to anyone: they are a list that
 happens to be kept as rules. The core machines are those of the first kind without those
@@ -226,8 +227,10 @@ A core machine that is on the list and not there yet counts as one that is missi
 the rule for a later one is written when it becomes a member of the control plane, which
 needs more than half of its members in the same way.
 
-**The recovery key** is made on the operator's device by `fx cluster init`. The private
-half is shown once, to be kept off the cluster. Everything is sealed to it as well. It
+**The recovery key** is made on the operator's device by `fx credential recovery-key`, right
+after the cluster is formed. The private half is shown once, to be kept off the cluster.
+Everything is sealed to it as well, within minutes what is there already. More than one
+can be made, and a lost one stays named, since a rule isn't taken away. It
 is also how the backups' key survives the cluster, which [vm-backup.md](vm-backup.md)
 asks for.
 
@@ -264,9 +267,14 @@ so anybody could seal an answer to it. The asker connects to that target and no 
 Asks and answers live for an hour. That one was given is `credential.given` on the
 plugin's output and stays: credential, version, machine, work.
 
-An ask doesn't rest on Felix's stamp of who sent it, which a broker could forge. Only
-`nl-links` can ask today: which box a volume is on and which credential a workload binds
-aren't on record yet, so those asks are refused.
+An ask doesn't rest on Felix's stamp of who sent it, which a broker could forge.
+
+**Which work there is.** For a volume on a storage box, a core machine reads the volume's
+entry in `vm-placement`'s view at the moment of the ask: the machine that sees to it, its
+box and the name of the password ([storage-box.md](storage-box.md#what-it-is-told)). The ask
+names the volume by its id. When a core machine can't read the entry, the ask goes to
+another one, and is refused after five rounds. Which credential a workload binds isn't on
+record yet, so those asks are refused.
 
 **When one core machine can't answer.** It may be a moment behind the others, or have no
 entry for its key yet. Then it hands the ask back for another one to take, and refuses
@@ -278,7 +286,8 @@ it only after five rounds. One that has no book takes no asks.
   Starting a VM needs the log and a core machine anyway. A VM that runs needs neither to
   go on.
 - **Never on a command line, in the environment or in a file on a disk.**
-- **A library does it** for our own services. For a service that reads a file, as
+- **A library does it** for our own services: `credentials` in
+  [`system/machine-felix`](../../system/machine-felix/). For a service that reads a file, as
   `felixd-http` does, a helper under that service's own user writes it to
   `/run/credentials/<service>/`, which is memory.
 
@@ -291,7 +300,7 @@ In the namespace `system`:
 | stream `plg.credentials.says` | What the core machines state to each other, signed | 7 days |
 | stream `plg.credentials.out` | For people and pages, as JSON: `credential.version` when a version's state changes, `credential.refused` for a request that a core machine didn't take, `credential.given` | For good |
 | streams `plg.credentials.ask`, `plg.credentials.answer` | The asks and the answers | 1 hour |
-| cache `credentials` | `value/<hash>`: a sealed value. `entry/<hash>/<key id>`: its data key, sealed to one key. `key/<node>`: a core machine's sealing key, signed. `state/<full name>/<version>/<node>`: the newest `credential.version`, for a list | Until it is ended everywhere |
+| cache `credentials` | `value/<hash>`: a sealed value. `entry/<hash>/<key id>`: its data key, sealed to one key. `key/<node>`: a core machine's sealing key, signed. `state/<full name>/<version>/<node>`: the newest `credential.version`, for a list, with the hash of the sealed value | Until it is ended everywhere |
 
 A version's state is, on each core machine, `waits` (not in more than half of the books
 yet), `in_use`, `another` (this machine's hash isn't the one in use), `split` (no hash can
@@ -299,8 +308,9 @@ get more than half any more), `ended` with the machines whose books don't say so
 `burnt`.
 
 Whoever sets a value puts it and its entries into the cache for a day. Once it is in a
-book, a core machine puts them there for good. Every 10 minutes each core machine looks
-for entries that are missing, and takes out what is ended in every book.
+book, a core machine puts them there for good, and seals the value to the recovery key too.
+Every 10 minutes, and when there is a new recovery key, each core machine looks for entries
+that are missing, and takes out what is ended in every book.
 
 ## The first user: a storage box
 
@@ -311,11 +321,12 @@ for entries that are missing, and takes out what is ended in every book.
   "target": "iqn.2005-10.org.freenas.ctl:vms", "user": "nl", "credential": "nas-login"}}
 ```
 
-The storage service on a machine starts one jailed QEMU storage daemon for each open
-volume, on a socket for commands. It hands over the password there as a `secret` object,
-opens the volume, and deletes the object. Tried: the password is not in the daemon's
-command line or environment. One copy stays in its memory, because the iSCSI library
-signs in again by itself when the box comes back.
+The storage service on a machine ([storage-box.md](storage-box.md)) speaks iSCSI itself and
+keeps the password in its memory only, because it signs in again by itself when the box
+comes back. The box never gets it: it sends a challenge, and the service answers with a
+hash over both. It asks for a password when a volume first needs one, and again when there
+is a newer version. So a box that comes back while the log is away still gets its sign-in,
+and `credential.given` has one line for each version and start of the service.
 
 | Kind | What it signs in with | What that opens | On the wire |
 |---|---|---|---|
@@ -332,11 +343,11 @@ there can then reach them all if it is taken over. Where that matters, add the b
 for each group of VMs, each with a user of its own that sees its own targets or pool.
 
 **Changing a password.** Sessions that are open go on, since they are signed in. Set the
-new one on the box, then here. In between, a volume that has to sign in waits. When
-sign-in fails, the service asks for the newest version and starts the volume's daemon
-again with it. The VM's QEMU waits at the socket meanwhile, as in
+new one on the box, then here. In between, a volume that has to sign in waits. The
+service hears of the newer version by itself and takes it for its next try. The VM's QEMU
+waits at the socket meanwhile, as in
 [0022](../decisions/0022-vm-disks-on-two-machines.md). If the newest fails too, the VM
-waits, and its page says that the box refuses the sign-in.
+waits, and its page says that the user or the password is wrong.
 
 ## In fx and Mission Control
 
@@ -344,9 +355,11 @@ waits, and its page says that the box refuses the sign-in.
 fx credential set nas-login --for iscsi=10.0.0.5:3260      # asks for the value, shows nothing
 fx credential ls                                           # names, targets, versions, who holds them
 fx credential rm nas-login
+fx credential recovery-key --yes                           # once, after the cluster is formed
 ```
 
-`fx` reads the value from the terminal or from standard input, never from an argument.
+`fx` reads the value from the terminal or from standard input, never from an argument
+([fx.md](fx.md#fx-credential)). Built. Mission Control's part isn't.
 In Mission Control the form for a box has the password in it, and sending it makes the
 credential first. The credential's page has its targets, its versions, which machines
 have which, and what uses it. `/credential/<name>` shows the same as a path.
@@ -437,11 +450,14 @@ For a core machine the list is every credential.
    tests. Built, but for the book that an operator signs.
 2. The certificate kind, in the issuer, the join and the renewal. Built, with the
    certificate and the token that the service reaches Felix with.
-3. `nl-credentials`. Built. Left: its place in the core image with its streams, and the
-   requests in admission (admission's typed requests).
-4. `fx credential`, with the recovery key.
-5. `nl-links` takes its keys from here, which lets backups leave a test cluster.
-6. The storage service and iSCSI (#586).
+3. `nl-credentials`. Built, and in the production image: the service `credentials` on core
+   machines, with `renew-credentials`. Left: its streams on a new cluster.
+4. `fx credential`, with the recovery key. Built. Left: the command that uses the recovery
+   key, with the book that an operator signs. Until then, whoever keeps backups off the
+   cluster has to keep the sealed value and its entry for the recovery key with them.
+5. `nl-links` takes its keys from here, which lets backups leave a test cluster. Built
+   ([vm-images.md](vm-images.md#signed-links-nl-links)).
+6. The storage service and iSCSI (#586). Built ([storage-box.md](storage-box.md)).
 
 ## Open questions
 

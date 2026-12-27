@@ -35,7 +35,13 @@ Linux host.
 [`production/`](production/) holds what only the production image runs:
 the first-boot join, `nl-join` (phase 2, `first_boot`, at its own uid
 `join`, with the config partition on fd 3, the TPM and one connection to
-the issuer's port; [join design](../docs/components/join.md), #5). The
+the issuer's port; [join design](../docs/components/join.md), #5), then
+Felix, felixd, on a core machine the credential service
+([credentials](../docs/components/credentials.md)), on a storage machine what signs links
+to the bucket ([VM images](../docs/components/vm-images.md)) and on every machine what reports
+its figures ([figures](../docs/components/figures.md)). The programs of those three,
+`nl-credentials`, `nl-links` and `nl-figures`, no other image has (`scripts/init-build.sh build --work <dir>
+--plugins nl-credentials nl-links nl-figures` leaves them beside the join's). The
 issuer image is provisioned rather than joined, and the test and
 development images join nothing, so none of them has it. The `boot` job's
 image has an all-zero config partition, which a non-cloud join refuses

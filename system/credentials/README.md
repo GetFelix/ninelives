@@ -22,7 +22,12 @@ record that isn't written back to the same bytes is refused.
 
 ```sh
 cargo test
+cargo build --no-default-features --target wasm32-unknown-unknown
 ```
+
+The second is what admission has of it, `request`, `name` and `target`: what a request
+looks like, and nothing that signs, checks or opens. The crypto library doesn't build for
+WebAssembly.
 
 Two tests are models. One has two core machines draw a value for one `make`, in every
 order of arrival, with a machine lost at any point. The other puts a storage machine

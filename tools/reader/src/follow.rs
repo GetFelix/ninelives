@@ -8,18 +8,20 @@ use std::pin::pin;
 use std::time::Duration;
 
 use futures_util::future::{join, select};
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, timeout};
 
 use crate::cluster::{self, Caches, Look, Memory, Unread};
 use crate::conn::{self, Conn};
 use crate::felix::Felix;
 use crate::names::{self, Names};
+use crate::networks::{self, Networks};
 use crate::requests::{self, Asked};
 use crate::resources::{self, Kind, Listed};
 use crate::volumes::{self, Volumes};
 use crate::walk::{Log, ReadError};
 
-/// Between two looks.
+/// Between two looks, or as long as the last one took if that was longer, so
+/// that following a large cluster takes at most half of the time.
 const EVERY: Duration = Duration::from_secs(2);
 /// Before connecting again.
 const AGAIN: Duration = Duration::from_secs(5);
@@ -48,8 +50,12 @@ pub enum News {
     /// Every resource of a kind that has computed paths.
     Resources(&'static Kind, Result<Listed, ReadError>),
     /// Every volume, folded from `vm-placement`'s records on from where the
-    /// last look stopped, as `fx ls /vol` folds them from the start.
+    /// last look stopped, as `fx ls /vol` folds them from the start; and what
+    /// the same records say of each VM.
     Volumes(Result<Volumes, ReadError>),
+    /// Every network and lease, folded on in the same way from the address
+    /// controller's records.
+    Networks(Result<Networks, ReadError>),
     /// A look is still under way, and what was last found is getting old.
     Slow,
     /// Nothing can be read, and why. It connects again.
@@ -141,6 +147,7 @@ async fn watch_cluster<L: Log + Caches>(
 ) {
     let most = answer.max(TOO_LONG);
     loop {
+        let began = Instant::now();
         let mut looking = pin!(join(
             cluster::look(log, memory),
             requests::latest(log, REQUESTS),
@@ -159,6 +166,7 @@ async fn watch_cluster<L: Log + Caches>(
             )));
             return;
         };
+        let took = began.elapsed();
         let failed = match &look {
             Err(ReadError::Failed(why)) => Some(why.clone()),
             _ => None,
@@ -174,7 +182,7 @@ async fn watch_cluster<L: Log + Caches>(
         if again {
             return;
         }
-        sleep(EVERY).await;
+        sleep(EVERY.max(took)).await;
     }
 }
 
@@ -223,8 +231,8 @@ async fn watch_names<L: Log>(
 
 /// The resources of every kind that has computed paths, each with its
 /// desired entries read in its control namespace and its observed ones in
-/// the namespace connected to, as `fx ls` reads them; and the volumes, from
-/// `vm-placement`'s records in its namespace, folded on from the last look.
+/// the namespace connected to, as `fx ls` reads them; and the volumes and the
+/// networks, from their controllers' records, folded on from the last look.
 async fn watch_kinds<L: Caches, C: Log + Caches>(
     log: &L,
     beside: &impl Fn(&str) -> C,
@@ -232,6 +240,7 @@ async fn watch_kinds<L: Caches, C: Log + Caches>(
     tell: &impl Fn(News),
 ) {
     let mut folded = Volumes::default();
+    let mut networks = Networks::default();
     loop {
         let mut again = false;
         for kind in &resources::KINDS {
@@ -248,6 +257,15 @@ async fn watch_kinds<L: Caches, C: Log + Caches>(
             Err(error) => {
                 again |= no(&error);
                 tell(News::Volumes(Err(error)));
+            }
+        }
+        let control = beside(networks::NAMESPACE);
+        let more = networks.more(&control);
+        match patient(more, || tell(News::Networks(Err(late())))).await {
+            Ok(()) => tell(News::Networks(Ok(networks.clone()))),
+            Err(error) => {
+                again |= no(&error);
+                tell(News::Networks(Err(error)));
             }
         }
         if again && renewed() {
@@ -277,8 +295,6 @@ fn late() -> ReadError {
 
 #[cfg(test)]
 mod tests {
-    use tokio::time::Instant;
-
     use super::*;
     use crate::testing::drivers;
     use crate::testing::names::{put_change, running};
@@ -312,6 +328,21 @@ mod tests {
     }
 
     #[test]
+    fn it_rests_as_long_as_a_look_took() {
+        // Four caches, a second each.
+        let log = MemLog {
+            delay: Duration::from_secs(1),
+            streams: [("sys.intake".to_owned(), Vec::new())].into(),
+            ..MemLog::default()
+        };
+        let news = heard(&log, Duration::from_secs(13), true);
+        let looks = news
+            .iter()
+            .filter(|(_, n)| matches!(n, News::Cluster(Ok(_))));
+        assert_eq!(looks.map(|(at, _)| *at).collect::<Vec<_>>(), [4, 12]);
+    }
+
+    #[test]
     fn each_look_has_the_names_and_the_resources() {
         let mut log = running();
         put_change(&mut log, 0, 0, "root:/svc/a", Some("a"));
@@ -340,33 +371,39 @@ mod tests {
     }
 
     #[test]
-    fn each_look_has_the_volumes_folded_on_from_the_last() {
+    fn each_look_has_the_volumes_and_networks_folded_on_from_the_last() {
         use felixd_core::output::{self, Addressed, OutputHeader};
-        let record = |name: &str| {
+        let record = |key: &str, payload: &[u8]| {
             let header = OutputHeader {
                 input_offset: 1,
                 index: 0,
             };
-            let key = format!("volume/{name}");
             let addressed = Addressed {
                 name: "out",
                 key: Some(key.as_bytes()),
-                payload: br#"{"format":1,"id":"v1","length":1,"owner":"ann","made":1}"#,
+                payload,
             };
             output::encode_addressed(header, 2, addressed).unwrap()
         };
+        let volume = br#"{"format":1,"id":"v1","length":1,"owner":"ann","made":1}"#;
+        let vm = br#"{"format":1,"host":"pve-1","owner":"ann","made":1}"#;
         let mut log = running();
-        log.put("wl.vm-placement.out", 0, record("pg"));
-        log.put("wl.vm-placement.out", 1, record("db-disk0"));
+        log.put("wl.vm-placement.out", 0, record("volume/pg", volume));
+        log.put("wl.vm-placement.out", 1, record("vm/db", vm));
+        log.put("wl.ipam.out", 0, record("network/lab", b"{}"));
         let news = heard(&log, Duration::from_secs(5), true);
-        let folded: Vec<(u64, usize, u64)> = news
+        let folded: Vec<_> = news
             .iter()
             .filter_map(|(at, n)| match n {
-                News::Volumes(Ok(v)) => Some((*at, v.volumes.len(), v.next)),
+                News::Volumes(Ok(v)) => Some((*at, "vol", v.volumes.len(), v.vms.len(), v.next)),
+                News::Networks(Ok(n)) => {
+                    Some((*at, "net", n.networks.len(), n.leases.len(), n.next))
+                }
                 _ => None,
             })
             .collect();
-        assert_eq!(folded, [(0, 2, 2), (2, 2, 2), (4, 2, 2)]);
+        let look = |at| [(at, "vol", 1, 1, 2), (at, "net", 1, 0, 1)];
+        assert_eq!(folded, [look(0), look(2), look(4)].concat());
     }
 
     #[test]

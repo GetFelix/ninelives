@@ -180,7 +180,7 @@ fn snap(input: u64) -> Vec<u8> {
 }
 
 #[test]
-fn a_snapshot_is_read_once_until_the_stream_moves() {
+fn records_are_read_once_until_their_stream_moves() {
     let mut log = cluster();
     log.put("wl.stats.snap", 0, snap(7));
     let memory = Memory::default();
@@ -194,14 +194,50 @@ fn a_snapshot_is_read_once_until_the_stream_moves() {
         assert!(behind(log).is_some());
         log.reads.get() - before
     };
-    let first = cost(&log);
-    assert_eq!(cost(&log), first - 1);
+    assert_eq!((cost(&log), cost(&log)), (2, 0));
+    log.put("wl.stats.out", 2, claim(2, None, "node-b"));
+    // The new last record, and what it is not: an output, further back.
+    assert_eq!((cost(&log), cost(&log)), (3, 0));
     // A stamp is no snapshot, and the one before it still counts.
     log.put("wl.stats.snap", 1, snapshot::encode_stamp(1, 7, 1));
     assert_eq!(behind(&log), range(0, 1));
     // It took input 8 and wrote nothing, which only the snapshot shows.
     log.put("wl.stats.snap", 2, snap(8));
     assert_eq!(behind(&log), range(0, 0));
+}
+
+/// The size mission control is made for, over a link with a 20 ms round trip.
+#[test]
+fn five_thousand_workloads_are_read_in_seconds() {
+    let mut log = MemLog {
+        answer: Duration::from_millis(20),
+        ..MemLog::default()
+    };
+    log.put("sensors.temp", 0, b"21.5".to_vec());
+    for n in 0..5_000 {
+        let id = format!("w{n}");
+        log.cache.insert(id.clone(), spec(&id, &["sensors.temp"]));
+        log.put(&format!("wl.{id}.out"), 0, output(1, 0, b"warm"));
+        log.put(&format!("wl.{id}.snap"), 0, snap(0));
+        held(&mut log, &id, &format!("node-{}", n % 500), 1);
+    }
+    for n in 0..500 {
+        let node = br#"{"version":"0.2.0-preview.5","max_workloads":64,"held":10}"#;
+        cached(&mut log, "nodes", &format!("node-{n}"), node.to_vec());
+    }
+    let memory = Memory::default();
+    let takes = || {
+        run(async {
+            let began = tokio::time::Instant::now();
+            let found = look(&log, &memory).await.unwrap();
+            assert_eq!(found.workloads.len(), 5_000);
+            assert!(found.workloads.iter().all(|w| w.found.is_ok()));
+            assert!(found.nodes.unwrap().values().all(|n| n.leases == 10));
+            began.elapsed()
+        })
+    };
+    assert!(takes() < Duration::from_secs(10));
+    assert!(takes() < Duration::from_secs(6));
 }
 
 #[test]

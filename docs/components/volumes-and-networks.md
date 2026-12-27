@@ -354,11 +354,11 @@ version.
 
 ### Firewall rules
 
-Each VM's own rules are record 0023's, which is not accepted yet. Until then **the
+Each VM's own rules are record 0023's, which is accepted and not built yet. Until it is, **the
 network is the boundary**: what is on one network can talk, and what isn't can't.
 A database that only one program should reach goes on a private network with it.
 
-When 0023 is accepted, a card gets `allow`, a list such as `tcp 5432 from office`,
+Once it is, a card gets `allow`, a list such as `tcp 5432 from office`,
 in the same description and the same request.
 
 ### Storage on another box
@@ -370,12 +370,11 @@ where it is, `storage: "nas"`; without that it is on a machine, as in all of the
 Such a volume can be used from every machine that reaches the box, so `apart` never
 applies, and a VM can start again elsewhere with its disk.
 
-Nothing is mounted and no kernel driver is added. For each open volume one jailed QEMU
-storage daemon speaks NFS, iSCSI or Ceph and gives the VM's QEMU a socket, as
-storage-replicated does (0022). It may reach that one box and nothing else.
-The drivers for all three are in the Debian build of the QEMU we pin (10.0.13), in a
-package that no image carries yet. How its password reaches that daemon is in
-[credentials.md](credentials.md#the-first-user-a-storage-box).
+Nothing is mounted and no kernel driver is added. A service of ours speaks NFS and iSCSI
+and gives the VM's QEMU a socket, as storage-replicated does (0022). It is
+[storage-box.md](storage-box.md), which also says why it isn't a QEMU storage daemon, as
+planned first. Ceph would need one and comes later. How a password reaches the service is
+in [credentials.md](credentials.md#the-first-user-a-storage-box).
 
 A box can't tell an old holder from a new one as a file on our own machine can. So a VM
 is started elsewhere only when its old machine is shown to be off, which vm-ha asks for
@@ -431,9 +430,37 @@ own needs `volume.create` on that name: a volume made under a name somebody else
 about to use would be found there and booted from. Admission checks all of them in one
 request and names the first that is missing.
 
-**Quotas** are counted per owner in admission: number of volumes, GiB of volumes,
-number of networks, beside the VMs and memory it plans already. They are off
-until an operator sets one.
+### Quotas
+
+A quota limits what the things of one person take together. There is none until an
+operator sets one, for a person or for everyone:
+
+| Type (`ninelives:…@1`) | Key | Grant | Body |
+|---|---|---|---|
+| `quota/set` | A person's principal, or `everyone` | `quota.set` | Any of `vms`, `vcpus`, `memory_mib`, `volumes`, `volumes_gib` and `networks`, each a whole number, at least one |
+| `quota/delete` | the same | `quota.set` | nothing |
+
+- **`set` gives the quota whole.** What it doesn't name is not limited.
+- **A person's own quota stands in place of everyone's**, also as a whole. So one with
+  more VMs may still have as many networks as they like, unless theirs says so too.
+- **It is held against what a request adds**, with the word `over_quota` and both
+  numbers. A quota set below what somebody has stops nothing and takes nothing away.
+  They can delete, make things smaller and start what they have, and get no more.
+- **Everything there is counts**, a VM that is off too: whoever has it may start it.
+  A thing counts for whoever it belongs to, whoever asks for a change of it, and until
+  it is gone from its machine.
+- **A snapshot counts** for the length its volume had, in `volumes_gib`, and a volume of
+  two copies counts its length twice there: that is the room they are promised. A roll
+  back to a longer one is held against the quota too.
+- **A copy made for a try** counts its VMs, and its volumes once it is kept: until then
+  no room is promised to them ([copies-and-undo.md](copies-and-undo.md)).
+
+`vm-placement` counts VMs and volumes, and the address controller networks, not
+admission: only they know what there is. Admission doesn't see that a create found no
+room, or that a volume was in use and its delete refused, and would count wrong from then
+on. [`plugins/quota/`](../../plugins/quota/) is what they share, and admission reads the
+body with. Each writes what a person has as `used/<principal>` on its output `out`, and
+`vm-placement` each quota as `quota/<key>`, which `fx quota ls` shows together.
 
 ## What comes when
 
@@ -446,7 +473,7 @@ until an operator sets one.
 | Images | First | Built ([vm-images.md](vm-images.md)); they get a page beside these |
 | SSH keys | First, small | `cloud_init.ssh_keys` exists. The form remembers a person's own keys and fills them in |
 | Who may do what | First | A grant that comes later is a hole until then |
-| Quotas | First, off | Counting later would start from a wrong number |
+| [Quotas](#quotas) | First, off | Counting later would start from a wrong number |
 | Attach while a VM runs | Second | QEMU can do it, and the driver needs one more step for it. A restart does until then |
 | Volumes from a snapshot | First, with 0033 | The same call as an image's copy |
 | Volumes from a backup | Second | Needs the backup program that is being built |
@@ -455,7 +482,7 @@ until an operator sets one.
 | Two network ports as one | Second | A company's servers have two. The init can join them in phase 0, from the profile |
 | Backups to a share (NFS) | Second | A storage box is where many people want them. The service speaks NFS itself, so nothing is mounted |
 | Router VM: a way out and forwarded ports | Second | A private network at home is of little use without one |
-| Firewall rules per VM | After 0023 | Its design exists and isn't decided |
+| Firewall rules per VM | After 0023 | Its design is decided (0023) and not built |
 | DNS names for VMs (`db.office.internal`) | Later | Leases have the names. It needs a small server on each network |
 | [Storage on another box](#storage-on-another-box): iSCSI, NFS, Ceph | Third | For companies that have one |
 | Two disks in one machine as one | Third, with bare metal (#326) | Without it a dead disk takes every volume of the machine along. Joined in phase 0, so no service gets a capability |
@@ -526,8 +553,8 @@ request ─► admission ─► vm-placement ─► desired: volumes, VMs ─►
                     └─► address controller ─► networks, leases ─► net-bridge, guest-dhcp, vm-placement
 ```
 
-- **Admission** checks the form, the grants and the quotas. It doesn't know what
-  exists beyond names it has decided itself.
+- **Admission** checks the form and the grants. It doesn't know what exists beyond
+  names it has decided itself.
 - **`vm-placement`** decides everything about volumes, since a volume's machine and
   a VM's are one question. It stays the only writer of `desired` for both.
 - **The address controller** decides everything about networks and addresses.

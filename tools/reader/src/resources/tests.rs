@@ -149,12 +149,28 @@ fn listed_from_the_controllers_view_with_drivers_observed_beside() {
     assert_eq!(listed.unnamed, 2);
     let web = &listed.resources["web-1"];
     assert_eq!((web.desired.clone(), web.at), (vm_entry("on"), 4));
-    assert!(web.observed.is_some());
+    assert!(web.observed.is_some() && web.silent);
     // db-1's observed entry is in the control namespace, not read.
     assert_eq!(listed.resources["db-1"].observed, None);
     // Too large for the cache: read from the output it names.
     let big = &listed.resources["big-1"];
     assert_eq!((big.desired.clone(), big.at), (vm_entry("off"), 7));
+}
+
+#[test]
+fn a_machine_that_is_not_among_felixds_is_silent() {
+    let (control, mut drivers) = cluster();
+    let read = |drivers: &_| {
+        let one = run(one(&control, drivers, vm(), "web-1")).unwrap().unwrap();
+        let all = run(list(&control, drivers, vm())).unwrap();
+        assert_eq!(all.resources["web-1"], one);
+        // Not observed: nothing to be silent about.
+        assert!(!all.resources["db-1"].silent);
+        one.silent
+    };
+    assert!(read(&drivers));
+    put(&mut drivers, "nodes", "h1", b"{}");
+    assert!(!read(&drivers));
 }
 
 #[test]

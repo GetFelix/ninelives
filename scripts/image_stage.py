@@ -400,9 +400,10 @@ def main() -> int:
         write_file(root, path, data, INSTALL_MODE)
         origins[path] = {"type": "file", "mode": INSTALL_MODE, "sha256": hashlib.sha256(data).hexdigest(),
                          "origin": "generated", "package": "ninelives-network"}
-    # The plugins' programs the profile lists (its `programs`), from the
-    # same directory, built from their plugin crates (init-build.sh --plugins).
-    for name in ic.target_profile()["programs"]:
+    # The production variant's own programs and the plugins' the profile lists
+    # (its `programs`), from the same directory, built from their crates
+    # (init-build.sh --plugins).
+    for name in ic.variant_programs(args.variant):
         data = (args.join / name).read_bytes()
         path = f"{ic.JOIN_DIR}/{name}"
         write_file(root, path, data, INSTALL_MODE)

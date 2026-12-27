@@ -92,3 +92,28 @@ fn records() {
         "halves of two keys"
     );
 }
+
+#[test]
+fn a_recovery_key_on_paper_is_the_same_key() {
+    let key = SealingKey::generate().unwrap();
+    let paper = key.to_paper();
+    assert_eq!(paper.len(), "nl-recovery".len() + 18 * 5, "{}", *paper);
+    let same = |text: &str| SealingKey::from_paper(text).map(|k| k.public());
+    assert_eq!(same(&paper), Some(key.public()));
+    // As people copy it.
+    let spoken = paper.to_uppercase().replace('-', " ");
+    assert_eq!(same(&spoken), Some(key.public()));
+    // One digit is another, or two changed places.
+    let last = paper.len() - 1;
+    for at in "nl-recovery-".len()..=last {
+        let mut wrong = paper.as_bytes().to_vec();
+        if wrong[at] == b'-' {
+            continue;
+        }
+        wrong[at] = if wrong[at] == b'0' { b'1' } else { b'0' };
+        assert_eq!(same(str::from_utf8(&wrong).unwrap()), None, "{at}");
+    }
+    assert_eq!(same(&paper[..last]), None);
+    assert_eq!(same(""), None);
+    assert_eq!(same(&format!("nl-recovery-{}", "0".repeat(72))), None);
+}

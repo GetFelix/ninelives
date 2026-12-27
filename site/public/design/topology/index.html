@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cluster topology | NineLives design</title>
+<meta name="description" content="Where Felix and felixd run, and how a cluster comes up.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ece6d8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0b0d12" media="(prefers-color-scheme: dark)">
+<link rel="canonical" href="https://ninelives.getfelix.dev/design/topology/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="alternate" type="application/atom+xml" title="NineLives blog" href="/blog/feed.xml">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="NineLives">
+<meta property="og:title" content="Cluster topology">
+<meta property="og:description" content="Where Felix and felixd run, and how a cluster comes up.">
+<meta property="og:image" content="https://ninelives.getfelix.dev/brand/social-preview.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preload" href="/fonts/fraunces-400-800.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/hanken-grotesk-400-700.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="https://ninelives.getfelix.dev/css/site.css?h=136ab7dd293b">
+<link rel="stylesheet" href="https://ninelives.getfelix.dev/css/peek.css?h=66d077f54783">
+<script>
+(function () {
+  var d = document.documentElement;
+  d.className += " js";
+  try {
+    var t = localStorage.getItem("theme");
+    if (t === "light" || t === "dark" || t === "solarized") d.setAttribute("data-theme", t);
+  } catch (e) {}
+})();
+</script>
+<script defer src="https://ninelives.getfelix.dev/js/site.js?h=06d645a0f2f7"></script>
+<script src="/vendor/mermaid-11.4.1.min.js"></script>
+<script>
+  document.addEventListener("DOMContentLoaded", function () {
+    document.querySelectorAll("code[data-lang=mermaid]").forEach(function (c) {
+      var pre = c.parentElement;
+      pre.className = "mermaid";
+      pre.removeAttribute("data-lang");
+      pre.textContent = c.textContent;
+    });
+    var t = document.documentElement.getAttribute("data-theme");
+    var sol = t === "solarized";
+    var dark = t === "dark" || (t !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+    // Match the site: night or paper, amber edges, the body font.
+    var v = sol
+      ? { background: "#002b36", primaryColor: "#073642", primaryTextColor: "#eee8d5", primaryBorderColor: "#f0b43a", secondaryColor: "#002b36", tertiaryColor: "#002b36", lineColor: "#6fb3e0", textColor: "#eee8d5", clusterBkg: "#00222b", clusterBorder: "#3d5b63", edgeLabelBackground: "#002b36" }
+      : dark
+      ? { background: "#0c1626", primaryColor: "#111d30", primaryTextColor: "#eef3f9", primaryBorderColor: "#f5a623", secondaryColor: "#0c1626", tertiaryColor: "#0c1626", lineColor: "#8fc9ec", textColor: "#eef3f9", clusterBkg: "#0a1322", clusterBorder: "#2e3f57", edgeLabelBackground: "#0c1626" }
+      : { background: "#fbfcfd", primaryColor: "#ffffff", primaryTextColor: "#0d1728", primaryBorderColor: "#c97f0a", secondaryColor: "#f4f6f9", tertiaryColor: "#f4f6f9", lineColor: "#4f93c4", textColor: "#0d1728", clusterBkg: "#f4f6f9", clusterBorder: "#cfd8e3", edgeLabelBackground: "#fbfcfd" };
+    v.fontFamily = "Hanken Grotesk, system-ui, sans-serif";
+    v.fontSize = "15px";
+    try {
+      mermaid.initialize({ startOnLoad: false, theme: "base", themeVariables: v });
+      mermaid.run({ querySelector: "pre.mermaid" });
+    } catch (e) {}
+  });
+</script>
+
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="/" aria-label="NineLives home">
+      <img class="on-light" src="/brand/horizontal-light.svg" alt="" width="90" height="34">
+      <img class="on-dark" src="/brand/horizontal-dark.svg" alt="" width="90" height="34">
+    </a>
+    <nav class="nav" id="nav" aria-label="Main">
+      <a href="/quick-start/">Quick start</a>
+      <a href="/roadmap/">Roadmap</a>
+      <a href="/architecture/">Architecture</a>
+      <a href="/design/" aria-current="page">Design</a>
+      <a href="/blog/">Blog</a>
+      <a href="/get-involved/">Get involved</a>
+      <a class="gh" href="https://github.com/GetFelix/ninelives"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg><span>GitHub</span></a>
+    </nav>
+    <div class="tools">
+      <button class="icon theme" type="button" aria-label="Switch theme">
+        <svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+        <svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z"/></svg>
+        <svg class="sol" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor"/></svg>
+      </button>
+      <button class="icon menu" type="button" aria-expanded="false" aria-controls="nav" aria-label="Menu">
+        <svg class="open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 8h16M4 16h16"/></svg>
+        <svg class="shut" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+      <a class="peek" href="https://getfelix.dev" aria-label="Felix: the log NineLives is built on">
+      <span class="peek-box"><svg class="peek-cat" viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+        <path class="h" d="M8.5 28C8 20 9.5 12 11 4.5L21 13.5C23 13.1 25 13.1 27 13.5L37 4.5C38.5 12 40 20 39.5 28C39.5 38 32.5 45 24 45S8.5 38 8.5 28Z"/>
+        <path class="in" d="M12.6 9.2 13.5 16.4 18 13.2ZM35.4 9.2 34.5 16.4 30 13.2Z"/>
+        <ellipse class="mz" cx="24" cy="38" rx="8.5" ry="5.6"/>
+        <path class="br" d="M14.2 21.2 20.8 23M33.8 21.2 27.2 23"/>
+        <g class="peek-eye"><path class="e" d="M14.8 26.4C16.6 23.6 20.4 23.6 22.2 26.4 20.4 29.2 16.6 29.2 14.8 26.4Z"/><path class="p" d="M18.5 24.2C19.4 25.6 19.4 27.2 18.5 28.6 17.6 27.2 17.6 25.6 18.5 24.2Z"/></g>
+        <g class="peek-eye"><path class="e" d="M25.8 26.4C27.6 23.6 31.4 23.6 33.2 26.4 31.4 29.2 27.6 29.2 25.8 26.4Z"/><path class="p" d="M29.5 24.2C30.4 25.6 30.4 27.2 29.5 28.6 28.6 27.2 28.6 25.6 29.5 24.2Z"/></g>
+      </svg></span>
+      <span class="peek-tip" aria-hidden="true">Felix: the log NineLives is built on</span>
+    </a>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+<article class="article doc">
+  <header class="page-head">
+    <div class="wrap">
+      <p class="eyebrow rise"><a href="/design/">Design</a></p>
+      <h1 class="rise" style="--d:1">Cluster topology</h1>
+      <p class="meta rise" style="--d:2">Rendered from <a href="https://github.com/GetFelix/ninelives/blob/main/docs/topology.md">docs/topology.md</a> in the repository.</p>
+      <p class="meta rise" style="--d:2">On the architecture picture: <a href="https://ninelives.getfelix.dev/architecture/log/">The log</a></p>
+      <p class="meta rise" style="--d:2">On the architecture picture: <a href="https://ninelives.getfelix.dev/architecture/machine/">The machine</a></p>
+    </div>
+  </header>
+  <div class="page-body"><div class="wrap"><div class="prose prose-wide"><p>Where Felix and felixd run, and how a cluster comes up.</p>
+<h2 id="felix-runs-under-ninelives-not-on-it">Felix runs under NineLives, not on it</h2>
+<p>Everything NineLives schedules is recorded in Felix, so Felix can't be one of
+the things it schedules. The control plane and brokers are system services
+started by the image, like a kernel is to a single machine. The scheduler and
+every other workload run on top.</p>
+<h2 id="roles">Roles</h2>
+<p>A machine gets its role from its join config on first boot. The role decides
+which services the image starts.</p>
+<table><thead><tr><th>Role</th><th>Runs</th><th>How many</th></tr></thead><tbody>
+<tr><td>core</td><td>control plane, broker (internal only), felixd</td><td>3, or 5 in larger clusters</td></tr>
+<tr><td>storage</td><td>broker, felixd</td><td>at least 1 in a cluster that serves clients; as many as data and throughput need</td></tr>
+<tr><td>worker</td><td>felixd</td><td>optional; the rest</td></tr>
+<tr><td>core-dev</td><td>control plane, broker serving clients, felixd</td><td>development and test images only: 1, the whole cluster</td></tr>
+</tbody></table>
+<p>Decided: core machines are internal-only. Their brokers serve no tenant
+clients, so every client and every felixd connects to storage brokers
+(<a rel="external" href="https://github.com/GetFelix/ninelives/blob/main/docs/components/join.md#core-machines-are-internal-only">join design</a>,
+<a rel="external" href="https://github.com/GetFelix/ninelives/issues/77">#77</a>). The <code>core-dev</code> role
+exists so NineLives can be tried on one machine; production issuers and
+images refuse it.</p>
+<ul>
+<li><strong>Core machines run no user workloads unless the operator says so.</strong> That is
+the default and what we recommend for production. felixd still runs there,
+for the system programs. A cluster can allow user workloads on its core
+machines as a policy; <a rel="external" href="https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0018-workloads-on-core-machines.md">0018</a>
+has the reasons. Not built yet: today felixd on a core machine claims any
+workload.</li>
+<li><strong>The control plane stays at 3 or 5.</strong> It is a Raft group and every
+metadata write waits for a majority. Three tolerates one failure and five
+tolerates two; more members only make writes slower.</li>
+<li><strong>A cluster of only core machines serves no clients.</strong> Core brokers are
+internal-only, so clients and felixd need storage brokers; the
+fault-tolerant production size is below.</li>
+<li><strong>Brokers don't need to be everywhere.</strong> Each broker is somewhere the
+control plane can place shards. The replication factor decides how many
+copies of a shard exist, not the number of brokers.</li>
+<li>The control plane uses Felix's built-in Raft store. There is no Postgres.</li>
+</ul>
+<h2 id="cluster-sizes">Cluster sizes</h2>
+<p>Workers are optional. A production cluster that serves clients needs at
+least one storage machine, since core brokers serve none. A cluster starts
+small and adds machines when it needs capacity.</p>
+<table><thead><tr><th>Cluster</th><th>Machines</th><th>What you get</th></tr></thead><tbody>
+<tr><td>Development</td><td>1 <code>core-dev</code> machine, development or test image only</td><td>Everything works; nothing survives losing the machine</td></tr>
+<tr><td>Smallest production</td><td>1 core + 1 storage</td><td>Serves clients; survives nothing</td></tr>
+<tr><td>Fault-tolerant production</td><td>3 core + 2 storage</td><td>Survives losing any one machine, and serving survives losing a storage machine. Decided: this is also the M2 demo (<a rel="external" href="https://github.com/GetFelix/ninelives/issues/7">#7</a>), five VMs.</td></tr>
+<tr><td>Growing</td><td>fault-tolerant + workers</td><td>More compute; workloads off the log's machines</td></tr>
+<tr><td>Large</td><td>3 or 5 core + storage + workers</td><td>More log capacity and throughput</td></tr>
+</tbody></table>
+<p>Three is the floor for surviving a failure: Raft needs a majority, and with
+two machines losing either one leaves no majority.</p>
+<p>The fault-tolerant production cluster:</p>
+<pre><code data-lang="mermaid">flowchart LR
+    c1[&quot;core-1&lt;br/&gt;control plane&lt;br/&gt;internal broker&lt;br/&gt;felixd&quot;]
+    c2[&quot;core-2&lt;br/&gt;control plane&lt;br/&gt;internal broker&lt;br/&gt;felixd&quot;]
+    c3[&quot;core-3&lt;br/&gt;control plane&lt;br/&gt;internal broker&lt;br/&gt;felixd&quot;]
+    s1[&quot;storage-1&lt;br/&gt;broker&lt;br/&gt;felixd&quot;]
+    s2[&quot;storage-2&lt;br/&gt;broker&lt;br/&gt;felixd&quot;]
+    c1 &lt;--&gt;|Raft| c2
+    c2 &lt;--&gt;|Raft| c3
+    c1 &lt;--&gt;|Raft| c3
+    c1 --- s1
+    c2 --- s2
+</code></pre>
+<p>A large cluster adds storage machines and workers around the same core:</p>
+<pre><code data-lang="mermaid">flowchart TB
+    subgraph core[&quot;Core machines (3 or 5)&quot;]
+        direction LR
+        c1[&quot;core-1&lt;br/&gt;control plane&lt;br/&gt;broker&lt;br/&gt;felixd&quot;]
+        c2[&quot;core-2&lt;br/&gt;control plane&lt;br/&gt;broker&lt;br/&gt;felixd&quot;]
+        c3[&quot;core-3&lt;br/&gt;control plane&lt;br/&gt;broker&lt;br/&gt;felixd&quot;]
+    end
+    subgraph storage[&quot;Storage machines (optional)&quot;]
+        direction LR
+        s1[&quot;storage-1&lt;br/&gt;broker&lt;br/&gt;felixd&quot;]
+        s2[&quot;storage-2&lt;br/&gt;broker&lt;br/&gt;felixd&quot;]
+    end
+    subgraph workers[&quot;Workers (optional)&quot;]
+        direction LR
+        w1[&quot;worker-1&lt;br/&gt;felixd&quot;]
+        w2[&quot;worker-2&lt;br/&gt;felixd&quot;]
+    end
+    c1 &lt;--&gt;|Raft| c2
+    c2 &lt;--&gt;|Raft| c3
+    c1 &lt;--&gt;|Raft| c3
+    core --&gt;|shard assignments| storage
+    workers --&gt;|cluster-aware client| core
+    workers --&gt;|cluster-aware client| storage
+</code></pre>
+<h2 id="services-not-containers">Services, not containers</h2>
+<p>Felix ships container images for people running it on Kubernetes or Compose.
+NineLives does the job those would do, so it runs the release binaries as
+services under its own init
+(<a rel="external" href="https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0002-our-own-init.md">0002</a>):</p>
+<pre><code>init (PID 1)
+├── felix-controlplane   (core)
+├── felix-broker         (core, storage)
+└── felixd               (every machine)
+</code></pre>
+<ul>
+<li><strong>Boot doesn't depend on a container runtime or a registry.</strong> Everything
+else waits on Felix, so its start has to be the simplest step in boot.</li>
+<li><strong>The init does the isolation.</strong> Each service runs as its own user, sees a
+read-only system, writes only to its directory on the data partition, and
+has CPU and memory reserved with cgroups. The reservation is what stops a
+busy workload from slowing the log on a shared machine.</li>
+<li><strong>Felix upgrades with the image.</strong> The image pins a Felix release
+(<a rel="external" href="https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0004-components-from-pinned-releases.md">0004</a>), so upgrading
+Felix is an image upgrade, with the same rollback.</li>
+<li>Felix's data lives on the data partition, so an image upgrade never
+touches it, whatever the update mechanism turns out to be.</li>
+</ul>
+<p>Podman quadlets would also work if containers are ever wanted, at the cost of
+the runtime and registry dependency at boot.</p>
+<h2 id="shared-or-external-felix">Shared or external Felix</h2>
+<p>Two ways to place the log:</p>
+<table><thead><tr><th></th><th>Shared (default)</th><th>External</th></tr></thead><tbody>
+<tr><td>Setup</td><td>One image; Felix comes up as part of the OS</td><td>The join config names an existing Felix cluster; every machine is a worker</td></tr>
+<tr><td>Smallest cluster</td><td>1, or 3 to survive a failure</td><td>3 Felix machines plus at least 1 worker</td></tr>
+<tr><td>Risk</td><td>A workload on a core machine competes with the log, limited by the cgroup reservation</td><td>A workload can't touch the log</td></tr>
+<tr><td>Fits</td><td>Demos, small clusters, edge sites</td><td>Larger clusters, teams already running Felix</td></tr>
+</tbody></table>
+<p>The risk in the shared column applies only to a cluster that allows user
+workloads on core machines
+(<a rel="external" href="https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0018-workloads-on-core-machines.md">0018</a>). felixd connects the
+same way in both modes.</p>
+<h2 id="bringing-a-cluster-up">Bringing a cluster up</h2>
+<pre><code data-lang="mermaid">sequenceDiagram
+    participant Core as Core machines
+    participant Stor as Storage machines
+    participant All as felixd (every machine)
+    Core-&gt;&gt;Core: find peers from the seed list and form the Raft group
+    Core-&gt;&gt;Core: brokers register and load shard assignments
+    Stor-&gt;&gt;Core: brokers register and load shard assignments
+    Note over Core,Stor: a broker serves only streams it has assignments for
+    All-&gt;&gt;Core: connect with the cluster-aware client
+    All-&gt;&gt;All: claim leases and resume workloads from the log
+    Note over All: the scheduler and name service resume like any workload
+</code></pre>
+<p>A cold start of the whole cluster replays this sequence.</p>
+<h2 id="what-ninelives-doesn-t-do">What NineLives doesn't do</h2>
+<p><strong>Moving Felix itself.</strong> Adding or retiring a core machine changes Raft
+membership and moves shards. That goes through Felix's own tools, started by
+an operator. The scheduler can ask for it but not decide it, because it runs
+on the layer being changed.</p>
+<h2 id="felix-gaps-that-matter-here">Felix gaps that matter here</h2>
+<table><thead><tr><th>Felix issue</th><th>Effect on NineLives</th></tr></thead><tbody>
+<tr><td><a rel="external" href="https://github.com/GetFelix/felix/issues/1196">#1196</a>: a broker can't rejoin while the control plane is down</td><td>A machine that reboots during a core outage stays out of the cluster</td></tr>
+<tr><td><a rel="external" href="https://github.com/GetFelix/felix/issues/1009">#1009</a>, <a rel="external" href="https://github.com/GetFelix/felix/issues/1197">#1197</a>: failover waits on the control plane's lease</td><td>Losing core machines slows recovery for every workload</td></tr>
+<tr><td>Server binaries ship for <code>linux-x86_64</code> only</td><td>aarch64 images (qemu in M0, Raspberry Pi in M6) need an aarch64 broker and control plane build</td></tr>
+</tbody></table>
+</div></div></div>
+</article>
+
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="foot">
+      <div class="foot-brand">
+        <img class="on-light" src="/brand/horizontal-light.svg" alt="NineLives" width="85" height="32" loading="lazy">
+        <img class="on-dark" src="/brand/horizontal-dark.svg" alt="NineLives" width="85" height="32" loading="lazy">
+        <p>An operating system with the Felix log at its core, designed in the open. Open source under the MIT license.</p>
+      </div>
+      <div class="foot-links">
+        <div><h2>Project</h2><ul>
+          <li><a href="/quick-start/">Quick start</a></li>
+          <li><a href="/roadmap/">Roadmap</a></li>
+          <li><a href="/architecture/">Architecture</a></li>
+          <li><a href="/design/">Design</a></li>
+          <li><a href="/blog/">Blog</a></li>
+          <li><a href="/get-involved/">Get involved</a></li>
+        </ul></div>
+        <div><h2>Code</h2><ul>
+          <li><a href="https://github.com/GetFelix/ninelives">Repository</a></li>
+          <li><a href="https://github.com/GetFelix/ninelives/issues">Issues</a></li>
+          <li><a href="https://github.com/GetFelix/ninelives/discussions">Discussions</a></li>
+        </ul></div>
+        <div><h2>Related</h2><ul>
+          <li><a href="https://getfelix.dev">Felix</a></li>
+          <li><a href="https://github.com/GetFelix/felixd">felixd</a></li>
+          <li><a href="/blog/feed.xml">Blog feed</a></li>
+        </ul></div>
+      </div>
+    </div>
+    <div class="foot-base">
+      <div class="rail" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+
+      <span>Early build. Machines that boot our images join and form a cluster, and a VM made with fx runs on it and keeps its files over a restart. CI checks this in qemu. Nothing runs on real hardware yet, and there is no release. Updated 2026-12-26.</span>
+    </div>
+  </div>
+</footer>
+</body>
+</html>

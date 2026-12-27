@@ -1,0 +1,426 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NineLives: an operating system with the Felix log at its core</title>
+<meta name="description" content="A cluster that can show you why it did something, and replay it. An operating system with the Felix log at its core, designed in the open. An image boots in qemu; it runs no services yet.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ece6d8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0b0d12" media="(prefers-color-scheme: dark)">
+<link rel="canonical" href="https://ninelives.getfelix.dev/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="alternate" type="application/atom+xml" title="NineLives blog" href="/blog/feed.xml">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="NineLives">
+<meta property="og:title" content="NineLives">
+<meta property="og:description" content="A cluster that can show you why it did something, and replay it. An operating system with the Felix log at its core, designed in the open. An image boots in qemu; it runs no services yet.">
+<meta property="og:image" content="https://ninelives.getfelix.dev/brand/social-preview.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preload" href="/fonts/fraunces-400-800.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/hanken-grotesk-400-700.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="https://ninelives.getfelix.dev/css/site.css?h=136ab7dd293b">
+<link rel="stylesheet" href="https://ninelives.getfelix.dev/css/peek.css?h=66d077f54783">
+<script>
+(function () {
+  var d = document.documentElement;
+  d.className += " js";
+  try {
+    var t = localStorage.getItem("theme");
+    if (t === "light" || t === "dark" || t === "solarized") d.setAttribute("data-theme", t);
+  } catch (e) {}
+})();
+</script>
+<script defer src="https://ninelives.getfelix.dev/js/site.js?h=06d645a0f2f7"></script><script defer src="https://ninelives.getfelix.dev/js/hero-bg.js?h=6f1aed7d7b50"></script>
+<link rel="stylesheet" href="https://ninelives.getfelix.dev/css/film.css?h=bb1a5d0ef89a">
+<script defer src="https://ninelives.getfelix.dev/js/film.js?h=84465dd4435f"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="/" aria-label="NineLives home">
+      <img class="on-light" src="/brand/horizontal-light.svg" alt="" width="90" height="34">
+      <img class="on-dark" src="/brand/horizontal-dark.svg" alt="" width="90" height="34">
+    </a>
+    <nav class="nav" id="nav" aria-label="Main">
+      <a href="/quick-start/">Quick start</a>
+      <a href="/roadmap/">Roadmap</a>
+      <a href="/architecture/">Architecture</a>
+      <a href="/design/">Design</a>
+      <a href="/blog/">Blog</a>
+      <a href="/get-involved/">Get involved</a>
+      <a class="gh" href="https://github.com/GetFelix/ninelives"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg><span>GitHub</span></a>
+    </nav>
+    <div class="tools">
+      <button class="icon theme" type="button" aria-label="Switch theme">
+        <svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+        <svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z"/></svg>
+        <svg class="sol" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor"/></svg>
+      </button>
+      <button class="icon menu" type="button" aria-expanded="false" aria-controls="nav" aria-label="Menu">
+        <svg class="open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 8h16M4 16h16"/></svg>
+        <svg class="shut" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+      <a class="peek" href="https://getfelix.dev" aria-label="Felix: the log NineLives is built on">
+      <span class="peek-box"><svg class="peek-cat" viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+        <path class="h" d="M8.5 28C8 20 9.5 12 11 4.5L21 13.5C23 13.1 25 13.1 27 13.5L37 4.5C38.5 12 40 20 39.5 28C39.5 38 32.5 45 24 45S8.5 38 8.5 28Z"/>
+        <path class="in" d="M12.6 9.2 13.5 16.4 18 13.2ZM35.4 9.2 34.5 16.4 30 13.2Z"/>
+        <ellipse class="mz" cx="24" cy="38" rx="8.5" ry="5.6"/>
+        <path class="br" d="M14.2 21.2 20.8 23M33.8 21.2 27.2 23"/>
+        <g class="peek-eye"><path class="e" d="M14.8 26.4C16.6 23.6 20.4 23.6 22.2 26.4 20.4 29.2 16.6 29.2 14.8 26.4Z"/><path class="p" d="M18.5 24.2C19.4 25.6 19.4 27.2 18.5 28.6 17.6 27.2 17.6 25.6 18.5 24.2Z"/></g>
+        <g class="peek-eye"><path class="e" d="M25.8 26.4C27.6 23.6 31.4 23.6 33.2 26.4 31.4 29.2 27.6 29.2 25.8 26.4Z"/><path class="p" d="M29.5 24.2C30.4 25.6 30.4 27.2 29.5 28.6 28.6 27.2 28.6 25.6 29.5 24.2Z"/></g>
+      </svg></span>
+      <span class="peek-tip" aria-hidden="true">Felix: the log NineLives is built on</span>
+    </a>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+
+
+<section class="hero">
+  <div class="wrap">
+    <div class="hero-mark rise" style="--d:2">
+      <img class="on-light" src="/brand/mark-animated-light.svg" alt="The NineLives mark: a cat whose head and tail make a 9. The tail is nine log records." width="320" height="320">
+      <img class="on-dark" src="/brand/mark-animated-dark.svg" alt="The NineLives mark: a cat whose head and tail make a 9. The tail is nine log records." width="320" height="320">
+    </div>
+    <div class="hero-tag rise" style="--d:0">
+      <p class="eyebrow">In development, in the open</p>
+      <p class="stage"><span class="dot" aria-hidden="true"></span>Early build</p>
+    </div>
+    <h1 class="rise" style="--d:1">An operating system with <em>the Felix log</em> at its core.</h1>
+    <p class="lede rise" style="--d:2">A cluster that can show you <strong>why it did something</strong>, and replay it. Every request, decision and output is a record in one log, so when something breaks at 3 AM the answer is in the log, not in someone's memory. Today it runs in qemu: in our tests, machines form a cluster and a VM runs on it. There is no release yet.</p>
+    <div class="actions rise" style="--d:3">
+      <a class="btn primary" href="/quick-start/">Try it on your computer <span class="arrow" aria-hidden="true">&rarr;</span></a>
+      <a class="btn" href="/roadmap/">See the roadmap</a>
+      <a class="btn" href="#open-questions">Decisions</a>
+      <a class="btn" href="/design/">Read the design</a>
+    </div>
+  </div>
+  <!-- Last, so .hero .wrap:first-child keeps the hero layout. -->
+  <canvas class="hero-bg" aria-hidden="true"></canvas>
+</section>
+
+<div class="wrap"><div class="film">
+  <a class="film-link" href="https://www.youtube.com/watch?v=BtNVmb-_cxs" data-title="The NineLives film">
+    <img src="/img/film/still-1920.webp" srcset="/img/film/still-960.webp 960w, /img/film/still-1920.webp 1920w" sizes="(max-width: 1000px) 94vw, 960px" width="1920" height="1080" alt="A silver cat sits on a tall machine, looking out over a city of machines with lit windows." decoding="async">
+    <span class="film-play"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 3.2v17.6L21 12Z"/></svg><span>Watch the film <small>1:15 on YouTube</small></span></span>
+  </a>
+</div></div>
+
+<section class="section why" id="why" aria-labelledby="why-title">
+  <div class="wrap"><div class="why-body reveal">
+    <span class="eyebrow">Why NineLives</span>
+    <h2 id="why-title">Something broke at 3 AM. Which decision caused it?</h2>
+    <p>On most clusters the answer is spread across a scheduler's memory, a dead machine's disk and whatever log lines someone chose to write, from code that has been redeployed since. On NineLives it is in the log. <code>fx why</code> walks back from the bad record through the step that wrote it, the module it ran and each input upstream. Replay rebuilds the program as it was and lands on the same decision every time. What-if runs the fix over the real history and lists every decision it would change, before it ships.</p>
+    <p class="why-line">One ordered record,<br> <span>so every decision can be explained and replayed.</span></p>
+    <p>Leases, fenced output, failover, replay and what-if run today in <a href="https://github.com/GetFelix/felixd">felixd</a>, and <code>fx why</code>, <code>fx at</code> and <code>fx what-if</code> in this repository. What runs, and what is still a design, is on the <a href="/architecture/">architecture page</a>.</p>
+  </div></div>
+</section>
+
+<section class="section" id="where-it-fits">
+  <div class="wrap">
+    <div class="section-head reveal">
+      <div><span class="num">01 / Use cases</span><h2>Where it fits</h2></div>
+      <div class="body"><p>Anywhere a few machines have to keep running without a person watching, and someone later has to explain what they did.</p></div>
+    </div>
+    <ul class="goals uses">
+      <li class="card reveal" style="--d:0">
+        <span class="label">Small clusters</span>
+        <h3>A few machines you run yourself</h3>
+        <p>A homelab, a lab or a small on-prem rack. Find out why a program moved or restarted without running a platform team's worth of tooling.</p>
+      </li>
+      <li class="card reveal" style="--d:1">
+        <span class="label">Edge</span>
+        <h3>Sites with a weak uplink</h3>
+        <p>Shops, plants or clinics with a handful of servers. A lost machine's programs move within one lease TTL, and a frozen machine that wakes up writes nothing, because the new owner fenced it out.</p>
+      </li>
+      <li class="card reveal" style="--d:2">
+        <span class="label">Audit</span>
+        <h3>Teams that answer to auditors</h3>
+        <p>Who asked for what, what admission allowed and what each program did are records in order, not log lines put back together afterwards.</p>
+      </li>
+      <li class="card reveal" style="--d:3">
+        <span class="label">Change</span>
+        <h3>Changing a policy without guessing</h3>
+        <p>Run a new scheduler or admission rule over last month's real inputs and see each decision it would have changed.</p>
+      </li>
+      <li class="card reveal" style="--d:4">
+        <span class="label">Planned</span>
+        <h3>An AI agent that acts on infrastructure</h3>
+        <p>A model call becomes an effect whose answer is recorded, so an agent's actions can be reviewed, replayed without asking the model again, or refused. <a href="/design/inference-as-effect/">The design</a>.</p>
+      </li>
+    </ul>
+  </div>
+</section>
+
+<div class="wrap"><div class="divider"></div></div>
+
+<section class="section" id="meant-to-be">
+  <div class="wrap">
+    <div class="section-head reveal">
+      <div><span class="num">02 / How it works</span><h2>What it is meant to be</h2></div>
+      <div class="body">
+        <p>The design is that every change to the system will be a durable, ordered record in <a href="https://getfelix.dev">Felix</a>: what should run, where it runs, what each program received and what it produced. A program is a WebAssembly module whose only inputs are those records. It has no clock, no random numbers and no network of its own; anything from outside, from the time to a model's answer, comes back as one more recorded input. So its state is a fold over its records, any machine can rebuild it, and failover, replay and what-if are the same operation. That is where the name comes from.</p>
+        <p>A kernel on each machine would keep handling drivers, memory and local processes. NineLives is for what no single machine's kernel can do across machines.</p>
+      </div>
+    </div>
+    <ul class="goals">
+      <li class="card reveal" style="--d:0">
+        <svg class="glyph" viewBox="0 0 240 64" aria-hidden="true" preserveAspectRatio="xMinYMid meet">
+          <path class="l" d="M0 15.5h240M0 47.5h240"/>
+          <path class="r" d="M4 10h22l-4 10H0z"/><path class="r" d="M34 10h22l-4 10H30z"/><path class="r" d="M64 10h22l-4 10H60z"/><path class="f" d="M94 10h22l-4 10H90z"/>
+          <path class="p" fill="none" stroke-dasharray="3 4" d="M118 15c20 0 20 32 40 32"/>
+          <path class="r" d="M164 42h22l-4 10H160z"/><path class="a" d="M194 42h22l-4 10H190z"/>
+        </svg>
+        <span class="label">Goal</span>
+        <h3>Failover</h3>
+        <p>A dead machine's programs continue elsewhere, without lost or repeated work.</p>
+      </li>
+      <li class="card reveal" style="--d:1">
+        <svg class="glyph" viewBox="0 0 240 64" aria-hidden="true" preserveAspectRatio="xMinYMid meet">
+          <path class="r" d="M4 34h22l-4 10H0z"/><path class="r" d="M34 34h22l-4 10H30z"/><path class="r" d="M64 34h22l-4 10H60z"/><path class="r" d="M94 34h22l-4 10H90z"/><path class="a" d="M124 34h22l-4 10H120z"/><path class="f" d="M154 34h22l-4 10H150z"/><path class="f" d="M184 34h22l-4 10H180z"/><path class="f" d="M214 34h22l-4 10H210z"/>
+          <path class="p" d="M146 10v42"/><path class="a" d="M140 6h12l-6 7z"/>
+        </svg>
+        <span class="label">Goal</span>
+        <h3>Time travel</h3>
+        <p>Rebuild any program as it was at any moment, then step forward one record at a time.</p>
+      </li>
+      <li class="card reveal" style="--d:2">
+        <svg class="glyph" viewBox="0 0 240 64" aria-hidden="true" preserveAspectRatio="xMinYMid meet">
+          <path class="r" d="M4 2h22l-4 8H0z"/><path class="l" d="M36 6h150"/>
+          <path class="r" d="M4 19h22l-4 8H0z"/><path class="l" d="M36 23h110"/>
+          <path class="r" d="M4 36h22l-4 8H0z"/><path class="l" d="M36 40h170"/>
+          <path class="a" d="M4 53h22l-4 8H0z"/><path class="l" d="M36 57h90"/>
+        </svg>
+        <span class="label">Goal</span>
+        <h3>An audit trail</h3>
+        <p>Every decision the system makes is on the record, in order.</p>
+      </li>
+    </ul>
+  </div>
+</section>
+
+<div class="wrap"><div class="divider"></div></div>
+
+<section class="section" id="where-it-is">
+  <div class="wrap">
+    <div class="section-head reveal">
+      <div><span class="num">03 / Status</span><h2>Where it is</h2></div>
+      <div class="body"><p>Early build. Machines that boot our images join and form a cluster, and a VM made with fx runs on it and keeps its files over a restart. CI checks this in qemu. Nothing runs on real hardware yet, and there is no release. Each milestone ends with something CI can check.</p></div>
+    </div>
+    <ol class="track reveal">
+      <li class="done">
+        <span class="bar" aria-hidden="true"></span>
+        <span class="mid">M0</span>
+        <h3>Boots in a VM</h3>
+        <span class="pill">Done</span>
+      </li>
+      <li class="active">
+        <span class="bar" aria-hidden="true"></span>
+        <span class="mid">M1</span>
+        <h3>Joins a cluster</h3>
+        <span class="pill">In progress</span>
+      </li>
+      <li class="active">
+        <span class="bar" aria-hidden="true"></span>
+        <span class="mid">M2</span>
+        <h3>Survives losing a machine</h3>
+        <span class="pill">In progress</span>
+      </li>
+      <li class="active">
+        <span class="bar" aria-hidden="true"></span>
+        <span class="mid">M3</span>
+        <h3>Resources on the log</h3>
+        <span class="pill">In progress</span>
+      </li>
+      <li class="planned">
+        <span class="bar" aria-hidden="true"></span>
+        <span class="mid">M4</span>
+        <h3>Atomic upgrades</h3>
+        <span class="pill">Planned</span>
+      </li>
+      <li class="active">
+        <span class="bar" aria-hidden="true"></span>
+        <span class="mid">M5</span>
+        <h3>System programs on the log</h3>
+        <span class="pill">In progress</span>
+      </li>
+      <li class="planned">
+        <span class="bar" aria-hidden="true"></span>
+        <span class="mid">M6</span>
+        <h3>Real hardware and clouds</h3>
+        <span class="pill">Planned</span>
+      </li>
+      <li class="active">
+        <span class="bar" aria-hidden="true"></span>
+        <span class="mid">VMs</span>
+        <h3>VMs on three machines</h3>
+        <span class="pill">In progress</span>
+      </li>
+      <li class="active">
+        <span class="bar" aria-hidden="true"></span>
+        <span class="mid">Prod</span>
+        <h3>Production hardening</h3>
+        <span class="pill">In progress</span>
+      </li>
+    </ol>
+    <p class="track-foot"><a class="more" href="/roadmap/">What each milestone proves <span aria-hidden="true">&rarr;</span></a><span class="meta">Updated 2026-12-26</span></p>
+  </div>
+</section>
+
+<div class="wrap"><div class="divider"></div></div>
+
+<section class="section" id="open-questions">
+  <div class="wrap">
+    <div class="section-head reveal">
+      <div><span class="num">04 / Decisions</span><h2>Decided and still open</h2></div>
+      <div class="body"><p>The choices for the first three milestones are made, each with a record of what it costs and when it gets reviewed again. The ones still open have a proposal that is there to be argued with.</p></div>
+    </div>
+    <ul class="questions">
+  <li class="reveal" style="--d:0">
+    <a href="https://github.com/GetFelix/ninelives/issues/8">
+      <span class="q-mark" aria-hidden="true">?</span>
+      <b>How does a machine upgrade?</b>
+      <span class="q-prop"><em>Proposal.</em> A/B root partitions that switch on reboot and fall back on a failed boot.</span>
+      <span class="q-link">Issue #8</span>
+    </a>
+  </li>
+  <li class="reveal" style="--d:1">
+    <a href="https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0023-vm-firewall-rules.md">
+      <span class="q-mark q-done" aria-hidden="true">&check;</span>
+      <b>Who may reach a VM?</b>
+      <span class="q-prop"><em>Decided.</em> Rules for each VM as data that a small program in the kernel reads, so nothing changes the packet filter after boot.</span>
+      <span class="q-link">Decision 0023</span>
+    </a>
+  </li>
+  <li class="reveal" style="--d:2">
+    <a href="https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0001-linux-kernel.md">
+      <span class="q-mark q-done" aria-hidden="true">&check;</span>
+      <b>Linux or our own kernel?</b>
+      <span class="q-prop"><em>Decided.</em> Upstream Linux built from source with our own hardened, network-tuned config, through the five-VM milestone, then reviewed with an Asterinas experiment in hand.</span>
+      <span class="q-link">Decision 0001</span>
+    </a>
+  </li>
+  <li class="reveal" style="--d:3">
+    <a href="https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0002-our-own-init.md">
+      <span class="q-mark q-done" aria-hidden="true">&check;</span>
+      <b>Our own PID 1, or systemd?</b>
+      <span class="q-prop"><em>Decided.</em> Our own small init in Rust: it mounts, reaps, starts and restarts the role&#39;s services, and shuts down in order so a clean reboot leaves Felix nothing to repair.</span>
+      <span class="q-link">Decision 0002</span>
+    </a>
+  </li>
+  <li class="reveal" style="--d:4">
+    <a href="https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0003-mkosi-image-build.md">
+      <span class="q-mark q-done" aria-hidden="true">&check;</span>
+      <b>How are images built?</b>
+      <span class="q-prop"><em>Decided.</em> mkosi, in CI, built twice and compared. Felix and felixd come from pinned releases, checked by hash and signature.</span>
+      <span class="q-link">Decision 0003</span>
+    </a>
+  </li>
+  <li class="reveal" style="--d:5">
+    <a href="https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0006-debian-base.md">
+      <span class="q-mark q-done" aria-hidden="true">&check;</span>
+      <b>Which distribution is the root built from?</b>
+      <span class="q-prop"><em>Decided.</em> A minimal Debian 13, about a dozen packages pinned to a snapshot, under a kernel we build from upstream source.</span>
+      <span class="q-link">Decision 0006</span>
+    </a>
+  </li>
+  <li class="reveal" style="--d:6">
+    <a href="https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0008-ca-keys-and-machine-certificates.md">
+      <span class="q-mark q-done" aria-hidden="true">&check;</span>
+      <b>How does a machine prove who it is?</b>
+      <span class="q-prop"><em>Decided.</em> A single-use join token bound to a role gets a machine its first certificate. Certificates last 24 hours and renew only while the machine is a member.</span>
+      <span class="q-link">Decision 0008</span>
+    </a>
+  </li>
+  <li class="reveal" style="--d:7">
+    <a href="https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0013-actuation-contract.md">
+      <span class="q-mark q-done" aria-hidden="true">&check;</span>
+      <b>How does the log act on real things?</b>
+      <span class="q-prop"><em>Decided.</em> Every action carries a number that its target checks, so a machine that froze and lost its turn can&#39;t start a VM or change a disk a second time.</span>
+      <span class="q-link">Decision 0013</span>
+    </a>
+  </li>
+  <li class="reveal" style="--d:8">
+    <a href="https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0022-vm-disks-on-two-machines.md">
+      <span class="q-mark q-done" aria-hidden="true">&check;</span>
+      <b>Where does a VM&#39;s disk live?</b>
+      <span class="q-prop"><em>Decided.</em> In a plain file on its machine. It can have a second copy on another machine, so the VM can start there when its own is lost.</span>
+      <span class="q-link">Decision 0022</span>
+    </a>
+  </li>
+  <li class="reveal" style="--d:9">
+    <a href="https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0037-encryption-at-rest.md">
+      <span class="q-mark q-done" aria-hidden="true">&check;</span>
+      <b>Are disks encrypted?</b>
+      <span class="q-prop"><em>Decided.</em> Yes, from the first boot, with a key that only the machine&#39;s own TPM opens. It is not built, and a test on a real disk comes first.</span>
+      <span class="q-link">Decision 0037</span>
+    </a>
+  </li>
+</ul>
+
+  </div>
+</section>
+
+<div class="wrap"><div class="divider"></div></div>
+
+<section class="section" id="follow">
+  <div class="wrap">
+    <div class="section-head reveal">
+      <div><span class="num">05 / In the open</span><h2>Follow along</h2></div>
+      <div class="body"><p>The work happens in the open. Read it, argue with it, or pick up an issue.</p></div>
+    </div>
+    <ul class="links">
+      <li class="reveal" style="--d:0"><a href="https://github.com/GetFelix/ninelives"><b>Repository</b><span>The system, its docs, the plan and this site.</span></a></li>
+      <li class="reveal" style="--d:1"><a href="https://github.com/GetFelix/ninelives/issues"><b>Issues</b><span>Every milestone broken into tasks.</span></a></li>
+      <li class="reveal" style="--d:2"><a href="https://github.com/GetFelix/ninelives/discussions"><b>Discussions</b><span>Design questions and the reasoning behind each decision.</span></a></li>
+      <li class="reveal" style="--d:3"><a href="/blog/"><b>Blog</b><span>Short notes as things get decided.</span></a></li>
+    </ul>
+  </div>
+</section>
+
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="foot">
+      <div class="foot-brand">
+        <img class="on-light" src="/brand/horizontal-light.svg" alt="NineLives" width="85" height="32" loading="lazy">
+        <img class="on-dark" src="/brand/horizontal-dark.svg" alt="NineLives" width="85" height="32" loading="lazy">
+        <p>An operating system with the Felix log at its core, designed in the open. Open source under the MIT license.</p>
+      </div>
+      <div class="foot-links">
+        <div><h2>Project</h2><ul>
+          <li><a href="/quick-start/">Quick start</a></li>
+          <li><a href="/roadmap/">Roadmap</a></li>
+          <li><a href="/architecture/">Architecture</a></li>
+          <li><a href="/design/">Design</a></li>
+          <li><a href="/blog/">Blog</a></li>
+          <li><a href="/get-involved/">Get involved</a></li>
+        </ul></div>
+        <div><h2>Code</h2><ul>
+          <li><a href="https://github.com/GetFelix/ninelives">Repository</a></li>
+          <li><a href="https://github.com/GetFelix/ninelives/issues">Issues</a></li>
+          <li><a href="https://github.com/GetFelix/ninelives/discussions">Discussions</a></li>
+        </ul></div>
+        <div><h2>Related</h2><ul>
+          <li><a href="https://getfelix.dev">Felix</a></li>
+          <li><a href="https://github.com/GetFelix/felixd">felixd</a></li>
+          <li><a href="/blog/feed.xml">Blog feed</a></li>
+        </ul></div>
+      </div>
+    </div>
+    <div class="foot-base">
+      <div class="rail" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+
+      <span>Early build. Machines that boot our images join and form a cluster, and a VM made with fx runs on it and keeps its files over a restart. CI checks this in qemu. Nothing runs on real hardware yet, and there is no release. Updated 2026-12-26.</span>
+    </div>
+  </div>
+</footer>
+</body>
+</html>

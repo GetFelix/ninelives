@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Security and networking requirements | NineLives design</title>
+<meta name="description" content="The security and networking requirements every decision and change is checked against.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ece6d8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0b0d12" media="(prefers-color-scheme: dark)">
+<link rel="canonical" href="https://ninelives.getfelix.dev/design/requirements/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="alternate" type="application/atom+xml" title="NineLives blog" href="/blog/feed.xml">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="NineLives">
+<meta property="og:title" content="Security and networking requirements">
+<meta property="og:description" content="The security and networking requirements every decision and change is checked against.">
+<meta property="og:image" content="https://ninelives.getfelix.dev/brand/social-preview.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preload" href="/fonts/fraunces-400-800.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/hanken-grotesk-400-700.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="https://ninelives.getfelix.dev/css/site.css?h=136ab7dd293b">
+<link rel="stylesheet" href="https://ninelives.getfelix.dev/css/peek.css?h=66d077f54783">
+<script>
+(function () {
+  var d = document.documentElement;
+  d.className += " js";
+  try {
+    var t = localStorage.getItem("theme");
+    if (t === "light" || t === "dark" || t === "solarized") d.setAttribute("data-theme", t);
+  } catch (e) {}
+})();
+</script>
+<script defer src="https://ninelives.getfelix.dev/js/site.js?h=06d645a0f2f7"></script>
+
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="/" aria-label="NineLives home">
+      <img class="on-light" src="/brand/horizontal-light.svg" alt="" width="90" height="34">
+      <img class="on-dark" src="/brand/horizontal-dark.svg" alt="" width="90" height="34">
+    </a>
+    <nav class="nav" id="nav" aria-label="Main">
+      <a href="/quick-start/">Quick start</a>
+      <a href="/roadmap/">Roadmap</a>
+      <a href="/architecture/">Architecture</a>
+      <a href="/design/" aria-current="page">Design</a>
+      <a href="/blog/">Blog</a>
+      <a href="/get-involved/">Get involved</a>
+      <a class="gh" href="https://github.com/GetFelix/ninelives"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg><span>GitHub</span></a>
+    </nav>
+    <div class="tools">
+      <button class="icon theme" type="button" aria-label="Switch theme">
+        <svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+        <svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z"/></svg>
+        <svg class="sol" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor"/></svg>
+      </button>
+      <button class="icon menu" type="button" aria-expanded="false" aria-controls="nav" aria-label="Menu">
+        <svg class="open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 8h16M4 16h16"/></svg>
+        <svg class="shut" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+      <a class="peek" href="https://getfelix.dev" aria-label="Felix: the log NineLives is built on">
+      <span class="peek-box"><svg class="peek-cat" viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+        <path class="h" d="M8.5 28C8 20 9.5 12 11 4.5L21 13.5C23 13.1 25 13.1 27 13.5L37 4.5C38.5 12 40 20 39.5 28C39.5 38 32.5 45 24 45S8.5 38 8.5 28Z"/>
+        <path class="in" d="M12.6 9.2 13.5 16.4 18 13.2ZM35.4 9.2 34.5 16.4 30 13.2Z"/>
+        <ellipse class="mz" cx="24" cy="38" rx="8.5" ry="5.6"/>
+        <path class="br" d="M14.2 21.2 20.8 23M33.8 21.2 27.2 23"/>
+        <g class="peek-eye"><path class="e" d="M14.8 26.4C16.6 23.6 20.4 23.6 22.2 26.4 20.4 29.2 16.6 29.2 14.8 26.4Z"/><path class="p" d="M18.5 24.2C19.4 25.6 19.4 27.2 18.5 28.6 17.6 27.2 17.6 25.6 18.5 24.2Z"/></g>
+        <g class="peek-eye"><path class="e" d="M25.8 26.4C27.6 23.6 31.4 23.6 33.2 26.4 31.4 29.2 27.6 29.2 25.8 26.4Z"/><path class="p" d="M29.5 24.2C30.4 25.6 30.4 27.2 29.5 28.6 28.6 27.2 28.6 25.6 29.5 24.2Z"/></g>
+      </svg></span>
+      <span class="peek-tip" aria-hidden="true">Felix: the log NineLives is built on</span>
+    </a>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+<article class="article doc">
+  <header class="page-head">
+    <div class="wrap">
+      <p class="eyebrow rise"><a href="/design/">Design</a></p>
+      <h1 class="rise" style="--d:1">Security and networking requirements</h1>
+      <p class="meta rise" style="--d:2">Rendered from <a href="https://github.com/GetFelix/ninelives/blob/main/docs/requirements.md">docs/requirements.md</a> in the repository.</p>
+      <p class="meta rise" style="--d:2">On the architecture picture: <a href="https://ninelives.getfelix.dev/architecture/join/">How a machine joins</a></p>
+    </div>
+  </header>
+  <div class="page-body"><div class="wrap"><div class="prose prose-wide"><p>NineLives has to be very secure and fast on the network. These are the
+requirements that make those two words checkable. Every decision record,
+component design and kernel config change is measured against them, and
+each one says how it is checked and from which milestone.</p>
+<p>When a security requirement and a performance requirement conflict,
+security wins, unless a decision record accepts a measured cost and says
+why.</p>
+<p>A requirement is changed through a pull request that says why, like a
+decision record.</p>
+<h2 id="security">Security</h2>
+<p>The <a href="/design/threat-model/">threat model</a> says who the attacker is, what they
+can reach, and which requirement stops each threat. It settled the three
+questions this page left open: authenticated time (S15), encryption at rest
+(S16), and CPU microcode and mitigations (S17).</p>
+<table><thead><tr><th>#</th><th>Requirement</th><th>Checked by</th><th>From</th></tr></thead><tbody>
+<tr><td>S1</td><td><strong>Minimal surface.</strong> A production image contains only what a listed requirement or component needs, and no interactive shell, remote login, compiler or package manager. Packages Debian requires that cannot be removed are listed in the inventory with the reason. A development image may add a serial console shell and says so in its name.</td><td>The image inventory is diffed against an allowlist in CI</td><td>M0</td></tr>
+<tr><td>S2</td><td><strong>A hardened kernel with no loadable modules.</strong> The built config passes <a rel="external" href="https://github.com/a13xp0p0v/kernel-hardening-checker">kernel-hardening-checker</a>, with every option it flags either fixed or listed in <code>kernel/</code> with the reason. Unprivileged user namespaces are off, and Yama is built in with <code>kernel.yama.ptrace_scope</code> at 3. The kernel has no legacy xtables (iptables, ip6tables, arptables and ebtables, which take rules through <code>setsockopt</code> rather than netlink): <code>CONFIG_IP_NF_IPTABLES_LEGACY</code>, <code>CONFIG_IP6_NF_IPTABLES_LEGACY</code>, <code>CONFIG_BRIDGE_NF_EBTABLES_LEGACY</code> and <code>CONFIG_IP_NF_ARPTABLES_LEGACY</code> on 6.10 and later, or the non-<code>_LEGACY</code> options before that, are off, as is <code>CONFIG_NFT_COMPAT</code>, and <code>CONFIG_NETFILTER_XTABLES</code> unless an option on the image's list needs it. <code>CONFIG_IP_VS</code> is off too, since IPVS also takes rules through <code>setsockopt</code>. The kernel has no tc classifiers or actions that NineLives does not use, since tc is configured over <code>NETLINK_ROUTE</code> and can rewrite or redirect packets past the packet filter.</td><td>That tool, in CI, on every kernel build, plus a config check that fails on any legacy xtables option and on any <code>CONFIG_NET_CLS_*</code> or <code>CONFIG_NET_ACT_*</code> option not on the image's list; a qemu test reads <code>max_user_namespaces</code> for unprivileged use and <code>ptrace_scope</code></td><td>M0</td></tr>
+<tr><td>S3</td><td><strong>Read-only root.</strong> Nothing on the root changes at run time. State lives only on the data partition, which is mounted <code>noexec</code>, <code>nosuid</code> and <code>nodev</code>, so nothing written there can run.</td><td>qemu test: writes to the root fail, and a program copied to the data partition does not run</td><td>M0</td></tr>
+<tr><td>S4</td><td><strong>Every shipped binary is pinned and verified</strong>: by hash and upstream signature for components (<a rel="external" href="https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0004-components-from-pinned-releases.md">0004</a>), from a pinned snapshot for packages (<a rel="external" href="https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0006-debian-base.md">0006</a>), and from a signature-checked tarball for the kernel (<a rel="external" href="https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0007-kernel-from-upstream-source.md">0007</a>).</td><td>The image build fails closed</td><td>M0</td></tr>
+<tr><td>S5</td><td><strong>Reproducible images.</strong> The same commit builds the same bytes, including on a clean runner with a different build path and time. No cache is used for the comparison build or the release. Signatures are detached, except Secure Boot's, which is embedded in the kernel image; a signed kernel image is compared with the unsigned one by Authenticode digest. The comparison is made before signing.</td><td>CI builds twice, the second time clean, and compares</td><td>M0</td></tr>
+<tr><td>S6</td><td><strong>Each service is isolated</strong>: its own user, its own cgroup, no capabilities except those listed for it, a seccomp filter, and Landlock limits on the files it may touch. Kernel interfaces that bypass seccomp (io_uring) are compiled out or disabled unless a decision record enables them for a named service. The list: the packet filter loader holds <code>CAP_NET_ADMIN</code> in early boot only, before the drop; the DHCP applier holds <code>CAP_NET_ADMIN</code>, plus <code>CAP_NET_RAW</code> and <code>CAP_NET_BIND_SERVICE</code> only until its sockets are open, and its seccomp filter allows netlink sockets only for <code>NETLINK_ROUTE</code> and denies the xtables and IPVS <code>setsockopt</code> options (<code>IPT_SO_SET_*</code>, <code>IP6T_SO_SET_*</code>, <code>EBT_SO_SET_*</code>, <code>ARPT_SO_SET_*</code>, <code>IP_VS_SO_SET_*</code>); the DHCP parser holds none and reads from a packet socket the applier hands it, bound to one interface with a classic BPF filter that passes only DHCP, locked with <code>SO_LOCK_FILTER</code>, and the parser's seccomp filter denies <code>bind</code> and <code>setsockopt</code>; the time client holds <code>CAP_SYS_TIME</code>; the metrics scraper holds none. Each gets them as ambient capabilities from its launcher (S24). Every other service holds none, and each bounding set holds only the service's list.</td><td>The init's tests, per service: <code>/proc/&lt;pid&gt;/status</code> shows only the listed capabilities; the DHCP applier cannot open a <code>NETLINK_NETFILTER</code> socket or call <code>IPT_SO_SET_REPLACE</code>; the DHCP parser's <code>bind</code> and <code>setsockopt</code> fail, and it receives nothing but DHCP</td><td>M1</td></tr>
+<tr><td>S7</td><td><strong>Only listed ports are open</strong>: the Felix services the role runs, the join, the authenticated diagnostics interface (S11), and the loopback metrics ports, open only to the scraper's uid, each on the interfaces the role needs. The list lives in the image config. Everything else is dropped by default.</td><td>qemu test scans the machine from outside</td><td>M1</td></tr>
+<tr><td>S8</td><td><strong>Secrets stay where they belong.</strong> Credentials live on the data partition, readable only by the service that needs them. They are never written to the root, to console or service output, or in the clear to Felix streams. A value that a person gives the cluster to keep is on Felix only sealed to the core machines (<a rel="external" href="https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0034-credentials-are-sealed-to-the-core-machines.md">0034</a>).</td><td>A qemu test plants known test credentials and searches the root, captured output and the cluster's streams for them</td><td>M1</td></tr>
+<tr><td>S9</td><td><strong>Patch deadline.</strong> Once an upstream fix is available (Debian's security archive, a kernel.org stable release for the pinned series, or a Felix or felixd release), a fixed image is built within 72 hours for fixes Debian or the upstream rates critical or high, and within 7 days for others. Every stable point release of the pinned kernel series is built within 72 hours: upstream does not rate kernel fixes, so an unrated kernel release is treated as high. Issues Debian does not fix in its security archive follow its point releases.</td><td>Advisory feeds open pull requests automatically (<a rel="external" href="https://github.com/GetFelix/ninelives/issues/57">#57</a>); time from fix to built image is tracked</td><td>M1 for building; M4 for running machines, when upgrades exist</td></tr>
+<tr><td>S10</td><td><strong>Mutual TLS between machines.</strong> All traffic between machines is encrypted and authenticated with certificates from the join (S19, S20). Every Felix listener the image runs requires a client certificate where Felix can, and on the client port that certificate must be issued to the token's subject. The control-plane API takes a client CA on Felix main, after v0.7.2 (<a rel="external" href="https://github.com/GetFelix/felix/issues/2811">felix#2811</a>), so it runs mutual TLS with the subject binding once the pinned Felix has it. felixd and every other service client present their certificate wherever the listener takes one (felixd cannot yet, <a rel="external" href="https://github.com/GetFelix/felixd/issues/275">felixd#275</a>). Metrics listen on loopback only and leave the machine through a scraper over mutual TLS. Nothing else listens unauthenticated. The settings are <a href="https://ninelives.getfelix.dev/design/requirements/#s10-settings">listed below</a>.</td><td>A check of the image config fails on any Felix listener without a client CA, on a control-plane API with a client CA but without <code>FELIX_CONTROLPLANE_TLS_CLIENT_CERT_BIND_SUBJECT=true</code> (Felix starts without it and then binds nothing), on a metrics bind off loopback, and on any setting listed as never set; qemu tests: on each listener, a connection without a client certificate is refused, and on the client port, the control-plane API, token exchange and token refresh, so is one whose certificate names a different subject than its token or principal; a machine without credentials gets no data and cannot write</td><td>M1 (<a rel="external" href="https://github.com/GetFelix/ninelives/issues/16">#16</a>)</td></tr>
+<tr><td>S11</td><td><strong>A production machine can be diagnosed without a shell.</strong> Service output and init state are kept on the data partition with a size bound, and can be read through an authenticated interface. Kernel crash dumps are kept on the data partition. A crash dump holds memory, credentials included, so reading one needs a stronger credential than reading service output.</td><td>qemu test: crash a service and the kernel, read both back; the credential that reads service output cannot read the dump</td><td>M1</td></tr>
+<tr><td>S12</td><td><strong>Published images come with what is needed to check them</strong>: an SBOM in SPDX built from the inventory, a build provenance attestation, and the source for every GPL component.</td><td>The release workflow fails if any is missing</td><td>First published image</td></tr>
+<tr><td>S13</td><td><strong>Verified boot and no rollback.</strong> The firmware checks a signed kernel image, and the kernel checks the root against a dm-verity hash. An image older than the machine's minimum version cannot unseal the machine's credentials and is never installed by the updater; firmware still boots it unless its hash is revoked in <code>dbx</code> (<a rel="external" href="https://github.com/GetFelix/ninelives/blob/main/docs/components/image.md#rollback">image design</a>). The firmware's key database holds only NineLives keys, not a cloud's defaults: the Microsoft UEFI CA signs shims that boot anything their distribution signed. Signing keys are kept outside CI's reach, and how they are rotated is written down.</td><td>qemu test with secure boot on: a modified image does not boot, nor does a revoked one or a stock signed shim; with swtpm, an image below the minimum version cannot unseal credentials and the updater refuses it</td><td>M4 (<a rel="external" href="https://github.com/GetFelix/ninelives/issues/9">#9</a>)</td></tr>
+<tr><td>S14</td><td><strong>A way to report vulnerabilities</strong>, in <a rel="external" href="https://github.com/GetFelix/ninelives/blob/main/SECURITY.md">SECURITY.md</a>.</td><td>Exists</td><td>Now</td></tr>
+<tr><td>S15</td><td><strong>Authenticated time.</strong> The clock is set only from an authenticated source: NTS (RFC 8915) servers, or the hypervisor's clock where the platform provides one (its KVM clock, or its RTC where the host vouches for it). An unauthenticated source is never used.</td><td>qemu test: an unauthenticated NTP server on the test network cannot move the clock</td><td>M1 (<a rel="external" href="https://github.com/GetFelix/ninelives/issues/59">#59</a>)</td></tr>
+<tr><td>S16</td><td><strong>Encryption at rest.</strong> The data partition is encrypted over keyed checksums (<a rel="external" href="https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0037-encryption-at-rest.md">0037</a>), so a block changed offline is refused rather than parsed, except one in an area marked as recently written, which reads as an older copy of itself or as noise, with its key sealed to the machine's measured boot, so a removed disk, a cloud snapshot or a modified image reveals nothing. Until M4 the data partition is plaintext, and the threat model says so.</td><td>qemu test with swtpm: the disk read from another machine, or booted with a modified image, yields no plaintext, and a changed ciphertext block is refused</td><td>M4, with S13 (<a rel="external" href="https://github.com/GetFelix/ninelives/issues/60">#60</a>)</td></tr>
+<tr><td>S17</td><td><strong>CPU microcode and mitigations.</strong> Microcode comes from pinned Debian packages and loads before any service starts. The kernel's CPU vulnerability mitigations are never turned off by config or command line. Where they cost performance, a decision record measures the cost, and security wins (see above).</td><td>CI checks the kernel config and command line; a boot test on each cloud target fails if <code>/sys/devices/system/cpu/vulnerabilities</code> reports <code>Vulnerable</code></td><td>M1; cloud targets M6 (<a rel="external" href="https://github.com/GetFelix/ninelives/issues/61">#61</a>)</td></tr>
+<tr><td>S18</td><td><strong>Each service reaches only what its role needs.</strong> Outbound connections are limited per service user: Felix and felixd to the cluster's Felix ports, the time and DHCP clients to their servers, the metrics scraper to the collector over mutual TLS, the join to the seeds and cloud metadata. Cloud metadata is reachable only by the join. Everything else is dropped by the kernel's packet filter.</td><td>qemu test: from each service's user, a connection to an unlisted address fails</td><td>M1 (<a rel="external" href="https://github.com/GetFelix/ninelives/issues/62">#62</a>)</td></tr>
+<tr><td>S19</td><td><strong>One machine, its own credentials.</strong> Every machine has its own identity: its own Felix principal, its own certificates and tokens, none shared with another machine. Credentials expire and are renewed on the machine, so a revoked machine is cut off within one credential lifetime, and revoking it does not touch any other. Felix checks no certificate revocation, so certificate lifetime is the revocation: every certificate lives at most 24 hours and is renewed when half its life has passed, by presenting the current one to the cluster's CA. The CA checks cluster membership on every renewal and refuses a revoked principal or a machine that is no longer a member, so a stolen key cannot be renewed past the machine's revocation. Where the CA keys live (<a rel="external" href="https://github.com/GetFelix/ninelives/issues/16">#16</a>) gates all of this. A secret that an upstream requires machines to share is listed in the threat model with how it is rotated.</td><td>qemu test: revoke one machine of three; within one certificate lifetime it can no longer read or write, and the other two keep working; a certificate is renewed when half its life has passed; a revoked machine's renewal is refused</td><td>M1; the revocation test M2 (<a rel="external" href="https://github.com/GetFelix/ninelives/issues/63">#63</a>)</td></tr>
+<tr><td>S20</td><td><strong>An authenticated join.</strong> A join token is single use, expires, names one role, and is refused once used; join attempts are rate limited. The joining machine checks the core machines against a CA fingerprint in its join config before it sends the token. The join issues the machine's first certificates. Felix's bootstrap listener runs only on loopback and only while the cluster forms, and dev tokens are never on in a production image.</td><td>qemu tests: a used, expired or wrong-role token is refused; a machine shown a core machine with another CA does not send its token; bootstrap is closed once the cluster has formed</td><td>M1 (<a rel="external" href="https://github.com/GetFelix/ninelives/issues/64">#64</a>)</td></tr>
+<tr><td>S21</td><td><strong>The pipeline's own inputs are pinned.</strong> Every tool, Action and script CI runs is pinned by commit or SHA-256, and the runner image by version. Pull request workflows get a read-only token and no secrets; only the release workflow, on a protected tag, reaches publishing credentials.</td><td>A CI check fails on an unpinned download or Action or a floating runner label; a daily job fails if the <code>main</code> ruleset differs from the recorded one</td><td>Now (<a rel="external" href="https://github.com/GetFelix/ninelives/issues/65">#65</a>)</td></tr>
+<tr><td>S22</td><td><strong>Authenticated, fresh, safe updates.</strong> A machine accepts an update only if it is listed in TUF targets metadata signed offline under the machine's pinned TUF root, newer than its minimum version (S13), and described by update metadata that has not expired. Each machine reports its image version to the log, and one past the S9 deadline is reported. A production machine refuses a development image. Rollback never goes to an image whose Felix cannot read the data partition, and a cluster never updates more machines at once than it can lose.</td><td>qemu tests for each refusal; the M4 upgrade test checks staging</td><td>M4 (<a rel="external" href="https://github.com/GetFelix/ninelives/issues/8">#8</a>, <a rel="external" href="https://github.com/GetFelix/ninelives/issues/66">#66</a>)</td></tr>
+<tr><td>S23</td><td><strong>Reproducible components are rebuilt before they are pinned.</strong> For a component whose upstream publishes reproducible builds, the job that opens a bump pull request (<a rel="external" href="https://github.com/GetFelix/ninelives/issues/52">#52</a>) rebuilds it from the tagged source and fails if the bytes differ from the release, so a signed release built from other source does not ship. Built for felixd, and matches only with the release's C toolchain (<a rel="external" href="https://github.com/GetFelix/ninelives/blob/main/docs/components/image.md#how-a-bump-flows-through-review">how a bump flows</a>); <code>check_components.py</code> records which components are not rebuilt and why.</td><td>The bump job, and <code>CI ok</code> on a pull request that moves a pin</td><td>M1 (<a rel="external" href="https://github.com/GetFelix/ninelives/issues/67">#67</a>)</td></tr>
+<tr><td>S24</td><td><strong>No root after early boot.</strong> No process has uid or gid 0 once early boot ends, real, effective, saved or filesystem, PID 1 included. PID 1 keeps only <code>CAP_KILL</code> and <code>CAP_SYS_BOOT</code>; before it drops, it forks one launcher per service at that service's uid, non-dumpable. Securebits <code>NOROOT</code> and <code>NO_SETUID_FIXUP</code> are set and locked, and PID 1 also locks <code>NO_CAP_AMBIENT_RAISE</code> (launchers need to raise their service's ambient list), and every service runs with <code>no_new_privs</code>. <code>/proc/sys</code> is read-only after boot, core dumps are compiled out of the kernel (<code>COREDUMP=n</code>) so there is no <code>kernel.core_pattern</code>, and <code>kernel.yama.ptrace_scope</code> is 3. No root-owned file is writable after the drop. The packet filter is loaded before the drop, and no service may use <code>NETLINK_NETFILTER</code>. No root login or shell, and no binary in the image has a setuid bit or file capabilities.</td><td>The image build fails on a setuid bit or a <code>security.capability</code> attribute; qemu test: after boot no process but kernel threads has a 0 in the <code>Uid:</code> or <code>Gid:</code> line, or group 0 in the <code>Groups:</code> line of <code>/proc/&lt;pid&gt;/status</code>; <code>/proc/1/status</code> shows <code>CapPrm</code> of <code>CAP_KILL</code> and <code>CAP_SYS_BOOT</code> only and an empty <code>CapEff</code> (raised only around <code>reboot(2)</code>), so no <code>CAP_SETUID</code>, and locked securebits, which together mean PID 1 cannot <code>setuid(0)</code> (calling it from PID 1 would need a test hook inside it); every service shows <code>NoNewPrivs: 1</code>; <code>/proc/sys/kernel/core_pattern</code> does not exist; <code>ptrace_scope</code> reads 3; as each service uid, a scan finds no root-owned file it can write</td><td>M1 (<a rel="external" href="https://github.com/GetFelix/ninelives/issues/68">#68</a>)</td></tr>
+<tr><td>S25</td><td><strong>A compromised machine is replaced, not cleaned.</strong> An operator who judges a machine compromised runs the replacement; nothing triggers it automatically, because a compromised machine's own reports cannot be trusted. It runs from outside the machine, through the hypervisor or a reimage, never on the machine itself, which a root attacker would ignore: the disk is destroyed (with S16, its key discarded), its principal is revoked, and its certificates are not renewed. For a core machine, in this order: the member is removed from Raft membership, so it receives nothing that follows; the Raft peer token is rotated, which in Felix today means restarting every remaining member together, an outage until <a rel="external" href="https://github.com/GetFelix/felix/issues/2813">felix#2813</a> lands; then every tenant signing key is staged, activated and the old one retired at once, with no verify-only window, because the thief holds the old key and could mint tokens with a fresh issue time that Felix's revocation cutoff does not catch (the same guidance Felix gives for a leaked key). The cost is a short auth disruption while clients re-exchange their tokens. The CAs are not rotated, since no CA key was on the machine: its Raft and broker certificates are refused renewal and expire within one certificate lifetime, 24 hours at most. A CA, intermediate or root, is rotated only when an issuer machine is compromised. The machine rejoins under a new identity with new credentials, and nothing from its old disk is kept.</td><td>qemu test, run after one certificate lifetime has passed: replace one of three machines from the host; its old tokens and certificates are refused everywhere; for a core machine, so are the old Raft peer token, its old Raft certificate, and tokens signed by the old keys; it rejoins under a new identity</td><td>M2 (<a rel="external" href="https://github.com/GetFelix/ninelives/issues/75">#75</a>)</td></tr>
+<tr><td>S26</td><td><strong>Every actuation is fenced at its target.</strong> Anything that changes the world outside the log, whether an effect an executor performs or a step a driver takes, sends its target a fencing token: a fence domain (the workload for an effect, the resource for a driver) and the holder's epoch. The target keeps the highest epoch per domain and, in one atomic step, refuses a lower one and raises to a higher one. A new holder raises every fenced target its spec binds before it answers any request <code>unknown</code> or performs anything. Each call also names its resource, an idempotency key and a deadline. A target accepts calls only from an authenticated machine whose role may run that kind, takes only the kind's typed body, and never receives a secret through the log. Admission refuses to bind a mutating kind whose target is neither fenced nor keyed (<a rel="external" href="https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0013-actuation-contract.md">0013</a>).</td><td>Fault test: a lease holder frozen after its start record lands and before it performs wakes after the next holder has claimed, and its call is refused at the target; the request is answered <code>unknown</code> once and acted on zero times. A model of the same trace finds the double action when the target fence is off.</td><td>Before felixd serves a second effect kind; checked for every hypervisor, storage, network and BMC integration from the resources-on-the-log milestone</td></tr>
+</tbody></table>
+<h3 id="s10-settings">S10 settings</h3>
+<ul>
+<li>Client port: <code>FELIX_TLS_CERT</code>, <code>FELIX_TLS_KEY</code>, <code>FELIX_TLS_REQUIRE_CERT=true</code>,
+<code>FELIX_TLS_CLIENT_CA</code> and <code>FELIX_TLS_CLIENT_CERT_BIND_SUBJECT=true</code>. The
+Kafka and MQTT listeners are off.</li>
+<li>Core brokers: <code>FELIX_NODE_ROLE=internal</code>, so no shard is placed on them
+(T72).</li>
+<li>Broker internal port: <code>FELIX_INTERNAL_TLS_CERT</code>, <code>_KEY</code> and <code>_CA</code>.</li>
+<li>Control-plane Raft: <code>FELIX_RAFT_TLS_CERT</code>, <code>_KEY</code> and <code>_CA</code>. The Raft
+certificate names its member (felix#2802), which Felix checks on every
+message, so there is no <code>FELIX_RAFT_PEER_TOKEN</code>
+(<a rel="external" href="https://github.com/GetFelix/ninelives/blob/main/docs/components/formation.md#what-a-core-machine-is-given">formation</a>).</li>
+<li>Bootstrap listener: on loopback only (<code>127.0.0.1:9095</code>), with a token the
+join makes on each core machine that never leaves it
+(<a rel="external" href="https://github.com/GetFelix/ninelives/blob/main/docs/components/formation.md#the-cluster-tenant">formation</a>); or
+<code>FELIX_BOOTSTRAP_TLS_CERT</code>, <code>_KEY</code> and <code>_CLIENT_CA</code>; or off. After
+formation it stays on, on loopback, unless the cluster was provisioned
+with <code>NINELIVES_BOOTSTRAP_LISTENER=off</code>; then it is off from each core
+machine's next boot (<a rel="external" href="https://github.com/GetFelix/ninelives/blob/main/docs/components/formation.md#the-bootstrap-listener-after-formation">formation</a>).</li>
+<li>Control-plane API: <code>FELIX_CONTROLPLANE_TLS_CERT</code> and <code>_KEY</code>, then
+<code>FELIX_CONTROLPLANE_TLS_CLIENT_CA</code> and
+<code>FELIX_CONTROLPLANE_TLS_CLIENT_CERT_BIND_SUBJECT=true</code>. Its callers use an
+<code>https://</code> URL, <code>FELIX_CONTROLPLANE_CA</code>, and a client certificate
+(<code>FELIX_CONTROLPLANE_CLIENT_CERT</code> and <code>_KEY</code> on a broker). With a client CA there is no anonymous caller, so the JWKS is behind it too.</li>
+<li>Operators: a certificate from the same client CA, issued to
+<code>felix:principal:&lt;operator&gt;</code>, presented by <code>felixctl</code> with
+<code>--controlplane-client-cert-file</code> and <code>--controlplane-client-key-file</code>. The
+operator tooling design decides who issues it and how.</li>
+<li>Metrics: <code>FELIX_BROKER_METRICS_BIND</code> and <code>FELIX_CONTROLPLANE_METRICS_BIND</code>
+on <code>127.0.0.1</code>. Both default to <code>0.0.0.0:8080</code>, plain HTTP, so the image
+sets distinct ports: <code>FELIX_BROKER_METRICS_BIND=127.0.0.1:9100</code> and
+<code>FELIX_CONTROLPLANE_METRICS_BIND=127.0.0.1:9101</code>, so a core machine's two
+services do not clash. A scraper on the machine reads them and pushes them
+to the collector over mutual TLS. An nftables rule on <code>lo</code> that matches the
+socket owner (<code>meta skuid</code>) lets only the scraper's uid reach those ports.</li>
+<li>Never set: <code>FELIX_INTERNAL_ALLOW_UNAUTHENTICATED</code>,
+<code>FELIX_RAFT_INSECURE_PEERS</code>, <code>FELIX_CONTROLPLANE_DELEGATE_UNBOUND_TOKENS</code>
+and <code>FELIX_CONTROLPLANE_LEGACY_UNSCOPED_GROUPS</code>, which links identity-provider
+groups under bare names and would let any registered issuer claim another's
+grants (<a rel="external" href="https://github.com/GetFelix/ninelives/blob/main/docs/components/join.md#felix-tokens-after-the-join">join design</a>);
+<code>FELIX_RAFT_PEER_TOKEN</code>, a secret every control plane would share (S19); and
+<code>FELIX_BOOTSTRAP_DEV_TOKENS</code>, which mints a token for whoever holds the
+bootstrap token (S20). <code>init check</code> refuses each at any value, and a
+<code>FELIX_BOOTSTRAP_BIND_ADDR</code> that isn't a loopback address and port.</li>
+</ul>
+<h2 id="networking">Networking</h2>
+<p>Felix's traffic is QUIC over UDP between brokers, control planes and
+agents: many connections, small and large messages, and writes that wait
+for replicas. QUIC's congestion control runs in Felix's process, not the
+kernel, so the kernel's job is to move UDP datagrams in batches and stay
+out of the way.</p>
+<table><thead><tr><th>#</th><th>Requirement</th><th>Checked by</th><th>From</th></tr></thead><tbody>
+<tr><td>N1</td><td><strong>No slower than a general-purpose system.</strong> Felix's benchmark matrix run on NineLives matches the same cloud machines running Debian 13 with its stock kernel and Felix's documented tuning, on throughput and latency, for every cell, within the run-to-run noise band the matrix measures. Both runs use the same Felix settings; if the baseline gains from a kernel feature NineLives compiles out (io_uring, for Felix's optional flusher), that is reported as its own cell and decided by a decision record, not hidden. A cell outside the band blocks the change that caused it.</td><td>The matrix on identical cloud machines (<a rel="external" href="https://github.com/GetFelix/ninelives/issues/58">#58</a>)</td><td>M2</td></tr>
+<tr><td>N2</td><td><strong>The kernel gives Felix's QUIC stack what it uses</strong>: UDP segmentation and receive offload (GSO and GRO) and batched send and receive.</td><td>qemu test: GSO and GRO are available on the image's UDP sockets (probed with <code>UDP_SEGMENT</code> and <code>UDP_GRO</code>); a Felix-level check once Felix reports them</td><td>M1</td></tr>
+<tr><td>N3</td><td><strong>Every tuning is measured.</strong> A sysctl, qdisc, socket buffer, IRQ or CPU setting goes in with the benchmark result that justifies it, and comes out if a later measurement says it no longer helps. Nothing goes in because it is commonly recommended.</td><td>Review</td><td>M1</td></tr>
+<tr><td>N4</td><td><strong>Workloads cannot starve the log.</strong> On a shared machine, Felix's p99 publish latency under a workload saturating CPU and memory stays within the noise band of the same run without that workload.</td><td>A cloud test with a saturating workload</td><td>M2</td></tr>
+<tr><td>N5</td><td><strong>Failover is measured.</strong> The five-VM demo reports how long a workload took to resume, every run, kept as a CI artifact and appended to a history file in the repo's perf data. Once ten runs exist, a run more than twice the median of the last ten fails; before that, results are reported only.</td><td>The M2 demo (<a rel="external" href="https://github.com/GetFelix/ninelives/issues/7">#7</a>)</td><td>M2</td></tr>
+</tbody></table>
+</div></div></div>
+</article>
+
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="foot">
+      <div class="foot-brand">
+        <img class="on-light" src="/brand/horizontal-light.svg" alt="NineLives" width="85" height="32" loading="lazy">
+        <img class="on-dark" src="/brand/horizontal-dark.svg" alt="NineLives" width="85" height="32" loading="lazy">
+        <p>An operating system with the Felix log at its core, designed in the open. Open source under the MIT license.</p>
+      </div>
+      <div class="foot-links">
+        <div><h2>Project</h2><ul>
+          <li><a href="/quick-start/">Quick start</a></li>
+          <li><a href="/roadmap/">Roadmap</a></li>
+          <li><a href="/architecture/">Architecture</a></li>
+          <li><a href="/design/">Design</a></li>
+          <li><a href="/blog/">Blog</a></li>
+          <li><a href="/get-involved/">Get involved</a></li>
+        </ul></div>
+        <div><h2>Code</h2><ul>
+          <li><a href="https://github.com/GetFelix/ninelives">Repository</a></li>
+          <li><a href="https://github.com/GetFelix/ninelives/issues">Issues</a></li>
+          <li><a href="https://github.com/GetFelix/ninelives/discussions">Discussions</a></li>
+        </ul></div>
+        <div><h2>Related</h2><ul>
+          <li><a href="https://getfelix.dev">Felix</a></li>
+          <li><a href="https://github.com/GetFelix/felixd">felixd</a></li>
+          <li><a href="/blog/feed.xml">Blog feed</a></li>
+        </ul></div>
+      </div>
+    </div>
+    <div class="foot-base">
+      <div class="rail" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+
+      <span>Early build. Machines that boot our images join and form a cluster, and a VM made with fx runs on it and keeps its files over a restart. CI checks this in qemu. Nothing runs on real hardware yet, and there is no release. Updated 2026-12-26.</span>
+    </div>
+  </div>
+</footer>
+</body>
+</html>

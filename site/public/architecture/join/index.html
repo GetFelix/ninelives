@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How a machine joins | NineLives architecture</title>
+<meta name="description" content="A new machine arrives with an image and a one-time token, and ends up with keys that nobody else has seen.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ece6d8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0b0d12" media="(prefers-color-scheme: dark)">
+<link rel="canonical" href="https://ninelives.getfelix.dev/architecture/join/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="alternate" type="application/atom+xml" title="NineLives blog" href="/blog/feed.xml">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="NineLives">
+<meta property="og:title" content="How a machine joins">
+<meta property="og:description" content="A new machine arrives with an image and a one-time token, and ends up with keys that nobody else has seen.">
+<meta property="og:image" content="https://ninelives.getfelix.dev/brand/social-preview.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preload" href="/fonts/fraunces-400-800.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/hanken-grotesk-400-700.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="https://ninelives.getfelix.dev/css/site.css?h=136ab7dd293b">
+<link rel="stylesheet" href="https://ninelives.getfelix.dev/css/peek.css?h=66d077f54783">
+<script>
+(function () {
+  var d = document.documentElement;
+  d.className += " js";
+  try {
+    var t = localStorage.getItem("theme");
+    if (t === "light" || t === "dark" || t === "solarized") d.setAttribute("data-theme", t);
+  } catch (e) {}
+})();
+</script>
+<script defer src="https://ninelives.getfelix.dev/js/site.js?h=06d645a0f2f7"></script>
+<link rel="stylesheet" href="https://ninelives.getfelix.dev/css/architecture.css?h=42ad0a1c567d">
+
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="/" aria-label="NineLives home">
+      <img class="on-light" src="/brand/horizontal-light.svg" alt="" width="90" height="34">
+      <img class="on-dark" src="/brand/horizontal-dark.svg" alt="" width="90" height="34">
+    </a>
+    <nav class="nav" id="nav" aria-label="Main">
+      <a href="/quick-start/">Quick start</a>
+      <a href="/roadmap/">Roadmap</a>
+      <a href="/architecture/" aria-current="page">Architecture</a>
+      <a href="/design/">Design</a>
+      <a href="/blog/">Blog</a>
+      <a href="/get-involved/">Get involved</a>
+      <a class="gh" href="https://github.com/GetFelix/ninelives"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg><span>GitHub</span></a>
+    </nav>
+    <div class="tools">
+      <button class="icon theme" type="button" aria-label="Switch theme">
+        <svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+        <svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z"/></svg>
+        <svg class="sol" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor"/></svg>
+      </button>
+      <button class="icon menu" type="button" aria-expanded="false" aria-controls="nav" aria-label="Menu">
+        <svg class="open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 8h16M4 16h16"/></svg>
+        <svg class="shut" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+      <a class="peek" href="https://getfelix.dev" aria-label="Felix: the log NineLives is built on">
+      <span class="peek-box"><svg class="peek-cat" viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+        <path class="h" d="M8.5 28C8 20 9.5 12 11 4.5L21 13.5C23 13.1 25 13.1 27 13.5L37 4.5C38.5 12 40 20 39.5 28C39.5 38 32.5 45 24 45S8.5 38 8.5 28Z"/>
+        <path class="in" d="M12.6 9.2 13.5 16.4 18 13.2ZM35.4 9.2 34.5 16.4 30 13.2Z"/>
+        <ellipse class="mz" cx="24" cy="38" rx="8.5" ry="5.6"/>
+        <path class="br" d="M14.2 21.2 20.8 23M33.8 21.2 27.2 23"/>
+        <g class="peek-eye"><path class="e" d="M14.8 26.4C16.6 23.6 20.4 23.6 22.2 26.4 20.4 29.2 16.6 29.2 14.8 26.4Z"/><path class="p" d="M18.5 24.2C19.4 25.6 19.4 27.2 18.5 28.6 17.6 27.2 17.6 25.6 18.5 24.2Z"/></g>
+        <g class="peek-eye"><path class="e" d="M25.8 26.4C27.6 23.6 31.4 23.6 33.2 26.4 31.4 29.2 27.6 29.2 25.8 26.4Z"/><path class="p" d="M29.5 24.2C30.4 25.6 30.4 27.2 29.5 28.6 28.6 27.2 28.6 25.6 29.5 24.2Z"/></g>
+      </svg></span>
+      <span class="peek-tip" aria-hidden="true">Felix: the log NineLives is built on</span>
+    </a>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+
+
+<article class="arch-part t-out">
+  <header class="page-head">
+    <div class="wrap">
+      <p class="eyebrow"><a href="/architecture/#at-role-issuer">Architecture</a></p>
+      <ol class="lanes" aria-hidden="true"><li class="t-ask"></li><li class="t-decide"></li><li class="t-log"></li><li class="t-do"></li><li class="t-out here"></li>
+      </ol>
+      <h1>How a machine joins</h1>
+      <p class="lede">A new machine arrives with an image and a one-time token, and ends up with keys that nobody else has seen.</p>
+    </div>
+  </header>
+  <div class="page-body arch-page"><div class="wrap">
+    <div class="arch-cols">
+      <div class="arch-draw">
+        
+<fieldset class="arch-show">
+  <legend class="sr-only">What to show</legend>
+  <div class="seg">
+    <label><input type="radio" name="show" value="design" checked><span>Design</span></label>
+    <label><input type="radio" name="show" value="runs"><span><i class="as" data-state="runs" aria-hidden="true"></i>Runs</span></label>
+    <label><input type="radio" name="show" value="built"><span><i class="as" data-state="built" aria-hidden="true"></i>Built</span></label>
+    <label><input type="radio" name="show" value="decided"><span><i class="as" data-state="decided" aria-hidden="true"></i>Decided</span></label>
+    <label><input type="radio" name="show" value="proposed"><span><i class="as" data-state="proposed" aria-hidden="true"></i>Proposed</span></label>
+  </div>
+  <p data-when="design">This is the whole design. In our tests today, programs go all the way through it, and so do virtual machines: one is made with fx, placed on a machine, started, and reached over its network.</p>
+  <p data-when="runs">Runs today: it is released, or our tests run it.</p>
+  <p data-when="built">Built, not in use: on our main branch and tested on its own. Our cluster tests don’t use it yet, and some of it still lacks the program that runs it.</p>
+  <p data-when="decided">Decided, not built: there is an accepted decision or a design.</p>
+  <p data-when="proposed">Proposed: still open.</p>
+</fieldset>
+
+        <div class="sheet">
+          <section class="blk">
+            <ol class="line">
+              <li><i class="n" aria-hidden="true">1</i><div class="ab t-ask" data-state="runs">
+  <b>An operator makes a token</b> <code>fx issuer</code> <span>For one name and one role, good for 15 minutes, or an hour for a core machine. It goes on a small part of the disk.</span>
+  <i class="as"><span class="sr-only">(Runs today)</span></i></div>
+</li>
+              <li><i class="n" aria-hidden="true">2</i><div class="ab t-out" data-state="runs">
+  <b>First boot</b> <code>nl-join</code> <span>The machine makes its own keys, checks that it has the right issuer and shows the token. A core machine waits until an operator approves the code on its screen.</span>
+  <i class="as"><span class="sr-only">(Runs today)</span></i></div>
+</li>
+              <li><i class="n" aria-hidden="true">3</i><div class="ab t-out" data-state="runs">
+  <b>The issuer signs</b> <code>nl-issuer</code> <span>Names come from its own list, never from the machine. The token is spent.</span>
+  <i class="as"><span class="sr-only">(Runs today)</span></i></div>
+</li>
+              <li><i class="n" aria-hidden="true">4</i><div class="ab t-out" data-state="runs">
+  <b>Certificates for 24 hours</b> <code>nl-renew</code> <span>Renewed every 12. The same helper trades them for Felix tokens.</span>
+  <i class="as"><span class="sr-only">(Runs today)</span></i></div>
+</li>
+              <li><i class="n" aria-hidden="true">5</i><div class="ab t-log" data-state="runs">
+  <b>The first core machines form the log</b> <code>nl-form</code> <span>Once, by the list the operator gave the issuer.</span>
+  <i class="as"><span class="sr-only">(Runs today)</span></i></div>
+</li>
+              <li><i class="n" aria-hidden="true">6</i><div class="ab t-do" data-state="runs">
+  <b>Services start</b> <span>The role is written last, and then Felix and felixd begin.</span>
+  <i class="as"><span class="sr-only">(Runs today)</span></i></div>
+</li>
+            </ol>
+          </section>
+          <section class="blk"><h2>Kept offline</h2><p>Six root keys: cluster, internal, Raft, issuer, storage and credentials. Each does one job, so a worker can’t pass for a core machine. A seventh, for people, comes with sign-in.</p>
+            <div class="row">
+              <div class="ab t-out" data-state="built">
+  <b>Security log</b> <span>every join and change, signed by the issuer; not on the log yet</span>
+  <i class="as"><span class="sr-only">(Built, not in use)</span></i></div>
+
+              <div class="ab t-out" data-state="built">
+  <b>New roots</b> <code>nl-trust</code> <span>for running machines; the service that fetches them is missing</span>
+  <i class="as"><span class="sr-only">(Built, not in use)</span></i></div>
+
+            </div>
+            <div class="row">
+              <div class="ab t-out" data-state="proposed">
+  <b>Machines with their own Linux</b> <span>would run felixd alone, as less trusted</span>
+  <i class="as"><span class="sr-only">(Proposed)</span></i></div>
+
+            </div>
+          </section>
+        </div>
+      </div>
+      <aside class="arch-side">
+        <section><h2>Where it stands</h2><p>Our tests start an issuer and one or three core machines, and these form a cluster. With fx, an operator then makes tokens for a storage machine and a worker, and both join. Every machine gets its certificates and Felix tokens. The renewal after 12 hours is tested on its own.</p></section>
+        <section><h2>Latest changes</h2>
+          <ul class="latest">
+            <li><time datetime="2026-12-26">26 December 2026</time><a href="https://github.com/GetFelix/ninelives/pull/742">CI: retry downloads; image: Felix&#39;s own log filter for Felix&#39;s programs</a></li>
+            <li><time datetime="2026-12-26">26 December 2026</time><a href="https://github.com/GetFelix/ninelives/pull/739">image: a machine&#39;s and its VMs&#39; figures, on every machine</a></li>
+          </ul>
+        </section>
+        <section><h2>Decisions</h2>
+          <ul>
+            <li><a href="https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0008-ca-keys-and-machine-certificates.md">CA keys live offline and on issuer machines; machines renew their own certificates</a> <code>0008</code></li>
+            <li><a href="https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0009-node-tokens-from-felix-exchange.md">Node tokens come from Felix&#39;s token exchange, with the issuer as identity provider</a> <code>0009</code></li>
+            <li><a href="https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0010-felixd-agent-on-foreign-hosts.md">felixd runs as an agent on hosts NineLives does not boot</a> <code>0010</code> <em>Proposed</em></li>
+            <li><a href="https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0029-storage-peer-certificates.md">The storage peer link has a certificate kind and a root of its own</a> <code>0029</code></li>
+          </ul>
+        </section>
+        <section><h2>Read more</h2>
+          <ul>
+            <li><a href="https://github.com/GetFelix/ninelives/blob/main/docs/components/join.md">Joining</a></li>
+            <li><a href="https://github.com/GetFelix/ninelives/blob/main/docs/components/issuer.md">The issuer</a></li>
+            <li><a href="https://github.com/GetFelix/ninelives/blob/main/docs/components/formation.md">Forming a cluster</a></li>
+            <li><a href="/design/threat-model/">Threat model</a></li>
+            <li><a href="/design/requirements/">Security requirements</a></li>
+          </ul>
+        </section>
+      </aside>
+    </div>
+    <details class="pieces">
+      <summary><b>How far each piece is</b><span>Last change 26 December 2026</span></summary>
+      <ul>
+        <li><i class="as" data-state="runs" aria-hidden="true"></i><b>An operator makes a token</b><span>Runs today, 26 December 2026</span><small><a href="https://github.com/GetFelix/ninelives/blob/main/scripts/formation_test.py">scripts/formation_test.py</a> <a href="https://github.com/GetFelix/ninelives/blob/main/scripts/vm_cluster_test.py">scripts/vm_cluster_test.py</a> <a href="https://github.com/GetFelix/ninelives/blob/main/tools/fx/src/issuer.rs">tools/fx/src/issuer.rs</a> </small></li>
+        <li><i class="as" data-state="runs" aria-hidden="true"></i><b>First boot</b><span>Runs today, 25 December 2026</span><small><a href="https://github.com/GetFelix/ninelives/blob/main/scripts/formation_test.py">scripts/formation_test.py</a> <a href="https://github.com/GetFelix/ninelives/blob/main/join/src/main.rs">join/src/main.rs</a> </small></li>
+        <li><i class="as" data-state="runs" aria-hidden="true"></i><b>The issuer signs</b><span>Runs today, 25 December 2026</span><small><a href="https://github.com/GetFelix/ninelives/blob/main/scripts/formation_test.py">scripts/formation_test.py</a> <a href="https://github.com/GetFelix/ninelives/blob/main/issuer/src/join.rs">issuer/src/join.rs</a> </small></li>
+        <li><i class="as" data-state="runs" aria-hidden="true"></i><b>Certificates for 24 hours</b><span>Runs today, 26 December 2026</span><small><a href="https://github.com/GetFelix/ninelives/blob/main/scripts/formation_test.py">scripts/formation_test.py</a> <a href="https://github.com/GetFelix/ninelives/blob/main/join/src/renewd.rs">join/src/renewd.rs</a> <a href="https://github.com/GetFelix/ninelives/issues/486">#486</a> </small></li>
+        <li><i class="as" data-state="runs" aria-hidden="true"></i><b>The first core machines form the log</b><span>Runs today, 25 December 2026</span><small><a href="https://github.com/GetFelix/ninelives/blob/main/scripts/formation_test.py">scripts/formation_test.py</a> <a href="https://github.com/GetFelix/ninelives/blob/main/join/src/formd.rs">join/src/formd.rs</a> </small></li>
+        <li><i class="as" data-state="runs" aria-hidden="true"></i><b>Services start</b><span>Runs today, 26 December 2026</span><small><a href="https://github.com/GetFelix/ninelives/blob/main/scripts/formation_test.py">scripts/formation_test.py</a> <a href="https://github.com/GetFelix/ninelives/blob/main/images/production/init.toml">images/production/init.toml</a> <a href="https://github.com/GetFelix/ninelives/blob/main/docs/components/formation.md">docs/components/formation.md</a> </small></li>
+        <li><i class="as" data-state="built" aria-hidden="true"></i><b>Security log</b><span>Built, not in use, 23 December 2026</span><small><a href="https://github.com/GetFelix/ninelives/blob/main/issuer/src/mirror.rs">issuer/src/mirror.rs</a> <a href="https://github.com/GetFelix/ninelives/tree/main/security-relay/src">security-relay/src</a> </small></li>
+        <li><i class="as" data-state="built" aria-hidden="true"></i><b>New roots</b><span>Built, not in use, 23 December 2026</span><small><a href="https://github.com/GetFelix/ninelives/blob/main/join/src/trustdir.rs">join/src/trustdir.rs</a> <a href="https://github.com/GetFelix/ninelives/issues/414">#414</a> </small></li>
+        <li><i class="as" data-state="proposed" aria-hidden="true"></i><b>Machines with their own Linux</b><span>Proposed, 3 December 2026</span><small><a href="https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0010-felixd-agent-on-foreign-hosts.md">Decision 0010</a> </small></li>
+      </ul>
+    </details>
+    <nav class="post-nav" aria-label="Next to this"><a class="post-nav-prev" rel="prev" href="https://ninelives.getfelix.dev/architecture/machine/"><span>Before</span>The machine</a>
+    </nav>
+    <p class="back-line"><a class="post-back" href="/architecture/#at-role-issuer">&larr; Back to the whole picture</a></p>
+  </div></div>
+</article>
+
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="foot">
+      <div class="foot-brand">
+        <img class="on-light" src="/brand/horizontal-light.svg" alt="NineLives" width="85" height="32" loading="lazy">
+        <img class="on-dark" src="/brand/horizontal-dark.svg" alt="NineLives" width="85" height="32" loading="lazy">
+        <p>An operating system with the Felix log at its core, designed in the open. Open source under the MIT license.</p>
+      </div>
+      <div class="foot-links">
+        <div><h2>Project</h2><ul>
+          <li><a href="/quick-start/">Quick start</a></li>
+          <li><a href="/roadmap/">Roadmap</a></li>
+          <li><a href="/architecture/">Architecture</a></li>
+          <li><a href="/design/">Design</a></li>
+          <li><a href="/blog/">Blog</a></li>
+          <li><a href="/get-involved/">Get involved</a></li>
+        </ul></div>
+        <div><h2>Code</h2><ul>
+          <li><a href="https://github.com/GetFelix/ninelives">Repository</a></li>
+          <li><a href="https://github.com/GetFelix/ninelives/issues">Issues</a></li>
+          <li><a href="https://github.com/GetFelix/ninelives/discussions">Discussions</a></li>
+        </ul></div>
+        <div><h2>Related</h2><ul>
+          <li><a href="https://getfelix.dev">Felix</a></li>
+          <li><a href="https://github.com/GetFelix/felixd">felixd</a></li>
+          <li><a href="/blog/feed.xml">Blog feed</a></li>
+        </ul></div>
+      </div>
+    </div>
+    <div class="foot-base">
+      <div class="rail" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+
+      <span>Early build. Machines that boot our images join and form a cluster, and a VM made with fx runs on it and keeps its files over a restart. CI checks this in qemu. Nothing runs on real hardware yet, and there is no release. Updated 2026-12-26.</span>
+    </div>
+  </div>
+</footer>
+</body>
+</html>

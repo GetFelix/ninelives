@@ -1,0 +1,556 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Inference as an effect | NineLives design</title>
+<meta name="description" content="How model inference runs as a recorded effect so its decisions can be replayed.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ece6d8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0b0d12" media="(prefers-color-scheme: dark)">
+<link rel="canonical" href="https://ninelives.getfelix.dev/design/inference-as-effect/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="alternate" type="application/atom+xml" title="NineLives blog" href="/blog/feed.xml">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="NineLives">
+<meta property="og:title" content="Inference as an effect">
+<meta property="og:description" content="How model inference runs as a recorded effect so its decisions can be replayed.">
+<meta property="og:image" content="https://ninelives.getfelix.dev/brand/social-preview.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preload" href="/fonts/fraunces-400-800.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/hanken-grotesk-400-700.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="https://ninelives.getfelix.dev/css/site.css?h=136ab7dd293b">
+<link rel="stylesheet" href="https://ninelives.getfelix.dev/css/peek.css?h=66d077f54783">
+<script>
+(function () {
+  var d = document.documentElement;
+  d.className += " js";
+  try {
+    var t = localStorage.getItem("theme");
+    if (t === "light" || t === "dark" || t === "solarized") d.setAttribute("data-theme", t);
+  } catch (e) {}
+})();
+</script>
+<script defer src="https://ninelives.getfelix.dev/js/site.js?h=06d645a0f2f7"></script>
+<script src="/vendor/mermaid-11.4.1.min.js"></script>
+<script>
+  document.addEventListener("DOMContentLoaded", function () {
+    document.querySelectorAll("code[data-lang=mermaid]").forEach(function (c) {
+      var pre = c.parentElement;
+      pre.className = "mermaid";
+      pre.removeAttribute("data-lang");
+      pre.textContent = c.textContent;
+    });
+    var t = document.documentElement.getAttribute("data-theme");
+    var sol = t === "solarized";
+    var dark = t === "dark" || (t !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+    // Match the site: night or paper, amber edges, the body font.
+    var v = sol
+      ? { background: "#002b36", primaryColor: "#073642", primaryTextColor: "#eee8d5", primaryBorderColor: "#f0b43a", secondaryColor: "#002b36", tertiaryColor: "#002b36", lineColor: "#6fb3e0", textColor: "#eee8d5", clusterBkg: "#00222b", clusterBorder: "#3d5b63", edgeLabelBackground: "#002b36" }
+      : dark
+      ? { background: "#0c1626", primaryColor: "#111d30", primaryTextColor: "#eef3f9", primaryBorderColor: "#f5a623", secondaryColor: "#0c1626", tertiaryColor: "#0c1626", lineColor: "#8fc9ec", textColor: "#eef3f9", clusterBkg: "#0a1322", clusterBorder: "#2e3f57", edgeLabelBackground: "#0c1626" }
+      : { background: "#fbfcfd", primaryColor: "#ffffff", primaryTextColor: "#0d1728", primaryBorderColor: "#c97f0a", secondaryColor: "#f4f6f9", tertiaryColor: "#f4f6f9", lineColor: "#4f93c4", textColor: "#0d1728", clusterBkg: "#f4f6f9", clusterBorder: "#cfd8e3", edgeLabelBackground: "#fbfcfd" };
+    v.fontFamily = "Hanken Grotesk, system-ui, sans-serif";
+    v.fontSize = "15px";
+    try {
+      mermaid.initialize({ startOnLoad: false, theme: "base", themeVariables: v });
+      mermaid.run({ querySelector: "pre.mermaid" });
+    } catch (e) {}
+  });
+</script>
+
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="/" aria-label="NineLives home">
+      <img class="on-light" src="/brand/horizontal-light.svg" alt="" width="90" height="34">
+      <img class="on-dark" src="/brand/horizontal-dark.svg" alt="" width="90" height="34">
+    </a>
+    <nav class="nav" id="nav" aria-label="Main">
+      <a href="/quick-start/">Quick start</a>
+      <a href="/roadmap/">Roadmap</a>
+      <a href="/architecture/">Architecture</a>
+      <a href="/design/" aria-current="page">Design</a>
+      <a href="/blog/">Blog</a>
+      <a href="/get-involved/">Get involved</a>
+      <a class="gh" href="https://github.com/GetFelix/ninelives"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg><span>GitHub</span></a>
+    </nav>
+    <div class="tools">
+      <button class="icon theme" type="button" aria-label="Switch theme">
+        <svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+        <svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z"/></svg>
+        <svg class="sol" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor"/></svg>
+      </button>
+      <button class="icon menu" type="button" aria-expanded="false" aria-controls="nav" aria-label="Menu">
+        <svg class="open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 8h16M4 16h16"/></svg>
+        <svg class="shut" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+      <a class="peek" href="https://getfelix.dev" aria-label="Felix: the log NineLives is built on">
+      <span class="peek-box"><svg class="peek-cat" viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+        <path class="h" d="M8.5 28C8 20 9.5 12 11 4.5L21 13.5C23 13.1 25 13.1 27 13.5L37 4.5C38.5 12 40 20 39.5 28C39.5 38 32.5 45 24 45S8.5 38 8.5 28Z"/>
+        <path class="in" d="M12.6 9.2 13.5 16.4 18 13.2ZM35.4 9.2 34.5 16.4 30 13.2Z"/>
+        <ellipse class="mz" cx="24" cy="38" rx="8.5" ry="5.6"/>
+        <path class="br" d="M14.2 21.2 20.8 23M33.8 21.2 27.2 23"/>
+        <g class="peek-eye"><path class="e" d="M14.8 26.4C16.6 23.6 20.4 23.6 22.2 26.4 20.4 29.2 16.6 29.2 14.8 26.4Z"/><path class="p" d="M18.5 24.2C19.4 25.6 19.4 27.2 18.5 28.6 17.6 27.2 17.6 25.6 18.5 24.2Z"/></g>
+        <g class="peek-eye"><path class="e" d="M25.8 26.4C27.6 23.6 31.4 23.6 33.2 26.4 31.4 29.2 27.6 29.2 25.8 26.4Z"/><path class="p" d="M29.5 24.2C30.4 25.6 30.4 27.2 29.5 28.6 28.6 27.2 28.6 25.6 29.5 24.2Z"/></g>
+      </svg></span>
+      <span class="peek-tip" aria-hidden="true">Felix: the log NineLives is built on</span>
+    </a>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+<article class="article doc">
+  <header class="page-head">
+    <div class="wrap">
+      <p class="eyebrow rise"><a href="/design/">Design</a></p>
+      <h1 class="rise" style="--d:1">Inference as an effect</h1>
+      <p class="meta rise" style="--d:2">Rendered from <a href="https://github.com/GetFelix/ninelives/blob/main/docs/inference-as-effect.md">docs/inference-as-effect.md</a> in the repository.</p>
+      <p class="meta rise" style="--d:2">On the architecture picture: <a href="https://ninelives.getfelix.dev/architecture/programs/">Programs</a></p>
+    </div>
+  </header>
+  <div class="page-body"><div class="wrap"><div class="prose prose-wide"><blockquote>
+<p><strong>Accepted design, not built.</strong> This document describes how model inference
+runs on NineLives so that its decisions can be replayed, and what felixd and
+Felix need first. The open questions are settled under
+<a href="https://ninelives.getfelix.dev/design/inference-as-effect/#decisions">Decisions</a>.</p>
+</blockquote>
+<h2 id="the-claim">The claim</h2>
+<p>Fleets of devices increasingly act on what a model tells them: a camera flags a
+part, a controller opens a valve, a robot stops. When one of those decisions
+goes wrong, the questions are always the same. What did the machine see, which
+model was running, what did the model say, and would it do the same again?</p>
+<p>NineLives can answer those questions by construction. Every automated decision
+can be traced to its exact inputs and model version, and replayed. That is the
+whole claim, and the rest of this document is what it takes to keep it true
+when a model is in the loop.</p>
+<p>It builds on felixd's <a rel="external" href="https://github.com/GetFelix/felixd/blob/main/docs/design.md#effects">Effects</a>,
+<a rel="external" href="https://github.com/GetFelix/felixd/blob/main/docs/design.md#determinism">Determinism</a>
+and <a rel="external" href="https://github.com/GetFelix/felixd/blob/main/docs/design.md#replay">Replay</a>,
+and on the workload contract in
+<a rel="external" href="https://github.com/GetFelix/felixd/blob/main/wit/workload.wit"><code>wit/workload.wit</code></a>.</p>
+<h2 id="why-inference-needs-care">Why inference needs care</h2>
+<p>A felixd workload replays because it is a deterministic fold over recorded
+inputs. Running a model again is not a replay, because inference is usually not
+bit-reproducible:</p>
+<ul>
+<li><strong>Floating point addition is not associative.</strong> GPU kernels reduce in
+parallel, often with atomics, so the order of additions changes from run to
+run. The same input can give different low bits, and a different argmax when
+two scores are close.</li>
+<li><strong>Libraries choose kernels at run time.</strong> Inference engines pick algorithms
+by hardware, driver version, autotuning and batch size. A request batched
+with others can produce different numbers than the same request alone.</li>
+<li><strong>CPU is not automatically safe.</strong> SIMD width (SSE, AVX2, AVX-512, NEON),
+fused multiply-add and thread count all change reduction order. ONNX Runtime
+and llama.cpp give different results across machines and thread settings.</li>
+<li><strong>Sampling uses randomness.</strong> A language model at a temperature above zero
+draws from a random number generator, usually seeded from a clock.</li>
+<li><strong>Hardware and drivers move.</strong> Results change across GPU generations and
+driver updates, and a fleet never upgrades all at once.</li>
+</ul>
+<p>So there are two ways to keep a decision replayable: make the computation
+deterministic by construction, or record its result and never compute it
+again. NineLives would support both.</p>
+<h2 id="two-modes">Two modes</h2>
+<table><thead><tr><th></th><th>Mode A: inside the step</th><th>Mode B: as an effect</th></tr></thead><tbody>
+<tr><td>Where it runs</td><td>In the workload's WebAssembly step, under wasmtime</td><td>On an executor node, outside the workload</td></tr>
+<tr><td>Model size</td><td>Small: classifiers, anomaly detection, keyword spotting</td><td>Anything, including large language and vision models</td></tr>
+<tr><td>Hardware</td><td>CPU only</td><td>GPU or other accelerators</td></tr>
+<tr><td>Replay</td><td>Recomputes, and gets the same bits</td><td>Reads the recorded response, never calls the model</td></tr>
+<tr><td>Latency</td><td>One step, no log round trip</td><td>At least one round trip through the log (milliseconds)</td></tr>
+<tr><td>Works when the node is cut off</td><td>Yes</td><td>Only if an executor is reachable</td></tr>
+</tbody></table>
+<p>The two combine well. A device can run a small mode A model locally and ask a
+larger mode B model only when the small one is unsure, or when it can reach
+one.</p>
+<h3 id="mode-a-small-models-inside-the-deterministic-step">Mode A: small models inside the deterministic step</h3>
+<p>The model runs inside <code>step</code> as ordinary Wasm code, with an inference engine
+compiled to Wasm (tract is one open-source option for ONNX models). Because
+the step is deterministic, replay recomputes the inference and must land on
+the same bits. That holds only if the determinism ABI
+(<a rel="external" href="https://github.com/GetFelix/felixd/issues/62">felixd#62</a>) guarantees the
+following:</p>
+<ul>
+<li><strong>Floats are IEEE 754 with canonical NaNs.</strong> Wasm scalar and 128-bit SIMD
+floating point is deterministic apart from NaN bit patterns, and wasmtime's
+NaN canonicalization covers those. The ABI records that the setting is on.</li>
+<li><strong>No relaxed SIMD.</strong> Relaxed SIMD instructions have implementation-defined
+results (for example, fused or unfused multiply-add) by design. The ABI
+either turns the proposal off or pins wasmtime's deterministic mode for it.</li>
+<li><strong>No threads and no shared memory.</strong> A parallel reduction inside the guest
+would bring back the ordering problem.</li>
+<li><strong>No clocks or randomness except recorded ones.</strong> The component already gets
+no WASI imports. Time is the input's <code>timestamp-micros</code>. A sampling seed
+comes from an input record or is derived from the input offset, never from
+the host.</li>
+<li><strong>The weights are part of what is hashed.</strong> Either they are compiled into
+the module, so the module hash covers them, or the spec names them by content
+hash and the runtime hands the same bytes to every node.</li>
+<li><strong>Limits are in the spec.</strong> Inference is expensive, so fuel and memory
+limits matter more than usual. They are already spec fields, so every node
+fails at the same input.</li>
+<li><strong>The runtime is pinned.</strong> The felixd runtime version, the wasmtime version
+and settings, and the instruction set (until cross-ISA replay passes in CI)
+are part of the ABI, as #62 describes.</li>
+</ul>
+<p>Integer-quantized models suit this mode best: integer arithmetic is exact, so
+most of the float rules stop mattering. The cost is speed. A fuel-metered
+Wasm step with 128-bit SIMD is several times slower than the same model on
+native code, and there is no GPU.</p>
+<p><code>wasi-nn</code> and similar host calls are not mode A. A host call that runs the
+model natively brings back every problem above. If a workload wants native
+inference, it asks for it as an effect.</p>
+<h3 id="mode-b-large-models-as-an-effect">Mode B: large models as an effect</h3>
+<p>The model runs on an executor, and the workload never calls it. It asks,
+following felixd's effect rules
+(<a rel="external" href="https://github.com/GetFelix/felixd/issues/71">felixd#71</a>):</p>
+<ol>
+<li><code>step</code> returns a <code>request</code> output whose <code>kind</code> is an inference interface
+(for example a hypothetical <code>ninelives:inference/run@0.1.0</code>) and whose body
+names the model, the parameters and the input.</li>
+<li>felixd writes it on the workload's output stream like any other output. Its
+header (input offset, index, epoch) is the effect id.</li>
+<li>An executor that serves the kind and has the model picks it up, checks the
+epoch and the spec's bound kinds
+(<a rel="external" href="https://github.com/GetFelix/felixd/issues/97">felixd#97</a>), runs the
+model, and writes a response with a typed outcome to the workload's
+response stream.</li>
+<li>The lease holder merges the response into the workload's input through the
+recorded merge order
+(<a rel="external" href="https://github.com/GetFelix/felixd/issues/58">felixd#58</a>), and <code>step</code>
+receives it as an <code>effect-response</code>.</li>
+<li>On replay, the response is read from the merge log like any input. No
+executor is contacted and no model is loaded.</li>
+</ol>
+<pre><code data-lang="mermaid">sequenceDiagram
+    participant W as Workload step
+    participant O as wl.id.out
+    participant E as Inference executor
+    participant R as Response stream
+    participant M as Merge log
+    W-&gt;&gt;O: request (model hash, params, input ref), id = header
+    O--&gt;&gt;E: executor reads the request
+    E-&gt;&gt;E: check epoch and bound kinds, run the model
+    E-&gt;&gt;R: response (outcome, output, model hash, timing)
+    R--&gt;&gt;M: holder merges the response in order
+    M--&gt;&gt;W: step receives effect-response
+    Note over W,M: replay reads M and R, never calls E
+</code></pre>
+<p>Inference has no side effects, so the executor may retry it freely. What
+matters is that the fold sees exactly one answer per request. The proposal: the
+first response merged for an effect id is the one <code>step</code> sees, and a later
+response for the same id is passed over and recorded as such, the same way a
+late response after a <code>timeout</code> is.</p>
+<p>The round trip through the log costs milliseconds. That suits decisions made
+on a scale of tens of milliseconds and up. A control loop that has to close in
+microseconds stays on the device, in mode A or outside NineLives.</p>
+<h2 id="what-a-recorded-inference-carries">What a recorded inference carries</h2>
+<p>Everything a later reader needs to explain or check the decision has to be on
+the record, because the model and the executor may be gone by then.</p>
+<table><thead><tr><th>Field</th><th>In</th><th>What it is</th></tr></thead><tbody>
+<tr><td>Model identity</td><td>request and response</td><td>The content hash of the model artifact. A registry name and version may be given at submit time but are resolved to a hash then; only the hash is compared. The response repeats the hash the executor actually loaded.</td></tr>
+<tr><td>Parameters</td><td>request</td><td>Everything that changes the result: temperature, seed, top-p, maximum tokens, precision, preprocessing version. A missing parameter means the interface's documented default, never the engine's.</td></tr>
+<tr><td>Input reference</td><td>request</td><td>Which records the model was given: stream, incarnation and offset, or a chunk hash. Inputs are referenced, not copied.</td></tr>
+<tr><td>Deadline</td><td>request</td><td>How long the workload will wait. It is a determinism input, since it changes which outcome is recorded.</td></tr>
+<tr><td>Outcome</td><td>response</td><td><code>ok</code>, <code>error</code> with a code, <code>timeout</code>, <code>unknown</code> or <code>backpressure</code>, as in <code>workload.wit</code></td></tr>
+<tr><td>Output</td><td>response</td><td>The result, inline when small, otherwise a chunk hash and size</td></tr>
+<tr><td>Executor</td><td>response</td><td>Node id, engine name and version (for example ONNX Runtime or llama.cpp at a release), device class</td></tr>
+<tr><td>Timing</td><td>response</td><td>When the executor received, started and finished the request, by its own clock. For people only, never compared. The broker's append time on the response is the time the fold uses.</td></tr>
+</tbody></table>
+<p><strong>Where it lives.</strong></p>
+<ul>
+<li>The request is an output on <code>wl.&lt;id&gt;.out</code>. Its header is its id.</li>
+<li>The response goes on the workload's response stream, which felixd's design
+names but does not lay out yet (#71). This document calls it <code>wl.&lt;id&gt;.resp</code>
+as a placeholder.</li>
+<li>The merge log, <code>wl.&lt;id&gt;.merge</code>, records where the response entered the
+fold.</li>
+<li>Model artifacts live in a content-addressed store
+(<a href="https://ninelives.getfelix.dev/design/inference-as-effect/#where-model-artifacts-live">Decisions</a>).</li>
+</ul>
+<p><strong>Size limits.</strong> A Felix record is bounded by the broker's frame cap (16 MiB
+by default), and large records on a <code>Quorum</code> stream make every replica slower.
+The proposal is a small inline limit (64 KiB, to be measured) for request and
+response bodies. Anything larger goes by reference:</p>
+<ul>
+<li>Camera frames and other large inputs are already records somewhere, so the
+request names them by stream and offset, or by chunk hash.</li>
+<li>A large output (an embedding batch, a segmentation mask, a long generation)
+is written by the executor to the chunk store, and the response carries its
+hash and size.</li>
+<li><code>step</code> makes no host calls, so it cannot fetch a reference itself. felixd
+resolves the reference before calling <code>step</code>, checks the hash, and hands over
+the bytes. Replay does the same. If the chunk has been deleted, replay stops
+and reports it, as it does for a trimmed input.</li>
+</ul>
+<h2 id="replay-and-audit">Replay and audit</h2>
+<h3 id="why-did-unit-x-act-at-time-t">Why did unit X act at time T</h3>
+<p>Every link in the chain is a record that names the one before it, so the
+question has a mechanical answer. The walk, which an <code>fx why</code> command could do
+(not built; felixd's design sketches it):</p>
+<ol>
+<li>Find the actuation request on unit X's workload <code>.out</code> at time T. Its header
+gives the step's input offset and the epoch.</li>
+<li>The claim for that epoch names the spec record, which gives the module hash
+and the bound models.</li>
+<li>The merge log entry at that offset gives the input the step received. If it
+was an inference response, read it: model hash, parameters, output.</li>
+<li>That response names its request, whose header gives an earlier step and its
+input: the sensor reading, frame or message the model was asked about.</li>
+<li>The snapshot before the earliest of those steps, plus the inputs after it,
+is the workload's state at the time. <code>felixd replay --to</code> prints it.</li>
+</ol>
+<pre><code data-lang="mermaid">flowchart RL
+    A[&quot;Actuation request on .out&quot;] --&gt; S2[&quot;Step at merge offset O2&quot;]
+    S2 --&gt; R[&quot;Inference response: model hash, params, output&quot;]
+    R --&gt; Q[&quot;Inference request on .out&quot;]
+    Q --&gt; S1[&quot;Step at merge offset O1&quot;]
+    S1 --&gt; I[&quot;Sensor record&quot;]
+    S1 --&gt; P[&quot;Spec: module hash, bound models&quot;]
+    S1 --&gt; N[&quot;Snapshot before O1&quot;]
+</code></pre>
+<p>The answer is a set of records, not a log line someone chose to write. Replaying
+from the snapshot through O2 reproduces the decision bit for bit, in either
+mode.</p>
+<h3 id="what-replay-diff-means-when-something-changes">What <code>replay --diff</code> means when something changes</h3>
+<p><code>felixd replay --diff --module</code> (<a rel="external" href="https://github.com/GetFelix/felixd/issues/29">felixd#29</a>)
+runs a new module over recorded inputs and reports the first output that
+differs. With inference in the loop there are three cases:</p>
+<ul>
+<li><strong>The workload code changes, the requests do not.</strong> Replay reuses the
+recorded responses, so the diff isolates the code change. This is #29 as it
+stands.</li>
+<li><strong>The code changes and issues different requests</strong> (a new prompt, a new
+threshold for asking). There is no recorded response for a request that was
+never made. <code>felixd replay --what-if</code>
+(<a rel="external" href="https://github.com/GetFelix/felixd/pull/370">felixd#370</a>) runs
+record-only: a recorded response reaches the module only when it asked the
+identical request, a new or changed request is listed as unanswered, a
+recorded response no request matches is withheld, and the decisions after
+the first such gap are still compared but marked, since the module may be
+deciding without an answer. It never calls an executor. Stopping at the
+first new request was the earlier proposal; it hid every later decision.</li>
+<li><strong>The model changes.</strong> Every request now names a different hash, so no
+recorded response applies. Comparing models is not a replay. It is a
+<strong>shadow evaluation</strong>: send the recorded requests, with the new model, to an
+executor, write the responses to a separate stream, run the fold over them,
+and diff the decisions against the recorded ones. The report gives the first
+differing decision, how many differ, and the per-request output differences.
+The shadow responses are recorded, so the evaluation is itself replayable
+and can be cited later.</li>
+</ul>
+<p>Shadow evaluation writes nothing to the live workload's streams and is never
+seen by its executors' deduplication, because its requests carry their own ids.</p>
+<h3 id="upgrading-a-model">Upgrading a model</h3>
+<p>The proposal is that a workload's spec binds model names to hashes, as it binds
+effect kinds and credentials (#97). Changing a model is then a spec change, and
+inherits what the workload contract says about upgrades:</p>
+<ol>
+<li><strong>Shadow over history.</strong> Run the shadow evaluation above over a stated range
+of recorded requests (#29).</li>
+<li><strong>Shadow over live traffic.</strong> Run the new model beside the old one for a
+stated window, recording its responses but acting on none
+(<a rel="external" href="https://github.com/GetFelix/felixd/issues/102">felixd#102</a>).</li>
+<li><strong>Switch at a recorded offset.</strong> Write the new binding to take effect at a
+stated input offset (<a rel="external" href="https://github.com/GetFelix/felixd/issues/64">felixd#64</a>,
+the remaining piece). Every request at or after it names the new hash, on
+every node, after any failover.</li>
+<li><strong>Roll back forward.</strong> Rolling back writes the old binding at a later
+offset. It never replays over outputs already written (#102).</li>
+</ol>
+<p>Today felixd refuses a new module once a workload has output, so a model
+change means a new workload id. Until #64's switch lands, that is the upgrade
+path, and the audit trail crosses from one id to the next by hand.</p>
+<h2 id="actuation">Actuation</h2>
+<p>An actuator command is also an effect: a request on <code>.out</code> with a kind such as
+"set valve position", executed by a node or gateway that can reach the device.
+Unlike inference, acting twice can be harmful. felixd already covers part of
+this:</p>
+<ul>
+<li><strong>Outputs are written once.</strong> A new owner skips outputs that already landed,
+so failover never writes a second request for the same step.</li>
+<li><strong>Executors refuse lower epochs.</strong> A stale owner's request is refused once
+the new owner has claimed.</li>
+<li><strong>The effect id is the idempotency key.</strong> It is deterministic, so a retried
+request carries the same id.</li>
+</ul>
+<p>What is left is the case where the executor itself fails. Outcomes are
+recorded, never guessed (#71):</p>
+<table><thead><tr><th>Outcome</th><th>What it means</th><th>Safe to reissue?</th></tr></thead><tbody>
+<tr><td><code>backpressure</code></td><td>The executor's queue was full; nothing was done</td><td>Yes</td></tr>
+<tr><td><code>timeout</code></td><td>Nobody accepted the request before its deadline; nothing was done</td><td>Yes</td></tr>
+<tr><td><code>error</code></td><td>The executor or device refused, with a code</td><td>Depends on the code</td></tr>
+<tr><td><code>unknown</code></td><td>The executor accepted it and was lost; it may have acted</td><td>Not blindly</td></tr>
+</tbody></table>
+<p>The proposal for telling <code>timeout</code> from <code>unknown</code>: an executor writes an
+"accepted" record before it acts. A request with no accept by its deadline is
+a <code>timeout</code>. A request that was accepted and has no response when the
+executor's lease expires is <code>unknown</code>. Whoever writes that outcome (another
+executor of the same kind, or the lease holder's runtime) writes it as a
+record, so the fold sees it in order and replay sees the same thing.</p>
+<p>How a workload handles <code>unknown</code> is its own decision, and the runtime never
+makes it. Patterns that keep an actuator from acting twice:</p>
+<ul>
+<li><strong>Absolute commands.</strong> "Set the valve to 40%" can be repeated safely;
+"open the valve 10% more" cannot. Prefer set-points to deltas.</li>
+<li><strong>Read back before reissuing.</strong> The device's own telemetry is an input. After
+<code>unknown</code>, the workload waits for the next reading and decides from it,
+instead of reissuing at once.</li>
+<li><strong>Device-side deduplication.</strong> An actuator kind whose guarantee is
+<em>idempotent</em> or <em>fenced</em> (#71) has the device or its gateway remember recent
+idempotency keys, or the highest epoch, and refuse repeats. A reissue after
+<code>unknown</code> names the original idempotency key, which the workload derives
+from the device and its intent, so the device can tell. The effect id
+cannot do this: a reissue is a new request with a new id
+(<a rel="external" href="https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0013-actuation-contract.md">0013</a>).</li>
+<li><strong>At-most-once kinds stop.</strong> If the device cannot dedupe and cannot be read
+back, the kind is at-most-once: <code>unknown</code> becomes a recorded alarm for a
+person, not a retry.</li>
+</ul>
+<h2 id="executors">Executors</h2>
+<p><strong>Which node runs inference.</strong> An executor is a service on a node with the
+hardware for it. It advertises the effect kinds and versions it serves, as
+felixd's design already requires, and the scheduler sees its accelerators as
+node facts on <code>sys.facts</code>
+(<a rel="external" href="https://github.com/GetFelix/felixd/issues/60">felixd#60</a>). Proposed
+additions for inference:</p>
+<ul>
+<li><strong>Models it can serve,</strong> by hash, and which are loaded. Loading a large model
+takes seconds to minutes, so requests should go to a warm executor. What is
+loaded is node-local state, reported as a fact and never agreed.</li>
+<li><strong>Capacity,</strong> as a queue limit per kind, so placement and backpressure use
+the same number.</li>
+</ul>
+<p>A node never claims a workload whose effect kinds nobody serves (#71). For
+inference, "serves" should include the bound model hash, so a workload is not
+placed where its model can never run.</p>
+<p><strong>Timeouts.</strong> The deadline is in the request, so it is a determinism input. A
+<code>timeout</code> outcome is a record, never a timer inside <code>step</code>. A response that
+arrives after its request timed out is passed over.</p>
+<p><strong>Backpressure.</strong> Two limits, both from felixd's design: outstanding requests
+per workload (a spec field, since hitting it changes when requests are issued)
+and a queue limit per executor, which answers an excess request with
+<code>backpressure</code>. Queue depth is a metric per workload and per executor.</p>
+<p><strong>An executor dying mid-request.</strong> Covered by the accepted record above:
+before acceptance the request is a <code>timeout</code> and another executor may take it;
+after acceptance it is <code>unknown</code>. For inference, <code>unknown</code> is harmless and the
+workload simply asks again under a new id. A GPU running out of memory or a
+driver fault is an <code>error</code> with a code, not a crash of the workload.</p>
+<p><strong>Edge sites.</strong> A device fleet is rarely one cluster with good links. Small
+devices run mode A locally. Larger models run on a site gateway or in a data
+center. When the link is down, mode B requests time out, the <code>timeout</code> is
+recorded, and a workload that planned for it falls back to its local model.
+The records from the device reach the rest of the fleet later, which needs
+Felix to forward a local log upstream (<a href="https://ninelives.getfelix.dev/design/inference-as-effect/#what-has-to-land-first">What has to land first</a>).</p>
+<h2 id="decisions">Decisions</h2>
+<p>Accepted 2026-10-31. Each outcome is short; the options that were weighed are
+in the PR discussion.</p>
+<h3 id="where-model-artifacts-live">Where model artifacts live</h3>
+<p>felixd's chunk store (<a rel="external" href="https://github.com/GetFelix/felixd/issues/77">felixd#77</a>).
+A Felix cache value is one record, bounded by the frame cap, and models are
+megabytes to gigabytes. Until the chunk store exists, mode A weights go inside
+the module, so the module hash covers them, and mode B executors load models
+from local disk and refuse any whose hash does not match.</p>
+<h3 id="whether-mode-a-is-in-scope-before-the-determinism-abi">Whether mode A is in scope before the determinism ABI</h3>
+<p>Mode B comes first, as the first effect kind of
+<a rel="external" href="https://github.com/GetFelix/felixd/issues/71">felixd#71</a>. Mode A is allowed
+only for integer-quantized models, pinned to an instruction set and marked
+experimental, until <a rel="external" href="https://github.com/GetFelix/felixd/issues/62">felixd#62</a>
+lands. Nothing refuses a node with different settings, so <code>replay --diff</code> in CI
+is the guard.</p>
+<h3 id="how-model-identity-is-attested">How model identity is attested</h3>
+<p>The executor checks the hash as it loads the model from the content-addressed
+store, and signs responses once per-node identities exist
+(<a rel="external" href="https://github.com/GetFelix/felixd/issues/74">felixd#74</a>,
+<a rel="external" href="https://github.com/GetFelix/ninelives/issues/16">ninelives#16</a>). Hardware
+attestation comes later, with signed images and secure boot (M4) and real
+hardware (M6), if a user needs it.</p>
+<h3 id="retention-of-recorded-responses-versus-head-trim">Retention of recorded responses versus head trim</h3>
+<p>Each workload states an audit horizon in its spec. Response and merge streams
+are trimmed only below the lower of the resume floor and the horizon, using
+Felix's head trim at an offset
+(<a rel="external" href="https://github.com/GetFelix/felix/issues/1662">felix#1662</a>). Large outputs
+are stored by reference so the horizon stays cheap. Redaction, when a record
+must go early, uses the chunk store's per-tenant keys (#77).</p>
+<h3 id="whether-the-executor-is-part-of-felixd">Whether the executor is part of felixd</h3>
+<p>No. The executor is a separate service, one per machine, in its own cgroup
+(<a href="/design/topology/">topology.md</a>). A GPU driver fault or a model's memory use then
+cannot stall felixd's lease renewals. The machine is still one failure domain;
+the separation only keeps an engine crash from looking like a lost node.</p>
+<h2 id="what-has-to-land-first">What has to land first</h2>
+<p>In order:</p>
+<ol>
+<li><strong>Effects</strong> (<a rel="external" href="https://github.com/GetFelix/felixd/issues/71">felixd#71</a>),
+with inference as the first effect kind, and effect kinds bound in the spec
+(<a rel="external" href="https://github.com/GetFelix/felixd/issues/97">felixd#97</a>). Mode B and
+actuation both rest on this.</li>
+<li><strong>The determinism ABI</strong> (<a rel="external" href="https://github.com/GetFelix/felixd/issues/62">felixd#62</a>),
+with the float, NaN, SIMD and clock rules above. Mode A rests on this.</li>
+<li><strong>A module upgrade at a recorded input offset</strong>, the piece of
+<a rel="external" href="https://github.com/GetFelix/felixd/issues/64">felixd#64</a> still open, with
+<code>replay --diff --module</code> (<a rel="external" href="https://github.com/GetFelix/felixd/issues/29">felixd#29</a>)
+before it and provisional upgrades
+(<a rel="external" href="https://github.com/GetFelix/felixd/issues/102">felixd#102</a>) after.</li>
+<li><strong>An edge-footprint measurement.</strong> The memory, disk and CPU a Felix broker
+and felixd need on a small device, alongside a mode A model. It decides
+whether a device runs its own log or only reaches a gateway's. No issue yet;
+it belongs with the Raspberry Pi image
+(<a rel="external" href="https://github.com/GetFelix/ninelives/issues/14">ninelives#14</a>).</li>
+<li><strong>Edge-to-cloud store-and-forward in Felix.</strong> A site or device keeps
+appending while cut off and forwards its records upstream later, in order and
+without duplicates, so the fleet's history ends up in one place. No issue
+yet.</li>
+</ol>
+<p>Also needed, already tracked: the content-addressed chunk store
+(<a rel="external" href="https://github.com/GetFelix/felixd/issues/77">felixd#77</a>) for model artifacts
+and large outputs, and head trim at an offset
+(<a rel="external" href="https://github.com/GetFelix/felix/issues/1662">felix#1662</a>) for retention.</p>
+</div></div></div>
+</article>
+
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="foot">
+      <div class="foot-brand">
+        <img class="on-light" src="/brand/horizontal-light.svg" alt="NineLives" width="85" height="32" loading="lazy">
+        <img class="on-dark" src="/brand/horizontal-dark.svg" alt="NineLives" width="85" height="32" loading="lazy">
+        <p>An operating system with the Felix log at its core, designed in the open. Open source under the MIT license.</p>
+      </div>
+      <div class="foot-links">
+        <div><h2>Project</h2><ul>
+          <li><a href="/quick-start/">Quick start</a></li>
+          <li><a href="/roadmap/">Roadmap</a></li>
+          <li><a href="/architecture/">Architecture</a></li>
+          <li><a href="/design/">Design</a></li>
+          <li><a href="/blog/">Blog</a></li>
+          <li><a href="/get-involved/">Get involved</a></li>
+        </ul></div>
+        <div><h2>Code</h2><ul>
+          <li><a href="https://github.com/GetFelix/ninelives">Repository</a></li>
+          <li><a href="https://github.com/GetFelix/ninelives/issues">Issues</a></li>
+          <li><a href="https://github.com/GetFelix/ninelives/discussions">Discussions</a></li>
+        </ul></div>
+        <div><h2>Related</h2><ul>
+          <li><a href="https://getfelix.dev">Felix</a></li>
+          <li><a href="https://github.com/GetFelix/felixd">felixd</a></li>
+          <li><a href="/blog/feed.xml">Blog feed</a></li>
+        </ul></div>
+      </div>
+    </div>
+    <div class="foot-base">
+      <div class="rail" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+
+      <span>Early build. Machines that boot our images join and form a cluster, and a VM made with fx runs on it and keeps its files over a restart. CI checks this in qemu. Nothing runs on real hardware yet, and there is no release. Updated 2026-12-26.</span>
+    </div>
+  </div>
+</footer>
+</body>
+</html>

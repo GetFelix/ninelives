@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What if every machine decision could be replayed? | NineLives blog</title>
+<meta name="description" content="An idea being explored, not something built: treat a model call as an effect, record its answer as an input, and replay the decision without asking the model again.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ece6d8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0b0d12" media="(prefers-color-scheme: dark)">
+<link rel="canonical" href="https://ninelives.getfelix.dev/blog/what-if-every-decision-could-be-replayed/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="alternate" type="application/atom+xml" title="NineLives blog" href="/blog/feed.xml">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="NineLives">
+<meta property="og:title" content="What if every machine decision could be replayed?">
+<meta property="og:description" content="An idea being explored, not something built: treat a model call as an effect, record its answer as an input, and replay the decision without asking the model again.">
+<meta property="og:image" content="https://ninelives.getfelix.dev/brand/social-preview.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preload" href="/fonts/fraunces-400-800.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/hanken-grotesk-400-700.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="https://ninelives.getfelix.dev/css/site.css?h=136ab7dd293b">
+<link rel="stylesheet" href="https://ninelives.getfelix.dev/css/peek.css?h=66d077f54783">
+<script>
+(function () {
+  var d = document.documentElement;
+  d.className += " js";
+  try {
+    var t = localStorage.getItem("theme");
+    if (t === "light" || t === "dark" || t === "solarized") d.setAttribute("data-theme", t);
+  } catch (e) {}
+})();
+</script>
+<script defer src="https://ninelives.getfelix.dev/js/site.js?h=06d645a0f2f7"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="/" aria-label="NineLives home">
+      <img class="on-light" src="/brand/horizontal-light.svg" alt="" width="90" height="34">
+      <img class="on-dark" src="/brand/horizontal-dark.svg" alt="" width="90" height="34">
+    </a>
+    <nav class="nav" id="nav" aria-label="Main">
+      <a href="/quick-start/">Quick start</a>
+      <a href="/roadmap/">Roadmap</a>
+      <a href="/architecture/">Architecture</a>
+      <a href="/design/">Design</a>
+      <a href="/blog/" aria-current="page">Blog</a>
+      <a href="/get-involved/">Get involved</a>
+      <a class="gh" href="https://github.com/GetFelix/ninelives"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg><span>GitHub</span></a>
+    </nav>
+    <div class="tools">
+      <button class="icon theme" type="button" aria-label="Switch theme">
+        <svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+        <svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z"/></svg>
+        <svg class="sol" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor"/></svg>
+      </button>
+      <button class="icon menu" type="button" aria-expanded="false" aria-controls="nav" aria-label="Menu">
+        <svg class="open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 8h16M4 16h16"/></svg>
+        <svg class="shut" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+      <a class="peek" href="https://getfelix.dev" aria-label="Felix: the log NineLives is built on">
+      <span class="peek-box"><svg class="peek-cat" viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+        <path class="h" d="M8.5 28C8 20 9.5 12 11 4.5L21 13.5C23 13.1 25 13.1 27 13.5L37 4.5C38.5 12 40 20 39.5 28C39.5 38 32.5 45 24 45S8.5 38 8.5 28Z"/>
+        <path class="in" d="M12.6 9.2 13.5 16.4 18 13.2ZM35.4 9.2 34.5 16.4 30 13.2Z"/>
+        <ellipse class="mz" cx="24" cy="38" rx="8.5" ry="5.6"/>
+        <path class="br" d="M14.2 21.2 20.8 23M33.8 21.2 27.2 23"/>
+        <g class="peek-eye"><path class="e" d="M14.8 26.4C16.6 23.6 20.4 23.6 22.2 26.4 20.4 29.2 16.6 29.2 14.8 26.4Z"/><path class="p" d="M18.5 24.2C19.4 25.6 19.4 27.2 18.5 28.6 17.6 27.2 17.6 25.6 18.5 24.2Z"/></g>
+        <g class="peek-eye"><path class="e" d="M25.8 26.4C27.6 23.6 31.4 23.6 33.2 26.4 31.4 29.2 27.6 29.2 25.8 26.4Z"/><path class="p" d="M29.5 24.2C30.4 25.6 30.4 27.2 29.5 28.6 28.6 27.2 28.6 25.6 29.5 24.2Z"/></g>
+      </svg></span>
+      <span class="peek-tip" aria-hidden="true">Felix: the log NineLives is built on</span>
+    </a>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+<article class="post" aria-labelledby="post-title">
+  <header class="page-head post-head">
+    <div class="wrap">
+      <p class="eyebrow rise"><a href="/blog/">Blog</a></p>
+      <h1 class="rise" id="post-title" style="--d:1">What if every machine decision could be replayed?</h1>
+      <p class="lede rise" style="--d:2">An idea being explored, not something built: treat a model call as an effect, record its answer as an input, and replay the decision without asking the model again.</p>
+<ul class="tag-chips" aria-label="Tags">
+  <li><a class="chip" href="/tags/inference/">inference</a></li>
+  <li><a class="chip" href="/tags/replay/">replay</a></li>
+  <li><a class="chip" href="/tags/design/">design</a></li>
+</ul>
+
+      <p class="post-meta rise" style="--d:3"><span>Gabriel Loewen</span><time datetime="2026-10-31">31 October 2026</time><span>7 min read</span></p>
+    </div>
+  </header>
+  <div class="page-body"><div class="wrap"><div class="prose post-body"><p>A gateway on a pipeline closes a valve at 02:14. A camera on a line flags a good part as bad. A depot reroutes a van around a road that was open. In the morning someone asks the same four questions: what did the machine see, which model was running, what did the model say, and would it do the same again?</p>
+<p>Usually the answer is a log line someone chose to write, a model that has since been redeployed, and a guess. This post is about how the answer could be a set of records instead. It's an idea for NineLives that I'm exploring, not something that exists. The <a rel="external" href="https://github.com/GetFelix/ninelives/blob/main/docs/inference-as-effect.md">design</a> has the details, and none of it is built.</p>
+<h2 id="running-the-model-again-isn-t-a-replay">Running the model again isn't a replay</h2>
+<p>The obvious way to replay a decision is to feed the same input to the same model. That doesn't work, because inference is rarely reproducible bit for bit. A GPU adds numbers in whatever order its threads finish, and floating point addition isn't associative. Engines pick kernels by hardware, driver version and batch size, so a request batched with others can come out different from the same request alone. Even on a CPU, SIMD width and thread count change the order of additions, and ONNX Runtime and llama.cpp both give slightly different numbers across machines and settings. A language model sampling above zero temperature draws random numbers. And a fleet never upgrades its GPUs and drivers all at once.</p>
+<p>Most of the time the differences are in the low bits. But when two scores are close they swap places, and then the replay says the valve stays open. A replay that can disagree with the original isn't evidence of anything.</p>
+<h2 id="what-felixd-already-does">What felixd already does</h2>
+<p>NineLives runs workloads with <a rel="external" href="https://github.com/GetFelix/felixd">felixd</a>, and part of the answer is already there. A felixd workload is a WebAssembly module, run under wasmtime, whose only inputs are records on Felix streams. It has no clock, no random numbers and no network, so the same records always produce the same state. When a machine is lost, another claims the workload, restores its last snapshot and continues from the recorded inputs, and outputs are written exactly once across that failover. <code>felixd replay</code> rebuilds a workload at any offset or time, and <code>felixd replay --diff --module</code> runs a different module over the same inputs and reports the first output that differs.</p>
+<p>So decisions made by ordinary code are already replayable. The model is the part that isn't.</p>
+<h2 id="the-idea-the-model-call-is-an-effect">The idea: the model call is an effect</h2>
+<p>What if the workload never called the model at all? It would write a request instead: the model, pinned by content hash in the workload's spec, the parameters, and a reference to the input. A separate executor service on a machine with the right hardware would pick it up, run the model, and write the response back as a record, with the hash of the model it actually loaded. The workload would read that response as one more input, in a recorded order.</p>
+<p>On replay, nothing calls the model. The response is read from the log like any other input. It wouldn't matter that the GPU was swapped, the driver upgraded or the model deleted months ago. The answer the model gave is the answer on the record, so the replay lands on the same decision every time.</p>
+<figure class="nl-figure">
+  <svg xmlns="http://www.w3.org/2000/svg" class="nl-ill" role="img" aria-label="A machine labelled model v3 is faded and dashed because it is gone. A faded dashed line runs from it down to one record in the log, which is amber and labelled answer. On the right, the cat sits happily on a machine labelled replay, with a curved arrow from the log up to it." viewBox="0 0 720 480" width="720" height="480"><style>.nl-ill{--f-ink:#0e2a3a;--f-soft:rgba(95,211,239,.22);--f-cat:#0e2a3a;--f-eye:#5fd3ef;--f-label:#46536a;--f-amber-text:#8f4c00}
+@media (prefers-color-scheme:dark){.nl-ill{--f-ink:#5fd3ef;--f-soft:rgba(18,163,196,.16);--f-cat:#5fd3ef;--f-eye:#0e2a3a;--f-label:#a9b6c8;--f-amber-text:#f7b13a}}
+.nl-k{fill:none;stroke:var(--ill-ink,var(--f-ink));stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.nl-m{fill:var(--ill-soft,var(--f-soft));stroke:var(--ill-line,#12a3c4);stroke-width:2;stroke-linejoin:round}
+.nl-o{fill:none;stroke:var(--ill-ink,var(--f-ink));stroke-width:2;stroke-linejoin:round}
+.nl-ka{fill:none;stroke:var(--ill-accent,#f5a623);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.nl-dead{opacity:.35}
+.nl-dash{stroke-dasharray:5 6}
+.nl-r{fill:var(--ill-line,#12a3c4)}
+.nl-new{fill:var(--ill-accent,#f5a623)}
+.nl-lost{opacity:.28}
+.nl-cat{fill:var(--ill-cat,var(--f-cat));stroke:var(--ill-ink,var(--f-ink));stroke-width:2;stroke-linejoin:round}
+.nl-tail-e{fill:none;stroke:var(--ill-ink,var(--f-ink));stroke-width:10;stroke-linecap:round}
+.nl-tail{fill:none;stroke:var(--ill-cat,var(--f-cat));stroke-width:6;stroke-linecap:round}
+.nl-eye{fill:var(--ill-eye,var(--f-eye))}
+.nl-eye-a{fill:var(--ill-accent,#f5a623)}
+.nl-lid{fill:none;stroke:var(--ill-eye,var(--f-eye));stroke-width:2.4;stroke-linecap:round}
+.nl-t{font-family:var(--mono,"IBM Plex Mono",ui-monospace,monospace);font-size:13px;fill:var(--ill-label,var(--f-label))}
+.nl-ta{fill:var(--ill-accent-text,var(--f-amber-text))}</style><g class="nl-dead"><rect class="nl-o nl-dash" x="70" y="110" width="180" height="100" rx="12"/><path class="nl-k nl-dash" d="M86 128h26M86 138h16"/><text class="nl-t" x="86" y="194" text-anchor="start">model v3</text></g><g class="nl-dead"><path class="nl-k nl-dash" d="M160 212C160 310 379 296 379 372"/></g><rect class="nl-r" x="200" y="380" width="22" height="14" rx="5"/><rect class="nl-r" x="228" y="380" width="22" height="14" rx="5"/><rect class="nl-r" x="256" y="380" width="22" height="14" rx="5"/><rect class="nl-r" x="284" y="380" width="22" height="14" rx="5"/><rect class="nl-r" x="312" y="380" width="22" height="14" rx="5"/><rect class="nl-r" x="340" y="380" width="22" height="14" rx="5"/><rect class="nl-r" x="368" y="380" width="22" height="14" rx="5"/><rect class="nl-r" x="396" y="380" width="22" height="14" rx="5"/><rect class="nl-r" x="424" y="380" width="22" height="14" rx="5"/><rect class="nl-r" x="452" y="380" width="22" height="14" rx="5"/><rect class="nl-new" x="368" y="380" width="22" height="14" rx="5"/><text class="nl-t nl-ta" x="379" y="416" text-anchor="middle">answer</text><text class="nl-t" x="185" y="392" text-anchor="end">log</text><rect class="nl-m" x="470" y="160" width="190" height="100" rx="12"/><path class="nl-k" d="M486 178h26M486 188h16"/><text class="nl-t" x="486" y="244" text-anchor="start">replay</text><path class="nl-k" d="M450 372C470 320 530 300 548 268M548.3 279.0L548 268L538.4 273.4"/><path class="nl-tail-e" d="M582 144C588 162 582 176 568 181"/><path class="nl-tail" d="M582 144C588 162 582 176 568 181"/><path class="nl-cat" d="M547 140C547 129 550 123 553 120L551 106L562 117Q565 116 568 117L579 106L577 120C580 123 583 129 583 140C583 152 575 158 565 158C555 158 547 152 547 140Z"/><path class="nl-lid" d="M554 141Q558 135 562 141"/><path class="nl-lid" d="M568 141Q572 135 576 141"/></svg>
+  <figcaption>The model that made the call is gone, but its answer is a record. Replay reads it instead of asking again.</figcaption>
+</figure>
+<p>Keeping the executor out of felixd matters too. A driver fault or a model eating all the memory would crash the executor, not stall felixd's lease renewals, so a sick GPU wouldn't look like a lost machine.</p>
+<p>The same log carries everything around the decision. The <a rel="external" href="https://getfelix.dev/blog/what-if-your-fleet-ran-on-one-log.html">companion post on getfelix.dev</a> looks at the Felix side: the devices' readings, the model's responses and the commands back out all on one log, under the same rules.</p>
+<h2 id="asking-why">Asking why</h2>
+<p>With the response recorded, "why did the valve close?" has a mechanical answer. The close command names the step that produced it. That step's input was a model response, which names the model hash, the parameters and the request. The request names the sensor reading it was about. Replaying from the snapshot before that reading reproduces the decision exactly.</p>
+<p>That only works while the records are still there. Once a snapshot covers a response, resuming no longer needs it, and felixd's trim floors would let it go. That suits recovery and not an audit. So each workload would state an audit horizon in its spec, and Felix's head trim would never cut its responses below it. How long a decision stays explainable would be a choice someone wrote down, not a side effect of snapshot retention.</p>
+<h2 id="trying-a-new-model-on-old-history">Trying a new model on old history</h2>
+<p>A new model can't reuse old answers, since every request would name a different hash. But the recorded requests are still there. Send them to the new model, write its answers to a separate stream, run the workload over them, and diff the decisions against what actually happened. You'd see the first decision that changes and how many do. The new answers are recorded too, so the comparison can be replayed and cited later.</p>
+<figure class="nl-figure">
+  <svg xmlns="http://www.w3.org/2000/svg" class="nl-ill" role="img" aria-label="One log of recorded inputs feeds two machines. The left one, v3 live, has the cat on it and its decisions are acted on. The right one, v4 shadow, is an empty outline and its decisions are recorded only. In the shadow&#39;s row of decisions, the fourth is amber and labelled first diff." viewBox="0 0 720 480" width="720" height="480"><style>.nl-ill{--f-ink:#0e2a3a;--f-soft:rgba(95,211,239,.22);--f-cat:#0e2a3a;--f-eye:#5fd3ef;--f-label:#46536a;--f-amber-text:#8f4c00}
+@media (prefers-color-scheme:dark){.nl-ill{--f-ink:#5fd3ef;--f-soft:rgba(18,163,196,.16);--f-cat:#5fd3ef;--f-eye:#0e2a3a;--f-label:#a9b6c8;--f-amber-text:#f7b13a}}
+.nl-k{fill:none;stroke:var(--ill-ink,var(--f-ink));stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.nl-m{fill:var(--ill-soft,var(--f-soft));stroke:var(--ill-line,#12a3c4);stroke-width:2;stroke-linejoin:round}
+.nl-o{fill:none;stroke:var(--ill-ink,var(--f-ink));stroke-width:2;stroke-linejoin:round}
+.nl-ka{fill:none;stroke:var(--ill-accent,#f5a623);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.nl-dead{opacity:.35}
+.nl-dash{stroke-dasharray:5 6}
+.nl-r{fill:var(--ill-line,#12a3c4)}
+.nl-new{fill:var(--ill-accent,#f5a623)}
+.nl-lost{opacity:.28}
+.nl-cat{fill:var(--ill-cat,var(--f-cat));stroke:var(--ill-ink,var(--f-ink));stroke-width:2;stroke-linejoin:round}
+.nl-tail-e{fill:none;stroke:var(--ill-ink,var(--f-ink));stroke-width:10;stroke-linecap:round}
+.nl-tail{fill:none;stroke:var(--ill-cat,var(--f-cat));stroke-width:6;stroke-linecap:round}
+.nl-eye{fill:var(--ill-eye,var(--f-eye))}
+.nl-eye-a{fill:var(--ill-accent,#f5a623)}
+.nl-lid{fill:none;stroke:var(--ill-eye,var(--f-eye));stroke-width:2.4;stroke-linecap:round}
+.nl-t{font-family:var(--mono,"IBM Plex Mono",ui-monospace,monospace);font-size:13px;fill:var(--ill-label,var(--f-label))}
+.nl-ta{fill:var(--ill-accent-text,var(--f-amber-text))}</style><rect class="nl-r" x="234" y="70" width="22" height="14" rx="5"/><rect class="nl-r" x="262" y="70" width="22" height="14" rx="5"/><rect class="nl-r" x="290" y="70" width="22" height="14" rx="5"/><rect class="nl-r" x="318" y="70" width="22" height="14" rx="5"/><rect class="nl-r" x="346" y="70" width="22" height="14" rx="5"/><rect class="nl-r" x="374" y="70" width="22" height="14" rx="5"/><rect class="nl-r" x="402" y="70" width="22" height="14" rx="5"/><rect class="nl-r" x="430" y="70" width="22" height="14" rx="5"/><rect class="nl-r" x="458" y="70" width="22" height="14" rx="5"/><text class="nl-t" x="219" y="82" text-anchor="end">log</text><path class="nl-k" d="M300 96C260 126 150 120 130 182M127.5 171.3L130 182L138.3 174.8"/><path class="nl-k" d="M390 96C420 140 500 140 520 180M510.7 174.1L520 180L520.9 169.0"/><rect class="nl-m" x="90" y="190" width="220" height="100" rx="12"/><path class="nl-k" d="M106 208h26M106 218h16"/><text class="nl-t" x="106" y="274" text-anchor="start">v3 · live</text><rect class="nl-o" x="410" y="190" width="220" height="100" rx="12"/><path class="nl-k" d="M426 208h26M426 218h16"/><text class="nl-t" x="426" y="274" text-anchor="start">v4 · shadow</text><path class="nl-tail-e" d="M273 174C279 192 273 206 259 211"/><path class="nl-tail" d="M273 174C279 192 273 206 259 211"/><path class="nl-cat" d="M238 170C238 159 241 153 244 150L242 136L253 147Q256 146 259 147L270 136L268 150C271 153 274 159 274 170C274 182 266 188 256 188C246 188 238 182 238 170Z"/><ellipse class="nl-eye" cx="249" cy="169" rx="4.2" ry="2.8"/><ellipse class="nl-eye" cx="263" cy="169" rx="4.2" ry="2.8"/><rect class="nl-r" x="130" y="340" width="22" height="14" rx="5"/><rect class="nl-r" x="158" y="340" width="22" height="14" rx="5"/><rect class="nl-r" x="186" y="340" width="22" height="14" rx="5"/><rect class="nl-r" x="214" y="340" width="22" height="14" rx="5"/><rect class="nl-r" x="242" y="340" width="22" height="14" rx="5"/><rect class="nl-r" x="450" y="340" width="22" height="14" rx="5"/><rect class="nl-r" x="478" y="340" width="22" height="14" rx="5"/><rect class="nl-r" x="506" y="340" width="22" height="14" rx="5"/><rect class="nl-r" x="534" y="340" width="22" height="14" rx="5"/><rect class="nl-r" x="562" y="340" width="22" height="14" rx="5"/><rect class="nl-new" x="534" y="340" width="22" height="14" rx="5"/><text class="nl-t nl-ta" x="545" y="376" text-anchor="middle">first diff</text><text class="nl-t" x="200" y="420" text-anchor="middle">acted on</text><text class="nl-t" x="520" y="420" text-anchor="middle">recorded only</text></svg>
+  <figcaption>Shadowing a new model: same recorded inputs, its decisions recorded but never acted on, and the first one that differs pointed out.</figcaption>
+</figure>
+<p>After that the new model could shadow live traffic for a while, recording answers and acting on none, and then take over at a recorded input offset. Every node would switch at the same point, even across a failover.</p>
+<h2 id="acting-once-or-saying-you-don-t-know">Acting once, or saying you don't know</h2>
+<p>Asking a model twice is harmless. Opening a valve twice may not be. A command to a device would be an effect too, and felixd already writes each output once and refuses a stale owner. What's left is the executor that fails halfway. So it would record that it accepted a command before acting. If nobody accepted the command by its deadline, the outcome is a timeout: nothing happened, and it's safe to try again. If it was accepted and the executor was lost, the outcome is unknown, meaning it may have acted. That gets recorded as exactly that, never guessed into success or failure, and replay sees the same thing.</p>
+<p>What to do about unknown is up to the workload. "Set the valve to 40%" is safe to repeat where "open it 10% more" isn't. A workload can wait for the valve's next reading before deciding, a gateway can refuse a command id it has already seen, and a device that can do neither stops and asks a person.</p>
+<h2 id="a-smaller-option-the-model-inside-the-step">A smaller option: the model inside the step</h2>
+<p>Some models are small enough to skip the round trip: a classifier, an anomaly detector. Those could run inside the WebAssembly step itself. Wasm floating point is deterministic apart from NaN bit patterns, which wasmtime can canonicalize, so a model with no threads, no relaxed SIMD and its weights covered by the module hash would land on the same bits on every replay. Integer-quantized models suit it best. It's slower than native code and has no GPU, but it keeps working on a device that has lost its link. A device could run the small model locally and send an effect to a larger one only when it's unsure.</p>
+<h2 id="what-i-don-t-know-yet">What I don't know yet</h2>
+<p>Most of this depends on pieces felixd doesn't have: effects with typed outcomes, a store for model files far too big to be single records, and a determinism contract strict enough to promise the same bits for the in-step models. A round trip through the log costs milliseconds, so a control loop that has to close faster than that stays on the device. And a site with a poor link needs a way to get its records to the rest of the fleet later.</p>
+<p>If you run models on machines that act on the world and have opinions about any of this, the <a rel="external" href="https://github.com/GetFelix/ninelives/blob/main/docs/inference-as-effect.md">design</a> and its open questions are the place to argue.</p>
+</div>
+    <nav class="post-nav" aria-label="More posts"><a class="post-nav-prev" rel="prev" href="https://ninelives.getfelix.dev/blog/linux-or-our-own-kernel/"><span>Older</span>Linux or our own kernel?</a><a class="post-nav-next" rel="next" href="https://ninelives.getfelix.dev/blog/clowder/"><span>Newer</span>A clowder: one NineLives cluster across many sites</a>
+    </nav>
+    <p class="back-line"><a class="post-back" href="/blog/">&larr; All posts</a></p>
+  </div></div>
+</article>
+
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="foot">
+      <div class="foot-brand">
+        <img class="on-light" src="/brand/horizontal-light.svg" alt="NineLives" width="85" height="32" loading="lazy">
+        <img class="on-dark" src="/brand/horizontal-dark.svg" alt="NineLives" width="85" height="32" loading="lazy">
+        <p>An operating system with the Felix log at its core, designed in the open. Open source under the MIT license.</p>
+      </div>
+      <div class="foot-links">
+        <div><h2>Project</h2><ul>
+          <li><a href="/quick-start/">Quick start</a></li>
+          <li><a href="/roadmap/">Roadmap</a></li>
+          <li><a href="/architecture/">Architecture</a></li>
+          <li><a href="/design/">Design</a></li>
+          <li><a href="/blog/">Blog</a></li>
+          <li><a href="/get-involved/">Get involved</a></li>
+        </ul></div>
+        <div><h2>Code</h2><ul>
+          <li><a href="https://github.com/GetFelix/ninelives">Repository</a></li>
+          <li><a href="https://github.com/GetFelix/ninelives/issues">Issues</a></li>
+          <li><a href="https://github.com/GetFelix/ninelives/discussions">Discussions</a></li>
+        </ul></div>
+        <div><h2>Related</h2><ul>
+          <li><a href="https://getfelix.dev">Felix</a></li>
+          <li><a href="https://github.com/GetFelix/felixd">felixd</a></li>
+          <li><a href="/blog/feed.xml">Blog feed</a></li>
+        </ul></div>
+      </div>
+    </div>
+    <div class="foot-base">
+      <div class="rail" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+
+      <span>Early build. Machines that boot our images join and form a cluster, and a VM made with fx runs on it and keeps its files over a restart. CI checks this in qemu. Nothing runs on real hardware yet, and there is no release. Updated 2026-12-26.</span>
+    </div>
+  </div>
+</footer>
+</body>
+</html>

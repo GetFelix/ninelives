@@ -1,0 +1,21 @@
+name: probe page
+on:
+  push:
+    branches: [probe/page]
+permissions:
+  contents: write
+jobs:
+  shot:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - env:
+          TOKEN: ${{ github.token }}
+        run: |
+          (cd site/public && python3 -m http.server 8099 >/dev/null 2>&1 &) ; sleep 1; mkdir /tmp/s
+          npm i --prefix /tmp/n playwright-core >/dev/null 2>&1
+          node_modules=/tmp/n/node_modules; cp probe/page.js /tmp/n/s.js; node /tmp/n/s.js
+          cd /tmp/s; git init -q -b "probe/page-shots-$GITHUB_RUN_ID"; git add -A; git -c user.name=probe -c user.email=probe@localhost commit -qm shots
+          git push -q "https://x-access-token:$TOKEN@github.com/$GITHUB_REPOSITORY" HEAD

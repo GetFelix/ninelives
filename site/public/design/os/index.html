@@ -1,0 +1,601 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NineLives design | NineLives design</title>
+<meta name="description" content="What boots on each machine, how it joins, and which services live on the log.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ece6d8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0b0d12" media="(prefers-color-scheme: dark)">
+<link rel="canonical" href="https://ninelives.getfelix.dev/design/os/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="alternate" type="application/atom+xml" title="NineLives blog" href="/blog/feed.xml">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="NineLives">
+<meta property="og:title" content="NineLives design">
+<meta property="og:description" content="What boots on each machine, how it joins, and which services live on the log.">
+<meta property="og:image" content="https://ninelives.getfelix.dev/brand/social-preview.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preload" href="/fonts/fraunces-400-800.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/hanken-grotesk-400-700.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="https://ninelives.getfelix.dev/css/site.css?h=136ab7dd293b">
+<link rel="stylesheet" href="https://ninelives.getfelix.dev/css/peek.css?h=66d077f54783">
+<script>
+(function () {
+  var d = document.documentElement;
+  d.className += " js";
+  try {
+    var t = localStorage.getItem("theme");
+    if (t === "light" || t === "dark" || t === "solarized") d.setAttribute("data-theme", t);
+  } catch (e) {}
+})();
+</script>
+<script defer src="https://ninelives.getfelix.dev/js/site.js?h=06d645a0f2f7"></script>
+<script src="/vendor/mermaid-11.4.1.min.js"></script>
+<script>
+  document.addEventListener("DOMContentLoaded", function () {
+    document.querySelectorAll("code[data-lang=mermaid]").forEach(function (c) {
+      var pre = c.parentElement;
+      pre.className = "mermaid";
+      pre.removeAttribute("data-lang");
+      pre.textContent = c.textContent;
+    });
+    var t = document.documentElement.getAttribute("data-theme");
+    var sol = t === "solarized";
+    var dark = t === "dark" || (t !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+    // Match the site: night or paper, amber edges, the body font.
+    var v = sol
+      ? { background: "#002b36", primaryColor: "#073642", primaryTextColor: "#eee8d5", primaryBorderColor: "#f0b43a", secondaryColor: "#002b36", tertiaryColor: "#002b36", lineColor: "#6fb3e0", textColor: "#eee8d5", clusterBkg: "#00222b", clusterBorder: "#3d5b63", edgeLabelBackground: "#002b36" }
+      : dark
+      ? { background: "#0c1626", primaryColor: "#111d30", primaryTextColor: "#eef3f9", primaryBorderColor: "#f5a623", secondaryColor: "#0c1626", tertiaryColor: "#0c1626", lineColor: "#8fc9ec", textColor: "#eef3f9", clusterBkg: "#0a1322", clusterBorder: "#2e3f57", edgeLabelBackground: "#0c1626" }
+      : { background: "#fbfcfd", primaryColor: "#ffffff", primaryTextColor: "#0d1728", primaryBorderColor: "#c97f0a", secondaryColor: "#f4f6f9", tertiaryColor: "#f4f6f9", lineColor: "#4f93c4", textColor: "#0d1728", clusterBkg: "#f4f6f9", clusterBorder: "#cfd8e3", edgeLabelBackground: "#fbfcfd" };
+    v.fontFamily = "Hanken Grotesk, system-ui, sans-serif";
+    v.fontSize = "15px";
+    try {
+      mermaid.initialize({ startOnLoad: false, theme: "base", themeVariables: v });
+      mermaid.run({ querySelector: "pre.mermaid" });
+    } catch (e) {}
+  });
+</script>
+
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="/" aria-label="NineLives home">
+      <img class="on-light" src="/brand/horizontal-light.svg" alt="" width="90" height="34">
+      <img class="on-dark" src="/brand/horizontal-dark.svg" alt="" width="90" height="34">
+    </a>
+    <nav class="nav" id="nav" aria-label="Main">
+      <a href="/quick-start/">Quick start</a>
+      <a href="/roadmap/">Roadmap</a>
+      <a href="/architecture/">Architecture</a>
+      <a href="/design/" aria-current="page">Design</a>
+      <a href="/blog/">Blog</a>
+      <a href="/get-involved/">Get involved</a>
+      <a class="gh" href="https://github.com/GetFelix/ninelives"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg><span>GitHub</span></a>
+    </nav>
+    <div class="tools">
+      <button class="icon theme" type="button" aria-label="Switch theme">
+        <svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+        <svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z"/></svg>
+        <svg class="sol" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor"/></svg>
+      </button>
+      <button class="icon menu" type="button" aria-expanded="false" aria-controls="nav" aria-label="Menu">
+        <svg class="open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 8h16M4 16h16"/></svg>
+        <svg class="shut" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+      <a class="peek" href="https://getfelix.dev" aria-label="Felix: the log NineLives is built on">
+      <span class="peek-box"><svg class="peek-cat" viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+        <path class="h" d="M8.5 28C8 20 9.5 12 11 4.5L21 13.5C23 13.1 25 13.1 27 13.5L37 4.5C38.5 12 40 20 39.5 28C39.5 38 32.5 45 24 45S8.5 38 8.5 28Z"/>
+        <path class="in" d="M12.6 9.2 13.5 16.4 18 13.2ZM35.4 9.2 34.5 16.4 30 13.2Z"/>
+        <ellipse class="mz" cx="24" cy="38" rx="8.5" ry="5.6"/>
+        <path class="br" d="M14.2 21.2 20.8 23M33.8 21.2 27.2 23"/>
+        <g class="peek-eye"><path class="e" d="M14.8 26.4C16.6 23.6 20.4 23.6 22.2 26.4 20.4 29.2 16.6 29.2 14.8 26.4Z"/><path class="p" d="M18.5 24.2C19.4 25.6 19.4 27.2 18.5 28.6 17.6 27.2 17.6 25.6 18.5 24.2Z"/></g>
+        <g class="peek-eye"><path class="e" d="M25.8 26.4C27.6 23.6 31.4 23.6 33.2 26.4 31.4 29.2 27.6 29.2 25.8 26.4Z"/><path class="p" d="M29.5 24.2C30.4 25.6 30.4 27.2 29.5 28.6 28.6 27.2 28.6 25.6 29.5 24.2Z"/></g>
+      </svg></span>
+      <span class="peek-tip" aria-hidden="true">Felix: the log NineLives is built on</span>
+    </a>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+<article class="article doc">
+  <header class="page-head">
+    <div class="wrap">
+      <p class="eyebrow rise"><a href="/design/">Design</a></p>
+      <h1 class="rise" style="--d:1">NineLives design</h1>
+      <p class="meta rise" style="--d:2">Rendered from <a href="https://github.com/GetFelix/ninelives/blob/main/docs/design.md">docs/design.md</a> in the repository.</p>
+      <p class="meta rise" style="--d:2">On the architecture picture: <a href="https://ninelives.getfelix.dev/architecture/machine/">The machine</a></p>
+    </div>
+  </header>
+  <div class="page-body"><div class="wrap"><div class="prose prose-wide"><h2 id="goal">Goal</h2>
+<p>A cluster that behaves like one machine, where the system's memory is a
+replicated log. Any program's state can be rebuilt from the log, so failover,
+migration and time travel are the same operation.</p>
+<p>NineLives is an image. It ships <a rel="external" href="https://github.com/GetFelix/felixd">felixd</a>,
+the node agent that runs workloads from the log, and
+<a rel="external" href="https://github.com/GetFelix/felix">Felix</a>, the log. felixd's
+<a rel="external" href="https://github.com/GetFelix/felixd/blob/main/docs/design.md">design</a> covers
+how workloads run, hold leases, write exactly-once output and replay. This
+document covers the operating system around it: what runs on each machine, how
+a machine joins, what we can promise when a machine is lost, and the plan for
+the first three milestones against felixd as released
+(<a rel="external" href="https://github.com/GetFelix/felixd/releases/tag/v0.2.0-preview.6">v0.2.0-preview.6</a>,
+on Felix 0.8.1).</p>
+<p>The choices that shape the system are <a rel="external" href="https://github.com/GetFelix/ninelives/tree/main/docs/decisions">decision records</a>, each
+with what it costs and when it gets reviewed again. Through M2: stock Linux,
+our own init as PID 1, a kernel built from upstream source, a minimal Debian 13
+root, images built with mkosi, and Felix and felixd shipped
+from pinned releases checked by hash and, where the upstream signs them, by
+signature. What is still undecided is under
+<a href="https://ninelives.getfelix.dev/design/os/#open-questions">Open questions</a>. What NineLives relies on from felixd is in
+<a href="/design/felixd-contract/">felixd-contract.md</a>.</p>
+<h2 id="what-runs-on-a-machine">What runs on a machine</h2>
+<p>Every machine runs the NineLives image: a kernel, our init, felixd and
+the Felix binaries. Its role, from the join config, decides which of them start
+(<a href="/design/topology/">topology.md</a>):</p>
+<table><thead><tr><th>Role</th><th>Starts</th><th>How many</th></tr></thead><tbody>
+<tr><td>core</td><td>Felix control plane, Felix broker, felixd</td><td>3, or 5 in larger clusters (1 for development)</td></tr>
+<tr><td>storage</td><td>Felix broker, felixd</td><td>optional</td></tr>
+<tr><td>worker</td><td>felixd</td><td>optional</td></tr>
+</tbody></table>
+<p>Felix is the one layer NineLives does not schedule, because everything else is
+recorded in it. The control plane and brokers are services the image starts,
+like felixd. Workloads, and later the scheduler and name service, run on top.</p>
+<p>A machine runs one felixd and nothing else that claims work. One machine is one
+failure domain (<a href="https://ninelives.getfelix.dev/design/os/#lessons-from-barrelfish">Lessons from Barrelfish</a>).</p>
+<table><thead><tr><th>OS concept</th><th>In NineLives</th></tr></thead><tbody>
+<tr><td>Process</td><td>A workload: a module plus its input streams. Its state is a fold over its inputs.</td></tr>
+<tr><td>PID</td><td>A workload id, independent of the machine running it</td></tr>
+<tr><td>Pipes and IPC</td><td>Streams, durable and across machines</td></tr>
+<tr><td>Files</td><td>Append-only streams. A mutable file is a workload that folds edits into contents, so old versions come for free.</td></tr>
+<tr><td>Namespace</td><td>A tree of stream and cache names, with per-user views as in Plan 9</td></tr>
+<tr><td>Scheduler</td><td>A workload that reads heartbeats and demand and writes assignments, so its decisions can be replayed</td></tr>
+<tr><td>Users and permissions</td><td>Felix tenants and grants. A program's token is its capability.</td></tr>
+<tr><td>Boot</td><td>Read the desired state and claim leases. A cold start of the cluster is a replay.</td></tr>
+<tr><td>Upgrades</td><td>Machines: an image swap that can roll back (A/B partitions are the proposal). Workloads: run the new module over recorded inputs, compare, switch at an offset.</td></tr>
+</tbody></table>
+<p>A workload is a deterministic WebAssembly component in felixd. Existing
+software runs in a VM, a full one or a small one that starts container images
+(<a rel="external" href="https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0028-small-vms-before-the-native-tier.md">0028</a>); the small ones
+are not built yet
+(<a rel="external" href="https://github.com/GetFelix/ninelives/issues/508">#508</a>). felixd's native
+tier (<a rel="external" href="https://github.com/GetFelix/felixd/issues/75">felixd#75</a>) waits until
+the measured cost of small VMs calls for it.</p>
+<h2 id="how-a-machine-joins">How a machine joins</h2>
+<pre><code data-lang="mermaid">sequenceDiagram
+    participant M as New machine
+    participant CP as Control plane (core)
+    participant B as Brokers
+    participant D as felixd on M
+    M-&gt;&gt;M: boot the image, mount the data partition, bring up the network
+    M-&gt;&gt;M: read the join config (role, seeds, join credential)
+    M-&gt;&gt;CP: prove identity, receive node credentials
+    M-&gt;&gt;M: store credentials on the data partition
+    Note over M,CP: a core machine also joins the control plane&#39;s Raft group
+    M-&gt;&gt;B: a core or storage machine starts its broker, which registers
+    D-&gt;&gt;B: connect with the node token
+    D-&gt;&gt;B: write itself to the nodes cache, watch workloads and leases
+</code></pre>
+<ol>
+<li>Firmware loads the bootloader, which loads the kernel. Early init mounts the
+read-only root and the data partition and brings up the network.</li>
+<li>On first boot the machine reads its join config: its role, the seed
+addresses of the core machines and a join credential. Where that config
+comes from (cloud metadata, a config partition, the kernel command line) and
+what the credential is are <a href="https://ninelives.getfelix.dev/design/os/#node-identity-and-credentials">open</a>.</li>
+<li>It exchanges the join credential for its node credentials and keeps them on
+the data partition, so a reboot does not join again.</li>
+<li>The init starts the services for its role. A core machine's control
+plane joins the Raft group from the seed list. A broker registers with the
+control plane and serves only the streams it has assignments for.</li>
+<li>felixd starts with its connection settings: the brokers and control plane
+from the join config, the tenant, and the token and CA files from the data
+partition. NineLives sets <code>FELIXD_NODE_ID</code> to the machine's identity,
+because felixd's default (host name plus process id) changes on every
+restart. The full list is in <a href="/design/felixd-contract/">felixd-contract.md</a>.</li>
+</ol>
+<p>In felixd terms a machine has joined when its agent writes itself to the
+<code>nodes</code> cache. The entry has the lease TTL, so it goes away about when a dead
+machine's leases do. From then on the agent watches <code>workloads</code> and <code>leases</code>
+and claims free workloads.</p>
+<p>A rebooted machine keeps its node id. felixd never adopts a lease it finds
+under its own name, so the restarted agent waits for its old leases to expire
+before it claims again.</p>
+<h2 id="what-surviving-the-loss-of-a-machine-means">What surviving the loss of a machine means</h2>
+<p>This is the claim M2 has to show, so it is worth saying exactly what felixd
+0.1 promises and what it does not.</p>
+<p><strong>Leases.</strong> Each workload has a lease in the <code>leases</code> cache with a TTL (10 s
+by default, at least 2 s). An agent claims a free workload with a conditional
+put, renews every third of the TTL, and stops its workloads once two thirds of
+the TTL pass without a renewal. When a machine dies its leases stop being
+renewed and expire.</p>
+<p><strong>Failover.</strong> Every agent watches <code>leases</code>. After an expiry, any agent with
+room claims the workload after a random delay of up to <code>--claim-delay-ms</code>
+(1 s by default). The new owner restores the latest snapshot and resumes the
+input from the offset recorded in it. Placement is first claim wins, capped
+by <code>--max-workloads</code> per agent. So a lost machine's workloads run again
+elsewhere within about one TTL plus the claim delay.</p>
+<p><strong>Exactly-once output.</strong> A new owner takes a higher epoch and writes a claim
+record on the output stream before anything else. Outputs are appended with
+<code>publish_if</code> at the tail the owner expects, so a machine that was frozen
+rather than dead, and wakes with a stale copy, has its next append refused.
+Each output names the input offset that produced it, so the new owner skips
+outputs that already landed. The lease decides who should run; the fence is
+what keeps the output correct.</p>
+<pre><code data-lang="mermaid">sequenceDiagram
+    participant A as felixd on machine A
+    participant F as Felix (3 replicas)
+    participant B as felixd on machine B
+    A-&gt;&gt;F: hold lease for W, write outputs at epoch 4
+    Note over A: machine A is lost
+    F--&gt;&gt;B: W&#39;s lease expired
+    B-&gt;&gt;F: claim W, epoch 5, claim record on W&#39;s output
+    B-&gt;&gt;F: restore snapshot, resume input, skip outputs already written
+    Note over A,F: if A comes back with a stale copy, its append is refused
+</code></pre>
+<p><strong>The log survives too.</strong> felixd 0.1 creates its caches and streams with three
+<code>Quorum</code> replicas by default. With three core machines, losing one leaves a
+majority for the control plane and for every shard.</p>
+<p>What this does not cover yet:</p>
+<ul>
+<li><strong>Native programs.</strong> Only Wasm workloads fail over with exactly-once output
+(<a rel="external" href="https://github.com/GetFelix/felixd/issues/75">felixd#75</a>).</li>
+<li><strong>Effects.</strong> The pinned felixd runs effects a workload's spec binds, with
+each request and its answer on the log
+(<a rel="external" href="https://github.com/GetFelix/felixd/issues/71">felixd#71</a>), but its agent
+serves one kind, the time (<code>felixd:time/now</code>): a workload still cannot
+reach the network or files. Anything that acts on hardware waits
+for the actuation contract
+(<a rel="external" href="https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0013-actuation-contract.md">0013</a>): a fencing token every
+target checks, so a frozen lease holder cannot act after the next one took
+over.</li>
+<li><strong>Speed when a core machine is lost.</strong> Felix failover still waits on the
+control plane's lease
+(<a rel="external" href="https://github.com/GetFelix/felix/issues/1009">felix#1009</a>,
+<a rel="external" href="https://github.com/GetFelix/felix/issues/1197">felix#1197</a>), so losing the
+machine that holds it slows recovery for every workload.</li>
+<li><strong>Rejoining during a core outage.</strong> A broker cannot rejoin while the control
+plane is down (<a rel="external" href="https://github.com/GetFelix/felix/issues/1196">felix#1196</a>).</li>
+<li><strong>Losing a quorum.</strong> If two of three core machines are gone, every workload
+stalls until they return. Nothing is lost or repeated, but nothing moves.</li>
+</ul>
+<h2 id="lessons-from-plan-9">Lessons from Plan 9</h2>
+<p>Plan 9 is the closest ancestor of what NineLives is trying to be, and the
+reasons it didn't spread are well documented. felixd's design covers the
+lessons for workloads
+(<a rel="external" href="https://github.com/GetFelix/felixd/blob/main/docs/design.md#lessons-from-plan-9">Lessons from Plan 9</a>).
+These are the ones for the operating system around it:</p>
+<ul>
+<li><strong>A migration path from the first release.</strong> Plan 9 asked people to leave
+their software behind, and Pike's own summary is that it lost to systems
+that were good enough. Its POSIX layer, APE, could not emulate much of what
+existing programs needed. NineLives aims to run existing programs unmodified
+in VMs, small ones of its own for container images among them
+(<a rel="external" href="https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0028-small-vms-before-the-native-tier.md">0028</a>), and to stay
+compatible with Linux programs whichever kernel is chosen.</li>
+<li><strong>Drivers come from an existing kernel or a compatibility layer.</strong> Few
+drivers was one of the usual reasons given for Plan 9's slow adoption.
+NineLives does not plan to write its own.</li>
+<li><strong>Permissive licensing from the start.</strong> Plan 9 spent years under licenses
+that kept outside developers away and only became MIT in 2021. NineLives is
+MIT already.</li>
+<li><strong>No hidden distribution.</strong> A Plan 9 client that lost its file server hung,
+and losing the root server meant a reboot. In NineLives every machine keeps
+its root on local disk, and a lost machine or a lost Felix quorum is
+reported as a typed outcome (degraded, unknown, failed) rather than a hang.</li>
+<li><strong>Typed interfaces.</strong> System services expose versioned, typed records, not
+text commands in <code>ctl</code> files and string errors.</li>
+<li><strong>An upgrade and package story.</strong> Machines upgrade by swapping whole
+images atomically, with rollback. Images are built reproducibly and signed,
+so anyone can check that an image matches its source.</li>
+<li><strong>Fault tolerance as a first principle.</strong> Plan 9's recovery tools were added
+later. Here, losing a machine is the normal case the design starts from.</li>
+</ul>
+<p>These are constraints on every kernel, init and image choice, the ones made
+for M0 to M2 included.</p>
+<p>Sources: Pike, TUHS mailing list, 2023-01-31; Raymond, <em>The Art of Unix
+Programming</em>, ch. 20; Trickey, "APE: The ANSI/POSIX Environment"; the Plan 9
+Foundation's 2021 license announcement; Guardiola, Cox and Van Hensbergen,
+"Persistent 9P Sessions for Plan 9" (2006).</p>
+<h2 id="lessons-from-barrelfish">Lessons from Barrelfish</h2>
+<p>Barrelfish ran a separate kernel on every core of one machine and kept OS
+state as replicas that change by agreement. It did not become a mainstream
+system, and its authors say the scalability premise did not arrive: core counts
+grew slowly and Linux was made to scale with modest changes. The parts that
+carry over to NineLives are about how to account for a machine, not about the
+kernel. The felixd design has the workload-level
+<a rel="external" href="https://github.com/GetFelix/felixd/blob/main/docs/design.md#lessons-from-barrelfish">lessons</a>.</p>
+<ul>
+<li><strong>One agent and one failure domain per machine.</strong> Barrelfish treated the
+whole machine as a single failure unit. A machine runs one felixd. Several
+agents on one machine would look like independent failures and are not.
+felixd plans one session lease per machine
+(<a rel="external" href="https://github.com/GetFelix/felixd/issues/82">felixd#82</a>); 0.1 holds a
+lease per workload.</li>
+<li><strong>Don't treat one many-core node as a distributed system.</strong> Message passing
+between cores on cache-coherent hardware is built on shared memory anyway, and
+the best in-kernel descendant (NrOS) replicates per NUMA node over shared
+memory, not per core over messages. NineLives does not need a multikernel.
+Inside a node, felixd pins an instance to a NUMA node and uses local memory,
+never Felix.</li>
+<li><strong>Heterogeneous hardware is a set of scheduler facts.</strong> NUMA nodes, core
+counts, instruction set and accelerators are recorded as node facts that the
+scheduler reads. A GPU or DPU host is an effect executor. Mixed x86_64 and
+aarch64 clusters stay pinned by instruction set until CI shows that replay
+matches across both, which the M0 images can do.</li>
+<li><strong>No heavyweight capability system.</strong> Barrelfish's distributed capabilities
+took about 8,000 lines and a two-phase protocol, and one of its authors calls
+the model its biggest distraction. A program's token is its capability, it
+expires, and the epoch fence refuses a stale one.</li>
+<li><strong>Policy separate from mechanism.</strong> The scheduler decides where work runs and
+is a workload on the log. If it is missing or stale, first claim wins and the
+system keeps running. Nothing on the boot path may depend on it.</li>
+<li><strong>Upgrades can park and return.</strong> A planned image swap records that the
+machine's work should come back when it rejoins.</li>
+</ul>
+<p>Barrelfish also supports two directions this document already takes: run
+existing programs rather than excluding compatibility, and take drivers from an
+existing kernel. Its team wrote its own drivers, and building high-level
+services "took years".</p>
+<p>Sources: Baumann et al., "The Multikernel", SOSP 2009; Baumann, "Fish in a
+Barrel", SIGOPS blog (2021); Bhardwaj et al., "NrOS", OSDI 2021; Boyd-Wickizer
+et al., "An Analysis of Linux Scalability to Many Cores", OSDI 2010 (abstract
+only); Gerber, PhD thesis (ETH, 2018).</p>
+<h2 id="decisions">Decisions</h2>
+<p>Each of these has a record with the options we turned down, what the choice
+costs and when it is reviewed again.</p>
+<table><thead><tr><th>Decision</th><th>Holds through</th><th>Record</th></tr></thead><tbody>
+<tr><td>The kernel is stock Linux, pinned, no patches or out-of-tree modules</td><td>M2, then reviewed</td><td><a rel="external" href="https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0001-linux-kernel.md">0001</a></td></tr>
+<tr><td>PID 1 is our own init, in Rust, with a deliberately small scope</td><td>M2, reviewed again at M5</td><td><a rel="external" href="https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0002-our-own-init.md">0002</a></td></tr>
+<tr><td>Images are built with mkosi, in CI, reproducibly</td><td>M2</td><td><a rel="external" href="https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0003-mkosi-image-build.md">0003</a></td></tr>
+<tr><td>Felix and felixd ship from pinned releases, checked by hash and by signature where signed</td><td>Open-ended</td><td><a rel="external" href="https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0004-components-from-pinned-releases.md">0004</a></td></tr>
+<tr><td>System code is Rust, with <code>unsafe</code> confined to one module per crate</td><td>Open-ended</td><td><a rel="external" href="https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0005-rust-and-unsafe.md">0005</a></td></tr>
+<tr><td>The root is built from a minimal Debian 13, pinned through snapshot.debian.org</td><td>M2</td><td><a rel="external" href="https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0006-debian-base.md">0006</a></td></tr>
+<tr><td>The kernel is built from upstream LTS source with our own hardened, network-tuned config and no loadable modules</td><td>Open-ended</td><td><a rel="external" href="https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0007-kernel-from-upstream-source.md">0007</a></td></tr>
+</tbody></table>
+<p>Every decision is measured against the
+<a href="/design/requirements/">security and networking requirements</a>, which say how each
+property is checked and from which milestone. The
+<a href="/design/threat-model/">threat model</a> says who the attacker is, what one
+compromised machine can do to the rest of the cluster, and which requirement
+stops each threat.</p>
+<p>Everything NineLives writes uses standard system calls only, so that after
+M2 the same root can boot on another kernel as an experiment. The first one
+planned is <a rel="external" href="https://github.com/asterinas/asterinas">Asterinas</a>, in CI,
+without blocking anything.</p>
+<h2 id="open-questions">Open questions</h2>
+<p>Nothing in this section is decided. Each question lists the options, what
+they cost, when a milestone needs an answer, and a proposal. A proposal is
+what we would try first, written down so it can be argued with.</p>
+<table><thead><tr><th>Question</th><th>Needed by</th><th>Proposal</th></tr></thead><tbody>
+<tr><td>Which kernel LTS release, and how a bump is tested</td><td>M0 (<a rel="external" href="https://github.com/GetFelix/ninelives/issues/3">#3</a>)</td><td>Settled in #3</td></tr>
+<tr><td><a href="https://ninelives.getfelix.dev/design/os/#node-identity-and-credentials">Node identity and credentials</a></td><td>M1</td><td>A one-time join token; TPM and cloud identity later</td></tr>
+</tbody></table>
+<h3 id="node-identity-and-credentials">Node identity and credentials</h3>
+<p>Tracked in <a rel="external" href="https://github.com/GetFelix/ninelives/issues/16">#16</a>. This is the
+first join, before the machine has any credential.</p>
+<p>A machine needs at least a Felix token for felixd and the CA that signs broker
+certificates. Core and storage machines also need a broker certificate and
+key. Felix tokens come from the control plane, which exchanges a token from a
+trusted OIDC issuer for one scoped by its grants and refreshes it with
+single-use refresh tokens. Felix's day-0 bootstrap creates a tenant once and is
+then turned off.</p>
+<table><thead><tr><th>Option</th><th>For</th><th>Against</th></tr></thead><tbody>
+<tr><td>A one-time join token (from cloud metadata, a config partition or the kernel command line)</td><td>Simple, works in qemu and on any cloud</td><td>A shared secret on the way in. Needs something that accepts it and mints node credentials, which Felix does not do today.</td></tr>
+<tr><td>TPM attestation</td><td>Ties identity to hardware; no shared secret</td><td>Needs a TPM (qemu has swtpm), an attestation service and enrolment. Much more to build.</td></tr>
+<tr><td>Cloud instance identity</td><td>Clouds already sign a document naming the instance, and some issue OIDC tokens that Felix's exchange could trust directly</td><td>Different on every cloud. Nothing on bare metal or in qemu.</td></tr>
+</tbody></table>
+<p>felixd re-reads its token file each time it uses the token, so replacing the
+file on the data partition rotates a machine's token without restarting
+anything. The remaining constraint is that in felixd 0.1 any node may write any
+workload's output: the fence keeps output correct, but a compromised node
+could write garbage.
+felixd's answer is per-lease tokens and identities issued by the cluster
+(<a rel="external" href="https://github.com/GetFelix/felixd/issues/74">felixd#74</a>).</p>
+<p><strong>Needed by:</strong> M1. M2 needs only what M1 ships. Hardware-backed identity
+matters for M4 (signed images and secure boot) and M6 (real hardware and
+clouds).</p>
+<p><strong>Proposal:</strong> M1 ships a one-time join token on a config partition (in qemu, a
+small second disk), exchanged at the core machines for node credentials kept on
+the data partition. The development clusters for M1 and M2 mint those
+credentials with an operator script and say so, as felixd's compose files do.
+TPM and cloud identity come with M4 and M6. Secrets never go on the log.</p>
+<h3 id="other-open-questions">Other open questions</h3>
+<ul>
+<li>How machines are upgraded: A/B root partitions with rollback are the
+proposal (<a rel="external" href="https://github.com/GetFelix/ninelives/issues/8">#8</a>).</li>
+<li>Who decides a machine's role, and how a machine changes role later.</li>
+<li>Encrypting records and redacting history, since the log holds everything
+that passed through it.</li>
+</ul>
+<h2 id="milestones">Milestones</h2>
+<table><thead><tr><th></th><th>What works at the end</th></tr></thead><tbody>
+<tr><td>M0</td><td>An image boots in qemu (x86_64 and aarch64) and CI boots it on every PR</td></tr>
+<tr><td>M1</td><td>Felix and felixd start on the image; a machine joins a cluster on first boot</td></tr>
+<tr><td>M2</td><td>Five VMs (3 core + 2 storage) form a cluster, run a workload, lose one VM, and the workload continues. CI runs this.</td></tr>
+<tr><td>M3</td><td>Resources on the log: one real action on real infrastructure, end to end, that survives a frozen lease holder (the actuation contract, one controller and one hypervisor, <code>fx why</code> through effects, and what-if replay)</td></tr>
+<tr><td>M4</td><td>Atomic A/B upgrades with rollback, and signed images</td></tr>
+<tr><td>M5</td><td>The scheduler and name service run as programs on the log, with <code>fx</code> as the client people ask them through</td></tr>
+<tr><td>M6</td><td>Cloud images and Raspberry Pi</td></tr>
+</tbody></table>
+<p>Two milestones run beside these without a number:
+<a rel="external" href="https://github.com/GetFelix/ninelives/milestone/8">Production hardening</a>
+and <a rel="external" href="https://github.com/GetFelix/ninelives/milestone/9">VMs on three machines</a>.
+The milestones were renumbered in December 2026, when resources on the log
+became M3: a page that says M3 for upgrades, M4 for system programs or M5
+for hardware means M4, M5 and M6.</p>
+<p>M0 to M2 were planned against felixd 0.1.0 and Felix 0.7.2.
+<a rel="external" href="https://github.com/GetFelix/ninelives/blob/main/images/components.toml"><code>images/components.toml</code></a> now pins felixd
+0.2.0-preview.6 and Felix 0.8.1. Features on felixd's main branch
+that are not in the pinned release count as gaps until a release has them.</p>
+<h3 id="m0-boots-in-a-vm">M0: boots in a VM</h3>
+<p>Issues: <a rel="external" href="https://github.com/GetFelix/ninelives/issues/1">#1</a> image build,
+<a rel="external" href="https://github.com/GetFelix/ninelives/issues/3">#3</a> kernel,
+<a rel="external" href="https://github.com/GetFelix/ninelives/issues/46">#46</a> init design,
+<a rel="external" href="https://github.com/GetFelix/ninelives/issues/47">#47</a> the init's first slice,
+<a rel="external" href="https://github.com/GetFelix/ninelives/issues/2">#2</a> CI boot.</p>
+<p>The image boots our init in qemu on both architectures, and the init reports
+ready on the serial console. CI builds the image twice from the same commit,
+checks the two are identical, and boots it on every pull request. The image
+contains felixd and Felix, checked against the manifest, but starts nothing
+that needs a cluster.</p>
+<p><strong>From felixd 0.1:</strong> release builds for Linux x86_64 and aarch64, with a
+<code>SHA256SUMS</code> file signed through Sigstore. The builds are reproducible, so the
+image build can check what it ships.</p>
+<p><strong>Gaps:</strong> none. Felix 0.8.1 publishes its broker and control plane for Linux
+x86_64 and aarch64, with signed checksums.</p>
+<p><strong>Decisions needed:</strong> the kernel LTS release (#3).</p>
+<h3 id="m1-joins-a-cluster">M1: joins a cluster</h3>
+<p>Issues: <a rel="external" href="https://github.com/GetFelix/ninelives/issues/4">#4</a> data partition,
+<a rel="external" href="https://github.com/GetFelix/ninelives/issues/5">#5</a> first-boot join,
+<a rel="external" href="https://github.com/GetFelix/ninelives/issues/6">#6</a> Felix and felixd in the
+image, <a rel="external" href="https://github.com/GetFelix/ninelives/issues/48">#48</a> the init's
+services and shutdown, <a rel="external" href="https://github.com/GetFelix/ninelives/issues/16">#16</a>
+identity, <a rel="external" href="https://github.com/GetFelix/ninelives/issues/49">#49</a> the system
+call check, <a rel="external" href="https://github.com/GetFelix/ninelives/issues/50">#50</a> fault
+injection, <a rel="external" href="https://github.com/GetFelix/ninelives/issues/51">#51</a> and
+<a rel="external" href="https://github.com/GetFelix/ninelives/issues/52">#52</a> keeping up with felixd.</p>
+<p>A machine boots, joins with its role, and its felixd appears in <code>nodes</code>.
+Nobody logs in to set it up. A clean shutdown leaves Felix with nothing to
+repair on the next boot.</p>
+<p><strong>From felixd 0.1:</strong> everything M1 uses is listed in
+<a href="/design/felixd-contract/">felixd-contract.md</a>. The parts that matter most:</p>
+<ul>
+<li><code>felixd agent</code>, configured entirely from environment variables and flags.</li>
+<li><code>FELIXD_NODE_ID</code>, so the node id can be the machine's identity.</li>
+<li>A token file that is re-read on every use, so the join can rotate it.</li>
+<li>Broker addresses by host name or IP.</li>
+<li>The <code>nodes</code> cache with a TTL, which is how we tell a machine has joined,
+and <code>felixd ps</code> to show it.</li>
+<li>Leases that a clean shutdown deletes, so a planned reboot hands work over at
+once instead of after a TTL.</li>
+<li>Intake and admission, so submitting work does not need admin rights, and
+<code>felixd init</code>, which the image runs once when a cluster first forms.</li>
+</ul>
+<p><strong>Gaps:</strong></p>
+<ul>
+<li><strong>Any node may write any output.</strong> The fence keeps output correct, but a
+compromised node could write garbage. Per-lease tokens fix that
+(<a rel="external" href="https://github.com/GetFelix/felixd/issues/74">felixd#74</a>). For M1 each
+machine gets a node token from the join.</li>
+<li><strong>Felix:</strong> a broker cannot rejoin while the control plane is down
+(<a rel="external" href="https://github.com/GetFelix/felix/issues/1196">felix#1196</a>).</li>
+</ul>
+<p><strong>Decisions needed:</strong> node identity (#16).</p>
+<h3 id="m2-survives-losing-a-machine">M2: survives losing a machine</h3>
+<p>Issues: <a rel="external" href="https://github.com/GetFelix/ninelives/issues/7">#7</a> five-VM demo,
+<a rel="external" href="https://github.com/GetFelix/ninelives/issues/54">#54</a> the Asterinas
+experiment, <a rel="external" href="https://github.com/GetFelix/ninelives/issues/53">#53</a> reviewing
+the M0 to M2 decisions.</p>
+<p>The demo boots five VMs, three core and two storage
+(<a href="/design/topology/">topology</a>), submits a workload with a producer feeding its
+input, kills the VM holding it, and checks that the workload continues on
+another VM with no output lost or repeated. CI runs the same test. Its
+forerunner runs now: <code>scripts/smoke_cluster.py</code>
+(<a rel="external" href="https://github.com/GetFelix/ninelives/issues/265">#265</a>) boots three test
+images, each with a Felix control plane, a broker and a felixd agent, kills
+the machine holding the workload's lease, and checks the failover with
+<code>felixd check --complete</code>. A core-only cluster serves no clients
+(<a href="/design/topology/">topology</a>), so it is a test of failover, not the demo.</p>
+<p><strong>From felixd 0.1:</strong></p>
+<ul>
+<li>Leases with a TTL, failover within about one TTL, and first claim wins.</li>
+<li>The epoch fence and claim record, so a VM that was frozen rather than killed
+writes nothing when it wakes.</li>
+<li>Snapshots and resume from the snapshot's input offset.</li>
+<li>Three <code>Quorum</code> replicas by default, matching three core machines.</li>
+<li><code>felixd check --complete</code>, which replays each workload and reports gaps,
+duplicates and divergence. This is the demo's pass condition.</li>
+<li>Workloads a node keeps failing on are released and marked <code>degraded</code>, so
+another node gets a turn and <code>felixd ps</code> shows why.</li>
+<li>felixd's own three-node failover test, which keeps killing lease holders in
+CI. The demo repeats it with whole machines.</li>
+</ul>
+<p><strong>Gaps:</strong></p>
+<ul>
+<li><strong>Wasm only.</strong> The demo runs felixd's example <code>counter</code> workload. An
+unmodified program runs in a VM
+(<a rel="external" href="https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0028-small-vms-before-the-native-tier.md">0028</a>), which the
+demo does not have.</li>
+<li><strong>Recovery waits on Felix's control plane lease</strong> when the lost VM held it
+(<a rel="external" href="https://github.com/GetFelix/felix/issues/1009">felix#1009</a>,
+<a rel="external" href="https://github.com/GetFelix/felix/issues/1197">felix#1197</a>). The demo should
+kill that VM in some runs and report how long recovery took.</li>
+<li><strong>A returning VM gets no work back</strong> until something else frees up. Drain
+with return and one failure domain per machine fix that
+(<a rel="external" href="https://github.com/GetFelix/felixd/issues/82">felixd#82</a>).</li>
+</ul>
+<h2 id="what-ninelives-needs-from-felixd-next">What NineLives needs from felixd next</h2>
+<p>In order:</p>
+<ol>
+<li><strong>One failure domain per machine, and drain with return</strong>
+(<a rel="external" href="https://github.com/GetFelix/felixd/issues/82">felixd#82</a>). M2 is easier
+to read with it, and M4's upgrades rely on it.</li>
+<li><strong>Per-lease tokens and identities issued by the cluster</strong>
+(<a rel="external" href="https://github.com/GetFelix/felixd/issues/74">felixd#74</a>), so a
+compromised machine cannot write other workloads' output.</li>
+<li><strong>Effects</strong> (<a rel="external" href="https://github.com/GetFelix/felixd/issues/71">felixd#71</a>),
+so a workload can reach the network, files and clocks through recorded
+requests.</li>
+<li><strong>The native tier</strong>
+(<a rel="external" href="https://github.com/GetFelix/felixd/issues/75">felixd#75</a>), if small VMs
+turn out to cost more than the programs they run
+(<a rel="external" href="https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0028-small-vms-before-the-native-tier.md">0028</a>).</li>
+</ol>
+<h2 id="licensing">Licensing</h2>
+<p>This repository is MIT. A built image also contains software under other
+licenses, which keep them: the Linux kernel and other GPL software, and Felix,
+which is AGPL-3.0. Publishing images means publishing the matching source, or
+a written offer for it, for those components. The image's inventory
+(<a rel="external" href="https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0004-components-from-pinned-releases.md">0004</a>) lists each one
+with its license.</p>
+</div></div></div>
+</article>
+
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="foot">
+      <div class="foot-brand">
+        <img class="on-light" src="/brand/horizontal-light.svg" alt="NineLives" width="85" height="32" loading="lazy">
+        <img class="on-dark" src="/brand/horizontal-dark.svg" alt="NineLives" width="85" height="32" loading="lazy">
+        <p>An operating system with the Felix log at its core, designed in the open. Open source under the MIT license.</p>
+      </div>
+      <div class="foot-links">
+        <div><h2>Project</h2><ul>
+          <li><a href="/quick-start/">Quick start</a></li>
+          <li><a href="/roadmap/">Roadmap</a></li>
+          <li><a href="/architecture/">Architecture</a></li>
+          <li><a href="/design/">Design</a></li>
+          <li><a href="/blog/">Blog</a></li>
+          <li><a href="/get-involved/">Get involved</a></li>
+        </ul></div>
+        <div><h2>Code</h2><ul>
+          <li><a href="https://github.com/GetFelix/ninelives">Repository</a></li>
+          <li><a href="https://github.com/GetFelix/ninelives/issues">Issues</a></li>
+          <li><a href="https://github.com/GetFelix/ninelives/discussions">Discussions</a></li>
+        </ul></div>
+        <div><h2>Related</h2><ul>
+          <li><a href="https://getfelix.dev">Felix</a></li>
+          <li><a href="https://github.com/GetFelix/felixd">felixd</a></li>
+          <li><a href="/blog/feed.xml">Blog feed</a></li>
+        </ul></div>
+      </div>
+    </div>
+    <div class="foot-base">
+      <div class="rail" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+
+      <span>Early build. Machines that boot our images join and form a cluster, and a VM made with fx runs on it and keeps its files over a restart. CI checks this in qemu. Nothing runs on real hardware yet, and there is no release. Updated 2026-12-26.</span>
+    </div>
+  </div>
+</footer>
+</body>
+</html>

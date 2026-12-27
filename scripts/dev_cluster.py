@@ -75,7 +75,7 @@ VOUCHER_SERIAL = "ninelives-host-clock"
 CPU_TCG = {"aarch64": "max,pauth-impdef=on", "x86_64": "max"}
 # The join's exit for a refusal that no retry changes.
 PERMANENT = 78
-ISSUER_ROOT = 1
+ISSUER_ROOT = 5
 JOIN_MAGIC = b"NLJOIN01"
 ANSWER_MAGIC, ANSWER_CLUSTER_ROOT = b"NLISSA01", 5
 MADE_TOKEN = re.compile(r"^made (core|storage|worker) token ([0-9a-f]{32}) for node (\S+);", re.M)

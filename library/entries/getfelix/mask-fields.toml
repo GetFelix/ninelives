@@ -1,13 +1,13 @@
 # The module is mask.wasm of felixd 0.2.0-preview.5, and its hash is from that release's signed SHA256SUMS.
 format = 1
 id = "getfelix/mask-fields"
-version = "1.0.0"
+version = "1.1.0"
 name = "Mask fields"
-summary = "Takes personal fields out of records, or puts a digest in their place, before others read them."
+summary = "Takes personal fields out of records, or puts a code in their place, before others read them."
 licence = "MIT"
 category = "checks"
 for = ["home", "company"]
-needs-client = 1
+needs-client = 2
 
 [needs]
 level = 12
@@ -57,6 +57,22 @@ type = "field"
 label = "Name of the thing"
 help = "Writes each record under this name, read after masking."
 default = "no name"
+
+[example]
+say = "A shop's visits hold an email address. Only the page and a code for the visitor go on, and the same visitor always has the same code."
+
+[example.set]
+keep = "/page"
+hash = "/email"
+salt = "any 16 characters or more"
+
+[[example.step]]
+in = '{"page":"/lamps","email":"mara@example.com"}'
+out = ['{"email":"e1e50122a953cbfd3d0acf3f55b4632a","page":"/lamps"}']
+
+[[example.step]]
+in = '{"page":"/desks","email":"mara@example.com"}'
+out = ['{"email":"e1e50122a953cbfd3d0acf3f55b4632a","page":"/desks"}']
 
 [watch]
 healthy = "behind < 100 and last-input < 5m"

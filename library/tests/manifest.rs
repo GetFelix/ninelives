@@ -54,14 +54,14 @@ fn each_change_is_refused_where_it_is() {
             "id = \"getfelix/a/b\"",
             "id: ",
         ),
-        ("version = \"1.0.0\"", "version = \"1.0\"", "version: "),
-        ("version = \"1.0.0\"", "version = \"1.0.00\"", "version: "),
+        ("version = \"1.1.0\"", "version = \"1.0\"", "version: "),
+        ("version = \"1.1.0\"", "version = \"1.0.00\"", "version: "),
         (
-            "version = \"1.0.0\"",
+            "version = \"1.1.0\"",
             "version = \"1.0.0-beta\"",
             "version: ",
         ),
-        ("version = \"1.0.0\"", "version = \"latest\"", "version: "),
+        ("version = \"1.1.0\"", "version = \"latest\"", "version: "),
         (
             "name = \"Threshold alert\"",
             "name = \"<b>Threshold</b>\"",
@@ -93,10 +93,10 @@ fn each_change_is_refused_where_it_is() {
             "for = [\"home\", \"home\"]",
             "for: lists",
         ),
-        ("needs-client = 1", "needs-client = 2", "needs-client: "),
+        ("needs-client = 2", "needs-client = 3", "needs-client: "),
         (
-            "needs-client = 1",
-            "needs-client = 1\nscript = \"x\"",
+            "needs-client = 2",
+            "needs-client = 2\nscript = \"x\"",
             "script: is not a field",
         ),
         ("level = 12", "level = -1", "needs.level: "),
@@ -360,7 +360,7 @@ a = { read = \"./alert\", label = \"Alerts\" }
 
 #[test]
 fn versions_are_ordered_as_numbers() {
-    let of = |text: &str| read(with("1.0.0", text).as_bytes()).unwrap().version;
+    let of = |text: &str| read(with("1.1.0", text).as_bytes()).unwrap().version;
     assert_eq!(of("1.10.0"), Version(1, 10, 0));
     assert!(of("1.10.0") > of("1.9.9"));
 }
@@ -378,13 +378,13 @@ fn clients_read_the_envelope_and_the_state() {
     for (field, value) in [
         ("format", "1"),
         ("id", "\"getfelix/threshold-alert\""),
-        ("version", "\"1.0.0\""),
+        ("version", "\"1.1.0\""),
         ("kind", "\"stream\""),
         ("state", "\"blocked\""),
         ("why", "\"It loses records.\""),
         ("replaced-by", "\"getfelix/other\""),
         ("since", "\"2026-12-25T00:00:00Z\""),
-        ("needs-client", "1"),
+        ("needs-client", "2"),
     ] {
         assert_eq!(shown[field].to_string(), value, "{field}");
     }
@@ -403,11 +403,12 @@ fn clients_read_the_envelope_and_the_state() {
 /// A text can have a least length, or a list of all it can be.
 #[test]
 fn a_text_can_be_narrowed() {
+    // Its example gives the setting a field, which a narrowed text may refuse.
+    let (before, rest) = GOOD.split_once("[example]").unwrap();
+    let plain = before.to_owned() + &rest[rest.find("[watch]").unwrap()..];
     let text = |more: &str| {
-        with(
-            "type = \"field\"\nlabel = \"Number",
-            &format!("type = \"text\"\n{more}\nlabel = \"Number"),
-        )
+        let text = format!("type = \"text\"\n{more}\nlabel = \"Number");
+        plain.replacen("type = \"field\"\nlabel = \"Number", &text, 1)
     };
     for (more, why) in [
         ("min = 0", "min: is not a whole number from 1 to 1024"),
@@ -463,5 +464,45 @@ fn no_change_of_a_byte_stops_the_reader() {
             changed[at] = byte;
             let _ = read(&changed);
         }
+    }
+}
+
+/// What an example, a chart and a sample may be. One that says it can be read
+/// by an older client that doesn't know them is refused too.
+#[test]
+fn an_example_is_checked_with_the_entry() {
+    for (from, to, why) in [
+        (
+            "value = \"/temp\"",
+            "value = \"temp\"",
+            "example.set: value: ",
+        ),
+        (
+            "[example.set]",
+            "[example.set]\nnothing = \"1\"",
+            "example.set: ",
+        ),
+        ("needs-client = 2", "needs-client = 1", "needs-client: "),
+        ("in = '{", "in = '", "example.step"),
+        ("out = ['{", "out = ['", "example.step"),
+    ] {
+        let found = problems(&with(from, to));
+        assert!(found.iter().any(|p| p.starts_with(why)), "{to}: {found:?}");
+    }
+    const SHOP: &str = include_str!("../entries/getfelix/order-check.toml");
+    let shop = read(SHOP.as_bytes()).unwrap();
+    assert_eq!(shop.sample.as_deref(), Some("orders"));
+    assert_eq!(shop.watch.charts.len(), 1);
+    for (from, to, why) in [
+        ("sample = \"orders\"", "sample = \"Orders <b>\"", "sample: "),
+        (
+            "by = \"minute\"",
+            "by = \"minute\"\nprogram = \"none\"",
+            "watch.chart",
+        ),
+    ] {
+        assert!(SHOP.contains(from), "{from}");
+        let found = problems(&SHOP.replacen(from, to, 1));
+        assert!(found.iter().any(|p| p.starts_with(why)), "{to}: {found:?}");
     }
 }

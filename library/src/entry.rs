@@ -6,7 +6,7 @@ use crate::text::is_id;
 /// The entry format this build reads.
 pub const FORMAT: i64 = 1;
 /// The newest settings and page parts this build knows (`needs-client`).
-pub const CLIENT: i64 = 1;
+pub const CLIENT: i64 = 2;
 
 /// One version of one entry.
 #[derive(Clone, Debug, PartialEq)]
@@ -27,7 +27,35 @@ pub struct Entry {
     pub interfaces: Vec<String>,
     /// In the order the manifest lists them.
     pub programs: Vec<Program>,
+    pub example: Option<Example>,
+    /// Which made-up records a client can send it, such as `orders`, for a
+    /// person who has none of their own yet. A client that doesn't know the
+    /// name offers none.
+    pub sample: Option<String>,
     pub watch: Watch,
+}
+
+/// A few records that go in, each with what comes out for it, so a person
+/// sees what the entry does before starting it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Example {
+    /// One sentence on what the records are and what happens to them.
+    pub say: String,
+    /// The settings it is with, each by its id.
+    pub set: Vec<(String, String)>,
+    pub steps: Vec<ExampleStep>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExampleStep {
+    /// The name it comes in under.
+    pub to: String,
+    /// The record, as JSON.
+    pub record: String,
+    /// What is written for it, as JSON: nothing, or a record or more.
+    pub out: Vec<String>,
+    /// Why it is rejected instead, when it is.
+    pub rejected: Option<String>,
 }
 
 /// `publisher/name`, each 1 to 63 of `a-z`, `0-9` and `-`.
@@ -198,6 +226,7 @@ impl Kind {
 pub struct Watch {
     pub healthy: Healthy,
     pub figures: Vec<Figure>,
+    pub charts: Vec<Chart>,
     pub table: Option<Table>,
     pub alerts: Vec<Alert>,
 }
@@ -214,6 +243,8 @@ pub struct Figure {
     pub of: Option<String>,
     /// Only the entries whose `of` is this.
     pub is: Option<String>,
+    /// What stands before the number, such as `$`.
+    pub before: Option<String>,
     /// When the figure is a bad sign.
     pub bad: Option<(Op, f64)>,
 }
@@ -237,7 +268,25 @@ impl Show {
     }
 }
 
-/// The entries of a program's view, one a row.
+/// Lines over time, a point for each entry of a program's view that has the
+/// field `by`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Chart {
+    pub label: String,
+    pub program: String,
+    /// The field with a point's time.
+    pub by: String,
+    pub lines: Vec<Line>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line {
+    pub field: String,
+    pub label: String,
+}
+
+/// The entries of a program's view, one a row. One without the first column's
+/// field has no row, so a view can hold totals beside them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Table {
     pub program: String,
@@ -251,6 +300,8 @@ pub struct Column {
     pub field: String,
     pub label: String,
     pub show: Cell,
+    /// What stands before a number, such as `$`.
+    pub before: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

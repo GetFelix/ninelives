@@ -4,7 +4,7 @@
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::entry::{Entry, Kind, Program, Setting, Source, Watch};
+use crate::entry::{Entry, Example, Kind, Program, Setting, Source, Watch};
 use crate::manifest;
 use crate::rule::{Healthy, Op};
 use crate::text::hex;
@@ -108,8 +108,24 @@ pub fn json(entry: &Entry, state: &State, since: &str) -> Value {
         "needs-client": entry.needs_client,
         "needs": {"level": entry.level, "interfaces": entry.interfaces},
         "programs": programs,
+        "example": entry.example.as_ref().map(example),
+        "sample": entry.sample,
         "watch": watch(&entry.watch),
     })
+}
+
+fn example(example: &Example) -> Value {
+    let set: Map<String, Value> = example
+        .set
+        .iter()
+        .map(|(id, value)| (id.clone(), json!(value)))
+        .collect();
+    let steps: Vec<Value> = example
+        .steps
+        .iter()
+        .map(|s| json!({"to": s.to, "in": s.record, "out": s.out, "rejected": s.rejected}))
+        .collect();
+    json!({"say": example.say, "set": set, "steps": steps})
 }
 
 fn program(program: &Program) -> Value {
@@ -193,6 +209,7 @@ fn watch(watch: &Watch) -> Value {
                 "show": f.show.as_str(),
                 "of": f.of,
                 "is": f.is,
+                "before": f.before,
                 "bad": f.bad.map(compared),
             })
         })
@@ -201,7 +218,7 @@ fn watch(watch: &Watch) -> Value {
         let columns: Vec<Value> = t
             .columns
             .iter()
-            .map(|c| json!({"field": c.field, "label": c.label, "type": c.show.as_str()}))
+            .map(|c| json!({"field": c.field, "label": c.label, "type": c.show.as_str(), "before": c.before}))
             .collect();
         let first = t
             .first
@@ -209,6 +226,18 @@ fn watch(watch: &Watch) -> Value {
             .map(|(field, is)| json!({"field": field, "is": is}));
         json!({"program": t.program, "columns": columns, "first": first})
     });
+    let charts: Vec<Value> = watch
+        .charts
+        .iter()
+        .map(|c| {
+            let lines: Vec<Value> = c
+                .lines
+                .iter()
+                .map(|l| json!({"field": l.field, "label": l.label}))
+                .collect();
+            json!({"label": c.label, "program": c.program, "by": c.by, "lines": lines})
+        })
+        .collect();
     let alerts: Vec<Value> = watch
         .alerts
         .iter()
@@ -224,6 +253,7 @@ fn watch(watch: &Watch) -> Value {
     json!({
         "healthy": healthy(&watch.healthy),
         "figures": figures,
+        "charts": charts,
         "table": table,
         "alerts": alerts,
     })

@@ -15,7 +15,12 @@ const OTHER: &str = "other";
 
 /// The categories this build has words for, in the order they are shown. An
 /// entry may name another, which is shown after them under its own id.
-const KNOWN: [(&str, &str, &str); 4] = [
+const KNOWN: [(&str, &str, &str); 5] = [
+    (
+        "decisions",
+        "Decisions",
+        "Decide about each record by rules, and say why.",
+    ),
     ("alerts", "Alerts", "Say when something needs a person."),
     (
         "summaries",

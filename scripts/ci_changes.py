@@ -124,6 +124,8 @@ CRATES = {
         r"^(system/(admission|credentials|figures)|plugins/(ipam|quota|vm-backup|vm-images|vm-placement|vm-qemu)|library|ops)/"
     ),
     "names": re.compile(r"^system/names/"),
+    # The library's own programs, and the modules kept of them.
+    "library_programs": re.compile(r"^(library/(programs|modules|entries)/|scripts/library_modules\.sh$|images/tools\.toml$)"),
     # The program around the library, with the entries it ships.
     "library_workload": re.compile(r"^(system/library/|library/)"),
     "credentials": re.compile(r"^system/credentials/"),

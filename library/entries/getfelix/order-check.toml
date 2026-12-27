@@ -1,0 +1,149 @@
+# The module is library/modules/order-check.wasm, built from library/programs/order-check by
+# scripts/library_modules.sh. CI builds it again and holds this hash to what it gets.
+format = 1
+id = "getfelix/order-check"
+version = "1.0.0"
+name = "Order fraud check"
+summary = "Approves each order of a shop or holds it for a person, and says in plain words why."
+licence = "MIT"
+category = "decisions"
+for = ["home", "company"]
+needs-client = 2
+sample = "orders"
+
+[needs]
+level = 12
+
+[[program]]
+name = "check"
+kind = "stream"
+module = "sha256:bb583602a61150077a19106541c284b56f3f797bc7fd330067eb836d31017bc3"
+view = "page"
+
+[program.names]
+in = { read = "?", label = "Orders" }
+
+[[program.setting]]
+id = "most-orders"
+type = "number"
+label = "Most orders on one card"
+help = "One more within the time below is held."
+default = "3"
+min = 1
+max = 100
+whole = true
+
+[[program.setting]]
+id = "within"
+type = "duration"
+label = "Within"
+help = "The time those orders are counted over."
+default = "10m"
+min = "1s"
+
+[[program.setting]]
+id = "first-order-over"
+type = "number"
+label = "Hold a first order over"
+help = "In dollars. It counts as the first until an order on that card is approved."
+default = "500"
+min = 0
+max = 1000000000
+
+[[program.setting]]
+id = "abroad-over"
+type = "number"
+label = "Hold an order abroad over"
+help = "In dollars, when the card's country is not the one it ships to."
+default = "100"
+min = 0
+max = 1000000000
+
+[example]
+say = "Three orders come in. The second is a first order far above the limit, so it is held, and nothing holds the other two."
+
+[[example.step]]
+in = '{"order":"A-1001","customer":"Mara Finch","items":"1 desk lamp","total":84.5,"card":"card-mara","card-country":"US","ship-to":"US"}'
+out = ['{"order":"A-1001","decision":"approved","why":"It met no rule."}']
+
+[[example.step]]
+in = '{"order":"A-1002","customer":"Theo Vance","items":"2 espresso machines","total":1450,"card":"card-theo","card-country":"US","ship-to":"US"}'
+out = ['{"order":"A-1002","decision":"held","rule":"Large first order","why":"This card has no approved order yet, and $1,450.00 is over $500.00, the most for a first one."}']
+
+[[example.step]]
+in = '{"order":"A-1003","customer":"Mara Finch","items":"1 notebook","total":12,"card":"card-mara","card-country":"US","ship-to":"CA"}'
+out = ['{"order":"A-1003","decision":"approved","why":"It met no rule."}']
+
+[watch]
+healthy = "behind < 100"
+
+[[watch.figure]]
+id = "decided"
+label = "Orders decided"
+show = "sum"
+of = "decided"
+
+[[watch.figure]]
+id = "approved"
+label = "Approved"
+show = "sum"
+of = "approved"
+
+[[watch.figure]]
+id = "held"
+label = "Held for a person"
+show = "sum"
+of = "held"
+
+[[watch.figure]]
+id = "money"
+label = "Money in held orders"
+show = "sum"
+of = "held-total"
+before = "$"
+
+[[watch.chart]]
+label = "Orders a minute"
+by = "minute"
+
+[[watch.chart.line]]
+field = "approved-then"
+label = "Approved"
+
+[[watch.chart.line]]
+field = "held-then"
+label = "Held"
+
+[watch.table]
+first = { field = "decision", is = "held" }
+
+[[watch.table.column]]
+field = "order"
+label = "Order"
+type = "text"
+
+[[watch.table.column]]
+field = "decision"
+label = "Decision"
+type = "state"
+
+[[watch.table.column]]
+field = "customer"
+label = "Customer"
+type = "text"
+
+[[watch.table.column]]
+field = "total"
+label = "Total"
+type = "number"
+before = "$"
+
+[[watch.table.column]]
+field = "why"
+label = "Why"
+type = "text"
+
+[[watch.table.column]]
+field = "at"
+label = "When"
+type = "time"

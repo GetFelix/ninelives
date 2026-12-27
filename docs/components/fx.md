@@ -809,7 +809,8 @@ no code ([workload-library.md](../workload-library.md)).
 `fx library list [--json]` prints each entry's name, category and what it
 does, and says which can't be started yet, or not any more and why.
 `fx library show <publisher>/<name> [--json]` prints what one reads and its
-settings: what each takes, what it is when left out, and which are needed.
+settings: what each takes, what it is when left out, and which are needed. It
+also prints the entry's example: records in, and what comes out.
 
 **Whose entries.** The cluster's own: the view that the program `library` keeps
 in `system` ([library.md](library.md)), so one that was added since this fx was
@@ -864,7 +865,8 @@ settings, or refuses these together, stops the start here. Then on the cluster:
   is also asked of admission for any entry above 7, because an older one
   writes a lower level than was asked into the spec. A module the cluster
   keeps in the `chunks` cache needs level 13, and the start asks for that;
-- the cluster has the module, or it was given with `--module`. Of one in
+- the cluster has the module, or it was given with `--module`, or it is one of
+  NineLives' own (`library/modules/`), which fx carries. Of one in
   chunks, fx reads every chunk against its hash, since the machine that runs
   admission does so after the decision and passes over the request for good
   when one is missing or wrong. With `--module`, a module that lacks a chunk

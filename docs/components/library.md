@@ -72,6 +72,20 @@ It refuses:
 of work the entry does, such as `alerts` or `routing`, and clients group by it.
 No list of them is fixed here, so a new one needs no new reader.
 
+**An example.** `[example]` says in one or two sentences what the entry does to a
+few records, and shows it: `[example.set]` holds the settings it runs with, and
+each of up to 6 `[[example.step]]` has a record `in` (and `to`, the name it
+arrives on, for a program with several) and either the records that come `out`
+or why it is `rejected`. The records are JSON of at most 400 characters. A
+field that varies, such as a time, is left out of `out`; one that is there has
+to be right. fx's tests run every shipped entry's module on its own example, so
+an example can't drift from what the program does. A page and
+`fx library show` draw it as it is.
+
+**A sample.** `sample = "orders"` names something a client can make records
+with, for a person who has none: `orders` is the sample shop (`fx shop`). A
+client that doesn't know the name leaves it out.
+
 A program's names are kept in the order of the names, not the order they are
 written in, since TOML gives a table no order. That order is the order of the
 streams in the workload's spec, and so the record of which name was bound to
@@ -89,6 +103,17 @@ There are three forms, and no others:
 
 Clients get them taken apart, as `{"op": ">", "limit": 0}`, so none of them
 parses a rule.
+
+### What a program's page shows
+
+Beside its figures and its table, `[watch]` can have up to 2 charts, over the
+entries of the program's view that have the field `by`, a time: one bar for
+each, with up to 4 `line`s stacked on it, each a field and its label. A figure or a column of numbers can
+have a `before`, such as `$`. An entry of the view without the table's first
+column has no row in it, so one view can hold rows, points and totals.
+
+These four (an example, a sample, a chart and a `before`) need a client of
+version 2, and an entry that uses one says `needs-client = 2`.
 
 ### Records on `inputs.library`
 
@@ -230,6 +255,8 @@ index played back, with the program.
 |---|---|
 | Each rule on a manifest, one change at a time, and every byte changed or cut | `library/tests/manifest.rs` |
 | Every entry kept in the repository, with the settings felixd's own README shows for it | `library/tests/entries.rs`, and `nl-library check` in CI |
+| Each entry's example is what its module writes | `tools/fx/src/library/examples.rs`: the modules in this repository always, and the others with `NL_LIBRARY_MODULES` naming felixd's released ones |
+| The modules kept are what their source builds | `scripts/library_modules.sh`, in CI |
 | What a person gave, against what the module would refuse | `library/tests/entries.rs` |
 | What a form becomes: felixd's own fields, a program that reads another, names too long, streams nobody may read | `library/tests/start.rs` |
 | L1 to L6 | `library/tests/state.rs`, over recorded inputs |
@@ -239,9 +266,11 @@ index played back, with the program.
 ## Open questions
 
 - **Who holds the signing key, and where.** Needed before the first index.
-  Until then the nine entries are files in `library/entries/`. Each has its
+  Until then the ten entries are files in `library/entries/`. Nine have their
   module's hash from the signed `SHA256SUMS` of a felixd release: four from
-  0.2.0-preview.4, and five from 0.2.0-preview.5.
+  0.2.0-preview.4, and five from 0.2.0-preview.5. The order fraud check is built
+  here (`library/programs/`), and its module is kept in `library/modules/`,
+  which CI builds again and compares byte for byte.
 - **Keeping an offered module.** `fx library sync` puts each entry's module in
   felixd's `modules` cache, so a start uploads nothing. `felixd gc --modules`
   (GetFelix/felixd#460) deletes a module that no spec and no waiting request

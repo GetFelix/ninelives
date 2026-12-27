@@ -49,6 +49,7 @@ fn each_entry_is_where_its_id_says() {
             "getfelix/latest-value",
             "getfelix/mask-fields",
             "getfelix/only-changes",
+            "getfelix/order-check",
             "getfelix/remove-duplicates",
             "getfelix/rolling-summary",
             "getfelix/threshold-alert"
@@ -108,6 +109,10 @@ fn the_settings_felixd_shows_for_each_are_accepted() {
         (
             "getfelix/only-changes",
             given(&[("key", "/door"), ("value", "/state")]),
+        ),
+        (
+            "getfelix/order-check",
+            given(&[("first-order-over", "300")]),
         ),
         (
             "getfelix/remove-duplicates",
@@ -329,6 +334,20 @@ fn nothing_a_released_module_refuses_gets_through() {
             ],
         ),
         (
+            "getfelix/order-check",
+            &[
+                &[("most-orders", "0")],
+                &[("most-orders", "101")],
+                &[("most-orders", "2.5")],
+                &[("within", "0s")],
+                &[("within", "10")],
+                &[("first-order-over", "-1")],
+                &[("first-order-over", "lots")],
+                &[("abroad-over", "1000000001")],
+                &[("over", "1")],
+            ],
+        ),
+        (
             "getfelix/mask-fields",
             &[
                 &[],
@@ -412,6 +431,14 @@ fn the_edges_a_released_module_takes_are_taken() {
             &[("within", "1s"), ("max-keys", "20000")],
         ),
         ("getfelix/only-changes", &[("by", "0.5")]),
+        (
+            "getfelix/order-check",
+            &[
+                ("most-orders", "100"),
+                ("within", "1s"),
+                ("first-order-over", "0"),
+            ],
+        ),
         (
             "getfelix/mask-fields",
             &[("hash", "/a"), ("salt", "0123456789abcdef")],

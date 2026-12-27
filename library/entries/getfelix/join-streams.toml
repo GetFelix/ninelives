@@ -1,13 +1,13 @@
 # The module is join.wasm of felixd 0.2.0-preview.5, and its hash is from that release's signed SHA256SUMS.
 format = 1
 id = "getfelix/join-streams"
-version = "1.0.0"
+version = "1.1.0"
 name = "Join two streams"
-summary = "Adds to each record what a slower stream last said of the same thing, such as the product to a sale."
+summary = "Adds what one stream knows to the records of another, such as the product to each sale."
 licence = "MIT"
 for = ["home", "company"]
 category = "routing"
-needs-client = 1
+needs-client = 2
 
 [needs]
 level = 14
@@ -67,6 +67,23 @@ default = "1000"
 min = 1
 max = 5000
 whole = true
+
+[example]
+say = "The product list says what lamp-1 is. After that, a sale of lamp-1 goes on with the product in it."
+
+[example.set]
+key = "/sku"
+into = "product"
+reference-key = "/id"
+
+[[example.step]]
+to = "reference"
+in = '{"id":"lamp-1","name":"Desk lamp"}'
+
+[[example.step]]
+to = "in"
+in = '{"sku":"lamp-1","qty":2}'
+out = ['{"sku":"lamp-1","qty":2,"product":{"id":"lamp-1","name":"Desk lamp"}}']
 
 [watch]
 healthy = "behind < 100 and last-input < 5m"

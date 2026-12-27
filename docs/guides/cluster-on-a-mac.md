@@ -3,10 +3,14 @@
 `tools/cluster.sh up` starts a small NineLives cluster on an Apple silicon
 Mac, from the images a real machine boots: five VMs, formed the way an
 operator forms a cluster, on a network that only this Mac is on. Mission
-control connects to it. The short version, for someone who has never seen
-NineLives, is the [quick start](https://ninelives.getfelix.dev/quick-start/).
-This page has the rest: what runs where, why, and what to do when it doesn't
-work.
+control connects to it, and starts programs that you can watch as they run.
+
+```sh
+xcode-select --install; brew install qemu gh; gh auth login
+git clone https://github.com/GetFelix/ninelives && cd ninelives
+tools/cluster.sh up
+tools/cluster.sh app
+```
 
 > **For development only.** The cluster's root keys are made on this Mac by
 > `nl-test-ceremony` and lie there in the clear, in
@@ -19,6 +23,7 @@ work.
 > 90 days ([#620](https://github.com/GetFelix/ninelives/issues/620)).
 
 - [What you need](#what-you-need)
+- [A program, start to finish](#a-program-start-to-finish)
 - [What `up` does](#what-up-does)
 - [The machines](#the-machines)
 - [The network](#the-network)
@@ -35,12 +40,16 @@ work.
 
 | | |
 |---|---|
-| Mac | Apple silicon, with 16 GB of memory. The five VMs may take 7 GB between them |
+| Mac | Apple silicon, with 16 GB of memory. The five VMs take 7 GB between them |
 | macOS | 26 or later needs no password. Before that, macOS asks for yours once at each `up`, for [one small program](#the-network) |
 | Disk | 10 GB free |
 | Command Line Tools | `xcode-select --install`: git, clang and Python 3 |
 | Homebrew packages | `brew install qemu gh` |
 | GitHub | An account, and `gh auth login` |
+
+## A program, start to finish
+
+@@PROGRAM@@
 
 ## What `up` does
 
@@ -52,15 +61,17 @@ nothing is put on a machine's disk but what those tools write there:
    its keys, and shows a block on its console. The ceremony signs the answer,
    and the issuer serves from its next boot on
    ([issuer.md](../components/issuer.md)).
-2. The core machine boots with a token for its place in the cluster. Its join
-   waits until someone approves the fingerprint on its console, and `up` reads
-   it there and does ([join.md](../components/join.md)). Then the machine forms
-   the cluster ([formation.md](../components/formation.md)).
+2. The core machines boot, each with a token for its place in the cluster. A
+   core machine's join waits until someone approves the fingerprint on its
+   console, and `up` reads it there and does
+   ([join.md](../components/join.md)). Then the first of them forms the cluster
+   ([formation.md](../components/formation.md)).
 3. fx makes the storage machine's token, and it joins.
-4. `fx cluster init` makes felixd's namespace, its caches and its admission.
+4. `fx cluster init` makes felixd's caches, the machines' rights and the
+   admission of the namespace `system`.
 5. The modules of the [workload library](../workload-library.md) go into the
-   cluster, so that mission control can start its entries. The workers join.
-6. `up` waits until every machine reports in.
+   cluster, so that mission control can start its entries.
+6. Admission is a program too, and `up` waits until a core machine runs it.
 
 An `up` after a `down` boots the same machines again, with their disks as they
 were. One that was cut off half way is made again from the start.
@@ -80,15 +91,19 @@ names:
 
 | Machine | Address | Memory | What it runs |
 |---|---|---|---|
-| `issuer` | 10.77.0.2 | 1 GiB | The cluster's certificate issuer, `nl-issuer`, and `nl-people` for its operators |
-| `core-1` | 10.77.0.11 | 2 GiB | Felix's control plane, a broker of its own, felixd |
-| `storage-1` | 10.77.0.21 | 2 GiB | The Felix broker that programs and people use, felixd |
-| `worker-1`, `worker-2` | 10.77.0.31, .32 | 1 GiB each | felixd |
+| `issuer` | 10.77.0.2 | 768 MiB | The cluster's certificate issuer, `nl-issuer`, and `nl-people` for its operators |
+| `core-1`, `core-2`, `core-3` | 10.77.0.11 to .13 | 1.5 GiB each | Felix's control plane, and felixd, which runs the programs |
+| `storage-1` | 10.77.0.21 | 1.5 GiB | The Felix broker that keeps the log |
 
-It is the smallest cluster in which a program can move: any machine with felixd
-takes a program whose machine is gone. What it isn't is safe. There is one
-storage machine, and one copy of every record, so a real cluster has three or
-more. `up --workers N` starts with another number of workers, 0 to 8.
+Programs run in the namespace `system`, on the core machines. A worker takes
+programs of the other namespaces, and those have no admission to let one in
+until decision [0036](../decisions/) is built, so there are no workers unless
+`up --workers N` asks for some. `up --cores 1` makes a smaller cluster, in
+which a program has nowhere to go when its machine stops.
+
+There is one storage machine, so one copy of every record: a program's streams
+are made with 1 copy, and stopping `storage-1` stops the cluster until it is
+back. A real cluster has three or more.
 
 ## The network
 
@@ -123,8 +138,8 @@ stand still, and they are behind when it wakes. `status` then says so, and
 
 ## Mission control
 
-`tools/cluster.sh app` opens it, from the kit or from `/Applications`, with this
-cluster's settings in its form. Press Connect.
+`tools/cluster.sh app` opens it, from the kit or from `/Applications`, connected
+to this cluster.
 
 It starts from the terminal and not from the Finder for two reasons: the app
 takes the settings from its environment, and macOS lets a program that a
@@ -151,7 +166,7 @@ What each command does is in [fx.md](../components/fx.md).
 ## Stopping and starting
 
 ```sh
-tools/cluster.sh stop worker-1     # its power button; `start worker-1` boots it again
+tools/cluster.sh stop core-2       # its power button; `start core-2` boots it again
 tools/cluster.sh down              # every machine off; the disks stay
 tools/cluster.sh up                # the same cluster again
 tools/cluster.sh reset             # the cluster is deleted; the kit stays
@@ -186,8 +201,9 @@ It needs [rustup](https://rustup.rs) and takes some minutes.
 
 ## On Linux
 
-The same script runs on Linux, with KVM and x86_64 or aarch64 images. CI has no
-kit for it, so make one as above. The host's end of the network is a tap that
+The same script runs on Linux with KVM. CI makes a kit for x86_64, without
+mission control, which comes as a package of its own; for aarch64 make one as
+above. The host's end of the network is a tap that
 you make once:
 
 ```sh
@@ -201,12 +217,13 @@ sudo ip link set nldev0 up
 - **VMs on the cluster.** The workers here are not of the compute image, and
   its VMs would have to run inside a VM. [Your first VM](first-vm.md) is for
   machines with KVM.
-- **The namespace `system`,** with admission of its own and the controllers for
-  VMs, volumes and networks. Programs, the library and names in `default` work.
+- **Namespaces other than `system`.** Nothing starts in them yet.
+- **The controllers for VMs, volumes and networks,** so those pages of mission
+  control stay empty.
 - **A cluster that runs for days.** The machines' certificates are good for a
-  day, and not every service takes up a renewed one yet
-  ([#63](https://github.com/GetFelix/ninelives/issues/63)), so expect one to
-  stop working about a day after it was formed. `reset` and `up` make a new one.
+  day and are renewed as they run
+  ([#63](https://github.com/GetFelix/ninelives/issues/63)). That is tested on
+  one cluster in CI, and not on this one. `reset` and `up` make a new one.
 - **More than one copy** of a record, and what a real cluster does when a
   storage machine is lost.
 - **Encryption, a TPM, Secure Boot.** The VMs have none.

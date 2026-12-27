@@ -276,6 +276,13 @@ def sha256(path: pathlib.Path) -> str:
     return digest.hexdigest()
 
 
+def release_here() -> str | None:
+    """The release that this checkout is, if its commit has a release's tag."""
+    done = subprocess.run(["git", "-C", str(SCRIPTS), "describe", "--tags", "--exact-match", "--match", "v[0-9]*"],
+                          capture_output=True, text=True)
+    return done.stdout.strip() or None
+
+
 class Kit:
     """The images and tools the cluster is made of."""
 
@@ -818,7 +825,7 @@ class Cluster:
 
     # the commands
 
-    def up(self, cores: int, workers: int, kit: pathlib.Path | None) -> None:
+    def up(self, cores: int, workers: int, kit: pathlib.Path | None, release: str | None = None) -> None:
         self.folders()
         find_qemu()
         state = self.state()
@@ -832,7 +839,7 @@ class Cluster:
             if state:
                 say("The last start didn't finish, so the cluster is made again.")
                 self.clear()
-            self.take_kit(kit)
+            self.take_kit(kit, release)
             machines(cores, workers)
             self.save(cores=cores, workers=workers)
             self.network_up()
@@ -842,7 +849,7 @@ class Cluster:
         say()
         self.status()
 
-    def take_kit(self, given: pathlib.Path | None) -> None:
+    def take_kit(self, given: pathlib.Path | None, release: str | None = None) -> None:
         if given is not None:
             given = given.resolve()
             if Kit(given).missing():
@@ -852,16 +859,48 @@ class Cluster:
             elif self.kit.root.exists():
                 shutil.rmtree(self.kit.root)
             self.kit.root.symlink_to(given)
-        elif self.kit.missing():
-            self.fetch_kit()
+        elif release or self.kit.missing():
+            self.fetch_kit(release)
         self.kit.check()
 
-    def fetch_kit(self) -> None:
-        """The newest kit that CI made of main (.github/workflows/dev-kit.yml).
-        GitHub gives a run's files only to someone who is signed in."""
+    def fetch_kit(self, release: str | None = None) -> None:
+        """The kit of a release, when this checkout is one, and otherwise the
+        newest that CI made of main."""
         kit = f"ninelives-dev-kit-{'macos' if MAC else 'linux'}-{arch()}"
         if kit not in KITS:
             raise Stop("CI makes no kit for this computer. Make one here with scripts/dev_kit.sh, and give it with --kit")
+        release = release or release_here()
+        fresh = self.root / "kit.new"
+        shutil.rmtree(fresh, ignore_errors=True)
+        fresh.mkdir()
+        if release:
+            say(f"Fetching the machine images and tools of {release}, about 250 MB, once.")
+            self.from_release(release, f"{kit}.tar.gz", fresh)
+        else:
+            self.from_ci(kit, fresh)
+        subprocess.run(["tar", "-xzf", str(fresh / f"{kit}.tar.gz"), "-C", str(fresh)], check=True)
+        (fresh / f"{kit}.tar.gz").unlink()
+        if self.kit.root.is_symlink():
+            self.kit.root.unlink()
+        shutil.rmtree(self.kit.root, ignore_errors=True)
+        fresh.replace(self.kit.root)
+
+    @staticmethod
+    def from_release(release: str, name: str, folder: pathlib.Path) -> None:
+        """One file of a release, checked against the release's SHA256SUMS."""
+        for f, quiet in (("SHA256SUMS", "-sS"), (name, "-#")):
+            done = subprocess.run(["curl", "--fail", "--location", "--retry", "3", quiet, "--output", str(folder / f),
+                                   f"https://github.com/{REPOSITORY}/releases/download/{release}/{f}"])
+            if done.returncode != 0:
+                raise Stop(f"the release {release} has no {f}, or GitHub can't be reached")
+        sums = dict(reversed(line.split(maxsplit=1)) for line in (folder / "SHA256SUMS").read_text().splitlines())
+        if sums.get(name) != sha256(folder / name):
+            raise Stop(f"{name} is not the file that the release's SHA256SUMS lists")
+
+    @staticmethod
+    def from_ci(kit: str, folder: pathlib.Path) -> None:
+        """A run's files, which GitHub gives only to someone who is signed in
+        (.github/workflows/dev-kit.yml)."""
         if shutil.which("gh") is None:
             raise Stop("the images and tools come from GitHub with gh: brew install gh")
 
@@ -875,17 +914,8 @@ class Cluster:
                    "success", "--limit", "1", "--json", "databaseId", "--jq", ".[0].databaseId")
         if not found:
             raise Stop(f"no kit is kept at {REPOSITORY} now: they go after 90 days")
-        say("Fetching the machine images and tools, about 250 MB, once.")
-        fresh = self.root / "kit.new"
-        shutil.rmtree(fresh, ignore_errors=True)
-        fresh.mkdir()
-        gh("run", "download", found, "--repo", REPOSITORY, "--name", kit, "--dir", str(fresh))
-        subprocess.run(["tar", "-xzf", str(fresh / f"{kit}.tar.gz"), "-C", str(fresh)], check=True)
-        (fresh / f"{kit}.tar.gz").unlink()
-        if self.kit.root.is_symlink():
-            self.kit.root.unlink()
-        shutil.rmtree(self.kit.root, ignore_errors=True)
-        fresh.replace(self.kit.root)
+        say("Fetching the machine images and tools of main, about 250 MB, once.")
+        gh("run", "download", found, "--repo", REPOSITORY, "--name", kit, "--dir", str(folder))
 
     def status(self) -> None:
         state = self.state()
@@ -1039,7 +1069,8 @@ def main(argv: list[str] | None = None) -> int:
     up = sub.add_parser("up")
     up.add_argument("--cores", type=int, default=3, help="for a new cluster: 1, 3 unless given, or 5 core machines")
     up.add_argument("--workers", type=int, default=0, help="for a new cluster: 0 unless given, to 8")
-    up.add_argument("--kit", type=pathlib.Path, help="a folder with the images and tools, instead of CI's newest")
+    up.add_argument("--kit", type=pathlib.Path, help="a folder with the images and tools, instead of fetching them")
+    up.add_argument("--release", metavar="TAG", help="the images and tools of this release, instead of this checkout's")
     for name in ("status", "app", "down", "reset", "keep"):
         sub.add_parser(name)
     for name in ("stop", "start"):
@@ -1052,7 +1083,7 @@ def main(argv: list[str] | None = None) -> int:
     cluster = Cluster(pathlib.Path(os.environ.get("NINELIVES_DEV") or pathlib.Path.home() / ".ninelives-dev"))
     try:
         if args.command == "up":
-            cluster.up(args.cores, args.workers, args.kit)
+            cluster.up(args.cores, args.workers, args.kit, args.release)
         elif args.command == "stop":
             m = cluster.machine(args.machine)
             cluster.power_off([m])

@@ -21,6 +21,7 @@ use std::net::Ipv4Addr;
 use std::time::Duration;
 
 use nl_vm_placement::body::OnStorage;
+use nl_vm_rules::rule::{MOST, Rule};
 use serde_json::{Map, Value, json};
 
 use ninelives_reader::path::valid_id;
@@ -99,6 +100,11 @@ struct Flags {
     spread: Option<String>,
     disks: Vec<String>,
     networks: Vec<String>,
+    /// `--allow`'s rules, each with the place among `networks` of the one it
+    /// came after.
+    allow: Vec<(usize, String)>,
+    nobody: bool,
+    everybody: bool,
     labels: Vec<String>,
     ssh_keys: Vec<String>,
 }
@@ -121,6 +127,9 @@ impl Flags {
             ("--spread", self.spread.is_some()),
             ("--disk", !self.disks.is_empty()),
             ("--network", !self.networks.is_empty()),
+            ("--allow", !self.allow.is_empty()),
+            ("--nobody", self.nobody),
+            ("--everybody", self.everybody),
             ("--label", !self.labels.is_empty()),
             ("--ssh-key", !self.ssh_keys.is_empty()),
         ];
@@ -171,6 +180,13 @@ pub(crate) fn parse(
             "--spread" => once(&mut flags.spread, value()?)?,
             "--disk" => flags.disks.push(value()?),
             "--network" => flags.networks.push(value()?),
+            "--allow" => {
+                let of = flags.networks.len().checked_sub(1);
+                let of = of.ok_or("--allow is of the card that the --network before it gives")?;
+                flags.allow.push((of, value()?));
+            }
+            "--nobody" => flags.nobody = true,
+            "--everybody" => flags.everybody = true,
             "--label" => flags.labels.push(value()?),
             "--ssh-key" => flags.ssh_keys.push(value()?),
             flag if flag.starts_with('-') => {
@@ -189,10 +205,15 @@ pub(crate) fn parse(
             word => words.push(word),
         }
     }
-    let usage = "give fx vm create|start|stop|restart|delete|reconfigure|describe <name>, or fx vm import \
-                 <file> --dry-run";
+    let usage = "give fx vm create|start|stop|restart|delete|reconfigure|describe <name>, fx vm allow \
+                 <name> <rule>..., or fx vm import <file> --dry-run";
+    let mut rules: &[&str] = &[];
     let (word, name) = match words.as_slice() {
         [word, name] => (*word, vm_name(name)?),
+        [word @ "allow", name, of @ ..] => {
+            rules = of;
+            (*word, vm_name(name)?)
+        }
         _ => return Err(usage.to_owned()),
     };
     // What each word takes beside --json and the settings.
@@ -206,12 +227,14 @@ pub(crate) fn parse(
             "--host-name",
             "--disk",
             "--network",
+            "--allow",
             "--label",
             "--ssh-key",
             "--machine",
             "--spread",
         ],
         "reconfigure" => &["-f", "--vcpus", "--memory", "--if", "--machine", "--spread"],
+        "allow" => &["--network", "--nobody", "--everybody"],
         "delete" => &["--volumes"],
         "stop" | "restart" => &["--force", "--within"],
         "start" | "describe" => &[],
@@ -244,6 +267,7 @@ pub(crate) fn parse(
             name,
         },
         "reconfigure" => reconfigure(name, &flags)?,
+        "allow" => allow(name, rules, &flags)?,
         "start" => Ask::VmStart { name },
         "stop" | "restart" => stop(word, name, &flags)?,
         _ => Ask::VmDelete {
@@ -320,6 +344,48 @@ fn stop(word: &str, name: String, flags: &Flags) -> Result<Ask, String> {
             within_s,
         }
     })
+}
+
+/// `fx vm allow`: the rules of one card, in place of those it has.
+fn allow(name: String, rules: &[&str], flags: &Flags) -> Result<Ask, String> {
+    let allow = match (rules, flags.nobody, flags.everybody) {
+        ([], true, false) => Some(Vec::new()),
+        ([], false, true) => None,
+        ([_, ..], false, false) => Some(
+            rules
+                .iter()
+                .map(|r| rule(r))
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+        _ => {
+            return Err(
+                "say who may begin a connection to it: every rule the card is to have, such as \
+                 'tcp 5432 from office', or --nobody, or --everybody"
+                    .to_owned(),
+            );
+        }
+    };
+    let network = match flags.networks.as_slice() {
+        [] => None,
+        [network] if valid_id(network) => Some(network.clone()),
+        [_] => return Err("--network is a network's name: 1 to 64 of a-z, 0-9 and '-'".to_owned()),
+        _ => return Err("--network given twice".to_owned()),
+    };
+    if allow.as_ref().is_some_and(|rules| rules.len() > MOST) {
+        return Err(format!("more than {MOST} rules"));
+    }
+    Ok(Ask::Vm {
+        vm: name,
+        change: Change::Allow { network, allow },
+    })
+}
+
+/// A rule, in its one spelling.
+fn rule(text: &str) -> Result<String, String> {
+    match Rule::read(text) {
+        Ok(rule) => Ok(rule.to_string()),
+        Err(why) => Err(format!("{:?}: {why}", escape(text.as_bytes()))),
+    }
 }
 
 fn reconfigure(name: String, flags: &Flags) -> Result<Ask, String> {
@@ -490,8 +556,19 @@ fn from_flags(name: &str, flags: &Flags) -> Result<Value, String> {
         let nics = flags
             .networks
             .iter()
-            .map(|n| nic(n))
-            .collect::<Result<Vec<_>, _>>()?;
+            .enumerate()
+            .map(|(at, n)| {
+                let mut card = nic(n)?;
+                let of_it = flags.allow.iter().filter(|(of, _)| *of == at);
+                let rules = of_it
+                    .map(|(_, text)| rule(text))
+                    .collect::<Result<Vec<_>, _>>()?;
+                if let (Some(card), false) = (card.as_object_mut(), rules.is_empty()) {
+                    card.insert("allow".to_owned(), json!(rules));
+                }
+                Ok(card)
+            })
+            .collect::<Result<Vec<_>, String>>()?;
         body.insert("nics".to_owned(), Value::Array(nics));
     }
     if !flags.labels.is_empty() {
@@ -879,7 +956,7 @@ pub(crate) fn check(body: &Value) -> Result<(), String> {
         }
         let mut fixed = BTreeSet::new();
         for (i, nic) in nics.iter().enumerate() {
-            let n = object(nic, &format!("card {i}"), &["network", "address"])?;
+            let n = object(nic, &format!("card {i}"), &["network", "address", "allow"])?;
             let network = n
                 .get("network")
                 .and_then(Value::as_str)
@@ -887,6 +964,20 @@ pub(crate) fn check(body: &Value) -> Result<(), String> {
                 .ok_or_else(|| {
                     format!("card {i}'s network is not a name: 1 to 64 of a-z, 0-9 and '-'")
                 })?;
+            if let Some(allow) = n.get("allow").filter(|a| !a.is_null()) {
+                let rules = allow.as_array().ok_or_else(|| {
+                    format!("card {i}'s allow is not a list of rules, such as \"tcp 443 from any\"")
+                })?;
+                if rules.len() > MOST {
+                    return Err(format!("card {i} allows more than {MOST} rules"));
+                }
+                for line in rules {
+                    let line = line
+                        .as_str()
+                        .ok_or_else(|| format!("card {i} allows what is not a string"))?;
+                    rule(line).map_err(|e| format!("card {i} allows {e}"))?;
+                }
+            }
             // As serde reads an `Option<Ipv4Addr>`: null, or the address as
             // a string in its one spelling.
             let address = match n.get("address") {

@@ -110,6 +110,31 @@ fn a_card_is_added_or_taken_out_by_its_network() {
 }
 
 #[test]
+fn a_cards_rules_are_replaced_whole() {
+    let allow = |network: Option<&str>, allow: Option<&[&str]>| Change::Allow {
+        network: network.map(str::to_owned),
+        allow: allow.map(|rules| rules.iter().map(|r| (*r).to_owned()).collect()),
+    };
+    let rules: &[&str] = &["tcp 5432 from office", "icmp from any"];
+    for network in [None, Some("office")] {
+        let request = change(allow(network, Some(rules))).unwrap();
+        assert_eq!(
+            request.body["nics"],
+            json!([{"network": "office", "allow": rules}])
+        );
+    }
+    let request = change(allow(None, Some(&[]))).unwrap();
+    assert_eq!(
+        request.body["nics"],
+        json!([{"network": "office", "allow": []}])
+    );
+    let same = change(allow(None, None)).unwrap_err();
+    assert!(same.contains("already"), "{same}");
+    let none = change(allow(Some("lab"), None)).unwrap_err();
+    assert!(none.contains("no card on lab"), "{none}");
+}
+
+#[test]
 fn another_size_keeps_the_rest_and_names_disks_by_volume() {
     let size = Change::Size {
         vcpus: Some(4),

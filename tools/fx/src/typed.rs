@@ -279,6 +279,7 @@ impl Ask {
                 Change::DetachVolume(_) => "volume detach",
                 Change::AttachNetwork { .. } => "network attach",
                 Change::DetachNetwork(_) => "network detach",
+                Change::Allow { .. } => "vm allow",
                 Change::Size { .. } | Change::Place { .. } => "vm reconfigure",
             },
             Ask::VmCreate { .. } => "vm create",

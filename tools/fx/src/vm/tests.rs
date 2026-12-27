@@ -581,3 +581,86 @@ fn what_nobody_would_take_is_refused_before_connecting() {
     assert!(parse(&bare, &env).is_err(), "the settings are required");
     assert!(matches!(parse(&line(&["--help"]), &env), Ok(Command::Help)));
 }
+
+#[test]
+fn a_cards_rules_are_checked_and_sent_whole() {
+    let change = |words: &[&str]| match ask(words) {
+        Ask::Vm {
+            change: Change::Allow { network, allow },
+            ..
+        } => (network, allow),
+        other => panic!("{other:?}"),
+    };
+    let rules = ["tcp 5432 from office", "icmp from any"]
+        .map(str::to_owned)
+        .to_vec();
+    assert_eq!(
+        change(&["allow", "db", "tcp 5432 from office", "icmp from any"]),
+        (None, Some(rules.clone()))
+    );
+    assert_eq!(
+        change(&["allow", "db", "--network", "lab", "--nobody"]),
+        (Some("lab".to_owned()), Some(vec![]))
+    );
+    assert_eq!(change(&["allow", "db", "--everybody"]), (None, None));
+    // On a new VM they are of the card they come after.
+    let body = created(&[
+        "create",
+        "db",
+        "--vcpus",
+        "1",
+        "--memory",
+        "1GiB",
+        "--disk",
+        "new:1",
+        "--network",
+        "lab",
+        "--network",
+        "office=10.20.0.40",
+        "--allow",
+        "tcp 5432 from office",
+        "--allow",
+        "icmp from any",
+    ]);
+    assert_eq!(
+        body["nics"],
+        json!([{"network": "lab"},
+            {"network": "office", "address": "10.20.0.40", "allow": rules}])
+    );
+    assert!(nl_vm_placement::body::vm(&body).is_ok());
+    let many: Vec<String> = (1..=33)
+        .map(|port| format!("tcp {port} from any"))
+        .collect();
+    let mut many: Vec<&str> = many.iter().map(String::as_str).collect();
+    many.splice(0..0, ["allow", "db"]);
+    for (words, why) in [
+        (&["allow", "db"][..], "say who may"),
+        (&["allow", "db", "any from any", "--nobody"], "say who may"),
+        (&["allow", "db", "--nobody", "--everybody"], "say who may"),
+        (&["allow", "db", "tcp 5432"], "\"tcp 5432\": "),
+        (
+            &["allow", "db", "--nobody", "--network", "Lab"],
+            "network's name",
+        ),
+        (
+            &["start", "db", "--nobody"],
+            "--nobody is not for fx vm start",
+        ),
+        (
+            &["create", "db", "--allow", "any from any"],
+            "--network before it",
+        ),
+        (&many, "more than 32"),
+    ] {
+        let refused = given(words).err().unwrap();
+        assert!(refused.contains(why), "{words:?}: {refused}");
+    }
+    // A description says why each bad one is.
+    let mut bad = body;
+    bad["nics"][1]["allow"] = json!(["any from nowhere at all"]);
+    let refused = check(&bad).unwrap_err();
+    assert!(
+        refused.starts_with("card 1 allows \"any from nowhere at all\": "),
+        "{refused}"
+    );
+}

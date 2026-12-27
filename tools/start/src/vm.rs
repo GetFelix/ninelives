@@ -32,6 +32,13 @@ pub enum Change {
     },
     /// The card on the network.
     DetachNetwork(String),
+    /// Who may begin a connection to the VM by its card on `network`, or by
+    /// the one card it has (volumes-and-networks.md, "Firewall rules"): these
+    /// rules in place of those it had, or with `None` everybody.
+    Allow {
+        network: Option<String>,
+        allow: Option<Vec<String>>,
+    },
     /// Another number of vCPUs or of MiB of memory, or both.
     Size {
         vcpus: Option<u16>,
@@ -121,6 +128,37 @@ pub fn reconfigure(
                 return Err(format!("{vm} has no card on {network}"));
             };
             nics.remove(at);
+        }
+        Change::Allow { network, allow } => {
+            let named = |nic: &Value| network.as_ref().is_none_or(|n| on(nic, n));
+            let mut cards = nics.iter_mut().filter(|nic| named(nic));
+            let card = match (cards.next(), cards.next(), network) {
+                (Some(card), None, _) => card,
+                (None, _, Some(network)) => {
+                    return Err(format!("{vm} has no card on {network}"));
+                }
+                (None, _, None) => return Err(format!("{vm} has no card")),
+                (_, _, Some(network)) => {
+                    return Err(format!(
+                        "{vm} has more than one card on {network}: give each its rules in the \
+                         description, with fx vm describe and fx vm reconfigure -f"
+                    ));
+                }
+                (_, _, None) => {
+                    return Err(format!(
+                        "{vm} has more than one card: say which by its network"
+                    ));
+                }
+            };
+            let value = allow.as_ref().map(|rules| Value::from(rules.clone()));
+            // An `allow` of null is none, as vm-placement reads it.
+            if card.get("allow").filter(|a| !a.is_null()) == value.as_ref() {
+                return Err(format!("{vm} says so already"));
+            }
+            if let Some(card) = card.as_object_mut() {
+                card.remove("allow");
+                card.extend(value.map(|value| ("allow".to_owned(), value)));
+            }
         }
         Change::Size { vcpus, memory_mib } => {
             let now = |field: &str| described.body.get(field).and_then(Value::as_u64);

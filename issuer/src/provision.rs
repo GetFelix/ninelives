@@ -87,6 +87,10 @@ pub struct Request {
     /// holds nor uses its key, and only passes the root on to joining
     /// machines for their client CA bundle (join.md, J5).
     pub people_root: Hash,
+    /// A development issuer's shorter leaf lifetime, in seconds, for tests
+    /// of renewal: [`crate::cert::MIN_TEST_LIFETIME`] to
+    /// [`crate::cert::LIFETIME`]. A production request has none.
+    pub leaf_lifetime: Option<u32>,
 }
 
 /// Why a request or an answer was refused.
@@ -150,6 +154,8 @@ mod tag {
     pub(super) const STORAGE_ROOT: u16 = 13;
     pub(super) const PEOPLE_ROOT: u16 = 14;
     pub(super) const CREDENTIALS_ROOT: u16 = 15;
+    /// Optional and last: a development issuer's leaf lifetime.
+    pub(super) const LEAF_LIFETIME: u16 = 16;
 }
 
 /// Answer tags.
@@ -278,6 +284,21 @@ fn dns(tag: u16, content: &[u8]) -> Result<String, ProvisionError> {
     Ok(name.to_owned())
 }
 
+/// The request's leaf lifetime: none, or once, on a development issuer, in
+/// range.
+fn leaf_lifetime(f: &Fields<'_>, development: bool) -> Result<Option<u32>, ProvisionError> {
+    let bad = ProvisionError::Field(tag::LEAF_LIFETIME);
+    if f.many(tag::LEAF_LIFETIME).next().is_none() {
+        return Ok(None);
+    }
+    let seconds = u32::from_be_bytes(exact(tag::LEAF_LIFETIME, f.one(tag::LEAF_LIFETIME)?)?);
+    let range = crate::cert::MIN_TEST_LIFETIME..=crate::cert::LIFETIME;
+    if !development || !range.contains(&u64::from(seconds)) {
+        return Err(bad);
+    }
+    Ok(Some(seconds))
+}
+
 impl Request {
     /// Reads a request from the config partition.
     ///
@@ -286,7 +307,7 @@ impl Request {
     /// See [`ProvisionError`].
     pub fn read(partition: &[u8]) -> Result<Request, ProvisionError> {
         let body = unframe(REQUEST_MAGIC, partition, MAX_REQUEST)?;
-        let f = Fields::read(body, tag::CREDENTIALS_ROOT, &[tag::ENV, tag::ADDRESS])?;
+        let f = Fields::read(body, tag::LEAF_LIFETIME, &[tag::ENV, tag::ADDRESS])?;
         let [development] = exact::<1>(tag::DEVELOPMENT, f.one(tag::DEVELOPMENT)?)?;
         let development = match development {
             0 => false,
@@ -338,6 +359,7 @@ impl Request {
             env,
             addresses,
             people_root: exact(tag::PEOPLE_ROOT, f.one(tag::PEOPLE_ROOT)?)?,
+            leaf_lifetime: leaf_lifetime(&f, development)?,
         };
         // The join's policy holds the env values to its rules.
         crate::join::Policy::new(!development, broker_port, request.env.clone())
@@ -371,6 +393,9 @@ impl Request {
         records::push(&mut body, tag::STORAGE_ROOT, &self.roots.storage)?;
         records::push(&mut body, tag::PEOPLE_ROOT, &self.people_root)?;
         records::push(&mut body, tag::CREDENTIALS_ROOT, &self.roots.credentials)?;
+        if let Some(seconds) = self.leaf_lifetime {
+            records::push(&mut body, tag::LEAF_LIFETIME, &seconds.to_be_bytes())?;
+        }
         let partition = frame(REQUEST_MAGIC, &body, MAX_REQUEST)?;
         if Request::read(&partition)? != *self {
             return Err(ProvisionError::Layout);

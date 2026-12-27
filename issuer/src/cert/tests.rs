@@ -632,6 +632,29 @@ fn not_after_stops_at_the_intermediate_s() {
     assert_eq!(join_der::parse(&cert).unwrap().not_after, NOW + 3 * HOUR);
 }
 
+/// renew.md, slice 5: a development issuer's shorter leaves, the same in
+/// what renewal reads (`validity`) and what it signs; never under ten minutes
+/// or past a day.
+#[test]
+fn a_shorter_leaf_lifetime_is_signed_and_reported() {
+    let mut w = World::with(TestCa::new("cluster"));
+    w.cas = w.cas.with_leaf_lifetime(900);
+    let cert = signed(&w, Kind::FelixdClient, Role::Worker);
+    assert_eq!(join_der::parse(&cert).unwrap().not_after, NOW + 900);
+    assert_eq!(
+        validity(Kind::FelixdClient, NOW, &w.cas).unwrap().1,
+        NOW + 900
+    );
+    let cas = |s| {
+        World::with(TestCa::new("cluster"))
+            .cas
+            .with_leaf_lifetime(s)
+            .leaf_lifetime()
+    };
+    assert_eq!(cas(60), MIN_TEST_LIFETIME);
+    assert_eq!(cas(7 * 24 * 3600), LIFETIME);
+}
+
 #[test]
 fn an_intermediate_that_is_not_valid_now_signs_nothing() {
     let w = World::with(TestCa::until("cluster", NOW));
@@ -719,7 +742,7 @@ fn the_read_back_catches_any_field_that_differs() {
     let w = World::new();
     let l = leaf(Kind::FelixdClient, Role::Worker, any_spki());
     let ca = w.cas.for_kind(l.kind);
-    let p = || plan(&l, &w.start, ca).unwrap();
+    let p = || plan(&l, &w.start, ca, LIFETIME).unwrap();
     let cert = sign(&l, &w.start, &w.cas, &SystemRandom::new()).unwrap();
     assert_eq!(check(&cert, &p(), ca), Ok(()));
 

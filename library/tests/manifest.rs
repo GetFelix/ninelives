@@ -467,7 +467,7 @@ fn no_change_of_a_byte_stops_the_reader() {
     }
 }
 
-/// What an example, a chart and a sample may be. One that says it can be read
+/// What an example and a chart may be. One that says it can be read
 /// by an older client that doesn't know them is refused too.
 #[test]
 fn an_example_is_checked_with_the_entry() {
@@ -491,16 +491,12 @@ fn an_example_is_checked_with_the_entry() {
     }
     const SHOP: &str = include_str!("../entries/getfelix/order-check.toml");
     let shop = read(SHOP.as_bytes()).unwrap();
-    assert_eq!(shop.sample.as_deref(), Some("orders"));
     assert_eq!(shop.watch.charts.len(), 1);
-    for (from, to, why) in [
-        ("sample = \"orders\"", "sample = \"Orders <b>\"", "sample: "),
-        (
-            "by = \"minute\"",
-            "by = \"minute\"\nprogram = \"none\"",
-            "watch.chart",
-        ),
-    ] {
+    for (from, to, why) in [(
+        "by = \"minute\"",
+        "by = \"minute\"\nprogram = \"none\"",
+        "watch.chart",
+    )] {
         assert!(SHOP.contains(from), "{from}");
         let found = problems(&SHOP.replacen(from, to, 1));
         assert!(found.iter().any(|p| p.starts_with(why)), "{to}: {found:?}");

@@ -28,10 +28,6 @@ pub struct Entry {
     /// In the order the manifest lists them.
     pub programs: Vec<Program>,
     pub example: Option<Example>,
-    /// Which made-up records a client can send it, such as `orders`, for a
-    /// person who has none of their own yet. A client that doesn't know the
-    /// name offers none.
-    pub sample: Option<String>,
     pub watch: Watch,
 }
 

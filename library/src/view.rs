@@ -109,7 +109,6 @@ pub fn json(entry: &Entry, state: &State, since: &str) -> Value {
         "needs": {"level": entry.level, "interfaces": entry.interfaces},
         "programs": programs,
         "example": entry.example.as_ref().map(example),
-        "sample": entry.sample,
         "watch": watch(&entry.watch),
     })
 }

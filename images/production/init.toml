@@ -71,6 +71,13 @@ cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "3
 # for Felix tokens at the control plane when their service's token chain
 # is dead (felix-tokens.md), so they take the control plane's URL and the
 # tenant too. In phase 3, beside the services they renew or before them.
+# The broker's helper also writes one byte to the broker's restart FIFO
+# (--restart) after each renewal it installs, and its Landlock rules let it
+# write that FIFO and nothing else outside the credential directory: a
+# broker reads its control-plane client certificate only at start
+# (felix#2837), so the init restarts it to load the new one (renew.md, "The
+# service's restart"). The control plane needs none: Felix 0.8.1 re-reads
+# its Raft certificate every 30 s (felix#2815), as it does its listeners'.
 [[service]]
 name = "renew-controlplane"
 roles = ["core"]
@@ -95,12 +102,12 @@ phase = 3
 kind = "long-running"
 renews = "broker"
 on_launcher_loss = "reboot"
-exec = ["/usr/lib/ninelives/nl-renew", "broker", "--data", "/var/lib/ninelives"]
+exec = ["/usr/lib/ninelives/nl-renew", "broker", "--data", "/var/lib/ninelives", "--restart", "/run/ninelives/init/restart-broker"]
 uid = 1102
 gid = 1102
 join_env = ["FELIX_AUTH_TENANT", "FELIX_CONTROLPLANE_URL", "NINELIVES_ATTESTED", "NINELIVES_ISSUERS", "NINELIVES_ISSUER_NAME"]
 seccomp = "/usr/lib/ninelives/seccomp/renew.bpf"
-landlock = { read = ["/var/lib/ninelives/trust"], execute = ["/usr"], write = ["/var/lib/ninelives/credentials/broker"] }
+landlock = { read = ["/var/lib/ninelives/trust"], execute = ["/usr"], write = ["/var/lib/ninelives/credentials/broker", "/run/ninelives/init/restart-broker"] }
 connect = ["tcp/7443", "tcp/8443"]
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
@@ -282,6 +289,13 @@ cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "3
 # cluster's lease key, the same on every broker (join.md, "The lease keys"):
 # without it a broker mints no lease tokens, and no node or driver may write
 # what its lease covers.
+# Both have restart_fifo, one FIFO for the two, restart-broker: a broker reads
+# its control-plane client certificate only at start (felix#2837), so
+# renew-broker, which serves both, asks the init to restart whichever runs
+# after each renewal, at most once a minute, with SIGTERM and its
+# stop_timeout_s. That drops the broker's connections for a moment about
+# twice a day, once per renewal; Quorum streams ride it out on the other
+# brokers.
 #
 # On a core machine, `broker`: internal-only (join.md, "Core machines are
 # internal-only"). FELIX_NODE_ROLE = internal places no shard on it (T72),
@@ -299,6 +313,7 @@ gid = 1102
 state_dir = "broker"
 quota = "64G"
 on_launcher_loss = "reboot"
+restart_fifo = true
 env = { NO_COLOR = "1", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_NODE_ROLE = "internal", FELIX_CONTROLPLANE_CA = "/var/lib/ninelives/trust/cluster.pem", FELIX_CONTROLPLANE_CLIENT_CERT = "/var/lib/ninelives/credentials/broker/cp-client.pem", FELIX_CONTROLPLANE_CLIENT_KEY = "/var/lib/ninelives/credentials/broker/cp-client.key", FELIX_NODE_TOKEN_FILE = "/var/lib/ninelives/credentials/broker/node.jwt", FELIX_NODE_REFRESH_TOKEN_FILE = "/var/lib/ninelives/credentials/broker/node-refresh.jwt", FELIX_QUIC_BIND = "0.0.0.0:5000", FELIX_TLS_CERT = "/var/lib/ninelives/credentials/broker/tls.pem", FELIX_TLS_KEY = "/var/lib/ninelives/credentials/broker/tls.key", FELIX_TLS_REQUIRE_CERT = "true", FELIX_TLS_CLIENT_CA = "/var/lib/ninelives/trust/client-ca.pem", FELIX_TLS_CLIENT_CERT_BIND_SUBJECT = "true", FELIX_INTERNAL_BIND = "0.0.0.0:5001", FELIX_INTERNAL_TLS_CERT = "/var/lib/ninelives/credentials/broker/internal.pem", FELIX_INTERNAL_TLS_KEY = "/var/lib/ninelives/credentials/broker/internal.key", FELIX_INTERNAL_TLS_CA = "/var/lib/ninelives/trust/internal.pem", FELIX_BROKER_METRICS_BIND = "127.0.0.1:9100", FELIX_LEASE_TOKEN_KEY_FILE = "/var/lib/ninelives/credentials/broker/lease-keys", FELIX_DURABLE_FSYNC_MODE = "on_commit", FELIX_DURABLE_STORAGE_DIR = "/var/lib/ninelives/broker/durable" }
 join_env = ["FELIX_CONTROLPLANE_URL", "FELIX_NODE_ADVERTISE_ADDR", "FELIX_NODE_ID"]
 seccomp = "/usr/lib/ninelives/seccomp/felix-broker.bpf"
@@ -331,6 +346,7 @@ gid = 1102
 state_dir = "broker-storage"
 quota = "64G"
 on_launcher_loss = "reboot"
+restart_fifo = true
 env = { NO_COLOR = "1", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CONTROLPLANE_CA = "/var/lib/ninelives/trust/cluster.pem", FELIX_CONTROLPLANE_CLIENT_CERT = "/var/lib/ninelives/credentials/broker/cp-client.pem", FELIX_CONTROLPLANE_CLIENT_KEY = "/var/lib/ninelives/credentials/broker/cp-client.key", FELIX_NODE_TOKEN_FILE = "/var/lib/ninelives/credentials/broker/node.jwt", FELIX_NODE_REFRESH_TOKEN_FILE = "/var/lib/ninelives/credentials/broker/node-refresh.jwt", FELIX_QUIC_BIND = "0.0.0.0:5000", FELIX_TLS_CERT = "/var/lib/ninelives/credentials/broker/tls.pem", FELIX_TLS_KEY = "/var/lib/ninelives/credentials/broker/tls.key", FELIX_TLS_REQUIRE_CERT = "true", FELIX_TLS_CLIENT_CA = "/var/lib/ninelives/trust/client-ca.pem", FELIX_TLS_CLIENT_CERT_BIND_SUBJECT = "true", FELIX_INTERNAL_BIND = "0.0.0.0:5001", FELIX_INTERNAL_TLS_CERT = "/var/lib/ninelives/credentials/broker/internal.pem", FELIX_INTERNAL_TLS_KEY = "/var/lib/ninelives/credentials/broker/internal.key", FELIX_INTERNAL_TLS_CA = "/var/lib/ninelives/trust/internal.pem", FELIX_BROKER_METRICS_BIND = "127.0.0.1:9100", FELIX_LEASE_TOKEN_KEY_FILE = "/var/lib/ninelives/credentials/broker/lease-keys", FELIX_DURABLE_FSYNC_MODE = "on_commit", FELIX_DURABLE_STORAGE_DIR = "/var/lib/ninelives/broker-storage/durable" }
 join_env = ["FELIX_CLIENT_ADVERTISE_ADDR", "FELIX_CONTROLPLANE_URL", "FELIX_NODE_ADVERTISE_ADDR", "FELIX_NODE_ID"]
 seccomp = "/usr/lib/ninelives/seccomp/felix-broker.bpf"

@@ -442,6 +442,12 @@ pub(crate) struct Service {
     /// service's own, 0700, made by PID 1 once the volumes partition is
     /// mounted (volumes-partition.md).
     pub(crate) volumes_dir: bool,
+    /// `restart_fifo = true`: `/run/ninelives/init/restart-<name>`, a FIFO
+    /// on which any byte restarts the running service (init.md, "Signals
+    /// and requests"): the init's, group the service's gid, 0620, so only
+    /// the service and its renewal helper can write it. A role variant's
+    /// is its family's, named after the service it varies.
+    pub(crate) restart_fifo: bool,
     /// `groups = [N, ...]`: supplementary groups the service runs with, at
     /// most [`crate::privilege::MAX_GROUPS`], each the group of another
     /// service's `run_dir`, so it can enter that directory (init.md, "The
@@ -457,6 +463,16 @@ impl Service {
     /// only the join provides.
     pub(crate) fn role_gated(&self) -> bool {
         ALL_ROLES.iter().any(|r| !self.roles.contains(r))
+    }
+
+    /// The name its restart FIFO is made under, `restart-<family>`, where
+    /// the family is the service a role variant varies, or the service's
+    /// own name: every variant of one program shares one FIFO, so its
+    /// renewal helper need not know which variant runs. `None` without
+    /// `restart_fifo`.
+    pub(crate) fn restart_family(&self) -> Option<&str> {
+        self.restart_fifo
+            .then(|| self.role_variant_of.as_deref().unwrap_or(&self.name))
     }
 
     /// The GPT name of the partition its launcher gets when boot opens it,
@@ -829,7 +845,7 @@ fn parse_mount(t: &Table, i: usize, p: &mut Problems) -> Option<MountEntry> {
     })
 }
 
-const SERVICE_KEYS: [&str; 39] = [
+const SERVICE_KEYS: [&str; 40] = [
     "name",
     "roles",
     "phase",
@@ -867,6 +883,7 @@ const SERVICE_KEYS: [&str; 39] = [
     "children",
     "run_dir",
     "volumes_dir",
+    "restart_fifo",
     "groups",
     "group_devices",
 ];
@@ -940,6 +957,7 @@ fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
         .table("run_dir", false, p)
         .and_then(|r| parse_run_dir(r, &f.at("run_dir"), p));
     let volumes_dir = f.boolean("volumes_dir", p).unwrap_or(false);
+    let restart_fifo = f.boolean("restart_fifo", p).unwrap_or(false);
     let groups = parse_groups(&f, p);
     let group_devices = f.strings("group_devices", false, p).unwrap_or_default();
     let reboot_on_loss = match f.string("on_launcher_loss", false, p).as_deref() {
@@ -992,6 +1010,7 @@ fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
         children,
         run_dir,
         volumes_dir,
+        restart_fifo,
         groups: groups?,
         group_devices,
     })
@@ -1828,6 +1847,35 @@ fn check_service(c: &Config, s: &Service, p: &mut Problems) {
     if let Some(children) = &s.children {
         pool::check(s, children, at, p);
     }
+    check_restart_fifo(c, s, at, p);
+}
+
+/// `restart_fifo` (renew.md, "The service's restart"): for a
+/// long-running service a renewal helper can ask to restart, and for every
+/// form of it or none, so the one FIFO of a role variant's family restarts
+/// whichever form runs. Not on a helper itself, the join or the console's
+/// shell: none of them reads a certificate that a restart would load.
+fn check_restart_fifo(c: &Config, s: &Service, at: &str, p: &mut Problems) {
+    if s.restart_fifo
+        && (s.kind != Kind::LongRunning || s.first_boot || s.renews.is_some() || s.console)
+    {
+        p.add(
+            at,
+            "`restart_fifo` is only for a long-running service that is not a renewal helper or the console",
+        );
+    }
+    let family = s.role_variant_of.as_deref().unwrap_or(&s.name);
+    let split = c.services.iter().any(|o| {
+        o.name != s.name
+            && o.restart_fifo != s.restart_fifo
+            && (o.name == family || o.role_variant_of.as_deref() == Some(family))
+    });
+    if split {
+        p.add(
+            at,
+            format!("`restart_fifo` is the same for {family} and each of its role variants"),
+        );
+    }
 }
 
 /// The config partition is the one block device a service gets, so only a
@@ -2289,10 +2337,23 @@ fn check_renewal(c: &Config, s: &Service, target: &str, at: &str, p: &mut Proble
         );
     }
     let dir = format!("{}/credentials/{target}", c.machine.data_mount);
-    if s.landlock.write != [dir.clone()] {
+    // And its service's restart FIFO, where it has one, to ask for the
+    // restart that loads what it renewed (renew.md, "The service's
+    // restart").
+    let fifo = t
+        .restart_fifo
+        .then(|| format!("/run/{}", crate::runtime::restart_path(target)));
+    let allowed = match &fifo {
+        Some(fifo) => {
+            s.landlock.write == [dir.clone()] || s.landlock.write == [dir.clone(), fifo.clone()]
+        }
+        None => s.landlock.write == [dir.clone()],
+    };
+    if !allowed {
+        let also = fifo.map_or(String::new(), |f| format!(", or that and \"{f}\""));
         p.add(
             at,
-            format!("a renewal helper's Landlock write list must be exactly [\"{dir}\"]"),
+            format!("a renewal helper's Landlock write list must be exactly [\"{dir}\"]{also}"),
         );
     }
 }

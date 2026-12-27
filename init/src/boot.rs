@@ -49,6 +49,8 @@ pub(crate) struct Booted {
     pub(crate) buttons: Vec<OwnedFd>,
     /// The request FIFO, read by the loop.
     pub(crate) request: Option<OwnedFd>,
+    /// Each restart FIFO that opened, with its family, read by the loop.
+    pub(crate) restarts: Vec<(&'static str, OwnedFd)>,
     /// `/dev/watchdog`, petted by the loop.
     pub(crate) watchdog: Option<Watchdog>,
     /// `/dev/kmsg`, read by the loop into `$DATA/init/output/kernel`.
@@ -97,6 +99,7 @@ pub(crate) fn run() -> Booted {
         console: Console::absent(),
         buttons: Vec::new(),
         request: None,
+        restarts: Vec::new(),
         watchdog: None,
         kernel_log: None,
         data: None,
@@ -195,6 +198,7 @@ pub(crate) fn run() -> Booted {
         signals,
         buttons: ops.buttons,
         request: ops.request,
+        restarts: ops.restarts,
         watchdog: ops.watchdog,
         kernel_log: ops.kernel_log,
         data: ops.data,
@@ -247,6 +251,7 @@ struct Linux {
     console: Console,
     buttons: Vec<OwnedFd>,
     request: Option<OwnedFd>,
+    restarts: Vec<(&'static str, OwnedFd)>,
     watchdog: Option<Watchdog>,
     kernel_log: Option<OwnedFd>,
     data: Option<OwnedFd>,
@@ -474,6 +479,12 @@ impl BootOps for Linux {
 
     fn open_request(&mut self) -> Result<(), i32> {
         self.request = Some(runtime::linux::open_request().map_err(|e| e.raw_os_error())?);
+        Ok(())
+    }
+
+    fn open_restart(&mut self, family: &'static str, path: &str) -> Result<(), i32> {
+        let fd = runtime::linux::open_restart(path).map_err(|e| e.raw_os_error())?;
+        self.restarts.push((family, fd));
         Ok(())
     }
 

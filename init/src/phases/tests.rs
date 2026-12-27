@@ -25,6 +25,7 @@ fn long(phase: u8, stop_timeout_s: u32) -> Spec {
         reboot_on_loss: false,
         children: false,
         holds_certificate: false,
+        restart_fifo: None,
         first_boot: false,
         provisions: None,
     }
@@ -42,6 +43,7 @@ fn once(phase: u8) -> Spec {
         reboot_on_loss: false,
         children: false,
         holds_certificate: false,
+        restart_fifo: None,
         first_boot: false,
         provisions: None,
     }
@@ -474,4 +476,74 @@ fn a_stop_while_waiting_for_the_role_stops_what_runs() {
     // A late answer starts nothing.
     let actions = p.handle(secs(2), Event::Role(Ok(config::Role::Core)));
     assert!(started(&actions).is_empty());
+}
+
+// ---------------------------------------------------------- restart requests
+
+/// A join in phase 0 and the broker's two role variants in phase 1, which
+/// share one restart FIFO, `broker`.
+fn variants() -> Phases {
+    let join = Spec {
+        name: "join",
+        first_boot: true,
+        ..once(0)
+    };
+    let broker = Spec {
+        name: "broker",
+        roles: &[config::Role::Core],
+        restart_fifo: Some("broker"),
+        ..long(1, 60)
+    };
+    let storage = Spec {
+        name: "broker-storage",
+        roles: &[config::Role::Storage],
+        restart_fifo: Some("broker"),
+        ..long(1, 60)
+    };
+    Phases::new(vec![join, broker, storage], 0).with_role(Role::AfterJoin(0))
+}
+
+/// The indices of the services whose restart request the actions ignore.
+fn ignored(actions: &[Action]) -> Vec<usize> {
+    actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::Service(i, service::Action::Report(Report::RestartIgnored)) => Some(*i),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_restart_request_reaches_the_variant_that_runs_here() {
+    let mut p = variants();
+    p.start(T0);
+    ready(&mut p, T0, 0);
+    exits(&mut p, T0, 0, 0);
+    // Before the role is read neither variant runs, so both ignore it.
+    let actions = p.handle(secs(1), Event::Restart("broker"));
+    assert_eq!(ignored(&actions), [1, 2]);
+    let actions = p.handle(secs(1), Event::Role(Ok(config::Role::Storage)));
+    assert_eq!(started(&actions), [2]);
+    ready(&mut p, secs(1), 2);
+    // The core variant is dropped and hears nothing.
+    let actions = p.handle(secs(100), Event::Restart("broker"));
+    assert_eq!(termed(&actions), [2]);
+    assert!(ignored(&actions).is_empty());
+}
+
+#[test]
+fn a_restart_request_for_a_family_not_here_is_reported() {
+    let mut p = variants();
+    p.start(T0);
+    assert_eq!(
+        p.handle(secs(1), Event::Restart("control-plane")),
+        [Action::NoRestartTarget("control-plane")]
+    );
+    // A service without a FIFO is no target either.
+    let mut p = up(0);
+    assert_eq!(
+        p.handle(secs(100), Event::Restart("test")),
+        [Action::NoRestartTarget("test")]
+    );
 }

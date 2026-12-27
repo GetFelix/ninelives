@@ -97,7 +97,8 @@ fn entry() -> ! {
         booted.config,
     )
     .with_watchdog(booted.watchdog)
-    .with_kernel_log(booted.kernel_log);
+    .with_kernel_log(booted.kernel_log)
+    .with_restarts(std::mem::take(&mut booted.restarts));
     #[cfg(feature = "test-image")]
     {
         os = os

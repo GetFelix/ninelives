@@ -81,7 +81,31 @@ fn a_path_in_two_lists_gets_both_and_one_rule() {
 }
 
 #[test]
-fn only_the_tpms_device_may_be_absent() {
+fn a_restart_fifos_write_rule_may_be_absent() {
+    // A read rule there is a path like any other.
+    let l = landlock(&["/run/ninelives/init/restart-broker"], &[], &[], &[]);
+    assert!(rules(&l).iter().all(|r| !r.may_be_absent()));
+    let l = landlock(
+        &[],
+        &[],
+        &[
+            "/var/lib/ninelives/credentials/broker",
+            "/run/ninelives/init/restart-broker",
+            "/run/ninelives/init/request",
+            "/run/ninelives/init/restart-x/y",
+        ],
+        &[],
+    );
+    let absent: Vec<&str> = rules(&l)
+        .iter()
+        .filter(|r| r.may_be_absent())
+        .map(|r| r.path)
+        .collect();
+    assert_eq!(absent, ["/run/ninelives/init/restart-broker"]);
+}
+
+#[test]
+fn the_tpms_device_may_be_absent() {
     let l = landlock(
         &["/usr", "/var/lib/ninelives"],
         &["/usr"],

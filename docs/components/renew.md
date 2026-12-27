@@ -7,6 +7,13 @@ built in [`join/`](../../join/): the join's three `NINELIVES_*` lines
 binary (`renewd.rs`). The production image runs `renew-controlplane`,
 `renew-broker` and `renew-felixd` and lists the names in `join_env`
 (`images/production/init.toml`); slice 5's qemu renewal test is not built.
+For it, a development issuer may be provisioned with a shorter leaf lifetime
+(the request's optional last record, 10 minutes to a day; a production
+issuer keeps 24 hours), and the helper's jitter is at most a quarter of a
+certificate's life. A 15-minute certificate lives 20 minutes with its
+5-minute backdate, so it is renewed 5 to 10 minutes after it was signed.
+Slice 6, the broker's restart after a renewal, is built in the init and
+the helper ([below](#the-services-restart)).
 
 `nl-renew` keeps one service's certificates alive after the join. The
 issuer's side of every message is fixed in the [issuer design](issuer.md#renewal)
@@ -39,8 +46,10 @@ a long-running service at that service's uid and gid
 | links | `renew-links` | links client | the same (`client.pem`) |
 | apps | `renew-apps` | apps client | the same (`client.pem`) |
 
-`nl-renew <service> --data PATH`. The service name picks the row; nothing
-else on the command line or in the environment changes what it renews.
+`nl-renew <service> --data PATH [--restart FIFO]`. The service name picks
+the row; nothing else on the command line or in the environment changes
+what it renews. `--restart` names the service's restart FIFO, for a service
+that reads a certificate only at start ([below](#the-services-restart)).
 Each certificate it connects with has the client EKU, which is why it is the
 one presented.
 
@@ -220,28 +229,60 @@ due at boot can look before `nl-tpm` has made it.
 `nl-tpm` signs at most once a second for each helper, so one machine's
 helpers do not wait for each other.
 
-## The control plane's restart
+## The service's restart
 
-Felix reads the Raft certificate only at start until
-[felix#2815](https://github.com/GetFelix/felix/issues/2815) lands, so after
-installing a new Raft certificate the control plane's helper asks the init
-to restart the control plane (0008). The request is a byte on a second
-FIFO, `/run/ninelives/init/restart-controlplane`, that only the control
-plane's gid may write (init, 0620). The init's request FIFO cannot take it:
-a FIFO does not say who wrote, and whoever may write that one may also
-reboot the machine. Any byte there means that one restart. That is the
-init's part and a design change there, built in slice 6.
+Built in slice 6. A Felix broker reads its control-plane client certificate
+only at start until
+[felix#2837](https://github.com/GetFelix/felix/issues/2837) lands, so after
+installing a renewal the broker's helper asks the init to restart the
+broker. The request is a byte on a FIFO of the broker's own,
+`/run/ninelives/init/restart-broker`, that only the broker's gid may write
+(the init's, group the broker's, 0620). The init's request FIFO cannot take
+it: a FIFO does not say who wrote, and whoever may write that one may also
+reboot the machine. Any byte there means one restart; the bytes the init
+reads at one wakeup are one request.
 
-Until it is built, the new Raft certificate takes effect at the control
-plane's next restart, and a control plane that runs for 24 hours without
-one goes on with an expired Raft certificate. So it is needed before a
-cluster runs for a day.
+- **Who has one.** A service with `restart_fifo = true` in `init.toml`
+  ([init design](init.md#signals-and-stop-requests)). A role variant's FIFO
+  is named after the service it varies, so `broker` and `broker-storage`
+  share `restart-broker`, and `renew-broker`, which serves both, need not
+  know which runs. `init check` holds every form of a service to the same
+  setting, and lets a renewal helper's Landlock write list hold its
+  service's FIFO and nothing else outside its credential directory.
+- **The helper.** `nl-renew broker --data PATH --restart
+  /run/ninelives/init/restart-broker`. After each renewal it installs,
+  including one finished from the disk after a stop, it opens the FIFO
+  non-blocking, checks that it is one, and writes one byte. It never waits
+  or retries: a full FIFO already holds a request, and with no reader, or
+  any failure, it says so and the broker loads the certificate at its next
+  start.
+- **The init.** A request to a running broker that has run for 60 s sends
+  `SIGTERM`, gives it its `stop_timeout_s`, kills it at the deadline, waits
+  for its group to empty, and starts it again at once: no backoff, and not
+  counted toward `crash-looping`. A request to a broker that is starting or
+  has run less waits until it has run 60 s, so one that lands just as the
+  broker starts, which may have read the old files, is not lost, and a
+  writer that loops on the FIFO restarts it at most once a minute. In any
+  other state the request is ignored: the next start reads the new files
+  anyway. During a shutdown it is ignored, and a stop that comes during a
+  restart wins.
+- **The cost.** A broker restart drops its connections for a moment, once
+  per renewal: about twice a day per broker. Clients reconnect, and Quorum
+  streams ride it out on the other brokers.
 
-Only one member may be down at a time, so 0008 staggers Raft renewals by
-member, 2 hours apart: the control plane's helper adds 0, 2 or 4 hours to
-the half life, by its member's place among the control-plane members. With
-the jitter, the last renews at most 17 hours into its 24. How the helper
-learns the place is open, below; the stagger lands with the restart.
+The control plane has no restart FIFO. 0008 planned one for its Raft
+certificate, read once at start
+([felix#2815](https://github.com/GetFelix/felix/issues/2815)), with Raft
+renewals staggered by member 2 hours apart so only one member was ever
+down. Felix 0.8.1, which the image pins, re-reads the Raft certificate
+every 30 s as it does its listeners', so a restart would cost an election
+twice a day per member for nothing, and neither the restart nor the
+stagger is built. Should a Felix that reads it once be pinned again,
+`restart_fifo = true` on `control-plane` and `--restart` on
+`renew-controlplane` turn the restart on, but not the stagger: with each
+member's jitter of up to an hour, two members could then restart close
+together, which a three-member group survives only if the third answers
+throughout.
 
 ## The brokers
 
@@ -270,7 +311,7 @@ cluster's.
 |---|---|
 | uid, gid | The service's ([init design](init.md#programs-it-starts)) |
 | Landlock read | `/usr/lib/ninelives/nl-renew` and its libraries, `$DATA/credentials/<service>`, `$DATA/trust/` |
-| Landlock write | `$DATA/credentials/<service>`, `$DATA/trust-inbox/<service>`; the control plane's helper also its restart FIFO |
+| Landlock write | `$DATA/credentials/<service>`, `$DATA/trust-inbox/<service>`; the broker's helper also its restart FIFO, `/run/ninelives/init/restart-broker` |
 | Network | TCP to the issuer port (7443) only (S7), and for the broker's and felixd's helpers the control plane's API port (8443, [felix-tokens.md](felix-tokens.md#privileges)); the `nl-tpm` socket, a Unix socket, needs no network rule |
 | Seccomp | [`images/seccomp/renew.toml`](../../images/seccomp/renew.toml): recorded from a real renewal ([init design](init.md#service-profiles)); `socket` Unix, IPv4 or IPv6 streams only, no `listen` |
 
@@ -288,7 +329,9 @@ cluster's.
    the test issuer in the join crate.
 5. The image: `nl-renew` installed, its seccomp profile, a qemu test that
    renews felixd's certificate.
-6. The control plane's restart, with the stagger by member.
+6. The restart after a renewal, for the broker (built). The control
+   plane's, with the stagger by member, is not needed with Felix 0.8.1
+   ([above](#the-services-restart)).
 7. Assert and Fetch, and the trust inbox. Fetch for the storage brokers is built.
 
 ## Open questions
@@ -296,10 +339,12 @@ cluster's.
 - Issuers that move. A machine keeps the addresses it joined with; a
   cluster that changes its issuers' addresses needs Renewed to carry the
   current list, or the machines rejoin. Not needed for M1.
-- How the control plane's helper learns its member's place for the stagger.
-  The issuer knows every active control-plane node and could give it in
-  Issued, but members join one after another and are replaced, so a place
-  given once can be shared by two later.
+- How the control plane's helper would learn its member's place for the
+  stagger, should a Felix that reads the Raft certificate once be pinned
+  again. The issuer knows every active control-plane node and could give it
+  in Issued, but members join one after another and are replaced, so a
+  place given once can be shared by two later; `FELIX_RAFT_NODE_ID` is a
+  member number that only grows, so it does not give the place either.
 - Whether a refused renewal should also stop the service it renews before
   the certificate runs out, so a refused machine is seen to fail early.
   Today the service runs until its certificate expires.

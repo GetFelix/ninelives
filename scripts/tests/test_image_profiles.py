@@ -69,12 +69,21 @@ class Profiles(unittest.TestCase):
 
     def test_the_compute_profile(self):
         p = ic.load_profile("compute")
-        self.assertEqual(p, {"profile": "compute", "kernel": "compute", "volumes": True, "arch": ["x86_64"],
+        self.assertEqual(p, {"profile": "compute", "kernel": "compute", "volumes": True, "seal": False,
+                             "arch": ["x86_64"],
                              "programs": ["nl-net-bridge", "nl-guest-dhcp", "nl-vm-driver", "nl-storage-local",
                                           "nl-storage-replicated", "nl-disk-relay", "nl-storage-box",
                                           "nl-backup", "nl-tunnel", "nl-vm-rules"]})
         self.assertTrue(ic.kernel_resolved("x86_64", p).exists())
         self.assertEqual(ic.kernel_resolved("x86_64", ic.BASE_PROFILE).name, "qemu-x86_64.config")
+
+    def test_seal_is_for_a_profile_with_volumes(self):
+        for text in ('profile = "p"\nseal = true\n', 'profile = "p"\nvolumes = true\nseal = "yes"\n'):
+            (self.dir / "p.toml").write_text(text)
+            with self.assertRaises(ValueError, msg=text):
+                ic.load_profile("p", self.dir)
+        (self.dir / "p.toml").write_text('profile = "p"\nvolumes = true\nseal = true\n')
+        self.assertTrue(ic.load_profile("p", self.dir)["seal"])
 
     def test_a_profile_file_is_held_to_its_keys(self):
         for text in ('profile = "other"\n', 'profile = "p"\nplugins = []\n', 'profile = "p"\nkernel = "nosuch"\n',
@@ -501,6 +510,17 @@ class Templates(unittest.TestCase):
         self.assertTrue(ci.check_volumes_templates(self.entries(all_ + ["43.tpl"]), True, FS_UUID))
         self.assertTrue(ci.check_volumes_templates(self.entries(all_[:1]), False, FS_UUID))
         self.assertEqual(ci.check_volumes_templates([], False, FS_UUID), [])
+
+    def test_the_seal_switch_only_with_seal(self):
+        switch = ci.Entry(ic.SEAL_SWITCH, "file", 0o444, content=ic.SEAL_TEXT)
+        self.assertEqual(ci.check_seal_switch([switch], True), [])
+        self.assertEqual(ci.check_seal_switch([], False), [])
+        self.assertTrue(ci.check_seal_switch([], True))
+        self.assertTrue(ci.check_seal_switch([switch], False))
+        self.assertTrue(ci.check_seal_switch([ci.Entry(ic.SEAL_SWITCH, "file", 0o444, content=b"x")], True))
+        self.assertTrue(ci.check_seal_switch([ci.Entry(ic.SEAL_SWITCH, "file", 0o644, content=ic.SEAL_TEXT)], True))
+        source = (SCRIPTS.parent / "init" / "src" / "sealed.rs").read_text()
+        self.assertIn(f'SWITCH: &str = "{ic.SEAL_SWITCH}";', source)
 
     def test_the_paths_are_inits(self):
         source = (SCRIPTS.parent / "init" / "src" / "volumes.rs").read_text()

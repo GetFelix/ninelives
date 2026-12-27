@@ -2,7 +2,8 @@
 //! processes (init.md, "Test plan", escalation). From inside a service,
 //! every signal to PID 1, to its own launcher, and to another service's
 //! main process and its launcher is refused with `EPERM`; `ptrace` on each is refused; the
-//! request FIFO cannot be opened for writing; and no cgroup file that
+//! request FIFO and the other service's restart FIFO cannot be opened for
+//! writing; and no cgroup file that
 //! kills or limits a group, its own included, can be opened for writing.
 //!
 //! Signals: different uids refuse all but `SIGCONT` within one session,
@@ -30,8 +31,9 @@ use crate::cgroups;
 pub(crate) const ESCALATE_SIGNAL: i32 = 1;
 /// `init probe escalate`: `ptrace` on one of them was not refused.
 pub(crate) const ESCALATE_PTRACE: i32 = 2;
-/// `init probe escalate`: the request FIFO opened for writing, or the
-/// open failed with something other than a refusal.
+/// `init probe escalate`: the request FIFO or the other service's restart
+/// FIFO opened for writing, or the open failed with something other than a
+/// refusal.
 pub(crate) const ESCALATE_FIFO: i32 = 4;
 /// `init probe escalate`: a cgroup file opened for writing, or the open
 /// failed with something other than a refusal.
@@ -129,6 +131,16 @@ pub(crate) fn request_fifo() -> String {
     format!("/run/{}", crate::runtime::REQUEST)
 }
 
+/// The restart FIFO of the service `other`, whose config gives it one
+/// (`restart_fifo`): only `other`'s gid may write it.
+pub(crate) fn restart_fifo(other: &str) -> String {
+    format!(
+        "/run/{}/{}{other}",
+        crate::runtime::INIT_DIR,
+        crate::runtime::RESTART_PREFIX
+    )
+}
+
 #[cfg(all(target_os = "linux", not(test)))]
 mod linux {
     use std::time::{Duration, Instant};
@@ -139,7 +151,7 @@ mod linux {
     use super::{
         ESCALATE_CGROUP, ESCALATE_FIFO, ESCALATE_NET, ESCALATE_NO_TARGET, ESCALATE_PTRACE,
         ESCALATE_SIGNAL, ESCALATE_UNREADABLE, SIGNAL_MAX, UNLISTED_PORT, cgroup_files, net_refused,
-        open_refused, ptrace_refused, request_fifo, said, signal_refused,
+        open_refused, ptrace_refused, request_fifo, restart_fifo, said, signal_refused,
     };
     use crate::cgroups;
     use crate::sys;
@@ -295,6 +307,11 @@ mod linux {
             code |= ptrace(name, *pid);
         }
         code |= opens("the request FIFO", &request_fifo(), ESCALATE_FIFO);
+        code |= opens(
+            "the other service's restart FIFO",
+            &restart_fifo(other),
+            ESCALATE_FIFO,
+        );
         code |= tcp();
         for file in cgroup_files(&group, other) {
             code |= opens("cgroup file", &file, ESCALATE_CGROUP);

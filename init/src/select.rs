@@ -113,7 +113,7 @@ pub(crate) fn services(config: &'static Config, file: RoleFile) -> (Vec<Spec>, p
 /// table): the firewall, the clock and the network, none of which needs the
 /// role. Not every service that holds a capability: net-bridge runs on a
 /// joined worker only.
-const WITHOUT_DATA: [&str; 3] = ["firewall", "time", "network"];
+const WITHOUT_DATA: [&str; 4] = ["firewall", "time", "time-host", "network"];
 
 /// Without the data partition only the firewall, time and network services
 /// run (init.md, the failure table): from phase 1 up, time and network.
@@ -130,25 +130,23 @@ pub(crate) fn without_data(config: &'static Config) -> Vec<Spec> {
 
 /// This boot's services, with `data` the role file when the data partition
 /// is mounted. A service with a `join_env` list is among them; it waits for
-/// `$DATA/join/env` in `phases`. Without the hypervisor's `clock`, the
-/// service that needs it (`ptp`) is not.
+/// `$DATA/join/env` in `phases`. Of the two that keep the clock (`ptp`), only
+/// the one this boot has a `clock` for is.
 pub(crate) fn this_boot(
     config: &'static Config,
     data: Option<RoleFile>,
-    clock: bool,
+    clock: ptp::Clock,
 ) -> (Vec<Spec>, phases::Role) {
     let (mut specs, role) = match data {
         Some(file) => services(config, file),
         None => (without_data(config), phases::Role::Settled),
     };
-    if !clock {
-        specs.retain(|spec| {
-            !config
-                .services
-                .iter()
-                .any(|s| s.name == spec.name && ptp::needs(s))
-        });
-    }
+    specs.retain(|spec| {
+        !config
+            .services
+            .iter()
+            .any(|s| s.name == spec.name && clock.keeps_out(s).is_some())
+    });
     (specs, role)
 }
 
@@ -251,6 +249,7 @@ fn spec(config: &'static Config, s: &'static Service) -> Spec {
                 .services
                 .iter()
                 .any(|t| t.renews.as_deref() == Some(s.name.as_str())),
+        restart_fifo: s.restart_family(),
         first_boot: s.first_boot,
         // A `config_partition` service's block, under the header of the
         // partition it holds; `init check` holds its label to one with a

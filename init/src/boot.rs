@@ -49,6 +49,8 @@ pub(crate) struct Booted {
     pub(crate) buttons: Vec<OwnedFd>,
     /// The request FIFO, read by the loop.
     pub(crate) request: Option<OwnedFd>,
+    /// Each restart FIFO that opened, with its family, read by the loop.
+    pub(crate) restarts: Vec<(&'static str, OwnedFd)>,
     /// `/dev/watchdog`, petted by the loop.
     pub(crate) watchdog: Option<Watchdog>,
     /// `/dev/kmsg`, read by the loop into `$DATA/init/output/kernel`.
@@ -67,8 +69,8 @@ pub(crate) struct Booted {
     /// `$DATA/join/env`, read with the role on a boot after the join, or
     /// `None` on a first boot or without `$DATA`.
     pub(crate) env: Option<Result<JoinEnv, &'static str>>,
-    /// Whether the time service has the hypervisor's clock (`ptp`).
-    pub(crate) clock: bool,
+    /// The clock this boot's time service keeps (`ptp`).
+    pub(crate) clock: ptp::Clock,
     pub(crate) outcome: BootOutcome,
     /// The test image's fault switch, read in boot (`fault`).
     #[cfg(feature = "test-image")]
@@ -97,6 +99,7 @@ pub(crate) fn run() -> Booted {
         console: Console::absent(),
         buttons: Vec::new(),
         request: None,
+        restarts: Vec::new(),
         watchdog: None,
         kernel_log: None,
         data: None,
@@ -195,6 +198,7 @@ pub(crate) fn run() -> Booted {
         signals,
         buttons: ops.buttons,
         request: ops.request,
+        restarts: ops.restarts,
         watchdog: ops.watchdog,
         kernel_log: ops.kernel_log,
         data: ops.data,
@@ -247,6 +251,7 @@ struct Linux {
     console: Console,
     buttons: Vec<OwnedFd>,
     request: Option<OwnedFd>,
+    restarts: Vec<(&'static str, OwnedFd)>,
     watchdog: Option<Watchdog>,
     kernel_log: Option<OwnedFd>,
     data: Option<OwnedFd>,
@@ -358,6 +363,10 @@ impl BootOps for Linux {
         ptp::linux::give_device(gid).map_err(Errno::raw_os_error)
     }
 
+    fn host_vouches(&mut self) -> Result<bool, i32> {
+        ptp::linux::host_vouches().map_err(Errno::raw_os_error)
+    }
+
     fn event_log(&mut self, holder: tpm::Holder) -> Result<tpm::Log, i32> {
         let data = self.data.as_ref().ok_or(Errno::BADF.raw_os_error())?;
         tpm::linux::copy_event_log(data, holder).map_err(Errno::raw_os_error)
@@ -464,6 +473,12 @@ impl BootOps for Linux {
 
     fn open_request(&mut self) -> Result<(), i32> {
         self.request = Some(runtime::linux::open_request().map_err(|e| e.raw_os_error())?);
+        Ok(())
+    }
+
+    fn open_restart(&mut self, family: &'static str, path: &str) -> Result<(), i32> {
+        let fd = runtime::linux::open_restart(path).map_err(|e| e.raw_os_error())?;
+        self.restarts.push((family, fd));
         Ok(())
     }
 

@@ -501,6 +501,7 @@ mod with_services {
             reboot_on_loss: false,
             children: false,
             holds_certificate: false,
+            restart_fifo: None,
             first_boot: false,
             provisions: None,
         }
@@ -557,6 +558,7 @@ mod with_services {
                 reboot_on_loss: false,
                 children: false,
                 holds_certificate: false,
+                restart_fifo: None,
                 first_boot: true,
                 provisions: None,
             },
@@ -571,6 +573,7 @@ mod with_services {
                 reboot_on_loss: false,
                 children: false,
                 holds_certificate: false,
+                restart_fifo: None,
                 first_boot: false,
                 provisions: None,
             },
@@ -608,6 +611,7 @@ mod with_services {
                     reboot_on_loss: false,
                     children: false,
                     holds_certificate: false,
+                    restart_fifo: None,
                     first_boot: true,
                     provisions: None,
                 }],
@@ -862,6 +866,7 @@ mod with_services {
             reboot_on_loss: false,
             children: false,
             holds_certificate: false,
+            restart_fifo: None,
             first_boot: true,
             provisions: None,
         }];
@@ -1636,6 +1641,97 @@ mod with_services {
         let sample = actions.iter().position(|a| *a == Action::SampleClock);
         assert!(uptime.is_some() && uptime < sample);
     }
+
+    /// The two services, felixd with a restart FIFO of its own.
+    fn restartable() -> Machine {
+        let felixd = Spec {
+            restart_fifo: Some("felixd"),
+            ..spec(1, 30)
+        };
+        let phases = Phases::new(vec![spec(0, 5), felixd], 0);
+        let (mut m, _) = Machine::with_services(BootOutcome::Up, phases, T0);
+        m.handle(T0, Event::Service(0, service::Event::Ready));
+        m.handle(T0, Event::Service(1, service::Event::Ready));
+        m
+    }
+
+    #[test]
+    fn a_restart_request_restarts_its_service_and_is_recorded() {
+        let mut m = restartable();
+        let actions = m.handle(secs(60), Event::Restart("felixd"));
+        assert_eq!(
+            actions,
+            [
+                Action::Service(1, service::Action::Term),
+                Action::Record(Record {
+                    service: Some("felixd"),
+                    state: Some("restarting"),
+                    step: Some("restart fifo"),
+                    ..Record::new(MachineState::Up)
+                }),
+            ]
+        );
+        m.handle(
+            secs(61),
+            Event::Service(1, service::Event::Exited(Exit::Signal(15))),
+        );
+        let actions = m.handle(
+            secs(61),
+            Event::Service(1, service::Event::Emptied { random: 0 }),
+        );
+        assert!(actions.contains(&Action::Service(1, service::Action::Start)));
+        // A restart is no failure: the machine stays `up`.
+        assert_eq!(m.state(), MachineState::Up);
+    }
+
+    #[test]
+    fn a_deferred_restart_request_is_recorded_without_a_state() {
+        let mut m = restartable();
+        assert_eq!(
+            m.handle(secs(10), Event::Restart("felixd")),
+            [Action::Record(Record {
+                service: Some("felixd"),
+                step: Some("restart fifo"),
+                result: Some("deferred until it has run 60 s"),
+                ..Record::new(MachineState::Up)
+            })]
+        );
+        // It wakes the loop for the restart.
+        assert_eq!(m.next_deadline(), Some(secs(60)));
+        assert!(
+            m.handle(secs(60), Event::Tick)
+                .contains(&Action::Service(1, service::Action::Term))
+        );
+    }
+
+    #[test]
+    fn a_restart_request_for_no_service_here_is_recorded() {
+        let mut m = restartable();
+        assert_eq!(
+            m.handle(secs(60), Event::Restart("broker")),
+            [Action::Record(Record {
+                service: Some("broker"),
+                step: Some("restart fifo"),
+                result: Some("ignored, no such service here"),
+                ..Record::new(MachineState::Up)
+            })]
+        );
+    }
+
+    #[test]
+    fn a_restart_request_during_the_shutdown_restarts_nothing() {
+        let mut m = restartable();
+        m.handle(secs(60), Event::Signal(SIGTERM));
+        let actions = m.handle(secs(60), Event::Restart("felixd"));
+        assert!(!actions.contains(&Action::Service(1, service::Action::Start)));
+        assert!(!actions.contains(&Action::Service(1, service::Action::Term)));
+        assert!(
+            records(&actions)
+                .iter()
+                .all(|r| r.result == Some("ignored, not running")),
+            "{actions:?}"
+        );
+    }
 }
 
 #[test]
@@ -1775,6 +1871,35 @@ fn a_power_off_request_during_a_reboot_turns_it_into_power_off() {
         reboots(&m.handle(secs(1), Event::SyncDone)),
         vec![StopKind::PowerOff]
     );
+}
+
+#[test]
+fn a_lost_restart_fifo_is_recorded_and_changes_nothing() {
+    let mut m = up();
+    let actions = m.handle(
+        T0,
+        Event::RestartLost {
+            family: "control-plane",
+            errno: 5,
+        },
+    );
+    assert_eq!(
+        actions,
+        vec![Action::Record(Record {
+            service: Some("control-plane"),
+            step: Some("restart fifo"),
+            result: Some("lost"),
+            error: Some(5),
+            ..Record::new(MachineState::Up)
+        })]
+    );
+    assert_eq!(m.state(), MachineState::Up);
+}
+
+#[test]
+fn a_restart_request_in_an_emergency_does_nothing() {
+    let mut m = Machine::start(BootOutcome::Emergency(FAILURE), T0).0;
+    assert!(m.handle(T0, Event::Restart("control-plane")).is_empty());
 }
 
 #[test]

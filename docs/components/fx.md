@@ -1746,8 +1746,9 @@ would be read differently by the two, or reach no key. `web-*` is refused,
 since it means `web` and dashes, and fx says `web-.*` is the pattern for
 every name that begins `web-`. A pattern is at most 128 characters, as a key
 is. A grant on images is on `<namespace>_<name>`, such as `default_web-.*`, and
-`workload.run` on `<namespace>.<id>`. A pattern without a namespace is refused for
-them, since it reaches no key. A `.` in a name also stands for any one character, so
+`workload.run` on `<namespace>_<id>`. A pattern without a namespace is refused for
+them, since it reaches no key. `library.offer` is on
+`<publisher>_<entry>`. A `.` in a name also stands for any one character, so
 `a.b` reaches `a-b` too; names of one kind seldom differ only there. A grant
 on every machine (`node.view` on `.*`) reaches `_every`, the key of an alert
 rule about all machines.

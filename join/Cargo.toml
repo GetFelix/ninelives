@@ -23,7 +23,7 @@ path = "src/main.rs"
 name = "nl-tpm"
 path = "src/tpmd.rs"
 
-# The renewal helper: nl-renew <service> --data PATH (renew.md).
+# The renewal helper: nl-renew <service> --data PATH [--restart FIFO] (renew.md).
 [[bin]]
 name = "nl-renew"
 path = "src/renewd.rs"

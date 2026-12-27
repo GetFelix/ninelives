@@ -379,6 +379,37 @@ fn block(dir: &str) -> Result<Block, Errno> {
     parse_uevent(buf.get(..filled).unwrap_or_default()).ok_or(Errno::INVAL)
 }
 
+/// The name in `/dev` of the block device `major:minor`.
+pub(crate) fn dev_name(major: u32, minor: u32) -> Result<String, Errno> {
+    Ok(block(&format!("/sys/dev/block/{major}:{minor}"))?.name)
+}
+
+/// The partition `number` of `disk`, named or not: one the kernel was told
+/// of this boot has no `PARTNAME` yet.
+pub(crate) fn numbered(disk: &str, number: u32) -> Result<Option<String>, Errno> {
+    let entries = std::fs::read_dir(CLASS_BLOCK).map_err(|e| io_errno(&e))?;
+    for entry in entries {
+        let name = entry
+            .map_err(|e| io_errno(&e))?
+            .file_name()
+            .to_string_lossy()
+            .into_owned();
+        let Ok(own) = block(&format!("{CLASS_BLOCK}/{name}")) else {
+            continue;
+        };
+        if !own.partition || own.name != name || disk_of(&name).ok().as_deref() != Some(disk) {
+            continue;
+        }
+        let Ok(n) = std::fs::read_to_string(format!("{CLASS_BLOCK}/{name}/partition")) else {
+            continue;
+        };
+        if n.trim().parse::<u32>() == Ok(number) {
+            return Ok(Some(name));
+        }
+    }
+    Ok(None)
+}
+
 pub(crate) fn io_errno(e: &std::io::Error) -> Errno {
     Errno::from_raw_os_error(e.raw_os_error().unwrap_or(Errno::IO.raw_os_error()))
 }

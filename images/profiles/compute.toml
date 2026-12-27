@@ -17,6 +17,11 @@ kernel = "compute"
 # the XFS from at first boot (docs/components/volumes-partition.md).
 volumes = true
 
+# Whether PID 1 seals the volumes partition at the first boot: AES-XTS over
+# keyed checksums on the partition after it (0037). Off until a real disk's
+# measurement shows what it costs; a machine sealed once stays sealed.
+seal = false
+
 # images/profiles/compute/ holds what it adds to the image's lists: QEMU and
 # its libraries in packages.toml, and their files in executables.toml.
 

@@ -526,7 +526,7 @@ Decided, for Fetch:
 | Serial | 16 bytes from `getrandom`, first bit cleared, so a positive integer of at most 128 bits (RFC 5280: 20 octets at most) |
 | Signature | ECDSA with SHA-256, by the intermediate of the kind's CA |
 | Issuer | The intermediate's subject, byte for byte |
-| Validity | `notBefore` the issuer's time minus 5 minutes. `notAfter` the earlier of the issuer's time plus 24 hours, and the intermediate's `notAfter` |
+| Validity | `notBefore` the issuer's time minus 5 minutes. `notAfter` the earlier of the issuer's time plus 24 hours, and the intermediate's `notAfter`. A development issuer whose provisioning request named a shorter leaf lifetime (10 minutes to 24 hours, for a test of renewal: renew.md) uses it in place of 24 hours; a production issuer refuses such a request |
 | Subject | `CN=<node id>, serialNumber=<incarnation as 32 lowercase hex>` |
 | Public key | The proven P-256 key |
 | Extensions | `basicConstraints` critical, `cA` false. `keyUsage` critical, `digitalSignature` only. `extendedKeyUsage` as the [kind's row](join.md#certificates-per-role), in that order. `subjectAltName` as the kind's row: a principal's one URI and nothing else, or the DNS names, and for a Raft member the names below. `authorityKeyIdentifier` the intermediate's key id |

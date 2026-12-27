@@ -115,7 +115,7 @@ fn the_test_images_config_passes() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(String::from_utf8_lossy(&out.stdout).contains("ok, 29 services"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("ok, 30 services"));
 }
 
 /// A production init refuses the test image's config, and only for the
@@ -231,7 +231,7 @@ fn the_issuer_images_config_passes_and_opens_only_the_issuer_port() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(String::from_utf8_lossy(&out.stdout).contains("ok, 7 services"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("ok, 8 services"));
     let out = Command::new(INIT)
         .args([
             "firewall".as_ref(),

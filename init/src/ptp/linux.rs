@@ -11,7 +11,10 @@ use rustix::fs::{
 use rustix::io::Errno;
 use rustix::process::{Gid, Uid};
 
-use super::{CLOCK_NAME, DEVICE, DEVICE_MODE, DEVICE_NUMBER, Device, KVM_CLOCK_NAME, SYSFS_MAX};
+use super::{
+    CLOCK_NAME, DEVICE, DEVICE_MODE, DEVICE_NUMBER, Device, KVM_CLOCK_NAME, MARK_EVERY, SYSFS_MAX,
+    is_voucher,
+};
 use crate::tpm::linux::read_small;
 use crate::tpm::parse_device_number;
 
@@ -53,4 +56,29 @@ pub(crate) fn give_device(gid: u32) -> Result<Device, Errno> {
         AtFlags::empty(),
     )?;
     Ok(Device::Given)
+}
+
+/// Whether the host attached its voucher: a block device with its serial. One
+/// with no serial, or one that cannot be read, is not it.
+pub(crate) fn host_vouches() -> Result<bool, Errno> {
+    let disks = std::fs::read_dir("/sys/block")
+        .map_err(|e| Errno::from_io_error(&e).unwrap_or(Errno::IO))?;
+    Ok(disks.flatten().any(|disk| {
+        disk.path()
+            .join("serial")
+            .to_str()
+            .is_some_and(|path| read_small(path, SYSFS_MAX).is_ok_and(|s| is_voucher(&s)))
+    }))
+}
+
+/// `init host-clock`, the program of `HOST_SERVICE`: marks the clock
+/// synchronized now and every [`MARK_EVERY`], and never sets it. It ends only
+/// when the kernel refuses, with that error.
+pub(crate) fn keep_marked() -> std::io::Error {
+    loop {
+        if let Err(e) = crate::sys::mark_clock_synced() {
+            return e;
+        }
+        std::thread::sleep(MARK_EVERY);
+    }
 }

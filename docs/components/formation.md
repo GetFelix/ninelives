@@ -135,7 +135,8 @@ tenant across every control-plane replica; every later call gets 409
 
 **The bootstrap listener.** Every core machine's control plane runs with
 `FELIX_BOOTSTRAP_ENABLED=true` on `127.0.0.1:9095`, loopback only, and a
-bootstrap token. The token is 32 random bytes the join makes on a core
+bootstrap token, until the cluster has chosen to turn it off once formed
+([below](#the-bootstrap-listener-after-formation)). The token is 32 random bytes the join makes on a core
 machine and writes to `join/env` as `FELIX_BOOTSTRAP_TOKEN`, a fourth
 value of the join's own beside the `NINELIVES_*` lines
 ([renewal design](renew.md#its-files)). It never leaves the machine and is
@@ -155,8 +156,10 @@ operation (felix-controlplane-service, `api/bootstrap.rs`), so there is no
 half-formed tenant to finish and nothing a second call could add.
 
 - 200, or 409 with Felix's code `already_initialized`: the tenant exists.
-  It writes `form/formed` in its state directory and exits 0; on every
-  later boot it sees the file and exits 0 without a connection. A call
+  It writes `form/formed` in its state directory, records the cluster's
+  choice for the bootstrap listener ([below](#the-bootstrap-listener-after-formation))
+  and exits 0; on every later boot it sees the file, records the choice
+  again if it must, and exits 0 without a connection. A call
   whose answer was lost, after a timeout or Felix's 503 "may still have
   committed", settles as 409 on the next one. If the file cannot be
   written it exits 75, and the next run gets 409 and writes it.
@@ -170,7 +173,7 @@ half-formed tenant to finish and nothing a second call could add.
   no leader and answers 503, which is this case.
 
 A core machine joined after formation has `existing` and no seed: it says
-so and exits 0. A seed beside any state but `new`, `new` without a seed,
+so, records the bootstrap listener choice and exits 0. A seed beside any state but `new`, `new` without a seed,
 or a seed and no token, means the join's files disagree, and it exits 78.
 It checks the tenant, the token (64 lowercase hex digits) and the seed
 (printable ASCII from `{` to `}`, at most Issued's 16 KiB) before
@@ -224,9 +227,74 @@ be enough.
 **Storage machines joined after formation.** Settled on 2026-12-25:
 [A storage machine joined after formation](#a-storage-machine-joined-after-formation).
 
-The bootstrap listener stays on after formation, on loopback, because the
-init cannot change a running service's environment and a restart to drop
-it would buy little: see the threat model.
+### The bootstrap listener after formation
+
+Once the tenant exists, Felix answers every bootstrap call for it with
+409, but the listener stays up, and a caller with the token could still
+make another tenant (the threat model, "A second bootstrap"). Whether it
+stays is the cluster's choice, made once, at provisioning ([#64](https://github.com/GetFelix/ninelives/issues/64)): on, the
+default, or off.
+
+**The choice.** `NINELIVES_BOOTSTRAP_LISTENER` in the issuer's config env,
+the values every machine gets ([issuer](issuer.md#provisioning-an-issuer)):
+`on` or `off`, exactly; the issuer refuses a request with anything else
+(`nl-test-ceremony request --env NINELIVES_BOOTSTRAP_LISTENER=off` asks for
+off). Every machine's Issued answer carries it like any other config
+value, and the join refuses an answer whose value is neither. A config
+without one, or an issuer older than the choice, sends none; then the join
+writes `NINELIVES_BOOTSTRAP_LISTENER=on` to `join/env` itself, beside its
+own lines, wherever the image lists the name, because `nl-form` lists it in
+its `join_env` and the init refuses a join env that lacks a value a service
+lists. Absent is on. The choice is fixed with the rest of the config: no
+command changes it later.
+
+**`nl-form` records it.** When formation is done from its machine's view,
+and never before, `nl-form` writes `form/bootstrap-off` in its state
+directory for `off` (to a temporary name, synced, renamed, the directory
+synced) and removes it for `on`. Done means: the tenant made (200) or found
+made (409), `form/formed` there from an earlier start, or a core member
+joined after formation (`existing`, no seed). A formation that has not
+finished, a founder still waiting for its leader, a permanent error, or
+`form/formed` that could not be written, leaves the listener as it is, so
+a later run can still finish. A record that cannot be written is said on
+its output and the run still exits 0: the tenant exists, felixd waits for
+this service, and the next start tries again.
+
+**The init drops the listener's settings.** The control plane's service in
+the image names the record as its `env_unless` file, with its three
+bootstrap settings: `FELIX_BOOTSTRAP_ENABLED`, `FELIX_BOOTSTRAP_BIND_ADDR`
+and `FELIX_BOOTSTRAP_TOKEN` ([init](init.md#the-config)). PID 1 looks for
+the file once a boot, as root, before it forks the control plane's
+launcher, counts only a regular file beneath `$DATA` reached without a
+link, and records `env_unless` with the service's name on the console when
+it finds one. Every start of the control plane that boot then leaves the
+three out. Felix's default without `FELIX_BOOTSTRAP_ENABLED` is off, so
+nothing binds `127.0.0.1:9095`. `listen_local` still names the port; with
+nothing bound it lets nothing through.
+
+**When it takes effect.** At the control plane's first start on a boot
+after the record was written: the next boot, not a restart in the same
+boot, since the file is read once a boot and PID 1's loop never waits on
+the disk. The control plane re-reads its certificates and does not restart
+on its own, so on a founder, whose `nl-form` writes the record on the first
+boot, the listener goes at the second. A core machine joined after
+formation starts its control plane (phase 3) before `nl-form` (phase 4) on
+its first boot, so its listener also goes at its next boot. Until then it
+is on, on loopback, as it is on a cluster that keeps it.
+
+**Safety.** A founder's listener never goes before the tenant exists from
+its view, so a half-done formation keeps every founder's listener and can
+finish. A machine that replaces a core machine joins with `existing`, has
+no seed and never calls the bootstrap; it records `off` at once. Losing the
+record only turns the listener back on from the next boot, which is the
+default; writing it needs `form`'s uid or root, since the init holds the
+file to `form`'s state directory, and all it can do is take the listener
+away.
+
+**What fx shows.** `fx issuer list env` lists the config's env as the
+issuer holds it, one `env NAME=value` line each, then `bootstrap listener
+after formation: on` or `off`: the config's value, or `on` where it has
+none ([issuer](issuer.md#admin-commands)).
 
 ## A broker's own address
 
@@ -483,6 +551,7 @@ New assets and where they sit:
 | `nl-form` sends the token somewhere else | The address is fixed in the program, `127.0.0.1:9095`; its uid's only packet filter line is out on loopback to tcp/9095, its Landlock rules connect to that port alone, and its seccomp profile allows IPv4 TCP sockets only |
 | A tampered seed | The issuer builds it and the join installs it from the pinned connection, in `credentials/form`, which `nl-form`'s Landlock rules only read; `nl-form` sends it verbatim and composes nothing |
 | Bootstrap reached from the network | It listens on 127.0.0.1 only |
+| The bootstrap listener after formation, on the same machine | On by default: a caller needs the token, which only the control plane's uid, `form`'s, init and root read, and Felix answers the formed tenant's bootstrap with 409; with the token, a new tenant could still be made. A cluster provisioned with `NINELIVES_BOOTSTRAP_LISTENER=off` has no listener from each core machine's next boot after formation ([above](#the-bootstrap-listener-after-formation)) |
 | The issuer is compromised | It already yields every machine identity (0008, 0009). Formation adds the founding set and the seed, which are the same power: it could name its own machines as founders of a new cluster, but not take over a formed one, whose Raft group refuses unknown members |
 | An operator key is stolen | Removing the operator at the issuer and at `nl-people` stops new assertions and certificates; the tool also revokes the Felix principal. After revocation, what is left is the access token's own lifetime, 15 minutes by Felix's default, and a certificate already signed lasts an hour at most |
 | An operator's Felix token is stolen, with the key of their client certificate | It holds tenant admin and, over `cluster:*`, `tenant.manage`, `node.view`, `node.manage`, `rbac.policy.manage` and `rbac.assignment.manage`: so it can grant any cluster-wide right to anyone, such as managing tenants or reading the audit log, and write any cluster-scope rule or grouping (accepted 2026-12-25, [A storage machine joined after formation](#a-storage-machine-joined-after-formation)). Removing the operator revokes `op/<name>` in Felix, and the access token lives 15 minutes; grants it wrote stay until removed. A narrow Felix right for node grants should replace the two RBAC rights |
@@ -554,7 +623,9 @@ Accepted on 2026-12-25 with the pick in each row; the other options are kept for
    none.
 3. **How the tenant is created.** Pick: `nl-form` on every core machine
    calls its own control plane's bootstrap on loopback, with a token made by
-   the join, and the bootstrap listener stays on loopback afterwards. Why:
+   the join, and the bootstrap listener stays on loopback afterwards unless
+   the cluster was provisioned with it off, an operator's choice since
+   [#64](https://github.com/GetFelix/ninelives/issues/64) ([The bootstrap listener after formation](#the-bootstrap-listener-after-formation)). Why:
    no secret is copied between machines and no operator step is needed.
    The other way is an operator calling bootstrap from their device, which
    needs the bootstrap listener reachable from the network.

@@ -8,13 +8,18 @@ use std::net::SocketAddr;
 use super::{Problems, Service};
 
 /// Settings the image never sets, at any value: each turns off an
-/// authentication Felix does by default, or links identity-provider groups
-/// under bare names so any registered issuer could claim another's grants.
-pub(crate) const NEVER_SET: [&str; 4] = [
+/// authentication Felix does by default, links identity-provider groups
+/// under bare names so any registered issuer could claim another's grants,
+/// is a secret every control plane would share (S19: each Raft member is
+/// known by its certificate instead), or mints tokens to whoever reaches the
+/// bootstrap listener (S20).
+pub(crate) const NEVER_SET: [&str; 6] = [
     "FELIX_INTERNAL_ALLOW_UNAUTHENTICATED",
     "FELIX_RAFT_INSECURE_PEERS",
     "FELIX_CONTROLPLANE_DELEGATE_UNBOUND_TOKENS",
     "FELIX_CONTROLPLANE_LEGACY_UNSCOPED_GROUPS",
+    "FELIX_RAFT_PEER_TOKEN",
+    "FELIX_BOOTSTRAP_DEV_TOKENS",
 ];
 
 /// A listener's certificate and the client CA that must come with it, so a
@@ -53,11 +58,17 @@ pub(crate) const METRICS_BINDS: [&str; 2] = [
     "FELIX_CONTROLPLANE_METRICS_BIND",
 ];
 
+/// The bootstrap listener, which takes the bootstrap token in plain HTTP
+/// unless it has a certificate: on loopback only, where the token never
+/// leaves the machine (S20).
+pub(crate) const BOOTSTRAP_BIND: &str = "FELIX_BOOTSTRAP_BIND_ADDR";
+
 /// Whether `name` is one of the settings this module rules on. They come from
 /// the image, never from `join_env`, whose values are writable state.
 pub(super) fn ruled(name: &str) -> bool {
     NEVER_SET.contains(&name)
         || METRICS_BINDS.contains(&name)
+        || name == BOOTSTRAP_BIND
         || name == BIND_SUBJECT
         || CLIENT_CA_WITH
             .iter()
@@ -108,7 +119,7 @@ pub(super) fn check(s: &Service, at: &str, p: &mut Problems) {
     } else if bind.is_some_and(|v| v != "true") {
         p.add(at, format!("`{BIND_SUBJECT}` must be \"true\" (S10)"));
     }
-    for name in METRICS_BINDS {
+    for name in METRICS_BINDS.into_iter().chain([BOOTSTRAP_BIND]) {
         if let Some(value) = s.env.get(name) {
             let loopback = value
                 .parse::<SocketAddr>()

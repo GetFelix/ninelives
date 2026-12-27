@@ -8,7 +8,7 @@ use crate::data;
 use crate::devices;
 use crate::iocost;
 use crate::lan;
-use crate::machine::{Failure, REQUEST_STEP, emergency_record};
+use crate::machine::{Failure, REQUEST_STEP, RESTART_STEP, emergency_record};
 use crate::mounts::{self, Mount};
 use crate::ptp;
 use crate::record::{MachineState, Record};
@@ -55,6 +55,9 @@ pub(crate) trait BootOps {
     /// Step 5: gives `/dev/ptp0`, the hypervisor's clock, to the time
     /// service's group (`ptp`).
     fn ptp_device(&mut self, gid: u32) -> Result<ptp::Device, i32>;
+    /// Step 5 after it, without that clock: whether the host vouches for
+    /// the RTC it gives (`ptp`).
+    fn host_vouches(&mut self) -> Result<bool, i32>;
     /// Step 5: gives one device to the group of the service or pool that
     /// lists it in `group_devices` (`devices`).
     fn device(&mut self, give: devices::Give) -> Result<devices::Given, i32>;
@@ -91,6 +94,10 @@ pub(crate) trait BootOps {
     /// Opens the request FIFO step 5 made (`runtime::REQUEST`) and keeps
     /// it for the loop.
     fn open_request(&mut self) -> Result<(), i32>;
+    /// Opens the restart FIFO of `family` that step 5 made at `path`,
+    /// beneath `/run` (`runtime::restart_fifos`), and keeps it for the
+    /// loop.
+    fn open_restart(&mut self, family: &'static str, path: &str) -> Result<(), i32>;
     /// Step 9 for one service: forks its launcher, which moves into
     /// `<service>/launcher` and drops to the service's ids, and waits for
     /// its first message. The failure is the launcher's own step, or why
@@ -121,8 +128,8 @@ pub(crate) struct Planned {
     pub(crate) emergency: Option<Failure>,
     /// The first failure that makes it `degraded` (steps 4 to 6), if any.
     pub(crate) degraded: Option<Failure>,
-    /// Whether step 5 gave the time service the hypervisor's clock.
-    pub(crate) clock: bool,
+    /// The clock step 5 found for the time service.
+    pub(crate) clock: ptp::Clock,
 }
 
 /// Runs the steps.
@@ -309,18 +316,35 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
     // (`ptp`). It never stops boot or makes it `degraded`: with no clock
     // the time service is not started and nothing that waits for a
     // synchronized clock goes on.
-    let mut clock = false;
+    let mut clock = ptp::Clock::None;
     if emergency.is_none()
         && let Some(gid) = config.and_then(ptp::group)
     {
         let given = ops.ptp_device(gid);
-        clock = given == Ok(ptp::Device::Given);
+        if given == Ok(ptp::Device::Given) {
+            clock = ptp::Clock::Kvm;
+        }
         ops.record(&Record {
             step: Some(ptp::STEP),
             result: given.ok().map(ptp::Device::result),
             error: given.err(),
             ..Record::new(MachineState::Booting)
         });
+        // Only without a KVM clock, so a disk can never take its place.
+        if given == Ok(ptp::Device::Absent) {
+            let vouched = ops.host_vouches();
+            if vouched == Ok(true) {
+                clock = ptp::Clock::Host;
+            }
+            ops.record(&Record {
+                step: Some(ptp::HOST_STEP),
+                result: vouched
+                    .ok()
+                    .map(|yes| if yes { "vouched for" } else { "not offered" }),
+                error: vouched.err(),
+                ..Record::new(MachineState::Booting)
+            });
+        }
     }
     // Step 5, with or without the data partition: the devices services and
     // pools are given (`devices`), each recorded with its path. It never
@@ -533,6 +557,23 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
             ..Record::new(MachineState::Booting)
         });
     }
+    // Step 8, the restart FIFOs, opened as the request FIFO is. One that
+    // fails is recorded and boot goes on: its service is restarted only at
+    // its next exit or reboot, and runs on with what it read at start.
+    if emergency.is_none()
+        && let Some(c) = config
+    {
+        for (family, _, path) in runtime::restart_fifos(c) {
+            let result = ops.open_restart(family, &path);
+            ops.record(&Record {
+                service: Some(family),
+                step: Some(RESTART_STEP),
+                result: result.is_ok().then_some("watching"),
+                error: result.err(),
+                ..Record::new(MachineState::Booting)
+            });
+        }
+    }
     // Step 9, one launcher per service, whatever the role, as with the
     // groups: on a first boot the role is not known yet. A launcher that
     // fails is recorded and boot goes on. It has exited, so nothing runs
@@ -542,12 +583,12 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
         && let Some(c) = config
     {
         for s in &c.services {
-            if !clock && ptp::needs(s) {
+            if let Some(why) = clock.keeps_out(s) {
                 ops.no_launcher();
                 ops.record(&Record {
                     service: Some(s.name.as_str()),
                     step: Some("launcher"),
-                    result: Some(ptp::NOT_STARTED),
+                    result: Some(why),
                     ..Record::new(MachineState::Booting)
                 });
                 continue;

@@ -99,6 +99,12 @@ visible in review.
   server build is reproducible
   ([felix#2799](https://github.com/GetFelix/felix/issues/2799)).
 
+## Amended 2026-12-27
+
+- Felix 0.8.1's release has its server for Linux aarch64 too, listed in the same
+  signed `SHA256SUMS`. The image pins it, so both architectures ship both
+  components.
+
 ## Reopen when
 
 - felixd stops publishing signed, reproducible release builds, or Felix

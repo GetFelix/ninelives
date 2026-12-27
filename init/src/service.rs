@@ -27,7 +27,7 @@ pub(crate) const START_BOUND: Duration = Duration::from_secs(10);
 pub(crate) const KILL_WAIT: Duration = Duration::from_secs(5);
 /// The jitter either way, in thousandths of the delay (±25%).
 const JITTER_PERMILLE: u64 = 250;
-/// A restart request (`restart_fifo`, renew.md "The control plane's
+/// A restart request (`restart_fifo`, renew.md "The service's
 /// restart") restarts an instance only once it has run this long; one that
 /// comes sooner, or while it starts, waits until then. So a helper or a
 /// service that loops on its FIFO restarts the service at most once a

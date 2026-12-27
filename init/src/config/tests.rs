@@ -2686,7 +2686,7 @@ fn net_bridge_needs_the_guest_rules() {
     }
 }
 
-// Restart FIFOs (renew.md, "The control plane's restart").
+// Restart FIFOs (renew.md, "The service's restart").
 
 /// [`with_role_variant`] with a restart FIFO on the broker and its
 /// variant: one FIFO for both, named after the broker.
@@ -2766,5 +2766,31 @@ fn a_restart_fifo_is_for_a_long_running_service_and_all_its_forms() {
     refused(
         &with_restart_fifos().replace("restart_fifo = true", "restart_fifo = \"yes\""),
         "must be true or false",
+    );
+}
+
+#[test]
+fn a_renewal_helper_may_write_its_services_restart_fifo_and_no_other() {
+    let helper = "landlock.write = [\"/var/lib/ninelives/credentials/felix-broker\"]\nconnect";
+    let fifo = |path: &str| {
+        format!(
+            "landlock.write = [\"/var/lib/ninelives/credentials/felix-broker\", \"{path}\"]\nconnect"
+        )
+    };
+    let own = fifo("/run/ninelives/init/restart-felix-broker");
+    load(with_restart_fifos().replace(helper, &own).as_bytes())
+        .unwrap_or_else(|p| panic!("{p:#?}"));
+    refused(
+        &with_restart_fifos().replace(helper, &fifo("/run/ninelives/init/restart-felixd")),
+        "or that and \"/run/ninelives/init/restart-felix-broker\"",
+    );
+    refused(
+        &with_restart_fifos().replace(helper, &fifo("/run/ninelives/init/request")),
+        "a renewal helper's Landlock write list must be exactly",
+    );
+    // Without a FIFO on its service, there is none to write.
+    refused(
+        &with_role_variant().replace(helper, &own),
+        "a renewal helper's Landlock write list must be exactly [\"/var/lib/ninelives/credentials/felix-broker\"]",
     );
 }

@@ -1521,7 +1521,7 @@ fn the_request_fifo_reboots_and_powers_off() {
     }
 }
 
-/// A restart FIFO (renew.md, "The control plane's restart"): made in step
+/// A restart FIFO (renew.md, "The service's restart"): made in step
 /// 5, the init's with the service's group, 0620, and read by the loop after
 /// the drop. A byte within a minute of `running` is deferred to that
 /// minute; then the service gets `SIGTERM` and starts again at once, with

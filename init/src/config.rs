@@ -1802,7 +1802,7 @@ fn check_service(c: &Config, s: &Service, p: &mut Problems) {
     check_restart_fifo(c, s, at, p);
 }
 
-/// `restart_fifo` (renew.md, "The control plane's restart"): for a
+/// `restart_fifo` (renew.md, "The service's restart"): for a
 /// long-running service a renewal helper can ask to restart, and for every
 /// form of it or none, so the one FIFO of a role variant's family restarts
 /// whichever form runs. Not on a helper itself, the join or the console's
@@ -2236,10 +2236,23 @@ fn check_renewal(c: &Config, s: &Service, target: &str, at: &str, p: &mut Proble
         );
     }
     let dir = format!("{}/credentials/{target}", c.machine.data_mount);
-    if s.landlock.write != [dir.clone()] {
+    // And its service's restart FIFO, where it has one, to ask for the
+    // restart that loads what it renewed (renew.md, "The service's
+    // restart").
+    let fifo = t
+        .restart_fifo
+        .then(|| format!("/run/{}", crate::runtime::restart_path(target)));
+    let allowed = match &fifo {
+        Some(fifo) => {
+            s.landlock.write == [dir.clone()] || s.landlock.write == [dir.clone(), fifo.clone()]
+        }
+        None => s.landlock.write == [dir.clone()],
+    };
+    if !allowed {
+        let also = fifo.map_or(String::new(), |f| format!(", or that and \"{f}\""));
         p.add(
             at,
-            format!("a renewal helper's Landlock write list must be exactly [\"{dir}\"]"),
+            format!("a renewal helper's Landlock write list must be exactly [\"{dir}\"]{also}"),
         );
     }
 }

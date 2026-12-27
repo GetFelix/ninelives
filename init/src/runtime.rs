@@ -45,6 +45,11 @@ pub(crate) const REQUEST: &str = "ninelives/init/request";
 /// The prefix of a restart FIFO's name in `INIT_DIR`: `restart-<family>`.
 pub(crate) const RESTART_PREFIX: &str = "restart-";
 
+/// The restart FIFO of `family` beneath `/run`.
+pub(crate) fn restart_path(family: &str) -> String {
+    format!("{INIT_DIR}/{RESTART_PREFIX}{family}")
+}
+
 /// Each restart FIFO the config asks for (`restart_fifo`), once per
 /// family, in the config's order: the family, the group that may write it
 /// (the family's gid, which `init check` holds every variant to), and its
@@ -56,11 +61,7 @@ pub(crate) fn restart_fifos(config: &Config) -> Vec<(&str, u32, String)> {
         if let Some(family) = s.restart_family()
             && !out.iter().any(|(f, _, _)| *f == family)
         {
-            out.push((
-                family,
-                s.gid,
-                format!("{INIT_DIR}/{RESTART_PREFIX}{family}"),
-            ));
+            out.push((family, s.gid, restart_path(family)));
         }
     }
     out
@@ -152,7 +153,7 @@ pub(crate) fn nodes(config: &Config) -> Vec<Node> {
             });
         }
     }
-    // The restart FIFOs (renew.md, "The control plane's restart"): the
+    // The restart FIFOs (renew.md, "The service's restart"): the
     // init's, as the request FIFO is, with the group of the service they
     // restart, so only it and its renewal helper, which runs at its uid and
     // gid, can write one. Leaked, as the `run_dir`s are.

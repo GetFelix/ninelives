@@ -307,7 +307,7 @@ impl Machine {
                 ..Record::new(self.state())
             })),
             // A restart FIFO: only the services hear it, and only while
-            // they can (renew.md, "The control plane's restart").
+            // they can (renew.md, "The service's restart").
             Event::Restart(family) => {
                 if let Phase::Up | Phase::Stopping { .. } = self.phase {
                     let done = self.services.handle(now, phases::Event::Restart(family));

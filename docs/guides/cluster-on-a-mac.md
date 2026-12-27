@@ -49,7 +49,28 @@ tools/cluster.sh app
 
 ## A program, start to finish
 
-@@PROGRAM@@
+`up` ends with the machines and what each does:
+
+```
+machine    address       power  what it does
+issuer     10.77.0.2     on     signs the cluster's certificates
+core-1     10.77.0.11    on     runs programs: 1 now
+core-2     10.77.0.12    on     runs programs
+core-3     10.77.0.13    on     runs programs
+storage-1  10.77.0.21    on     keeps the log
+```
+
+1. `tools/cluster.sh app` opens mission control. The top right says LIVE.
+2. Under Library, open Threshold alert and press Start. Name it `load`, set
+   Copies to `1`, since there is one storage machine, and Alert above to `5`.
+   Press Start again.
+3. Programs lists `load-alert` as running, with the machine that holds it.
+4. In a terminal, `tools/cluster.sh readings` sends it this Mac's load once a
+   second, and `tools/cluster.sh fx cat /proc/load-alert` reads what it wrote.
+5. Stop the machine that holds it, such as `tools/cluster.sh stop core-3`.
+   Within seconds Programs shows another holder and a higher epoch, and the
+   program goes on from the log. `tools/cluster.sh start core-3` brings the
+   machine back.
 
 ## What `up` does
 

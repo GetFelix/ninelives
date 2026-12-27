@@ -71,6 +71,7 @@ impl Ceremony {
                 "[fd00::2]:7443".parse().unwrap(),
             ],
             people_root: people.fingerprint(),
+            leaf_lifetime: None,
         };
         Self {
             issuer,
@@ -151,6 +152,29 @@ fn a_request_reads_back_as_written() {
     assert_eq!(Request::read(&partition).unwrap(), c.request);
     // The answer's magic is not the request's.
     assert_eq!(Answer::read(&partition), Err(ProvisionError::Layout));
+}
+
+/// renew.md, slice 5: a development issuer may sign shorter leaves, for a
+/// test of renewal; a production one may not, and neither goes below ten
+/// minutes or past a day.
+#[test]
+fn only_a_development_request_shortens_its_leaves() {
+    let mut dev = Ceremony::new().request;
+    dev.development = true;
+    dev.leaf_lifetime = Some(900);
+    let partition = dev.write().unwrap();
+    assert_eq!(Request::read(&partition).unwrap(), dev);
+    let mut production = dev.clone();
+    production.development = false;
+    assert_eq!(
+        production.write(),
+        Err(ProvisionError::Field(tag::LEAF_LIFETIME))
+    );
+    for seconds in [0, 599, 86_401] {
+        let mut bad = dev.clone();
+        bad.leaf_lifetime = Some(seconds);
+        assert_eq!(bad.write(), Err(ProvisionError::Field(tag::LEAF_LIFETIME)));
+    }
 }
 
 #[test]

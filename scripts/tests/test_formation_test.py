@@ -619,3 +619,96 @@ class TheOperatorsSteps(unittest.TestCase):
 
     def test_felixctl_is_pinned_by_digest(self):
         self.assertIn("@sha256:", ft.felixctl_pin())
+
+
+class RefusedJoins(unittest.TestCase):
+    """Step 9: S20's refused joins (join.md, "Test plan")."""
+
+    def test_each_case_has_its_own_machine_and_address(self):
+        import vm_cluster_test as vt
+        ms = ft.refusers()
+        self.assertEqual([m.name for m in ms], ["refused-reused", "refused-expired", "refused-unknown",
+                                                 "refused-wrong-ca"])
+        # The VM test brings up the same network with workers of its own.
+        taken = {m.address for m in [*ft.machines(5, 9), ft.issuer_machine(), vt.WORKER, vt.SECOND]}
+        self.assertFalse({m.address for m in ms} & taken)
+        self.assertTrue(all(m.role in ft.MEMORY_MIB for m in ms))
+
+    def test_a_retagged_config_changes_one_record_and_still_reads(self):
+        from test_join_test import config
+        original = config()
+        changed = ft.retagged(original, ft.CONFIG_ISSUER_ROOT, b"\x99" * 40)
+        self.assertEqual(len(changed), ft.jt.PARTITION)
+        before, after = ft.config_records(original), ft.config_records(changed)
+        self.assertEqual([t for t, _ in before], [t for t, _ in after])
+        self.assertEqual(dict(after)[ft.CONFIG_ISSUER_ROOT], b"\x99" * 40)
+        self.assertEqual({t: v for t, v in before if t != ft.CONFIG_ISSUER_ROOT},
+                         {t: v for t, v in after if t != ft.CONFIG_ISSUER_ROOT})
+        # Its digest is made again, as the join checks it.
+        n = int.from_bytes(changed[12:16], "big")
+        self.assertEqual(changed[16 + n:48 + n], hashlib.sha256(changed[:16 + n]).digest())
+        self.assertFalse(any(changed[48 + n:]))
+        # The pins as join_test reads them: only the issuer's moved.
+        self.assertEqual(ft.jt.pins(changed)["issuer"], b"\x99" * 40)
+        self.assertEqual(ft.jt.pins(changed)["cluster"], ft.jt.pins(original)["cluster"])
+        with self.assertRaises(ValueError):
+            ft.retagged(original, 12, b"x")
+
+    def test_the_issuers_lines_are_found_by_peer(self):
+        log = "nl-issuer: ::ffff:10.77.0.31: Join(Refused(Reused))\nnl-issuer: ::ffff:10.77.0.310: Join(Issued)\nnl-issuer: ::ffff:10.77.0.21: Join(Issued)\n"
+        self.assertEqual(ft.peer_lines(log, "10.77.0.31"), ["Join(Refused(Reused))"])
+
+    def refused(self, code=78):
+        return console(rec(service="join", state="exited", code=75), rec(service="join", state="exited", code=code))
+
+    def test_a_refused_token_fails_for_good_twice_with_one_refusal(self):
+        log = "nl-issuer: ::ffff:10.77.0.31: Join(Refused(Reused))\n"
+        runs = [self.refused(), self.refused()]
+        self.assertEqual(ft.refusal_join_errors("reused", "10.77.0.31", runs, log), [])
+        # The second boot asked again, or a second refusal is in the output.
+        again = log + "nl-issuer: ::ffff:10.77.0.31: Join(Refused(Reused))\n"
+        self.assertTrue(ft.refusal_join_errors("reused", "10.77.0.31", runs, again))
+        self.assertTrue(ft.refusal_join_errors("reused", "10.77.0.31", runs[:1], log))
+        self.assertTrue(ft.refusal_join_errors("reused", "10.77.0.31", [runs[0], self.refused(75)], log))
+        # Refused for another reason than the case's.
+        other = "nl-issuer: ::ffff:10.77.0.31: Join(Refused(Expired))\n"
+        self.assertTrue(ft.refusal_join_errors("reused", "10.77.0.31", runs, other))
+        joined = console(rec(service="join", state="exited", code=0))
+        self.assertEqual(ft.refusal_join_errors("unknown", "10.77.0.33", [joined], ""),
+                         ["unknown: the join exited 0"])
+
+    def test_under_another_root_the_join_only_retries_and_sends_nothing(self):
+        retrying = console(rec(service="join", state="exited", code=75), rec(service="join", state="running"))
+        dropped = "nl-issuer: ::ffff:10.77.0.34: Dropped(UnexpectedEof)\n"
+        self.assertEqual(ft.refusal_join_errors("wrong-ca", "10.77.0.34", [retrying], dropped), [])
+        heard = dropped + "nl-issuer: ::ffff:10.77.0.34: Join(Refused(Reused))\n"
+        self.assertTrue(ft.refusal_join_errors("wrong-ca", "10.77.0.34", [retrying], heard))
+        self.assertTrue(ft.refusal_join_errors("wrong-ca", "10.77.0.34", [self.refused()], dropped))
+        self.assertTrue(ft.refusal_join_errors("wrong-ca", "10.77.0.34", [], dropped))
+
+
+class CleanShutdown(unittest.TestCase):
+    """Step 10 (#48): a clean shutdown keeps every acknowledged record."""
+
+    acked = [f"run-{n}" for n in range(6)]
+
+    def after(self, result="clean"):
+        return console(rec(step="previous shutdown", result=result, boot_count=3))
+
+    def test_clean_and_all_read_back_passes(self):
+        read = "\n".join(self.acked) + "\n"
+        self.assertEqual(ft.shutdown_errors(self.acked, self.after(), read, None), [])
+
+    def test_a_lost_record_a_forced_shutdown_or_too_few_records_fail(self):
+        read = "\n".join(self.acked[:-1]) + "\n"
+        self.assertTrue(any("1 of 6 acknowledged records are gone" in e
+                            for e in ft.shutdown_errors(self.acked, self.after(), read, None)))
+        full = "\n".join(self.acked)
+        self.assertTrue(ft.shutdown_errors(self.acked, self.after("forced"), full, None))
+        self.assertTrue(ft.shutdown_errors(self.acked, [], full, None))
+        self.assertTrue(ft.shutdown_errors(self.acked[:2], self.after(), full, None))
+        many = [f"run-{n}" for n in range(12)]
+        self.assertTrue(any("1 of 12" in e for e in ft.shutdown_errors(
+            many, self.after(), "\n".join(x for x in many if x != "run-1"), None)))
+        self.assertEqual(ft.shutdown_errors(self.acked, self.after(), full, "no records acknowledged"),
+                         ["clean shutdown: no records acknowledged"])

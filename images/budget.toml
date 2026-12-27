@@ -45,7 +45,7 @@ esp_files = 8233574
 # 947933184 raw, plus 20%. The three above and nl-tunnel, 13408888 bytes, came
 # after that build and are added to its sizes, as are nl-storage-replicated,
 # 19837368 bytes, nl-disk-relay, 2029136, nl-backup, 4037496, and
-# nl-storage-box, 21216552.
+# nl-storage-box, 21216552. nl-vm-rules is about 14 MB (the same client).
 root_erofs = 445560250
 raw = 1386567745
 

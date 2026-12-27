@@ -66,8 +66,8 @@ IMAGE = re.compile(
 # the build that vendors them): a lock that names an unpinned source fails
 # only there. The programs' code has its crates' own jobs.
 COMPUTE = re.compile(
-    r"^(images/(profiles/|qemu-x86_64/target\.toml$|budget\.toml$|seccomp/(net-bridge|storage-local|storage-replicated|storage-box|disk-relay|backup|guest-dhcp|vm-qemu|qemu|tunnel)\.toml$)|"
-    r"(plugins/(net-bridge|guest-dhcp|vm-backup|vm-driver|storage-local-driver|storage-replicated-driver|storage-box-driver)|system/tunnel)/(Cargo\.lock|rust-toolchain\.toml)$|"
+    r"^(images/(profiles/|qemu-x86_64/target\.toml$|budget\.toml$|seccomp/(net-bridge|storage-local|storage-replicated|storage-box|disk-relay|backup|guest-dhcp|vm-qemu|qemu|tunnel|vm-rules|vm-rules-load)\.toml$)|"
+    r"(plugins/(net-bridge|guest-dhcp|vm-rules|vm-backup|vm-driver|storage-local-driver|storage-replicated-driver|storage-box-driver)|system/tunnel)/(Cargo\.lock|rust-toolchain\.toml)$|"
     r"scripts/(init-build\.sh|init_toolchain\.py|image_inventory\.py|image_sbom\.py)$|"
     r"kernel/(profiles/compute\.toml|fragments/profile-compute[-a-z0-9_]*\.config|resolved/qemu-compute-x86_64\.config|policy\.toml)$|"
     r"init/src/volumes|scripts/(volumes_templates|image_assemble|image_stage|image_common|check_image|image_hardening|vm_cluster_test)\.py$|"
@@ -87,7 +87,7 @@ CRATES_COMMON = re.compile(r"^(\.github/workflows/ci\.yml|scripts/check_unsafe\.
 # files outside them its tests read.
 CRATES = {
     "init": re.compile(r"^(init/|images/|docs/components/init\.md$)"),
-    "fx": re.compile(r"^(tools/(fx|reader|start)/|join/|library/|system/admission/src/|system/(names|credentials|credentials-service|links|views|machine-felix)/|system/controllers/README\.md$|plugins/(vm-import|vm-images|vm-backup|vm-placement|ipam|quota|vm-qemu)/|images/components\.toml$)"),
+    "fx": re.compile(r"^(tools/(fx|reader|start)/|join/|library/|system/admission/src/|system/(names|credentials|credentials-service|links|views|machine-felix)/|system/controllers/README\.md$|plugins/(vm-import|vm-images|vm-backup|vm-placement|ipam|quota|vm-qemu|vm-rules)/|images/components\.toml$)"),
     "mission_control": re.compile(
         r"^(tools/(mission-control|reader|start)/|system/(names|credentials)/|library/|plugins/quota/|tools/fx/Cargo\.toml$|scripts/mission_control_(pages|live|policy)\.py$|images/(components|tools)\.toml$|\.github/workflows/mission-control\.yml$)"),
     "storage_local": re.compile(r"^plugins/(storage-local|vm-images)/"),
@@ -99,15 +99,16 @@ CRATES = {
     "vm_import": re.compile(r"^plugins/vm-import/"),
     "vm_runner": re.compile(r"^plugins/vm-runner/"),
     "vm_console": re.compile(r"^plugins/vm-console/"),
-    "guest_dhcp": re.compile(r"^plugins/(guest-dhcp|net-bridge|driver-host)/"),
-    "net_bridge": re.compile(r"^plugins/net-bridge/"),
+    "guest_dhcp": re.compile(r"^plugins/(guest-dhcp|net-bridge|vm-rules|driver-host)/"),
+    "vm_rules": re.compile(r"^plugins/(vm-rules|guest-dhcp|net-bridge|driver-host)/"),
+    "net_bridge": re.compile(r"^plugins/(net-bridge|vm-rules)/"),
     "network": re.compile(r"^network/"),
     "library": re.compile(r"^library/"),
     # The job also gets certificates from a test authority.
     "web": re.compile(r"^(web/|join/|scripts/web_certs_test\.sh$)"),
     "vm_qemu": re.compile(r"^plugins/vm-qemu/"),
     "security_relay": re.compile(r"^(security-relay/|issuer/|join/)"),
-    "vm_driver": re.compile(r"^(plugins/(vm-driver|vm-qemu|vm-placement|quota|storage-local|storage-local-driver|vm-images|vm-backup|net-bridge|driver-host|vm-console)|system/views)/"),
+    "vm_driver": re.compile(r"^(plugins/(vm-driver|vm-qemu|vm-placement|quota|storage-local|storage-local-driver|vm-images|vm-backup|net-bridge|vm-rules|driver-host|vm-console)|system/views)/"),
     "driver_host": re.compile(r"^plugins/driver-host/"),
     "storage_local_driver": re.compile(r"^(plugins/(storage-local|storage-local-driver|driver-host|vm-images|vm-backup)|system/views)/"),
     # A volume on a box goes to QEMU through storage-replicated's NBD server.
@@ -118,10 +119,10 @@ CRATES = {
     "storage_replicated_driver": re.compile(
         r"^(plugins/(storage-replicated|storage-replicated-driver|volume-copies|driver-host)/|scripts/replicated_kill_test\.py$)"
     ),
-    "vm_placement": re.compile(r"^plugins/(vm-placement|quota|vm-qemu)/"),
+    "vm_placement": re.compile(r"^plugins/(vm-placement|quota|vm-qemu|vm-rules)/"),
     # NineLives' admission checks each request with the crate that acts on it.
     "admission": re.compile(
-        r"^(system/(admission|credentials|figures)|plugins/(ipam|quota|vm-backup|vm-images|vm-placement|vm-qemu)|library|ops)/"
+        r"^(system/(admission|credentials|figures)|plugins/(ipam|quota|vm-backup|vm-images|vm-placement|vm-qemu|vm-rules)|library|ops)/"
     ),
     "names": re.compile(r"^system/names/"),
     # The program around the library, with the entries it ships.
@@ -132,8 +133,8 @@ CRATES = {
     "figures_service": re.compile(r"^system/(figures|figures-service|machine-felix)/"),
     "links": re.compile(r"^(system/(credentials|links|views|machine-felix)|plugins/(vm-images|vm-backup))/"),
     "figures_workloads": re.compile(r"^system/(figures|figures-workloads)/"),
-    "controllers": re.compile(r"^(system/controllers|system/tunnel/list|library|plugins/(ipam|quota|vm-backup|vm-ha|vm-images|vm-placement|vm-qemu|volume-copies))/"),
-    "tunnel": re.compile(r"^(system/(credentials|tunnel|machine-felix)|plugins/net-bridge)/"),
+    "controllers": re.compile(r"^(system/controllers|system/tunnel/list|library|plugins/(ipam|quota|vm-backup|vm-ha|vm-images|vm-placement|vm-qemu|vm-rules|volume-copies))/"),
+    "tunnel": re.compile(r"^(system/(credentials|tunnel|machine-felix)|plugins/(net-bridge|vm-rules))/"),
     "models": re.compile(r"^system/models/"),
     "volume_copies": re.compile(r"^plugins/volume-copies/"),
     "vm_ha": re.compile(r"^plugins/vm-ha/"),
@@ -154,7 +155,7 @@ GUEST_BOOT = re.compile(
 # they decide with, NineLives' admission, its script, and the pins it fetches.
 FX_CLUSTER = re.compile(
     r"^(tools/(fx|reader|start)/|system/(controllers|admission|tunnel/list)/|"
-    r"plugins/(ipam|quota|vm-ha|vm-images|vm-placement|vm-qemu|volume-copies)/|"
+    r"plugins/(ipam|quota|vm-ha|vm-images|vm-placement|vm-qemu|vm-rules|volume-copies)/|"
     r"scripts/fx_e2e\.py$|images/(components|tools)\.toml$)")
 
 # The test itself, or its first run would be on main.

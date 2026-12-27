@@ -4,6 +4,7 @@
 //! It needs root, and skips without.
 
 #![cfg(target_os = "linux")]
+#![deny(unsafe_code)]
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -17,7 +18,7 @@ use std::fs::{self, File, Permissions};
 use std::io::{ErrorKind, Read as _, Write as _};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -28,7 +29,6 @@ use nl_vm_rules_service::keep::settle;
 use nl_vm_rules_service::read::Vm;
 use nl_vm_rules_service::{cards, record};
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
-use rustix::thread::UnshareFlags;
 
 const WEB: [u8; 6] = [2, 0x4e, 0, 0, 0, 1];
 const DB: [u8; 6] = [2, 0x4e, 0, 0, 0, 2];
@@ -96,46 +96,38 @@ fn vm(at: u64, record: &str) -> Vm {
     }
 }
 
-/// In namespaces of its own, or nothing where it may make none.
-fn apart(f: impl FnOnce() + Send + 'static) {
-    let run = move || {
-        let flags = UnshareFlags::NEWNET | UnshareFlags::NEWNS;
-        #[allow(unsafe_code)]
-        // SAFETY: the thread is new and ends with the test; nothing else of
-        // the process relies on it sharing either namespace.
-        let made = unsafe { rustix::thread::unshare_unsafe(flags) };
-        if let Err(e) = made {
-            eprintln!("skipped, for it needs root: {e}");
-            assert!(std::env::var_os("CI").is_none(), "CI runs it as root");
-            return;
-        }
-        let private = ["--make-rprivate", "/"];
-        assert!(
-            Command::new("mount")
-                .args(private)
-                .status()
-                .unwrap()
-                .success()
-        );
-        f();
-    };
-    std::thread::spawn(run).join().unwrap();
+/// A bpf file system of the test's own, which goes with it.
+struct Names(PathBuf);
+
+impl Names {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!("nl-vm-rules-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut mount = Command::new("mount");
+        mount.args(["-t", "bpf", "-o", "mode=02750", "bpf"]);
+        assert!(mount.arg(&dir).status().unwrap().success());
+        Self(dir)
+    }
+}
+
+impl Drop for Names {
+    fn drop(&mut self) {
+        let _ = Command::new("umount").arg(&self.0).status();
+        let _ = fs::remove_dir(&self.0);
+    }
 }
 
 #[test]
 fn two_guests_are_held_to_their_rules() {
-    apart(|| {
-        let dir = std::env::temp_dir().join(format!("nl-vm-rules-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let mounted = Command::new("mount")
-            .args(["-t", "bpf", "-o", "mode=02750", "bpf"])
-            .arg(&dir)
-            .status();
-        assert!(mounted.unwrap().success());
-        held(&dir);
-        assert!(Command::new("umount").arg(&dir).status().unwrap().success());
-        fs::remove_dir(&dir).unwrap();
-    });
+    let run = || {
+        if let Err(e) = nl_net_bridge::enter_new_netns() {
+            eprintln!("skipped, for it needs root: {e}");
+            assert!(std::env::var_os("CI").is_none(), "CI runs it as root");
+            return;
+        }
+        held(&Names::new().0);
+    };
+    std::thread::spawn(run).join().unwrap();
 }
 
 fn held(dir: &Path) {

@@ -24,6 +24,7 @@ CRATES = [
     "vm_console",
     "net_bridge",
     "guest_dhcp",
+    "vm_rules",
     "network",
     "library",
     "web",
@@ -105,7 +106,9 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "system/tunnel/list/src/list.rs"), {"controllers", "tunnel", "fx_cluster"})
         self.assertEqual(ran("pull_request", "system/tunnel/service/src/list.rs"), {"tunnel"})
         self.assertEqual(ran("pull_request", "system/machine-felix/src/lib.rs"), {"credentials_service", "figures_service", "links", "tunnel", "fx", "storage_box_driver"})
-        self.assertEqual(ran("pull_request", "plugins/guest-dhcp/src/lib.rs"), {"guest_dhcp"})
+        self.assertEqual(ran("pull_request", "plugins/guest-dhcp/src/lib.rs"), {"guest_dhcp", "vm_rules"})
+        self.assertEqual(ran("pull_request", "plugins/vm-rules/service/src/read.rs"),
+                         {"vm_rules", "net_bridge", "guest_dhcp", "vm_driver", "tunnel", "vm_placement", "admission", "fx", "controllers", "fx_cluster"})
         self.assertEqual(ran("pull_request", "library/entries/getfelix/latest-value.toml"), {"library", "library_workload", "fx", "mission_control", "controllers", "admission"})
         self.assertEqual(ran("pull_request", "system/library/src/lib.rs"), {"library_workload"})
         self.assertEqual(ran("pull_request", "system/models/src/ledger.rs"), {"models"})
@@ -115,7 +118,7 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "network/src/client.rs"), {"network", "run"})
         # The responder links net-bridge's taps socket messages, and the VM
         # driver asks that socket for its taps.
-        self.assertEqual(ran("pull_request", "plugins/net-bridge/src/lib.rs"), {"net_bridge", "guest_dhcp", "vm_driver", "tunnel"})
+        self.assertEqual(ran("pull_request", "plugins/net-bridge/src/lib.rs"), {"net_bridge", "guest_dhcp", "vm_rules", "vm_driver", "tunnel"})
         self.assertEqual(ran("pull_request", "plugins/vm-qemu/src/command.rs"), {"vm_qemu", "vm_driver", "vm_placement", "controllers", "guest_boot", "admission", "fx", "fx_cluster"})
         # The placement controller checks the spec it writes with vm-qemu's, and
         # the VM driver's test runs it with both drivers.
@@ -143,7 +146,7 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "security-relay/src/relay.rs"), {"security_relay"})
         self.assertEqual(ran("pull_request", "plugins/vm-driver/src/act.rs"), {"vm_driver"})
         # The VM driver runs on the shared host loop.
-        self.assertEqual(ran("pull_request", "plugins/driver-host/src/lib.rs"), {"driver_host", "vm_driver", "storage_local_driver", "guest_dhcp", "storage_replicated_driver", "storage_box_driver"})
+        self.assertEqual(ran("pull_request", "plugins/driver-host/src/lib.rs"), {"driver_host", "vm_driver", "storage_local_driver", "guest_dhcp", "vm_rules", "storage_replicated_driver", "storage_box_driver"})
         self.assertEqual(ran("pull_request", "plugins/storage-local-driver/src/plugin.rs"), {"storage_local_driver", "vm_driver"})
         self.assertEqual(ran("pull_request", "plugins/storage-replicated-driver/src/plugin.rs"), {"storage_replicated_driver"})
         self.assertEqual(ran("pull_request", "scripts/replicated_kill_test.py"), {"storage_replicated_driver"})

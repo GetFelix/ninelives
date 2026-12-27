@@ -87,12 +87,10 @@ that runs them.
   stub and the kernel's `Image`. The allowlists (`executables.toml`,
   `rootfs/prune.toml`) take `{triplet}` and `{ld_so}` from it, and an entry can
   carry `arches`.
-- **No Felix server.** Felix publishes its server for x86_64 only
-  ([felix#2797](https://github.com/GetFelix/felix/issues/2797)), so the aarch64
-  root holds felixd and the init and not `felix-broker` or `felix-controlplane`:
-  the fetch and the staging leave out a component with no build for the
-  architecture. An aarch64 machine cannot take a core or storage role until
-  that changes.
+- **Components.** Felix and felixd both publish aarch64 builds, so an aarch64
+  machine can take any role that needs no VMs. The fetch and the staging leave
+  out a component with no build for the architecture. Felix's server came with
+  0.8.1; before it, an aarch64 image had none.
 - **Boot.** `qemu-system-aarch64` with the `virt` machine and Debian's AAVMF
   firmware (`qemu-efi-aarch64`), from the lock's boot set. GitHub's arm runners
   have no `/dev/kvm`, so the CI boot test runs under emulation (1500 s limit);

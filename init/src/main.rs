@@ -50,6 +50,7 @@ mod relay;
 mod request;
 mod runtime;
 mod sandbox;
+mod sealed;
 mod select;
 mod service;
 mod service_filter;

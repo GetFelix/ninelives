@@ -18,6 +18,8 @@ use crate::machine::Failure;
 #[cfg(all(target_os = "linux", not(test)))]
 pub(crate) mod linux;
 pub(crate) mod table;
+
+use crate::sealed::{self, Keys, Load, Plan, Sums, Target};
 #[cfg(test)]
 mod tests;
 
@@ -380,9 +382,18 @@ pub(crate) fn write(p: &mut impl Partition, t: &Template) -> Result<(), i32> {
     Ok(())
 }
 
-/// What PID 1 needs for the partition; `linux` makes the system calls.
-pub(crate) trait VolumesOps {
+/// The device mapper, for sealing: `linux` makes the calls.
+pub(crate) trait Mapper {
     type Part: Partition;
+    /// One device-mapper call: request `nr` with `message`; the answer.
+    fn dm(&mut self, nr: u8, message: Vec<u8>) -> Result<Vec<u8>, i32>;
+    /// The mapped device `major:minor`, opened for reading and writing and
+    /// only by PID 1, with its length in bytes.
+    fn mapped(&mut self, dev: (u32, u32)) -> Result<(Self::Part, u64), i32>;
+}
+
+/// What PID 1 needs for the partition; `linux` makes the system calls.
+pub(crate) trait VolumesOps: Mapper {
     /// The root disk's partition named [`PARTITION`], opened for reading
     /// and writing and only by PID 1, with its length in bytes, or `None`
     /// when the disk has none.
@@ -403,8 +414,9 @@ pub(crate) trait VolumesOps {
     fn template(&mut self, power: u32) -> Result<Vec<u8>, i32>;
     /// Writes [`MADE`] and syncs it and its directory.
     fn record_made(&mut self) -> Result<(), i32>;
-    /// Mounts the partition at [`MOUNT_DIR`], `nosuid`, `nodev`, `noexec`.
-    fn mount(&mut self) -> Result<(), i32>;
+    /// Mounts the partition at [`MOUNT_DIR`], `nosuid`, `nodev`, `noexec`;
+    /// the mapped device `major:minor` instead when it is sealed.
+    fn mount(&mut self, mapped: Option<(u32, u32)>) -> Result<(), i32>;
     /// Grows the mounted file system to `blocks` of [`BLOCK`] bytes if it is
     /// smaller; whether it grew.
     fn grow(&mut self, blocks: u64) -> Result<bool, i32>;
@@ -412,6 +424,37 @@ pub(crate) trait VolumesOps {
     /// mount without following a link or crossing a mount, and gives it to
     /// its service, 0700.
     fn dir(&mut self, dir: &Dir) -> Result<(), i32>;
+
+    // Sealing ([`sealed`], 0037).
+
+    /// Whether the image asks for its volumes to be sealed
+    /// ([`sealed::SWITCH`]).
+    fn switch(&mut self) -> bool;
+    /// The partition behind the volumes ([`table::SUMS`]): its first sector
+    /// and its device's `major:minor`, or `None` when the disk has none.
+    /// `added` is that partition when the table grew this boot: the kernel
+    /// knows it by its number only until the next boot.
+    fn sums(&mut self, added: Option<table::Span>) -> Result<Option<SumsPart>, i32>;
+    /// The partition's device's `major:minor`.
+    fn number(&mut self, part: &Self::Part) -> Result<(u32, u32), i32>;
+    /// The key file's bytes ([`sealed::KEY_FILE`]), `None` when `$DATA`
+    /// has none.
+    fn keys(&mut self) -> Result<Option<Vec<u8>>, i32>;
+    /// Zeros where dm-integrity's superblock goes on the partition behind,
+    /// `major:minor`, and syncs it.
+    fn clear_sums(&mut self, dev: (u32, u32)) -> Result<(), i32>;
+    /// Writes `bytes` as the key file, 0400, synced and in one step, so that
+    /// a power cut leaves none or a whole one.
+    fn record_keys(&mut self, bytes: &[u8]) -> Result<(), i32>;
+    /// [`sealed::PART_KEY`] bytes from the kernel's random source.
+    fn random(&mut self) -> Result<[u8; sealed::PART_KEY], i32>;
+}
+
+/// The partition behind the volumes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SumsPart {
+    pub(crate) first: [u8; SECTOR],
+    pub(crate) dev: (u32, u32),
 }
 
 /// How the step ended, when it did.
@@ -419,10 +462,11 @@ pub(crate) trait VolumesOps {
 pub(crate) enum Outcome {
     /// The root's disk has no volumes partition: an image of another profile.
     Absent,
-    /// The file system was written from a template, then mounted.
-    Made { grown: bool },
+    /// The file system was written from a template, then mounted; through
+    /// the encryption when `sealed`.
+    Made { grown: bool, sealed: bool },
     /// It was there and is mounted.
-    Mounted { grown: bool },
+    Mounted { grown: bool, sealed: bool },
 }
 
 impl Outcome {
@@ -430,10 +474,38 @@ impl Outcome {
     pub(crate) fn result(self) -> Option<&'static str> {
         match self {
             Outcome::Absent => None,
-            Outcome::Made { grown: false } => Some("made"),
-            Outcome::Made { grown: true } => Some("made and grown"),
-            Outcome::Mounted { grown: false } => Some("mounted"),
-            Outcome::Mounted { grown: true } => Some("mounted and grown"),
+            Outcome::Made {
+                grown: false,
+                sealed: false,
+            } => Some("made"),
+            Outcome::Made {
+                grown: true,
+                sealed: false,
+            } => Some("made and grown"),
+            Outcome::Mounted {
+                grown: false,
+                sealed: false,
+            } => Some("mounted"),
+            Outcome::Mounted {
+                grown: true,
+                sealed: false,
+            } => Some("mounted and grown"),
+            Outcome::Made {
+                grown: false,
+                sealed: true,
+            } => Some("sealed and made"),
+            Outcome::Made {
+                grown: true,
+                sealed: true,
+            } => Some("sealed, made and grown"),
+            Outcome::Mounted {
+                grown: false,
+                sealed: true,
+            } => Some("sealed and mounted"),
+            Outcome::Mounted {
+                grown: true,
+                sealed: true,
+            } => Some("sealed, mounted and grown"),
         }
     }
 }
@@ -453,6 +525,10 @@ pub(crate) const MOUNT: &str = "volumes: mount";
 pub(crate) const GROW: &str = "volumes: grow";
 /// A service's own directory on it (`volumes_dir`).
 pub(crate) const DIR: &str = "volumes: directory";
+/// Sealing (0037): the partition behind, the keys, the device mapper.
+pub(crate) const SUMS: &str = "volumes: sums";
+pub(crate) const KEYS: &str = "volumes: keys";
+pub(crate) const MAP: &str = "volumes: device mapper";
 
 /// A service's own directory on the mounted partition: `<MOUNT_DIR>/<name>`,
 /// the service's, 0700 (`volumes_dir` in its config).
@@ -478,6 +554,7 @@ pub(crate) fn dirs(config: &crate::config::Config) -> Vec<Dir> {
 }
 
 const EIO: i32 = 5;
+const ENODEV: i32 = 19;
 const EINVAL: i32 = 22;
 const ENOSPC: i32 = 28;
 /// "Structure needs cleaning": what is there isn't the marker or our file system.
@@ -497,21 +574,120 @@ impl Degraded {
 
 /// The partition grown to its disk, once: only while it holds the marker and
 /// was never made, so nothing on the disk behind it is moved after that. The
-/// partition's length now, in bytes.
-fn fit<O: VolumesOps>(ops: &mut O, length: u64) -> Result<u64, Failure> {
+/// partition's length now, in bytes, and the partition behind it when it
+/// moved.
+fn fit<O: VolumesOps>(ops: &mut O, length: u64) -> Result<(u64, Option<table::Span>), Failure> {
     let fail = |errno| Failure { step: TABLE, errno };
     let (mut disk, sectors) = ops.disk().map_err(fail)?;
     let head = ops.head(&mut disk).map_err(fail)?;
     let Some(plan) = table::plan(&head, sectors).map_err(|_| fail(EUCLEAN))? else {
-        return Ok(length);
+        return Ok((length, None));
     };
     table::write(&mut disk, &plan.table).map_err(fail)?;
     ops.resized(&mut disk, &plan).map_err(fail)?;
-    Ok(plan.volumes.length)
+    Ok((plan.volumes.length, Some(plan.sums)))
+}
+
+/// Makes one mapping live: created, its table loaded, resumed. Its
+/// `major:minor`.
+fn map<O: Mapper>(ops: &mut O, name: &str, target: &Target) -> Result<(u32, u32), i32> {
+    call(ops, sealed::dm::DEV_CREATE, name, 0, None)?;
+    load(ops, name, target)
+}
+
+/// One call about the mapping `name`.
+fn call<O: Mapper>(
+    ops: &mut O,
+    nr: u8,
+    name: &str,
+    flags: u32,
+    target: Option<&Target>,
+) -> Result<Vec<u8>, i32> {
+    let targets = target.map_or(&[][..], std::slice::from_ref);
+    let message = sealed::dm::message(name, flags, targets).map_err(|_| EINVAL)?;
+    ops.dm(nr, message)
+}
+
+/// Loads `target` into the mapping `name`, which runs nothing or is
+/// suspended, and starts it. Its `major:minor`.
+fn load<O: Mapper>(ops: &mut O, name: &str, target: &Target) -> Result<(u32, u32), i32> {
+    call(ops, sealed::dm::TABLE_LOAD, name, 0, Some(target))?;
+    let answer = call(ops, sealed::dm::DEV_SUSPEND, name, 0, None)?;
+    sealed::dm::dev(&answer).ok_or(EIO)
+}
+
+/// The encrypted device, open, its length in bytes, and its `major:minor`.
+type Opened<P> = (P, u64, (u32, u32));
+
+/// The mappings over the volumes partition, for `keys`: the checksums,
+/// then the encryption. `provided` is what the checksums offer, from the
+/// superblock when it was sealed before; `None` the first time, when the
+/// first load formats it and its status says. That one is suspended before
+/// the whole length is loaded: loading reads the superblock, which is only
+/// written back whole then. The encrypted device, open, its length, and its
+/// `major:minor`.
+pub(crate) fn open_sealed<O: Mapper>(
+    ops: &mut O,
+    volumes: (u32, u32),
+    sums: (u32, u32),
+    keys: &Keys,
+    provided: Option<u64>,
+) -> Result<Opened<O::Part>, i32> {
+    let name = sealed::INTEGRITY_NAME;
+    let table = |load| sealed::integrity(volumes, sums, load, &keys.hmac);
+    let (provided, under) = if let Some(p) = provided {
+        (p, map(ops, name, &table(Load::Again(p)))?)
+    } else {
+        map(ops, name, &table(Load::Format))?;
+        let answer = call(ops, sealed::dm::TABLE_STATUS, name, 0, None)?;
+        let p = sealed::dm::status(&answer)
+            .and_then(sealed::provided_by_status)
+            .ok_or(EIO)?;
+        call(
+            ops,
+            sealed::dm::DEV_SUSPEND,
+            name,
+            sealed::dm::SUSPEND,
+            None,
+        )?;
+        (p, load(ops, name, &table(Load::First(p)))?)
+    };
+    let over = map(
+        ops,
+        sealed::CRYPT_NAME,
+        &sealed::crypt(under, provided, &keys.xts),
+    )?;
+    let (part, length) = ops.mapped(over)?;
+    Ok((part, length, over))
+}
+
+/// The machine's keys from the key file's bytes, or, when it has none, ones
+/// made now and written there before anything is sealed with them.
+fn keys<O: VolumesOps>(ops: &mut O, file: Option<Vec<u8>>) -> Result<Keys, Failure> {
+    let fail = |errno| Failure { step: KEYS, errno };
+    if let Some(bytes) = file {
+        return Keys::decode(&bytes).map_err(|_| fail(EUCLEAN));
+    }
+    let keys = Keys::from_random(&ops.random().map_err(fail)?);
+    ops.record_keys(&keys.encode()).map_err(fail)?;
+    Ok(keys)
+}
+
+/// [`decide`], for what the encryption shows: a first boot cut short
+/// leaves something that is neither the marker nor our file system and no
+/// `made`, and only the machine's own keys open it, so it is written again.
+pub(crate) fn decide_sealed(found: Found, made: Made, length: u64) -> Action {
+    match (found, made) {
+        (Found::Other, Made::No) if pick(length).is_none() => Action::Degraded(Degraded::TooSmall),
+        (Found::Other, Made::No) => Action::Write,
+        (Found::Marker, _) => Action::Degraded(Degraded::NotOurs),
+        _ => decide(found, made, length),
+    }
 }
 
 /// The step: what is on the partition, what `$DATA` says, for one that is
-/// new the partition table ([`fit`]), then, as
+/// new the partition table ([`fit`]); whether it is sealed, or is to be
+/// ([`sealed::plan`]), and if so the mappings over it; then, as
 /// [`decide`] says, the write (V2's order, then `made`), the mount and the
 /// grow. Every failure stops it, leaves what is on the disk as it is, and
 /// is the machine's reason to be `degraded`. The partition is closed before
@@ -523,11 +699,56 @@ pub(crate) fn run(ops: &mut impl VolumesOps, dirs: &[Dir]) -> Result<Outcome, Fa
     };
     let first = ops.first_block(&mut part).map_err(fail(READ))?;
     let made = ops.made();
-    let found = found(&first);
-    if (found, made) == (Found::Marker, Made::No) {
-        length = fit(ops, length)?;
+    let mut found = found(&first);
+    let new = (found, made) == (Found::Marker, Made::No);
+    let mut added = None;
+    if new {
+        (length, added) = fit(ops, length)?;
     }
-    let wrote = match decide(found, made, length) {
+    let key_file = match ops.keys() {
+        Ok(file) => file,
+        // Without `$DATA` there is no telling: what is there in the clear is
+        // mounted as before, and what isn't is left alone.
+        Err(_) if made == Made::Unknown => None,
+        Err(errno) => return Err(fail(KEYS)(errno)),
+    };
+    let plan = sealed::plan(ops.switch(), key_file.is_some(), new);
+    let mut mapped = None;
+    if plan != Plan::Plain {
+        let sums = ops
+            .sums(added)
+            .and_then(|s| s.ok_or(ENODEV))
+            .map_err(fail(SUMS))?;
+        let provided = if plan == Plan::Open {
+            if sealed::sums(&sums.first) != Sums::Sealed {
+                return Err(fail(SUMS)(EUCLEAN));
+            }
+            Some(sealed::provided(&sums.first).ok_or(fail(SUMS)(EUCLEAN))?)
+        } else {
+            None
+        };
+        let keys = keys(ops, key_file)?;
+        if provided.is_none() {
+            ops.clear_sums(sums.dev).map_err(fail(SUMS))?;
+        }
+        let volumes = ops.number(&part).map_err(fail(OPEN))?;
+        drop(part);
+        let (mut p, l, dev) =
+            open_sealed(ops, volumes, sums.dev, &keys, provided).map_err(fail(MAP))?;
+        found = if provided.is_some() {
+            self::found(&ops.first_block(&mut p).map_err(fail(READ))?)
+        } else {
+            // What the encryption shows of the marker.
+            Found::Other
+        };
+        (part, length, mapped) = (p, l, Some(dev));
+    }
+    let action = if mapped.is_some() {
+        decide_sealed(found, made, length)
+    } else {
+        decide(found, made, length)
+    };
+    let wrote = match action {
         Action::Degraded(why) => return Err(why.failure()),
         Action::Write => {
             let power = pick(length).ok_or(Degraded::TooSmall.failure())?;
@@ -548,15 +769,16 @@ pub(crate) fn run(ops: &mut impl VolumesOps, dirs: &[Dir]) -> Result<Outcome, Fa
         }
     };
     drop(part);
-    ops.mount().map_err(fail(MOUNT))?;
+    ops.mount(mapped).map_err(fail(MOUNT))?;
     let blocks = length.checked_div(BLOCK as u64).unwrap_or(0);
     let grown = ops.grow(blocks).map_err(fail(GROW))?;
     for dir in dirs {
         ops.dir(dir).map_err(fail(DIR))?;
     }
+    let sealed = mapped.is_some();
     Ok(if wrote {
-        Outcome::Made { grown }
+        Outcome::Made { grown, sealed }
     } else {
-        Outcome::Mounted { grown }
+        Outcome::Mounted { grown, sealed }
     })
 }

@@ -50,8 +50,9 @@ All read in the workload's merge order.
 | volume-copies' volumes (`volume/<id>` on `wl.volume-copies.out`) | For each volume of two copies, the machines its copies are placed on and those whose copy is current (`hosts`), storage-replicated.md |
 | vm-ha's moves (`moved/<vm>` on `wl.vm-ha.out`) | A VM started on another machine under a newer start, since its own was lost: `{"format": 1, "number", "machine"}`. Taken only for a VM all of whose disks are of two copies, and only if newer than its start |
 
-Its one setting is `issuer`, the name of the cluster's issuer as its assertions
-have it.
+Its settings are `issuer`, the name of the cluster's issuer as its assertions
+have it, and `live_snapshots`, `true` or `false` (the default): whether a
+volume's snapshot is taken while its VM runs ([below](#a-volumes-snapshots)).
 
 ### A machine's drivers
 
@@ -131,6 +132,7 @@ Other workloads can read `out` and nothing else of it.
 | `out` | `nics/<vm>` | `{"format": 1, "nics": [{"nic", "mac", "network", "address"}], "copy"?}`, `address` only where the card asks for one and `copy` the app's copy that the VM is of, for the [address controller](guest-leases.md); empty once vm-qemu said that nothing of a deleted VM runs, since its addresses may go to others then |
 | `out` | `volume/<name>` | `{"format": 1, "id", "length", "owner", "made", "image"?, "from"? or "backup"?, "host"?, "vm"?, "deleting"?, "snapshots"?, "restoring"?, "refused"?, "copies"?, "storage"?}`: a volume, whose it is, the machine it is on once it is on one, the VM that has it, and its snapshots, the oldest first, each `{"name", "length", "made", "state"?}` with the state `taking` or `deleting` until that is done; `copies` is 2 for one kept on two machines, which has no `host`; `storage` is the storage box it is on, and `host` then the machine that sees to it. Empty when it is gone |
 | `out` | `storage/<name>` | `{"format": 1, "kind", "address", …, "owner", "made"}`: a storage box on record, as `storage/add` had it. Empty once it is removed |
+| `out` | `copy/<name>` | `{"format": 1, "request", "state"}`: how far the app's copy is that the request at `request` on `sys.intake` asked for: `making`, `made`, `kept`, `ending`, or `over` once nothing is left of it. One that is refused is `over` at once. The record stays, with the last copy of that name |
 | `out` | `copies/<id>` | `{"format": 1, "length", "labels", "name"}`: a volume of two copies for volume-copies to place and keep, and the name an operator's `use-copy` names it by. Empty once it is deleted, when volume-copies has its files deleted |
 | `out` | `start/<id>` | `{"format": 1, "number", "machine"}`: the start a volume of two copies may be opened for, the VM's, on its machine (storage-replicated.md, `start`) |
 | `out` | `ha/<vm>` | `{"format": 1, "machine", "start", "vcpus", "memory_mib", "disks"}`: what vm-ha is told of each VM, its disks by volume id. Empty when the VM is deleted |
@@ -345,6 +347,15 @@ told, when, and who waits.
   started before it is done waits. A volume that no VM has had is `no_disk`: there is nothing
   in it. If its machine is off, the request is refused as `machine_down` rather than
   kept for later, since a snapshot is of the moment a person asked for.
+- **While the VM runs, with `live_snapshots`** (0033; off until a real disk is measured,
+  docs/experiments/live-snapshots). A snapshot of a volume that a VM has open and runs
+  with on that volume's machine is taken there: the machine gets a copy's entry,
+  `vm-qemu.copy.<snapshot id>.<machine>`, that says `{"do": "snapshot"}` with the VM as
+  its own copy and the volume's id beside the snapshot's. vm-qemu pauses the VM,
+  storage-local clones the open file, the VM goes on. The entry is taken back once
+  storage-local reports the snapshot (`taken`), once the machine gives up (`refused` as
+  `snapshot_given_up`, with the machine's reason, and nothing of it is kept), or once it is
+  deleted. The VM keeps running throughout. A roll back still waits for the VM to stop.
 - **One at a time.** Until it is done, another, a roll back or a grow is `not_ready`. A
   snapshot that can't be taken is given up by deleting it. The volume's record says why, as
   for anything a machine refuses.
@@ -417,12 +428,13 @@ An app that is copied to try something on ([copies-and-undo.md](copies-and-undo.
 request here for all its VMs, since their volumes are to be of one moment:
 
 ```json
-{"ends": 1798300000, "networks": {"shop-net": "shop-try-net"},
+{"ends": 1798300000, "networks": {"shop-net": "shop-try-shop-net"},
  "vms": {"shop-try-db": {"of": "shop-db", "memory_mib": 4096}}}
 ```
 
 Its key is the copy's name. Admission writes it as a part of `app/copy@1`, beside one
-`network/copy@1` for each network; nobody asks for it by itself.
+`network/copy@1` for each network; nobody asks for it by itself. How far a copy is stands in `copy/<name>` on `out`, for `ipam`,
+`apps` and whoever shows it.
 
 1. **Accepted** whole or refused whole. Each VM goes to its original's machine, where the
    clones are, and needs its memory, processors and a place for each volume there. The disk
@@ -443,7 +455,10 @@ Its key is the copy's name. Admission writes it as a part of `app/copy@1`, besid
    the reason, and the name is free once all are gone.
 5. **Ended.** storage-local ends a try when its time is over or the room is short, one volume
    after the other. The first that says so takes every VM of the copy away. Nobody is
-   answered, since nobody asked.
+   answered, since nobody asked. `vm/end@1` does the same by request, also while the copy is
+   being made, which then is `given_up`. One that is kept is refused as `kept`: its VMs are
+   deleted as any others. Once the last VM is gone the copy is `over`, and `ipam` deletes its
+   networks.
 6. **Kept** (`vm/keep@1`), if the machines have as much room as its volumes promise. They are
    volumes as any others from then on. Its networks stay the copy's.
 

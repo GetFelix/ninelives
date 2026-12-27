@@ -56,21 +56,34 @@ pub struct Settings {
     /// The name of the cluster's issuer, as its assertions have it. It is a part
     /// of the principal of each machine's drivers.
     pub issuer: String,
+    /// `live_snapshots`: a volume's snapshot is taken while its VM runs, with
+    /// the VM standing still for it (0033). Off until it is measured on real
+    /// disks (docs/experiments/live-snapshots).
+    pub live_snapshots: bool,
 }
 
 impl Settings {
     /// `issuer`, which has to be given.
     pub fn read<'a>(set: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result<Self, String> {
         let mut issuer = None;
+        let mut live_snapshots = false;
         for (name, value) in set {
             match name {
                 "issuer" if value.is_empty() => return Err("issuer is empty".to_owned()),
                 "issuer" => issuer = Some(value.to_owned()),
+                "live_snapshots" => {
+                    live_snapshots = match value {
+                        "true" => true,
+                        "false" => false,
+                        _ => return Err("live_snapshots is true or false".to_owned()),
+                    }
+                }
                 _ => return Err(format!("no setting is called {name}")),
             }
         }
         Ok(Self {
             issuer: issuer.ok_or("issuer is not set")?,
+            live_snapshots,
         })
     }
 }
@@ -277,6 +290,9 @@ impl Controller {
         };
         if let Ok(Action::StorageAdd(_, files)) = &mut action {
             *files = short(&settings.issuer);
+        }
+        if let Ok(Action::Snapshot(_, live)) = &mut action {
+            *live = settings.live_snapshots;
         }
         let (Some(name), Some(by)) = (decision.key, decision.requester) else {
             return Err(NotTaken::Unreadable("a request without a key or who asked"));
@@ -612,6 +628,14 @@ fn written(output: Output) -> Written {
         }
         Output::Volume { name, volume } => {
             (To::Out, format!("volume/{name}"), volume.map(|v| v.write()))
+        }
+        Output::Copy {
+            name,
+            request,
+            state,
+        } => {
+            let value = json!({"format": 1, "request": request, "state": state});
+            (To::Out, format!("copy/{name}"), Some(bytes(&value)))
         }
         Output::Copies { id, make } => {
             let value = make.map(|(length, labels, name)| {

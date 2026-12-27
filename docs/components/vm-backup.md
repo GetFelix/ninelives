@@ -246,6 +246,7 @@ that principal is storage-local's service's. It writes:
 | `desired` | `vm-backup.step.<step>` | `{"format": 1, "host", "what", "deadline_s"}`; `what` is `{"kind": "back_up", "vm", "backup"}`, `{"kind": "prune", "vm", "backups"}` or `{"kind": "collect"}`. Once its start report is taken it is written again with `"go": true` and `started_s`, the report's time on the log |
 | `out` | `backup/<vm>/<backup>` | `{"format": 1, "vm", "backup", "time"}`, taken out once pruned |
 | `out` | `schedule/<vm>` | The schedule, taken out with it |
+| `out` | `missed/<vm>` | `{"format": 1, "vm", "backup", "at_s", "why"}`: the VM's last backup was not taken, with the machine's reason or that it never started or never said how it ended. Taken out once a backup is taken, or with the VM. `fx backup list` shows it |
 | `answers` | The request's offset | `{"format": 1, "request", "vm", "outcome"}`: `scheduled`, `unscheduled`, `asked`, `no_vm` (a backup now of a VM on no machine), `too_many` (past 8,192 schedules) or `invalid` |
 
 A step's driver reports its status `started`, and sends nothing to the
@@ -422,7 +423,7 @@ second target beside the first.
 
 | Failure | What happens | Why that is acceptable |
 |---|---|---|
-| S3 unreachable or refusing | The backup step's outcome is a failure; the snapshot is deleted; the next schedule tries again | Nothing half-written counts as a backup (B2) |
+| S3 unreachable or refusing | The backup step's outcome is a failure, which `fx backup list` shows with its reason until a backup is taken; the snapshot is deleted; the next schedule tries again | Nothing half-written counts as a backup (B2) |
 | A backup stops part way | Chunks without a manifest; collection removes them after 48 hours | Room on S3 for two days |
 | The machine is lost mid-backup | The same, from the controller's view: an intent with no outcome resolves `unknown`, then a new attempt | Driver semantics (0013) |
 | A chunk is missing or altered in the bucket | Restore stops and names it (B3); other backups that do not name it still restore | Content ids find it; nothing guesses |

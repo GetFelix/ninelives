@@ -146,6 +146,13 @@ fn records() -> MemLog {
         ),
     );
     put(&mut log, output("out", "schedule/old", b""));
+    // db missed one, and web took one since.
+    for vm in ["db", "web"] {
+        let missed = json!({"format": 1, "vm": vm, "backup": "b-39-0", "at_s": 1_767_050_000,
+            "why": "the bucket did not answer"});
+        put(&mut log, output("out", &format!("missed/{vm}"), &v(missed)));
+    }
+    put(&mut log, output("out", "missed/web", b""));
     put(
         &mut log,
         output(
@@ -161,7 +168,7 @@ fn records() -> MemLog {
 fn backups_schedules_and_steps_are_folded_by_key() {
     let read = run(Backups::read(&records())).unwrap();
     assert!(read.whole);
-    assert_eq!((read.from, read.next), (0, 17));
+    assert_eq!((read.from, read.next), (0, 20));
     let web = read.of("web");
     let taken: Vec<(&str, i64)> = web
         .iter()
@@ -202,6 +209,13 @@ fn backups_schedules_and_steps_are_folded_by_key() {
     let none: Vec<&String> = read.steps_of(None).map(|(id, _)| id).collect();
     assert_eq!(none, vec!["c-42"]);
     assert_eq!(read.vms(), vec!["db", "next", "web"]);
+    let missed: Vec<&String> = read.missed.keys().collect();
+    assert_eq!(missed, vec!["db"]);
+    let db = read.missed["db"].value.as_ref().unwrap();
+    assert_eq!(
+        (db.backup.as_str(), db.at_s, db.why.as_str()),
+        ("b-39-0", 1_767_050_000, "the bucket did not answer")
+    );
 }
 
 #[test]

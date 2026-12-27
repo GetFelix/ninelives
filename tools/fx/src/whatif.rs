@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use anyhow::{Context, Result, anyhow, bail};
 use felixd_core::check::{self, Produced};
 use felixd_core::guest_names::Given as Told;
+use felixd_core::guest_settings::{Change, GuestSettings};
 use felixd_core::module::{self, ModuleInfo};
 use felixd_core::output;
 use felixd_core::replay::{self, Initial, Start};
@@ -34,6 +35,30 @@ use ninelives_reader::walk::{Log, Rec};
 pub(crate) struct Candidate {
     pub(crate) hash: String,
     pub(crate) bytes: Vec<u8>,
+    /// Settings it runs every input under, in place of the workload's own of
+    /// the same names.
+    pub(crate) set: GuestSettings,
+}
+
+impl Candidate {
+    /// What it is given from input `at` on: what the workload was given there,
+    /// or, with settings that change, the workload's latest ones with them.
+    /// A person asks what a changed setting would do from now on, over the
+    /// inputs there were.
+    fn given_at(&self, spec: &WorkloadSpec, at: u64) -> Result<Told> {
+        let mut given = spec.given_at(at);
+        if !self.set.is_empty() {
+            let change = Change {
+                set: self.set.clone(),
+                unset: Vec::new(),
+            };
+            given.settings = spec
+                .settings_at(u64::MAX)
+                .changed(&change)
+                .map_err(|e| anyhow!("--set: {e}"))?;
+        }
+        Ok(given)
+    }
 }
 
 /// How a what-if runs.
@@ -69,6 +94,10 @@ pub(crate) struct Compared {
     pub(crate) report: WhatIf,
     /// The same by call, when that was asked for.
     pub(crate) calls: Option<ByCall>,
+    /// The settings it ran under that are not the workload's own.
+    pub(crate) set: GuestSettings,
+    /// The only output told of ([`only`]).
+    pub(crate) output: Option<String>,
 }
 
 /// Runs `candidate` over workload `id`'s recorded inputs as `options` say
@@ -114,7 +143,7 @@ pub(crate) async fn what_if<L: Log>(
     let (judged, limits) = judged(log, id, &spec, &payloads, held.trimmed.is_some()).await?;
     let runtime = Runtime::new().map_err(|e| anyhow!("start the Wasm host: {e}"))?;
     let (mut workload, start) = start(log, &runtime, id, &judged, &candidate, from).await?;
-    let mut changes = Changes::after(&runtime, &judged, &candidate, &start);
+    let mut changes = Changes::after(&runtime, &judged, &candidate, &start)?;
     let first = replay::first_input(start.snapshot());
     // Every decision from the restored state on: requests asked before
     // `from` decide which responses after it the module steps.
@@ -169,6 +198,8 @@ pub(crate) async fn what_if<L: Log>(
     Ok(Compared {
         id: id.to_owned(),
         module: candidate.hash,
+        set: candidate.set,
+        output: None,
         feed: feed.stream.name.clone(),
         start,
         steps,
@@ -176,6 +207,22 @@ pub(crate) async fn what_if<L: Log>(
         report,
         calls,
     })
+}
+
+/// Leaves only the changed decisions of the output `name`. A program that keeps
+/// totals writes others of them after every changed decision, and a person who
+/// asks about the decisions wants those alone.
+pub(crate) fn only(compared: &mut Compared, name: &str) {
+    let is = |decision: &Option<Produced>| matches!(decision, Some(Produced::Output { name: of, .. }) if of == name);
+    let report = &mut compared.report;
+    for input in &mut report.changed {
+        input
+            .changes
+            .retain(|change| is(&change.recorded) || is(&change.candidate));
+    }
+    report.changed.retain(|input| !input.changes.is_empty());
+    report.tally.retain(|label, _| label == name);
+    compared.output = Some(name.to_owned());
 }
 
 /// Why a what-if from `from` compared no input. `range_end` is where the
@@ -281,8 +328,8 @@ async fn start<L: Log>(
     before: u64,
 ) -> Result<(Instance, Start)> {
     let load = |at: u64| -> Result<Instance> {
-        let given = spec.given_at(at);
-        let Candidate { hash, bytes } = candidate;
+        let given = candidate.given_at(spec, at)?;
+        let Candidate { hash, bytes, .. } = candidate;
         let mut workload = Instance::new(runtime, hash, bytes, spec.limits, &given)?;
         workload.set_effects(spec.effects.clone());
         Ok(workload)
@@ -343,25 +390,25 @@ impl<'a> Changes<'a> {
         spec: &WorkloadSpec,
         candidate: &'a Candidate,
         start: &Start,
-    ) -> Changes<'a> {
+    ) -> Result<Changes<'a>> {
         let taken = start.snapshot().map(|h| h.input_offset);
         let changed = spec.upgrades_after(taken).iter().rev();
         let pending = changed
             .filter(|u| u.settings.is_some() || u.names.is_some())
-            .map(|u| (u.at, spec.given_at(u.at)))
-            .collect();
-        Changes {
+            .map(|u| Ok((u.at, candidate.given_at(spec, u.at)?)))
+            .collect::<Result<_>>()?;
+        Ok(Changes {
             runtime,
             candidate,
             pending,
-        }
+        })
     }
 
     /// Moves `workload` to the settings and names of each change at or below
     /// input `at` it has not reached yet, in order.
     fn reach(&mut self, workload: &mut Instance, at: u64) -> Result<()> {
         while let Some((from, given)) = self.pending.pop_if(|(from, _)| *from <= at) {
-            let Candidate { hash, bytes } = self.candidate;
+            let Candidate { hash, bytes, .. } = self.candidate;
             let limits = workload.limits();
             let mut next = Instance::new(self.runtime, hash, bytes, limits, &given)?;
             next.set_effects(workload.effects().clone());
@@ -486,12 +533,18 @@ fn explained(error: anyhow::Error, start: &Start) -> anyhow::Error {
 
 /// The module named by `which`: the sha256 of one in the `modules` cache, or
 /// the path of a component file, which changes nothing on Felix.
-pub(crate) async fn candidate<L: Log>(log: &L, which: &str) -> Result<Candidate> {
+pub(crate) async fn candidate<L: Log>(log: &L, id: &str, which: Option<&str>) -> Result<Candidate> {
+    let own = match which {
+        Some(_) => None,
+        None => Some(at::open(log, id).await?.module_at(u64::MAX).to_owned()),
+    };
+    let which = which.or(own.as_deref()).unwrap_or_default();
     if is_hash(which) {
         let bytes = at::module_bytes(log, which).await?;
         return Ok(Candidate {
             hash: which.to_owned(),
             bytes,
+            set: GuestSettings::default(),
         });
     }
     read_file(which)
@@ -512,6 +565,7 @@ pub(crate) fn read_file(path: &str) -> Result<Candidate> {
     Ok(Candidate {
         hash: module::hash(&bytes),
         bytes,
+        set: GuestSettings::default(),
     })
 }
 

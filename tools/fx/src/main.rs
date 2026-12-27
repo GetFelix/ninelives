@@ -467,6 +467,8 @@ fn run(command: Command) -> ExitCode {
         }
         Command::WhatIf {
             module,
+            set,
+            output,
             path,
             from,
             to,
@@ -492,13 +494,12 @@ fn run(command: Command) -> ExitCode {
                 Err(error) => return fail(&error.to_string()),
             };
             // A file is read before connecting, so a wrong path costs nothing.
-            let file = if whatif::is_hash(&module) {
-                None
-            } else {
-                match whatif::read_file(&module) {
+            let file = match module.as_deref().filter(|given| !whatif::is_hash(given)) {
+                None => None,
+                Some(path) => match whatif::read_file(path) {
                     Ok(file) => Some(file),
                     Err(error) => return fail(&format!("{error:#}")),
-                }
+                },
             };
             if let Err(error) = conn::check_files(&conn) {
                 return fail(&error);
@@ -517,7 +518,7 @@ fn run(command: Command) -> ExitCode {
                 };
                 let candidate = match file {
                     Some(file) => file,
-                    None => match whatif::candidate(&felix, &module).await {
+                    None => match whatif::candidate(&felix, &id, module.as_deref()).await {
                         Ok(candidate) => candidate,
                         Err(error) => return stopped("what-if", &format!("{error:#}"), json),
                     },
@@ -528,14 +529,19 @@ fn run(command: Command) -> ExitCode {
                     max_inputs,
                     calls,
                 };
+                let candidate = whatif::Candidate { set, ..candidate };
                 match whatif::what_if(&felix, &id, candidate, options).await {
-                    Ok(compared) => {
+                    Ok(mut compared) => {
+                        if let Some(output) = &output {
+                            whatif::only(&mut compared, output);
+                        }
+                        let module = module.as_deref().unwrap_or("its own");
                         let text = if json {
-                            let mut j = render::whatif_json(&compared, &module);
+                            let mut j = render::whatif_json(&compared, module);
                             j.push('\n');
                             j
                         } else {
-                            render::whatif_text(&compared, &module)
+                            render::whatif_text(&compared, module)
                         };
                         out(&text, ExitCode::SUCCESS)
                     }

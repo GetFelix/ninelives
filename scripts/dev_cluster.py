@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """A small NineLives cluster on this computer, from the real machine images.
 
-  tools/cluster.sh up [--workers N] [--kit DIR]   start it: form it the first time, power it on after that
-  tools/cluster.sh status                         its machines, and what to do next
-  tools/cluster.sh app                            open mission control on it
-  tools/cluster.sh fx ARG...                      fx, connected to it as its operator
-  tools/cluster.sh readings [STREAM]              write this computer's load to a stream, once a second
-  tools/cluster.sh stop NAME | start NAME         power one machine off or on
-  tools/cluster.sh down                           power everything off; the disks stay
-  tools/cluster.sh reset                          power everything off and delete the cluster
+  tools/cluster.sh up [--kit DIR]         start it: form it the first time, power it on after that
+  tools/cluster.sh status                 its machines, and what to do next
+  tools/cluster.sh app                    open mission control on it
+  tools/cluster.sh fx ARG...              fx, connected to it as its operator
+  tools/cluster.sh readings [STREAM]      write this computer's load to a stream, once a second
+  tools/cluster.sh stop NAME, start NAME  power one machine off or on
+  tools/cluster.sh down                   power everything off; the disks stay
+  tools/cluster.sh reset                  power everything off and delete the cluster
 
 Each machine is a VM (qemu) that boots the image a real machine would: an
-issuer, a core machine, a storage machine and two workers. They have a network
-of their own, 10.77.0.0/24, which this computer is on as 10.77.0.1 and nothing
+issuer, three core machines and a storage machine. They have a network of
+their own, 10.77.0.0/24, which this computer is on as 10.77.0.1 and nothing
 else is: dev_switch.py joins the machines and answers DHCP, and dev_vmnet.c is
 this Mac's end of it. On Linux that end is a tap.
 
@@ -63,7 +63,12 @@ NIC_MAC_PREFIX = "52:54:00:4e:4c:"
 ISSUER_NAME = "issuer.dev-cluster.internal"
 CLUSTER = "dev-cluster"
 ISSUER_PORT, PEOPLE_PORT, CLIENT_PORT, API_PORT = 7443, 7444, 5000, 8443
-MEMORY_MIB = {"issuer": 1024, "core": 2048, "storage": 2048, "worker": 1024}
+MEMORY_MIB = {"issuer": 768, "core": 1536, "storage": 1536, "worker": 1024}
+# The namespace whose programs run on this cluster: `system`, on the core
+# machines, since it is the one with admission until 0036 is built. `default`,
+# whose programs every machine runs, has none of its own.
+NAMESPACE = "system"
+CORES = (1, 3, 5)
 # How big each machine's disk may grow. The file is sparse, so a new one takes
 # what the image takes.
 DISK_GIB = {"issuer": 4, "core": 12, "storage": 24, "worker": 12}
@@ -114,12 +119,19 @@ class Machine:
         return f"{NIC_MAC_PREFIX}{self.byte:02x}"
 
 
-def machines(workers: int) -> list[Machine]:
+def machines(cores: int, workers: int) -> list[Machine]:
     """The issuer first, then the rest in the order they join."""
+    if cores not in CORES:
+        raise Stop(f"{cores} core machines: 1, 3 or 5, so that more than half of them can agree")
     if not 0 <= workers <= 8:
         raise Stop(f"{workers} workers: 0 to 8")
-    return [Machine("issuer", "issuer", 2), Machine("core-1", "core", 11), Machine("storage-1", "storage", 21),
-            *(Machine(f"worker-{n}", "worker", 30 + n) for n in range(1, workers + 1))]
+    return [Machine("issuer", "issuer", 2), *(Machine(f"core-{n}", "core", 10 + n) for n in range(1, cores + 1)),
+            Machine("storage-1", "storage", 21), *(Machine(f"worker-{n}", "worker", 30 + n) for n in range(1, workers + 1))]
+
+
+def every_machine() -> list[Machine]:
+    """Each one that a cluster of any size here may have."""
+    return machines(max(CORES), 8)
 
 
 def cluster_env() -> dict[str, str]:
@@ -478,7 +490,11 @@ class Cluster:
 
     @property
     def machines(self) -> list[Machine]:
-        return machines(self.state().get("workers", 2))
+        state = self.state()
+        return machines(state.get("cores", 3), state.get("workers", 0))
+
+    def role(self, role: str) -> list[Machine]:
+        return [m for m in self.machines if m.role == role]
 
     def machine(self, name: str) -> Machine:
         for m in self.machines:
@@ -501,7 +517,7 @@ class Cluster:
 
     def network_up(self) -> None:
         if self.programs.pid("switch") is None:
-            leases = [f"{m.mac}={m.address}" for m in machines(8)]
+            leases = [f"{m.mac}={m.address}" for m in every_machine()]
             command = [sys.executable, str(SCRIPTS / "dev_switch.py"), "--socket", str(self.switch), "--server", HERE,
                        "--prefix", str(PREFIX)]
             if not MAC:
@@ -622,7 +638,7 @@ class Cluster:
                 "FX_ISSUER_ROOT": self.state().get("issuer_root", ""),
                 "FX_OPERATOR_CERT": str(own / "operator-cert.pem"), "FX_OPERATOR_KEY": str(own / "operator-key.pem"),
                 "FX_CONTROL_PLANE": f"{NETWORK}.11:{API_PORT}", "FX_TOKEN_DIR": str(own / "tokens"),
-                "FX_TENANT": CLUSTER, "FX_NAMESPACE": "default", "FX_BROKERS": f"{NETWORK}.21:{CLIENT_PORT}",
+                "FX_TENANT": CLUSTER, "FX_NAMESPACE": NAMESPACE, "FX_BROKERS": f"{NETWORK}.21:{CLIENT_PORT}",
                 "FX_SERVER_NAME": cluster_env()["FELIX_SERVER_NAME"], "FX_CA_FILE": str(own / "cluster.pem"),
                 "FX_TOKEN_FILE": str(own / "tokens" / CLUSTER / "broker.jwt"),
                 "FX_CERT_FILE": str(own / "tokens" / CLUSTER / "operator.pem"),
@@ -646,8 +662,8 @@ class Cluster:
 
     def form(self) -> None:
         ms = self.machines
-        issuer, core, storage = ms[:3]
-        minutes = "a few minutes" if self.slow == 1 else "half an hour or more, since this computer can't run VMs by itself"
+        issuer, cores, workers = ms[0], self.role("core"), self.role("worker")
+        minutes = "some minutes" if self.slow == 1 else "half an hour or more, since this computer can't run VMs by itself"
         say(f"Forming a cluster of {len(ms)} machines. It takes {minutes}.")
         for m in ms:
             copy_image(self.kit.path("issuer" if m is issuer else "image"), self.disk(m), DISK_GIB[m.role])
@@ -671,50 +687,71 @@ class Cluster:
         self.wait_for(issuer, "the issuer wasn't serving", 180,
                       lambda r: all(last_exit(r, s) == 0 and is_running(r, f"{s}-serve") for s in ("nl-issuer", "nl-people")))
 
-        say("2/6 the core machine joins, approved with the fingerprint on its console")
-        config = self.root / "join-core-1"
-        config.unlink(missing_ok=True)
-        said = self.ceremony("make-token", "--role", "core", "--node", core.name, "--address", core.address,
-                             "--out", str(config))
-        made = MADE_TOKEN.search(said)
-        if not made:
-            raise Stop(f"nl-test-ceremony make-token said {said!r}")
-        self.operator_files(config.read_bytes())
-        self.ceremony("form", "--node", core.name)
-        self.give(core, config)
-        self.boot(core)
-        shown = self.wait_for(core, "its join showed no fingerprint", 300, fingerprint)
-        self.ceremony("approve", "--token", made[2], "--fingerprint", shown)
-        self.joined(core)
-        self.wait_for(core, "it didn't form the cluster", 600, lambda r: last_exit(r, "form") == 0)
-
-        say("3/6 the storage machine joins")
-        self.admit(storage)
-        # A record needs the storage machine's broker, which registers once its
-        # helper has its tokens: soon, but not at once.
-        say("4/6 felixd's namespace, caches and admission are made")
-        ready = [None]
-
-        def made_ready():
-            try:
-                self.fx("cluster", "init", "--felixd", str(self.kit.path("felixd")), "--admission",
-                        str(self.kit.path("admission")), "--replication-factor", "1", "--yes", timeout=600)
-                return True
-            except (Stop, subprocess.TimeoutExpired) as e:
-                ready[0] = str(e)
-                return False
-
-        if not within(900 * self.slow, made_ready, 10):
-            raise Stop(f"the cluster isn't ready for programs: {ready[0]}")
-        self.library()
-        say("5/6 the workers join")
-        for m in ms[3:]:
-            self.admit(m, wait=False)
-        for m in ms[3:]:
+        say("2/6 the core machines join, each approved with the fingerprint on its console")
+        tokens = {}
+        for m in cores:
+            config = self.join_config(m)
+            said = self.ceremony("make-token", "--role", "core", "--node", m.name, "--address", m.address,
+                                 "--out", str(config))
+            made = MADE_TOKEN.search(said)
+            if not made:
+                raise Stop(f"nl-test-ceremony make-token said {said!r}")
+            tokens[m.name] = made[2]
+            if m is cores[0]:
+                self.operator_files(config.read_bytes())
+            self.give(m, config)
+        self.ceremony("form", *(x for m in cores for x in ("--node", m.name)))
+        for m in cores:
+            self.boot(m)
+        for m in cores:
+            shown = self.wait_for(m, "its join showed no fingerprint", 300, fingerprint)
+            self.ceremony("approve", "--token", tokens[m.name], "--fingerprint", shown)
+            say(f"    {m.name} approved: {shown[:4]} {shown[4:8]} ...")
+        for m in cores:
             self.joined(m)
-        say("6/6 the machines report in")
-        self.nodes_up(ms)
+        for m in cores:
+            self.wait_for(m, "it didn't form the cluster", 600, lambda r: last_exit(r, "form") == 0)
+
+        say("3/6 the storage machine joins" + (", and the workers" if workers else ""))
+        self.admit(self.role("storage")[0])
+        for m in workers:
+            self.admit(m, wait=False)
+        for m in workers:
+            self.joined(m)
+        # What follows needs the storage machine's broker, which registers once
+        # its helper has its tokens: soon, but not at once.
+        say("4/6 the cluster gets its caches, its rights and its admission")
+        self.until(900, "the cluster didn't take its programs' settings", lambda: self.fx(
+            "cluster", "init", "--namespace", NAMESPACE, "--felixd", str(self.kit.path("felixd")), "--admission",
+            str(self.kit.path("admission")), "--replication-factor", "1", "--yes", timeout=600), 10)
+        say("5/6 the workload library's modules go in")
+        self.library()
+        # A core machine's felixd gets what `init` gave its role with the next
+        # token its helper fetches, which can take some minutes.
+        say("6/6 admission starts, which can take some minutes")
+        self.admitting()
         self.save(formed=True)
+
+    def until(self, seconds: float, what: str, ask, every: float):
+        """What `ask` came to, once it raises nothing and isn't false."""
+        last = [""]
+
+        def tried():
+            try:
+                return ask()
+            except (Stop, subprocess.TimeoutExpired) as e:
+                last[0] = str(e)
+                return None
+
+        got = within(seconds * self.slow, tried, every)
+        if not got:
+            raise Stop(f"{what} in {seconds * self.slow:.0f} s" + (f": {last[0]}" if last[0] else ""))
+        return got
+
+    def admitting(self) -> None:
+        """Until admission runs: the cluster starts nothing before."""
+        self.until(1200, "admission didn't start",
+                   lambda: any(re.search(r"holds [1-9]", said) for said in self.nodes().values()), 5)
 
     def library(self) -> None:
         """The modules of the workload library into the cluster, so that its
@@ -723,10 +760,8 @@ class Cluster:
         self.token("controlplane")
         self.token("broker")
         for module in self.kit.library():
-            put = within(60 * self.slow, lambda m=module: self.felixctl(
-                "cache", "put", "modules", sha256(m), "--file", str(m)).returncode == 0, 5)
-            if not put:
-                raise Stop(f"{module.name} didn't go into the cluster's modules")
+            self.until(120, f"{module.name} didn't go into the cluster's modules", lambda m=module: self.felixctl(
+                "cache", "put", "modules", sha256(m), "--file", str(m)) or True, 5)
 
     def operator_files(self, config: bytes) -> None:
         """The operator's certificate and key for fx, the issuer's root by its
@@ -743,6 +778,12 @@ class Cluster:
                 f.write(text)
         self.save(issuer_root=framed(config, JOIN_MAGIC)[ISSUER_ROOT][0].hex())
 
+    def join_config(self, m: Machine) -> pathlib.Path:
+        """Where its token's file goes, new: the tools write no file twice."""
+        config = self.root / f"join-{m.name}"
+        config.unlink(missing_ok=True)
+        return config
+
     def give(self, m: Machine, config: pathlib.Path) -> None:
         """A machine's join config onto its disk, and off this one: the token
         in it is good once."""
@@ -750,8 +791,7 @@ class Cluster:
         config.unlink()
 
     def admit(self, m: Machine, wait: bool = True) -> None:
-        config = self.root / f"join-{m.name}"
-        config.unlink(missing_ok=True)
+        config = self.join_config(m)
         address = ["--address", m.address] if m.role == "storage" else []
         self.fx("issuer", "make-token", m.role, m.name, *address, "--out", str(config), "--yes",
                 env={"FX_TOKEN_FILE": str(self.token("controlplane"))})
@@ -771,45 +811,29 @@ class Cluster:
         say(f"    {m.name} joined")
 
     def nodes(self) -> dict[str, str]:
-        """What felixd says of each machine, by `fx ls /node`."""
+        """What the felixd of each core machine says, by `fx ls /node`."""
         self.token("broker")
         return listed(self.fx("ls", "/node", timeout=30))
 
-    def nodes_up(self, ms: list[Machine]) -> None:
-        want, last = {m.name for m in ms if m.role in ("worker", "storage")}, [""]
-
-        def up():
-            try:
-                here = self.nodes()
-                last[0] = ", ".join(sorted(want - set(here))) or ""
-                return want <= set(here)
-            except (Stop, subprocess.TimeoutExpired) as e:
-                last[0] = str(e)
-                return False
-
-        if not within(600 * self.slow, up, 5):
-            raise Stop(f"not every machine reported in: {last[0]}")
-
     # the commands
 
-    def up(self, workers: int | None, kit: pathlib.Path | None) -> None:
+    def up(self, cores: int, workers: int, kit: pathlib.Path | None) -> None:
         self.folders()
         find_qemu()
         state = self.state()
         if state.get("formed"):
-            if workers not in (None, state["workers"]):
-                raise Stop(f"this cluster has {state['workers']} workers. `tools/cluster.sh reset` first to make another")
             self.network_up()
             for m in self.machines:
                 self.boot(m)
             say("The machines are booting.")
-            self.nodes_up(self.machines)
+            self.admitting()
         else:
             if state:
                 say("The last start didn't finish, so the cluster is made again.")
                 self.clear()
             self.take_kit(kit)
-            self.save(workers=2 if workers is None else workers)
+            machines(cores, workers)
+            self.save(cores=cores, workers=workers)
             self.network_up()
             self.form()
         self.programs.start("keeper", [sys.executable, str(SCRIPTS / "dev_cluster.py"), "keep"]) \
@@ -869,15 +893,18 @@ class Cluster:
         ms = self.machines
         seen: dict[str, str] = {}
         why = ""
-        if state.get("formed") and self.on(ms[2]) and self.programs.pid("switch"):
+        if state.get("formed") and self.on(self.role("storage")[0]) and self.programs.pid("switch"):
             try:
                 seen = self.nodes()
             except (Stop, subprocess.TimeoutExpired) as e:
                 why = str(e)
-        say(f"{'machine':<11}{'address':<14}{'power':<7}felixd")
+        does = {"issuer": "signs the cluster's certificates", "storage": "keeps the log", "worker": "no programs yet"}
+        say(f"{'machine':<11}{'address':<14}{'power':<7}what it does")
         for m in ms:
-            felixd = "" if m.role == "issuer" else seen.get(m.name, "not reporting" if self.on(m) else "")
-            say(f"{m.name:<11}{m.address:<14}{'on' if self.on(m) else 'off':<7}{felixd}".rstrip())
+            runs = seen.get(m.name)
+            programs = re.search(r"holds (\d+)", runs or "")
+            what = does.get(m.role) or (f"runs programs: {programs[1]} now" if programs else "runs programs")
+            say(f"{m.name:<11}{m.address:<14}{'on' if self.on(m) else 'off':<7}{what if self.on(m) else ''}".rstrip())
         if why:
             say(f"\nThe storage machine didn't answer: {why}")
         slept = self.root / "slept"
@@ -900,10 +927,10 @@ class Cluster:
         # is asked first whether it may use the local network.
         self.programs.end("app")
         self.programs.start("app", [str(program)], env=self.fx_env())
-        say("Mission control is open, with this cluster's settings filled in. Press Connect.")
+        say("Mission control is open on this cluster.")
 
     def ready(self) -> None:
-        if not self.state().get("formed") or not self.on(self.machines[2]):
+        if not self.state().get("formed") or not self.on(self.role("storage")[0]):
             raise Stop("the cluster isn't running: `tools/cluster.sh up`")
 
     def fx_command(self, argv: list[str]) -> int:
@@ -918,7 +945,7 @@ class Cluster:
         env = cluster_env()
         return {"PATH": "/usr/bin:/bin", "HOME": str(own), "NO_COLOR": "1",
                 "FELIX_BROKERS": f"{NETWORK}.21:{CLIENT_PORT}", "FELIX_SERVER_NAME": env["FELIX_SERVER_NAME"],
-                "FELIX_AUTH_TENANT": CLUSTER, "FELIX_NAMESPACE": "default",
+                "FELIX_AUTH_TENANT": CLUSTER, "FELIX_NAMESPACE": NAMESPACE,
                 "FELIX_AUTH_TOKEN_FILE": str(own / "tokens" / CLUSTER / "broker.jwt"),
                 "FELIX_CA_FILE": str(own / "cluster.pem"),
                 "FELIX_CLIENT_CERT_FILE": client["CERT"], "FELIX_CLIENT_KEY_FILE": client["KEY"],
@@ -927,9 +954,12 @@ class Cluster:
                 "FELIX_CONTROLPLANE_CA": str(own / "cluster.pem"),
                 "FELIX_CONTROLPLANE_CLIENT_CERT": client["CERT"], "FELIX_CONTROLPLANE_CLIENT_KEY": client["KEY"]}
 
-    def felixctl(self, *argv: str, given: str | None = None) -> subprocess.CompletedProcess:
-        return subprocess.run([str(self.kit.path("felixctl")), *argv], env=self.felixctl_env(), input=given or "",
-                              capture_output=True, text=True, timeout=60 * self.slow)
+    def felixctl(self, *argv: str) -> str:
+        done = subprocess.run([str(self.kit.path("felixctl")), *argv], env=self.felixctl_env(),
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60 * self.slow)
+        if done.returncode != 0:
+            raise Stop(f"felixctl {' '.join(argv[:2])}: {(done.stderr or done.stdout).strip()[-300:]}")
+        return done.stdout
 
     def readings(self, stream: str, seconds: float | None = None) -> None:
         """This computer's load, as a share of its processors in percent, to a
@@ -937,17 +967,23 @@ class Cluster:
         self.ready()
         self.token("controlplane")
         self.token("broker")
-        made = self.felixctl("stream", "create", stream, "--replication", "1")
-        if made.returncode != 0 and "exists" not in f"{made.stdout}{made.stderr}":
-            raise Stop(f"felixctl stream create {stream}: {(made.stderr or made.stdout).strip()[-400:]}")
+        try:
+            self.felixctl("stream", "create", stream, "--replication", "1")
+        except Stop as e:
+            if "exists" not in str(e):
+                raise
         say(f"Writing this computer's load to /stream/{stream}, once a second. Ctrl-C stops it.")
         started, renewed = time.monotonic(), time.monotonic()
         with contextlib.suppress(KeyboardInterrupt):
             while seconds is None or time.monotonic() - started < seconds:
                 load = round(100 * os.getloadavg()[0] / (os.cpu_count() or 1), 1)
-                sent = self.felixctl("pub", stream, json.dumps({"value": load}))
-                say(f"  {time.strftime('%H:%M:%S')}  load {load}%"
-                    + ("" if sent.returncode == 0 else f"  not written: {sent.stderr.strip()[-200:]}"))
+                try:
+                    self.felixctl("pub", stream, json.dumps({"value": load}))
+                    wrote = ""
+                except Stop as e:
+                    # A stream made a moment ago has no broker yet.
+                    wrote = f"  not written: {str(e).rpartition(': ')[2]}"
+                say(f"  {time.strftime('%H:%M:%S')}  load {load}%{wrote}")
                 if time.monotonic() - renewed > TOKEN_EVERY:
                     self.token("broker")
                     renewed = time.monotonic()
@@ -959,11 +995,10 @@ class Cluster:
             return
         for name in ("keeper", "app"):
             self.programs.end(name)
-        ms = self.machines
         # Workers first and storage last, so that each still has where to write
         # what it says as it goes.
-        for group in ([m for m in ms if m.role == "worker"], ms[1:2], ms[2:3], ms[:1]):
-            self.power_off(group)
+        for role in ("worker", "core", "storage", "issuer"):
+            self.power_off(self.role(role))
         self.programs.end("switch")
         self.programs.end("link")
         (self.root / "slept").unlink(missing_ok=True)
@@ -971,7 +1006,7 @@ class Cluster:
 
     def clear(self) -> None:
         """Everything of the cluster but the kit."""
-        for m in machines(8):
+        for m in every_machine():
             self.programs.end(m.name, wait=3)
         for name in ("keeper", "app", "switch", "link"):
             self.programs.end(name)
@@ -1005,7 +1040,8 @@ def main(argv: list[str] | None = None) -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="command", required=True, metavar="COMMAND")
     up = sub.add_parser("up")
-    up.add_argument("--workers", type=int, help="2 unless given")
+    up.add_argument("--cores", type=int, default=3, help="for a new cluster: 1, 3 unless given, or 5 core machines")
+    up.add_argument("--workers", type=int, default=0, help="for a new cluster: 0 unless given, to 8")
     up.add_argument("--kit", type=pathlib.Path, help="a folder with the images and tools, instead of CI's newest")
     for name in ("status", "app", "down", "reset", "keep"):
         sub.add_parser(name)
@@ -1019,7 +1055,7 @@ def main(argv: list[str] | None = None) -> int:
     cluster = Cluster(pathlib.Path(os.environ.get("NINELIVES_DEV") or pathlib.Path.home() / ".ninelives-dev"))
     try:
         if args.command == "up":
-            cluster.up(args.workers, args.kit)
+            cluster.up(args.cores, args.workers, args.kit)
         elif args.command == "stop":
             m = cluster.machine(args.machine)
             cluster.power_off([m])

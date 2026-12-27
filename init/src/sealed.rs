@@ -163,6 +163,19 @@ impl std::fmt::Debug for Target {
     }
 }
 
+/// Which of the checksums' tables.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Load {
+    /// The first boot's, over [`FORMAT_SECTORS`], which formats the partition
+    /// behind.
+    Format,
+    /// The first boot's whole length, which makes the checksums of what was
+    /// there.
+    First(u64),
+    /// Any later boot's whole length.
+    Again(u64),
+}
+
 /// The checksums' table: the volumes partition's data where it is, with its
 /// checksums on the sums partition (`meta_device`), keyed by `hmac`, in
 /// bitmap mode (B), with 4 KiB blocks. No discards: a discarded block's
@@ -178,19 +191,18 @@ impl std::fmt::Debug for Target {
 /// The journal's room holds the bitmap: [`JOURNAL_SECTORS`], since the
 /// default of up to 64 MiB doesn't fit the 1% of a small disk.
 ///
-/// Every table but the one that formats says `recalculate`: the checksums of
-/// what was already there are made in the background, once. The superblock
-/// keeps how far that got, so on later boots it asks for nothing.
-pub(crate) fn integrity(
-    data: (u32, u32),
-    meta: (u32, u32),
-    length: Option<u64>,
-    hmac: &[u8],
-) -> Target {
+/// Only the first boot's whole table says `recalculate`: the checksums of
+/// what was already there are made in the background, once. The kernel
+/// starts that over from the first block whenever a table says it and the
+/// superblock says it is done, which would take every block on the disk as
+/// it is, a changed one too: later boots never say it. The superblock keeps
+/// how far a first boot's got, and the kernel goes on with it from there.
+pub(crate) fn integrity(data: (u32, u32), meta: (u32, u32), load: Load, hmac: &[u8]) -> Target {
     let key = hex(hmac);
-    let (count, recalculate) = match length {
-        Some(_) => (7, " recalculate"),
-        None => (6, ""),
+    let (count, recalculate, length) = match load {
+        Load::Format => (6, "", FORMAT_SECTORS),
+        Load::First(length) => (7, " recalculate", length),
+        Load::Again(length) => (6, "", length),
     };
     let params = format!(
         "{}:{} 0 {TAG} B {count} meta_device:{}:{} block_size:4096 \
@@ -198,7 +210,6 @@ pub(crate) fn integrity(
          journal_mac:hmac(sha256):{key} fix_hmac{recalculate}",
         data.0, data.1, meta.0, meta.1,
     );
-    let length = length.unwrap_or(FORMAT_SECTORS);
     Target {
         kind: "integrity",
         length,

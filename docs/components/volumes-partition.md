@@ -143,9 +143,11 @@ tables once they are open, and no message prints it.
 **The first boot** clears the superblock's room on the partition behind, loads the
 checksums' table over 8 sectors, which formats it, reads from its status how many sectors it
 offers, suspends it, loads that whole length, then the encryption over it, and writes the
-template into the encrypted device as above. `recalculate` makes the checksums of what was
-there in the background, once; everything PID 1 writes goes through them. A later boot takes
-the length from the superblock.
+template into the encrypted device as above. `recalculate`, in that whole table alone, makes the
+checksums of what was there in the background, once; everything PID 1 writes goes through
+them. A later boot takes the length from the superblock and never says `recalculate`: the
+kernel would start over from the first block and take every block as the disk holds it, a
+changed one too. One that a first boot left unfinished goes on from where the superblock says.
 
 **After a power cut** the kernel makes the checksums again of the areas the bitmap marks. It
 opens a disk whose keyed checksums are still being made only when the superblock, which says

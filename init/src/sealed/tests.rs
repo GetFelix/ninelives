@@ -56,7 +56,7 @@ fn the_superblock_gives_whole_blocks() {
 #[test]
 fn the_tables_say_what_0037_chose() {
     let k = keys();
-    let i = integrity((259, 3), (259, 4), Some(1_000_000), &k.hmac);
+    let i = integrity((259, 3), (259, 4), Load::First(1_000_000), &k.hmac);
     assert_eq!((i.kind, i.length), ("integrity", 1_000_000));
     let words: Vec<&str> = i.params.split(' ').collect();
     assert_eq!(words[..5], ["259:3", "0", "32", "B", "7"]);
@@ -76,12 +76,19 @@ fn the_tables_say_what_0037_chose() {
     // still making, which is every first boot and any second power cut.
     assert!(words[9].starts_with(&format!("journal_mac:hmac(sha256):{key}")));
     assert_eq!(words[10..], ["fix_hmac", "recalculate"]);
-    // The one that formats says the same but for that.
-    let first = integrity((259, 3), (259, 4), None, &k.hmac);
-    assert_eq!(first.length, FORMAT_SECTORS);
-    let words: Vec<&str> = first.params.split(' ').collect();
-    assert_eq!((words[4], words.len()), ("6", 5 + 6));
-    assert_eq!(words[10], "fix_hmac");
+    // The one that formats, and every later boot's, say the same but for
+    // that: on a later boot it would make every checksum again from what the
+    // disk holds, a changed block's too.
+    for (load, length) in [
+        (Load::Format, FORMAT_SECTORS),
+        (Load::Again(1_000_000), 1_000_000),
+    ] {
+        let t = integrity((259, 3), (259, 4), load, &k.hmac);
+        assert_eq!(t.length, length);
+        let words: Vec<&str> = t.params.split(' ').collect();
+        assert_eq!((words[4], words.len()), ("6", 5 + 6));
+        assert_eq!(words[10], "fix_hmac");
+    }
     let c = crypt((253, 0), 1_000_000, &k.xts);
     assert_eq!(c.kind, "crypt");
     assert!(c.params.starts_with("aes-xts-plain64 0102"));

@@ -19,7 +19,7 @@ use crate::machine::Failure;
 pub(crate) mod linux;
 pub(crate) mod table;
 
-use crate::sealed::{self, Keys, Plan, Sums, Target};
+use crate::sealed::{self, Keys, Load, Plan, Sums, Target};
 #[cfg(test)]
 mod tests;
 
@@ -634,15 +634,11 @@ pub(crate) fn open_sealed<O: Mapper>(
     provided: Option<u64>,
 ) -> Result<Opened<O::Part>, i32> {
     let name = sealed::INTEGRITY_NAME;
-    let whole = |p| sealed::integrity(volumes, sums, Some(p), &keys.hmac);
+    let table = |load| sealed::integrity(volumes, sums, load, &keys.hmac);
     let (provided, under) = if let Some(p) = provided {
-        (p, map(ops, name, &whole(p))?)
+        (p, map(ops, name, &table(Load::Again(p)))?)
     } else {
-        map(
-            ops,
-            name,
-            &sealed::integrity(volumes, sums, None, &keys.hmac),
-        )?;
+        map(ops, name, &table(Load::Format))?;
         let answer = call(ops, sealed::dm::TABLE_STATUS, name, 0, None)?;
         let p = sealed::dm::status(&answer)
             .and_then(sealed::provided_by_status)
@@ -654,7 +650,7 @@ pub(crate) fn open_sealed<O: Mapper>(
             sealed::dm::SUSPEND,
             None,
         )?;
-        (p, load(ops, name, &whole(p))?)
+        (p, load(ops, name, &table(Load::First(p)))?)
     };
     let over = map(
         ops,

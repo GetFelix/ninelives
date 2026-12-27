@@ -247,11 +247,18 @@ fn sealing_on_two_loop_disks_keeps_what_was_written_and_refuses_a_change() {
          if dd if=\"$dev\" bs=4096 skip=$((1024 + 3)) count=1 iflag=direct status=none > /dev/null 2>&1; \
            then echo read; else echo refused; fi
          if dd if=\"$dev\" bs=4096 skip=$((1024 + 4)) count=1 iflag=direct status=none > /dev/null; \
-           then echo next; fi",
+           then echo next; fi
+         # What the kernel said of it, for a failure's message.
+         dmesg 2>/dev/null | grep -iE 'device-mapper|integrity|crypt' | tail -40 >&2 || true",
     );
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(out.status.success(), "{out:?}");
-    let lines: Vec<&str> = stdout.lines().collect();
+    let stdout = format!("{stdout}\n-- stderr --\n{stderr}");
+    let lines: Vec<&str> = stdout
+        .lines()
+        .take_while(|l| *l != "-- stderr --")
+        .collect();
     assert!(
         lines[0].starts_with("init probe: sealed /dev/dm-"),
         "{stdout}"

@@ -1,0 +1,996 @@
+#!/usr/bin/env python3
+"""A small NineLives cluster on this computer, from the real machine images.
+
+  tools/cluster.sh up [--workers N] [--kit DIR]   start it: form it the first time, power it on after that
+  tools/cluster.sh status                         its machines, and what to do next
+  tools/cluster.sh app                            open mission control on it
+  tools/cluster.sh fx ARG...                      fx, connected to it as its operator
+  tools/cluster.sh readings [STREAM]              write this computer's load to a stream, once a second
+  tools/cluster.sh stop NAME | start NAME         power one machine off or on
+  tools/cluster.sh down                           power everything off; the disks stay
+  tools/cluster.sh reset                          power everything off and delete the cluster
+
+Each machine is a VM (qemu) that boots the image a real machine would: an
+issuer, a core machine, a storage machine and two workers. They have a network
+of their own, 10.77.0.0/24, which this computer is on as 10.77.0.1 and nothing
+else is: dev_switch.py joins the machines and answers DHCP, and dev_vmnet.c is
+this Mac's end of it. On Linux that end is a tap.
+
+  FOR DEVELOPMENT ONLY. The cluster's root keys are made here by
+  nl-test-ceremony and stay in this computer's files, where a real cluster's
+  are made apart and kept offline. Its address, its keys and its operator's
+  certificate are only good for this cluster, and only this computer reaches
+  it. Nothing in it should matter to you.
+
+`up` does what an operator does for a real cluster (formation.md, issuer.md),
+in the same order: the ceremony's request onto the issuer's disk, its answer
+after the issuer has made its keys, a token for each machine, Form, the core
+machine's join approved with the fingerprint on its console, the machines that
+joined after it, and `fx cluster init`. What each machine prints is in logs/,
+and nothing is planted on any disk but what the operator's tools write there.
+
+The files are in ~/.ninelives-dev, or $NINELIVES_DEV: the kit (the images and
+the tools), the machines' disks, the operator's files and the logs. Standard
+library only, and Python 3.9, which is what macOS has.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import contextlib
+import hashlib
+import json
+import os
+import pathlib
+import platform
+import re
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import dev_switch  # noqa: E402
+
+SCRIPTS = pathlib.Path(__file__).resolve().parent
+MAC = sys.platform == "darwin"
+NETWORK, PREFIX = "10.77.0", 24
+HERE = f"{NETWORK}.1"
+NIC_MAC_PREFIX = "52:54:00:4e:4c:"
+ISSUER_NAME = "issuer.dev-cluster.internal"
+CLUSTER = "dev-cluster"
+ISSUER_PORT, PEOPLE_PORT, CLIENT_PORT, API_PORT = 7443, 7444, 5000, 8443
+MEMORY_MIB = {"issuer": 1024, "core": 2048, "storage": 2048, "worker": 1024}
+# How big each machine's disk may grow. The file is sparse, so a new one takes
+# what the image takes.
+DISK_GIB = {"issuer": 4, "core": 12, "storage": 24, "worker": 12}
+PARTITION = 1 << 20
+CONFIG_PARTITION, PEOPLE_PARTITION = "ninelives-config", "ninelives-people"
+# The disk whose serial says that the RTC is this computer's own clock
+# (init/src/ptp.rs): macOS's hypervisor has no clock for the machine to read.
+VOUCHER_SERIAL = "ninelives-host-clock"
+CPU_TCG = {"aarch64": "max,pauth-impdef=on", "x86_64": "max"}
+# The join's exit for a refusal that no retry changes.
+PERMANENT = 78
+ISSUER_ROOT = 1
+JOIN_MAGIC = b"NLJOIN01"
+ANSWER_MAGIC, ANSWER_CLUSTER_ROOT = b"NLISSA01", 5
+MADE_TOKEN = re.compile(r"^made (core|storage|worker) token ([0-9a-f]{32}) for node (\S+);", re.M)
+MARKER = "FOR DEVELOPMENT ONLY"
+# The longest path a unix socket may have on macOS, with its end.
+SOCKET_PATH_MAX = 103
+QEMU_FIRST = (9, 2)
+TOKEN_EVERY = 240
+SLEPT = 60
+APP_NAME = "NineLives mission control"
+
+
+class Stop(Exception):
+    """What went wrong, said to a person; the run ends there."""
+
+
+def say(text: str = "") -> None:
+    print(text, flush=True)
+
+
+# --- the machines ---------------------------------------------------------------
+
+class Machine:
+    def __init__(self, name: str, role: str, byte: int):
+        self.name, self.role, self.byte = name, role, byte
+
+    @property
+    def address(self) -> str:
+        return f"{NETWORK}.{self.byte}"
+
+    @property
+    def mac(self) -> str:
+        return f"{NIC_MAC_PREFIX}{self.byte:02x}"
+
+
+def machines(workers: int) -> list[Machine]:
+    """The issuer first, then the rest in the order they join."""
+    if not 0 <= workers <= 8:
+        raise Stop(f"{workers} workers: 0 to 8")
+    return [Machine("issuer", "issuer", 2), Machine("core-1", "core", 11), Machine("storage-1", "storage", 21),
+            *(Machine(f"worker-{n}", "worker", 30 + n) for n in range(1, workers + 1))]
+
+
+def cluster_env() -> dict[str, str]:
+    """What the issuer gives every machine (formation.md, "What a core
+    machine is given")."""
+    return {"FELIX_AUTH_TENANT": CLUSTER, "FELIX_CONTROLPLANE_URL": f"https://{NETWORK}.11:{API_PORT}",
+            "FELIX_RAFT_CLUSTER_ID": CLUSTER, "FELIX_SERVER_NAME": f"broker.{ISSUER_NAME}"}
+
+
+# --- the images' disks ------------------------------------------------------------
+
+def partition(disk: pathlib.Path, name: str) -> int:
+    """Where the disk's one 1 MiB partition of that name starts."""
+    with disk.open("rb") as f:
+        f.seek(512)
+        head = f.read(92)
+        if head[:8] != b"EFI PART":
+            raise Stop(f"{disk.name} is not a machine image: it has no partition table")
+        at, count, size = struct.unpack_from("<QII", head, 72)
+        f.seek(at * 512)
+        table = f.read(count * size)
+    found = []
+    for i in range(count):
+        entry = table[i * size:(i + 1) * size]
+        if entry[:16] != bytes(16) and entry[56:128].decode("utf-16-le").rstrip("\0") == name:
+            first, last = struct.unpack_from("<QQ", entry, 32)
+            found.append((first * 512, (last - first + 1) * 512))
+    if len(found) != 1 or found[0][1] != PARTITION:
+        raise Stop(f"{disk.name} has no 1 MiB partition named {name}")
+    return found[0][0]
+
+
+def write_partition(disk: pathlib.Path, name: str, data: bytes) -> None:
+    if len(data) > PARTITION:
+        raise Stop(f"{len(data)} bytes don't fit the partition {name}")
+    with disk.open("r+b") as f:
+        f.seek(partition(disk, name))
+        f.write(data.ljust(PARTITION, b"\0"))
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def copy_image(image: pathlib.Path, disk: pathlib.Path, gib: int) -> None:
+    """A machine's own copy of an image, which shares its blocks where the
+    file system can and has room to grow."""
+    tries = (["cp", "-c"],) if MAC else (["cp", "--reflink=auto", "--sparse=always"],)
+    for command in tries:
+        if subprocess.run([*command, str(image), str(disk)], capture_output=True).returncode == 0:
+            break
+    else:
+        shutil.copyfile(image, disk)
+    os.chmod(disk, 0o600)
+    os.truncate(disk, max(gib << 30, disk.stat().st_size))
+
+
+def framed(data: bytes, magic: bytes) -> dict[int, list[bytes]]:
+    """The records, by tag, of a join config or a provisioning answer: the
+    magic, version 1, the body's length, the body and its SHA-256."""
+    length = int.from_bytes(data[12:16], "big")
+    if (data[:8] != magic or data[8:12] != b"\0\x01\0\0" or not 0 < length <= len(data) - 48
+            or hashlib.sha256(data[:16 + length]).digest() != data[16 + length:48 + length]):
+        raise Stop(f"not a whole {magic.decode()} partition")
+    body, out = data[16:16 + length], {}
+    while body:
+        tag, size = struct.unpack("!HH", body[:4])
+        out.setdefault(tag, []).append(body[4:4 + size])
+        body = body[4 + size:]
+    return out
+
+
+def pem(der: bytes, label: str) -> str:
+    text = base64.b64encode(der).decode()
+    return "".join([f"-----BEGIN {label}-----\n", *(text[i:i + 64] + "\n" for i in range(0, len(text), 64)),
+                    f"-----END {label}-----\n"])
+
+
+# --- what a console says ------------------------------------------------------------
+
+def records(text: str) -> list[dict]:
+    """Every record of the init on a console, in order. A line that lost
+    characters on the serial line isn't one."""
+    out = []
+    for line in text.splitlines():
+        at = line.find("ninelives-init {")
+        if at < 0:
+            continue
+        with contextlib.suppress(ValueError):
+            record = json.loads(line[at + len("ninelives-init "):])
+            if isinstance(record, dict):
+                out.append(record)
+    return out
+
+
+def last_exit(recs: list[dict], service: str) -> int | None:
+    codes = [r.get("code") for r in recs if r.get("service") == service and r.get("state") == "exited"]
+    return codes[-1] if codes else None
+
+
+def is_running(recs: list[dict], service: str) -> bool:
+    states = [r["state"] for r in recs if r.get("service") == service and "state" in r]
+    return bool(states) and states[-1] == "running"
+
+
+def block(recs: list[dict], service: str) -> str | None:
+    """The newest whole provisioning block of a service: numbered lines
+    from 1, the last the fingerprint."""
+    whole, current = None, []
+    for r in recs:
+        if r.get("service") != service or r.get("step") != "provisioning" or not isinstance(r.get("block"), str):
+            continue
+        if r.get("line") == 1:
+            current = []
+        if r.get("line") != len(current) + 1:
+            current = []
+            continue
+        current.append(r["block"])
+        if r["block"].startswith("fingerprint "):
+            whole, current = "".join(line + "\n" for line in current), []
+    return whole
+
+
+def fingerprint(recs: list[dict]) -> str | None:
+    """The newest fingerprint a held core join shows, as Approve takes it."""
+    shown = [r["fingerprint"].replace(" ", "") for r in recs if r.get("service") == "join"
+             and r.get("step") == "approval" and isinstance(r.get("fingerprint"), str)]
+    return shown[-1] if shown and re.fullmatch(r"[0-9a-f]{32}", shown[-1]) else None
+
+
+# --- the kit ------------------------------------------------------------------------
+
+class Kit:
+    """The images and tools the cluster is made of."""
+
+    FILES = {"image": "images/ninelives.raw", "issuer": "images/issuer.raw", "fx": "bin/fx",
+             "ceremony": "bin/nl-test-ceremony", "felixd": "bin/felixd", "felixctl": "bin/felixctl",
+             "admission": "wasm/admission.wasm", "threshold": "wasm/threshold.wasm"}
+
+    def __init__(self, root: pathlib.Path):
+        self.root = root
+
+    def path(self, name: str) -> pathlib.Path:
+        return self.root / self.FILES[name]
+
+    def missing(self) -> list[str]:
+        return [f for name, f in self.FILES.items() if not (self.root / f).is_file()]
+
+    def check(self) -> None:
+        """Each file against the kit's SHA256SUMS."""
+        listed = {}
+        for line in (self.root / "SHA256SUMS").read_text().splitlines():
+            digest, _, name = line.partition("  ")
+            listed[name] = digest
+        for f in self.FILES.values():
+            digest = hashlib.sha256()
+            with (self.root / f).open("rb") as opened:
+                while chunk := opened.read(1 << 22):
+                    digest.update(chunk)
+            if listed.get(f) != digest.hexdigest():
+                raise Stop(f"{f} in {self.root} is not the file its SHA256SUMS lists")
+
+    def app(self) -> pathlib.Path | None:
+        """Mission control's program: the kit's, or one that is installed."""
+        for folder in (self.root, pathlib.Path("/Applications"), pathlib.Path.home() / "Applications"):
+            for program in sorted(folder.glob("*.app/Contents/MacOS/*")):
+                if "ission" in program.parts[-4] and "ontrol" in program.parts[-4]:
+                    return program
+        found = shutil.which("mission-control")
+        return pathlib.Path(found) if found else None
+
+
+# --- qemu -----------------------------------------------------------------------------
+
+def arch() -> str:
+    return {"arm64": "aarch64", "aarch64": "aarch64", "x86_64": "x86_64", "AMD64": "x86_64"}[platform.machine()]
+
+
+def accelerator() -> str:
+    """hvf on a Mac that has it, KVM on Linux, and otherwise qemu's own
+    emulation, which is many times slower."""
+    if MAC:
+        said = subprocess.run(["sysctl", "-n", "kern.hv_support"], capture_output=True, text=True).stdout.strip()
+        return "hvf" if said == "1" else "tcg"
+    return "kvm" if os.access("/dev/kvm", os.R_OK | os.W_OK) else "tcg"
+
+
+def find_qemu() -> tuple[str, pathlib.Path, pathlib.Path]:
+    """qemu, its UEFI firmware and the template of its variables."""
+    qemu = shutil.which(f"qemu-system-{arch()}")
+    if qemu is None:
+        raise Stop("qemu isn't installed. On a Mac: brew install qemu")
+    said = subprocess.run([qemu, "--version"], capture_output=True, text=True).stdout
+    version = re.search(r"version (\d+)\.(\d+)", said)
+    if not version or (int(version[1]), int(version[2])) < QEMU_FIRST:
+        raise Stop(f"qemu {'.'.join(map(str, QEMU_FIRST))} or later is needed, and this is {said.splitlines()[0]}")
+    share = pathlib.Path(qemu).resolve().parent.parent / "share" / "qemu"
+    pairs = {"aarch64": [(share / "edk2-aarch64-code.fd", share / "edk2-arm-vars.fd"),
+                         (pathlib.Path("/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd"), pathlib.Path("/usr/share/AAVMF/AAVMF_VARS.fd"))],
+             "x86_64": [(share / "edk2-x86_64-code.fd", share / "edk2-i386-vars.fd"),
+                        (pathlib.Path("/usr/share/OVMF/OVMF_CODE_4M.fd"), pathlib.Path("/usr/share/OVMF/OVMF_VARS_4M.fd"))]}
+    for code, variables in pairs[arch()]:
+        if code.is_file() and variables.is_file():
+            return qemu, code, variables
+    raise Stop(f"qemu's UEFI firmware isn't beside it, in {share}")
+
+
+def qemu_command(qemu: str, accel: str, m: Machine, disk: pathlib.Path, code: pathlib.Path, variables: pathlib.Path,
+                 voucher: pathlib.Path, switch: pathlib.Path, qmp: pathlib.Path, console: pathlib.Path) -> list[str]:
+    """One machine. The guest's disk is written through to this computer's
+    (cache=writeback with the guest's flushes honoured, qemu's default)."""
+    board = "virt" if arch() == "aarch64" else "q35"
+    return [qemu, "-name", f"ninelives-{m.name}", "-machine", f"{board},accel={accel}",
+            "-cpu", CPU_TCG[arch()] if accel == "tcg" else "host", "-smp", "2", "-m", str(MEMORY_MIB[m.role]),
+            "-nodefaults", "-display", "none", "-monitor", "none", "-no-reboot",
+            "-qmp", f"unix:{qmp},server=on,wait=off", "-serial", f"file:{console}",
+            "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={code}",
+            "-drive", f"if=pflash,format=raw,unit=1,file={variables}",
+            "-drive", f"file={disk},if=none,id=disk0,format=raw", "-device", "virtio-blk-pci,drive=disk0",
+            "-drive", f"file={voucher},if=none,id=voucher0,format=raw,readonly=on",
+            "-device", f"virtio-blk-pci,drive=voucher0,serial={VOUCHER_SERIAL}",
+            "-device", "virtio-rng-pci",
+            "-netdev", f"stream,id=net0,server=off,addr.type=unix,addr.path={switch},reconnect-ms=1000",
+            "-device", f"virtio-net-pci,netdev=net0,mac={m.mac},romfile="]
+
+
+def qmp_run(path: pathlib.Path, command: str) -> None:
+    """One command to a qemu through its control socket."""
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(10)
+        s.connect(str(path))
+        with s.makefile("rw", encoding="utf-8") as f:
+            f.readline()  # the greeting
+            for name in ("qmp_capabilities", command):
+                f.write(json.dumps({"execute": name}) + "\n")
+                f.flush()
+                while "event" in (answer := json.loads(f.readline() or '{"error": "qemu hung up"}')):
+                    pass
+                if "error" in answer:
+                    raise OSError(f"qemu refused {name}: {answer['error']}")
+
+
+# --- programs that go on after this one -------------------------------------------------
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+class Programs:
+    """What `up` leaves running, each known by the pid file it left."""
+
+    def __init__(self, folder: pathlib.Path, logs: pathlib.Path):
+        self.folder, self.logs = folder, logs
+
+    def pid(self, name: str) -> int | None:
+        """The program's pid, if it is still that program: a pid file can
+        outlive a restart of this computer, and its pid be another's."""
+        try:
+            pid, started = (self.folder / f"{name}.pid").read_text().split("\n", 1)
+        except (OSError, ValueError):
+            return None
+        return int(pid) if alive(int(pid)) and self.started(int(pid)) == started.strip() else None
+
+    @staticmethod
+    def started(pid: int) -> str:
+        return subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True,
+                              env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}).stdout.strip()
+
+    def start(self, name: str, command: list[str], env: dict[str, str] | None = None) -> int:
+        with (self.logs / f"{name}.log").open("ab") as log:
+            program = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                                       start_new_session=True, env=env)
+        (self.folder / f"{name}.pid").write_text(f"{program.pid}\n{self.started(program.pid)}\n")
+        return program.pid
+
+    def end(self, name: str, wait: float = 10) -> None:
+        pid = self.pid(name)
+        if pid is not None:
+            for sig in (signal.SIGTERM, signal.SIGKILL):
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.kill(pid, sig)
+                if within(wait, lambda: reaped(pid), every=0.1):
+                    break
+        (self.folder / f"{name}.pid").unlink(missing_ok=True)
+
+    def last_words(self, name: str) -> str:
+        with contextlib.suppress(OSError):
+            lines = (self.logs / f"{name}.log").read_text(errors="replace").strip().splitlines()
+            return "\n".join(lines[-5:])
+        return ""
+
+
+def reaped(pid: int) -> bool:
+    """Whether a program is gone; one that this run started is collected."""
+    with contextlib.suppress(ChildProcessError, OSError):
+        os.waitpid(pid, os.WNOHANG)
+    return not alive(pid)
+
+
+def within(seconds: float, ask, every: float = 1.0):
+    """What `ask` came to, once it isn't None or false, or its last answer."""
+    end = time.monotonic() + seconds
+    while not (got := ask()) and time.monotonic() < end:
+        time.sleep(every)
+    return got
+
+
+# --- the cluster ------------------------------------------------------------------------
+
+class Cluster:
+    def __init__(self, root: pathlib.Path):
+        self.root = root
+        self.disks, self.logs, self.run = root / "disks", root / "logs", root / "run"
+        self.operator, self.ceremony_dir = root / "operator", root / "ceremony"
+        self.state_file = root / "cluster.json"
+        self.kit = Kit(root / "kit")
+        self.programs = Programs(self.run, self.logs)
+        self.switch = self.run / "switch.sock"
+        self.accel = accelerator()
+        # How much longer everything takes without the processor's help.
+        self.slow = 6 if self.accel == "tcg" else 1
+
+    # state
+
+    def state(self) -> dict:
+        try:
+            return json.loads(self.state_file.read_text())
+        except (OSError, ValueError):
+            return {}
+
+    def save(self, **changes) -> None:
+        state = {"note": MARKER, **self.state(), **changes}
+        fresh = self.state_file.with_suffix(".new")
+        fresh.write_text(json.dumps(state, indent=1) + "\n")
+        fresh.replace(self.state_file)
+
+    @property
+    def machines(self) -> list[Machine]:
+        return machines(self.state().get("workers", 2))
+
+    def machine(self, name: str) -> Machine:
+        for m in self.machines:
+            if m.name == name:
+                return m
+        raise Stop(f"there is no machine {name}: {', '.join(m.name for m in self.machines)}")
+
+    def folders(self) -> None:
+        self.root.mkdir(parents=True, exist_ok=True)
+        os.chmod(self.root, 0o700)
+        for folder in (self.disks, self.logs, self.run, self.operator):
+            folder.mkdir(mode=0o700, exist_ok=True)
+        (self.root / "README").write_text(
+            f"{MARKER}: a NineLives cluster on this computer, made by tools/cluster.sh.\n"
+            "The root keys are in ceremony/, in the clear. `tools/cluster.sh reset` deletes it.\n")
+        if len(str(self.run / "worker-8.qmp")) > SOCKET_PATH_MAX:
+            raise Stop(f"{self.root} is too long a path for the machines' sockets: set NINELIVES_DEV to a shorter one")
+
+    # the network
+
+    def network_up(self) -> None:
+        if self.programs.pid("switch") is None:
+            leases = [f"{m.mac}={m.address}" for m in machines(8)]
+            command = [sys.executable, str(SCRIPTS / "dev_switch.py"), "--socket", str(self.switch), "--server", HERE,
+                       "--prefix", str(PREFIX)]
+            if not MAC:
+                command += ["--tap", os.environ.get("NINELIVES_DEV_TAP", "nldev0")]
+            self.switch.unlink(missing_ok=True)
+            self.programs.start("switch", [*command, *leases])
+            if not within(20, lambda: self.switch.exists() or self.programs.pid("switch") is None, 0.1) \
+                    or self.programs.pid("switch") is None:
+                raise Stop(f"the machines' network didn't start:\n{self.programs.last_words('switch')}")
+        if MAC and not self.linked():
+            self.link_up()
+
+    def linked(self) -> bool:
+        """Whether this Mac has its address on the machines' network."""
+        said = subprocess.run(["ifconfig"], capture_output=True, text=True).stdout
+        return f"inet {HERE} " in said
+
+    def link_up(self) -> None:
+        """This Mac's own end of the network (dev_vmnet.c). Any user may have
+        one from macOS 26, with an entitlement that a program built here can
+        carry; before that it takes root, for this one small program."""
+        program, source = self.run / "dev_vmnet", SCRIPTS / "dev_vmnet.c"
+        entitled = self.run / "dev_vmnet.plist"
+        entitled.write_text('<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>'
+                            "<key>com.apple.security.virtualization</key><true/></dict></plist>\n")
+        for command in (["clang", "-O2", "-framework", "vmnet", "-o", str(program), str(source)],
+                        ["codesign", "--sign", "-", "--force", "--entitlements", str(entitled), str(program)]):
+            done = subprocess.run(command, capture_output=True, text=True)
+            if done.returncode != 0:
+                raise Stop(f"{command[0]} failed on {source.name}. If the Command Line Tools aren't installed: "
+                           f"xcode-select --install\n{done.stderr.strip()}")
+        command = [str(program), str(self.switch)]
+        if int(platform.mac_ver()[0].split(".")[0]) < 26:
+            say("  macOS asks for your password: before macOS 26, only root may give this Mac an address")
+            say("  on the machines' own network. It is for this one program, scripts/dev_vmnet.c.")
+            if subprocess.run(["sudo", "-v"]).returncode != 0:
+                raise Stop("this Mac isn't on the machines' network, since sudo refused")
+            command = ["sudo", "-n", *command]
+        self.programs.start("link", command)
+        if not within(15, self.linked, 0.2):
+            raise Stop(f"this Mac didn't get its address on the machines' network:\n{self.programs.last_words('link')}")
+
+    # machines
+
+    def disk(self, m: Machine) -> pathlib.Path:
+        return self.disks / f"{m.name}.raw"
+
+    def console(self, m: Machine) -> list[dict]:
+        """What the machine's console has shown since it last booted."""
+        try:
+            return records((self.logs / f"console-{m.name}.log").read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            return []
+
+    def on(self, m: Machine) -> bool:
+        return self.programs.pid(m.name) is not None
+
+    def boot(self, m: Machine) -> None:
+        if self.on(m):
+            return
+        qemu, code, variables = find_qemu()
+        own, voucher = self.disks / f"{m.name}.vars", self.disks / "host-clock.raw"
+        if not own.exists():
+            shutil.copyfile(variables, own)
+            os.chmod(own, 0o600)
+        if not voucher.exists():
+            voucher.write_bytes(bytes(PARTITION))
+        console, qmp = self.logs / f"console-{m.name}.log", self.run / f"{m.name}.qmp"
+        if console.exists():
+            console.replace(console.with_suffix(".previous.log"))
+        qmp.unlink(missing_ok=True)
+        self.programs.start(m.name, qemu_command(qemu, self.accel, m, self.disk(m), code, own, voucher, self.switch,
+                                                 qmp, console))
+        time.sleep(0.5)
+        if not self.on(m):
+            raise Stop(f"{m.name} didn't start:\n{self.programs.last_words(m.name)}")
+
+    def power_off(self, ms: list[Machine], wait: float = 150) -> None:
+        """The power button of each, and the plug where one doesn't answer."""
+        ms = [m for m in ms if self.on(m)]
+        for m in ms:
+            with contextlib.suppress(OSError, ValueError):
+                qmp_run(self.run / f"{m.name}.qmp", "system_powerdown")
+        end = time.monotonic() + wait
+        for m in ms:
+            pid = self.programs.pid(m.name)
+            if pid is not None and not within(max(1.0, end - time.monotonic()), lambda pid=pid: reaped(pid), 0.3):
+                say(f"  {m.name} didn't power off, so it is switched off")
+            self.programs.end(m.name)
+
+    def wait_for(self, m: Machine, what: str, seconds: float, ask):
+        """What `ask` finds on m's console within the time; it ends early
+        when the machine is off."""
+        got = within(seconds * self.slow, lambda: ask(self.console(m)) or (not self.on(m) and "off"), 1)
+        if got and got != "off":
+            return got
+        raise Stop(f"{m.name}: {what} " + ("before it went off" if got else f"in {seconds * self.slow:.0f} s")
+                   + f". Its console is in {self.logs / f'console-{m.name}.log'}")
+
+    # the operator's tools
+
+    def ceremony(self, *argv: str) -> str:
+        """nl-test-ceremony, tried again while the issuer isn't up yet."""
+        for left in range(12, -1, -1):
+            done = subprocess.run([str(self.kit.path("ceremony")), *argv, "--state", str(self.ceremony_dir)],
+                                  capture_output=True, text=True, timeout=120)
+            if done.returncode == 0:
+                return done.stdout.strip()
+            if "could not reach the issuer" not in done.stderr or left == 0:
+                raise Stop(f"nl-test-ceremony {argv[0]}: {done.stderr.strip()}")
+            time.sleep(5)
+        raise AssertionError
+
+    def fx_env(self) -> dict[str, str]:
+        """fx's settings as the cluster's operator (fx.md, Configuration)."""
+        own = self.operator
+        mine = {"FX_ISSUER": f"{NETWORK}.2:{ISSUER_PORT}", "FX_ISSUER_NAME": ISSUER_NAME,
+                "FX_ISSUER_ROOT": self.state().get("issuer_root", ""),
+                "FX_OPERATOR_CERT": str(own / "operator-cert.pem"), "FX_OPERATOR_KEY": str(own / "operator-key.pem"),
+                "FX_CONTROL_PLANE": f"{NETWORK}.11:{API_PORT}", "FX_TOKEN_DIR": str(own / "tokens"),
+                "FX_TENANT": CLUSTER, "FX_NAMESPACE": "default", "FX_BROKERS": f"{NETWORK}.21:{CLIENT_PORT}",
+                "FX_SERVER_NAME": cluster_env()["FELIX_SERVER_NAME"], "FX_CA_FILE": str(own / "cluster.pem"),
+                "FX_TOKEN_FILE": str(own / "tokens" / CLUSTER / "broker.jwt"),
+                "FX_CERT_FILE": str(own / "tokens" / CLUSTER / "operator.pem"),
+                "FX_KEY_FILE": str(own / "operator-key.pem")}
+        return {**{k: v for k, v in os.environ.items() if not k.startswith(("FX_", "FELIX"))}, **mine}
+
+    def fx(self, *argv: str, env: dict[str, str] | None = None, timeout: float = 300) -> str:
+        done = subprocess.run([str(self.kit.path("fx")), *argv], env={**self.fx_env(), **(env or {})},
+                              capture_output=True, text=True, timeout=timeout * self.slow)
+        if done.returncode != 0:
+            said = f"{done.stdout.strip()}\n{done.stderr.strip()}".strip()
+            raise Stop(f"fx {' '.join(argv[:3])}: {said[-900:]}")
+        return done.stdout
+
+    def token(self, audience: str) -> pathlib.Path:
+        """The operator's token for an audience, good for ten minutes more."""
+        self.fx("cluster", "token", "--audience", audience)
+        return self.operator / "tokens" / CLUSTER / f"{audience}.jwt"
+
+    # forming it
+
+    def form(self) -> None:
+        ms = self.machines
+        issuer, core, storage = ms[:3]
+        minutes = "a few minutes" if self.slow == 1 else "half an hour or more, since this computer can't run VMs by itself"
+        say(f"Forming a cluster of {len(ms)} machines. It takes {minutes}.")
+        for m in ms:
+            copy_image(self.kit.path("issuer" if m is issuer else "image"), self.disk(m), DISK_GIB[m.role])
+        say("1/6 the issuer makes its keys, and the ceremony signs them")
+        self.ceremony("request", "--issuer-name", ISSUER_NAME, "--address", f"{issuer.address}:{ISSUER_PORT}",
+                      "--development", "--broker-port", str(CLIENT_PORT),
+                      *(x for name, value in sorted(cluster_env().items()) for x in ("--env", f"{name}={value}")))
+        os.chmod(self.ceremony_dir, 0o700)
+        write_partition(self.disk(issuer), CONFIG_PARTITION, (self.ceremony_dir / "request").read_bytes())
+        write_partition(self.disk(issuer), PEOPLE_PARTITION, (self.ceremony_dir / "people-request").read_bytes())
+        self.boot(issuer)
+        for service, answer in (("nl-issuer", "answer"), ("nl-people", "people-answer")):
+            shown = self.wait_for(issuer, f"{service} showed no provisioning block", 180, lambda r, s=service: block(r, s))
+            asked = self.ceremony_dir / f"{service}.block"
+            asked.write_text(shown)
+            self.ceremony(answer, "--block", str(asked))
+        self.power_off([issuer])
+        write_partition(self.disk(issuer), CONFIG_PARTITION, (self.ceremony_dir / "answer").read_bytes())
+        write_partition(self.disk(issuer), PEOPLE_PARTITION, (self.ceremony_dir / "people-answer").read_bytes())
+        self.boot(issuer)
+        self.wait_for(issuer, "the issuer wasn't serving", 180,
+                      lambda r: all(last_exit(r, s) == 0 and is_running(r, f"{s}-serve") for s in ("nl-issuer", "nl-people")))
+
+        say("2/6 the core machine joins, approved with the fingerprint on its console")
+        config = self.root / "join-core-1"
+        config.unlink(missing_ok=True)
+        said = self.ceremony("make-token", "--role", "core", "--node", core.name, "--address", core.address,
+                             "--out", str(config))
+        made = MADE_TOKEN.search(said)
+        if not made:
+            raise Stop(f"nl-test-ceremony make-token said {said!r}")
+        self.operator_files(config.read_bytes())
+        self.ceremony("form", "--node", core.name)
+        self.give(core, config)
+        self.boot(core)
+        shown = self.wait_for(core, "its join showed no fingerprint", 300, fingerprint)
+        self.ceremony("approve", "--token", made[2], "--fingerprint", shown)
+        self.joined(core)
+        self.wait_for(core, "it didn't form the cluster", 600, lambda r: last_exit(r, "form") == 0)
+
+        say("3/6 the storage machine joins")
+        self.admit(storage)
+        # A record needs the storage machine's broker, which registers once its
+        # helper has its tokens: soon, but not at once.
+        say("4/6 felixd's namespace, caches and admission are made")
+        ready = [None]
+
+        def made_ready():
+            try:
+                self.fx("cluster", "init", "--felixd", str(self.kit.path("felixd")), "--admission",
+                        str(self.kit.path("admission")), "--replication-factor", "1", "--yes", timeout=600)
+                return True
+            except (Stop, subprocess.TimeoutExpired) as e:
+                ready[0] = str(e)
+                return False
+
+        if not within(900 * self.slow, made_ready, 10):
+            raise Stop(f"the cluster isn't ready for programs: {ready[0]}")
+        say("5/6 the workers join")
+        for m in ms[3:]:
+            self.admit(m, wait=False)
+        for m in ms[3:]:
+            self.joined(m)
+        say("6/6 the machines report in")
+        self.nodes_up(ms)
+        self.save(formed=True)
+
+    def operator_files(self, config: bytes) -> None:
+        """The operator's certificate and key for fx, the issuer's root by its
+        fingerprint, and the cluster's root (issuer.md, "A test ceremony")."""
+        key = (self.ceremony_dir / "operator.key").read_bytes()
+        answer = framed((self.ceremony_dir / "answer").read_bytes(), ANSWER_MAGIC)
+        (self.operator / "tokens").mkdir(mode=0o700, exist_ok=True)
+        for name, text in (("operator-cert.pem", pem((self.ceremony_dir / "operator.der").read_bytes(), "CERTIFICATE")),
+                           ("operator-key.pem", pem(key, "PRIVATE KEY")),
+                           ("cluster.pem", pem(answer[ANSWER_CLUSTER_ROOT][0], "CERTIFICATE"))):
+            path = self.operator / name
+            path.unlink(missing_ok=True)
+            with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+                f.write(text)
+        self.save(issuer_root=framed(config, JOIN_MAGIC)[ISSUER_ROOT][0].hex())
+
+    def give(self, m: Machine, config: pathlib.Path) -> None:
+        """A machine's join config onto its disk, and off this one: the token
+        in it is good once."""
+        write_partition(self.disk(m), CONFIG_PARTITION, config.read_bytes())
+        config.unlink()
+
+    def admit(self, m: Machine, wait: bool = True) -> None:
+        config = self.root / f"join-{m.name}"
+        config.unlink(missing_ok=True)
+        address = ["--address", m.address] if m.role == "storage" else []
+        self.fx("issuer", "make-token", m.role, m.name, *address, "--out", str(config), "--yes",
+                env={"FX_TOKEN_FILE": str(self.token("controlplane"))})
+        self.give(m, config)
+        self.boot(m)
+        if wait:
+            self.joined(m)
+
+    def joined(self, m: Machine) -> None:
+        def came(recs):
+            code = last_exit(recs, "join")
+            if code == PERMANENT:
+                raise Stop(f"{m.name}'s join was refused. Its console is in {self.logs / f'console-{m.name}.log'}")
+            return code == 0
+
+        self.wait_for(m, "it didn't join", 600, came)
+        say(f"    {m.name} joined")
+
+    def nodes(self) -> dict[str, str]:
+        """What felixd says of each machine, by `fx ls /node`."""
+        self.token("broker")
+        out = {}
+        for line in self.fx("ls", "/node", timeout=30).splitlines():
+            name, _, rest = line.strip().partition(" ")
+            if name:
+                out[name] = rest.strip()
+        return out
+
+    def nodes_up(self, ms: list[Machine]) -> None:
+        want, last = {m.name for m in ms if m.role in ("worker", "storage")}, [""]
+
+        def up():
+            try:
+                here = self.nodes()
+                last[0] = ", ".join(sorted(want - set(here))) or ""
+                return want <= set(here)
+            except (Stop, subprocess.TimeoutExpired) as e:
+                last[0] = str(e)
+                return False
+
+        if not within(600 * self.slow, up, 5):
+            raise Stop(f"not every machine reported in: {last[0]}")
+
+    # the commands
+
+    def up(self, workers: int | None, kit: pathlib.Path | None) -> None:
+        self.folders()
+        find_qemu()
+        state = self.state()
+        if state.get("formed"):
+            if workers not in (None, state["workers"]):
+                raise Stop(f"this cluster has {state['workers']} workers. `tools/cluster.sh reset` first to make another")
+            self.network_up()
+            for m in self.machines:
+                self.boot(m)
+            say("The machines are booting.")
+            self.nodes_up(self.machines)
+        else:
+            if state:
+                say("The last start didn't finish, so the cluster is made again.")
+                self.clear()
+            self.take_kit(kit)
+            self.save(workers=2 if workers is None else workers)
+            self.network_up()
+            self.form()
+        self.programs.start("keeper", [sys.executable, str(SCRIPTS / "dev_cluster.py"), "keep"]) \
+            if self.programs.pid("keeper") is None else None
+        say()
+        self.status()
+
+    def take_kit(self, given: pathlib.Path | None) -> None:
+        if given is not None:
+            given = given.resolve()
+            if Kit(given).missing():
+                raise Stop(f"{given} isn't a whole kit: it lacks {', '.join(Kit(given).missing())}")
+            if self.kit.root.is_symlink():
+                self.kit.root.unlink()
+            elif self.kit.root.exists():
+                shutil.rmtree(self.kit.root)
+            self.kit.root.symlink_to(given)
+        elif self.kit.missing():
+            self.fetch_kit()
+        self.kit.check()
+
+    def fetch_kit(self) -> None:
+        """The newest kit that main's CI made (.github/workflows/mac-kit.yml)."""
+        raise Stop("no kit: give one with --kit")
+
+    def status(self) -> None:
+        state = self.state()
+        if not state:
+            say("There is no cluster here. `tools/cluster.sh up` makes one.")
+            return
+        ms = self.machines
+        seen: dict[str, str] = {}
+        why = ""
+        if state.get("formed") and self.on(ms[2]) and self.programs.pid("switch"):
+            try:
+                seen = self.nodes()
+            except (Stop, subprocess.TimeoutExpired) as e:
+                why = str(e)
+        say(f"{'machine':<11}{'address':<14}{'power':<7}felixd")
+        for m in ms:
+            felixd = "" if m.role == "issuer" else seen.get(m.name, "not reporting" if self.on(m) else "")
+            say(f"{m.name:<11}{m.address:<14}{'on' if self.on(m) else 'off':<7}{felixd}".rstrip())
+        if why:
+            say(f"\nThe storage machine didn't answer: {why}")
+        slept = self.root / "slept"
+        if slept.exists() and any(self.on(m) for m in ms):
+            say("\nThis computer slept, and the machines' clocks stood still meanwhile.")
+            say("`tools/cluster.sh down` and then `up` sets them right.")
+        elif state.get("formed"):
+            say("\nNext: `tools/cluster.sh app` opens mission control on it.")
+        else:
+            say("\nIt isn't formed yet, or its start failed. `tools/cluster.sh up` makes it again.")
+
+    def app(self) -> None:
+        self.ready()
+        program = self.kit.app()
+        if program is None:
+            raise Stop(f"mission control isn't in the kit or in /Applications ({APP_NAME}.app)")
+        self.token("broker")
+        # Started from here and not from the Finder, it has the cluster's
+        # settings, and macOS counts it as the terminal's: an app of its own
+        # is asked first whether it may use the local network.
+        self.programs.end("app")
+        self.programs.start("app", [str(program)], env=self.fx_env())
+        say("Mission control is open, with this cluster's settings filled in. Press Connect.")
+
+    def ready(self) -> None:
+        if not self.state().get("formed") or not self.on(self.machines[2]):
+            raise Stop("the cluster isn't running: `tools/cluster.sh up`")
+
+    def fx_command(self, argv: list[str]) -> int:
+        self.ready()
+        audience = "controlplane" if argv[:1] in (["grant"], ["revoke"], ["issuer"]) else "broker"
+        env = {**self.fx_env(), "FX_TOKEN_FILE": str(self.token(audience))}
+        return subprocess.run([str(self.kit.path("fx")), *argv], env=env).returncode
+
+    def felixctl_env(self) -> dict[str, str]:
+        own = self.operator
+        client = {"CERT": str(own / "tokens" / CLUSTER / "operator.pem"), "KEY": str(own / "operator-key.pem")}
+        env = cluster_env()
+        return {"PATH": "/usr/bin:/bin", "HOME": str(own), "NO_COLOR": "1",
+                "FELIX_BROKERS": f"{NETWORK}.21:{CLIENT_PORT}", "FELIX_SERVER_NAME": env["FELIX_SERVER_NAME"],
+                "FELIX_AUTH_TENANT": CLUSTER, "FELIX_NAMESPACE": "default",
+                "FELIX_AUTH_TOKEN_FILE": str(own / "tokens" / CLUSTER / "broker.jwt"),
+                "FELIX_CA_FILE": str(own / "cluster.pem"),
+                "FELIX_CLIENT_CERT_FILE": client["CERT"], "FELIX_CLIENT_KEY_FILE": client["KEY"],
+                "FELIX_CONTROLPLANE_URL": env["FELIX_CONTROLPLANE_URL"],
+                "FELIX_CONTROLPLANE_TOKEN_FILE": str(own / "tokens" / CLUSTER / "controlplane.jwt"),
+                "FELIX_CONTROLPLANE_CA": str(own / "cluster.pem"),
+                "FELIX_CONTROLPLANE_CLIENT_CERT": client["CERT"], "FELIX_CONTROLPLANE_CLIENT_KEY": client["KEY"]}
+
+    def felixctl(self, *argv: str, given: str | None = None) -> subprocess.CompletedProcess:
+        return subprocess.run([str(self.kit.path("felixctl")), *argv], env=self.felixctl_env(), input=given or "",
+                              capture_output=True, text=True, timeout=60 * self.slow)
+
+    def readings(self, stream: str, seconds: float | None = None) -> None:
+        """This computer's load, as a share of its processors in percent, to a
+        stream, once a second until Ctrl-C."""
+        self.ready()
+        self.token("controlplane")
+        self.token("broker")
+        made = self.felixctl("stream", "create", stream, "--replication", "1")
+        if made.returncode != 0 and "exists" not in f"{made.stdout}{made.stderr}":
+            raise Stop(f"felixctl stream create {stream}: {(made.stderr or made.stdout).strip()[-400:]}")
+        say(f"Writing this computer's load to /stream/{stream}, once a second. Ctrl-C stops it.")
+        started, renewed = time.monotonic(), time.monotonic()
+        with contextlib.suppress(KeyboardInterrupt):
+            while seconds is None or time.monotonic() - started < seconds:
+                load = round(100 * os.getloadavg()[0] / (os.cpu_count() or 1), 1)
+                sent = self.felixctl("pub", stream, json.dumps({"value": load}))
+                say(f"  {time.strftime('%H:%M:%S')}  load {load}%"
+                    + ("" if sent.returncode == 0 else f"  not written: {sent.stderr.strip()[-200:]}"))
+                if time.monotonic() - renewed > TOKEN_EVERY:
+                    self.token("broker")
+                    renewed = time.monotonic()
+                time.sleep(1)
+
+    def down(self) -> None:
+        if not self.state():
+            say("There is no cluster here.")
+            return
+        for name in ("keeper", "app"):
+            self.programs.end(name)
+        ms = self.machines
+        # Workers first and storage last, so that each still has where to write
+        # what it says as it goes.
+        for group in ([m for m in ms if m.role == "worker"], ms[1:2], ms[2:3], ms[:1]):
+            self.power_off(group)
+        self.programs.end("switch")
+        self.programs.end("link")
+        (self.root / "slept").unlink(missing_ok=True)
+        say("Every machine is off. `tools/cluster.sh up` starts the same cluster again.")
+
+    def clear(self) -> None:
+        """Everything of the cluster but the kit."""
+        for m in machines(8):
+            self.programs.end(m.name, wait=3)
+        for name in ("keeper", "app", "switch", "link"):
+            self.programs.end(name)
+        for folder in (self.disks, self.logs, self.run, self.operator, self.ceremony_dir):
+            shutil.rmtree(folder, ignore_errors=True)
+        for f in [self.state_file, self.root / "slept", *self.root.glob("join-*")]:
+            f.unlink(missing_ok=True)
+        self.folders()
+
+    def keep(self) -> None:
+        """What goes on beside the machines: the operator's token stays good,
+        for mission control, and a sleep of this computer is noted. Under
+        macOS and Linux the monotonic clock stands still in a sleep, as the
+        machines' clocks do."""
+        wall, still, renewed = time.time(), time.monotonic(), 0.0
+        while True:
+            if (time.time() - wall) - (time.monotonic() - still) > SLEPT:
+                (self.root / "slept").write_text(time.strftime("%F %T\n"))
+            wall, still = time.time(), time.monotonic()
+            if time.monotonic() - renewed > TOKEN_EVERY or not renewed:
+                try:
+                    self.token("broker")
+                    renewed = time.monotonic()
+                except (Stop, subprocess.TimeoutExpired) as e:
+                    print(f"{time.strftime('%F %T')} no fresh token: {e}", flush=True)
+            time.sleep(10)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="tools/cluster.sh", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    up = sub.add_parser("up")
+    up.add_argument("--workers", type=int, help="2 unless given")
+    up.add_argument("--kit", type=pathlib.Path, help="a folder with the images and tools, instead of CI's newest")
+    for name in ("status", "app", "down", "reset", "keep"):
+        sub.add_parser(name)
+    for name in ("stop", "start"):
+        sub.add_parser(name).add_argument("machine")
+    readings = sub.add_parser("readings")
+    readings.add_argument("stream", nargs="?", default="readings")
+    readings.add_argument("--seconds", type=float, help="stop after this long")
+    sub.add_parser("fx").add_argument("argv", nargs=argparse.REMAINDER)
+    args = ap.parse_args(argv)
+    cluster = Cluster(pathlib.Path(os.environ.get("NINELIVES_DEV") or pathlib.Path.home() / ".ninelives-dev"))
+    try:
+        if args.command == "up":
+            cluster.up(args.workers, args.kit)
+        elif args.command == "stop":
+            m = cluster.machine(args.machine)
+            cluster.power_off([m])
+            say(f"{m.name} is off.")
+        elif args.command == "start":
+            cluster.ready() if args.machine != "storage-1" else None
+            cluster.boot(cluster.machine(args.machine))
+            say(f"{args.machine} is booting.")
+        elif args.command == "reset":
+            cluster.clear()
+            say("The cluster is gone. The images and tools stay, for the next one.")
+        elif args.command == "fx":
+            return cluster.fx_command(args.argv)
+        elif args.command == "readings":
+            cluster.readings(args.stream, args.seconds)
+        else:
+            getattr(cluster, args.command)()
+    except Stop as e:
+        print(f"cluster.sh: {e}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

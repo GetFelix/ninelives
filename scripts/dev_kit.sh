@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# The kit of the development cluster (scripts/dev_cluster.py): the machine
+# images and the tools for this computer's kind, in one folder.
+#
+#   dev_kit.sh --image PRODUCTION.raw --issuer ISSUER.raw --out DIR [--app APP]
+#
+# The images are the image build's own, for this computer's processor. The
+# tools are built here from this commit (fx, admission and the ceremony, with
+# the feature that no image build turns on), from Felix's source at the version
+# the images run (felixctl, which Felix releases only as a container), or taken
+# from felixd's release (felixd, and the module of the library's threshold
+# alert). Every download is checked against the SHA-256 below or in
+# images/components.toml. APP is mission control's app bundle, for a Mac.
+#
+# Runs on macOS and Linux. Needs rustup, cargo, curl and a C compiler.
+set -euo pipefail
+repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+image="" issuer="" out="" app=""
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --image) image=$2; shift 2 ;;
+    --issuer) issuer=$2; shift 2 ;;
+    --out) out=$2; shift 2 ;;
+    --app) app=$2; shift 2 ;;
+    *) echo "unknown argument $1" >&2; exit 2 ;;
+  esac
+done
+[[ -f $image && -f $issuer && -n $out ]] || { sed -n '2,6p' "$0" | cut -c3- >&2; exit 2; }
+mkdir -p "$out"/{images,bin,wasm}
+out=$(cd "$out" && pwd)
+work=$(mktemp -d)
+
+# felixd's release: the pins of the Linux builds are images/components.toml's.
+felixd=v0.2.0-preview.6
+case $(uname -sm) in
+  "Darwin arm64") target=aarch64-apple-darwin felixd_sha=d526fb36d60790c9fe4bc276bebb6d5c05f2d75fcfeb174f3aed7297cd108e3b ;;
+  "Linux x86_64") target=x86_64-unknown-linux-gnu felixd_sha=b7d130a2c5938c5a9c845aca8f4e56cfaa1a5a6fa2ee7efb44d31845ebfa635e ;;
+  "Linux aarch64") target=aarch64-unknown-linux-gnu felixd_sha=deee4bfac10b599ef8859b0374acd50122310889bb3c79881df8b300d07086ae ;;
+  *) echo "no kit for $(uname -sm)" >&2; exit 1 ;;
+esac
+# The module library/entries/getfelix/threshold-alert.toml names.
+threshold=v0.2.0-preview.4 threshold_sha=49034a37103b424bdb054e4681badf546e91a66d11dab92380368097947f9a54
+# Felix's source, as images/components.toml pins it.
+felix=v0.8.1 felix_sha=140e3831c51ae095212ec4eeb4b3c8a320728b69cc520cbf4c8a982bc666aeef
+
+fetch() { # fetch URL SHA256 FILE
+  curl --retry 5 --retry-all-errors -fsSLo "$3" "$1"
+  echo "$2  $3" | shasum -a 256 -c - >/dev/null || { echo "$1 is not the file pinned" >&2; exit 1; }
+}
+
+releases=https://github.com/GetFelix/felixd/releases/download
+fetch "$releases/$felixd/felixd-$felixd-$target.tar.gz" "$felixd_sha" "$work/felixd.tar.gz"
+mkdir "$work/felixd" && tar -xzf "$work/felixd.tar.gz" -C "$work/felixd"
+install -m 755 "$(find "$work/felixd" -type f -name felixd | head -n1)" "$out/bin/felixd"
+fetch "$releases/$threshold/threshold.wasm" "$threshold_sha" "$out/wasm/threshold.wasm"
+
+(cd "$repo/tools/fx" && rustup toolchain install && cargo build --locked --release --bin fx)
+install -m 755 "$repo/tools/fx/target/release/fx" "$out/bin/fx"
+(cd "$repo/issuer" && rustup toolchain install && cargo build --locked --release --features test-ceremony --bin nl-test-ceremony)
+install -m 755 "$repo/issuer/target/release/nl-test-ceremony" "$out/bin/nl-test-ceremony"
+
+fetch "https://github.com/GetFelix/felix/archive/refs/tags/$felix.tar.gz" "$felix_sha" "$work/felix.tar.gz"
+mkdir "$work/felix" && tar -xzf "$work/felix.tar.gz" -C "$work/felix" --strip-components=1
+(cd "$work/felix" && rustup toolchain install && cargo build --locked --release -p felixctl --bin felixctl)
+install -m 755 "$work/felix/target/release/felixctl" "$out/bin/felixctl"
+
+wasm_tools=$(sed -n 's/^wasm_tools = "\(.*\)"/\1/p' "$repo/images/tools.toml")
+cargo install wasm-tools --locked --version "$wasm_tools" --root "$work/wasm-tools"
+(cd "$repo/system/admission" && rustup toolchain install && rustup target add wasm32-unknown-unknown &&
+  cargo build --release --locked --target wasm32-unknown-unknown)
+"$work/wasm-tools/bin/wasm-tools" component new \
+  "$repo/system/admission/target/wasm32-unknown-unknown/release/nl_admission.wasm" -o "$out/wasm/admission.wasm"
+
+cp "$image" "$out/images/ninelives.raw"
+cp "$issuer" "$out/images/issuer.raw"
+[[ -z $app ]] || cp -R "$app" "$out/"
+git -C "$repo" rev-parse HEAD > "$out/COMMIT"
+(cd "$out" && find COMMIT images bin wasm -type f | LC_ALL=C sort | while read -r f; do shasum -a 256 "$f"; done > SHA256SUMS)
+rm -r "${work:?}"
+cat "$out/SHA256SUMS"

@@ -41,6 +41,7 @@ CRATES = [
     "figures",
     "figures_service",
     "links",
+    "apps_service",
     "figures_workloads",
     "controllers",
     "tunnel",
@@ -87,8 +88,8 @@ class Outputs(unittest.TestCase):
 
     def test_each_crate_runs_its_own_job_and_those_that_build_from_it(self):
         self.assertEqual(ran("pull_request", "tools/fx/src/run.rs"), {"fx", "fx_cluster"})
-        self.assertEqual(ran("pull_request", "tools/reader/src/walk.rs"), {"fx", "mission_control", "fx_cluster"})
-        self.assertEqual(ran("pull_request", "tools/start/src/ready.rs"), {"fx", "mission_control", "fx_cluster"})
+        self.assertEqual(ran("pull_request", "tools/reader/src/walk.rs"), {"fx", "mission_control", "apps_service", "fx_cluster"})
+        self.assertEqual(ran("pull_request", "tools/start/src/ready.rs"), {"fx", "mission_control", "apps_service", "fx_cluster"})
         self.assertEqual(ran("pull_request", "tools/mission-control/src/main.rs"), {"mission_control"})
         self.assertEqual(ran("pull_request", "plugins/storage-local/src/store.rs"), {"storage_local", "vm_driver", "storage_local_driver"})
         # nl-backup fetches images with its record and checks; storage-local
@@ -111,7 +112,7 @@ class Outputs(unittest.TestCase):
         self.assertIn("library_programs", ran("pull_request", "library/programs/order-check/src/rules.rs"))
         self.assertIn("library_programs", ran("pull_request", "library/modules/order-check.wasm"))
         self.assertNotIn("library_programs", ran("pull_request", "library/src/entry.rs"))
-        self.assertEqual(ran("pull_request", "library/entries/getfelix/latest-value.toml"), {"library", "library_programs", "library_workload", "fx", "mission_control", "controllers", "admission"})
+        self.assertEqual(ran("pull_request", "library/entries/getfelix/latest-value.toml"), {"library", "library_programs", "library_workload", "fx", "mission_control", "controllers", "admission", "apps_service"})
         self.assertEqual(ran("pull_request", "system/library/src/lib.rs"), {"library_workload"})
         self.assertEqual(ran("pull_request", "examples/order-shop/src/main.rs"), {"examples"})
         self.assertEqual(ran("pull_request", "system/models/src/ledger.rs"), {"models"})
@@ -128,7 +129,7 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "plugins/vm-placement/src/pick.rs"), {"vm_placement", "vm_driver", "controllers", "admission", "fx", "fx_cluster"})
         # The name service is a workload of its own, in no image yet; fx and
         # mission control read names by the program's own crate.
-        self.assertEqual(ran("pull_request", "system/names/src/decide.rs"), {"names", "fx", "mission_control"})
+        self.assertEqual(ran("pull_request", "system/names/src/decide.rs"), {"names", "fx", "mission_control", "apps_service"})
         self.assertEqual(ran("pull_request", "system/credentials/src/book.rs"), {"credentials", "credentials_service", "links", "storage_box_driver", "tunnel", "admission", "fx", "mission_control"})
         self.assertEqual(ran("pull_request", "system/credentials-service/src/desk.rs"), {"credentials_service", "fx"})
         self.assertEqual(ran("pull_request", "system/figures/src/fold.rs"), {"figures", "figures_service", "figures_workloads", "admission"})
@@ -139,6 +140,8 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "system/figures-service/src/port.rs"), {"figures_service"})
         self.assertEqual(ran("pull_request", "system/links/src/ask.rs"), {"links", "fx"})
         self.assertEqual(ran("pull_request", "system/views/src/lib.rs"), {"credentials_service", "links", "storage_local_driver", "vm_driver", "fx"})
+        # It reads the log as fx does, and publishes a request as fx does.
+        self.assertEqual(ran("pull_request", "system/apps-service/src/look.rs"), {"apps_service"})
         self.assertEqual(ran("pull_request", "system/figures-workloads/alerts/src/lib.rs"), {"figures_workloads"})
         self.assertEqual(ran("pull_request", "plugins/volume-copies/src/record.rs"), {"volume_copies", "controllers", "fx_cluster", "storage_replicated_driver"})
         self.assertEqual(ran("pull_request", "plugins/vm-ha/src/step.rs"), {"vm_ha", "controllers", "fx_cluster"})

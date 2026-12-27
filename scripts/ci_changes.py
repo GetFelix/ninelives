@@ -134,6 +134,8 @@ CRATES = {
     "figures": re.compile(r"^system/figures/"),
     "figures_service": re.compile(r"^system/(figures|figures-service|machine-felix)/"),
     "links": re.compile(r"^(system/(credentials|links|views|machine-felix)|plugins/(vm-images|vm-backup))/"),
+    # It reads the log as fx does, and publishes a request as fx does.
+    "apps_service": re.compile(r"^(system/(apps-service|names)|tools/(reader|start)|library)/"),
     "figures_workloads": re.compile(r"^system/(figures|figures-workloads)/"),
     "controllers": re.compile(r"^(system/controllers|system/tunnel/list|library|plugins/(ipam|quota|vm-backup|vm-ha|vm-images|vm-placement|vm-qemu|volume-copies))/"),
     "tunnel": re.compile(r"^(system/(credentials|tunnel|machine-felix)|plugins/net-bridge)/"),

@@ -337,3 +337,40 @@ fn a_module_whose_chunks_are_gone_is_said_or_uploaded() {
     let found = look_keyed(gone, true);
     assert_eq!(found, Ready::default());
 }
+
+/// What a start of an app's program reads of one module: its length, whether
+/// its chunks are keyed, and why it can't be used.
+#[test]
+fn a_stored_module_is_its_length_or_why_not() {
+    let module = Module::new(vec![7; module::MAX_WHOLE_BYTES + 1]);
+    let mut log = MemLog::default();
+    let keys = put_keyed(&mut log, &module);
+    let found = run(stored(&log, &module.hash)).unwrap();
+    let length = module::MAX_WHOLE_BYTES as u64 + 1;
+    let keyed = Stored {
+        bytes: length,
+        keyed: true,
+        unchecked: None,
+    };
+    assert_eq!(found, Ok(keyed));
+    log.refused = vec!["chunks".to_owned()];
+    let found = run(stored(&log, &module.hash)).unwrap().unwrap();
+    assert!(
+        found
+            .unchecked
+            .unwrap()
+            .contains("may not read the chunks cache")
+    );
+    log.refused.clear();
+    // It looks at the last chunk, as a page does.
+    let last = keys.last().unwrap().clone();
+    log.caches.remove(&("chunks".to_owned(), last));
+    let found = run(stored(&log, &module.hash)).unwrap();
+    assert!(matches!(found, Err(Reason::BadModule { .. })), "{found:?}");
+    let other = "b".repeat(64);
+    let found = run(stored(&log, &other)).unwrap();
+    assert_eq!(found, Err(Reason::NoModule { hash: other }));
+    log.refused = vec!["modules".to_owned()];
+    let found = run(stored(&log, &module.hash)).unwrap();
+    assert_eq!(found, Err(Reason::ModulesUnread));
+}

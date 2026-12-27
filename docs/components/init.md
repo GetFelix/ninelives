@@ -1716,10 +1716,14 @@ Felix contract page like [felixd-contract.md](../felixd-contract.md); see
 [Open questions](#open-questions).
 
 The independent check is end to end. A test publisher writes records to a
-Felix stream configured with `Periodic` fsync, the widest loss window, and
-keeps every acknowledged offset; the harness requests power-off while it is
-still publishing. After the next boot a consumer reads the stream back, and
-the test fails if any acknowledged record is missing. A check that only
+Felix stream and keeps every acknowledged one; the harness requests power-off
+while it is still publishing. After the next boot a consumer reads the stream
+back, and the test fails if any acknowledged record is missing or the boot
+doesn't call the shutdown `clean`. It is step 10 of the formation test
+(`scripts/formation_test.py`), on a storage machine of the production image,
+whose brokers run with `FELIX_DURABLE_FSYNC_MODE = on_commit`; a stream with
+`Periodic` fsync, the widest loss window, would test the chain harder, and
+waits for a way to choose it per stream from `felixctl`. A check that only
 looks for a torn tail would pass even with the sync skipped, because ext4
 can drop unsynced appends without leaving one. Felix's own recovery plan
 (`felixctl data inspect segments`, run from outside the VM on the powered-off

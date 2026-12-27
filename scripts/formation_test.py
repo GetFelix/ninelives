@@ -110,7 +110,13 @@ machines wrote on their data partitions:
     machine (Reused, Expired, UnknownToken), and a second boot stops at
     once and asks the issuer nothing; the fourth only retries (75), and the
     issuer hears no Join from it, since the token goes only to an issuer
-    under the root the config pins.
+    under the root the config pins;
+  - a clean shutdown keeps what Felix acknowledged (#48): the first storage
+    machine boots again, records go to a stream of its own one by one, and
+    after five are acknowledged its power button is pressed while more are
+    sent. Its next boot calls that shutdown `clean` (every service exited on
+    its own before its deadline, then the sync), and every acknowledged
+    record is read back.
 
 Not waited for, and listed as `waiting` in the result: the founders'
 felixd. Their renewal helpers were refused before `felixd init` and wait up
@@ -263,6 +269,11 @@ EXPIRED_AFTER, RETRYING_FOR = 75, 150
 # Config tags (join/src/config.rs): the token's id, the issuer's root and
 # the cluster's root, which is another CA.
 CONFIG_TOKEN_ID, CONFIG_ISSUER_ROOT, CONFIG_CLUSTER_ROOT = 1, 5, 6
+# A clean shutdown keeps every acknowledged record (#48; init.md, "Clean
+# shutdown"): records published one by one to a stream of its own while the
+# storage machine's power button is pressed, after this many are
+# acknowledged, and read back after its next boot.
+SHUTDOWN_STREAM, ACKED_BEFORE_PRESS = "shutdown", 5
 
 
 @dataclasses.dataclass(frozen=True)
@@ -312,6 +323,26 @@ def issuer_machine() -> Machine:
 def refusers() -> list[Machine]:
     """One fresh machine per refused join, with a storage machine's memory."""
     return [Machine(f"refused-{case}", "refused", byte) for case, byte in REFUSALS]
+
+
+def shutdown_errors(acked: list[str], after: list[dict], read: str, said: str | None) -> list[str]:
+    """Why a clean shutdown while records were published doesn't show
+    nothing lost: the boot after it must call the shutdown clean (every
+    service exited on its own, then the sync), and every acknowledged record
+    must be read back. `said` is what went wrong while it ran."""
+    if said is not None:
+        return [f"clean shutdown: {said}"]
+    errors = []
+    if len(acked) < ACKED_BEFORE_PRESS:
+        errors.append(f"clean shutdown: only {len(acked)} records acknowledged before the power button")
+    found = [r for r in after if r.get("step") == "previous shutdown"]
+    if [r.get("result") for r in found] != ["clean"]:
+        errors.append(f"clean shutdown: the next boot's previous shutdown records are {found}, not one 'clean'")
+    # Whole nonces only: run-1 is not found in run-10.
+    lost = [n for n in acked if not re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", read)]
+    if lost:
+        errors.append(f"clean shutdown: {len(lost)} of {len(acked)} acknowledged records are gone: {lost[:3]}")
+    return errors
 
 
 def config_records(config: bytes) -> list[tuple[int, bytes]]:
@@ -980,6 +1011,9 @@ class Run:
         self.refusers = refusers()
         # What went wrong while a refusal case ran, by case.
         self.refusals: dict[str, str] = {}
+        # The clean shutdown's records: acknowledged, read back, and what
+        # went wrong while it ran.
+        self.shutdown: dict = {"acked": [], "read": "", "said": None}
         self.runs: dict[str, int] = {}
         self.tokens: dict[str, str] = {}
         self.approvals: dict[str, str] = {}
@@ -1448,6 +1482,60 @@ class Run:
             except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as e:
                 self.refusals[case] = f"{type(e).__name__}: {e}"
 
+    def shutdown_kept_records(self) -> None:
+        """Step 10 (#48): the first storage machine, off since step 8's
+        check, boots again; records go to a stream of its own one by one, and
+        once some are acknowledged its power button is pressed while more are
+        sent. After the next boot every acknowledged one is read back."""
+        got = self.shutdown
+        m = next(x for x in self.ms if x.role == "storage")
+        try:
+            self.boot(m)
+            for argv in (("namespace", "create", CHECK_NAMESPACE),
+                         ("stream", "create", SHUTDOWN_STREAM, "--replication", "1")):
+                code, out = self.felixctl(*argv, namespace=CHECK_NAMESPACE)
+                if code != 0 and "exist" not in out:
+                    got["said"] = f"felixctl {' '.join(argv)}: exit {code}: {out.strip()[-300:]}"
+                    return
+            run = f"shutdown-{os.getpid()}-{time.time_ns()}"
+            n, pressed, stopping = 0, False, None
+            deadline = time.monotonic() + STORAGE_TIMEOUT
+            while time.monotonic() < deadline:
+                nonce = f"{run}-{n}"
+                n += 1
+                code, _ = self.felixctl("pub", SHUTDOWN_STREAM, nonce, namespace=CHECK_NAMESPACE)
+                if code == 0:
+                    got["acked"].append(nonce)
+                if not pressed and len(got["acked"]) >= ACKED_BEFORE_PRESS:
+                    key = f"{m.name}-{self.runs[m.name]}"
+                    (self.ctl / f"stop-{key}").write_text("")
+                    pressed, stopping = True, time.monotonic()
+                    log(f"{m.name}: power button pressed after {len(got['acked'])} acknowledged records")
+                if pressed and self.exited(m):
+                    break
+                if not pressed and not got["acked"]:
+                    time.sleep(5)  # its broker is still starting
+            else:
+                got["said"] = "no records acknowledged" if not pressed else f"{m.name} did not power off"
+                return
+            log(f"{m.name} off {round(time.monotonic() - stopping)} s after the press; "
+                f"{len(got['acked'])} of {n} records acknowledged")
+            self.boot(m)
+            count = str(len(got["acked"]))
+            last = (1, "")
+            for _ in range(24):
+                last = self.felixctl("sub", SHUTDOWN_STREAM, "--from", "earliest", "--count", count,
+                                     namespace=CHECK_NAMESPACE)
+                if last[0] == 0:
+                    break
+                time.sleep(10)
+            got["read"] = last[1] if last[0] == 0 else ""
+            if last[0] != 0:
+                got["said"] = f"felixctl sub after the next boot: exit {last[0]}: {last[1].strip()[-300:]}"
+            self.power_off(m)
+        except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+            got["said"] = f"{type(e).__name__}: {e}"
+
     def mounted(self, m: Machine):
         run = self
 
@@ -1539,6 +1627,7 @@ class Run:
                 self.machine_cannot_grant()
                 if "stopped" not in self.operator:
                     self.joins_refused()
+                    self.shutdown_kept_records()
         except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as e:
             why = f"{type(e).__name__}: {e}"
         finally:
@@ -1584,6 +1673,12 @@ class Run:
                     if case in self.refusals:
                         errors.append(f"{case}: {self.refusals[case]}")
                     errors += refusal_join_errors(case, m.address, refused_runs[m.name], issuer_log)
+                first = next(x for x in self.ms if x.role == "storage")
+                runs = self.runs.get(first.name, 0)
+                after = self.vms_out / f"serial-{first.name}-{runs}.log"
+                errors += shutdown_errors(self.shutdown["acked"],
+                                          records(bi.read_log(after)) if after.is_file() else [],
+                                          self.shutdown["read"], self.shutdown["said"])
             if not zeroed(self.disk(issuer_machine())):
                 errors.append("the issuer's config partition is not zeroed after provisioning")
         os.system(f"chmod -R a+rX {self.out}")

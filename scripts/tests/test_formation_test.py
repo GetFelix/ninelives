@@ -683,3 +683,30 @@ class RefusedJoins(unittest.TestCase):
         self.assertTrue(ft.refusal_join_errors("wrong-ca", "10.77.0.34", [retrying], heard))
         self.assertTrue(ft.refusal_join_errors("wrong-ca", "10.77.0.34", [self.refused()], dropped))
         self.assertTrue(ft.refusal_join_errors("wrong-ca", "10.77.0.34", [], dropped))
+
+
+class CleanShutdown(unittest.TestCase):
+    """Step 10 (#48): a clean shutdown keeps every acknowledged record."""
+
+    acked = [f"run-{n}" for n in range(6)]
+
+    def after(self, result="clean"):
+        return console(rec(step="previous shutdown", result=result, boot_count=3))
+
+    def test_clean_and_all_read_back_passes(self):
+        read = "\n".join(self.acked) + "\n"
+        self.assertEqual(ft.shutdown_errors(self.acked, self.after(), read, None), [])
+
+    def test_a_lost_record_a_forced_shutdown_or_too_few_records_fail(self):
+        read = "\n".join(self.acked[:-1]) + "\n"
+        self.assertTrue(any("1 of 6 acknowledged records are gone" in e
+                            for e in ft.shutdown_errors(self.acked, self.after(), read, None)))
+        full = "\n".join(self.acked)
+        self.assertTrue(ft.shutdown_errors(self.acked, self.after("forced"), full, None))
+        self.assertTrue(ft.shutdown_errors(self.acked, [], full, None))
+        self.assertTrue(ft.shutdown_errors(self.acked[:2], self.after(), full, None))
+        many = [f"run-{n}" for n in range(12)]
+        self.assertTrue(any("1 of 12" in e for e in ft.shutdown_errors(
+            many, self.after(), "\n".join(x for x in many if x != "run-1"), None)))
+        self.assertEqual(ft.shutdown_errors(self.acked, self.after(), full, "no records acknowledged"),
+                         ["clean shutdown: no records acknowledged"])

@@ -18,6 +18,7 @@
 //! | `desired` | `vm-backup.host.<host>` | `{"format": 1, "steps": [...]}`, the steps that machine's driver runs |
 //! | `desired` | `vm-backup.step.<step>` | `{"format": 1, "host", "what", "deadline_s"}`, and `go` and `started_s` once its start report is taken |
 //! | `out` | `backup/<vm>/<backup>` | `{"format": 1, "vm", "backup", "time"}`; gone once pruned |
+//! | `out` | `missed/<vm>` | `{"format": 1, "vm", "backup", "at_s", "why"}`: the VM's last backup was not taken; gone once one is |
 //! | `out` | `schedule/<vm>` | `{"format": 1, "every_s", "keep"}`; gone once taken away |
 //! | `answers` | the request's offset | `{"format": 1, "request", "vm", "outcome"}`: `scheduled`, `unscheduled`, `asked`, `no_vm`, `too_many` or `invalid` |
 //!
@@ -344,6 +345,22 @@ impl Workload {
                     });
                 }
             }
+            Output::Missed {
+                vm,
+                backup,
+                at_s,
+                why,
+            } => written.push(Written {
+                to: To::Out,
+                key: format!("missed/{vm}"),
+                value: Some(bytes(&json!({"format": 1, "vm": vm, "backup": backup,
+                    "at_s": at_s, "why": why}))),
+            }),
+            Output::Mended { vm } => written.push(Written {
+                to: To::Out,
+                key: format!("missed/{vm}"),
+                value: None,
+            }),
         }
     }
 

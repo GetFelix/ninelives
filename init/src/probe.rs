@@ -14,7 +14,8 @@
 //! refuses on its launcher, its uid and its state directory (I22, quota
 //! escape), and one that starts a program with values its test host
 //! planted (#265), and one that runs PID 1's `nll0` step on a link a
-//! root test names (`lan`). A production init has no `probe` and answers it
+//! root test names (`lan`), and one that seals two block devices a root test
+//! names as PID 1 seals the volumes partition (`seal`, 0037). A production init has no `probe` and answers it
 //! with the usage line, as it does any other unknown command; the image
 //! check holds each variant to that.
 //!
@@ -63,7 +64,10 @@ pub(crate) enum Probe {
     /// its own `oom_score_adj` closed to writing, so it cannot set -1000.
     /// Exits 0 when all hold, otherwise with a bit for each part that does
     /// not ([`CREDS_IDS`] to [`CREDS_OOM`]).
-    Creds { uid: u32, gid: u32 },
+    Creds {
+        uid: u32,
+        gid: u32,
+    },
     /// The test image's child pool's service (0017): see [`pool`].
     Pool,
     /// A child in one of its slots: see [`pool`].
@@ -74,6 +78,11 @@ pub(crate) enum Probe {
     /// link named, as root in a network namespace of the test's own: the
     /// namespace has no NIC on a device for the step to pick itself.
     Lan(String),
+    /// `probe seal <volumes> <sums> <key file>`: the device-mapper part of
+    /// sealing the volumes partition (0037) on two block devices a root test
+    /// names; `probe unseal` removes the mappings.
+    Seal(String, String, String),
+    Unseal,
     /// `probe child vm-escape`: a VM jail's escape probe.
     VmEscape,
     /// The inspector, run as the one service in `nl-inspect`, which sees
@@ -317,7 +326,8 @@ pub(crate) const USAGE: &str = "init probe exit <0-255> | init probe deaf | init
      init probe creds <uid> <gid> | init probe inspect | init probe orphans <1-100000> | \
      init probe sysctl | init probe planted <file> <NAME,...> <program> [arg ...] | init probe env [NAME=VALUE ...] | init probe cgroup <service> | \
      init probe limits | init probe escalate <service> | init probe links | init probe secret | init probe daemon | \
-     init probe dump | init probe nosys | init probe refused | init probe trace | init probe fill <1-1024> | init probe flood <1-1024> | init probe writer";
+     init probe dump | init probe nosys | init probe refused | init probe trace | init probe fill <1-1024> | init probe flood <1-1024> | init probe writer | \
+     init probe seal <volumes> <sums> <key file> | init probe unseal";
 
 /// The probe the arguments after `probe` ask for, or None for anything
 /// else, which is a usage error.
@@ -379,6 +389,19 @@ pub(crate) fn parse(args: &[std::ffi::OsString]) -> Option<Probe> {
         [what, rest @ ..] if what == "planted" => planted::parse(rest).map(Probe::Planted),
         [what] if what == "pool" => Some(Probe::Pool),
         [what] if what == "vm" => Some(Probe::Vm),
+        [what, volumes, sums, key_file] if what == "seal" => {
+            let dev = |n: &std::ffi::OsString| {
+                n.to_str()
+                    .filter(|n| crate::data::plain_name(n.as_bytes()))
+                    .map(str::to_owned)
+            };
+            Some(Probe::Seal(
+                dev(volumes)?,
+                dev(sums)?,
+                key_file.to_str()?.to_owned(),
+            ))
+        }
+        [what] if what == "unseal" => Some(Probe::Unseal),
         [what, link] if what == "lan" => link
             .to_str()
             .filter(|n| !n.is_empty() && n.len() <= 15 && !n.contains(['/', ':']))
@@ -654,6 +677,25 @@ pub(crate) fn run(probe: Probe) -> i32 {
             }
             Err(f) => {
                 eprintln!("init probe: {}: errno {}", f.step, f.errno);
+                1
+            }
+        },
+        Probe::Seal(volumes, sums, key_file) => {
+            match crate::volumes::linux::seal_on(&volumes, &sums, &key_file) {
+                Ok((name, length)) => {
+                    println!("init probe: sealed /dev/{name} {length}");
+                    0
+                }
+                Err(f) => {
+                    eprintln!("init probe: {}: errno {}", f.step, f.errno);
+                    1
+                }
+            }
+        }
+        Probe::Unseal => match crate::volumes::linux::unseal() {
+            Ok(()) => 0,
+            Err(errno) => {
+                eprintln!("init probe: unseal: errno {errno}");
                 1
             }
         },

@@ -2358,9 +2358,18 @@ fn the_volumes_partition_is_recorded_and_its_failure_is_degraded() {
     assert_eq!(planned.degraded, None);
 
     for (outcome, result) in [
-        (volumes::Outcome::Made { grown: false }, "made"),
         (
-            volumes::Outcome::Mounted { grown: true },
+            volumes::Outcome::Made {
+                grown: false,
+                sealed: false,
+            },
+            "made",
+        ),
+        (
+            volumes::Outcome::Mounted {
+                grown: true,
+                sealed: false,
+            },
             "mounted and grown",
         ),
     ] {

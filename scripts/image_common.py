@@ -140,7 +140,8 @@ DEV_SECCOMP = "/usr/lib/ninelives/seccomp/dev-shell.bpf"
 # NL_PROFILE picks it, base if unset. The host parts of plugins come with the
 # plugin bundles; until then a profile names nothing else.
 PROFILES_DIR = IMAGES / "profiles"
-BASE_PROFILE = {"profile": "base", "kernel": None, "volumes": False, "arch": ["x86_64", "aarch64"], "programs": []}
+BASE_PROFILE = {"profile": "base", "kernel": None, "volumes": False, "seal": False, "arch": ["x86_64", "aarch64"],
+                "programs": []}
 PROFILE_NAME = re.compile(r"[a-z][a-z0-9-]{0,30}")
 # The root's templates of the volumes partition's empty XFS, one per size
 # (scripts/volumes_templates.py; init/src/volumes.rs reads them there).
@@ -148,6 +149,11 @@ VOLUMES_DIR = "/usr/lib/ninelives/volumes"
 # Where PID 1 mounts the volumes partition: an empty directory in the root of
 # a profile with volumes (init/src/volumes.rs, MOUNT_DIR).
 VOLUMES_MOUNT = "/var/lib/ninelives-volumes"
+# A profile with seal = true asks PID 1 to seal the volumes partition at the
+# first boot (0037; init/src/sealed.rs, SWITCH): this file in the root, with
+# SEAL_TEXT.
+SEAL_SWITCH = "/usr/lib/ninelives/volumes-sealed"
+SEAL_TEXT = b"sealed from the first boot (0037)\n"
 
 
 def load_profile(name: str, profiles: pathlib.Path = PROFILES_DIR) -> dict:
@@ -172,6 +178,10 @@ def load_profile(name: str, profiles: pathlib.Path = PROFILES_DIR) -> dict:
         raise ValueError(f"{path.name}: kernel profile {kernel!r} has no kernel/profiles/{kernel}.toml")
     if not isinstance(data.get("volumes", False), bool):
         raise ValueError(f"{path.name}: volumes is true or false")
+    if not isinstance(data.get("seal", False), bool):
+        raise ValueError(f"{path.name}: seal is true or false")
+    if data.get("seal", False) and not data.get("volumes", False):
+        raise ValueError(f"{path.name}: seal is for a profile with volumes")
     programs = data.get("programs", [])
     own = set(PROGRAMS) - set(PRODUCTION_PROGRAMS)
     if not isinstance(programs, list) or set(programs) - own or len(set(programs)) != len(programs):

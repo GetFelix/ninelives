@@ -35,7 +35,7 @@ The web build has no network client and shows the sample only
 `.github/workflows/mission-control-packages.yml` builds a Debian package (x86-64,
 Ubuntu 24.04 or Debian 13 and newer) and a macOS disk image (Apple silicon, macOS
 13 and newer), installs and starts each, and keeps them with their SHA-256 sums as
-the run's artifacts for 14 days. None is released yet.
+the run's artifacts for 14 days..
 
 On Debian or Ubuntu:
 

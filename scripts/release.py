@@ -123,7 +123,7 @@ def files(version: str) -> dict[str, str]:
         out[f"fx-{version}-{target}.tar.gz"] = f"The command line client, {target}"
     out[f"ninelives-{version}-programs.tar.gz"] = "The programs that `fx cluster init --programs` starts a cluster with"
     out[f"mission-control-{version}-macos-aarch64.dmg"] = "The desktop app for Macs with Apple silicon"
-    out[f"mission-control-{version}-amd64.deb"] = "The desktop app for Ubuntu 24.04 and later, x86_64"
+    out[f"mission-control-{version}-amd64.deb"] = "The desktop app for Ubuntu 24.04, Debian 13 and later, x86_64"
     out[f"ninelives-{version}-records.tar.xz"] = "Every package, component and file of each image"
     out[f"ninelives-{version}.source.tar"] = "The source of what the images hold from other projects"
     out[f"ninelives-{version}-licenses.txt"] = "The licences of the Rust crates in NineLives', Felix's and felixd's programs"

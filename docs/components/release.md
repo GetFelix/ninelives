@@ -174,4 +174,7 @@ turns it off.
 - aarch64 images that hold Felix and take a host's clock, from a CI run that
   passed after both were merged. Without them no cluster forms on a Mac.
 - The development kit for the quick start, `ninelives-dev-kit-macos-aarch64.tar.gz`,
-  as one more file.
+  as one more file. It isn't only a convenience: `nl-ceremony`, which makes a
+  real cluster's keys, isn't written ([issuer.md](issuer.md)), so without the
+  kit nobody can form a cluster from the files above. On Linux nobody can
+  until a kit for x86_64 is added too.

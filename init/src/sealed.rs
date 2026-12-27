@@ -46,6 +46,10 @@ pub(crate) const INTEGRITY_MAGIC: &[u8; 8] = b"integrt\0";
 /// The length of the first table, which only formats the sums partition;
 /// the second has the length the superblock says.
 pub(crate) const FORMAT_SECTORS: u64 = 8;
+/// The room for the bitmap: 1 MiB.
+const JOURNAL_SECTORS: u64 = 2048;
+/// dm-integrity's superblock's room, which has to be zeros before it formats.
+pub(crate) const SUPERBLOCK: usize = 4096;
 
 /// The machine's keys for the volumes partition.
 #[derive(Clone, PartialEq, Eq)]
@@ -99,22 +103,18 @@ impl Keys {
     }
 }
 
-/// What the sums partition's first sector is.
+/// What the sums partition's first sector is, on a machine with a key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Sums {
-    /// All zeros, as the build ships it: never formatted.
-    Empty,
     /// dm-integrity's superblock: sealed before.
     Sealed,
-    /// Anything else.
+    /// Anything else, zeros too.
     Other,
 }
 
 /// What the sums partition is, from its first sector.
 pub(crate) fn sums(first: &[u8]) -> Sums {
-    if first.iter().all(|b| *b == 0) {
-        Sums::Empty
-    } else if first.get(..INTEGRITY_MAGIC.len()) == Some(&INTEGRITY_MAGIC[..]) {
+    if first.get(..INTEGRITY_MAGIC.len()) == Some(&INTEGRITY_MAGIC[..]) {
         Sums::Sealed
     } else {
         Sums::Other
@@ -165,19 +165,40 @@ impl std::fmt::Debug for Target {
 
 /// The checksums' table: the volumes partition's data where it is, with its
 /// checksums on the sums partition (`meta_device`), keyed by `hmac`, in
-/// bitmap mode (B), with 4 KiB blocks. `recalculate` makes the checksums of
-/// what is already there in the background, once. No discards: a discarded
-/// block's checksum would be stale. Devices by `major:minor`.
-pub(crate) fn integrity(data: (u32, u32), meta: (u32, u32), length: u64, hmac: &[u8]) -> Target {
+/// bitmap mode (B), with 4 KiB blocks. No discards: a discarded block's
+/// checksum would be stale. Devices by `major:minor`.
+///
+/// After a power cut the kernel makes the checksums again of what the bitmap
+/// marks, and goes on with it on a later boot. With keyed checksums it opens
+/// a disk in the middle of that only when the superblock, which says how far
+/// it got, is keyed too: `journal_mac`, which in this mode covers nothing
+/// else, with `fix_hmac`, whose salt is in the superblock. The same key does
+/// for both, since a block and a superblock are of different lengths.
+///
+/// The journal's room holds the bitmap: [`JOURNAL_SECTORS`], since the
+/// default of up to 64 MiB doesn't fit the 1% of a small disk.
+///
+/// Every table but the one that formats says `recalculate`: the checksums of
+/// what was already there are made in the background, once. The superblock
+/// keeps how far that got, so on later boots it asks for nothing.
+pub(crate) fn integrity(
+    data: (u32, u32),
+    meta: (u32, u32),
+    length: Option<u64>,
+    hmac: &[u8],
+) -> Target {
+    let key = hex(hmac);
+    let (count, recalculate) = match length {
+        Some(_) => (7, " recalculate"),
+        None => (6, ""),
+    };
     let params = format!(
-        "{}:{} 0 {TAG} B 4 meta_device:{}:{} block_size:4096 internal_hash:hmac(sha256):{} \
-         recalculate",
-        data.0,
-        data.1,
-        meta.0,
-        meta.1,
-        hex(hmac)
+        "{}:{} 0 {TAG} B {count} meta_device:{}:{} block_size:4096 \
+         journal_sectors:{JOURNAL_SECTORS} internal_hash:hmac(sha256):{key} \
+         journal_mac:hmac(sha256):{key} fix_hmac{recalculate}",
+        data.0, data.1, meta.0, meta.1,
     );
+    let length = length.unwrap_or(FORMAT_SECTORS);
     Target {
         kind: "integrity",
         length,
@@ -215,29 +236,32 @@ pub(crate) fn provided_by_status(line: &str) -> Option<u64> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Plan {
     /// The image doesn't ask for it, or the partition is plain from before:
-    /// the partition is used as it is.
+    /// the partition is used as it is, and the one behind isn't looked at.
     Plain,
-    /// The first boot: a new key, the sums partition formatted, and the file
-    /// system written through the encryption.
+    /// The first boot: the sums partition formatted, whatever it holds, and
+    /// the file system written through the encryption, with a new key, or
+    /// the one a boot cut short left.
     Seal,
     /// Sealed before: open it with the key on `$DATA`.
     Open,
-    /// What is there can't be told apart from somebody else's disk: left
-    /// alone, and the machine is `degraded`.
-    NotOurs,
 }
 
-/// From the switch, what the sums partition holds, and whether the volumes
-/// partition shows the build's marker in plain text.
-pub(crate) fn plan(switch: bool, sums: Sums, marker: bool) -> Plan {
-    match (switch, sums, marker) {
-        // Formatted before: opened whatever the switch says now, since its
-        // data can only be read so.
-        (_, Sums::Sealed, _) => Plan::Open,
-        (true, Sums::Empty, true) => Plan::Seal,
+/// From the switch, whether `$DATA` has a key, and whether the volumes
+/// partition is `new`: it shows the build's marker in the clear and was never
+/// made.
+///
+/// The key says whether a partition is sealed, not what the sums partition
+/// holds: on a disk larger than the image that one was moved on the first
+/// boot to where the disk may hold anything, an earlier machine's superblock
+/// too.
+pub(crate) fn plan(switch: bool, key: bool, new: bool) -> Plan {
+    match (switch, key, new) {
+        (true, _, true) | (_, true, true) => Plan::Seal,
+        // Opened whatever the switch says now, since its data can only be
+        // read so.
+        (_, true, false) => Plan::Open,
         // Made plain before the switch, or the switch is off.
-        (_, Sums::Empty, _) => Plan::Plain,
-        (_, Sums::Other, _) => Plan::NotOurs,
+        (_, false, false) | (false, false, true) => Plan::Plain,
     }
 }
 
@@ -256,7 +280,6 @@ pub(crate) mod dm {
     /// The buffer every call gets, room for the answers it reads.
     pub(crate) const BUFFER: usize = 16 << 10;
     const NAME: usize = 128;
-    const UUID: usize = 129;
     /// The interface's major version, and the least minor these calls need.
     const VERSION: [u32; 3] = [4, 0, 0];
 
@@ -267,6 +290,11 @@ pub(crate) mod dm {
     pub(crate) const TABLE_LOAD: u8 = 9;
     pub(crate) const TABLE_STATUS: u8 = 12;
 
+    /// A [`DEV_SUSPEND`] call that suspends; without it, one resumes.
+    pub(crate) const SUSPEND: u32 = 1 << 1;
+    /// The kernel wipes its copy of the message, which holds a key.
+    const SECURE_DATA: u32 = 1 << 15;
+
     /// `_IOWR(0xfd, nr, struct dm_ioctl)`, as x86_64 and aarch64 encode it.
     pub(crate) fn request(nr: u8) -> u32 {
         (3 << 30) | ((HEADER as u32) << 16) | (0xfd << 8) | u32::from(nr)
@@ -276,9 +304,9 @@ pub(crate) mod dm {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(crate) struct TooLong;
 
-    /// One call's buffer: the header with `name`, then `targets` for a
-    /// table load. Resume is a suspend call without the suspend flag.
-    pub(crate) fn message(name: &str, targets: &[Target]) -> Result<Vec<u8>, TooLong> {
+    /// One call's buffer: the header with `name` and `flags`, then `targets`
+    /// for a table load.
+    pub(crate) fn message(name: &str, flags: u32, targets: &[Target]) -> Result<Vec<u8>, TooLong> {
         if name.is_empty() || name.len() >= NAME || name.contains(['/', '\0']) {
             return Err(TooLong);
         }
@@ -301,10 +329,11 @@ pub(crate) mod dm {
             20,
             u32::try_from(targets.len()).map_err(|_| TooLong)?,
         )?;
+        let secure = if targets.is_empty() { 0 } else { SECURE_DATA };
+        put(&mut out, 28, flags | secure)?;
         out.get_mut(48..48usize.saturating_add(name.len()))
             .ok_or(TooLong)?
             .copy_from_slice(name.as_bytes());
-        let _ = UUID;
         for t in targets {
             if t.kind.len() >= 16 || t.params.contains('\0') {
                 return Err(TooLong);

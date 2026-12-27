@@ -122,25 +122,38 @@ checksums live on `ninelives-volumes-sums`. The compute profile says `seal = fal
 real disk's measurement shows what it costs. PID 1 does it all before the drop, through
 `/dev/mapper/control`, and no service gets a capability.
 
-| The partition behind holds | The image asks | It does |
+| `$DATA` has a key | The volumes are new (the marker, no `made`) | It does |
 |---|---|---|
-| Zeros, and the volumes show the marker with no `made` | Yes | Seals: the key first, then the checksums formatted, then the file system written through the encryption |
-| dm-integrity's superblock | Either | Opens with the key, whatever the image says now |
-| Zeros, otherwise | Either | Plain, as above: a partition made plain stays plain |
-| Anything else | Either | `degraded`. Nothing is written |
+| Either | Yes, and the image asks or there is a key | Seals: the key first, then the checksums formatted over whatever the partition behind holds, then the file system written through the encryption |
+| No | Yes, and the image doesn't ask | Plain, as above |
+| Yes | No | Opens with the key, whatever the image says now. Without dm-integrity's superblock behind it, `degraded`: nothing in the clear is mounted in a sealed disk's place |
+| No | No | Plain, as above: a partition made plain stays plain |
+
+The key decides and not what the partition behind holds. On a disk larger than the image that
+one was moved, to where a disk used before may hold anything, an earlier machine's superblock
+too. An unsealed machine doesn't look at it at all.
 
 **The key** is 96 random bytes, 64 for XTS and 32 for the checksums, in
-`$DATA/init/disk-keys`, 0400, written and synced before anything is sealed with it, and a
-boot cut short after that uses the same key. Until S13 seals it to the TPM, it sits beside
+`$DATA/init/disk-keys`, 0400, written in one step and synced before anything is sealed with
+it, and a boot cut short after that uses the same key. Until S13 seals it to the TPM, it sits beside
 the data: a disk taken away still shows everything, but deleting that one file makes the
 volumes unreadable, and the key never moves the data. The key is kept in the kernel's
 tables once they are open, and no message prints it.
 
-**The first boot** loads the checksums' table over 8 sectors, which formats the partition
-behind, reads from its status how many sectors it offers, loads that whole length, then
-the encryption over it, and writes the template into the encrypted device as above.
-`recalculate` makes the checksums of what was there in the background, once; everything
-PID 1 writes goes through them. A later boot takes the length from the superblock.
+**The first boot** clears the superblock's room on the partition behind, loads the
+checksums' table over 8 sectors, which formats it, reads from its status how many sectors it
+offers, suspends it, loads that whole length, then the encryption over it, and writes the
+template into the encrypted device as above. `recalculate` makes the checksums of what was
+there in the background, once; everything PID 1 writes goes through them. A later boot takes
+the length from the superblock.
+
+**After a power cut** the kernel makes the checksums again of the areas the bitmap marks. It
+opens a disk whose keyed checksums are still being made only when the superblock, which says
+how far it got, is keyed too (`journal_mac` and `fix_hmac`). Without that a first boot
+wouldn't open at all, and later a second power cut soon after a first would leave the
+volumes shut. It also means that nobody can set that mark back on a disk taken out. The room
+the bitmap lives in is 1 MiB (`journal_sectors`): the default, up to 64 MiB, doesn't fit in
+the 1% of a small disk.
 
 **What the encryption shows** is read as the plain partition is, with one difference: a
 first boot cut short leaves neither the marker nor a file system, and no `made`, so it is
@@ -162,7 +175,7 @@ written again. With `made`, it is `degraded`.
 | Power cut while writing | The marker is still there. The next boot starts again | Nothing was mounted yet |
 | Power cut while growing the partition table | The old table or the new one, both whole. The next boot goes on from it | Nothing is on the partition yet |
 | Power cut while growing the file system | The journal finishes it or leaves the old size. The next boot grows again | |
-| Power cut while sealing | The key on `$DATA` is used again; the checksums are formatted again or opened, and the file system written again | Nothing was mounted yet |
+| Power cut while sealing | The key on `$DATA` is used again, the checksums formatted again and the file system written again | Nothing was mounted yet |
 | The key file is gone or damaged on a sealed machine | `degraded`. Nothing is written | That is how a machine is wiped |
 | A block changed on the disk under a sealed partition | Its read fails; XFS reports it | 0033's checksums, without false alarms |
 | The superblock is damaged | `degraded`. The rest of the disk is as it was | XFS keeps copies of it in each group, so a person with the disk elsewhere can still get at the data |
@@ -198,7 +211,7 @@ written again. With `made`, it is `degraded`.
 | Each byte of the first block changed; zeros; an ext4; the marker with `made`; the marker with a `$DATA` that can't be read | V1 | Unit |
 | A cut between the superblock and `made`, a boot, then the marker back | V1 | Unit |
 | First boot, a power cut in it, a second boot | V2 | qemu |
-| Sealing: what the partition behind holds, the switch, the key, each device-mapper call failing, a first boot cut short | The table under "Sealed" | Unit |
+| Sealing: the key, the switch, what the partition behind holds, each device-mapper call failing, a first boot cut short | The table under "Sealed" | Unit |
 | Two loop disks sealed, written, opened again from the key; a byte changed under them | The messages and what the kernel does with them | Root, CI (`init probe seal`) |
 | A real disk, sealed against plain | What it costs, before `seal = true` | Open: 0037 |
 

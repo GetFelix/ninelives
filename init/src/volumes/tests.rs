@@ -291,9 +291,11 @@ enum Did {
     Mount,
     Grow(u64),
     Dir(String),
-    /// Sealing: the keys written, a device-mapper call (its request, the
-    /// mapping, the target and its length), the encrypted device mounted.
+    /// Sealing: the keys written, room made for the checksums' superblock, a
+    /// device-mapper call (its request, the mapping, the target and its
+    /// length), the encrypted device mounted.
     Keys,
+    Cleared,
     Dm(u8, String, Option<(String, u64)>),
     MountSealed((u32, u32)),
 }
@@ -317,6 +319,7 @@ struct Fake {
     /// The partition behind the volumes: its first sector.
     sums: Option<[u8; SECTOR]>,
     key_file: Option<Vec<u8>>,
+    key_unread: bool,
     /// What the checksums offer once formatted, in sectors.
     provided: u64,
     /// The encrypted device.
@@ -350,6 +353,7 @@ impl Fake {
             switch: false,
             sums: None,
             key_file: None,
+            key_unread: false,
             provided: (3 << 30) / 512 - 8,
             mapped: Rc::new(RefCell::new(Seen {
                 first: vec![0x5a; BLOCK],
@@ -422,10 +426,20 @@ impl VolumesOps for Fake {
         Ok((259, 8))
     }
     fn keys(&mut self) -> Result<Option<Vec<u8>>, i32> {
+        if self.key_unread {
+            return Err(5);
+        }
         Ok(self.key_file.clone())
+    }
+    fn clear_sums(&mut self, dev: (u32, u32)) -> Result<(), i32> {
+        assert_eq!(dev, (259, 9));
+        self.sums = Some([0; SECTOR]);
+        self.did.push(Did::Cleared);
+        Ok(())
     }
     fn record_keys(&mut self, bytes: &[u8]) -> Result<(), i32> {
         assert!(self.key_file.is_none());
+        assert!(!self.key_unread);
         self.key_file = Some(bytes.to_vec());
         self.did.push(Did::Keys);
         Ok(())

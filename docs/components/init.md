@@ -634,12 +634,12 @@ and reads only the kernel, the read-only root and directory entries on
    `/usr/lib/ninelives/volumes` that fits, in V2's order, then `made` is
    written and synced; a good XFS superblock gets `made` if it lacks it.
    On an image that seals ([volumes-partition.md](volumes-partition.md#sealed-0037),
-   0037), or a partition sealed before, the partition behind it decides
-   first: with zeros and the marker, a new key goes to
-   `$DATA/init/disk-keys` and the two mappings are made through
+   0037), or a machine with a key, `$DATA/init/disk-keys`, the encryption
+   comes first: on a new partition the key is written if there is none and
+   the two mappings are made through
    `/dev/mapper/control` (the checksums, `nl-volumes-sums`, then the
    encryption, `nl-volumes`), and the template is written into the
-   encrypted device; with dm-integrity's superblock, the mappings are opened
+   encrypted device; on one made before, the mappings are opened
    with the key (`volumes: sums`, `volumes: keys` and
    `volumes: device mapper` if a step fails). Then it is mounted at
    `/var/lib/ninelives-volumes` (`xfs`, `nosuid`,

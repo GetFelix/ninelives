@@ -19,7 +19,7 @@ use crate::machine::Failure;
 pub(crate) mod linux;
 pub(crate) mod table;
 
-use crate::sealed::{self, Keys, Plan, Target};
+use crate::sealed::{self, Keys, Plan, Sums, Target};
 #[cfg(test)]
 mod tests;
 
@@ -440,7 +440,11 @@ pub(crate) trait VolumesOps: Mapper {
     /// The key file's bytes ([`sealed::KEY_FILE`]), `None` when `$DATA`
     /// has none.
     fn keys(&mut self) -> Result<Option<Vec<u8>>, i32>;
-    /// Writes `bytes` as a new key file, 0400, and syncs it and its directory.
+    /// Zeros where dm-integrity's superblock goes on the partition behind,
+    /// `major:minor`, and syncs it.
+    fn clear_sums(&mut self, dev: (u32, u32)) -> Result<(), i32>;
+    /// Writes `bytes` as the key file, 0400, synced and in one step, so that
+    /// a power cut leaves none or a whole one.
     fn record_keys(&mut self, bytes: &[u8]) -> Result<(), i32>;
     /// [`sealed::PART_KEY`] bytes from the kernel's random source.
     fn random(&mut self) -> Result<[u8; sealed::PART_KEY], i32>;
@@ -550,7 +554,6 @@ pub(crate) fn dirs(config: &crate::config::Config) -> Vec<Dir> {
 }
 
 const EIO: i32 = 5;
-const ENOENT: i32 = 2;
 const ENODEV: i32 = 19;
 const EINVAL: i32 = 22;
 const ENOSPC: i32 = 28;
@@ -588,23 +591,28 @@ fn fit<O: VolumesOps>(ops: &mut O, length: u64) -> Result<(u64, Option<table::Sp
 /// Makes one mapping live: created, its table loaded, resumed. Its
 /// `major:minor`.
 fn map<O: Mapper>(ops: &mut O, name: &str, target: &Target) -> Result<(u32, u32), i32> {
-    let call = |ops: &mut O, nr, targets: &[Target]| {
-        let message = sealed::dm::message(name, targets).map_err(|_| EINVAL)?;
-        ops.dm(nr, message)
-    };
-    call(ops, sealed::dm::DEV_CREATE, &[])?;
-    reload(ops, name, target)
+    call(ops, sealed::dm::DEV_CREATE, name, 0, None)?;
+    load(ops, name, target)
 }
 
-/// Loads `target` into the mapping `name` and makes it the live one. Its
-/// `major:minor`.
-fn reload<O: Mapper>(ops: &mut O, name: &str, target: &Target) -> Result<(u32, u32), i32> {
-    let message = |targets: &[Target]| sealed::dm::message(name, targets).map_err(|_| EINVAL);
-    ops.dm(
-        sealed::dm::TABLE_LOAD,
-        message(std::slice::from_ref(target))?,
-    )?;
-    let answer = ops.dm(sealed::dm::DEV_SUSPEND, message(&[])?)?;
+/// One call about the mapping `name`.
+fn call<O: Mapper>(
+    ops: &mut O,
+    nr: u8,
+    name: &str,
+    flags: u32,
+    target: Option<&Target>,
+) -> Result<Vec<u8>, i32> {
+    let targets = target.map_or(&[][..], std::slice::from_ref);
+    let message = sealed::dm::message(name, flags, targets).map_err(|_| EINVAL)?;
+    ops.dm(nr, message)
+}
+
+/// Loads `target` into the mapping `name`, which runs nothing or is
+/// suspended, and starts it. Its `major:minor`.
+fn load<O: Mapper>(ops: &mut O, name: &str, target: &Target) -> Result<(u32, u32), i32> {
+    call(ops, sealed::dm::TABLE_LOAD, name, 0, Some(target))?;
+    let answer = call(ops, sealed::dm::DEV_SUSPEND, name, 0, None)?;
     sealed::dm::dev(&answer).ok_or(EIO)
 }
 
@@ -614,8 +622,10 @@ type Opened<P> = (P, u64, (u32, u32));
 /// The mappings over the volumes partition, for `keys`: the checksums,
 /// then the encryption. `provided` is what the checksums offer, from the
 /// superblock when it was sealed before; `None` the first time, when the
-/// first load formats it and its status says. The encrypted device, open,
-/// its length, and its `major:minor`.
+/// first load formats it and its status says. That one is suspended before
+/// the whole length is loaded: loading reads the superblock, which is only
+/// written back whole then. The encrypted device, open, its length, and its
+/// `major:minor`.
 pub(crate) fn open_sealed<O: Mapper>(
     ops: &mut O,
     volumes: (u32, u32),
@@ -624,24 +634,27 @@ pub(crate) fn open_sealed<O: Mapper>(
     provided: Option<u64>,
 ) -> Result<Opened<O::Part>, i32> {
     let name = sealed::INTEGRITY_NAME;
-    let (provided, live) = match provided {
-        Some(p) => (p, false),
-        None => {
-            let first = sealed::integrity(volumes, sums, sealed::FORMAT_SECTORS, &keys.hmac);
-            map(ops, name, &first)?;
-            let message = sealed::dm::message(name, &[]).map_err(|_| EINVAL)?;
-            let answer = ops.dm(sealed::dm::TABLE_STATUS, message)?;
-            let p = sealed::dm::status(&answer)
-                .and_then(sealed::provided_by_status)
-                .ok_or(EIO)?;
-            (p, true)
-        }
-    };
-    let whole = sealed::integrity(volumes, sums, provided, &keys.hmac);
-    let under = if live {
-        reload(ops, name, &whole)?
+    let whole = |p| sealed::integrity(volumes, sums, Some(p), &keys.hmac);
+    let (provided, under) = if let Some(p) = provided {
+        (p, map(ops, name, &whole(p))?)
     } else {
-        map(ops, name, &whole)?
+        map(
+            ops,
+            name,
+            &sealed::integrity(volumes, sums, None, &keys.hmac),
+        )?;
+        let answer = call(ops, sealed::dm::TABLE_STATUS, name, 0, None)?;
+        let p = sealed::dm::status(&answer)
+            .and_then(sealed::provided_by_status)
+            .ok_or(EIO)?;
+        call(
+            ops,
+            sealed::dm::DEV_SUSPEND,
+            name,
+            sealed::dm::SUSPEND,
+            None,
+        )?;
+        (p, load(ops, name, &whole(p))?)
     };
     let over = map(
         ops,
@@ -652,19 +665,16 @@ pub(crate) fn open_sealed<O: Mapper>(
     Ok((part, length, over))
 }
 
-/// The keys: those on `$DATA`, or, when `new`, ones made now and written
-/// there before anything is sealed with them.
-fn keys<O: VolumesOps>(ops: &mut O, new: bool) -> Result<Keys, Failure> {
+/// The machine's keys from the key file's bytes, or, when it has none, ones
+/// made now and written there before anything is sealed with them.
+fn keys<O: VolumesOps>(ops: &mut O, file: Option<Vec<u8>>) -> Result<Keys, Failure> {
     let fail = |errno| Failure { step: KEYS, errno };
-    match ops.keys().map_err(fail)? {
-        Some(bytes) => Keys::decode(&bytes).map_err(|_| fail(EUCLEAN)),
-        None if new => {
-            let keys = Keys::from_random(&ops.random().map_err(fail)?);
-            ops.record_keys(&keys.encode()).map_err(fail)?;
-            Ok(keys)
-        }
-        None => Err(fail(ENOENT)),
+    if let Some(bytes) = file {
+        return Keys::decode(&bytes).map_err(|_| fail(EUCLEAN));
     }
+    let keys = Keys::from_random(&ops.random().map_err(fail)?);
+    ops.record_keys(&keys.encode()).map_err(fail)?;
+    Ok(keys)
 }
 
 /// [`decide`], for what the encryption shows: a first boot cut short
@@ -694,40 +704,48 @@ pub(crate) fn run(ops: &mut impl VolumesOps, dirs: &[Dir]) -> Result<Outcome, Fa
     let first = ops.first_block(&mut part).map_err(fail(READ))?;
     let made = ops.made();
     let mut found = found(&first);
+    let new = (found, made) == (Found::Marker, Made::No);
     let mut added = None;
-    if (found, made) == (Found::Marker, Made::No) {
+    if new {
         (length, added) = fit(ops, length)?;
     }
-    let switch = ops.switch();
-    let sums = ops.sums(added).map_err(fail(SUMS))?;
-    let plan = match &sums {
-        Some(s) => sealed::plan(switch, sealed::sums(&s.first), found == Found::Marker),
-        None if switch => return Err(fail(SUMS)(ENODEV)),
-        None => Plan::Plain,
+    let key_file = match ops.keys() {
+        Ok(file) => file,
+        // Without `$DATA` there is no telling: what is there in the clear is
+        // mounted as before, and what isn't is left alone.
+        Err(_) if made == Made::Unknown => None,
+        Err(errno) => return Err(fail(KEYS)(errno)),
     };
+    let plan = sealed::plan(ops.switch(), key_file.is_some(), new);
     let mut mapped = None;
-    match (plan, sums) {
-        (Plan::NotOurs, _) => return Err(fail(SUMS)(EUCLEAN)),
-        (Plan::Seal, Some(s)) if made == Made::No => {
-            let keys = keys(ops, true)?;
-            let volumes = ops.number(&part).map_err(fail(OPEN))?;
-            drop(part);
-            let (p, l, dev) = open_sealed(ops, volumes, s.dev, &keys, None).map_err(fail(MAP))?;
-            (part, length, mapped) = (p, l, Some(dev));
+    if plan != Plan::Plain {
+        let sums = ops
+            .sums(added)
+            .and_then(|s| s.ok_or(ENODEV))
+            .map_err(fail(SUMS))?;
+        let provided = if plan == Plan::Open {
+            if sealed::sums(&sums.first) != Sums::Sealed {
+                return Err(fail(SUMS)(EUCLEAN));
+            }
+            Some(sealed::provided(&sums.first).ok_or(fail(SUMS)(EUCLEAN))?)
+        } else {
+            None
+        };
+        let keys = keys(ops, key_file)?;
+        if provided.is_none() {
+            ops.clear_sums(sums.dev).map_err(fail(SUMS))?;
+        }
+        let volumes = ops.number(&part).map_err(fail(OPEN))?;
+        drop(part);
+        let (mut p, l, dev) =
+            open_sealed(ops, volumes, sums.dev, &keys, provided).map_err(fail(MAP))?;
+        found = if provided.is_some() {
+            self::found(&ops.first_block(&mut p).map_err(fail(READ))?)
+        } else {
             // What the encryption shows of the marker.
-            found = Found::Other;
-        }
-        (Plan::Open, Some(s)) => {
-            let keys = keys(ops, false)?;
-            let provided = sealed::provided(&s.first).ok_or(fail(SUMS)(EUCLEAN))?;
-            let volumes = ops.number(&part).map_err(fail(OPEN))?;
-            drop(part);
-            let (mut p, l, dev) =
-                open_sealed(ops, volumes, s.dev, &keys, Some(provided)).map_err(fail(MAP))?;
-            found = self::found(&ops.first_block(&mut p).map_err(fail(READ))?);
-            (part, length, mapped) = (p, l, Some(dev));
-        }
-        _ => {}
+            Found::Other
+        };
+        (part, length, mapped) = (p, l, Some(dev));
     }
     let action = if mapped.is_some() {
         decide_sealed(found, made, length)

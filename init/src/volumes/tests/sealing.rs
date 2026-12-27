@@ -33,7 +33,8 @@ fn t(kind: &str, length: u64) -> Option<(String, u64)> {
 fn the_first_boot_makes_a_key_then_seals_then_writes_through_the_encryption() {
     let mut f = Fake::new(&marker());
     f.switch = true;
-    f.sums = Some([0; SECTOR]);
+    // The partition behind was moved to where the disk holds anything.
+    f.sums = Some([0x41; SECTOR]);
     let got = run(&mut f, &[]);
     assert_eq!(
         got,
@@ -45,7 +46,8 @@ fn the_first_boot_makes_a_key_then_seals_then_writes_through_the_encryption() {
     // The key is on `$DATA` before anything is sealed with it.
     let keys_at = f.did.iter().position(|d| *d == Did::Keys).unwrap();
     let first_dm = f.did.iter().position(|d| matches!(d, Did::Dm(..))).unwrap();
-    assert!(keys_at < first_dm);
+    let cleared = f.did.iter().position(|d| *d == Did::Cleared).unwrap();
+    assert!(keys_at < cleared && cleared < first_dm);
     assert!(sealed::Keys::decode(f.key_file.as_ref().unwrap()).is_ok());
     let p = f.provided;
     let i = || INTEGRITY_NAME.to_owned();
@@ -57,6 +59,8 @@ fn the_first_boot_makes_a_key_then_seals_then_writes_through_the_encryption() {
             (TABLE_LOAD, i(), t("integrity", sealed::FORMAT_SECTORS)),
             (DEV_SUSPEND, i(), None),
             (TABLE_STATUS, i(), None),
+            // Suspended, then loaded whole and started.
+            (DEV_SUSPEND, i(), None),
             (TABLE_LOAD, i(), t("integrity", p)),
             (DEV_SUSPEND, i(), None),
             (DEV_CREATE, c(), None),
@@ -166,56 +170,105 @@ fn what_the_key_opens_to_garbage_after_it_was_made_is_left_alone() {
     );
 }
 
+/// The key gone, the disk shows nothing that is ours, which is how a machine
+/// is wiped; a bad one is its own step.
 #[test]
 fn no_key_or_a_bad_one_opens_nothing() {
-    for key_file in [None, Some(vec![1; sealed::KEY_FILE_LEN])] {
+    for (key_file, want) in [
+        (None, Degraded::NotOurs.failure()),
+        (
+            Some(vec![1; sealed::KEY_FILE_LEN]),
+            Failure {
+                step: KEYS,
+                errno: EUCLEAN,
+            },
+        ),
+    ] {
         let mut f = Fake::new(&[0x77; BLOCK]);
         f.made = Made::Yes;
         f.sums = Some(sealed_before(f.provided));
         f.key_file = key_file;
-        let got = run(&mut f, &[]);
-        assert_eq!(got.unwrap_err().step, KEYS);
-        assert!(dm_calls(&f).is_empty());
-        assert!(!f.did.contains(&Did::Keys));
+        assert_eq!(run(&mut f, &[]), Err(want));
+        assert!(f.did.is_empty(), "{:?}", f.did);
+        assert_eq!(f.disk.borrow().writes, 0);
     }
 }
 
+/// A key file that can't be read stops the step, unless `$DATA` itself is
+/// gone: then what is there in the clear is mounted, as it was before
+/// sealing.
 #[test]
-fn the_switch_off_or_a_plain_partition_from_before_stays_plain() {
-    // Switch off: the partition is used as it always was.
-    let mut f = Fake::new(&marker());
-    f.sums = Some([0; SECTOR]);
-    assert_eq!(
-        run(&mut f, &[]),
-        Ok(Outcome::Made {
-            grown: true,
-            sealed: false
-        })
-    );
-    assert!(dm_calls(&f).is_empty());
-    assert!(f.did.contains(&Did::Mount));
-    // Switch on over a file system made before it.
+fn an_unreadable_key_file_is_not_a_missing_one() {
     let mut f = Fake::new(&superblock());
-    f.switch = true;
     f.made = Made::Yes;
-    f.sums = Some([0; SECTOR]);
+    f.key_unread = true;
+    assert_eq!(run(&mut f, &[]).unwrap_err().step, KEYS);
+    assert!(f.did.is_empty());
+    let mut f = Fake::new(&superblock());
+    f.made = Made::Unknown;
+    f.key_unread = true;
     assert!(matches!(
         run(&mut f, &[]),
         Ok(Outcome::Mounted { sealed: false, .. })
     ));
-    assert!(dm_calls(&f).is_empty());
+}
+
+/// Without a key, what the partition behind holds is nobody's business: on
+/// a disk that was used before it can be anything, an earlier machine's
+/// superblock too.
+#[test]
+fn a_plain_partition_stays_plain_whatever_is_behind_it() {
+    for behind in [[0; SECTOR], [0x41; SECTOR], sealed_before(1 << 20)] {
+        // Switch off: the partition is used as it always was.
+        let mut f = Fake::new(&marker());
+        f.sums = Some(behind);
+        assert_eq!(
+            run(&mut f, &[]),
+            Ok(Outcome::Made {
+                grown: true,
+                sealed: false
+            })
+        );
+        assert!(dm_calls(&f).is_empty());
+        assert!(f.did.contains(&Did::Mount));
+        // Switch on over a file system made before it.
+        let mut f = Fake::new(&superblock());
+        f.switch = true;
+        f.made = Made::Yes;
+        f.sums = Some(behind);
+        assert!(matches!(
+            run(&mut f, &[]),
+            Ok(Outcome::Mounted { sealed: false, .. })
+        ));
+        assert!(dm_calls(&f).is_empty());
+    }
+}
+
+/// A disk put in place of a sealed one, with a file system in the clear on
+/// it: not mounted, since the machine has a key.
+#[test]
+fn a_machine_with_a_key_mounts_nothing_in_the_clear() {
+    let mut f = Fake::new(&superblock());
+    f.made = Made::Yes;
+    f.sums = Some([0; SECTOR]);
+    f.key_file = Some(sealed::Keys::from_random(&[9; sealed::PART_KEY]).encode());
+    assert_eq!(
+        run(&mut f, &[]),
+        Err(Failure {
+            step: SUMS,
+            errno: EUCLEAN
+        })
+    );
+    assert!(f.did.is_empty());
 }
 
 #[test]
-fn a_sums_partition_that_is_not_ours_or_missing_stops_the_step() {
-    let mut f = Fake::new(&marker());
-    f.sums = Some([0x41; SECTOR]);
-    assert_eq!(run(&mut f, &[]).unwrap_err().step, SUMS);
-    assert_eq!(f.disk.borrow().writes, 0);
+fn a_missing_sums_partition_stops_the_step() {
     let mut f = Fake::new(&marker());
     f.switch = true;
     assert_eq!(run(&mut f, &[]).unwrap_err().step, SUMS);
     assert_eq!(f.disk.borrow().writes, 0);
+    assert!(f.key_file.is_none());
 }
 
 #[test]

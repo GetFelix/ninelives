@@ -226,11 +226,14 @@ fn sealing_on_two_loop_disks_keeps_what_was_written_and_refuses_a_change() {
         return;
     }
     // Each step on its own: `sh -e` stops at the first that fails.
+    // The wait is for the checksums of the whole disk: a change to a block
+    // that has none yet would only be given one.
     let out = with_two_disks(
         "first=$(\"$1\" probe seal \"$2\" \"$3\" \"$4\"); echo \"$first\"
          dev=$(echo \"$first\" | cut -d' ' -f4)
          yes ninelives-sealed-volume | head -c 1048576 > \"$4.plain\"
          dd if=\"$4.plain\" of=\"$dev\" bs=1M seek=4 oflag=direct conv=fsync status=none
+         sleep 3
          \"$1\" probe unseal
          blockdev --flushbufs \"/dev/$2\"
          if grep -q ninelives-sealed-volume \"/dev/$2\"; then echo clear; fi
@@ -254,5 +257,7 @@ fn sealing_on_two_loop_disks_keeps_what_was_written_and_refuses_a_change() {
         "{stdout}"
     );
     assert_eq!(lines[0], lines[1], "opened again as made: {stdout}");
+    // The checksums and the bitmap fit behind it: nothing of the disk is lost.
+    assert!(lines[0].ends_with(" 67108864"), "{stdout}");
     assert_eq!(&lines[2..], ["same", "refused", "next"], "{stdout}");
 }

@@ -4,14 +4,12 @@
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
 use rustix::fs::{
-    FileType, Mode, OFlags, ResolveFlags, fchmod, fchown, fstat, fsync, mkdirat, open, openat,
-    openat2,
+    AtFlags, FileType, Mode, OFlags, ResolveFlags, fchmod, fchown, fstat, fsync, major, minor,
+    mkdirat, open, openat, openat2, renameat, unlinkat,
 };
 use rustix::io::{Errno, pread, pwrite, write as write_fd};
 use rustix::mount::{MountFlags, mount};
 use rustix::process::{Gid, Uid};
-
-use rustix::fs::{major, minor};
 
 use super::{
     BLOCK, Dir, MADE, MOUNT_DIR, Made, Mapper, PARTITION, Partition, SECTOR, SumsPart, TEMPLATES,
@@ -104,9 +102,9 @@ pub(crate) struct Linux<'a> {
     pub(crate) data: Option<&'a OwnedFd>,
 }
 
-/// Writes `bytes` to `path` beneath `$DATA` as a new file, 0400, and syncs
-/// it and its directory. One already there is `EEXIST`, unless `kept`.
-fn new_file(data: &OwnedFd, path: &str, bytes: &[u8], kept: bool) -> Result<(), i32> {
+/// The directory of `path` beneath `$DATA`, without following a link, and
+/// the name in it.
+fn directory<'p>(data: &OwnedFd, path: &'p str) -> Result<(OwnedFd, &'p str), i32> {
     let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
     let dir = openat2(
         data,
@@ -116,23 +114,21 @@ fn new_file(data: &OwnedFd, path: &str, bytes: &[u8], kept: bool) -> Result<(), 
         ResolveFlags::NO_SYMLINKS | ResolveFlags::BENEATH | ResolveFlags::NO_XDEV,
     )
     .map_err(Errno::raw_os_error)?;
-    match openat(
-        &dir,
+    Ok((dir, name))
+}
+
+/// Writes `bytes` to `name` in `dir` as a new file, 0400, and syncs it.
+fn new_file(dir: &OwnedFd, name: &str, bytes: &[u8]) -> Result<(), Errno> {
+    let fd = openat(
+        dir,
         name,
         OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::from_raw_mode(0o400),
-    ) {
-        Ok(fd) => {
-            let n = write_fd(&fd, bytes).map_err(Errno::raw_os_error)?;
-            if n != bytes.len() {
-                return Err(Errno::IO.raw_os_error());
-            }
-            fsync(&fd).map_err(Errno::raw_os_error)?;
-        }
-        Err(Errno::EXIST) if kept => {}
-        Err(e) => return Err(e.raw_os_error()),
+    )?;
+    if write_fd(&fd, bytes)? != bytes.len() {
+        return Err(Errno::IO);
     }
-    fsync(&dir).map_err(Errno::raw_os_error)
+    fsync(&fd)
 }
 
 /// Opens `/dev/<name>`, a block device.
@@ -274,8 +270,13 @@ impl VolumesOps for Linux<'_> {
 
     fn record_made(&mut self) -> Result<(), i32> {
         let data = self.data.ok_or(Errno::NOENT.raw_os_error())?;
-        // There from a boot cut short after it: what it says holds.
-        new_file(data, MADE, b"made\n", true)
+        let (dir, name) = directory(data, MADE)?;
+        match new_file(&dir, name, b"made\n") {
+            // There from a boot cut short after it: what it says holds.
+            Ok(()) | Err(Errno::EXIST) => {}
+            Err(e) => return Err(e.raw_os_error()),
+        }
+        fsync(&dir).map_err(Errno::raw_os_error)
     }
 
     fn mount(&mut self, mapped: Option<(u32, u32)>) -> Result<(), i32> {
@@ -389,7 +390,28 @@ impl VolumesOps for Linux<'_> {
 
     fn record_keys(&mut self, bytes: &[u8]) -> Result<(), i32> {
         let data = self.data.ok_or(Errno::NOENT.raw_os_error())?;
-        new_file(data, sealed::KEY_FILE, bytes, false)
+        let (dir, name) = directory(data, sealed::KEY_FILE)?;
+        let new = format!("{name}.new");
+        // One a power cut left half written is nobody's key yet.
+        match unlinkat(&dir, &new, AtFlags::empty()) {
+            Ok(()) | Err(Errno::NOENT) => {}
+            Err(e) => return Err(e.raw_os_error()),
+        }
+        new_file(&dir, &new, bytes)
+            .and_then(|()| renameat(&dir, &new, &dir, name))
+            .and_then(|()| fsync(&dir))
+            .map_err(Errno::raw_os_error)
+    }
+
+    fn clear_sums(&mut self, dev: (u32, u32)) -> Result<(), i32> {
+        let name = dev_name(dev.0, dev.1).map_err(Errno::raw_os_error)?;
+        let fd = block_device(&name, OFlags::RDWR | OFlags::EXCL)?;
+        if number_of(&fd)? != dev {
+            return Err(Errno::NODEV.raw_os_error());
+        }
+        let mut device = Device(fd);
+        device.write_at(0, &[0; sealed::SUPERBLOCK])?;
+        device.sync()
     }
 
     fn random(&mut self) -> Result<[u8; sealed::PART_KEY], i32> {
@@ -439,11 +461,11 @@ pub(crate) fn seal_on(
         Err(e) => return Err(fail(KEYS)(io_errno(&e).raw_os_error())),
     };
     let provided = match sealed::sums(&first) {
-        sealed::Sums::Empty => None,
         sealed::Sums::Sealed => {
             Some(sealed::provided(&first).ok_or(fail(SUMS)(Errno::INVAL.raw_os_error()))?)
         }
-        sealed::Sums::Other => return Err(fail(SUMS)(Errno::INVAL.raw_os_error())),
+        // The test's new file: zeros.
+        sealed::Sums::Other => None,
     };
     let (part, length, dev) =
         super::open_sealed(&mut DeviceMapper, vol, sums_dev, &keys, provided).map_err(fail(MAP))?;
@@ -458,8 +480,19 @@ pub(crate) fn seal_on(
 #[cfg(feature = "test-image")]
 pub(crate) fn unseal() -> Result<(), i32> {
     for name in [sealed::CRYPT_NAME, sealed::INTEGRITY_NAME] {
-        let message = sealed::dm::message(name, &[]).map_err(|_| Errno::INVAL.raw_os_error())?;
-        DeviceMapper.dm(sealed::dm::DEV_REMOVE, message)?;
+        let message = sealed::dm::message(name, 0, &[]).map_err(|_| Errno::INVAL.raw_os_error())?;
+        // The host's udev may still be looking at it.
+        for tries in 0..50 {
+            match DeviceMapper.dm(sealed::dm::DEV_REMOVE, message.clone()) {
+                Err(e) if e == Errno::BUSY.raw_os_error() && tries < 49 => {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                done => {
+                    done?;
+                    break;
+                }
+            }
+        }
     }
     Ok(())
 }

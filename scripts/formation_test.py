@@ -118,6 +118,14 @@ machines wrote on their data partitions:
     its own before its deadline, then the sync), and every acknowledged
     record is read back.
 
+With --leaf-lifetime-s N, the renewal run (#63; renew.md, slice 5): the
+issuer is a development one (core joins need no approval) that signs leaves
+of N seconds, the refused joins and the clean shutdown are left out, and
+after the operator's steps every machine stays up until three quarters of
+N plus a margin past the last join. Then every renewal helper the
+production image runs on a machine's role (renew-* in its init config) must
+have said `renewed`, and none that its certificate ran out.
+
 Not waited for, and listed as `waiting` in the result: the founders'
 felixd. Their renewal helpers were refused before `felixd init` and wait up
 to an hour between tries (formation.md, "how soon felixd starts after
@@ -274,6 +282,12 @@ CONFIG_TOKEN_ID, CONFIG_ISSUER_ROOT, CONFIG_CLUSTER_ROOT = 1, 5, 6
 # storage machine's power button is pressed, after this many are
 # acknowledged, and read back after its next boot.
 SHUTDOWN_STREAM, ACKED_BEFORE_PRESS = "shutdown", 5
+# The renewal run (#63; renew.md, slice 5): with --leaf-lifetime-s, the
+# issuer is a development one that signs leaves of that many seconds, and
+# the run waits until every helper is due (half the lifetime, plus a jitter
+# of at most a quarter: renewal.rs's `due`) and this long after, then needs
+# each helper to have said RENEWED and none NO_LONGER.
+RENEWAL_MARGIN, RENEWED, NO_LONGER = 150, "renewed", "the certificate it connects with has expired"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -342,6 +356,33 @@ def shutdown_errors(acked: list[str], after: list[dict], read: str, said: str | 
     lost = [n for n in acked if not re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", read)]
     if lost:
         errors.append(f"clean shutdown: {len(lost)} of {len(acked)} acknowledged records are gone: {lost[:3]}")
+    return errors
+
+
+def renewers(init: dict) -> dict[str, list[str]]:
+    """The helpers that renew a certificate (services named renew-*), by role,
+    from the production image's init config."""
+    out: dict[str, list[str]] = {}
+    for svc in init.get("service", []):
+        if svc["name"].startswith("renew-"):
+            for role in svc.get("roles", []):
+                out.setdefault(role, []).append(svc["name"])
+    return out
+
+
+def renewal_errors(ms: list[Machine], data: dict[str, dict], helpers: dict[str, list[str]]) -> list[str]:
+    """Why the helpers' output doesn't show every certificate renewed before
+    it ran out (#63, renew.md slice 5)."""
+    errors = []
+    for m in ms:
+        outputs = data.get(m.name, {}).get("outputs", {})
+        for helper in helpers.get(m.role, []):
+            said = outputs.get(helper, "")
+            if NO_LONGER in said:
+                errors.append(f"{m.name}: {helper} let its certificate expire")
+            if not re.search(rf"(?m)\b{RENEWED}$", said):
+                last = (said.splitlines() or ["nothing"])[-1]
+                errors.append(f"{m.name}: {helper} never renewed; it last said: {scrubbed(last)}")
     return errors
 
 
@@ -718,11 +759,12 @@ def redacted_env(text: str) -> str:
 
 
 def verdict(ms: list[Machine], consoles: dict[str, list[dict]], approvals: dict[str, str],
-            data: dict[str, dict], zeroed: dict[str, bool]) -> list[str]:
+            data: dict[str, dict], zeroed: dict[str, bool], approved: bool = True) -> list[str]:
     """Every check, on what the run gathered: each machine's console
     records, the Approve each core join got (`done` or why not), and from
     its data partition `env` (join/env), `formed` (form/formed) and
-    `outputs` (its services' output, by service)."""
+    `outputs` (its services' output, by service). A development issuer's
+    core joins need no approval (`approved` False)."""
     errors = []
     for m in ms:
         recs = consoles.get(m.name, [])
@@ -730,7 +772,7 @@ def verdict(ms: list[Machine], consoles: dict[str, list[dict]], approvals: dict[
         if not zeroed.get(m.name, False):
             errors.append(f"{m.name}: the config partition is not zeroed after the join")
         if m.role == "core":
-            if approvals.get(m.name) != "done":
+            if approved and approvals.get(m.name) != "done":
                 errors.append(f"{m.name}: its join was not approved ({approvals.get(m.name, 'no fingerprint shown')})")
             errors += [f"{m.name}: {e}" for e in jt.join_errors(recs, FORM)]
         d = data.get(m.name, {})
@@ -1011,6 +1053,8 @@ class Run:
         self.refusers = refusers()
         # What went wrong while a refusal case ran, by case.
         self.refusals: dict[str, str] = {}
+        # When the last machine joined, which the renewal run waits from.
+        self.last_join: float | None = None
         # The clean shutdown's records: acknowledged, read back, and what
         # went wrong while it ran.
         self.shutdown: dict = {"acked": [], "read": "", "said": None}
@@ -1130,7 +1174,9 @@ class Run:
 
     def issuer_provisioned(self) -> None:
         iss = issuer_machine()
-        log(self.ceremony("request", *request_args(self.ms)))
+        short = self.args.leaf_lifetime_s
+        log(self.ceremony("request", *request_args(self.ms),
+                          *(["--development", "--leaf-lifetime-s", str(short)] if short else [])))
         jt.write_config(self.disk(iss), (self.state / "request").read_bytes())
         write_partition(self.disk(iss), PEOPLE_PARTITION, (self.state / "people-request").read_bytes())
         self.boot(iss)
@@ -1346,6 +1392,7 @@ class Run:
             if within(STORAGE_TIMEOUT, joined, every=3) is not True:
                 raise RuntimeError("the storage machines did not all join")
             log("every storage machine joined, after formation")
+            self.last_join = time.monotonic()
             for m in storage:
                 within(STORAGE_TIMEOUT, lambda m=m: self.cp_get(f"/v1/nodes/{m.name}") == 200, every=10)
                 got["registered"][m.name] = self.cp_get(f"/v1/nodes/{m.name}")
@@ -1481,6 +1528,14 @@ class Run:
                 log(f"{m.name}: done")
             except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as e:
                 self.refusals[case] = f"{type(e).__name__}: {e}"
+
+    def renewals_waited(self) -> None:
+        """The renewal run: every machine up until each helper's renewal is
+        due, at three quarters of a leaf's life at the latest, and a margin."""
+        since = self.last_join if self.last_join is not None else time.monotonic()
+        until = since + self.args.leaf_lifetime_s * 3 / 4 + RENEWAL_MARGIN
+        log(f"waiting {round(until - time.monotonic())} s for the renewals")
+        time.sleep(max(0.0, until - time.monotonic()))
 
     def shutdown_kept_records(self) -> None:
         """Step 10 (#48): the first storage machine, off since step 8's
@@ -1624,8 +1679,10 @@ class Run:
             if why is None:
                 self.people_handshakes()
                 self.operator_steps()
+                if self.args.leaf_lifetime_s:
+                    self.renewals_waited()
                 self.machine_cannot_grant()
-                if "stopped" not in self.operator:
+                if "stopped" not in self.operator and not self.args.leaf_lifetime_s:
                     self.joins_refused()
                     self.shutdown_kept_records()
         except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as e:
@@ -1663,12 +1720,16 @@ class Run:
         if why is not None:
             errors = [why]
         else:
-            errors = verdict(self.ms, consoles, self.approvals, data, zeros)
+            errors = verdict(self.ms, consoles, self.approvals, data, zeros,
+                             approved=not self.args.leaf_lifetime_s)
+            if self.args.leaf_lifetime_s:
+                with open(REPO / "images" / "production" / "init.toml", "rb") as f:
+                    errors += renewal_errors(self.ms, data, renewers(tomllib.load(f)))
             storage = next(x for x in self.ms if x.role == "storage")
             errors += refusal_errors(storage, self.refused.get(storage.name, {}))
             errors += people_errors(self.people)
             errors += operator_errors(self.ms, self.operator)
-            if "stopped" not in self.operator:
+            if "stopped" not in self.operator and not self.args.leaf_lifetime_s:
                 for (case, _), m in zip(REFUSALS, self.refusers):
                     if case in self.refusals:
                         errors.append(f"{case}: {self.refusals[case]}")
@@ -1708,6 +1769,8 @@ def main() -> int:
     r.add_argument("--work", type=pathlib.Path)
     r.add_argument("--founders", type=int, default=1, choices=FOUNDERS)
     r.add_argument("--storage", type=int, default=1)
+    r.add_argument("--leaf-lifetime-s", type=int, default=0,
+                   help="a development issuer signing leaves this short, and the renewal run (#63)")
     v = sub.add_parser("vms")
     for flag in ("--work", "--out", "--ovmf-code", "--ovmf-vars"):
         v.add_argument(flag, type=pathlib.Path, required=True)

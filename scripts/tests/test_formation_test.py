@@ -710,3 +710,45 @@ class CleanShutdown(unittest.TestCase):
             many, self.after(), "\n".join(x for x in many if x != "run-1"), None)))
         self.assertEqual(ft.shutdown_errors(self.acked, self.after(), full, "no records acknowledged"),
                          ["clean shutdown: no records acknowledged"])
+
+
+class Renewals(unittest.TestCase):
+    """The renewal run (#63): every helper renews before its certificate expires."""
+
+    def setUp(self):
+        with open(ft.REPO / "images" / "production" / "init.toml", "rb") as f:
+            self.helpers = ft.renewers(tomllib.load(f))
+        self.ms = ft.machines(1, 1)
+
+    def outputs(self, say=lambda name: f"nl-renew {name[6:]}: renewed\n"):
+        return {m.name: {"outputs": {h: say(h) for h in self.helpers[m.role]}} for m in self.ms}
+
+    def test_the_image_has_helpers_for_both_roles(self):
+        for role in ("core", "storage"):
+            self.assertIn("renew-broker", self.helpers[role])
+            self.assertIn("renew-felixd", self.helpers[role])
+        self.assertIn("renew-controlplane", self.helpers["core"])
+
+    def test_every_helper_renewed_passes(self):
+        self.assertEqual(ft.renewal_errors(self.ms, self.outputs(), self.helpers), [])
+
+    def test_a_helper_that_never_renewed_or_let_it_expire_fails(self):
+        data = self.outputs()
+        core = next(m for m in self.ms if m.role == "core")
+        data[core.name]["outputs"]["renew-broker"] = "nl-renew broker: no storage broker yet\n"
+        errors = ft.renewal_errors(self.ms, data, self.helpers)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("renew-broker never renewed", errors[0])
+        self.assertIn("no storage broker yet", errors[0])
+        data = self.outputs(lambda name: f"nl-renew x: {ft.NO_LONGER}\nnl-renew x: renewed\n")
+        self.assertTrue(all("expire" in e for e in ft.renewal_errors(self.ms, data, self.helpers)))
+        del data[core.name]
+        self.assertTrue(any(f"{core.name}: renew-controlplane never renewed" in e
+                            for e in ft.renewal_errors(self.ms, data, self.helpers)))
+
+    def test_the_verdict_skips_approvals_only_when_told(self):
+        core = next(m for m in self.ms if m.role == "core")
+        with_approval = ft.verdict(self.ms, {}, {}, {}, {})
+        without = ft.verdict(self.ms, {}, {}, {}, {}, approved=False)
+        self.assertTrue(any(e.startswith(f"{core.name}: its join was not approved") for e in with_approval))
+        self.assertFalse(any("was not approved" in e for e in without))

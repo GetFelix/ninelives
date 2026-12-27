@@ -100,6 +100,7 @@ Messages are one datagram each, fixed fields, little-endian, as the pool's
 | `open-image` (8) | driver | VM id, image id (32 bytes), the image's namespace; answered `opened` with the cached image read-only, or `refused` ([vm-images.md](vm-images.md)) |
 | `ready` (9), `clone` (10) | driver | One VM's part of a copy made for a try: VM id, epoch, the clones' VM, the copy's name, when it ends (`u64`, seconds since 1970), then up to 9 volumes, each with its clone's id. Answered `done` (11, empty) or `refused` |
 | `low` (12) | driver | (empty); answered `stand` (13): up to 60 VMs that have to stand still for want of room |
+| `snapshot` (14) | driver | Snapshots of a running VM's volumes (0033), sent with the VM standing still: VM id, epoch, then up to 9 volumes, each with its snapshot's id. Every volume is checked first (its VM, the fence, its snapshots, and a file in at most 40,000 pieces, else `refused` too many pieces); then each is one `FICLONE` of the open file. One that has its snapshot already is passed over. Answered `done` or `refused` |
 
 - **open** checks the epoch against the highest the volume has seen for
   attaching (its own counter, beside the step counter, in the volume's

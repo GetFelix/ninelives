@@ -5,7 +5,7 @@ root=${1:-}
 d=$(mktemp -d /tmp/nl.XXXX); cd "$(dirname "$0")/.."
 clang -O2 -Wall -Wextra -Werror -framework vmnet -o $d/dev_vmnet scripts/dev_vmnet.c || exit 1; [ -n "${ENT:-}" ] && codesign -s - -f --entitlements $ENT $d/dev_vmnet
 /usr/bin/python3 scripts/dev_switch.py --socket $d/s --server 10.77.0.1 52:54:00:4e:4c:0a=10.77.0.10 > $d/switch.log 2>&1 & a=$!
-sleep 1
+for i in $(seq 100); do [ -S $d/s ] && break; sleep 0.1; done
 $root $d/dev_vmnet $d/s > $d/link.log 2>&1 & b=$!
 sleep 2
 python3 -u probe/guest.py $d/s > $d/guest.log 2>&1 & c=$!

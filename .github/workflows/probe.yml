@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26]
+        os: [macos-26, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -17,4 +17,8 @@ jobs:
         with:
           persist-credentials: false
       - run: probe/variants.sh
+        if: matrix.os == 'macos-26'
+        timeout-minutes: 3
+      - run: probe/run.sh sudo
+        if: matrix.os == 'macos-15'
         timeout-minutes: 3

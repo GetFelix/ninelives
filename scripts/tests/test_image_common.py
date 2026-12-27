@@ -335,7 +335,7 @@ class Variants(unittest.TestCase):
         self.assertEqual(config["machine"], base["machine"])
         self.assertEqual(config["mount"], base["mount"])
         names = [s["name"] for s in config["service"]]
-        self.assertEqual(names, ["time", "network", "network-parse", "smoke-controlplane", "smoke-broker", "smoke-felixd", "probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect", "probe-orphans",
+        self.assertEqual(names, ["time", "time-host", "network", "network-parse", "smoke-controlplane", "smoke-broker", "smoke-felixd", "probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect", "probe-orphans",
                                  "probe-sysctl", "probe-env", "probe-cgroup", "probe-limits",
                                  "probe-escalate", "probe-links", "probe-secret", "probe-pool",
                                  "probe-vm", "probe-daemon", "probe-dump", "probe-nosys", "probe-refused", "probe-trace",
@@ -349,7 +349,7 @@ class Variants(unittest.TestCase):
             # The smoke services run Felix and felixd under their own
             # profiles (#272), probe-refused under felixd's to see it refuse
             # (#370); every other probe under the allow-all program.
-            if s["name"] == "time":
+            if s["name"] in ("time", "time-host"):
                 self.assertEqual(s["seccomp"], ic.TIME_SECCOMP)
             elif s["name"].startswith("network"):
                 self.assertEqual(s["seccomp"], f"/usr/lib/ninelives/seccomp/{s['name']}.bpf")
@@ -357,7 +357,7 @@ class Variants(unittest.TestCase):
                 self.assertEqual(s["seccomp"], "/usr/lib/ninelives/seccomp/felixd.bpf")
             elif not s["name"].startswith("smoke-"):
                 self.assertEqual(s["seccomp"], ic.TEST_SECCOMP)
-            if s["name"] not in ("time", "network", "network-parse"):
+            if s["name"] not in ("time", "time-host", "network", "network-parse"):
                 self.assertEqual(s["exec"][:2], ["/usr/lib/ninelives/init", "probe"])
         for arch in ("x86_64", "aarch64"):
             profiles = {f"/usr/lib/ninelives/seccomp/{p}.bpf": ic.image_seccomp.compile_profile(p, arch)
@@ -549,11 +549,11 @@ class Variants(unittest.TestCase):
         self.assertEqual(config["machine"], {**base, "role": "issuer"})
         services = {s["name"]: s for s in config["service"]}
         self.assertEqual(sorted(services), ["network", "network-parse", "nl-issuer", "nl-issuer-serve",
-                                            "nl-people", "nl-people-serve", "time"])
+                                            "nl-people", "nl-people-serve", "time", "time-host"])
         # The base config's time and network services run on the issuer too, on its role.
         time = services.pop("time")
         self.assertEqual((time["roles"], time["seccomp"]), (["issuer"], ic.TIME_SECCOMP))
-        for name in ("network", "network-parse"):
+        for name in ("time-host", "network", "network-parse"):
             self.assertEqual(services.pop(name)["roles"], ["issuer"])
         provision, serve = services["nl-issuer"], services["nl-issuer-serve"]
         self.assertEqual(provision["kind"], "once")

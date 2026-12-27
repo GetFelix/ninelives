@@ -203,6 +203,10 @@ sudo ip link set nldev0 up
   machines with KVM.
 - **The namespace `system`,** with admission of its own and the controllers for
   VMs, volumes and networks. Programs, the library and names in `default` work.
+- **A cluster that runs for days.** The machines' certificates are good for a
+  day, and not every service takes up a renewed one yet
+  ([#63](https://github.com/GetFelix/ninelives/issues/63)), so expect one to
+  stop working about a day after it was formed. `reset` and `up` make a new one.
 - **More than one copy** of a record, and what a real cluster does when a
   storage machine is lost.
 - **Encryption, a TPM, Secure Boot.** The VMs have none.

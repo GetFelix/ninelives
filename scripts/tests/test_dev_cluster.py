@@ -142,6 +142,39 @@ class Machines(unittest.TestCase):
             self.assertNotRegex(text, r"(?m)^\s*(match .*:|import tomllib)$")
 
 
+class Firmware(unittest.TestCase):
+    """qemu's files as Homebrew installs them, of 11.1 and of 11.2."""
+
+    def found(self, version: str, machine: str, *files: str):
+        with tempfile.TemporaryDirectory() as folder:
+            cellar = pathlib.Path(folder).resolve()
+            share = cellar / "share" / "qemu"
+            share.mkdir(parents=True)
+            for f in files:
+                (share / f).touch()
+            said = subprocess.CompletedProcess([], 0, stdout=f"QEMU emulator version {version}\n")
+            with mock.patch.object(dc.shutil, "which", return_value=str(cellar / "bin" / f"qemu-system-{machine}")), \
+                    mock.patch.object(dc.subprocess, "run", return_value=said), \
+                    mock.patch.object(dc, "arch", return_value=machine):
+                _, code, variables, _ = dc.find_qemu()
+            return code.name, variables.name
+
+    def test_the_template_has_another_name_from_qemu_11_2_on(self):
+        self.assertEqual(self.found("11.1.4", "aarch64", "edk2-aarch64-code.fd", "edk2-arm-code.fd", "edk2-arm-vars.fd"),
+                         ("edk2-aarch64-code.fd", "edk2-arm-vars.fd"))
+        self.assertEqual(self.found("11.2.0", "aarch64", "edk2-aarch64-code.fd", "edk2-aarch64-vars.fd"),
+                         ("edk2-aarch64-code.fd", "edk2-aarch64-vars.fd"))
+
+    def test_x86_64_has_a_template_of_qemus_until_11_2_and_then_the_systems(self):
+        self.assertEqual(self.found("11.1.4", "x86_64", "edk2-x86_64-code.fd", "edk2-i386-vars.fd"),
+                         ("edk2-x86_64-code.fd", "edk2-i386-vars.fd"))
+        if pathlib.Path("/usr/share/OVMF/OVMF_VARS_4M.fd").exists():
+            self.assertEqual(self.found("11.2.0", "x86_64", "edk2-x86_64-code.fd"), ("OVMF_CODE_4M.fd", "OVMF_VARS_4M.fd"))
+        else:
+            with self.assertRaisesRegex(dc.Stop, "no UEFI firmware for x86_64"):
+                self.found("11.2.0", "x86_64", "edk2-x86_64-code.fd")
+
+
 class Kits(unittest.TestCase):
     def test_a_file_that_changed_is_refused(self):
         with tempfile.TemporaryDirectory() as folder:

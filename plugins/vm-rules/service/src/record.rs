@@ -122,6 +122,19 @@ pub fn count(entry: &[u8; ENTRY]) -> Option<u32> {
     Some(u32::from_ne_bytes(head)).filter(|n| *n != OPEN)
 }
 
+/// What the machine `host` says once each card of `vm` has a port that is held to
+/// its rules: the output of vm-placement that has them, and how many each port
+/// has, nothing for a card with no list. So `fx why` goes from a rule's request
+/// to the port that has it.
+#[cfg(target_os = "linux")]
+pub fn said(host: &str, vm: &str, of: &crate::read::Vm) -> Vec<u8> {
+    let rules: Vec<_> = of.cards.iter().map(|(_, entry)| count(entry)).collect();
+    let said = serde_json::json!({
+        "format": FORMAT, "host": host, "vm": vm, "at": of.at, "rules": rules,
+    });
+    said.to_string().into_bytes()
+}
+
 #[derive(Deserialize)]
 struct NetworkWire {
     format: u32,

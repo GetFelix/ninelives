@@ -114,11 +114,13 @@ pub enum TokenService {
     StorageReplicated,
     /// The broker token of what opens volumes on storage boxes.
     StorageBox,
+    /// The broker token of what writes the VMs' firewall rules.
+    VmRules,
 }
 
 impl TokenService {
     /// Every one of them.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Felixd,
         Self::Broker,
         Self::Credentials,
@@ -136,6 +138,7 @@ impl TokenService {
         Self::Apps,
         Self::StorageReplicated,
         Self::StorageBox,
+        Self::VmRules,
     ];
 
     /// Those that a machine of `role` may hold tokens for, whether or not its
@@ -171,6 +174,7 @@ impl TokenService {
             Self::Apps => "apps",
             Self::StorageReplicated => "storage-replicated",
             Self::StorageBox => "storage-box",
+            Self::VmRules => "vm-rules",
         }
     }
 
@@ -227,6 +231,7 @@ impl TokenService {
             Self::Apps => Kind::AppsClient,
             Self::StorageReplicated => Kind::StorageReplicatedClient,
             Self::StorageBox => Kind::StorageBoxClient,
+            Self::VmRules => Kind::VmRulesClient,
         }
     }
 

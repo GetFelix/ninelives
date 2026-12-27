@@ -92,6 +92,12 @@ const EXPECTED: &str = concat!(
     r#"{"subject":"role:ninelives.guest-dhcp","object":"stream:cluster/system/wl.vm-placement.out","action":"stream.subscribe"},"#,
     r#"{"subject":"role:ninelives.guest-dhcp","object":"cache:cluster/system/views/ipam/out/*","action":"cache.read"},"#,
     r#"{"subject":"role:ninelives.guest-dhcp","object":"stream:cluster/system/wl.ipam.out","action":"stream.subscribe"},"#,
+    r#"{"subject":"role:ninelives.vm-rules","object":"cache:cluster/system/views/vm-placement/desired/vm-qemu.host.*","action":"cache.read"},"#,
+    r#"{"subject":"role:ninelives.vm-rules","object":"cache:cluster/system/views/vm-placement/desired/vm-rules.*","action":"cache.read"},"#,
+    r#"{"subject":"role:ninelives.vm-rules","object":"stream:cluster/system/wl.vm-placement.out","action":"stream.subscribe"},"#,
+    r#"{"subject":"role:ninelives.vm-rules","object":"cache:cluster/system/views/ipam/out/network/*","action":"cache.read"},"#,
+    r#"{"subject":"role:ninelives.vm-rules","object":"stream:cluster/system/wl.ipam.out","action":"stream.subscribe"},"#,
+    r#"{"subject":"role:ninelives.vm-rules","object":"stream:cluster/system/plg.vm-rules.held","action":"stream.publish"},"#,
     r#"{"subject":"role:ninelives.felixd-system","object":"stream:cluster/system/wl.admission.out","action":"stream.subscribe"},"#,
     r#"{"subject":"role:ninelives.vm-console","object":"stream:cluster/system-consoles/*","action":"stream.create"},"#,
     r#"{"subject":"role:ninelives.links","object":"stream:cluster/system/wl.admission.out","action":"stream.subscribe"},"#,
@@ -127,6 +133,7 @@ const EXPECTED: &str = concat!(
     r#"{"user":"group:issuer.lab.example#storage-box","role":"role:ninelives.storage-box"},"#,
     r#"{"user":"group:issuer.lab.example#storage-box","role":"role:felixd.default.driver-storage-box"},"#,
     r#"{"user":"group:issuer.lab.example#guest-dhcp","role":"role:ninelives.guest-dhcp"},"#,
+    r#"{"user":"group:issuer.lab.example#vm-rules","role":"role:ninelives.vm-rules"},"#,
     r#"{"user":"group:issuer.lab.example#felixd-system","role":"role:ninelives.felixd-system"},"#,
     r#"{"user":"group:issuer.lab.example#vm-console","role":"role:ninelives.vm-console"},"#,
     r#"{"user":"group:issuer.lab.example#links","role":"role:ninelives.links"},"#,
@@ -406,6 +413,10 @@ fn a_service_may_read_the_view_keys_it_asks_for() {
         ("guest-dhcp", "vm-placement/desired/vm-qemu.vm.web"),
         ("guest-dhcp", "ipam/out/lease/web/0"),
         ("guest-dhcp", "ipam/out/network/office"),
+        ("vm-rules", "vm-placement/desired/vm-qemu.host.w1"),
+        ("vm-rules", "vm-placement/desired/vm-rules.host.w1"),
+        ("vm-rules", "vm-placement/desired/vm-rules.vm.web"),
+        ("vm-rules", "ipam/out/network/office"),
         ("vm-qemu", "vm-placement/desired/vm-qemu.host.w1"),
         ("vm-qemu", "vm-placement/desired/vm-qemu.vm.web"),
         (
@@ -421,6 +432,8 @@ fn a_service_may_read_the_view_keys_it_asks_for() {
     }
     for (service, key) in [
         ("guest-dhcp", "vm-placement/desired/storage-local.host.w1"),
+        ("vm-rules", "vm-placement/desired/vm-qemu.vm.web"),
+        ("vm-rules", "ipam/out/lease/web/0"),
         ("storage-local", "ipam/out/lease/web/0"),
         ("vm-qemu", "vm-placement/desired/storage-local.volume.v8"),
     ] {

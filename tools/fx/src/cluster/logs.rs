@@ -22,7 +22,7 @@ pub(crate) enum Kept {
 
 /// Kept as their documents say: credentials.md, "On the log", and
 /// vm-images.md, "The bucket and its links".
-pub(crate) const OF_SERVICES: [(&str, What); 7] = [
+pub(crate) const OF_SERVICES: [(&str, What); 8] = [
     ("plg.credentials.says", What::Stream(Kept::Seconds(7 * DAY))),
     ("plg.credentials.out", What::Stream(Kept::ForGood)),
     ("plg.credentials.ask", What::Stream(Kept::Seconds(HOUR))),
@@ -36,6 +36,8 @@ pub(crate) const OF_SERVICES: [(&str, What); 7] = [
         "plg.vm.images.links.reply",
         What::Stream(Kept::InMemory(60)),
     ),
+    // Which rules each VM is held to (vm-rules.md).
+    ("plg.vm-rules.held", What::Stream(Kept::Seconds(7 * DAY))),
 ];
 
 const HOUR: u64 = 3600;

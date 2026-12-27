@@ -353,6 +353,7 @@ fn a_service_that_the_image_is_without_gets_no_files() {
         without: &[
             "storage-replicated",
             "storage-box",
+            "vm-rules",
             "tunnel",
             "vm-qemu",
             "storage-local",

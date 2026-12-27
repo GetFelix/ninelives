@@ -62,6 +62,8 @@ pub enum Service {
     Apps,
     /// What opens volumes on storage boxes.
     StorageBox,
+    /// What writes the VMs' firewall rules.
+    VmRules,
 }
 
 impl Service {
@@ -85,6 +87,7 @@ impl Service {
             "links" => Some(Self::Links),
             "apps" => Some(Self::Apps),
             "storage-box" => Some(Self::StorageBox),
+            "vm-rules" => Some(Self::VmRules),
             _ => None,
         }
     }
@@ -108,6 +111,7 @@ impl Service {
             Self::Links => "links",
             Self::Apps => "apps",
             Self::StorageBox => "storage-box",
+            Self::VmRules => "vm-rules",
         }
     }
 
@@ -134,6 +138,7 @@ impl Service {
             Self::Links => &[Kind::LinksClient],
             Self::Apps => &[Kind::AppsClient],
             Self::StorageBox => &[Kind::StorageBoxClient],
+            Self::VmRules => &[Kind::VmRulesClient],
         }
     }
 
@@ -157,6 +162,7 @@ impl Service {
             Self::Links => Kind::LinksClient,
             Self::Apps => Kind::AppsClient,
             Self::StorageBox => Kind::StorageBoxClient,
+            Self::VmRules => Kind::VmRulesClient,
         }
     }
 

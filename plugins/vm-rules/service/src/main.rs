@@ -8,7 +8,7 @@
 //! `load` runs once at boot with CAP_BPF and CAP_NET_ADMIN: it loads the
 //! program and its maps and gives them names in the bpf file system at PATH.
 //! `serve` has neither. It writes each card's rules into the map of ports, from
-//! vm-placement's view and ipam's, and says on `obs.vm-rules` which output each
+//! vm-placement's view and ipam's, and says on `plg.vm-rules.held` which output each
 //! VM is held to. From its environment: `FELIXD_NODE_ID`, the machine's name as
 //! vm-placement places on it, and Felix's settings as `nl_driver_host::felix`
 //! reads them, with a token of its own.

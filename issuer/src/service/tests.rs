@@ -42,7 +42,8 @@ fn the_service_names_are_the_credential_directories() {
             "vm-console",
             "links",
             "apps",
-            "storage-box"
+            "storage-box",
+            "vm-rules"
         ]
     );
 }

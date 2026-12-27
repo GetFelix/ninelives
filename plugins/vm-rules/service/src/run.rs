@@ -12,13 +12,11 @@ use std::time::Duration;
 use bytes::Bytes;
 use felix_client::{AckMode, Client};
 use felixd_driver::desired::{self, Place, Tracker, Watch};
-use felixd_driver::observed::{Event, Observed, events};
 use nl_driver_host::felix::Felix;
 use nl_guest_dhcp::source::host_key as placed_key;
 use nl_vm_rules::bpf::{FROM_GUEST, Loaded, PORTS, Ports, TO_GUEST};
 use nl_vm_rules_service::read::{Read, Reader, Vm};
 use nl_vm_rules_service::{cards, keep, record};
-use serde_json::json;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::sleep;
 
@@ -32,6 +30,8 @@ const USAGE: &str = "usage: nl-vm-rules load --dir PATH\n\
 
 /// The namespace of NineLives' own programs, where both views are (0019).
 const SYSTEM: &str = "system";
+/// Where each machine says which rules its VMs are held to.
+const HELD: &str = "plg.vm-rules.held";
 /// How often everything is read again with nothing waiting, and while
 /// something is.
 const AGAIN: Duration = Duration::from_secs(15);
@@ -197,9 +197,8 @@ fn settle(map: &Ports, vms: &BTreeMap<String, Vm>) -> Option<Vec<String>> {
     }
 }
 
-/// Says that every card of `vm` has a port here that is held to its rules, as
-/// a driver says what it did (felixd's observed.rs). Nobody else writes about
-/// a VM's rules on this machine, so there is no claim, and the epoch is 0.
+/// Says that every card of `vm` has a port here that is held to its rules, and
+/// which output of vm-placement says them.
 async fn say_held(
     client: &Client,
     tenant: &str,
@@ -207,26 +206,10 @@ async fn say_held(
     vm: &str,
     of: &Vm,
 ) -> anyhow::Result<()> {
-    let rules = of.cards.iter().map(|(_, entry)| record::count(entry));
-    let event = Event {
-        resource: record::vm_key(vm),
-        observed: Observed {
-            status: json!({"rules": rules.collect::<Vec<_>>()}),
-            acted_on: of.at,
-            epoch: 0,
-            host: host.to_owned(),
-        },
-    };
-    let (stream, key) = (events("vm-rules"), Bytes::from(event.resource.clone()));
+    let said = record::said(host, vm, of);
+    let key = Bytes::from(record::vm_key(vm));
     client
-        .publish_keyed(
-            tenant,
-            SYSTEM,
-            &stream,
-            event.encode(),
-            key,
-            AckMode::PerMessage,
-        )
+        .publish_keyed(tenant, SYSTEM, HELD, said, key, AckMode::PerMessage)
         .await?;
     Ok(())
 }

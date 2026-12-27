@@ -79,6 +79,7 @@ impl Machine {
             Service::ControlPlane => Kind::ControlPlaneRaft,
             Service::StorageReplicated => Kind::StorageReplicatedClient,
             Service::StorageBox => Kind::StorageBoxClient,
+            Service::VmRules => Kind::VmRulesClient,
             Service::Credentials => Kind::CredentialsClient,
             Service::Figures => Kind::FiguresClient,
             Service::Tunnel => Kind::TunnelClient,

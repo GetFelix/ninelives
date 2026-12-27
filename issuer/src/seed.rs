@@ -101,7 +101,7 @@ type Rule = (&'static str, &'static str, &'static str);
 /// "Assertions"), granted `role:ninelives.<service>`. What each may do is all
 /// it does: Felix gives no token to a principal with no rights, so these are
 /// here and not left to an operator.
-const SERVICES: [(Service, &[Rule]); 12] = [
+const SERVICES: [(Service, &[Rule]); 13] = [
     // credentials.md. It reads the tenant's rules too ([`build`]).
     (
         Service::Credentials,
@@ -222,6 +222,28 @@ const SERVICES: [(Service, &[Rule]); 12] = [
             // keys go on with `lease/` and `network/`.
             ("cache", "views/ipam/out/*", "cache.read"),
             ("stream", "wl.ipam.out", "stream.subscribe"),
+        ],
+    ),
+    // Each VM's firewall rules, and the addresses of the networks they name.
+    // It says which rules each VM is held to (vm-rules.md).
+    (
+        Service::VmRules,
+        &[
+            // Which VMs are on its machine.
+            (
+                "cache",
+                "views/vm-placement/desired/vm-qemu.host.*",
+                "cache.read",
+            ),
+            (
+                "cache",
+                "views/vm-placement/desired/vm-rules.*",
+                "cache.read",
+            ),
+            ("stream", "wl.vm-placement.out", "stream.subscribe"),
+            ("cache", "views/ipam/out/network/*", "cache.read"),
+            ("stream", "wl.ipam.out", "stream.subscribe"),
+            ("stream", "plg.vm-rules.held", "stream.publish"),
         ],
     ),
     // Everything it does comes from felixd's own roles ([`SYSTEM_NODE_ROLE`],

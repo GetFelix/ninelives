@@ -170,11 +170,13 @@ pub enum Kind {
     StorageReplicatedClient,
     /// How the service that opens volumes on storage boxes reaches Felix.
     StorageBoxClient,
+    /// How what writes the VMs' firewall rules reaches Felix.
+    VmRulesClient,
 }
 
 impl Kind {
     /// Every kind, in wire order.
-    pub const ALL: [Kind; 20] = [
+    pub const ALL: [Kind; 21] = [
         Kind::FelixdClient,
         Kind::BrokerTls,
         Kind::BrokerInternal,
@@ -195,6 +197,7 @@ impl Kind {
         Kind::AppsClient,
         Kind::StorageReplicatedClient,
         Kind::StorageBoxClient,
+        Kind::VmRulesClient,
     ];
 
     /// The kind with this wire value.
@@ -227,6 +230,7 @@ impl Kind {
             Kind::AppsClient => 18,
             Kind::StorageReplicatedClient => 19,
             Kind::StorageBoxClient => 20,
+            Kind::VmRulesClient => 21,
         }
     }
 }

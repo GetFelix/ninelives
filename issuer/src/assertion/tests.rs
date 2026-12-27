@@ -254,6 +254,7 @@ fn a_machine_s_drivers_are_also_in_the_group_that_may_claim_it() {
             r#"["storage-box","storage-box-node-w1"]"#,
         ),
         (Kind::GuestDhcpClient, r#"["guest-dhcp"]"#),
+        (Kind::VmRulesClient, r#"["vm-rules"]"#),
         (
             Kind::VmConsoleClient,
             r#"["vm-console","vm-console-node-w1"]"#,

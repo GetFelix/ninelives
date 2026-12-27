@@ -100,15 +100,17 @@ KIND_FILES = {
     "apps-client": ("apps", "client"),
     "storage-replicated-client": ("storage-replicated", "client"),
     "storage-box-client": ("storage-box", "client"),
+    "vm-rules-client": ("vm-rules", "client"),
 }
 ROLE_KINDS = {
     "core": tuple(k for k in KIND_FILES if k not in
                   ("storage-peer", "tunnel-client", "vm-qemu-client", "storage-local-client", "guest-dhcp-client",
-                   "vm-console-client", "links-client", "storage-replicated-client", "storage-box-client")),
+                   "vm-console-client", "links-client", "storage-replicated-client", "storage-box-client",
+                   "vm-rules-client")),
     "storage": ("felixd-client", "broker-tls", "broker-internal", "broker-cp-client", "figures-client", "links-client"),
     "worker": ("felixd-client", "storage-peer", "figures-client", "tunnel-client", "vm-qemu-client",
                "storage-local-client", "guest-dhcp-client", "vm-console-client", "storage-replicated-client",
-               "storage-box-client"),
+               "storage-box-client", "vm-rules-client"),
 }
 # nl-issuer provision's and nl-join's exits (issuer/src/main.rs, join.md).
 TEMPORARY, PERMANENT = 75, 78

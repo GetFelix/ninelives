@@ -998,8 +998,10 @@ class Cluster:
         program's own input, once a second until Ctrl-C."""
         self.ready()
         self.token("broker")
-        if program not in listed(self.fx("ls", "/proc")):
-            raise Stop(f"no program {program} is on the cluster: start one from mission control's library first")
+        try:
+            self.fx("cat", f"/proc/{program}")
+        except Stop as e:
+            raise Stop(f"no program {program} is on the cluster: start one from mission control's library first") from e
         say(f"Sending this computer's load to {program}, once a second. Ctrl-C stops it.")
         started = renewed = time.monotonic()
         with contextlib.suppress(KeyboardInterrupt):

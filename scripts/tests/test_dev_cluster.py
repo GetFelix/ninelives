@@ -100,19 +100,30 @@ class Consoles(unittest.TestCase):
         self.assertTrue(dc.is_running(log, "felixd"))
 
 
+class Listings(unittest.TestCase):
+    def test_the_machines_that_fx_lists(self):
+        # As tools/fx/src/computed/tests.rs has it.
+        text = ("/node: computed from the nodes cache\n\nnode-a/  felixd 0.2.0-preview.4, holds 1 of 8, 1 lease\n"
+                "node-b/  felixd 0.2.0-preview.4, holds 1 of 8, 0 leases, draining\n")
+        self.assertEqual(dc.listed(text), {"node-a": "felixd 0.2.0-preview.4, holds 1 of 8, 1 lease",
+                                           "node-b": "felixd 0.2.0-preview.4, holds 1 of 8, 0 leases, draining"})
+
+
 class Machines(unittest.TestCase):
     def test_every_machine_has_its_own_address_and_mac(self):
-        ms = dc.machines(8)
-        self.assertEqual(len({m.address for m in ms}), 11)
-        self.assertEqual(len({m.mac for m in ms}), 11)
+        ms = dc.every_machine()
+        self.assertEqual(len({m.address for m in ms}), len(ms))
+        self.assertEqual(len({m.mac for m in ms}), len(ms))
         with self.assertRaises(dc.Stop):
-            dc.machines(9)
+            dc.machines(3, 9)
+        with self.assertRaises(dc.Stop):
+            dc.machines(2, 0)
 
     def test_qemu_s_command(self):
         p = pathlib.Path
         for accel, cpu in (("hvf", "host"), ("tcg", "max,pauth-impdef=on")):
             with mock.patch.object(dc, "arch", return_value="aarch64"):
-                cmd = dc.qemu_command("qemu", accel, dc.machines(2)[2], p("d.raw"), p("c"), p("v"), p("h"), p("s"), p("q"),
+                cmd = dc.qemu_command("qemu", accel, dc.machines(3, 0)[1], p("d.raw"), p("c"), p("v"), p("h"), p("s"), p("q"),
                                       p("log"), True)
             self.assertEqual(cmd[cmd.index("-machine") + 1], f"virt,accel={accel}")
             self.assertEqual(cmd[cmd.index("-cpu") + 1], cpu)

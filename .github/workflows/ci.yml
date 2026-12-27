@@ -5165,9 +5165,10 @@ jobs:
           tar -xf "$archive" -C "$RUNNER_TEMP/unpacked" --strip-components=1
           cd "$RUNNER_TEMP/unpacked"
           sha256sum --check --strict --quiet SHA256SUMS
-      # Kept for builds of main, the ones that are released, as the store is.
+      # Kept for builds of main, the daily one too: a release takes it from the
+      # run it is made from (release-files.yml).
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: success() && github.event_name == 'push'
+        if: success() && github.event_name != 'pull_request'
         with:
           name: image-source
           path: ${{ runner.temp }}/sources/out/

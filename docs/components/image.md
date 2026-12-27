@@ -55,7 +55,7 @@ dm-verity, the UKI with its command line, the GPT disk, and every check in
 boots the `.raw` (see [Boot test](#boot-test)). The `image-rebuild` and
 `image-compare` jobs build it a second time and compare ([Reproducibility](#reproducibility)). The
 `image-sources` job makes the source archive ([The source archive](#the-source-archive)).
-The slice does not build the provenance output ([#620](https://github.com/GetFelix/ninelives/issues/620)).
+A release publishes all of it with its provenance ([release.md](release.md)).
 
 ### aarch64
 
@@ -456,7 +456,7 @@ repository; changing one is a reviewed pull request
 | **mkosi** | `images/tools.toml`: an exact release, its source archive URL and SHA-256 | SHA-256. mkosi needs only Python's standard library, so it runs from the archive with nothing resolved from PyPI. The version is chosen in #1. | Build fails |
 | **Bootstrap container** | `images/tools.toml`: the official Debian 13 slim container image by digest, plus the `bootstrap` set of `images/debian.lock` (python3, `gpgv`, xz-utils, ca-certificates and their dependencies) | The container runtime checks the digest. `scripts/bootstrap.sh` checks each bootstrap `.deb` against the lock's SHA-256 with `sha256sum` before `dpkg` unpacks it, and the lock is then regenerated against the signed archive, which catches drift but not a tampered lock ([Bootstrap](#bootstrap)). | Build fails |
 | **Build tools** (`mkfs.erofs`, `veritysetup`, `ukify`, `sbsign`, Clang (the kernel's compiler, [kernel design](kernel.md)), the Sigstore verifier, diffoscope) | mkosi's tools tree, built from the same Debian snapshot and listed in the lock; the Sigstore verifier (cosign, a static binary not in Debian 13), by version and SHA-256 in `images/tools.toml` | As Debian packages *Built so far:* `mkfs.erofs`, `veritysetup`, `ukify`, `systemd-repart` and their dependencies from Debian, in the lock, and diffoscope as the lock's `compare` set. cosign is fetched and hash-checked before it runs. *Not built yet:* `sbsign` and Clang in the image job; the tools are installed straight from the verified store, not through mkosi's tools tree. | Build fails |
-| **CI runner** | The `ubuntu-24.04` label for jobs that build what ships, `ubuntu-26.04` for the checks that do not, never `ubuntu-latest`. The image version GitHub reports is recorded in the provenance. | Nothing can verify a hosted runner. The bootstrap container and tools tree keep it to its kernel, its container runtime and the network. *Not built yet:* the runner image version is not recorded in provenance (no provenance yet, [#620](https://github.com/GetFelix/ninelives/issues/620)). | See [Open questions](#open-questions) |
+| **CI runner** | The `ubuntu-24.04` label for jobs that build what ships, `ubuntu-26.04` for the checks that do not, never `ubuntu-latest`. The image version GitHub reports is recorded in the provenance. | Nothing can verify a hosted runner. The bootstrap container and tools tree keep it to its kernel, its container runtime and the network. *Built:* a release's `release.json` names the runner image of every job ([release.md](release.md)). | See [Open questions](#open-questions) |
 | **Boot splash** | `boot/splash.bmp` and its SHA-256 in `boot/splash.toml`, generated from `docs/brand/mark-dark.svg` | `scripts/brand/splash.py --check` in the Python tests; the build and `check_image.py` compare the file with the recorded hash and the UKI's `.splash` with the file ([The boot splash](#the-boot-splash)) | Build fails |
 | **GitHub Actions** | Each by full commit SHA, with the tag in a comment | The workflow checks in [Actions hygiene](#actions-hygiene) (S21, #65) | PR fails |
 
@@ -854,7 +854,7 @@ yet:* chrony and the other fault hooks
 
 ### Reproducibility
 
-*Built so far:* `SOURCE_DATE_EPOCH` from the commit, fixed UUID and verity seeds, a salt derived from the commit, a check that every file's time is `SOURCE_DATE_EPOCH`, and the two-build comparison below: the `image-rebuild` and `image-compare` jobs, part of `CI ok`. *Not built yet:* the independent rebuild on other hardware (first published image); the provenance ([#620](https://github.com/GetFelix/ninelives/issues/620)).
+*Built so far:* `SOURCE_DATE_EPOCH` from the commit, fixed UUID and verity seeds, a salt derived from the commit, a check that every file's time is `SOURCE_DATE_EPOCH`, and the two-build comparison below: the `image-rebuild` and `image-compare` jobs, part of `CI ok`. *Not built yet:* the independent rebuild on other hardware (first signed image).
 
 S5 asks for the same bytes from the same commit, on a clean runner, with a
 different build path and time.
@@ -1242,7 +1242,7 @@ So CI checks every workflow, and fails on:
   need);
 - `actions/checkout` without `persist-credentials: false`;
 - a publishing or signing job that can run on anything but a protected `v*`
-  tag;
+  tag, or `main` with the nightly switched on ([release.md](release.md));
 - a `curl | bash`, or a `curl` or `wget` download without a SHA-256;
 - a `runs-on` that is not a single runner label with a version, such as
   `ubuntu-latest` or an expression (S21, #65).
@@ -1273,7 +1273,7 @@ ruleset comes with a change to the file. The expected file records zero
 required reviews, which is open in
 [#71](https://github.com/GetFelix/ninelives/issues/71).
 
-*Not built yet:* the `v*` tag ruleset, and a check of it.
+*Not built yet:* the `v*` tag ruleset ([release.md](release.md#settings) has the steps), and a check of it.
 
 ### Outputs
 

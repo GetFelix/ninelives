@@ -102,11 +102,9 @@ pub fn seal_to(
         .as_ref()
         .try_into()
         .map_err(|_| SealError)?;
-    let key = agreement::agree_ephemeral(
-        private,
-        &UnparsedPublicKey::new(&X25519, to),
-        |shared| cipher(shared, &ours, to),
-    )
+    let key = agreement::agree_ephemeral(private, &UnparsedPublicKey::new(&X25519, to), |shared| {
+        cipher(shared, &ours, to)
+    })
     .map_err(|_| SealError)??;
     let mut body = answer.encode();
     key.seal_in_place_append_tag(

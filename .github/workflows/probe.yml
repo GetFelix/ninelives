@@ -18,12 +18,10 @@ jobs:
           persist-credentials: false
       - run: |
           set +e
-          sw_vers; uname -a; sysctl hw.ncpu hw.memsize kern.hv_support; which -a python3; /usr/bin/python3 --version; python3 --version
-          time HOMEBREW_NO_AUTO_UPDATE=1 brew install qemu > /tmp/brew.log 2>&1 || tail -30 /tmp/brew.log
-          qemu-system-aarch64 --version; find -L $(brew --prefix)/share $(brew --prefix)/Cellar/qemu \( -iname '*edk2*' -o -iname '*aavmf*' \) | grep -v '/man' ; codesign -d --entitlements - $(which qemu-system-aarch64) 2>&1 | tail -20
-      - run: probe/run.sh vmnet-host
+          clang --version | head -1; H=$(xcrun --show-sdk-path)/System/Library/Frameworks/vmnet.framework/Headers/vmnet.h
+          xcrun --show-sdk-version; grep -n -A6 "vmnet_network_configuration_create\|set_ipv4_subnet\|vmnet_interface_start_with_network\|disable_dhcp\|vmnet_network_create(" $H | head -90
+          grep -n -B32 "vmnet_network_configuration_set_ipv4_subnet(" $H | head -60
+      - run: probe/run.sh
         timeout-minutes: 3
-      - run: probe/run.sh vmnet-shared
-        timeout-minutes: 3
-      - run: probe/run.sh vmnet-host sudo
+      - run: probe/run.sh sudo
         timeout-minutes: 3

@@ -94,11 +94,8 @@ TOKEN_EVERY = 240
 SLEPT = 60
 APP_NAME = "NineLives mission control"
 REPOSITORY = "GetFelix/ninelives"
-<<<<<<< HEAD
-=======
 # Of dev-kit.yml's runs, the newest that main started itself: daily or by hand.
 NEWEST_KIT = '[.[] | select(.event == "schedule" or .event == "workflow_dispatch")][0].databaseId // empty'
->>>>>>> dev/cluster-shop
 KITS = ("ninelives-dev-kit-macos-aarch64", "ninelives-dev-kit-linux-x86_64")
 
 
@@ -335,29 +332,22 @@ def arch() -> str:
     return {"arm64": "aarch64", "aarch64": "aarch64", "x86_64": "x86_64", "AMD64": "x86_64"}[platform.machine()]
 
 
-<<<<<<< HEAD
-=======
 def get(homebrew: str, debian: str) -> str:
     """How to install something here."""
     return f"brew install {homebrew}" if MAC else f"on Debian and Ubuntu, sudo apt install {debian}"
 
 
->>>>>>> dev/cluster-shop
 def accelerator() -> str:
     """hvf on a Mac that has it, KVM on Linux, and otherwise qemu's own
     emulation, which is many times slower."""
     if MAC:
         said = subprocess.run(["sysctl", "-n", "kern.hv_support"], capture_output=True, text=True).stdout.strip()
         return "hvf" if said == "1" else "tcg"
-<<<<<<< HEAD
-    return "kvm" if os.access("/dev/kvm", os.R_OK | os.W_OK) else "tcg"
-=======
     if os.access("/dev/kvm", os.R_OK | os.W_OK):
         return "kvm"
     if os.path.exists("/dev/kvm"):
         raise Stop("/dev/kvm is there, and you may not use it: sudo usermod -aG kvm \"$USER\", then sign in again")
     return "tcg"
->>>>>>> dev/cluster-shop
 
 
 def find_qemu() -> tuple[str, pathlib.Path, pathlib.Path, bool]:
@@ -365,26 +355,12 @@ def find_qemu() -> tuple[str, pathlib.Path, pathlib.Path, bool]:
     connects again to a switch that went away."""
     qemu = shutil.which(f"qemu-system-{arch()}")
     if qemu is None:
-<<<<<<< HEAD
-        raise Stop("qemu isn't installed. On a Mac: brew install qemu")
-=======
         raise Stop("qemu isn't installed: " + get("qemu", "qemu-system-x86 ovmf" if arch() == "x86_64" else "qemu-system-arm qemu-efi-aarch64"))
->>>>>>> dev/cluster-shop
     said = subprocess.run([qemu, "--version"], capture_output=True, text=True).stdout
     version = re.search(r"version (\d+)\.(\d+)", said)
     if not version or (int(version[1]), int(version[2])) < QEMU_FIRST:
         raise Stop(f"qemu {'.'.join(map(str, QEMU_FIRST))} or later is needed, and this is {said.splitlines()[0]}")
     share = pathlib.Path(qemu).resolve().parent.parent / "share" / "qemu"
-<<<<<<< HEAD
-    pairs = {"aarch64": [(share / "edk2-aarch64-code.fd", share / "edk2-arm-vars.fd"),
-                         (pathlib.Path("/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd"), pathlib.Path("/usr/share/AAVMF/AAVMF_VARS.fd"))],
-             "x86_64": [(share / "edk2-x86_64-code.fd", share / "edk2-i386-vars.fd"),
-                        (pathlib.Path("/usr/share/OVMF/OVMF_CODE_4M.fd"), pathlib.Path("/usr/share/OVMF/OVMF_VARS_4M.fd"))]}
-    for code, variables in pairs[arch()]:
-        if code.is_file() and variables.is_file():
-            return qemu, code, variables, (int(version[1]), int(version[2])) >= QEMU_RECONNECTS
-    raise Stop(f"qemu's UEFI firmware isn't beside it, in {share}")
-=======
     for code, variables in firmware(share):
         if code.is_file() and variables.is_file():
             return qemu, code, variables, (int(version[1]), int(version[2])) >= QEMU_RECONNECTS
@@ -404,7 +380,6 @@ def firmware(share: pathlib.Path) -> list[tuple[pathlib.Path, pathlib.Path]]:
     system = pathlib.Path("/usr/share/OVMF")
     return [(share / "edk2-x86_64-code.fd", share / "edk2-i386-vars.fd"),
             (system / "OVMF_CODE_4M.fd", system / "OVMF_VARS_4M.fd")]
->>>>>>> dev/cluster-shop
 
 
 def qemu_command(qemu: str, accel: str, m: Machine, disk: pathlib.Path, code: pathlib.Path, variables: pathlib.Path,
@@ -718,11 +693,7 @@ class Cluster:
     def form(self) -> None:
         ms = self.machines
         issuer, cores, workers = ms[0], self.role("core"), self.role("worker")
-<<<<<<< HEAD
-        minutes = "some minutes" if self.slow == 1 else "half an hour or more, since this computer can't run VMs by itself"
-=======
         minutes = "some minutes" if self.slow == 1 else "many times longer than it should, since this computer has no " + ("hypervisor" if MAC else "/dev/kvm")
->>>>>>> dev/cluster-shop
         say(f"Forming a cluster of {len(ms)} machines. It takes {minutes}.")
         for m in ms:
             copy_image(self.kit.path("issuer" if m is issuer else "image"), self.disk(m), DISK_GIB[m.role])
@@ -953,11 +924,7 @@ class Cluster:
         """A run's files, which GitHub gives only to someone who is signed in
         (.github/workflows/dev-kit.yml)."""
         if shutil.which("gh") is None:
-<<<<<<< HEAD
-            raise Stop("the images and tools come from GitHub with gh: brew install gh")
-=======
             raise Stop("the images and tools come from GitHub with gh: " + get("gh", "gh"))
->>>>>>> dev/cluster-shop
 
         def gh(*argv: str) -> str:
             done = subprocess.run(["gh", *argv], capture_output=True, text=True)
@@ -965,14 +932,9 @@ class Cluster:
                 raise Stop(f"gh {' '.join(argv[:2])}: {done.stderr.strip()[-400:]}\nIf you aren't signed in: gh auth login")
             return done.stdout.strip()
 
-<<<<<<< HEAD
-        found = gh("run", "list", "--repo", REPOSITORY, "--workflow", "dev-kit.yml", "--branch", "main", "--status",
-                   "success", "--limit", "1", "--json", "databaseId", "--jq", ".[0].databaseId")
-=======
         # A pull request from a fork's own main has that branch name too, and its kit is anybody's.
         found = gh("run", "list", "--repo", REPOSITORY, "--workflow", "dev-kit.yml", "--branch", "main", "--status",
                    "success", "--limit", "100", "--json", "databaseId,event", "--jq", NEWEST_KIT)
->>>>>>> dev/cluster-shop
         if not found:
             raise Stop(f"no kit is kept at {REPOSITORY} now: they go after 90 days")
         say("Fetching the machine images and tools of main, about 250 MB, once.")
@@ -1059,15 +1021,10 @@ class Cluster:
         program's own input, once a second until Ctrl-C."""
         self.ready()
         self.token("broker")
-<<<<<<< HEAD
-        if program not in listed(self.fx("ls", "/proc")):
-            raise Stop(f"no program {program} is on the cluster: start one from mission control's library first")
-=======
         try:
             self.fx("cat", f"/proc/{program}")
         except Stop as e:
             raise Stop(f"no program {program} is on the cluster: start one from mission control's library first") from e
->>>>>>> dev/cluster-shop
         say(f"Sending this computer's load to {program}, once a second. Ctrl-C stops it.")
         started = renewed = time.monotonic()
         with contextlib.suppress(KeyboardInterrupt):
@@ -1148,13 +1105,8 @@ def main(argv: list[str] | None = None) -> int:
     readings.add_argument("--seconds", type=float, help="stop after this long")
     sub.add_parser("fx").add_argument("argv", nargs=argparse.REMAINDER)
     args = ap.parse_args(argv)
-<<<<<<< HEAD
-    cluster = Cluster(pathlib.Path(os.environ.get("NINELIVES_DEV") or pathlib.Path.home() / ".ninelives-dev"))
-    try:
-=======
     try:
         cluster = Cluster(pathlib.Path(os.environ.get("NINELIVES_DEV") or pathlib.Path.home() / ".ninelives-dev"))
->>>>>>> dev/cluster-shop
         if args.command == "up":
             cluster.up(args.cores, args.workers, args.kit, args.release)
         elif args.command == "stop":

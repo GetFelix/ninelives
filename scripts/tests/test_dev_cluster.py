@@ -6,10 +6,7 @@ import json
 import os
 import pathlib
 import re
-<<<<<<< HEAD
-=======
 import shutil
->>>>>>> dev/cluster-shop
 import struct
 import subprocess
 import sys
@@ -145,8 +142,6 @@ class Machines(unittest.TestCase):
             self.assertNotRegex(text, r"(?m)^\s*(match .*:|import tomllib)$")
 
 
-<<<<<<< HEAD
-=======
 class Firmware(unittest.TestCase):
     """qemu's files as Homebrew installs them, of 11.1 and of 11.2."""
 
@@ -192,7 +187,6 @@ class Accelerator(unittest.TestCase):
                         dc.accelerator()
 
 
->>>>>>> dev/cluster-shop
 class Kits(unittest.TestCase):
     def test_a_file_that_changed_is_refused(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -237,9 +231,6 @@ class Programs(unittest.TestCase):
             self.assertFalse(dc.alive(pid))
 
 
-<<<<<<< HEAD
-class Kits(unittest.TestCase):
-=======
 class Fetching(unittest.TestCase):
     @unittest.skipUnless(shutil.which("jq"), "no jq")
     def test_a_pull_request_s_kit_is_never_taken(self):
@@ -249,7 +240,6 @@ class Fetching(unittest.TestCase):
             got = subprocess.run(["jq", dc.NEWEST_KIT], input=json.dumps(of), capture_output=True, text=True, check=True)
             self.assertEqual(got.stdout.strip(), want)
 
->>>>>>> dev/cluster-shop
     def test_a_file_of_a_release_is_checked_against_its_sums(self):
         good = hashlib.sha256(b"kit").hexdigest()
         for sums, fine in ((f"{'0' * 64}  other\n{good}  k.tar.gz\n", True), (f"{'0' * 64}  k.tar.gz\n", False), ("", False)):

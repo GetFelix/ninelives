@@ -60,13 +60,10 @@ for release in $library; do
     if grep -qr "sha256:$sha" "$repo/library/entries"; then fetch "$releases/$release/$name" "$sha" "$out/wasm/library/$name"; fi
   done
 done
-<<<<<<< HEAD
-=======
 # Those of the library's own programs are in the repository.
 for kept in "$repo"/library/modules/*.wasm; do
   if [[ -f $kept ]]; then install -m 644 "$kept" "$out/wasm/library/"; fi
 done
->>>>>>> dev/cluster-shop
 [[ $(find "$out/wasm/library" -name '*.wasm' | wc -l) -eq $(grep -hr '^module = ' "$repo/library/entries" | sort -u | wc -l) ]] ||
   { echo "a module that library/entries names is in none of: $library" >&2; exit 1; }
 

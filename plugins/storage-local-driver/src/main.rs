@@ -133,6 +133,10 @@ fn main() -> ExitCode {
                 controller: backup::PLUGIN.to_owned(),
                 view: "desired".to_owned(),
             },
+            // Each host loop keeps how far it has read its own controller's
+            // list there: with the volumes' in the same place, a restart took
+            // the one for the other, and whichever log was shorter stood still.
+            state: backup::steps_dir(&args.state),
             ..config(&args, &node, &felix)
         };
         let backups = backups(client.clone(), config, plugin);

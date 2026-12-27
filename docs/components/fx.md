@@ -819,6 +819,33 @@ run` prints it. `--json`: one object with `outcome` as `accepted`, `rejected` or
 `already_stopped`. Exit status: as `fx run`'s, except that admission not running
 is 2, with nothing written.
 
+### `fx shop`
+
+A sample shop for the library's order fraud check, for a person with no orders
+to give it.
+
+```sh
+fx library start getfelix/order-check --as order
+fx shop open /proc/order-check                 # orders, one a second
+fx shop order /proc/order-check --total 1450   # one that is held, and why
+fx what-if /proc/order-check --set first-order-over=300 --output decision
+```
+
+`open` sends orders until it is stopped, or `--orders <n>` of them, `--every
+<ms>` apart (1000). `order` sends one, which the check holds unless `--total`,
+`--customer`, `--items`, `--card`, `--card-country` or `--ship-to` change it.
+Both print what the check decided, and for a held order the `fx why` that says
+where the decision came from. An order that got no answer is sent again under
+the same id, and the check decides it once; the shop counts any that was
+decided twice and then exits with 1.
+
+The people and cards are made up. The shop sends to nothing but the own stream,
+`wl.<id>.in`, of a workload that was started from the entry `order-check`. It
+needs `stream.publish` there, as the person's own right. The orders and the
+sending are in `tools/start` (`shop.rs`), for Mission control to use too.
+`scripts/order_check_live.py` runs all of this on three machines and kills the
+one that runs the check.
+
 ### `fx library`
 
 The workload library is a list of ready-made workloads that need settings and

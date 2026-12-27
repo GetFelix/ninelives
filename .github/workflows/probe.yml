@@ -9,19 +9,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, macos-15]
+        os: [macos-26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - run: |
-          set +e
-          clang --version | head -1; H=$(xcrun --show-sdk-path)/System/Library/Frameworks/vmnet.framework/Headers/vmnet.h
-          xcrun --show-sdk-version; grep -n -A6 "vmnet_network_configuration_create\|set_ipv4_subnet\|vmnet_interface_start_with_network\|disable_dhcp\|vmnet_network_create(" $H | head -90
-          grep -n -B32 "vmnet_network_configuration_set_ipv4_subnet(" $H | head -60
-      - run: probe/run.sh
-        timeout-minutes: 3
-      - run: probe/run.sh sudo
+      - run: probe/variants.sh
         timeout-minutes: 3

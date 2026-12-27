@@ -17,6 +17,7 @@ fn signer() -> Signer {
         creds: Credentials::new("AKIAEXAMPLE", "secretsecretsecretsecret"),
         prefix: "cluster".to_owned(),
         images_key: [7; 32],
+        repository_key: None,
     }
 }
 

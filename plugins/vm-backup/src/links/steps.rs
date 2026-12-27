@@ -12,11 +12,11 @@ use super::Signer;
 use crate::controller::What;
 use crate::format::ChunkId;
 use crate::s3::{Method, Request};
-use nl_vm_images::links::Link;
+use nl_vm_images::links::{Answer, Granted, Link};
 
-/// The most asked for at a time, so that an answer stays well under a Felix
-/// message.
-pub const MOST: usize = 1000;
+/// The most asked for at a time, so that an answer is one message of the step's
+/// descriptor ([`crate::asks::MAX_MESSAGE`]): up to 200 links of some 400 bytes.
+pub const MOST: usize = 100;
 
 /// A step that is under way on a machine, as the log says.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,6 +124,30 @@ impl Signer {
                 self.links(&requests, now).ok_or(Refused::Failed)
             })
             .collect()
+    }
+
+    /// The answer to an ask of `step`'s: the links of each want one after
+    /// another. The repository's key goes with its `config`, which every step
+    /// reads first, and with nothing else. A refusal is one word: `step` (it
+    /// needs no such thing), `malformed`, `key` (no repository key is stored)
+    /// or `failed`.
+    pub fn answer_step(&self, step: &Step, wants: &[Want], now: i64) -> Answer {
+        let refused = |why: &str| Answer::Refused(why.to_owned());
+        let links = match self.for_step(step, wants, now) {
+            Ok(links) => links.concat(),
+            Err(Refused::Step) => return refused("step"),
+            Err(Refused::Malformed) => return refused("malformed"),
+            Err(Refused::Failed) => return refused("failed"),
+        };
+        let first = wants.contains(&Want::Config);
+        if first && self.repository_key.is_none() {
+            return refused("key");
+        }
+        Answer::Granted(Granted {
+            links,
+            key: self.repository_key.filter(|_| first),
+            wrapped: None,
+        })
     }
 
     fn requests(&self, want: &Want) -> Option<Vec<Request>> {

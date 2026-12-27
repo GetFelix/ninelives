@@ -84,6 +84,17 @@ pub fn seal(
     request: &Request,
     answer: &Answer,
 ) -> Result<Vec<u8>, SealError> {
+    seal_to(rng, &request.request, &request.key, answer)
+}
+
+/// `answer` sealed to the X25519 key `to`, for the request with this id:
+/// [`Opener::open`] takes both.
+pub fn seal_to(
+    rng: &dyn SecureRandom,
+    request: &[u8; 16],
+    to: &[u8; 32],
+    answer: &Answer,
+) -> Result<Vec<u8>, SealError> {
     let private = EphemeralPrivateKey::generate(&X25519, rng).map_err(|_| SealError)?;
     let ours: [u8; 32] = private
         .compute_public_key()
@@ -93,14 +104,14 @@ pub fn seal(
         .map_err(|_| SealError)?;
     let key = agreement::agree_ephemeral(
         private,
-        &UnparsedPublicKey::new(&X25519, &request.key),
-        |shared| cipher(shared, &ours, &request.key),
+        &UnparsedPublicKey::new(&X25519, to),
+        |shared| cipher(shared, &ours, to),
     )
     .map_err(|_| SealError)??;
     let mut body = answer.encode();
     key.seal_in_place_append_tag(
         Nonce::assume_unique_for_key([0; 12]),
-        Aad::from(&request.request),
+        Aad::from(request),
         &mut body,
     )
     .map_err(|_| SealError)?;

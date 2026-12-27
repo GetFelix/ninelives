@@ -55,6 +55,8 @@ pub enum StoreError {
     S3(S3Error),
     /// The NFS share, in its client's words.
     Share(String),
+    /// There is no signed link for it, and why.
+    Links(String),
 }
 
 impl fmt::Display for StoreError {
@@ -63,6 +65,7 @@ impl fmt::Display for StoreError {
             Self::Transport(e) => write!(f, "{e}"),
             Self::S3(e) => write!(f, "{e}"),
             Self::Share(e) => write!(f, "{e}"),
+            Self::Links(e) => write!(f, "no link: {e}"),
         }
     }
 }
@@ -83,7 +86,25 @@ pub trait Store {
     fn delete(&self, key: &str) -> Result<(), StoreError>;
     /// Every object whose key starts with `prefix`.
     fn list(&self, prefix: &str) -> Result<Listing, StoreError>;
+    /// Says which objects are next, for a store that has to ask for each.
+    fn ahead(&self, _next: Next, _keys: &[String]) -> Result<(), StoreError> {
+        Ok(())
+    }
 }
+
+/// What comes next with some objects ([`Store::ahead`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Next {
+    Get,
+    /// [`Store::exists`], then maybe [`Store::put`].
+    Send,
+    Delete,
+}
+
+/// How many reads or deletes are said ahead at a time.
+const AHEAD: usize = 64;
+/// How many sealed chunks of a backup are held until they are sent.
+const SEALED: usize = 4;
 
 /// An S3-compatible bucket over HTTPS.
 #[derive(Debug, Clone)]
@@ -361,6 +382,7 @@ impl<'a, S: Store> Repo<'a, S> {
         let mut report = BackupReport::default();
         for disk in disks {
             let mut chunks = Vec::new();
+            let mut sealed = Vec::with_capacity(SEALED);
             let mut failed: Option<RepoError> = None;
             let walked = stored_chunks(&disk.fd, disk.length, |offset, bytes| {
                 let step = (|| {
@@ -369,16 +391,13 @@ impl<'a, S: Store> Repo<'a, S> {
                         return Err(RepoError::TooLarge);
                     }
                     let (id, object) = self.key.seal_chunk(bytes)?;
-                    let name = id.object(&self.prefix);
-                    if !self.store.exists(&name)? {
-                        before(deadline)?;
-                        self.store.put(&name, &object)?;
-                        report.uploaded = report.uploaded.saturating_add(1);
-                        report.bytes = report.bytes.saturating_add(object.len() as u64);
-                    }
                     report.chunks = report.chunks.saturating_add(1);
                     chunks.push((offset, id));
-                    Ok(())
+                    sealed.push((id.object(&self.prefix), object));
+                    match sealed.len() < SEALED {
+                        true => Ok(()),
+                        false => self.send(&mut sealed, deadline, &mut report),
+                    }
                 })();
                 step.map_err(|e| {
                     failed = Some(e);
@@ -389,6 +408,7 @@ impl<'a, S: Store> Repo<'a, S> {
                 return Err(e);
             }
             walked.map_err(RepoError::Disk)?;
+            self.send(&mut sealed, deadline, &mut report)?;
             manifest.disks.push(ManifestDisk {
                 serial: disk.serial.clone(),
                 length: disk.length,
@@ -406,6 +426,31 @@ impl<'a, S: Store> Repo<'a, S> {
         report.bytes = report.bytes.saturating_add(sealed.len() as u64);
         report.manifest = name;
         Ok(report)
+    }
+
+    /// Sends the chunks of `sealed` that the bucket doesn't hold, and empties it.
+    fn send(
+        &self,
+        sealed: &mut Vec<(String, Vec<u8>)>,
+        deadline: Instant,
+        report: &mut BackupReport,
+    ) -> Result<(), RepoError> {
+        if sealed.is_empty() {
+            return Ok(());
+        }
+        before(deadline)?;
+        let names: Vec<String> = sealed.iter().map(|(name, _)| name.clone()).collect();
+        self.store.ahead(Next::Send, &names)?;
+        for (name, object) in sealed.drain(..) {
+            before(deadline)?;
+            if !self.store.exists(&name)? {
+                before(deadline)?;
+                self.store.put(&name, &object)?;
+                report.uploaded = report.uploaded.saturating_add(1);
+                report.bytes = report.bytes.saturating_add(object.len() as u64);
+            }
+        }
+        Ok(())
     }
 
     /// The object key of backup `backup` of `vm`, once both are checked as
@@ -526,21 +571,26 @@ impl<'a, S: Store> Repo<'a, S> {
         let max = usize::try_from(CHUNK)
             .unwrap_or(usize::MAX)
             .saturating_add(TAG);
-        for (offset, id) in &disk.chunks {
+        for chunks in disk.chunks.chunks(AHEAD) {
             before(deadline)?;
-            let object = self
-                .store
-                .get(&id.object(&self.prefix), max)?
-                .ok_or(RepoError::Chunk(*id))?;
-            let bytes = self
-                .key
-                .open_chunk(id, object)
-                .map_err(|_| RepoError::Chunk(*id))?;
-            // A shorter one would leave a hole where the disk had data.
-            if bytes.len() as u64 != disk.length.saturating_sub(*offset).min(CHUNK) {
-                return Err(RepoError::Chunk(*id));
+            let names: Vec<String> = chunks
+                .iter()
+                .map(|(_, id)| id.object(&self.prefix))
+                .collect();
+            self.store.ahead(Next::Get, &names)?;
+            for ((offset, id), name) in chunks.iter().zip(&names) {
+                before(deadline)?;
+                let object = self.store.get(name, max)?.ok_or(RepoError::Chunk(*id))?;
+                let bytes = self
+                    .key
+                    .open_chunk(id, object)
+                    .map_err(|_| RepoError::Chunk(*id))?;
+                // A shorter one would leave a hole where the disk had data.
+                if bytes.len() as u64 != disk.length.saturating_sub(*offset).min(CHUNK) {
+                    return Err(RepoError::Chunk(*id));
+                }
+                write_chunk(&fd, *offset, &bytes).map_err(RepoError::Disk)?;
             }
-            write_chunk(&fd, *offset, &bytes).map_err(RepoError::Disk)?;
         }
         Ok(())
     }
@@ -585,6 +635,7 @@ impl<'a, S: Store> Repo<'a, S> {
         let listing = self.store.list(&under)?;
         let now = listing.now.ok_or(RepoError::NoClock)?;
         let mut report = CollectReport::default();
+        let mut old = Vec::new();
         for object in &listing.objects {
             let Some(id) = object
                 .key
@@ -600,10 +651,15 @@ impl<'a, S: Store> Repo<'a, S> {
             } else if now.saturating_sub(object.modified) < GRACE {
                 report.young = report.young.saturating_add(1);
             } else {
-                if Instant::now() >= deadline {
-                    return Err(RepoError::Deadline);
-                }
-                self.store.delete(&object.key)?;
+                old.push(object.key.clone());
+            }
+        }
+        for keys in old.chunks(AHEAD) {
+            before(deadline)?;
+            self.store.ahead(Next::Delete, keys)?;
+            for key in keys {
+                before(deadline)?;
+                self.store.delete(key)?;
                 report.deleted = report.deleted.saturating_add(1);
             }
         }

@@ -2,7 +2,9 @@
 //! certificate that `openssl` makes for it, so that no key is kept in the
 //! repository. It takes a request only by a link that was signed for it and
 //! hasn't expired, and knows what an image needs: an upload in parts, each
-//! checked against its header, a read of a range, and a delete.
+//! checked against its header, a read of a range, and a delete; and what a
+//! backup does: a look, a write where nothing is, a read and a list, two names
+//! to a page.
 //!
 //! It keeps everything in memory, and each connection does one request.
 
@@ -27,7 +29,9 @@ use rustls::{ServerConfig, ServerConnection, StreamOwned};
 
 use crate::https::Tls;
 use crate::links::{Facts, Signer, State, Who};
-use crate::s3::{Credentials, EMPTY_SHA256, Endpoint, Method, Request, parse_iso8601, sha256_hex};
+use crate::s3::{
+    Credentials, EMPTY_SHA256, Endpoint, Method, Request, amz_date, parse_iso8601, sha256_hex,
+};
 use crate::upload::{
     Bucket as _, Image, Linked, UploadError, complete_body, object_parts, send_batch,
 };
@@ -180,6 +184,8 @@ struct Upload {
 struct Held {
     objects: BTreeMap<String, Vec<u8>>,
     uploads: BTreeMap<String, Upload>,
+    /// The objects that are older than they are, by how many seconds.
+    aged: BTreeMap<String, i64>,
     begun: u32,
     /// Where the next read of an object ends too soon.
     cut: Option<usize>,
@@ -234,6 +240,7 @@ impl Bucket {
             creds: self.creds.clone(),
             prefix: "c".to_owned(),
             images_key: [7; 32],
+            repository_key: Some([9; 32]),
         }
     }
 
@@ -333,6 +340,15 @@ impl Bucket {
         }
     }
 
+    /// Makes every object there is this many seconds older.
+    pub fn age(&self, seconds: i64) {
+        let mut held = self.held();
+        let names: Vec<String> = held.objects.keys().cloned().collect();
+        for name in names {
+            held.aged.insert(name, seconds);
+        }
+    }
+
     /// Breaks the connection of the next read after `bytes` of its body.
     pub fn cut_after(&self, bytes: usize) {
         self.held().cut = Some(bytes);
@@ -380,7 +396,7 @@ fn serve(
     let Some(asked) = read(&mut stream) else {
         return;
     };
-    let long = matches!(asked.method.as_str(), "GET" | "DELETE")
+    let long = matches!(asked.method.as_str(), "GET" | "HEAD" | "DELETE")
         || asked.headers.contains_key("content-length");
     let (status, headers, body) = match signed(&asked, at, creds) {
         // What follows the head is anybody's guess.
@@ -485,7 +501,13 @@ fn signed(
         .filter(|name| *name != "host")
         .map(|name| Some((name.to_owned(), asked.headers.get(name)?.clone())))
         .collect::<Option<_>>()?;
-    let methods = [Method::Get, Method::Put, Method::Post, Method::Delete];
+    let methods = [
+        Method::Get,
+        Method::Head,
+        Method::Put,
+        Method::Post,
+        Method::Delete,
+    ];
     let again = Request {
         method: methods.into_iter().find(|m| m.as_str() == asked.method)?,
         path: path.to_owned(),
@@ -497,7 +519,13 @@ fn signed(
     let link = again.presign(at, creds, time, expires).ok()?;
     let came = format!("https://{}{}", at.host_header(), asked.target);
     let object = decoded(path)?;
-    let object = object.strip_prefix(&format!("/{}/", at.bucket))?.to_owned();
+    // A list is of the bucket itself.
+    let object = object.strip_prefix(&format!("/{}", at.bucket))?;
+    let object = match object.strip_prefix('/') {
+        Some(object) => object.to_owned(),
+        None if object.is_empty() => String::new(),
+        None => return None,
+    };
     (link == came).then_some((object, query))
 }
 
@@ -590,17 +618,94 @@ fn answer(
             held.objects.remove(object);
             empty(204)
         }
+        ("GET", None) if object.is_empty() => list(held, query),
+        ("HEAD", None) => empty(match held.objects.contains_key(object) {
+            true => 200,
+            false => 404,
+        }),
+        ("PUT", None) => {
+            // Signed or not, the store goes by the header.
+            let new = asked.headers.get("if-none-match")? == "*";
+            if new && held.objects.contains_key(object) {
+                return empty(412);
+            }
+            held.aged.remove(object);
+            held.objects.insert(object.to_owned(), asked.body.clone());
+            empty(200)
+        }
         ("GET", None) => {
             let Some(object) = held.objects.get(object) else {
                 return empty(404);
             };
-            let range = asked.headers.get("range")?.strip_prefix("bytes=")?;
+            let Some(range) = asked.headers.get("range") else {
+                return Some((200, Vec::new(), object.clone()));
+            };
+            let range = range.strip_prefix("bytes=")?;
             let (from, to) = range.split_once('-')?;
             let (from, to): (usize, usize) = (from.parse().ok()?, to.parse().ok()?);
             Some((206, Vec::new(), object.get(from..=to)?.to_vec()))
         }
         _ => None,
     }
+}
+
+/// A page of ListObjectsV2.
+fn list(held: &Held, query: &BTreeMap<String, String>) -> Option<Reply> {
+    const PAGE: usize = 2;
+    let prefix = query.get("prefix")?;
+    let after = query.get("continuation-token");
+    let mut names = held
+        .objects
+        .keys()
+        .filter(|name| name.starts_with(prefix) && after.is_none_or(|after| *name > after));
+    let page: Vec<&String> = names.by_ref().take(PAGE).collect();
+    let more = names.next().is_some();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+    let now = i64::try_from(now).ok()?;
+    let mut xml = format!("<ListBucketResult><IsTruncated>{more}</IsTruncated>");
+    for name in &page {
+        let at = now.checked_sub(held.aged.get(*name).copied().unwrap_or(0))?;
+        let date = amz_date(at).ok()?;
+        let part = |range: std::ops::Range<usize>| date.get(range);
+        xml.push_str(&format!(
+            "<Contents><Key>{name}</Key><LastModified>{}-{}-{}T{}:{}:{}.000Z</LastModified></Contents>",
+            part(0..4)?,
+            part(4..6)?,
+            part(6..8)?,
+            part(9..11)?,
+            part(11..13)?,
+            part(13..15)?
+        ));
+    }
+    if let Some(last) = page.last().filter(|_| more) {
+        xml.push_str(&format!(
+            "<NextContinuationToken>{last}</NextContinuationToken>"
+        ));
+    }
+    xml.push_str("</ListBucketResult>");
+    Some((200, vec![("Date", http_date(now)?)], xml.into_bytes()))
+}
+
+/// `Sun, 27 Dec 2026 18:00:00 GMT`.
+fn http_date(now: i64) -> Option<String> {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    const DAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+    let date = amz_date(now).ok()?;
+    let part = |range: std::ops::Range<usize>| date.get(range);
+    let month: usize = part(4..6)?.parse().ok()?;
+    let day = usize::try_from(now.checked_div(24 * 3600)?.checked_rem(7)?).ok()?;
+    Some(format!(
+        "{}, {} {} {} {}:{}:{} GMT",
+        DAYS.get(day)?,
+        part(6..8)?,
+        MONTHS.get(month.checked_sub(1)?)?,
+        part(0..4)?,
+        part(9..11)?,
+        part(11..13)?,
+        part(13..15)?
+    ))
 }
 
 /// A part as the store lists it and as the end of an upload names it.

@@ -125,6 +125,7 @@ fn of(bytes: &[u8]) -> Candidate {
     Candidate {
         hash: module::hash(bytes),
         bytes: bytes.to_vec(),
+        set: Default::default(),
     }
 }
 
@@ -397,6 +398,30 @@ fn i12_another_module_is_compared_under_the_recorded_settings() {
 }
 
 #[test]
+fn a_changed_setting_is_tried_on_every_input() {
+    // The recorded limits were 80 and, from input 3 on, 90.
+    let log = threshold_log();
+    let tried = |limit: &str| {
+        let mut own = run(candidate(&log, ID, None)).unwrap();
+        assert_eq!(own.bytes, THRESHOLD);
+        own.set = set(&[("above", limit)]);
+        run(what_if(&log, ID, own, options())).unwrap()
+    };
+    // At 90 from the start, 85 is no alert: the first one and its end are gone.
+    let mut c = tried("90");
+    assert_eq!(c.start, Start::Initial(Initial::NoSnapshot));
+    assert_eq!(changed_inputs(&c), [1, 3]);
+    let text = render::whatif_text(&c, "/proc/x");
+    assert!(text.contains("with above=90"), "{text}");
+    // Only the outputs of one name, and none has another.
+    only(&mut c, "nothing");
+    assert!(c.report.changed.is_empty());
+    let text = render::whatif_text(&c, "/proc/x");
+    assert!(text.contains("every nothing as recorded"), "{text}");
+    assert_eq!(changed_inputs(&tried("80")), [3, 4, 5, 6]);
+}
+
+#[test]
 fn i12_another_module_is_compared_under_the_recorded_names() {
     let mut log = named_log();
     let mut offset = 0;
@@ -498,9 +523,14 @@ fn i11_a_what_if_over_max_inputs_runs_nothing() {
 #[test]
 fn a_module_named_by_hash_comes_from_the_cache_checked() {
     let log = counter_log(15);
-    let found = run(candidate(&log, &module::hash(COUNTER_CHANGED))).unwrap();
+    let found = run(candidate(
+        &log,
+        "stats",
+        Some(&module::hash(COUNTER_CHANGED)),
+    ))
+    .unwrap();
     assert_eq!(found.bytes, COUNTER_CHANGED);
-    let missing = run(candidate(&log, &"0".repeat(64)))
+    let missing = run(candidate(&log, "stats", Some(&"0".repeat(64))))
         .err()
         .unwrap()
         .to_string();

@@ -840,7 +840,9 @@ the power button must power the machine off. With the hypervisor's clock
 (chrony on `/dev/ptp0`), each must also show its own block on the console,
 under its own header; without it, provisioning waits at the clock (exit
 75, "not synchronized yet") before it reads the partition, and no block
-can show. `image-issuer-aarch64` and `boot-issuer-aarch64` do
+can show. A second boot attaches the host's voucher for its RTC
+([init.md](init.md#the-hosts-clock-without-kvm)), so under TCG too each
+must show its block. `image-issuer-aarch64` and `boot-issuer-aarch64` do
 the same on aarch64. `init-rebuild` builds `nl-issuer` and `nl-people` a
 second time and `image-compare` requires each pair to be identical, as for
 the init

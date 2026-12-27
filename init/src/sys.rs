@@ -1142,6 +1142,28 @@ pub(crate) fn clock_synced() -> io::Result<bool> {
     Ok(tx.status & STA_UNSYNC == 0)
 }
 
+/// `ADJ_MAXERROR`, `ADJ_ESTERROR` and `ADJ_STATUS`: which fields of `timex`
+/// `adjtimex` takes.
+const ADJ_MARK: libc::c_uint = 0x0004 | 0x0008 | 0x0010;
+
+/// Tells the kernel that the clock is synchronized, without moving it: clears
+/// `STA_UNSYNC` and sets the error bounds, which grow again from there, to
+/// half the second an RTC counts in. Needs `CAP_SYS_TIME`.
+pub(crate) fn mark_clock_synced() -> io::Result<()> {
+    let mut tx = MaybeUninit::<libc::timex>::zeroed();
+    // SAFETY: zeroed is a valid `timex` (every field is a plain integer).
+    let marked = unsafe { tx.assume_init_mut() };
+    marked.modes = ADJ_MARK;
+    marked.maxerror = 500_000;
+    marked.esterror = 500_000;
+    // SAFETY: `tx` is a whole `timex`, and the pointer is valid for the whole
+    // call, which reads it and fills it in.
+    if unsafe { libc::adjtimex(tx.as_mut_ptr()) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// `CLOSE_RANGE_CLOEXEC`.
 const CLOSE_RANGE_CLOEXEC: libc::c_uint = 1 << 2;
 

@@ -95,7 +95,8 @@ with each partition opened for its own service; `nl-issuer provision` and
 `nl-people provision` must each exit 75 and be started again, and, where the
 init gave the time service the hypervisor's clock, each must put its own
 block on the console whole, under its own header (without that clock they
-wait at the clock and show none); `nl-issuer-serve` and `nl-people-serve`,
+wait at the clock and show none; with --host-clock the host vouches for its
+RTC with a disk, so they get past it under TCG too); `nl-issuer-serve` and `nl-people-serve`,
 which start only once provisioning exits 0, must not start at all; then the
 power button must end in a power-off as with --powerdown (issuer.md,
 "Provisioning an issuer" and "`nl-people` beside the issuer"; init.md, "The
@@ -971,11 +972,12 @@ def block_errors(recs: list[dict], service: str, header: str) -> list[str]:
 
 
 def hypervisor_clock(recs: list[dict]) -> bool:
-    """Whether the init gave the time service the hypervisor's clock. Only
+    """Whether the init gave a time service the hypervisor's clock: the KVM
+    one, or the RTC the host vouched for (--host-clock). Only
     then can the clock synchronize, and only then does provisioning read
     its partition: without it each service waits at the clock and writes no
     block (issuer/src/main.rs, `now`)."""
-    return any(r.get("step") == "ptp device" and r.get("result") == "given" for r in recs)
+    return any((r.get("step"), r.get("result")) in (("ptp device", "given"), ("host clock", "vouched for")) for r in recs)
 
 
 def issuer_settled(log: str) -> bool:
@@ -1569,11 +1571,24 @@ def pick_accel(requested: str, kvm_ok: bool) -> str:
     return requested
 
 
+# VOUCHER_SERIAL in init/src/ptp.rs, and the size of the disk that carries
+# it. The guest never reads the disk.
+VOUCHER_SERIAL = "ninelives-host-clock"
+VOUCHER_BYTES = 1 << 20
+
+
+def write_voucher(path: pathlib.Path) -> pathlib.Path:
+    """The empty disk a host attaches to vouch for the RTC it gives."""
+    path.write_bytes(bytes(VOUCHER_BYTES))
+    return path
+
+
 def qemu_command(qemu: str, accel: str, image: pathlib.Path, code: pathlib.Path, vars_: pathlib.Path,
                  log: pathlib.Path, snapshot: bool, arch: str = "x86_64", qmp: pathlib.Path | None = None,
                  display: bool = False, serial: pathlib.Path | None = None, stdio: bool = False,
                  fault_switch: pathlib.Path | None = None, nic: tuple[str, int] | None = None,
-                 memory_mib: int = 1024, user_net: tuple[int, int, pathlib.Path] | None = None) -> list[str]:
+                 memory_mib: int = 1024, user_net: tuple[int, int, pathlib.Path] | None = None,
+                 voucher: pathlib.Path | None = None) -> list[str]:
     machine, cpu_kvm, cpu_tcg = MACHINES[arch]
     # QMP only for the power-down and splash cases, on a socket in the run's own directory.
     control = ["-qmp", f"unix:{qmp},server=on,wait=off"] if qmp else []
@@ -1593,6 +1608,10 @@ def qemu_command(qemu: str, accel: str, image: pathlib.Path, code: pathlib.Path,
     # the test init looks for at boot, and whose first sector names the fault.
     switch = (["-drive", f"file={fault_switch},if=none,id=fault0,format=raw,readonly=on",
                "-device", f"virtio-blk-pci,drive=fault0,serial={SWITCH_SERIAL}"] if fault_switch else [])
+    # The host's word that the RTC it gives is right, for a hypervisor with no
+    # KVM clock: a read-only disk whose serial says so (init/src/ptp.rs).
+    vouch = (["-drive", f"file={voucher},if=none,id=voucher0,format=raw,readonly=on",
+              "-device", f"virtio-blk-pci,drive=voucher0,serial={VOUCHER_SERIAL}"] if voucher else [])
     # A NIC on a host tap (smoke_cluster.py, #265): its MAC ends in the
     # machine's host byte, the address on the test network that the host's
     # DHCP server leases it (dhcp_server.py).
@@ -1633,6 +1652,7 @@ def qemu_command(qemu: str, accel: str, image: pathlib.Path, code: pathlib.Path,
         # default backend is qemu's own getrandom.
         "-device", "virtio-rng-pci",
         *switch,
+        *vouch,
         *net,
         *video,
         *control,
@@ -1935,6 +1955,9 @@ def main() -> int:
     ap.add_argument("--rogue-ntp", action="store_true",
                     help="with --services: a NIC on the test network, where an NTP server an hour off must not move "
                          "the guest's clock and must never be asked (#59); needs to bind udp/123")
+    ap.add_argument("--host-clock", action="store_true",
+                    help="with --issuer: vouch for the RTC with a disk, so the clock is the host's where there is no "
+                         "KVM clock, and provisioning must get past it")
     ap.add_argument("--accel", choices=["auto", "kvm", "tcg"], default="auto")
     ap.add_argument("--timeout", type=float, help="seconds; default by accelerator")
     ap.add_argument("--arch", choices=sorted(MACHINES), default="x86_64")
@@ -1950,6 +1973,8 @@ def main() -> int:
         raise SystemExit("--splash is x86_64 only: aarch64's virt machine has no VGA")
     if args.rogue_ntp and not args.services:
         raise SystemExit("--rogue-ntp is part of the test image's --services boot")
+    if args.host_clock and not args.issuer:
+        raise SystemExit("--host-clock is part of the issuer image's --issuer boot")
     if args.offset_differs_from and not args.corrupt:
         raise SystemExit("--offset-differs-from compares two corrupted boots' panics; it needs --corrupt")
     other = None
@@ -1988,7 +2013,8 @@ def main() -> int:
             clock, user_net = ClockWatch(), (NTP_GUEST, push, pcap)
         cmd = qemu_command(args.qemu or QEMU[args.arch], accel, image, args.ovmf_code, vars_copy, args.log,
                            snapshot=not args.corrupt, arch=args.arch, qmp=qmp, display=bool(args.splash), serial=serial,
-                           user_net=user_net)
+                           user_net=user_net,
+                           voucher=write_voucher(work / "voucher.raw") if args.host_clock else None)
         print("+", " ".join(cmd), flush=True)
         with (work / "qemu.stderr").open("wb") as err:
             proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=err, stderr=err)
@@ -2047,6 +2073,8 @@ def main() -> int:
     if expect == "services" and why == "services not settled":
         errors.append(f"{CRASH} was not waiting after two restarts with {DEAF} running and {FS} and {CREDS} exited "
                       f"within {SERVICES_WAIT}s of the ready line")
+    if args.host_clock and not hypervisor_clock(init_records(text)):
+        errors.append("the host vouched for its clock and the init took neither it nor a KVM clock")
     if expect == "issuer" and why == "services not settled":
         errors.append(f"{' and '.join(p[0] for p in PROVISIONS)} did not each exit {PROVISION_EXITS} times "
                       f"within {SERVICES_WAIT}s of the ready line")

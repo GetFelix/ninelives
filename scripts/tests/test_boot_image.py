@@ -273,6 +273,16 @@ class Setup(unittest.TestCase):
             cmd = bi.qemu_command("qemu", "tcg", p("i.raw"), p("c"), p("v"), p("l"), snapshot=True, arch=arch)
             self.assertEqual(cmd[cmd.index("virtio-rng-pci") - 1], "-device", arch)
 
+    def test_the_host_vouches_with_the_serial_the_init_looks_for(self):
+        p = pathlib.Path
+        cmd = bi.qemu_command("qemu", "tcg", p("i.raw"), p("c"), p("v"), p("l"), snapshot=True, voucher=p("v.raw"))
+        self.assertIn("virtio-blk-pci,drive=voucher0,serial=ninelives-host-clock", cmd)
+        self.assertIn("file=v.raw,if=none,id=voucher0,format=raw,readonly=on", cmd)
+        init = (p(bi.__file__).resolve().parent.parent / "init/src/ptp.rs").read_text()
+        self.assertIn(f'VOUCHER_SERIAL: &str = "{bi.VOUCHER_SERIAL}"', init)
+        # virtio-blk carries at most 20 bytes of serial.
+        self.assertLessEqual(len(bi.VOUCHER_SERIAL), 20)
+
     def test_x86_64_is_a_q35_machine(self):
         p = pathlib.Path
         cmd = bi.qemu_command("qemu", "kvm", p("i.raw"), p("c"), p("v"), p("l"), snapshot=False)
@@ -1804,6 +1814,10 @@ class IssuerVerdicts(unittest.TestCase):
         both = [*ISSUER_BEFORE, *ISSUER_BLOCK, *PEOPLE_BEFORE]
         self.assertFalse(bi.issuer_settled("\n".join([PTP_GIVEN, READY, *both])))
         self.assertTrue(bi.issuer_settled("\n".join([PTP_GIVEN, READY, *both, *PEOPLE_BLOCK])))
+        # The host's word for its RTC is a clock too, so the blocks must show.
+        vouched = rec("booting", step="host clock", result="vouched for")
+        self.assertFalse(bi.issuer_settled("\n".join([vouched, READY, *both])))
+        self.assertTrue(bi.issuer_settled("\n".join([vouched, READY, *both, *PEOPLE_BLOCK])))
         # Without the hypervisor's clock no block can show: the exits are enough.
         self.assertTrue(bi.issuer_settled("\n".join([READY, *ISSUER_BEFORE, *PEOPLE_BEFORE])))
 

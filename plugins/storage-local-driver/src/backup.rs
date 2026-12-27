@@ -188,20 +188,18 @@ impl<S> BackupPlugin<S> {
     }
 }
 
-/// The volumes of `vm` here, with whether any is attached.
-fn volumes_of(store: &Mutex<Store>, vm: &VolumeId) -> Result<(Vec<(VolumeId, u64)>, bool)> {
-    let all = lock(store).probe().map_err(|e| anyhow!("{e}"))?;
+/// The volumes of `vm` here.
+fn volumes_of(store: &Store, vm: &VolumeId) -> Result<Vec<VolumeId>> {
+    let all = store.probe().map_err(|e| anyhow!("{e}"))?;
     let mut volumes = Vec::new();
-    let mut attached = false;
     for seen in all {
         let Some(r) = seen.record else { continue };
         if r.deleted || r.owner.as_ref() != Some(vm) {
             continue;
         }
-        attached |= r.attached;
-        volumes.push((seen.volume, r.length));
+        volumes.push(seen.volume);
     }
-    Ok((volumes, attached))
+    Ok(volumes)
 }
 
 fn lock(store: &Mutex<Store>) -> MutexGuard<'_, Store> {
@@ -211,8 +209,7 @@ fn lock(store: &Mutex<Store>) -> MutexGuard<'_, Store> {
 /// Takes, or deletes, the snapshot `name` of `volume`, at the volume's own
 /// epoch: the store's volume plugin, in this same process, holds its claim.
 /// A snapshot copies the whole disk while the store is held.
-fn snapshot(store: &Mutex<Store>, volume: &VolumeId, name: &VolumeId, delete: bool) -> Result<()> {
-    let mut store = lock(store);
+fn snapshot(store: &mut Store, volume: &VolumeId, name: &VolumeId, delete: bool) -> Result<()> {
     let seen = store.see(volume).map_err(|e| anyhow!("{e}"))?;
     let epoch = seen.record.map_or(0, |r| r.epoch);
     let what = if delete {
@@ -243,21 +240,35 @@ struct Snapshots {
     spec: Vec<u8>,
 }
 
-/// Takes each volume's snapshot and opens it, and says what the backup holds
-/// of the VM: its volumes and their lengths. `taken` gets every snapshot
-/// taken, also when a later one fails.
+/// Takes a snapshot of each volume of `vm` and opens it, and says what the
+/// backup holds of the VM: its volumes and their lengths. `taken` gets every
+/// snapshot taken, also when a later one fails. The store is held throughout,
+/// so the VM can't start in between: it is given its disks by the store.
 fn read(
     store: &Mutex<Store>,
-    volumes: &[(VolumeId, u64)],
+    vm: &VolumeId,
     name: &VolumeId,
     taken: &mut Vec<VolumeId>,
 ) -> Result<Snapshots> {
+    let store = &mut *lock(store);
+    let volumes = volumes_of(store, vm)?;
+    if volumes.is_empty() {
+        bail!("no volume of {vm} is on this machine");
+    }
+    for volume in &volumes {
+        if store.in_use(volume).map_err(|e| anyhow!("{volume}: {e}"))? {
+            bail!(
+                "{vm} is running; until its disks can be paused for a snapshot (0033), only a \
+                 stopped VM is backed up"
+            );
+        }
+    }
     let mut disks = Vec::new();
     let mut listed = Vec::new();
-    for (volume, _) in volumes {
+    for volume in &volumes {
         snapshot(store, volume, name, false)?;
         taken.push(volume.clone());
-        let (fd, length) = lock(store)
+        let (fd, length) = store
             .open_snapshot(volume, name)
             .map_err(|e| anyhow!("{volume}@{name}: {e}"))?;
         listed.push(json!({"serial": volume.as_str(), "length": length}));
@@ -272,7 +283,8 @@ fn read(
 /// Deletes every snapshot named `name`, which only a backup of that id takes:
 /// what a step that was under way when the program stopped left behind.
 fn tidy(store: &Mutex<Store>, name: &VolumeId) {
-    let Ok(all) = lock(store).probe() else { return };
+    let store = &mut *lock(store);
+    let Ok(all) = store.probe() else { return };
     for seen in all {
         let has = seen
             .record
@@ -366,22 +378,10 @@ impl<S: Steps> BackupPlugin<S> {
             .ok_or_else(|| anyhow!("the go has no time"))?;
         let vm_id = VolumeId::new(vm).map_err(|e| anyhow!("VM {vm:?}: {e}"))?;
         let name = VolumeId::new(backup).map_err(|e| anyhow!("backup {backup:?}: {e}"))?;
-        let store = self.store.clone();
-        let (volumes, attached) =
-            tokio::task::spawn_blocking(move || volumes_of(&store, &vm_id)).await??;
-        if volumes.is_empty() {
-            bail!("no volume of {vm} is on {}", self.host);
-        }
-        if attached {
-            bail!(
-                "{vm} is running; until its disks can be paused for a snapshot (0033), only a \
-                 stopped VM is backed up"
-            );
-        }
         let (store, at) = (self.store.clone(), name.clone());
         let (read, taken) = tokio::task::spawn_blocking(move || {
             let mut taken = Vec::new();
-            let read = read(&store, &volumes, &at, &mut taken);
+            let read = read(&store, &vm_id, &at, &mut taken);
             (read, taken)
         })
         .await?;
@@ -412,8 +412,9 @@ impl<S: Steps> BackupPlugin<S> {
         // whole disks.
         let store = self.store.clone();
         tokio::task::spawn_blocking(move || {
+            let store = &mut *lock(&store);
             for volume in &taken {
-                if let Err(e) = snapshot(&store, volume, &name, true) {
+                if let Err(e) = snapshot(store, volume, &name, true) {
                     eprintln_like(&format!("deleting the snapshot {volume}@{name}: {e:#}"));
                 }
             }

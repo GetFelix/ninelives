@@ -257,7 +257,7 @@ async fn a_running_vm_or_one_with_no_volume_here_is_not_backed_up() {
     m.volume("web-disk0", "web");
     let id = VolumeId::new("web-disk0").unwrap();
     let vm = VolumeId::new("web").unwrap();
-    let _open = lock(&m.plugin.store)
+    let open = lock(&m.plugin.store)
         .attach(&id, &vm, 1, 1, false, false)
         .unwrap();
     let what = json!({"kind": "back_up", "vm": "web", "backup": "b-1-0"});
@@ -271,6 +271,12 @@ async fn a_running_vm_or_one_with_no_volume_here_is_not_backed_up() {
     let status = m.run("b-2-0", what).await;
     assert_eq!(status["state"], "failed");
     assert!(m.nl_backup.called.lock().unwrap().is_empty());
+    // It stops, and its volume stays attached to it.
+    drop(open);
+    let seen = lock(&m.plugin.store).see(&id).unwrap();
+    assert!(seen.record.unwrap().attached);
+    let what = json!({"kind": "back_up", "vm": "web", "backup": "b-3-0"});
+    assert_eq!(m.run("b-3-0", what).await["state"], "backed_up");
     assert_eq!(m.snapshots(), 0);
     let _ = fs::remove_dir_all(&m.dir);
 }

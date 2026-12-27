@@ -225,28 +225,32 @@ fn sealing_on_two_loop_disks_keeps_what_was_written_and_refuses_a_change() {
         eprintln!("skipped: needs the device mapper");
         return;
     }
-    // Each step on its own: `sh -e` stops at the first that fails.
+    // Each step on its own: `sh -e` stops at the first that fails. No
+    // O_DIRECT: the runner's dd (uutils) refuses it for reads with EINVAL, so
+    // each read comes after the device's cache is dropped instead.
     // The wait is for the checksums of the whole disk: a change to a block
     // that has none yet would only be given one.
     let out = with_two_disks(
         "first=$(\"$1\" probe seal \"$2\" \"$3\" \"$4\"); echo \"$first\"
          dev=$(echo \"$first\" | cut -d' ' -f4)
          yes ninelives-sealed-volume | head -c 1048576 > \"$4.plain\"
-         dd if=\"$4.plain\" of=\"$dev\" bs=1M seek=4 oflag=direct conv=fsync status=none
+         dd if=\"$4.plain\" of=\"$dev\" bs=1M seek=4 conv=fsync status=none
          sleep 3
          \"$1\" probe unseal
          blockdev --flushbufs \"/dev/$2\"
          if grep -q ninelives-sealed-volume \"/dev/$2\"; then echo clear; fi
          again=$(\"$1\" probe seal \"$2\" \"$3\" \"$4\"); echo \"$again\"
          dev=$(echo \"$again\" | cut -d' ' -f4)
-         if dd if=\"$dev\" bs=1M skip=4 count=1 iflag=direct status=none | cmp -s - \"$4.plain\"; then echo same; fi
+         blockdev --flushbufs \"$dev\"
+         if dd if=\"$dev\" bs=1M skip=4 count=1 status=none | cmp -s - \"$4.plain\"; then echo same; fi
          \"$1\" probe unseal
          printf X | dd of=\"/dev/$2\" bs=1 seek=$((4 * 1048576 + 3 * 4096 + 100)) conv=notrunc,fsync status=none
          blockdev --flushbufs \"/dev/$2\"
          dev=$(\"$1\" probe seal \"$2\" \"$3\" \"$4\" | cut -d' ' -f4)
-         if dd if=\"$dev\" bs=4096 skip=$((1024 + 3)) count=1 iflag=direct status=none > /dev/null 2>&1; \
+         blockdev --flushbufs \"$dev\"
+         if dd if=\"$dev\" bs=4096 skip=$((1024 + 3)) count=1 status=none > /dev/null 2>&1; \
            then echo read; else echo refused; fi
-         if dd if=\"$dev\" bs=4096 skip=$((1024 + 4)) count=1 iflag=direct status=none > /dev/null; \
+         if dd if=\"$dev\" bs=4096 skip=$((1024 + 4)) count=1 status=none > /dev/null; \
            then echo next; fi
          # What the kernel said of it, for a failure's message.
          dmesg 2>/dev/null | grep -iE 'device-mapper|integrity|crypt' | tail -40 >&2 || true",

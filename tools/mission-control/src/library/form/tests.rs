@@ -42,6 +42,7 @@ fn every_entry_in_the_library_can_be_filled_in() {
         ("latest-value", &[("key", "/id")]),
         ("mask-fields", &[("remove", "/email")]),
         ("only-changes", &[]),
+        ("order-check", &[]),
         ("remove-duplicates", &[]),
         ("rolling-summary", &[]),
         ("threshold-alert", &[("above", " 80 ")]),

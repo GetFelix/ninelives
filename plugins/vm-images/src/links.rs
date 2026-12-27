@@ -15,7 +15,7 @@ mod tests;
 use std::fmt;
 
 #[cfg(feature = "bytes")]
-pub use sealed::{Opener, SealError, seal};
+pub use sealed::{Opener, SealError, seal, seal_to};
 
 use crate::ImageId;
 
@@ -260,7 +260,7 @@ impl Answer {
             }
             let rest = line.strip_prefix("link ").ok_or(Malformed)?;
             let (method, url) = rest.split_once(' ').ok_or(Malformed)?;
-            if !matches!(method, "GET" | "PUT" | "POST" | "DELETE")
+            if !matches!(method, "GET" | "HEAD" | "PUT" | "POST" | "DELETE")
                 || !url.starts_with("https://")
                 || url.contains(char::is_whitespace)
             {

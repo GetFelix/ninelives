@@ -929,8 +929,9 @@ and the machine a new incarnation.
 - every env name is one the image's `join_env` lists, never `LD_*` or
   `GLIBC_TUNABLES` even if listed, every value is printable ASCII under
   1 KiB, the whole file fits the init's 4096 bytes
-  ([init design](init.md#the-config)), and `FELIXD_NODE_ID` equals the
-  node id; the Raft values and the broker's advertised addresses are as
+  ([init design](init.md#the-config)), `FELIXD_NODE_ID` equals the
+  node id, and `NINELIVES_BOOTSTRAP_LISTENER`, where it comes, is `on` or
+  `off`; the Raft values and the broker's advertised addresses are as
   [the answer's format](#the-exchange-with-the-issuer) says above;
 - the issuer's time in Issued is within 60 seconds of the local clock,
   as it was in Hello ([Time](#time)).
@@ -1056,7 +1057,7 @@ their Landlock rules let them open their own directories and not `$DATA`.
 |---|---|---|---|
 | `join/pending/` | 0700, `nl-join` | The join's own crash-recovery state | Created first, removed last |
 | `join/pending/keys` | 0600 | The private keys | Before the Proof is sent; removed once the keys are installed |
-| `join/pending/issuers` | 0600 | The join's own `join/env` lines: `NINELIVES_ISSUERS`, the config's issuer addresses comma-separated in its order, `NINELIVES_ISSUER_NAME`, `NINELIVES_ATTESTED`, `1` if this join attested and `0` if not, and `NINELIVES_INCARNATION`, this join's incarnation in lowercase hex, which a machine's services report by, and on a core machine `FELIX_BOOTSTRAP_TOKEN`, 32 fresh bytes from `getrandom` in lowercase hex, made when the Issued answer arrives ([formation](formation.md#the-cluster-tenant)), each only where the image's `--join-env` lists it, since the init refuses a name no service takes. For the renewal helpers ([renew.md](renew.md)); saved here because the config partition is zeroed before the run ends | Right after the checks pass, before `issuer-root` |
+| `join/pending/issuers` | 0600 | The join's own `join/env` lines: `NINELIVES_ISSUERS`, the config's issuer addresses comma-separated in its order, `NINELIVES_ISSUER_NAME`, `NINELIVES_ATTESTED`, `1` if this join attested and `0` if not, and `NINELIVES_INCARNATION`, this join's incarnation in lowercase hex, which a machine's services report by, and on a core machine `FELIX_BOOTSTRAP_TOKEN`, 32 fresh bytes from `getrandom` in lowercase hex, made when the Issued answer arrives ([formation](formation.md#the-cluster-tenant)), and `NINELIVES_BOOTSTRAP_LISTENER=on` when the answer carries no choice for the bootstrap listener ([formation](formation.md#the-bootstrap-listener-after-formation)), each only where the image's `--join-env` lists it, since the init refuses a name no service takes. For the renewal helpers ([renew.md](renew.md)); saved here because the config partition is zeroed before the run ends | Right after the checks pass, before `issuer-root` |
 | `join/pending/issuer-root` | 0600 | The issuer root the connection was pinned to, DER. Issued does not carry it, and step 9 installs it | Right after the checks pass, before `issued` |
 | `join/pending/issued` | 0600 | The issuer's Issued answer, verbatim | Right after the checks pass |
 | `join/failed` | 0640 | The reason for a permanent failure, one line, no secrets | On a permanent failure |
@@ -1610,8 +1611,8 @@ exiting 0 and every config partition zeroed. It uses `write_config` and
 | Config parser fuzzed (cargo-fuzz) and property-tested: every single-byte change, truncation, extension, reordered or duplicated tag, nonzero padding, wrong version or flag is refused; the canonical encoding round-trips | unit, CI and scheduled fuzzing (`join/fuzz`, target `config`) | J9 |
 | Frame parser fuzzed the same way, against oversized and malformed Issued answers | unit, CI and scheduled fuzzing (`join/fuzz`, target `frame`) | Hostile answer row |
 | Certificate reader fuzzed: it never panics, and reads the same fields as webpki and x509-cert from every certificate they accept too | unit, CI and scheduled fuzzing (`join/fuzz`, target `cert`) | Hostile answer row |
-| A test issuer with a leaf under another root, a wrong name, an expired leaf, a server-EKU-less leaf: the issuer's capture shows zero application bytes | qemu | J1, S20 (wrong CA) |
-| Used, expired, unknown and wrong-role tokens: `token_refused`, `join/failed`, a second boot exits 78 without a connection (packet capture) | qemu | S20, J11 |
+| A test issuer with a leaf under another root, a wrong name, an expired leaf, a server-EKU-less leaf: the issuer's capture shows zero application bytes. A config that pins another root for the real issuer: the join only retries and the issuer logs no Join from it | unit (`join/src/tls/tests.rs`) and qemu (`scripts/formation_test.py`) | J1, S20 (wrong CA) |
+| Used, expired and unknown tokens: the join fails for good, the issuer logs one refusal (Reused, Expired, UnknownToken) from that machine, and a second boot exits 78 without asking the issuer again. A wrong-role token is the issuer's Kinds check (unit): a real machine makes the keys the Challenge names, so it can't send another role's | qemu (`scripts/formation_test.py`); unit | S20, J11 |
 | Join twice with one token from two machines: the second is refused and the issuer raises an alert | qemu | single use, stolen token row |
 | Drop the connection after the issuer's commit: the next run gets the same certificates and incarnation | unit and qemu | J13, re-delivery |
 | Kill the join at each step 6 to 12, then boot again: it finishes, or fails permanently where the table says, and never yields two incarnations | fault | partial failure rows, J7 |

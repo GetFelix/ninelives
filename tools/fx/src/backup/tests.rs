@@ -563,9 +563,23 @@ fn what_the_log_says_is_escaped() {
         ),
     );
     log.put(BACKUPS, 7, out("out", "schedule/db", &json!({"format": 9})));
+    log.put(
+        BACKUPS,
+        8,
+        out(
+            "out",
+            "missed/db",
+            &json!({"format": 1, "vm": "db", "backup": "b-2-0", "at_s": 1_798_588_800,
+                "why": "no\u{1b}[2J room"}),
+        ),
+    );
     let found = run(read(&log)).unwrap();
     let text = text(&found, &list(None, false));
     assert!(!text.contains('\u{1b}'), "{text}");
     assert!(text.contains("schedule unreadable: format 9"));
+    let missed = "  the last one, b-2-0, was not taken at 2026-12-30T00:00:00.000000Z: no";
+    assert!(text.contains(missed), "{text}");
+    let db: Value = serde_json::from_str(&json(&found, &list(Some("db"), true))).unwrap();
+    assert_eq!(db["vms"][0]["missed"]["backup"], "b-2-0");
     assert!(!json(&found, &list(None, true)).contains('\u{1b}'));
 }

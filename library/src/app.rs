@@ -12,7 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use crate::request::{self, App, Item, Refused, invalid, refused, shown};
+use crate::request::{self, App, Item, Less, Refused, invalid, refused, shown};
+use crate::text::is_id;
 
 /// Every app there is or was.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -35,6 +36,22 @@ pub struct Kept {
     pub at: u64,
     pub by: String,
     pub state: State,
+    /// Set for a copy of another app, which is there for some hours.
+    pub copy: Option<Copied>,
+}
+
+/// What a copy is of ([copies-and-undo.md]).
+///
+/// [copies-and-undo.md]: ../../docs/components/copies-and-undo.md
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Copied {
+    /// The app.
+    pub of: String,
+    /// The request that made it. A later request is about the same copy.
+    pub at: u64,
+    /// How long it was asked to be there from then on. Somebody may have kept it,
+    /// or it may be over sooner: `vm-placement` says so.
+    pub hours: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -96,6 +113,29 @@ pub enum Act {
     BackUp(String),
     /// Put a VM back to what the update's own backup holds.
     Restore(Item),
+    /// Copy these VMs of another app.
+    Copy(Copying),
+    /// The app is a copy, and stays.
+    Keep,
+    /// The app is a copy, and goes now.
+    End,
+}
+
+/// The VMs of an app's copy, all from one moment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Copying {
+    pub hours: u64,
+    /// Each of the copy's VMs, by its name.
+    pub vms: BTreeMap<String, CopiedVm>,
+    /// Every network that a card of theirs is on.
+    pub networks: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CopiedVm {
+    /// The VM it is a copy of.
+    pub of: String,
+    pub less: Less,
 }
 
 /// What an update does to one program.
@@ -168,6 +208,9 @@ impl Apps {
             "ninelives:app/update@1" => self.update(at, by, key, body),
             "ninelives:app/stop@1" => self.stop(at, by, key, body),
             "ninelives:app/step@1" => self.step(key, body),
+            "ninelives:app/copy@1" => self.copy(at, by, key, body),
+            "ninelives:app/keep@1" => self.keep_copy(key, body),
+            "ninelives:app/end@1" => self.end_copy(key, body),
             _ => Ok(Vec::new()),
         }
     }
@@ -182,13 +225,14 @@ impl Apps {
         body: &Value,
     ) -> Result<Vec<Act>, Refused> {
         let app = request::start(key, body)?;
-        let mut before = None;
+        let (mut before, mut copy) = (None, None);
         if let Some(kept) = self.apps.get(key) {
             if kept.state != State::Stopped {
                 return refused("exists", format!("{key} is there already"));
             }
             same_entry(key, &kept.app, &app)?;
             before = Some(kept.app.clone()).filter(|before| *before != app);
+            copy.clone_from(&kept.copy);
         }
         self.may_hold(key, &app)?;
         let acts = app.items.iter().cloned().map(Act::Run).collect();
@@ -202,9 +246,140 @@ impl Apps {
             at,
             by: by.to_owned(),
             state: State::Running,
+            copy,
         };
         self.apps.insert(key.to_owned(), kept);
         Ok(acts)
+    }
+
+    /// An `app/copy@1` request: another app as it is now, under the name `key`.
+    ///
+    /// Its programs are held as the app's are described, on the app's networks, so
+    /// that the update that the app gets is the same for its copy.
+    pub fn copy(
+        &mut self,
+        at: u64,
+        by: &str,
+        key: &str,
+        body: &Value,
+    ) -> Result<Vec<Act>, Refused> {
+        let asked = request::copy(key, body)?;
+        if self.apps.contains_key(key) {
+            return refused("exists", format!("{key} is there already"));
+        }
+        let Some(original) = self.apps.get(&asked.of) else {
+            return no_such(&asked.of);
+        };
+        if original.copy.is_some() {
+            let why = format!("{} is a copy itself", asked.of);
+            return refused("is_copy", why);
+        }
+        if matches!(original.state, State::Updating(_)) {
+            return refused("update_running", format!("{} is being updated", asked.of));
+        }
+        let mut named = asked.without.iter().chain(asked.less.keys());
+        if let Some(name) = named.find(|name| original.app.items.iter().all(|i| i.name() != *name))
+        {
+            return refused(
+                "no_such",
+                format!("{} has no program {}", asked.of, shown(name)),
+            );
+        }
+        let mut copying = Copying {
+            hours: asked.hours,
+            vms: BTreeMap::new(),
+            networks: BTreeSet::new(),
+        };
+        let mut items = Vec::new();
+        let copied = (original.app.items.iter()).filter(|i| !asked.without.contains(i.name()));
+        for item in copied {
+            let Item::Resource {
+                kind,
+                key: of,
+                body,
+            } = item
+            else {
+                // It would need the state it has now, and felixd starts none from
+                // another's.
+                let what = format!("copying {}, which isn't a VM,", item.name());
+                return refused("not_supported", format!("{what} isn't built yet"));
+            };
+            let name = copied_name(&asked.of, key, of);
+            if !is_id(&name, 64) {
+                return invalid(format!("{name} would be too long a name"));
+            }
+            let less = asked.less.get(of).copied().unwrap_or_default();
+            let mut body = body.clone();
+            if let Some(body) = body.as_object_mut() {
+                for (field, less) in [("vcpus", less.vcpus), ("memory_mib", less.memory_mib)] {
+                    if let Some(less) = less {
+                        body.insert(field.to_owned(), less.into());
+                    }
+                }
+            }
+            let cards = body.get("nics").and_then(Value::as_array);
+            let networks = cards.into_iter().flatten().filter_map(|n| n.get("network"));
+            let networks = networks.filter_map(Value::as_str).map(str::to_owned);
+            copying.networks.extend(networks);
+            let of = of.clone();
+            copying.vms.insert(name.clone(), CopiedVm { of, less });
+            items.push(Item::Resource {
+                kind: kind.clone(),
+                key: name,
+                body,
+            });
+        }
+        if items.is_empty() {
+            return invalid("nothing is left to copy");
+        }
+        let app = App {
+            entry: original.app.entry.clone(),
+            items,
+        };
+        let state = match original.state {
+            State::Stopped => State::Stopped,
+            _ => State::Running,
+        };
+        self.may_hold(key, &app)?;
+        let programs = app.items.clone();
+        let kept = Kept {
+            app,
+            before: None,
+            at,
+            by: by.to_owned(),
+            state,
+            copy: Some(Copied {
+                of: asked.of,
+                at,
+                hours: asked.hours,
+            }),
+        };
+        self.put(key, kept, programs);
+        Ok(vec![Act::Copy(copying)])
+    }
+
+    /// An `app/keep@1` request. Whether there is the room for it is
+    /// `vm-placement`'s to say.
+    pub fn keep_copy(&self, key: &str, body: &Value) -> Result<Vec<Act>, Refused> {
+        request::of_copy(key, body)?;
+        self.a_copy(key).map(|_| vec![Act::Keep])
+    }
+
+    /// An `app/end@1` request. The copy is here until `vm-placement` says that
+    /// nothing of it is left.
+    pub fn end_copy(&self, key: &str, body: &Value) -> Result<Vec<Act>, Refused> {
+        request::of_copy(key, body)?;
+        self.a_copy(key).map(|_| vec![Act::End])
+    }
+
+    fn a_copy(&self, key: &str) -> Result<&Copied, Refused> {
+        let Some(kept) = self.apps.get(key) else {
+            return no_such(key);
+        };
+        let why = || format!("{key} is no copy, and nothing of it goes by itself");
+        kept.copy
+            .as_ref()
+            .map_or_else(|| refused("not_a_copy", why()), Ok)
     }
 
     /// An `app/update@1` request. Nothing happens yet: its steps are asked for
@@ -246,6 +421,7 @@ impl Apps {
                 decided: 0,
                 back: BTreeSet::new(),
             }),
+            copy: kept.copy.clone(),
         };
         Ok(())
     }
@@ -317,9 +493,18 @@ impl Apps {
     }
 
     /// An `app/step@1` request for `key`, which only `apps` makes:
-    /// `{"update": 9120, "do": "change", "program": "receipts-desk"}`.
+    /// `{"update": 9120, "do": "change", "program": "receipts-desk"}`. With `gone`
+    /// it says that a copy is over, and then `update` is the request for it.
     pub fn step(&mut self, key: &str, body: &Value) -> Result<Vec<Act>, Refused> {
         let asked = Asked::read(body)?;
+        if asked.what == What::Gone {
+            if self.a_copy(key)?.at != asked.update {
+                return refused("no_such", format!("{key} is another copy by now"));
+            }
+            self.apps.remove(key);
+            self.programs.retain(|_, (app, _)| app != key);
+            return Ok(Vec::new());
+        }
         let Some(kept) = self.apps.get_mut(key) else {
             return no_such(key);
         };
@@ -395,6 +580,8 @@ impl Apps {
                 update.back.insert(program);
                 Ok(vec![act])
             }
+            // Taken above.
+            What::Gone => Ok(Vec::new()),
             What::End => {
                 let last = update.last_steps().into_iter();
                 let (stopped, left): (Vec<&Step>, Vec<&Step>) = last
@@ -545,11 +732,15 @@ struct Asked {
     what: What,
 }
 
+#[derive(PartialEq)]
 enum What {
     Forward(Step),
     /// The program goes back to what it was before the update.
     Back(String),
     End,
+    /// The app is a copy of which nothing is left. `update` is the request that
+    /// made it.
+    Gone,
 }
 
 impl Asked {
@@ -559,6 +750,7 @@ impl Asked {
         let does = body.text("do")?;
         let what = match does.as_str() {
             "end" => What::End,
+            "gone" => What::Gone,
             "back" => What::Back(body.text("program")?),
             _ => {
                 let Some(does) = Do::named(&does) else {
@@ -573,6 +765,12 @@ impl Asked {
         body.end()?;
         Ok(Asked { update, what })
     }
+}
+
+/// The name in the copy `copy` of the program `name` of the app `of`.
+pub(crate) fn copied_name(of: &str, copy: &str, name: &str) -> String {
+    let own = name.strip_prefix(of).unwrap_or(name);
+    format!("{copy}-{}", own.trim_start_matches('-'))
 }
 
 fn no_such<T>(key: &str) -> Result<T, Refused> {

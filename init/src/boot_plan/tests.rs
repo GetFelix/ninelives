@@ -7,6 +7,8 @@ enum Call {
     MountData,
     /// `absent` asked about this file.
     Absent(String),
+    /// `present` asked about this file.
+    Present(String),
     OpenConfigPartition(&'static str),
     DataDir(String),
     TpmDevice(tpm::Access),
@@ -67,8 +69,11 @@ struct Fake {
     fail_launcher: Option<(&'static str, Failure)>,
     /// Whether the file `absent` asks about is absent.
     absent: bool,
-    /// Files that are there though `absent` is true.
+    /// Files that are there though `absent` is true; also the regular
+    /// files `present` finds.
     present: Vec<&'static str>,
+    /// Services whose launcher was forked with `unless`.
+    unless: Vec<String>,
     /// Partitions whose open fails, by label, with the failure.
     failed_partitions: Vec<(&'static str, Failure)>,
     tpm_device: Result<tpm::Device, i32>,
@@ -106,6 +111,7 @@ impl Default for Fake {
             fail_launcher: None,
             absent: true,
             present: Vec::new(),
+            unless: Vec::new(),
             failed_partitions: Vec::new(),
             tpm_device: Ok(tpm::Device::Given),
             ptp_device: Ok(ptp::Device::Given),
@@ -139,6 +145,10 @@ impl BootOps for Fake {
     fn absent(&mut self, file: &str) -> bool {
         self.calls.push(Call::Absent(file.to_owned()));
         self.absent && !self.present.contains(&file)
+    }
+    fn present(&mut self, file: &str) -> bool {
+        self.calls.push(Call::Present(file.to_owned()));
+        self.present.contains(&file)
     }
     fn open_config_partition(&mut self, label: &'static str) -> Result<(), Failure> {
         self.calls.push(Call::OpenConfigPartition(label));
@@ -265,8 +275,16 @@ impl BootOps for Fake {
         self.calls.push(Call::OpenRestart(family, path.to_owned()));
         self.restart
     }
-    fn launcher(&mut self, service: &'static Service, _data: &'static str) -> Result<(), Failure> {
+    fn launcher(
+        &mut self,
+        service: &'static Service,
+        _data: &'static str,
+        unless: bool,
+    ) -> Result<(), Failure> {
         self.calls.push(Call::Launcher(service.name.clone()));
+        if unless {
+            self.unless.push(service.name.clone());
+        }
         match self.fail_launcher {
             Some((name, failure)) if name == service.name => Err(failure),
             _ => Ok(()),
@@ -855,6 +873,83 @@ fn with_services() -> &'static [u8] {
         service("two", 1002, 65536),
     );
     Box::leak(text.into_bytes().into_boxed_slice())
+}
+
+/// [`with_services`] with a service whose `env_unless` file is in
+/// another's state directory.
+fn with_env_unless() -> &'static [u8] {
+    let text = format!(
+        "{}\n\
+         [[service]]\n\
+         name = \"keeper\"\n\
+         roles = [\"core\", \"storage\", \"worker\"]\n\
+         phase = 3\n\
+         kind = \"once\"\n\
+         exec = [\"/usr/bin/keeper\"]\n\
+         uid = 1003\n\
+         gid = 1003\n\
+         state_dir = \"keeper\"\n\
+         quota = \"1M\"\n\
+         seccomp = \"/usr/lib/ninelives/seccomp/keeper.bpf\"\n\
+         landlock = {{ execute = [\"/usr\"], write = [\"/var/lib/ninelives/keeper\"] }}\n\
+         stop_timeout_s = 10\n\
+         run_timeout_s = 10\n\
+         cgroup = {{ cpu_weight = 100, memory_min = \"0\", memory_low = \"0\", \
+         memory_max = \"64M\", io_weight = 100, pids_max = 16 }}\n",
+        std::str::from_utf8(with_services()).unwrap().replacen(
+            "name = \"two\"\n",
+            "name = \"two\"\nenv = { A = \"1\", B = \"2\" }\n\
+                 env_unless = { file = \"/var/lib/ninelives/keeper/off\", drop = [\"A\"] }\n",
+            1,
+        ),
+    );
+    Box::leak(text.into_bytes().into_boxed_slice())
+}
+
+/// Step 9: a service's `env_unless` file is looked for as root before its
+/// launcher is forked, and only for a service that has one. Found, it is
+/// recorded and the launcher is told; not found, nothing is.
+#[test]
+fn boot_tells_a_launcher_whether_its_env_unless_file_is_there() {
+    config::load(with_env_unless()).unwrap_or_else(|p| panic!("{p:#?}"));
+    let mut fake = Fake {
+        config: Ok(with_env_unless()),
+        present: vec!["keeper/off"],
+        ..Fake::default()
+    };
+    assert_eq!(emergency(&mut fake), None);
+    assert_eq!(fake.unless, ["two"]);
+    let asked: Vec<&Call> = fake
+        .calls
+        .iter()
+        .filter(|c| matches!(c, Call::Present(_)))
+        .collect();
+    assert_eq!(asked, [&Call::Present("keeper/off".to_owned())]);
+    let found = fake
+        .calls
+        .iter()
+        .position(|c| {
+            matches!(c, Call::Record(r) if r.service == Some("two")
+                && r.step == Some(ENV_UNLESS)
+                && r.result == Some(ENV_UNLESS_FOUND))
+        })
+        .unwrap();
+    let launched = position(&fake.calls, &Call::Launcher("two".to_owned()));
+    assert!(found < launched);
+    assert!(position(&fake.calls, &Call::Present("keeper/off".to_owned())) < launched);
+
+    let mut fake = Fake {
+        config: Ok(with_env_unless()),
+        ..Fake::default()
+    };
+    assert_eq!(emergency(&mut fake), None);
+    assert!(fake.unless.is_empty());
+    assert!(
+        !fake
+            .calls
+            .iter()
+            .any(|c| matches!(c, Call::Record(r) if r.step == Some(ENV_UNLESS)))
+    );
 }
 
 #[test]

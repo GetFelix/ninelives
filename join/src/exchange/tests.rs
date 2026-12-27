@@ -658,16 +658,24 @@ fn the_issuer_lines_are_the_config_s_and_only_the_listed_ones() {
             &["FELIXD_NODE_ID", "NINELIVES_ISSUERS", "NINELIVES_ISSUER_NAME", "NINELIVES_ATTESTED"],
             true,
             &[7; 16],
-            None
+            None,
+            &[]
         ),
         b"NINELIVES_ISSUERS=192.0.2.1:7443,[2001:db8::1]:7443\nNINELIVES_ISSUER_NAME=issuer.cluster.example\nNINELIVES_ATTESTED=1\n"
     );
     assert_eq!(
-        issuer_lines(&config, &["NINELIVES_ISSUER_NAME"], false, &[7; 16], None),
+        issuer_lines(
+            &config,
+            &["NINELIVES_ISSUER_NAME"],
+            false,
+            &[7; 16],
+            None,
+            &[]
+        ),
         b"NINELIVES_ISSUER_NAME=issuer.cluster.example\n"
     );
     assert_eq!(
-        issuer_lines(&config, &["NINELIVES_ATTESTED"], false, &[7; 16], None),
+        issuer_lines(&config, &["NINELIVES_ATTESTED"], false, &[7; 16], None, &[]),
         b"NINELIVES_ATTESTED=0\n"
     );
     assert_eq!(
@@ -676,11 +684,12 @@ fn the_issuer_lines_are_the_config_s_and_only_the_listed_ones() {
             &["NINELIVES_INCARNATION"],
             false,
             &[0x0f; 16],
-            None
+            None,
+            &[]
         ),
         format!("NINELIVES_INCARNATION={}\n", "0f".repeat(16)).into_bytes()
     );
-    assert!(issuer_lines(&config, JOIN_ENV, true, &[7; 16], None).is_empty());
+    assert!(issuer_lines(&config, JOIN_ENV, true, &[7; 16], None, &[]).is_empty());
     // The bootstrap token, in lowercase hex, last, and only where listed.
     let mut token = [0u8; 32];
     token[0] = 0xab;
@@ -692,7 +701,8 @@ fn the_issuer_lines_are_the_config_s_and_only_the_listed_ones() {
             &["FELIX_BOOTSTRAP_TOKEN", "NINELIVES_ATTESTED"],
             false,
             &[7; 16],
-            Some(&token)
+            Some(&token),
+            &[]
         ),
         format!("NINELIVES_ATTESTED=0\nFELIX_BOOTSTRAP_TOKEN={hex}\n").into_bytes()
     );
@@ -702,8 +712,25 @@ fn the_issuer_lines_are_the_config_s_and_only_the_listed_ones() {
             &["NINELIVES_ATTESTED"],
             false,
             &[7; 16],
-            Some(&token)
+            Some(&token),
+            &[]
         ) == b"NINELIVES_ATTESTED=0\n"
+    );
+    // The bootstrap listener's default, `on`, last, only where listed and
+    // only when the answer has no choice of its own.
+    let listener = &["NINELIVES_ATTESTED", "NINELIVES_BOOTSTRAP_LISTENER"];
+    assert_eq!(
+        issuer_lines(&config, listener, false, &[7; 16], None, &[]),
+        b"NINELIVES_ATTESTED=0\nNINELIVES_BOOTSTRAP_LISTENER=on\n"
+    );
+    let chosen = [("NINELIVES_BOOTSTRAP_LISTENER".to_owned(), "off".to_owned())];
+    assert_eq!(
+        issuer_lines(&config, listener, false, &[7; 16], None, &chosen),
+        b"NINELIVES_ATTESTED=0\n"
+    );
+    assert_eq!(
+        issuer_lines(&config, &["NINELIVES_ATTESTED"], false, &[7; 16], None, &[]),
+        b"NINELIVES_ATTESTED=0\n"
     );
 }
 

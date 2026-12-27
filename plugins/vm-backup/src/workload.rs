@@ -18,6 +18,7 @@
 //! | `desired` | `vm-backup.host.<host>` | `{"format": 1, "steps": [...]}`, the steps that machine's driver runs |
 //! | `desired` | `vm-backup.step.<step>` | `{"format": 1, "host", "what", "deadline_s"}`, and `go` and `started_s` once its start report is taken |
 //! | `out` | `backup/<vm>/<backup>` | `{"format": 1, "vm", "backup", "time"}`; gone once pruned |
+//! | `out` | `missed/<vm>` | `{"format": 1, "vm", "backup", "at_s", "why"}`: the VM's last backup was not taken; gone once one is |
 //! | `out` | `schedule/<vm>` | `{"format": 1, "every_s", "keep"}`; gone once taken away |
 //! | `answers` | the request's offset | `{"format": 1, "request", "vm", "outcome"}`: `scheduled`, `unscheduled`, `asked`, `no_vm`, `too_many` or `invalid` |
 //!
@@ -288,7 +289,7 @@ impl Workload {
                     }
                     written.push(Written {
                         to: To::Desired,
-                        key: format!("{STEP}{step}"),
+                        key: step_key(&step),
                         value: Some(bytes(&entry)),
                     });
                 }
@@ -313,7 +314,7 @@ impl Workload {
                     "deadline_s": deadline_s});
                 written.push(Written {
                     to: To::Desired,
-                    key: format!("{STEP}{step}"),
+                    key: step_key(&step),
                     value: Some(bytes(&entry)),
                 });
                 self.steps.insert(
@@ -344,6 +345,22 @@ impl Workload {
                     });
                 }
             }
+            Output::Missed {
+                vm,
+                backup,
+                at_s,
+                why,
+            } => written.push(Written {
+                to: To::Out,
+                key: format!("missed/{vm}"),
+                value: Some(bytes(&json!({"format": 1, "vm": vm, "backup": backup,
+                    "at_s": at_s, "why": why}))),
+            }),
+            Output::Mended { vm } => written.push(Written {
+                to: To::Out,
+                key: format!("missed/{vm}"),
+                value: None,
+            }),
         }
     }
 
@@ -552,6 +569,53 @@ fn what_wire(what: &What) -> Value {
         What::Prune { vm, backups } => json!({"kind": "prune", "vm": vm, "backups": backups}),
         What::Collect => json!({"kind": "collect"}),
     }
+}
+
+/// The key of a step's entry in `desired`.
+pub fn step_key(step: &str) -> String {
+    format!("{STEP}{step}")
+}
+
+/// A step that has its go, as its entry says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Going {
+    pub host: String,
+    pub what: What,
+    /// When it has to be over, in seconds since 1970.
+    pub until_s: i64,
+}
+
+/// Reads a step's entry. `None` without the go: such a step does nothing yet.
+pub fn going(entry: &[u8]) -> Option<Going> {
+    let entry: Value = serde_json::from_slice(entry).ok()?;
+    let text = |of: &Value, name: &str| of.get(name)?.as_str().map(str::to_owned);
+    let go = entry.get("go")?.as_bool()? && entry.get("format")?.as_u64()? == 1;
+    let what = entry.get("what")?;
+    let what = match what.get("kind")?.as_str()? {
+        "back_up" => What::BackUp {
+            vm: text(what, "vm")?,
+            backup: text(what, "backup")?,
+        },
+        "prune" => What::Prune {
+            vm: text(what, "vm")?,
+            backups: what
+                .get("backups")?
+                .as_array()?
+                .iter()
+                .map(|b| b.as_str().map(str::to_owned))
+                .collect::<Option<_>>()?,
+        },
+        "collect" => What::Collect,
+        _ => return None,
+    };
+    let started_s = entry.get("started_s")?.as_i64()?;
+    let until_s = started_s.checked_add(entry.get("deadline_s")?.as_i64()?)?;
+    let host = text(&entry, "host")?;
+    go.then_some(Going {
+        host,
+        what,
+        until_s,
+    })
 }
 
 fn bytes(v: &Value) -> Vec<u8> {

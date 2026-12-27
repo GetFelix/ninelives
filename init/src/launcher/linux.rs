@@ -124,6 +124,16 @@ struct Linux<'a> {
     fail: Option<crate::fault::FailAt>,
 }
 
+/// What a launcher serves: its service, the data partition's mount, under
+/// which the service's state directory is, and whether boot found the
+/// service's `env_unless` file, so every start leaves its names out.
+#[derive(Clone, Copy)]
+pub(crate) struct Serves<'a> {
+    pub(crate) service: &'a Service,
+    pub(crate) data: &'a str,
+    pub(crate) unless: bool,
+}
+
 /// The forked child's whole life. Never returns: it must not run any of
 /// PID 1's code after the fork. `config` is the config partition, which
 /// only the join's launcher is given, and only on a first boot.
@@ -132,10 +142,14 @@ pub(crate) fn run(
     output: OwnedFd,
     config: Option<BorrowedFd<'_>>,
     slots: Vec<OwnedFd>,
-    service: &Service,
-    data: &str,
+    serves: Serves<'_>,
     #[cfg(feature = "test-image")] fail: Option<crate::fault::FailAt>,
 ) -> ! {
+    let Serves {
+        service,
+        data,
+        unless,
+    } = serves;
     // The parent's hook writes to PID 1's console fd, which this process
     // closes; the number may later name one of its own files.
     std::panic::set_hook(Box::new(|_| {}));
@@ -255,6 +269,7 @@ pub(crate) fn run(
                 sandbox,
                 capabilities: ids.capabilities,
                 config: ops.config,
+                unless,
             },
             pool,
             slots,
@@ -269,6 +284,7 @@ pub(crate) fn run(
         sandbox,
         capabilities: ids.capabilities,
         config: ops.config,
+        unless,
     })
 }
 

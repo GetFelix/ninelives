@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use nl_storage_local::{Store, VolumeId};
+use nl_vm_backup::asks::Of;
 
 use crate::backup::Steps;
 use crate::wire::BackupSource;
@@ -119,7 +120,8 @@ impl<S: Steps> Restorer<S> {
             "--into".to_owned(),
             format!("{}=3", from.disk),
         ];
-        match self.steps.call(args, vec![fd]).await {
+        let of = Of::Volume(volume.as_str().to_owned());
+        match self.steps.call(of, args, vec![fd]).await {
             Ok(outcome) if outcome.status == 0 => Ok(()),
             Ok(outcome) => Err(short(&outcome.text)),
             Err(e) => Err(short(&format!("{e:#}"))),

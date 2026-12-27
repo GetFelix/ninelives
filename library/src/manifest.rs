@@ -10,8 +10,8 @@ use toml::{Table, Value};
 
 use crate::Problem;
 use crate::entry::{
-    Alert, Audience, CLIENT, Cell, Column, Entry, FORMAT, Figure, Id, Kind, Name, Program, Setting,
-    Show, Source, Table as Rows, Version, Watch,
+    Alert, Audience, CLIENT, Cell, Chart, Column, Entry, Example, ExampleStep, FORMAT, Figure, Id,
+    Kind, Line, Name, Program, Setting, Show, Source, Table as Rows, Version, Watch,
 };
 use crate::rule::{Healthy, When, limit};
 use crate::text::{is_id, line_problem, seconds};
@@ -31,6 +31,11 @@ pub const MAX_SETTINGS: usize = 64;
 pub const MAX_FIGURES: usize = 6;
 pub const MAX_COLUMNS: usize = 8;
 pub const MAX_ALERTS: usize = 8;
+pub const MAX_CHARTS: usize = 2;
+pub const MAX_LINES: usize = 4;
+/// The most records an example shows, and the longest of them, in characters.
+pub const MAX_STEPS: usize = 6;
+pub const MAX_RECORD: usize = 400;
 
 /// The entry in `bytes`, or everything wrong with it.
 pub fn read(bytes: &[u8]) -> Result<Entry, Vec<Problem>> {
@@ -313,6 +318,9 @@ fn entry(table: Table, problems: &mut Vec<Problem>) -> Option<Entry> {
         .enumerate()
         .filter_map(|(n, table)| program(table, n, r.problems))
         .collect();
+    let example = r
+        .table("example")
+        .and_then(|table| example(table, &programs, r.problems));
     let watch = match r.table("watch") {
         Some(table) => watch(table, &programs, r.problems),
         None => {
@@ -320,6 +328,13 @@ fn entry(table: Table, problems: &mut Vec<Problem>) -> Option<Entry> {
             None
         }
     };
+    let newer = example.is_some() || watch.as_ref().is_some_and(newer);
+    if newer && needs_client.is_some_and(|client| client < 2) {
+        r.problem(
+            "needs-client",
+            "is at least 2 for an example, a chart or before",
+        );
+    }
     // Only of programs that read well, or each problem would be told twice.
     if programs.len() == count {
         between(&programs, r.problems);
@@ -343,6 +358,7 @@ fn entry(table: Table, problems: &mut Vec<Problem>) -> Option<Entry> {
         level: level?,
         interfaces,
         programs,
+        example,
         watch: watch?,
     })
 }
@@ -730,6 +746,86 @@ fn between(programs: &[Program], problems: &mut Vec<Problem>) {
     }
 }
 
+/// Whether a page uses what clients of `needs-client = 1` can't draw.
+fn newer(watch: &Watch) -> bool {
+    let columns = watch.table.iter().flat_map(|table| &table.columns);
+    !watch.charts.is_empty()
+        || watch.figures.iter().any(|figure| figure.before.is_some())
+        || columns.into_iter().any(|column| column.before.is_some())
+}
+
+fn example(table: Table, programs: &[Program], problems: &mut Vec<Problem>) -> Option<Example> {
+    let mut r = Reader::new(table, "example", problems);
+    let say = r.line("say", 240);
+    // Of the first program, as the records are.
+    let program = programs.first();
+    let mut set = Vec::new();
+    for (id, value) in r.table("set").unwrap_or_default() {
+        match value {
+            Value::String(value) if line_problem(&value, MAX_RECORD).is_none() => {
+                set.push((id, value));
+            }
+            _ => r.problem("set", format!("{id} is not one line of text")),
+        }
+    }
+    if let Some(program) = program {
+        let given = set.iter().cloned().collect();
+        for problem in crate::settings::problems(program, &given) {
+            r.problem("set", problem.to_string());
+        }
+    }
+    let mut steps = Vec::new();
+    for (n, table) in r.tables("step", MAX_STEPS).into_iter().enumerate() {
+        let mut s = Reader::new(table, &format!("example.step[{n}]"), r.problems);
+        let to = match (s.maybe_id("to", 63), program.map(|p| p.names.as_slice())) {
+            (Some(to), Some(names)) if names.iter().any(|name| name.name == to) => Some(to),
+            (Some(to), _) => {
+                s.problem("to", format!("{to:?} is not a name the program reads"));
+                None
+            }
+            (None, Some([only])) => Some(only.name.clone()),
+            (None, _) => {
+                s.problem("to", "is missing: the program reads several streams");
+                None
+            }
+        };
+        let record = s.line("in", MAX_RECORD);
+        let out = s.texts("out");
+        for json in record.iter().chain(&out) {
+            if let Some(why) = line_problem(json, MAX_RECORD) {
+                s.problem("out", why);
+            } else if serde_json::from_str::<serde_json::Value>(json).is_err() {
+                s.problem("", format!("{json:?} is not JSON"));
+            }
+        }
+        let rejected = s.maybe_line("rejected", 160);
+        if rejected.is_some() && !out.is_empty() {
+            s.problem(
+                "rejected",
+                "is of no use beside out: a rejected record writes nothing",
+            );
+        }
+        s.end();
+        if let (Some(to), Some(record)) = (to, record) {
+            steps.push(ExampleStep {
+                to,
+                record,
+                out,
+                rejected,
+            });
+        }
+    }
+    if steps.is_empty() {
+        r.problem("step", "is missing: an example shows at least one record");
+    }
+    r.end();
+    Some(Example {
+        say: say?,
+        set,
+        steps,
+    })
+}
+
 fn watch(table: Table, programs: &[Program], problems: &mut Vec<Problem>) -> Option<Watch> {
     let mut r = Reader::new(table, "watch", problems);
     let healthy = r.text("healthy").and_then(|text| {
@@ -754,6 +850,12 @@ fn watch(table: Table, programs: &[Program], problems: &mut Vec<Problem>) -> Opt
             r.problem("figure", format!("{} is listed twice", figure.id));
         }
     }
+    let charts = r
+        .tables("chart", MAX_CHARTS)
+        .into_iter()
+        .enumerate()
+        .filter_map(|(n, table)| chart(table, n, programs, r.problems))
+        .collect();
     let rows = r
         .table("table")
         .and_then(|table| rows(table, programs, r.problems));
@@ -767,6 +869,7 @@ fn watch(table: Table, programs: &[Program], problems: &mut Vec<Problem>) -> Opt
     Some(Watch {
         healthy: healthy?,
         figures,
+        charts,
         table: rows,
         alerts,
     })
@@ -840,6 +943,7 @@ fn figure(
         }
         bad
     });
+    let before = before(&mut r);
     r.end();
     Some(Figure {
         id: id?,
@@ -848,7 +952,44 @@ fn figure(
         show: show?,
         of,
         is,
+        before,
         bad,
+    })
+}
+
+/// What stands before a number: a currency's sign or its letters.
+fn before(r: &mut Reader<'_>) -> Option<String> {
+    r.maybe_line("before", 4)
+}
+
+fn chart(
+    table: Table,
+    n: usize,
+    programs: &[Program],
+    problems: &mut Vec<Problem>,
+) -> Option<Chart> {
+    let mut r = Reader::new(table, &format!("watch.chart[{n}]"), problems);
+    let label = r.line("label", 40);
+    let program = viewed(&mut r, programs);
+    let by = r.line("by", 63);
+    let mut lines = Vec::new();
+    for (k, table) in r.tables("line", MAX_LINES).into_iter().enumerate() {
+        let mut l = Reader::new(table, &format!("watch.chart[{n}].line[{k}]"), r.problems);
+        let (field, label) = (l.line("field", 63), l.line("label", 40));
+        l.end();
+        if let (Some(field), Some(label)) = (field, label) {
+            lines.push(Line { field, label });
+        }
+    }
+    if lines.is_empty() {
+        r.problem("line", "is missing: a chart has at least one");
+    }
+    r.end();
+    Some(Chart {
+        label: label?,
+        program: program?,
+        by: by?,
+        lines,
     })
 }
 
@@ -876,9 +1017,18 @@ fn rows(table: Table, programs: &[Program], problems: &mut Vec<Problem>) -> Opti
             }
             show
         });
+        let before = before(&mut c);
+        if before.is_some() && show.is_some_and(|show| show != Cell::Number) {
+            c.problem("before", "stands before a number only");
+        }
         c.end();
         if let (Some(field), Some(label), Some(show)) = (field, label, show) {
-            columns.push(Column { field, label, show });
+            columns.push(Column {
+                field,
+                label,
+                show,
+                before,
+            });
         }
     }
     if columns.is_empty() {

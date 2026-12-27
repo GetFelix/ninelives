@@ -24,10 +24,11 @@ nl-vm-backup = { path = "../../plugins/vm-backup", features = ["host"] }
 # What is asked, the images' records, and the sealed answers.
 nl-vm-images = { path = "../../plugins/vm-images", features = ["library"] }
 ring = { version = "0.17.14", default-features = false }
+# The controllers' entries.
+serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 tokio = { version = "1.54.1", features = ["macros", "rt", "sync", "time"] }
 
 [dev-dependencies]
-serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 tokio = { version = "1.54.1", features = ["test-util"] }
 
 [lints]

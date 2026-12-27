@@ -1,8 +1,9 @@
 //! The one place that needs `unsafe` (decision 0005): asking the file system
-//! how many pieces a file is in, for which rustix has no function.
+//! how many pieces a file is in, and the kernel whether anybody else has it open
+//! to write, for which rustix has no functions.
 
 use std::io;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, AsRawFd};
 
 use rustix::ioctl::{self, Getter, Opcode, opcode};
 
@@ -30,4 +31,24 @@ pub(crate) fn pieces(file: impl AsFd) -> io::Result<u64> {
     // `Getter` has one for the call.
     let found = unsafe { ioctl::ioctl(file, get) }?;
     Ok(u64::from(found.nextents))
+}
+
+/// Whether another open of `file` may write it, in any process: the kernel
+/// gives a write lease only on a file that nobody else has open so. The lease
+/// is given back at once. `file` has to be this process's user's.
+pub(crate) fn others_write(file: impl AsFd) -> io::Result<bool> {
+    let fd = file.as_fd().as_raw_fd();
+    let lease = |kind: libc::c_int| {
+        // SAFETY: F_SETLEASE takes a number and no pointer, and the descriptor
+        // is open for the call.
+        match unsafe { libc::fcntl(fd, libc::F_SETLEASE, kind) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
+    };
+    match lease(libc::F_WRLCK) {
+        Ok(()) => lease(libc::F_UNLCK).map(|()| false),
+        Err(e) if e.raw_os_error() == Some(libc::EAGAIN) => Ok(true),
+        Err(e) => Err(e),
+    }
 }

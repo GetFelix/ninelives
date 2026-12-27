@@ -249,6 +249,7 @@ impl BadStart {
 pub(crate) fn bad_start_service(service: &Service) -> Service {
     Service {
         join_env: vec![BAD_START_NAME.to_owned()],
+        env_unless: None,
         ..service.clone()
     }
 }

@@ -104,6 +104,7 @@ fn links() -> Links {
             creds: Credentials::new("AKIDEXAMPLE", "not-a-secret"),
             prefix: "cluster-a".to_owned(),
             images_key: [7; 32],
+            repository_key: Some([8; 32]),
         })))
         .1,
         random: SystemRandom::new(),

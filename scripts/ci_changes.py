@@ -102,6 +102,7 @@ CRATES = {
     "guest_dhcp": re.compile(r"^plugins/(guest-dhcp|net-bridge|driver-host)/"),
     "net_bridge": re.compile(r"^plugins/net-bridge/"),
     "network": re.compile(r"^network/"),
+    "examples": re.compile(r"^examples/"),
     "library": re.compile(r"^library/"),
     # The job also gets certificates from a test authority.
     "web": re.compile(r"^(web/|join/|scripts/web_certs_test\.sh$)"),
@@ -124,6 +125,8 @@ CRATES = {
         r"^(system/(admission|credentials|figures)|plugins/(ipam|quota|vm-backup|vm-images|vm-placement|vm-qemu)|library|ops)/"
     ),
     "names": re.compile(r"^system/names/"),
+    # The library's own programs, and the modules kept of them.
+    "library_programs": re.compile(r"^(library/(programs|modules|entries)/|scripts/library_modules\.sh$|images/tools\.toml$)"),
     # The program around the library, with the entries it ships.
     "library_workload": re.compile(r"^(system/library/|library/)"),
     "credentials": re.compile(r"^system/credentials/"),
@@ -131,6 +134,8 @@ CRATES = {
     "figures": re.compile(r"^system/figures/"),
     "figures_service": re.compile(r"^system/(figures|figures-service|machine-felix)/"),
     "links": re.compile(r"^(system/(credentials|links|views|machine-felix)|plugins/(vm-images|vm-backup))/"),
+    # It reads the log as fx does, and publishes a request as fx does.
+    "apps_service": re.compile(r"^(system/(apps-service|names)|tools/(reader|start)|library)/"),
     "figures_workloads": re.compile(r"^system/(figures|figures-workloads)/"),
     "controllers": re.compile(r"^(system/controllers|system/tunnel/list|library|plugins/(ipam|quota|vm-backup|vm-ha|vm-images|vm-placement|vm-qemu|volume-copies))/"),
     "tunnel": re.compile(r"^(system/(credentials|tunnel|machine-felix)|plugins/net-bridge)/"),

@@ -63,7 +63,10 @@ questions this page left open: authenticated time (S15), encryption at rest
 - Bootstrap listener: on loopback only (`127.0.0.1:9095`), with a token the
   join makes on each core machine that never leaves it
   ([formation](components/formation.md#the-cluster-tenant)); or
-  `FELIX_BOOTSTRAP_TLS_CERT`, `_KEY` and `_CLIENT_CA`; or off.
+  `FELIX_BOOTSTRAP_TLS_CERT`, `_KEY` and `_CLIENT_CA`; or off. After
+  formation it stays on, on loopback, unless the cluster was provisioned
+  with `NINELIVES_BOOTSTRAP_LISTENER=off`; then it is off from each core
+  machine's next boot ([formation](components/formation.md#the-bootstrap-listener-after-formation)).
 - Control-plane API: `FELIX_CONTROLPLANE_TLS_CERT` and `_KEY`, then
   `FELIX_CONTROLPLANE_TLS_CLIENT_CA` and
   `FELIX_CONTROLPLANE_TLS_CLIENT_CERT_BIND_SUBJECT=true`. Its callers use an

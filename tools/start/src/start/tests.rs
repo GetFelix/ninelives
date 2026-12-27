@@ -523,13 +523,16 @@ fn i13_nothing_is_written_when_the_cluster_is_not_ready() {
 
 #[test]
 fn i13_an_entry_that_can_never_start_is_refused_before_a_read() {
-    let first = ALERT.find("[[program]]").unwrap();
-    let rest = ALERT.find("[watch]").unwrap();
-    let second = ALERT[first..rest].replace("name = \"alert\"", "name = \"again\"");
-    let watch = ALERT[rest..]
+    // Without its example, which is about its one program.
+    let (before, rest) = ALERT.split_once("[example]").unwrap();
+    let alert = before.to_owned() + &rest[rest.find("[watch]").unwrap()..];
+    let first = alert.find("[[program]]").unwrap();
+    let rest = alert.find("[watch]").unwrap();
+    let second = alert[first..rest].replace("name = \"alert\"", "name = \"again\"");
+    let watch = alert[rest..]
         .replace("of = \"", "program = \"alert\"\nof = \"")
         .replace("[watch.table]", "[watch.table]\nprogram = \"alert\"");
-    let two = format!("{}{second}{watch}", &ALERT[..rest]);
+    let two = format!("{}{second}{watch}", &alert[..rest]);
     let plugin = ALERT.replace(
         "level = 12",
         "level = 12\ninterfaces = [\"acme:tape/store@1\"]",

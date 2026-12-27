@@ -24,6 +24,7 @@ fn every_entry_is_under_what_it_does() {
     assert_eq!(
         all,
         [
+            ("decisions", vec!["order-check"]),
             ("alerts", vec!["threshold-alert"]),
             ("summaries", vec!["latest-value", "rolling-summary"]),
             (
@@ -46,8 +47,12 @@ fn every_entry_is_under_what_it_does() {
 #[test]
 fn a_category_this_build_does_not_know_is_shown_by_its_id() {
     let mut entries = sample();
-    for (entry, category) in entries.iter_mut().zip([Some("home-automation"), None]) {
-        entry.category = category.map(str::to_string);
+    for entry in &mut entries {
+        match entry.id.name.as_str() {
+            "threshold-alert" => entry.category = Some("home-automation".to_string()),
+            "order-check" => entry.category = None,
+            _ => {}
+        }
     }
     let sections = Find::default().sections(&entries);
     let titles: Vec<String> = sections.iter().map(|s| title(&s.id)).collect();
@@ -106,7 +111,7 @@ fn an_empty_category_keeps_its_place() {
         .iter()
         .map(|s| s.entries.len())
         .collect();
-    assert_eq!(counts, [1, 0, 0, 0]);
+    assert_eq!(counts, [0, 1, 0, 0, 0]);
 }
 
 /// I11: a search survives its own address.

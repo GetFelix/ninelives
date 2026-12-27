@@ -35,8 +35,8 @@ pub(crate) struct Program {
     views: &'static [&'static str],
 }
 
-/// What a cluster's VMs, volumes, networks and images need.
-pub(crate) const PROGRAMS: [Program; 6] = [
+/// What a cluster's VMs, volumes, networks, images and backups need.
+pub(crate) const PROGRAMS: [Program; 7] = [
     Program {
         id: "ipam",
         inputs: &["wl.admission.out", "wl.vm-placement.out", "wl.vm-ha.out"],
@@ -87,6 +87,13 @@ pub(crate) const PROGRAMS: [Program; 6] = [
         inputs: &["wl.admission.out"],
         settings: &[],
         views: &["out"],
+    },
+    // Backups now and on a schedule, and which of them to keep (vm-backup.md).
+    Program {
+        id: "vm-backup",
+        inputs: &["wl.admission.out", "wl.vm-placement.out", "obs.vm-backup"],
+        settings: &[("issuer", Setting::Issuer)],
+        views: &["desired"],
     },
     // Which machines are in the tunnel that private networks cross machines
     // through (tunnel.md).

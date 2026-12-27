@@ -2,11 +2,18 @@ name: Mission control packages
 
 # Builds the desktop app as a Debian package and as a macOS disk image,
 # installs each as a person would, starts it, and keeps both with their
-# checksums as artifacts. It publishes nothing. Neither package says who made
-# it: there is no signing account (docs/threat-model.md, T116).
+# checksums as artifacts. It publishes nothing; a release calls it for the
+# packages it holds (release-files.yml). Neither package says who made it:
+# there is no signing account (docs/threat-model.md, T116).
 
 on:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      commit:
+        description: The commit to build
+        type: string
+        required: true
   pull_request:
     paths:
       - tools/mission-control/Cargo.lock
@@ -25,7 +32,8 @@ on:
 permissions: {}
 
 concurrency:
-  group: mission-control-packages-${{ github.ref }}
+  # A release's run shares its branch with main's pushes, and neither stops the other.
+  group: mission-control-packages-${{ inputs.commit && github.run_id || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -45,6 +53,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          ref: ${{ inputs.commit || github.sha }}
       - name: dx
         # The one mission-control.yml builds with.
         env:
@@ -135,6 +144,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          ref: ${{ inputs.commit || github.sha }}
       - name: dx
         env:
           DX_SHA256: 342c92bc33dca60dadd725ed5e249923f049ae2e1e50b7477f4968d56695b425

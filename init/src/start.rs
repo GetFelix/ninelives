@@ -123,7 +123,8 @@ pub(crate) struct Exec {
     pub(crate) path: CString,
     pub(crate) argv: Vec<CString>,
     /// The config's `env` in name order, then the `join_env` values in the
-    /// order of the list: built from nothing, never the launcher's own.
+    /// order of the list, less any `env_unless` leaves out: built from
+    /// nothing, never the launcher's own.
     pub(crate) env: Vec<CString>,
     /// The state directory under the data partition, or `/` for a service
     /// without one.
@@ -133,13 +134,17 @@ pub(crate) struct Exec {
 }
 
 /// Builds a start's [`Exec`], with the state directory under `data`, the
-/// data partition's mount, and the scope, if any, as the last argument. `None` if a string holds a NUL or a limit is
-/// one the launcher does not know, which `init check` refuses already.
+/// data partition's mount, and the scope, if any, as the last argument.
+/// With `unless`, boot found the service's `env_unless` file, and the
+/// names it lists are left out, from `env` and from the values alike.
+/// `None` if a string holds a NUL or a limit is one the launcher does not
+/// know, which `init check` refuses already.
 pub(crate) fn exec(
     service: &Service,
     data: &str,
     values: &[Value<'_>],
     scope: Option<Scope>,
+    unless: bool,
 ) -> Option<Exec> {
     let c = |s: &str| CString::new(s).ok();
     let argv = service
@@ -150,11 +155,19 @@ pub(crate) fn exec(
         .map(c)
         .collect::<Option<Vec<_>>>()?;
     let path = argv.first()?.clone();
+    let dropped = |name: &str| {
+        unless
+            && service
+                .env_unless
+                .as_ref()
+                .is_some_and(|u| u.drop.iter().any(|d| d == name))
+    };
     let env = service
         .env
         .iter()
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .chain(values.iter().copied())
+        .filter(|(k, _)| !dropped(k))
         .map(|(k, v)| c(&format!("{k}={v}")))
         .collect::<Option<Vec<_>>>()?;
     let dir = match &service.state_dir {

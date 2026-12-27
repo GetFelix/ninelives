@@ -136,7 +136,7 @@ class Specs(unittest.TestCase):
             self.assertEqual(given, ins, argv[1])
             self.assertEqual([argv[argv.index("--view") + 1]], view, argv[1])
         self.assertEqual([a[1] for a in e2e.specs(pathlib.Path("/w"))],
-                         ["ipam", "vm-placement", "volume-copies", "vm-ha", "images", "tunnel"])
+                         ["ipam", "vm-placement", "volume-copies", "vm-ha", "images", "vm-backup", "tunnel"])
 
 
 if __name__ == "__main__":

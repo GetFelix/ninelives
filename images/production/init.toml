@@ -222,9 +222,10 @@ on_launcher_loss = "reboot"
 # The bootstrap listener (formation.md, "The bootstrap listener after
 # formation"): on, on loopback, until nl-form records that the cluster chose
 # NINELIVES_BOOTSTRAP_LISTENER=off and is formed; from the next boot that
-# finds form/bootstrap-off, the init leaves its three settings out, and
+# finds form/bootstrap-off, the init leaves out FELIX_BOOTSTRAP_ENABLED and
+# the token (the bind address stays, held to loopback by the check), and
 # Felix, whose default is off, binds nothing on 9095.
-env_unless = { file = "/var/lib/ninelives/form/bootstrap-off", drop = ["FELIX_BOOTSTRAP_ENABLED", "FELIX_BOOTSTRAP_BIND_ADDR", "FELIX_BOOTSTRAP_TOKEN"] }
+env_unless = { file = "/var/lib/ninelives/form/bootstrap-off", drop = ["FELIX_BOOTSTRAP_ENABLED", "FELIX_BOOTSTRAP_TOKEN"] }
 env = { NO_COLOR = "1", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CONTROLPLANE_STORAGE_BACKEND = "raft", FELIX_RAFT_DATA_DIR = "/var/lib/ninelives/control-plane/raft", FELIX_RAFT_BIND_ADDR = "0.0.0.0:9444", FELIX_RAFT_TLS_CERT = "/var/lib/ninelives/credentials/control-plane/raft.pem", FELIX_RAFT_TLS_KEY = "/var/lib/ninelives/credentials/control-plane/raft.key", FELIX_RAFT_TLS_CA = "/var/lib/ninelives/trust/raft.pem", FELIX_CONTROLPLANE_BIND = "0.0.0.0:8443", FELIX_CONTROLPLANE_TLS_CERT = "/var/lib/ninelives/credentials/control-plane/api.pem", FELIX_CONTROLPLANE_TLS_KEY = "/var/lib/ninelives/credentials/control-plane/api.key", FELIX_CONTROLPLANE_TLS_CLIENT_CA = "/var/lib/ninelives/trust/client-ca.pem", FELIX_CONTROLPLANE_TLS_CLIENT_CERT_BIND_SUBJECT = "true", FELIX_CONTROLPLANE_METRICS_BIND = "127.0.0.1:9101", FELIX_BOOTSTRAP_ENABLED = "true", FELIX_BOOTSTRAP_BIND_ADDR = "127.0.0.1:9095" }
 join_env = ["FELIX_BOOTSTRAP_TOKEN", "FELIX_RAFT_CLUSTER_ID", "FELIX_RAFT_INITIAL_CLUSTER_STATE", "FELIX_RAFT_NODE_ID", "FELIX_RAFT_PEERS"]
 seccomp = "/usr/lib/ninelives/seccomp/felix-controlplane.bpf"

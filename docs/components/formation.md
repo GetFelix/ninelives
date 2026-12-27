@@ -261,9 +261,11 @@ its output and the run still exits 0: the tenant exists, felixd waits for
 this service, and the next start tries again.
 
 **The init drops the listener's settings.** The control plane's service in
-the image names the record as its `env_unless` file, with its three
-bootstrap settings: `FELIX_BOOTSTRAP_ENABLED`, `FELIX_BOOTSTRAP_BIND_ADDR`
-and `FELIX_BOOTSTRAP_TOKEN` ([init](init.md#the-config)). PID 1 looks for
+the image names the record as its `env_unless` file, with two of its
+bootstrap settings: `FELIX_BOOTSTRAP_ENABLED` and `FELIX_BOOTSTRAP_TOKEN`
+([init](init.md#the-config)). `FELIX_BOOTSTRAP_BIND_ADDR` stays, since the
+init's check holds it to loopback whenever it is set, and nothing binds it
+once the listener is off. PID 1 looks for
 the file once a boot, as root, before it forks the control plane's
 launcher, counts only a regular file beneath `$DATA` reached without a
 link, and records `env_unless` with the service's name on the console when

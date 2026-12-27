@@ -181,7 +181,7 @@ class TheImages(unittest.TestCase):
         unless = self.services["control-plane"]["env_unless"]
         self.assertEqual(unless["file"], f"/var/lib/ninelives/{ft.BOOTSTRAP_OFF}")
         self.assertEqual(sorted(unless["drop"]),
-                         ["FELIX_BOOTSTRAP_BIND_ADDR", "FELIX_BOOTSTRAP_ENABLED", "FELIX_BOOTSTRAP_TOKEN"])
+                         ["FELIX_BOOTSTRAP_ENABLED", "FELIX_BOOTSTRAP_TOKEN"])
 
     def test_the_issuer_serves_on_the_port_in_the_request(self):
         with (REPO / "images" / "issuer" / "init.toml").open("rb") as f:

@@ -95,7 +95,7 @@ impl Asked {
             Asked::Vol(_) => Some(ninelives_reader::volumes::NAMESPACE),
             Asked::Net(_) => Some(ninelives_reader::networks::NAMESPACE),
             Asked::Lib(_) => Some(ninelives_reader::library::NAMESPACE),
-            Asked::App(_) => None,
+            Asked::App(_) => Some(ninelives_reader::apps::NAMESPACE),
         }
     }
 
@@ -153,7 +153,7 @@ pub(crate) async fn ls_any<L: Log + Caches, C: Log + Caches>(
         Asked::Vol(path) => volumes::ls(log, control, path).await,
         Asked::Net(path) => networks::ls(control, path).await,
         Asked::Lib(path) => library::ls(control, path).await,
-        Asked::App(path) => apps::ls(log, path).await,
+        Asked::App(path) => apps::ls(control, path).await,
     }
 }
 
@@ -169,7 +169,7 @@ pub(crate) async fn cat_any<L: Log, C: Log>(
         Asked::Vol(path) => volumes::cat(log, control, path, last).await,
         Asked::Net(path) => networks::cat(control, path).await,
         Asked::Lib(path) => library::cat(control, path).await,
-        Asked::App(path) => apps::cat(log, path).await,
+        Asked::App(path) => apps::cat(control, path).await,
     }
 }
 
@@ -185,7 +185,7 @@ pub(crate) async fn at_any<L: Log, C: Log>(
         Asked::Vol(path) => volumes::at(control, path, target).await,
         Asked::Net(path) => networks::at(path),
         Asked::Lib(path) => library::at(control, path, target).await,
-        Asked::App(path) => apps::at(log, path, target).await,
+        Asked::App(path) => apps::at(control, path, target).await,
     }
 }
 
@@ -201,7 +201,7 @@ pub(crate) async fn why_any<L: Log, C: Log>(
         Asked::Vol(path) => volumes::why_from(control, path).await,
         Asked::Net(path) => networks::why_from(control, path).await,
         Asked::Lib(path) => library::why_from(control, path).await,
-        Asked::App(path) => apps::why_from(log, path).await,
+        Asked::App(path) => apps::why_from(control, path).await,
     }
 }
 

@@ -6,6 +6,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -185,7 +186,15 @@ class Programs(unittest.TestCase):
             self.assertFalse(dc.alive(pid))
 
 
-class Kits(unittest.TestCase):
+class Fetching(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("jq"), "no jq")
+    def test_a_pull_request_s_kit_is_never_taken(self):
+        runs = [{"databaseId": 3, "event": "pull_request"}, {"databaseId": 2, "event": "schedule"},
+                {"databaseId": 1, "event": "workflow_dispatch"}]
+        for of, want in ((runs, "2"), (runs[:1], ""), (runs[2:], "1"), ([], "")):
+            got = subprocess.run(["jq", dc.NEWEST_KIT], input=json.dumps(of), capture_output=True, text=True, check=True)
+            self.assertEqual(got.stdout.strip(), want)
+
     def test_a_file_of_a_release_is_checked_against_its_sums(self):
         good = hashlib.sha256(b"kit").hexdigest()
         for sums, fine in ((f"{'0' * 64}  other\n{good}  k.tar.gz\n", True), (f"{'0' * 64}  k.tar.gz\n", False), ("", False)):

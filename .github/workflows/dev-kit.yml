@@ -56,8 +56,10 @@ jobs:
       - name: The machine images and mission control
         run: |
           mkdir "$RUNNER_TEMP/in" && cd "$RUNNER_TEMP/in"
+          # A pull request from a fork's own main has that branch name too, so
+          # only a push counts.
           newest() { # newest WORKFLOW: main's last run of it that passed
-            gh run list --workflow "$1" --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId'
+            gh run list --workflow "$1" --branch main --event push --status success --limit 1 --json databaseId --jq '.[0].databaseId'
           }
           if [ -n "$RUN" ]; then images=$RUN app=$GITHUB_RUN_ID
           else images=$(newest ci.yml) app=$(newest mission-control-packages.yml); fi
@@ -108,7 +110,8 @@ jobs:
           mkdir "$RUNNER_TEMP/in" && cd "$RUNNER_TEMP/in"
           images=$RUN
           if [ -z "$images" ]; then
-            images=$(gh run list --workflow ci.yml --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId')
+            # Only a push: a pull request from a fork's own main has that branch name too.
+            images=$(gh run list --workflow ci.yml --branch main --event push --status success --limit 1 --json databaseId --jq '.[0].databaseId')
           fi
           echo "images from run $images" | tee -a "$GITHUB_STEP_SUMMARY"
           gh run download "$images" --name image-qemu-x86_64 --dir image

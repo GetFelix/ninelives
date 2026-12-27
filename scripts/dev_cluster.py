@@ -94,6 +94,8 @@ TOKEN_EVERY = 240
 SLEPT = 60
 APP_NAME = "NineLives mission control"
 REPOSITORY = "GetFelix/ninelives"
+# Of dev-kit.yml's runs, the newest that main started itself: daily or by hand.
+NEWEST_KIT = '[.[] | select(.event == "schedule" or .event == "workflow_dispatch")][0].databaseId // empty'
 KITS = ("ninelives-dev-kit-macos-aarch64", "ninelives-dev-kit-linux-x86_64")
 
 
@@ -910,8 +912,9 @@ class Cluster:
                 raise Stop(f"gh {' '.join(argv[:2])}: {done.stderr.strip()[-400:]}\nIf you aren't signed in: gh auth login")
             return done.stdout.strip()
 
+        # A pull request from a fork's own main has that branch name too, and its kit is anybody's.
         found = gh("run", "list", "--repo", REPOSITORY, "--workflow", "dev-kit.yml", "--branch", "main", "--status",
-                   "success", "--limit", "1", "--json", "databaseId", "--jq", ".[0].databaseId")
+                   "success", "--limit", "100", "--json", "databaseId,event", "--jq", NEWEST_KIT)
         if not found:
             raise Stop(f"no kit is kept at {REPOSITORY} now: they go after 90 days")
         say("Fetching the machine images and tools of main, about 250 MB, once.")

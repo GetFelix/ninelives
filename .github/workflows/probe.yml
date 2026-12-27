@@ -2,6 +2,9 @@ name: probe
 on:
   push:
     branches: [probe/cluster-linux]
+concurrency:
+  group: probe-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
   actions: read
@@ -21,7 +24,7 @@ jobs:
           sudo apt-get update -q; sudo apt-get install -qy qemu-system-x86 ovmf > /dev/null
           qemu-system-x86_64 --version | head -1; ls /usr/share/OVMF; sudo chmod 666 /dev/kvm; free -g; nproc
           sudo ip tuntap add dev nldev0 mode tap user "$USER"; sudo ip addr add 10.77.0.1/24 dev nldev0; sudo ip link set nldev0 up
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         id: kit
         with:
           path: /home/runner/kit
@@ -33,6 +36,11 @@ jobs:
           gh run download "$IMAGES_RUN" -R "$GITHUB_REPOSITORY" -n image-issuer-qemu-x86_64 -D b
           ls -ls a b
           time "$GITHUB_WORKSPACE/scripts/dev_kit.sh" --image "$(ls a/*-production-x86_64.raw)" --issuer "$(ls b/*-issuer-x86_64.raw)" --out ~/kit
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        if: steps.kit.outputs.cache-hit != 'true'
+        with:
+          path: /home/runner/kit
+          key: ${{ steps.kit.outputs.cache-primary-key }}
       - run: probe/cluster.sh
         timeout-minutes: 25
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

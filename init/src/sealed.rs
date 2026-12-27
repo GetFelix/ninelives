@@ -141,7 +141,9 @@ fn hex(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len().saturating_mul(2));
     for b in bytes {
         for nibble in [b >> 4, b & 15] {
-            out.push(char::from(*DIGITS.get(usize::from(nibble)).unwrap_or(&b'0')));
+            out.push(char::from(
+                *DIGITS.get(usize::from(nibble)).unwrap_or(&b'0'),
+            ));
         }
     }
     out
@@ -234,3 +236,108 @@ pub(crate) fn plan(switch: bool, sums: Sums, marker: bool) -> Plan {
 
 #[cfg(test)]
 mod tests;
+
+/// The device-mapper control device's messages (`linux/dm-ioctl.h`), built
+/// and read here as bytes so that `sys` only makes the call.
+pub(crate) mod dm {
+    use super::Target;
+
+    /// `struct dm_ioctl`'s size.
+    pub(crate) const HEADER: usize = 312;
+    /// `struct dm_target_spec`'s size.
+    const SPEC: usize = 40;
+    /// The buffer every call gets, room for the answers it reads.
+    pub(crate) const BUFFER: usize = 16 << 10;
+    const NAME: usize = 128;
+    const UUID: usize = 129;
+    /// The interface's major version, and the least minor these calls need.
+    const VERSION: [u32; 3] = [4, 0, 0];
+
+    pub(crate) const DEV_CREATE: u8 = 3;
+    pub(crate) const DEV_REMOVE: u8 = 4;
+    pub(crate) const DEV_SUSPEND: u8 = 6;
+    pub(crate) const TABLE_LOAD: u8 = 9;
+
+    /// `_IOWR(0xfd, nr, struct dm_ioctl)`, as x86_64 and aarch64 encode it.
+    pub(crate) fn request(nr: u8) -> u32 {
+        (3 << 30) | ((HEADER as u32) << 16) | (0xfd << 8) | u32::from(nr)
+    }
+
+    /// Why a message can't be made.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) struct TooLong;
+
+    /// One call's buffer: the header with `name`, then `targets` for a
+    /// table load. Resume is a suspend call without the suspend flag.
+    pub(crate) fn message(name: &str, targets: &[Target]) -> Result<Vec<u8>, TooLong> {
+        if name.is_empty() || name.len() >= NAME || name.contains(['/', '\0']) {
+            return Err(TooLong);
+        }
+        let mut out = vec![0u8; HEADER];
+        for (i, v) in VERSION.iter().enumerate() {
+            let at = i.saturating_mul(4);
+            out.get_mut(at..at.saturating_add(4))
+                .ok_or(TooLong)?
+                .copy_from_slice(&v.to_ne_bytes());
+        }
+        let put = |out: &mut Vec<u8>, at: usize, v: u32| -> Result<(), TooLong> {
+            out.get_mut(at..at.saturating_add(4))
+                .ok_or(TooLong)?
+                .copy_from_slice(&v.to_ne_bytes());
+            Ok(())
+        };
+        put(&mut out, 16, HEADER as u32)?; // data_start
+        put(
+            &mut out,
+            20,
+            u32::try_from(targets.len()).map_err(|_| TooLong)?,
+        )?;
+        out.get_mut(48..48usize.saturating_add(name.len()))
+            .ok_or(TooLong)?
+            .copy_from_slice(name.as_bytes());
+        let _ = UUID;
+        for t in targets {
+            if t.kind.len() >= 16 || t.params.contains('\0') {
+                return Err(TooLong);
+            }
+            let start = out.len();
+            // The parameters and their NUL, then filled to 8 bytes.
+            let params = t.params.len().saturating_add(1);
+            let next = SPEC.saturating_add(params).next_multiple_of(8);
+            out.resize(start.saturating_add(next), 0);
+            let spec = out
+                .get_mut(start..start.saturating_add(SPEC))
+                .ok_or(TooLong)?;
+            spec.get_mut(8..16)
+                .ok_or(TooLong)?
+                .copy_from_slice(&t.length.to_ne_bytes());
+            let next32 = u32::try_from(next).map_err(|_| TooLong)?;
+            spec.get_mut(20..24)
+                .ok_or(TooLong)?
+                .copy_from_slice(&next32.to_ne_bytes());
+            spec.get_mut(24..24usize.saturating_add(t.kind.len()))
+                .ok_or(TooLong)?
+                .copy_from_slice(t.kind.as_bytes());
+            let at = start.saturating_add(SPEC);
+            out.get_mut(at..at.saturating_add(t.params.len()))
+                .ok_or(TooLong)?
+                .copy_from_slice(t.params.as_bytes());
+        }
+        if out.len() > BUFFER {
+            return Err(TooLong);
+        }
+        let size = BUFFER.max(out.len());
+        out.resize(size, 0);
+        put(&mut out, 12, u32::try_from(size).map_err(|_| TooLong)?)?; // data_size
+        Ok(out)
+    }
+
+    /// The device's `major:minor` from an answer's `dev`
+    /// (`huge_encode_dev`).
+    pub(crate) fn dev(answer: &[u8]) -> Option<(u32, u32)> {
+        let raw = u64::from_ne_bytes(answer.get(40..48)?.try_into().ok()?);
+        let major = u32::try_from((raw & 0xfff00) >> 8).ok()?;
+        let minor = u32::try_from((raw & 0xff) | ((raw >> 12) & 0xfff00)).ok()?;
+        Some((major, minor))
+    }
+}

@@ -12,6 +12,7 @@ enum Call {
     TpmDevice(tpm::Access),
     Volumes,
     PtpDevice(u32),
+    HostVouches,
     Device(devices::Give),
     EventLog(tpm::Holder),
     RunNode(&'static str),
@@ -30,6 +31,7 @@ enum Call {
     OpenKernelLog,
     OpenPowerButtons,
     OpenRequest,
+    OpenRestart(&'static str, String),
     Launcher(String),
     NoLauncher,
     // Boxed: a record is far larger than the other calls.
@@ -60,6 +62,7 @@ struct Fake {
     kernel_log: Result<(), i32>,
     buttons: Result<usize, i32>,
     request: Result<(), i32>,
+    restart: Result<(), i32>,
     /// Services whose launcher fails, with the failure.
     fail_launcher: Option<(&'static str, Failure)>,
     /// Whether the file `absent` asks about is absent.
@@ -70,6 +73,7 @@ struct Fake {
     failed_partitions: Vec<(&'static str, Failure)>,
     tpm_device: Result<tpm::Device, i32>,
     ptp_device: Result<ptp::Device, i32>,
+    host_vouches: Result<bool, i32>,
     device: Result<devices::Given, i32>,
     event_log: Result<tpm::Log, i32>,
     volumes: Result<volumes::Outcome, Failure>,
@@ -98,12 +102,14 @@ impl Default for Fake {
             kernel_log: Ok(()),
             buttons: Ok(1),
             request: Ok(()),
+            restart: Ok(()),
             fail_launcher: None,
             absent: true,
             present: Vec::new(),
             failed_partitions: Vec::new(),
             tpm_device: Ok(tpm::Device::Given),
             ptp_device: Ok(ptp::Device::Given),
+            host_vouches: Ok(false),
             device: Ok(devices::Given::Given),
             event_log: Ok(tpm::Log::Copied),
             volumes: Ok(volumes::Outcome::Absent),
@@ -168,6 +174,10 @@ impl BootOps for Fake {
     fn ptp_device(&mut self, gid: u32) -> Result<ptp::Device, i32> {
         self.calls.push(Call::PtpDevice(gid));
         self.ptp_device
+    }
+    fn host_vouches(&mut self) -> Result<bool, i32> {
+        self.calls.push(Call::HostVouches);
+        self.host_vouches
     }
     fn event_log(&mut self, holder: tpm::Holder) -> Result<tpm::Log, i32> {
         self.calls.push(Call::EventLog(holder));
@@ -251,6 +261,10 @@ impl BootOps for Fake {
         self.calls.push(Call::OpenRequest);
         self.request
     }
+    fn open_restart(&mut self, family: &'static str, path: &str) -> Result<(), i32> {
+        self.calls.push(Call::OpenRestart(family, path.to_owned()));
+        self.restart
+    }
     fn launcher(&mut self, service: &'static Service, _data: &'static str) -> Result<(), Failure> {
         self.calls.push(Call::Launcher(service.name.clone()));
         match self.fail_launcher {
@@ -315,6 +329,7 @@ fn a_clean_boot_runs_every_step_in_order() {
             Call::DataDir("trust".to_owned()),
             Call::DataDir("tpm".to_owned()),
             Call::DataDir("credentials/time".to_owned()),
+            Call::DataDir("credentials/time-host".to_owned()),
             Call::DataDir("credentials/network".to_owned()),
             Call::DataDir("credentials/network-parse".to_owned()),
             Call::Volumes,
@@ -351,6 +366,13 @@ fn a_clean_boot_runs_every_step_in_order() {
                 service: Some("time"),
                 step: Some("launcher"),
                 result: Some("up"),
+                ..Record::new(MachineState::Booting)
+            })),
+            Call::NoLauncher,
+            Call::Record(Box::new(Record {
+                service: Some("time-host"),
+                step: Some("launcher"),
+                result: Some("not forked: no host clock to keep"),
                 ..Record::new(MachineState::Booting)
             })),
             Call::Launcher("network".to_owned()),
@@ -1298,8 +1320,12 @@ fn every_service_gets_a_launcher_after_the_power_button() {
     assert!(position(&fake.calls, &Call::OpenPowerButtons) < time);
     assert!(position(&fake.calls, &Call::RaiseNofile(65536)) < one);
     assert!(time < one && one < two);
-    let records = launcher_records(&fake.calls);
-    assert_eq!(records.len(), 5);
+    let mut records = launcher_records(&fake.calls);
+    assert_eq!(records.len(), 6);
+    // All but the one that keeps the clock where there is no KVM clock.
+    let host = records.remove(1);
+    assert_eq!(host.service, Some(ptp::HOST_SERVICE));
+    assert_eq!(host.result, Some(ptp::NOT_VOUCHED));
     for (record, name) in records
         .iter()
         .zip(["time", "network", "network-parse", "one", "two"])
@@ -2004,14 +2030,74 @@ fn the_ptp_clock_goes_to_the_time_service_and_never_stops_boot() {
             // The time service's sandbox names the device, so it has a
             // launcher only where the clock was given.
             let given = device == Ok(ptp::Device::Given);
-            assert_eq!(planned.clock, given);
+            let clock = if given {
+                ptp::Clock::Kvm
+            } else {
+                ptp::Clock::None
+            };
+            assert_eq!(planned.clock, clock);
             let forked = fake.calls.contains(&Call::Launcher("time".to_owned()));
             assert_eq!(forked, given);
-            assert_eq!(fake.calls.contains(&Call::NoLauncher), !given);
+            // The host didn't vouch for its own, so `time-host` has none.
+            let without = fake.calls.iter().filter(|c| **c == Call::NoLauncher);
+            assert_eq!(without.count(), if given { 1 } else { 2 });
             if fail_data.is_none() {
                 assert_eq!(planned.degraded, None);
             }
         }
+    }
+}
+
+/// The host's word for its RTC counts only where there is no `/dev/ptp0` at
+/// all: with the KVM clock, or with some other clock in its place, the host
+/// is not asked. Where it counts, `time-host` runs, and nothing else marks
+/// the clock.
+#[test]
+fn the_host_s_word_counts_only_without_a_ptp_clock() {
+    for (device, vouched, clock, said) in [
+        (Ok(ptp::Device::Given), Ok(true), ptp::Clock::Kvm, None),
+        (Ok(ptp::Device::NotKvm), Ok(true), ptp::Clock::None, None),
+        (Err(19), Ok(true), ptp::Clock::None, None),
+        (
+            Ok(ptp::Device::Absent),
+            Ok(true),
+            ptp::Clock::Host,
+            Some((Some("vouched for"), None)),
+        ),
+        (
+            Ok(ptp::Device::Absent),
+            Ok(false),
+            ptp::Clock::None,
+            Some((Some("not offered"), None)),
+        ),
+        (
+            Ok(ptp::Device::Absent),
+            Err(5),
+            ptp::Clock::None,
+            Some((None, Some(5))),
+        ),
+    ] {
+        let mut fake = Fake {
+            ptp_device: device,
+            host_vouches: vouched,
+            ..Fake::default()
+        };
+        let planned = run(&mut fake);
+        assert_eq!((planned.emergency, planned.degraded), (None, None));
+        assert_eq!(planned.clock, clock);
+        assert_eq!(fake.calls.contains(&Call::HostVouches), said.is_some());
+        let records: Vec<_> = fake
+            .calls
+            .iter()
+            .filter_map(|c| match c {
+                Call::Record(r) if r.step == Some(ptp::HOST_STEP) => Some((r.result, r.error)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(records, said.into_iter().collect::<Vec<_>>());
+        let forked = |name: &str| fake.calls.contains(&Call::Launcher(name.to_owned()));
+        assert_eq!(forked("time"), clock == ptp::Clock::Kvm);
+        assert_eq!(forked("time-host"), clock == ptp::Clock::Host);
     }
 }
 
@@ -2272,9 +2358,18 @@ fn the_volumes_partition_is_recorded_and_its_failure_is_degraded() {
     assert_eq!(planned.degraded, None);
 
     for (outcome, result) in [
-        (volumes::Outcome::Made { grown: false }, "made"),
         (
-            volumes::Outcome::Mounted { grown: true },
+            volumes::Outcome::Made {
+                grown: false,
+                sealed: false,
+            },
+            "made",
+        ),
+        (
+            volumes::Outcome::Mounted {
+                grown: true,
+                sealed: false,
+            },
             "mounted and grown",
         ),
     ] {
@@ -2332,4 +2427,72 @@ fn an_emergency_never_touches_the_volumes_partition() {
     let planned = run(&mut fake);
     assert!(planned.emergency.is_some());
     assert!(!fake.calls.contains(&Call::Volumes));
+}
+
+/// [`with_services`] with a restart FIFO for `two`.
+fn with_a_restart_fifo() -> &'static [u8] {
+    let text = std::str::from_utf8(with_services())
+        .unwrap()
+        .replace("gid = 1002\n", "gid = 1002\nrestart_fifo = true\n");
+    Box::leak(text.into_bytes().into_boxed_slice())
+}
+
+fn restart_record(result: Result<(), i32>) -> Record {
+    Record {
+        service: Some("two"),
+        step: Some("restart fifo"),
+        result: result.is_ok().then_some("watching"),
+        error: result.err(),
+        ..Record::new(MachineState::Booting)
+    }
+}
+
+/// Step 5 makes the FIFO, step 8 opens it after the request FIFO and before
+/// any launcher, which closes every fd but its own.
+#[test]
+fn a_restart_fifo_is_made_then_opened_before_any_launcher() {
+    let mut fake = Fake {
+        config: Ok(with_a_restart_fifo()),
+        ..Fake::default()
+    };
+    assert_eq!(emergency(&mut fake), None);
+    let path = "ninelives/init/restart-two";
+    let opened = Call::OpenRestart("two", path.to_owned());
+    assert!(position(&fake.calls, &Call::RunNode(path)) < position(&fake.calls, &opened));
+    assert!(position(&fake.calls, &Call::OpenRequest) < position(&fake.calls, &opened));
+    assert!(
+        position(&fake.calls, &opened) < position(&fake.calls, &Call::Launcher("one".to_owned()))
+    );
+    assert_eq!(
+        fake.calls[position(&fake.calls, &opened) + 1],
+        Call::Record(Box::new(restart_record(Ok(()))))
+    );
+    // Without the opt-in there is none.
+    let mut fake = Fake {
+        config: Ok(with_services()),
+        ..Fake::default()
+    };
+    assert_eq!(emergency(&mut fake), None);
+    assert!(
+        !fake
+            .calls
+            .iter()
+            .any(|c| matches!(c, Call::OpenRestart(..)))
+    );
+}
+
+#[test]
+fn a_failed_restart_fifo_is_recorded_and_never_stops_boot() {
+    let mut fake = Fake {
+        config: Ok(with_a_restart_fifo()),
+        restart: Err(2),
+        ..Fake::default()
+    };
+    let planned = run(&mut fake);
+    assert_eq!(planned.emergency, None);
+    assert_eq!(planned.degraded, None);
+    assert!(
+        fake.calls
+            .contains(&Call::Record(Box::new(restart_record(Err(2)))))
+    );
 }

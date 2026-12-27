@@ -169,10 +169,10 @@ fn a_grant_on_a_pattern_is_one_rule_on_that_pattern() {
         rule("cluster", &image).object,
         "stream:cluster/system.sys/ask.image.read=default_debian-13"
     );
-    let program = line_of(ANA, "workload.run", "default.shop-.*");
+    let program = line_of(ANA, "workload.run", "default_shop-.*");
     assert_eq!(
         rule("cluster", &program).object,
-        "stream:cluster/system.sys/ask.workload.run=default.shop-.*"
+        "stream:cluster/system.sys/ask.workload.run=default_shop-.*"
     );
 }
 
@@ -215,7 +215,7 @@ fn what_fx_writes_reaches_exactly_the_keys_admission_asks_about() {
     // about all of them, which no machine is called.
     assert!(reaches("node.view", ".*", "node.view", "_every"));
     assert!(!reaches("node.view", "core-.*", "node.view", "_every"));
-    // An image is `<namespace>_<name>`, a program `<namespace>.<id>`.
+    // An image is `<namespace>_<name>`, a program `<namespace>_<id>`.
     assert!(reaches(
         "image.read",
         "default_.*",
@@ -230,15 +230,15 @@ fn what_fx_writes_reaches_exactly_the_keys_admission_asks_about() {
     ));
     assert!(reaches(
         "workload.run",
-        "system..*",
+        "system_.*",
         "workload.run",
-        "system.nl-names"
+        "system_nl-names"
     ));
     assert!(!reaches(
         "workload.run",
-        "default.shop-.*",
+        "default_shop-.*",
         "workload.run",
-        "system.shop-1"
+        "system_shop-1"
     ));
     // Another namespace's ask is not reached. (`:cluster` is a segment to
     // keyMatch2, but a tenant's rules are only ever held against its own
@@ -339,7 +339,7 @@ fn patterns_admission_would_read_otherwise_are_refused() {
     }
     assert!(name_pattern(vm, &"a".repeat(128)).is_ok());
     assert!(name_pattern(vm, &"a".repeat(129)).is_err());
-    // An image's key is `<namespace>_<name>` and a program's `<namespace>.<id>`:
+    // An image's key is `<namespace>_<name>` and a program's `<namespace>_<id>`:
     // a pattern without that reaches none.
     let image = action_named("image.read").unwrap();
     for bad in ["debian-13", "default.debian-13"] {
@@ -353,8 +353,10 @@ fn patterns_admission_would_read_otherwise_are_refused() {
         assert!(name_pattern(image, good).is_ok(), "{good}");
     }
     let run = action_named("workload.run").unwrap();
-    assert!(name_pattern(run, "shop-1").is_err());
-    // A dot that is a wildcard may stand for a namespace's: kept.
+    for bad in ["shop-1", "system.shop-1"] {
+        assert!(name_pattern(run, bad).is_err(), "{bad}");
+    }
+    // A wildcard may stand for the namespace and its `_`: kept.
     assert!(name_pattern(run, "shop-.*").is_ok());
     assert!(name_pattern(run, ".*").is_ok());
 }

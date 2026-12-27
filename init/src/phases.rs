@@ -40,6 +40,8 @@ pub(crate) struct Spec {
     /// It holds a certificate the join writes: it renews one, or another
     /// service renews its (T69's clock policy).
     pub(crate) holds_certificate: bool,
+    /// The family whose restart FIFO restarts it (`restart_fifo`), if any.
+    pub(crate) restart_fifo: Option<&'static str>,
     /// It runs on first boot only: the join.
     pub(crate) first_boot: bool,
     /// Where a `config_partition` service writes its provisioning block,
@@ -78,6 +80,8 @@ pub(crate) enum Event {
     /// `$DATA/join/env`, read and checked with the role, or why it could not
     /// be. It comes before `Role`.
     Env(Result<(), &'static str>),
+    /// A byte on the restart FIFO of this family (`restart_fifo`).
+    Restart(&'static str),
     /// The ordered shutdown begins.
     Stop,
     /// The loop woke up; deadlines are checked against the time.
@@ -97,6 +101,8 @@ pub(crate) enum Action {
     NoRole(&'static str),
     /// No service with a `join_env` list runs this boot, for this reason.
     NoEnv(&'static str),
+    /// A restart request for this family found no service of it this boot.
+    NoRestartTarget(&'static str),
 }
 
 #[derive(Debug)]
@@ -192,6 +198,7 @@ impl Phases {
                 }
             }
             Event::Env(Ok(())) => {}
+            Event::Restart(family) => self.restart(family, now, &mut actions),
             Event::Stop => self.begin_stop(now, &mut actions),
             Event::Tick => {
                 for index in 0..self.services.len() {
@@ -286,6 +293,27 @@ impl Phases {
                 *released = true;
                 actions.push(Action::Service(index, service::Action::Release));
             }
+        }
+    }
+
+    /// A restart request goes to each service of the family that runs this
+    /// boot. Role variants never share a role, so once the role is known
+    /// that is one service; before it, none of them has started, and each
+    /// ignores it.
+    fn restart(&mut self, family: &'static str, now: Duration, actions: &mut Vec<Action>) {
+        let targets: Vec<usize> = self
+            .specs
+            .iter()
+            .zip(&self.dropped)
+            .enumerate()
+            .filter(|(_, (s, dropped))| s.restart_fifo == Some(family) && !**dropped)
+            .map(|(i, _)| i)
+            .collect();
+        if targets.is_empty() {
+            actions.push(Action::NoRestartTarget(family));
+        }
+        for index in targets {
+            self.send(index, now, service::Event::Restart, actions);
         }
     }
 

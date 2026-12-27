@@ -171,13 +171,14 @@ class Allowlists(unittest.TestCase):
         felixd = next(e for e in execs if e["path"] == "/usr/lib/felixd/felixd")
         self.assertIn("ld-linux-aarch64.so.1", felixd["needed"])
 
-    def test_aarch64_ships_no_felix_server(self):
-        self.assertFalse(any(e["path"].startswith("/usr/lib/felix/") for e in self.execs("aarch64")))
-
-    def test_every_component_without_an_aarch64_build_has_no_aarch64_allowlist_entry(self):
-        comps = ic.load_toml(ic.IMAGES / "components.toml")["component"]
-        missing = [c["name"] for c in comps if "aarch64" not in c["artifacts"]]
-        self.assertEqual(missing, ["felix"])
+    def test_a_components_programs_are_allowed_where_it_has_a_build_and_nowhere_else(self):
+        comps = {c["name"]: c for c in ic.load_toml(ic.IMAGES / "components.toml")["component"]}
+        install = ic.load_toml(ic.ROOT / "rootfs" / "components.toml")
+        for arch in ("x86_64", "aarch64"):
+            paths = {e["path"] for e in self.execs(arch)}
+            for name, c in comps.items():
+                for dest in install[name].values():
+                    self.assertEqual(dest in paths, arch in c["artifacts"], f"{dest} on {arch}")
 
     def test_prune_paths_are_filled_in_for_the_target(self):
         for arch in ARCHES:

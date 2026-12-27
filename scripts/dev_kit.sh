@@ -8,8 +8,14 @@
 # tools are built here from this commit (fx, admission and the ceremony, with
 # the feature that no image build turns on), from Felix's source at the version
 # the images run (felixctl, which Felix releases only as a container), or taken
+<<<<<<< HEAD
 # from felixd's releases (felixd, and the modules of the workload library). Every download is checked against the SHA-256 below or in
 # images/components.toml. APP is mission control's app bundle, for a Mac.
+=======
+# from felixd's releases (felixd, and the modules of the workload library).
+# Every download is checked against the SHA-256 below or in the library's
+# entries. APP is mission control's app bundle, for a Mac.
+>>>>>>> dev/vm-cluster
 #
 # Runs on macOS and Linux. Needs rustup, cargo, curl and a C compiler.
 set -euo pipefail
@@ -25,7 +31,11 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 [[ -f $image && -f $issuer && -n $out ]] || { sed -n '2,6p' "$0" | cut -c3- >&2; exit 2; }
+<<<<<<< HEAD
 mkdir -p "$out"/{images,bin,wasm/library}
+=======
+mkdir -p "$out"/{images,bin,licenses,wasm/library}
+>>>>>>> dev/vm-cluster
 out=$(cd "$out" && pwd)
 work=$(mktemp -d)
 
@@ -51,6 +61,12 @@ releases=https://github.com/GetFelix/felixd/releases/download
 fetch "$releases/$felixd/felixd-$felixd-$target.tar.gz" "$felixd_sha" "$work/felixd.tar.gz"
 mkdir "$work/felixd" && tar -xzf "$work/felixd.tar.gz" -C "$work/felixd"
 install -m 755 "$(find "$work/felixd" -type f -name felixd | head -n1)" "$out/bin/felixd"
+<<<<<<< HEAD
+=======
+for license in "$work"/felixd/LICENSE* "$work"/felixd/*/LICENSE*; do
+  if [[ -f $license ]]; then install -m 644 "$license" "$out/licenses/felixd-$(basename "$license")"; fi
+done
+>>>>>>> dev/vm-cluster
 for release in $library; do
   curl --retry 5 --retry-all-errors -fsSL "$releases/$release/SHA256SUMS" | grep '\.wasm$' | while read -r sha name; do
     if grep -qr "sha256:$sha" "$repo/library/entries"; then fetch "$releases/$release/$name" "$sha" "$out/wasm/library/$name"; fi
@@ -68,6 +84,8 @@ fetch "https://github.com/GetFelix/felix/archive/refs/tags/$felix.tar.gz" "$feli
 mkdir "$work/felix" && tar -xzf "$work/felix.tar.gz" -C "$work/felix" --strip-components=1
 (cd "$work/felix" && rustup toolchain install && cargo build --locked --release -p felixctl --bin felixctl)
 install -m 755 "$work/felix/target/release/felixctl" "$out/bin/felixctl"
+for license in "$work"/felix/LICENSE*; do install -m 644 "$license" "$out/licenses/felix-$(basename "$license")"; done
+for license in "$repo"/LICENSE*; do install -m 644 "$license" "$out/licenses/ninelives-$(basename "$license")"; done
 
 wasm_tools=$(sed -n 's/^wasm_tools = "\(.*\)"/\1/p' "$repo/images/tools.toml")
 cargo install wasm-tools --locked --version "$wasm_tools" --root "$work/wasm-tools"
@@ -80,6 +98,6 @@ cp "$image" "$out/images/ninelives.raw"
 cp "$issuer" "$out/images/issuer.raw"
 [[ -z $app ]] || cp -R "$app" "$out/"
 git -C "$repo" rev-parse HEAD > "$out/COMMIT"
-(cd "$out" && find COMMIT images bin wasm -type f | LC_ALL=C sort | while read -r f; do shasum -a 256 "$f"; done > SHA256SUMS)
+(cd "$out" && find COMMIT images bin licenses wasm -type f | LC_ALL=C sort | while read -r f; do shasum -a 256 "$f"; done > SHA256SUMS)
 rm -r "${work:?}"
 cat "$out/SHA256SUMS"

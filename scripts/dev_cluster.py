@@ -5,7 +5,11 @@
   tools/cluster.sh status                 its machines, and what to do next
   tools/cluster.sh app                    open mission control on it
   tools/cluster.sh fx ARG...              fx, connected to it as its operator
+<<<<<<< HEAD
   tools/cluster.sh readings [STREAM]      write this computer's load to a stream, once a second
+=======
+  tools/cluster.sh readings [PROGRAM]     send this computer's load to a program, once a second
+>>>>>>> dev/vm-cluster
   tools/cluster.sh stop NAME, start NAME  power one machine off or on
   tools/cluster.sh down                   power everything off; the disks stay
   tools/cluster.sh reset                  power everything off and delete the cluster
@@ -93,7 +97,12 @@ QEMU_FIRST, QEMU_RECONNECTS = (7, 2), (9, 2)
 TOKEN_EVERY = 240
 SLEPT = 60
 APP_NAME = "NineLives mission control"
+<<<<<<< HEAD
 REPOSITORY, KIT = "GetFelix/ninelives", "ninelives-dev-kit-macos-aarch64"
+=======
+REPOSITORY = "GetFelix/ninelives"
+KITS = ("ninelives-dev-kit-macos-aarch64", "ninelives-dev-kit-linux-x86_64")
+>>>>>>> dev/vm-cluster
 
 
 class Stop(Exception):
@@ -858,8 +867,14 @@ class Cluster:
     def fetch_kit(self) -> None:
         """The newest kit that CI made of main (.github/workflows/dev-kit.yml).
         GitHub gives a run's files only to someone who is signed in."""
+<<<<<<< HEAD
         if arch() != "aarch64" or not MAC:
             raise Stop("CI makes a kit for Apple silicon only. Make one here with scripts/dev_kit.sh, and give it with --kit")
+=======
+        kit = f"ninelives-dev-kit-{'macos' if MAC else 'linux'}-{arch()}"
+        if kit not in KITS:
+            raise Stop("CI makes no kit for this computer. Make one here with scripts/dev_kit.sh, and give it with --kit")
+>>>>>>> dev/vm-cluster
         if shutil.which("gh") is None:
             raise Stop("the images and tools come from GitHub with gh: brew install gh")
 
@@ -877,9 +892,15 @@ class Cluster:
         fresh = self.root / "kit.new"
         shutil.rmtree(fresh, ignore_errors=True)
         fresh.mkdir()
+<<<<<<< HEAD
         gh("run", "download", found, "--repo", REPOSITORY, "--name", KIT, "--dir", str(fresh))
         subprocess.run(["tar", "-xzf", str(fresh / f"{KIT}.tar.gz"), "-C", str(fresh)], check=True)
         (fresh / f"{KIT}.tar.gz").unlink()
+=======
+        gh("run", "download", found, "--repo", REPOSITORY, "--name", kit, "--dir", str(fresh))
+        subprocess.run(["tar", "-xzf", str(fresh / f"{kit}.tar.gz"), "-C", str(fresh)], check=True)
+        (fresh / f"{kit}.tar.gz").unlink()
+>>>>>>> dev/vm-cluster
         if self.kit.root.is_symlink():
             self.kit.root.unlink()
         shutil.rmtree(self.kit.root, ignore_errors=True)
@@ -961,12 +982,12 @@ class Cluster:
             raise Stop(f"felixctl {' '.join(argv[:2])}: {(done.stderr or done.stdout).strip()[-300:]}")
         return done.stdout
 
-    def readings(self, stream: str, seconds: float | None = None) -> None:
+    def readings(self, program: str, seconds: float | None = None) -> None:
         """This computer's load, as a share of its processors in percent, to a
-        stream, once a second until Ctrl-C."""
+        program's own input, once a second until Ctrl-C."""
         self.ready()
-        self.token("controlplane")
         self.token("broker")
+<<<<<<< HEAD
         try:
             self.felixctl("stream", "create", stream, "--replication", "1")
         except Stop as e:
@@ -974,15 +995,28 @@ class Cluster:
                 raise
         say(f"Writing this computer's load to /stream/{stream}, once a second. Ctrl-C stops it.")
         started, renewed = time.monotonic(), time.monotonic()
+=======
+        if program not in listed(self.fx("ls", "/proc")):
+            raise Stop(f"no program {program} is on the cluster: start one from mission control's library first")
+        say(f"Sending this computer's load to {program}, once a second. Ctrl-C stops it.")
+        started = renewed = time.monotonic()
+>>>>>>> dev/vm-cluster
         with contextlib.suppress(KeyboardInterrupt):
             while seconds is None or time.monotonic() - started < seconds:
                 load = round(100 * os.getloadavg()[0] / (os.cpu_count() or 1), 1)
                 try:
+<<<<<<< HEAD
                     self.felixctl("pub", stream, json.dumps({"value": load}))
                     wrote = ""
                 except Stop as e:
                     # A stream made a moment ago has no broker yet.
                     wrote = f"  not written: {str(e).rpartition(': ')[2]}"
+=======
+                    self.felixctl("pub", f"wl.{program}.in", json.dumps({"value": load}))
+                    wrote = ""
+                except Stop as e:
+                    wrote = f"  not sent: {str(e).rpartition(': ')[2]}"
+>>>>>>> dev/vm-cluster
                 say(f"  {time.strftime('%H:%M:%S')}  load {load}%{wrote}")
                 if time.monotonic() - renewed > TOKEN_EVERY:
                     self.token("broker")
@@ -1048,7 +1082,7 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("stop", "start"):
         sub.add_parser(name).add_argument("machine")
     readings = sub.add_parser("readings")
-    readings.add_argument("stream", nargs="?", default="readings")
+    readings.add_argument("program", nargs="?", default="load-alert")
     readings.add_argument("--seconds", type=float, help="stop after this long")
     sub.add_parser("fx").add_argument("argv", nargs=argparse.REMAINDER)
     args = ap.parse_args(argv)
@@ -1070,7 +1104,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "fx":
             return cluster.fx_command(args.argv)
         elif args.command == "readings":
-            cluster.readings(args.stream, args.seconds)
+            cluster.readings(args.program, args.seconds)
         else:
             getattr(cluster, args.command)()
     except Stop as e:

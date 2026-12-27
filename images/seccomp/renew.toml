@@ -28,7 +28,7 @@
 program = "/usr/lib/ninelives/nl-renew"
 
 [[allow]]
-why = "$DATA: credentials/<service>/ and its renew/ directory, trust/ (one readlink of trust/current), and syncfs before the install; every file call is confined by Landlock and RESOLVE_BENEATH, not here (join/src/data.rs). write is also the one stderr line per event"
+why = "$DATA: credentials/<service>/ and its renew/ directory, trust/ (one readlink of trust/current), and syncfs before the install; every file call is confined by Landlock and RESOLVE_BENEATH, not here (join/src/data.rs). write is also the one stderr line per event, and the one byte on the service's restart FIFO after an install, opened non-blocking and checked with fstat (join/src/restart.rs, taken from the source: no recorded run had a FIFO)"
 calls = ["open", "openat", "openat2", "close", "read", "write", "fstat", "newfstatat", "fchmod", "fsync",
          "syncfs", "renameat", "renameat2", "unlinkat", "mkdirat", "readlinkat"]
 

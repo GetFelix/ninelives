@@ -37,6 +37,10 @@ static ALGS: &[&dyn SignatureVerificationAlgorithm] = &[webpki::ring::ECDSA_P256
 pub const BACKDATE: u64 = 5 * 60;
 /// The longest a certificate lives from the issuer's time.
 pub const LIFETIME: u64 = 24 * 3600;
+/// The shortest leaf lifetime a development issuer may be provisioned with,
+/// for tests of renewal (renew.md, slice 5): a production issuer has only
+/// [`LIFETIME`].
+pub const MIN_TEST_LIFETIME: u64 = 600;
 
 pub(crate) const OID_CN: &[u8] = &[0x55, 0x04, 0x03];
 const OID_SERIAL_NUMBER: &[u8] = &[0x55, 0x04, 0x05];
@@ -471,6 +475,9 @@ pub struct Cas {
     /// machines. The issuer holds no key under it, signs nothing with it,
     /// and never trusts it for a client.
     people_root: Option<Vec<u8>>,
+    /// How long a leaf is valid: [`LIFETIME`], or a development issuer's
+    /// shorter one.
+    leaf_lifetime: u64,
 }
 
 fn slot(ca: AdminCa) -> usize {
@@ -502,7 +509,22 @@ impl Cas {
             superseded: [None, None, None, None, None],
             prepared: [None, None, None, None, None],
             people_root: None,
+            leaf_lifetime: LIFETIME,
         }
+    }
+
+    /// These CAs, signing leaves valid for `seconds`: from
+    /// [`MIN_TEST_LIFETIME`] to [`LIFETIME`], or [`LIFETIME`].
+    #[must_use]
+    pub fn with_leaf_lifetime(mut self, seconds: u64) -> Self {
+        self.leaf_lifetime = seconds.clamp(MIN_TEST_LIFETIME, LIFETIME);
+        self
+    }
+
+    /// How long the leaves these CAs sign are valid.
+    #[must_use]
+    pub fn leaf_lifetime(&self) -> u64 {
+        self.leaf_lifetime
     }
 
     /// These CAs, with the People root Issued carries.
@@ -698,23 +720,23 @@ struct Plan {
 /// [`SignError::Expired`]: the intermediate is not valid at `now`.
 /// [`SignError::Values`]: `now` is too close to either end of time.
 pub fn validity(kind: Kind, now: u64, cas: &Cas) -> Result<(u64, u64), SignError> {
-    window(now, cas.for_kind(kind))
+    window(now, cas.for_kind(kind), cas.leaf_lifetime)
 }
 
-fn window(now: u64, ca: &CaKey) -> Result<(u64, u64), SignError> {
+fn window(now: u64, ca: &CaKey, lifetime: u64) -> Result<(u64, u64), SignError> {
     if now < ca.not_before || now >= ca.not_after {
         return Err(SignError::Expired);
     }
     let not_before = now.checked_sub(BACKDATE).ok_or(SignError::Values)?;
     let not_after = now
-        .checked_add(LIFETIME)
+        .checked_add(lifetime)
         .ok_or(SignError::Values)?
         .min(ca.not_after);
     Ok((not_before, not_after))
 }
 
-fn plan(leaf: &Leaf<'_>, start: &Start, ca: &CaKey) -> Result<Plan, SignError> {
-    let (not_before, not_after) = window(leaf.now, ca)?;
+fn plan(leaf: &Leaf<'_>, start: &Start, ca: &CaKey, lifetime: u64) -> Result<Plan, SignError> {
+    let (not_before, not_after) = window(leaf.now, ca, lifetime)?;
     if leaf.serial.first().is_none_or(|b| b & 0x80 != 0) || leaf.serial.iter().all(|b| *b == 0) {
         return Err(SignError::Values);
     }
@@ -813,7 +835,7 @@ pub fn sign(
     rng: &dyn SecureRandom,
 ) -> Result<Vec<u8>, SignError> {
     let ca = cas.for_kind(leaf.kind);
-    let plan = plan(leaf, start, ca)?;
+    let plan = plan(leaf, start, ca, cas.leaf_lifetime)?;
     let tbs = tbs(&plan, ca)?;
     let signature = ca.pair.sign(rng, &tbs).map_err(|_| SignError::Sign)?;
     let mut bits = Vec::with_capacity(signature.as_ref().len().saturating_add(1));

@@ -648,7 +648,7 @@ class Cluster:
             copy_image(self.kit.path("issuer" if m is issuer else "image"), self.disk(m), DISK_GIB[m.role])
         say("1/6 the issuer makes its keys, and the ceremony signs them")
         self.ceremony("request", "--issuer-name", ISSUER_NAME, "--address", f"{issuer.address}:{ISSUER_PORT}",
-                      "--development", "--broker-port", str(CLIENT_PORT),
+                      "--broker-port", str(CLIENT_PORT),
                       *(x for name, value in sorted(cluster_env().items()) for x in ("--env", f"{name}={value}")))
         os.chmod(self.ceremony_dir, 0o700)
         write_partition(self.disk(issuer), CONFIG_PARTITION, (self.ceremony_dir / "request").read_bytes())

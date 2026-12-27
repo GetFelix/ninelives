@@ -1105,8 +1105,8 @@ def main(argv: list[str] | None = None) -> int:
     readings.add_argument("--seconds", type=float, help="stop after this long")
     sub.add_parser("fx").add_argument("argv", nargs=argparse.REMAINDER)
     args = ap.parse_args(argv)
-    cluster = Cluster(pathlib.Path(os.environ.get("NINELIVES_DEV") or pathlib.Path.home() / ".ninelives-dev"))
     try:
+        cluster = Cluster(pathlib.Path(os.environ.get("NINELIVES_DEV") or pathlib.Path.home() / ".ninelives-dev"))
         if args.command == "up":
             cluster.up(args.cores, args.workers, args.kit, args.release)
         elif args.command == "stop":

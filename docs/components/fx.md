@@ -145,7 +145,7 @@ refused. A path names exactly one stream.
 | `fx machine label <machine> <label>[=on\|=off\|=]...` | `wl.admission.out` and `wl.vm-placement.out` in `system` | One `ninelives:machine/labels@1` on `sys.intake` in `system` | [`fx machine`](#fx-machine) |
 | `fx machine labels <machine>` | `wl.vm-placement.out` in `system`, back from its end, its last 1,048,576 records | Nothing | [`fx machine`](#fx-machine) |
 | `fx undo /vm\|net\|vol/<name> --to <time\|request\|last> --dry-run` | `vm-placement`'s or `ipam`'s spec, merge log, snapshots, modules and inputs in `system`, as `fx at` reads them, twice; admission's last 65,536 records for the moment and the latest request | Nothing | [`fx undo`](#fx-undo) |
-| `fx what-if <module> <path> [--from <time\|offset>] [--to <time\|offset>] [--calls]` | What `fx at` reads, plus the workload's held output records | Nothing | 4 |
+| `fx what-if [<module>] <path> [--set <name>=<value>]... [--output <name>] [--from <time\|offset>] [--to <time\|offset>] [--calls]` | What `fx at` reads, plus the workload's held output records | Nothing | 4 |
 | `fx issuer list\|alerts\|keys` | The issuer's registry, through Admin | Nothing; the issuer logs each command with the operator | below |
 | `fx issuer revoke-node\|revoke-token\|approve\|make-token\|form` | The issuer's answer | One Admin command, only with `--yes`; Make token's config to a new file | below |
 | `fx issuer remove-operator <name>` | The issuer's answer | With `--yes`, Remove operator at the issuer, then `refresh-tokens/revoke` for `op/<name>` at the control plane | [`fx cluster`](#fx-cluster) |
@@ -159,7 +159,8 @@ refused. A path names exactly one stream.
 
 How `fx at`, `fx what-if` and `fx run` reuse felixd's code is below.
 
-`fx what-if <module> /proc/<id>` answers "what would this change have decided
+`fx what-if <module> /proc/<id>`, or `fx what-if /proc/<id> --set <name>=<value>`,
+answers "what would this change have decided
 over that history" ([#263](https://github.com/GetFelix/ninelives/issues/263)).
 How it reuses felixd's `replay --what-if` is below, after `fx at`.
 
@@ -593,8 +594,8 @@ a usage, configuration or connection error before it started.
 
 ### `fx what-if`
 
-`fx what-if <module> /proc/<id> [--from <offset|time>] [--to <offset|time>]
-[--calls] [--max-inputs n]` runs `<module>`, a changed scheduler, policy or workload,
+`fx what-if [<module>] /proc/<id> [--set <name>=<value>]... [--output <name>]
+[--from <offset|time>] [--to <offset|time>] [--calls] [--max-inputs n]` runs `<module>`, a changed scheduler, policy or workload,
 over workload `<id>`'s recorded inputs and lists every decision it makes
 otherwise: outputs, rejections and effect requests, decoded both ways and
 counted by output name. `<module>` is the path of a component file on the
@@ -648,11 +649,28 @@ takes felixd's calls (felixd#457). In place of the changed inputs it tells how m
 calls the module decides the same, differently, can't be told or fails, and for each
 that isn't the same its inputs and its answer both ways. `--json` has both.
 
-**Output.** Text: the workload, the module's hash and the name given, where
+**A changed setting.** `--set <name>=<value>`, as in felixd's `replay`, runs
+every input with that value in place of the one its spec gave, and leaves the
+other settings as they were. With it `<module>` may be left out: the module the
+workload runs now is taken from the `modules` cache. So this shows what a lower
+limit would have held, before anyone changes it:
+
+```sh
+fx what-if /proc/order-check --set first-order-over=300 --output decision
+```
+
+**One output.** `--output <name>` tells only of the outputs of that name. A
+program that keeps totals writes others after every changed decision, and they
+would bury the decisions.
+
+**Output.** Text: the workload, the module's hash and the name given, the
+settings that were changed, where
 the state began and how many inputs ran, then felixd's summary (inputs
 compared, inputs with a changed decision, counts by kind and by output name),
 the number of unanswered requests and withheld responses, each changed
-decision both ways, and each withheld response. `--json`: felixd-core's
+decision both ways, and each withheld response. When both sides are JSON objects
+of one output and key, only the fields that differ are shown, each as
+`field: before -> after`. `--json`: felixd-core's
 report as one object, with the same fields beside it. Every string is escaped
 as I2 says, and at most 1,000 changed inputs and withheld responses are
 listed; the rest are counted. Exit status: 0 when the comparison ran,
@@ -1733,7 +1751,7 @@ it directly, and `fx grant` says so.
 `network.vlan`, `image.read`, `image.upload`, `image.delete`,
 `node.reboot`, `node.poweroff`, `node.forget`, `node.view`, `machine.labels`,
 `credential.set`, `credential.delete`, `credential.cluster`, `library.offer`, `app.start`,
-`app.stop`, `app.update`, `alert.set`, `alert.delete`, `quota.set` and
+`app.stop`, `app.update`, `app.copy`, `alert.set`, `alert.delete`, `quota.set` and
 `workload.run`. Any other name reaches nothing admission checks, so it is refused with the names of the same kind. No grant's rule on
 every name reaches another grant's (admission's A7), which a test checks
 over the whole list.

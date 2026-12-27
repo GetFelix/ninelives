@@ -132,7 +132,8 @@ impl Disk {
                 (self.runs, self.works) = (true, true);
             }
             Act::Stop(Item::Resource { .. }) => self.runs = false,
-            Act::Run(_) | Act::Stop(_) => {}
+            // No update has one of a copy's.
+            Act::Run(_) | Act::Stop(_) | Act::Copy(_) | Act::Keep | Act::End => {}
         }
     }
 }
@@ -154,7 +155,7 @@ impl World {
             }
         }
         for (key, told) in moved.told {
-            assert_eq!(key, "r");
+            assert!(key == "r" || key == "t", "{key}");
             self.told.push(told["state"].as_str().unwrap().to_owned());
         }
         // The alarm is never for a time that has been, or it would never stop.
@@ -164,10 +165,10 @@ impl World {
     /// One request: admission decides it, the machines act, `apps` hears.
     fn request(&mut self, by: &str, kind: &str, body: &Value) {
         self.at += 1;
-        self.decide(self.at, by, kind, body);
+        self.decide(self.at, by, kind, "r", body);
     }
 
-    fn decide(&mut self, at: u64, by: &str, kind: &str, body: &Value) {
+    fn decide(&mut self, at: u64, by: &str, kind: &str, key: &str, body: &Value) {
         let kind = format!("ninelives:app/{kind}@1");
         let shown = |name: &str| {
             let does = body["do"].as_str().unwrap_or("start");
@@ -177,14 +178,14 @@ impl World {
         let acts = match self.refuses.contains(step.trim()) {
             true => Err("over_limit".to_owned()),
             false => {
-                let taken = self.admission.take(at, by, &kind, "r", body);
+                let taken = self.admission.take(at, by, &kind, key, body);
                 taken.map_err(|refused| refused.reason.to_owned())
             }
         };
         let acts = match acts {
             Ok(acts) => acts,
             Err(why) => {
-                let key = "r".to_owned();
+                let key = key.to_owned();
                 self.tell(&Event::Refused { at, key, why });
                 return;
             }
@@ -193,7 +194,7 @@ impl World {
             at,
             by: by.to_owned(),
             kind,
-            key: "r".to_owned(),
+            key: key.to_owned(),
             body: body.clone(),
         };
         self.tell(&accepted);
@@ -208,6 +209,7 @@ impl World {
                     let ok = !self.no_backup.contains(name.as_str());
                     self.tell(&Event::BackedUp { step: at, ok });
                 }
+                Act::Copy(_) | Act::Keep | Act::End => {}
             }
         }
     }
@@ -229,7 +231,7 @@ impl World {
     /// Runs until `apps` has nothing left to do, letting time go by as its alarm
     /// says.
     fn run(&mut self) {
-        let mut later: Vec<(u64, Value)> = Vec::new();
+        let mut later: Vec<(u64, String, Value)> = Vec::new();
         for _ in 0..300 {
             while !self.asks.is_empty() {
                 let ask = self.asks.remove(0);
@@ -245,13 +247,13 @@ impl World {
                 if lost != Lost::Late {
                     self.tell(&asked);
                 }
-                for (at, body) in before {
-                    self.decide(at, "apps", "step", &body);
+                for (at, key, body) in before {
+                    self.decide(at, "apps", "step", &key, &body);
                 }
                 match lost {
                     Lost::Ask => {}
-                    Lost::Both => later.push((at, ask.body)),
-                    _ => self.decide(at, "apps", "step", &ask.body),
+                    Lost::Both => later.push((at, ask.key, ask.body)),
+                    _ => self.decide(at, "apps", "step", &ask.key, &ask.body),
                 }
                 if lost == Lost::Late {
                     self.tell(&asked);
@@ -569,4 +571,92 @@ fn another_persons_refusal_is_not_the_asks() {
             assert_eq!(world.drive.failed("r"), Some("over_limit"));
         }
     }
+}
+
+/// An app of a VM alone, and its copy `t`.
+fn copied() -> World {
+    let mut world = world();
+    let only = body(1, &[vm("s-db", 1)]);
+    world.at += 1;
+    world.decide(world.at, "ana", "start", "s", &only);
+    world.at += 1;
+    world.decide(world.at, "ben", "copy", "t", &json!({"of": "s"}));
+    assert!(world.admission.get("t").is_some());
+    world
+}
+
+fn over(at: u64) -> Event {
+    let key = "t".to_owned();
+    Event::Over { key, at }
+}
+
+/// Admission is told that a copy is gone, once, whatever becomes of the asks, and
+/// then keeps nothing of it.
+#[test]
+fn a_copy_that_is_over_is_let_go() {
+    let all = [Lost::Not, Lost::Late, Lost::Ask, Lost::Answer, Lost::Both];
+    for first in all {
+        for second in all {
+            let mut world = copied();
+            let began = world.now;
+            world.lost = vec![second, first];
+            world.tell(&over(world.at));
+            world.run();
+            assert!(world.admission.get("t").is_none(), "{first:?} {second:?}");
+            assert!(world.now < began + 3 * PATIENCE);
+            assert!(world.admission.get("s").is_some());
+        }
+    }
+    // Also in the middle of an update of it.
+    let mut world = copied();
+    let copy = world.at;
+    world.at += 1;
+    let other = json!({"entry": "getfelix/receipts", "version": "2.0.0",
+        "manifest": format!("sha256:{HASH}"), "items": [vm("t-db", 1), vm("t-x", 1)]});
+    world.asks.clear();
+    world.decide(world.at, "ben", "update", "t", &other);
+    world.told.clear();
+    world.asks.clear();
+    world.tell(&over(copy));
+    world.run();
+    assert!(world.admission.get("t").is_none());
+    assert_eq!(world.drive.under_way(), 0);
+}
+
+/// vm-placement's word can be read before the request that it is about, and is of
+/// that one alone.
+#[test]
+fn the_end_of_a_copy_is_of_one_request() {
+    let mut world = copied();
+    let copy = world.at;
+    // The one before, which was refused.
+    world.tell(&over(copy - 1));
+    assert_eq!((world.asks.len(), world.drive.wake()), (0, None));
+    // The next one, which isn't decided yet.
+    world.tell(&over(copy + 3));
+    assert_eq!((world.asks.len(), world.drive.wake()), (0, None));
+    world.at += 1;
+    world.decide(world.at, "ana", "stop", "s", &json!({}));
+    world.at += 1;
+    let gone = json!({"update": copy, "do": "gone"});
+    world.decide(world.at, "apps", "step", "t", &gone);
+    assert!(world.admission.get("t").is_none());
+    world.tell(&over(copy + 3));
+    world.at += 1;
+    world.decide(world.at, "ben", "copy", "t", &json!({"of": "s"}));
+    assert_eq!(world.at, copy + 3);
+    assert_eq!(world.asks.len(), 1);
+    world.run();
+    assert!(world.admission.get("t").is_none());
+    // One that admission refused is forgotten with the next that it decides.
+    world.tell(&over(world.at + 1));
+    world.at += 2;
+    world.decide(world.at, "ben", "start", "s", &body(1, &[vm("s-db", 1)]));
+    let mut only = copied();
+    only.run();
+    let over = |world: &World| {
+        let kept: Value = serde_json::from_str(&world.drive.write()).unwrap();
+        kept["rest"]["over"].clone()
+    };
+    assert_eq!((over(&world), over(&only)), (json!({}), json!({})));
 }

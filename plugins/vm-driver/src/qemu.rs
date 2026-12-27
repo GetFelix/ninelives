@@ -38,8 +38,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use felixd_driver::actions::{ActionKey, Intent, Verdict};
-use nl_storage_local::Part as Clones;
 use nl_storage_local::attach::wire::Reason as Refusal;
+use nl_storage_local::{Part as Clones, Snaps};
 use nl_vm_console::wire::{Reason as ConsoleReason, Request as ConsoleRequest, Which};
 use nl_vm_qemu::qmp::{self, Command, RunState, Session};
 use nl_vm_qemu::{Disk, Fd, Qemu, VmId, VmSpec};
@@ -125,6 +125,8 @@ pub trait Volumes: Send + Sync {
     fn ready(&self, part: &Clones) -> impl Future<Output = Result<Option<Refusal>>> + Send;
     /// Makes them, with the VM standing still.
     fn clone_ready(&self, part: &Clones) -> impl Future<Output = Result<Option<Refusal>>> + Send;
+    /// Takes snapshots of a VM's volumes, with it standing still (0033).
+    fn snapshot(&self, snaps: &Snaps) -> impl Future<Output = Result<Option<Refusal>>> + Send;
     /// The VMs of copies that have to stand still, for want of room (0035).
     fn standing(&self) -> impl Future<Output = Result<Vec<VmId>>> + Send;
 }

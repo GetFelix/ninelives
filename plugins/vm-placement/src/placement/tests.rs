@@ -938,7 +938,7 @@ pub(super) fn whole(p: &Placement) {
         }
     }
     copies::tests::whole(p, &mut lists);
-    snapshots::tests::whole(p);
+    snapshots::tests::whole(p, &mut lists);
     assert_eq!(p.promised, promised);
     let mut used: BTreeMap<String, Used> = BTreeMap::new();
     let vms = p.vms.values().map(|vm| (&vm.owner, vm.used()));

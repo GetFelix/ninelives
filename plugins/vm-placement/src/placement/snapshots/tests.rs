@@ -7,8 +7,12 @@
 use super::*;
 use crate::placement::{Input, Phase, action};
 
-/// Each snapshot that a volume is being made from is there, and knows of it.
-pub(in crate::placement) fn whole(p: &Placement) {
+/// Each snapshot that a volume is being made from is there, and knows of it;
+/// each that a running VM's machine is asked for is on that machine's list.
+pub(in crate::placement) fn whole(
+    p: &Placement,
+    lists: &mut std::collections::BTreeMap<String, crate::placement::Lists>,
+) {
     let mut waits: BTreeSet<(String, String)> = BTreeSet::new();
     let mut has: BTreeSet<(String, String)> = BTreeSet::new();
     for v in p.vols.values() {
@@ -17,6 +21,10 @@ pub(in crate::placement) fn whole(p: &Placement) {
         }
         for snap in &v.rare.past.snaps {
             assert!(snap.copies.is_empty() || snap.stage == Stage::Kept);
+            if let Stage::Live { host, .. } = &snap.stage {
+                let l = lists.entry(host.clone()).or_default();
+                l.copies.insert(format!("{}.{host}", snap.id));
+            }
             has.extend(snap.copies.iter().map(|id| (snap.id.clone(), id.clone())));
         }
     }
@@ -585,4 +593,130 @@ fn a_volume_is_made_from_a_backup_where_there_is_room() {
     assert_eq!(entry["backup"], backup);
     run.drive();
     assert_eq!(run.p.vms["web"].phase, Phase::Live);
+}
+
+impl Run {
+    /// A snapshot asked for with `live_snapshots` on.
+    fn ask_live(&mut self, key: &str, name: &str) -> Vec<Outcome> {
+        self.offset += 1;
+        let kind = "ninelives:volume/snapshot@1";
+        self.step(Input::Decision {
+            cause: Cause {
+                stream: "wl.admission.out".to_owned(),
+                offset: self.offset,
+                request: self.offset,
+            },
+            by: "ann".to_owned(),
+            of: Of::kind(kind),
+            name: key.to_owned(),
+            action: Ok(crate::placement::Action::Snapshot(name.to_owned(), true)),
+        })
+    }
+
+    /// The last copy's entry written, and its key.
+    fn copy_entry(&self) -> (String, Option<Value>) {
+        let mut told = self.told.iter().rev();
+        told.find(|(k, _)| k.starts_with("vm-qemu.copy."))
+            .cloned()
+            .unwrap()
+    }
+
+    fn machine_said(&mut self, id: &str, said: Said) -> Vec<Outcome> {
+        self.step(Input::Copied {
+            host: "node-1".to_owned(),
+            id: id.to_owned(),
+            said,
+        })
+    }
+}
+
+#[test]
+fn with_live_snapshots_a_running_vms_machine_takes_one_and_it_stays_on() {
+    let mut run = run();
+    run.ask("vm/start", "db", json!({}));
+    run.drive();
+    assert_eq!(run.power.as_deref(), Some("on"));
+    assert_eq!(run.ask_live("data", "a"), [Outcome::Taking]);
+    let (key, entry) = run.copy_entry();
+    let id = format!("snap-{:x}", run.offset);
+    assert_eq!(key, format!("vm-qemu.copy.{id}.node-1"));
+    let file = run.p.vols["data"].id.clone();
+    assert_eq!(
+        entry.unwrap(),
+        json!({"format": 1, "copy": id, "ends": 0, "do": "snapshot",
+            "vms": [{"vm": "db", "as": "db", "volumes": [[file, id]]}]})
+    );
+    assert!(
+        run.p.lists["node-1"]
+            .copies
+            .contains(&format!("{id}.node-1"))
+    );
+    // One at a time, and nothing else is done to the volume meanwhile.
+    assert_eq!(
+        run.refused("volume/snapshot", "data", named("b")),
+        "running"
+    );
+    assert_eq!(run.ask_live("data", "b").len(), 1);
+    assert_eq!(
+        run.refused("volume/grow", "data", json!({"size_gib": 20})),
+        "not_ready"
+    );
+    run.told.clear();
+    // The machine did it; storage-local has it.
+    assert_eq!(run.machine_said(&id, Said::Done(12)), []);
+    run.told.push((
+        format!("storage-local.volume.{file}"),
+        Some(json!({"length": 10u64 << 30, "owner": "db", "snapshots": [id]})),
+    ));
+    assert_eq!(run.driven(true), [Outcome::Taken]);
+    assert!(run.told.is_empty());
+    assert!(
+        !run.p.lists["node-1"]
+            .copies
+            .contains(&format!("{id}.node-1"))
+    );
+    assert_eq!(run.power.as_deref(), Some("on"));
+    assert_eq!(run.ask_live("data", "c"), [Outcome::Taking]);
+}
+
+#[test]
+fn a_running_vms_snapshot_its_machine_gave_up_is_gone_and_told() {
+    let mut run = run();
+    run.ask("vm/start", "db", json!({}));
+    run.drive();
+    assert_eq!(run.ask_live("data", "a"), [Outcome::Taking]);
+    let id = format!("snap-{:x}", run.offset);
+    let said = run.machine_said(&id, Said::GaveUp("db-root: too many pieces".to_owned()));
+    match &said[..] {
+        [Outcome::Refused(why)] => assert_eq!(why.word(), "snapshot_given_up"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        run.copy_entry(),
+        (format!("vm-qemu.copy.{id}.node-1"), None)
+    );
+    assert!(run.p.vols["data"].rare.past.snaps.is_empty());
+    // Another machine's word, or a second one, changes nothing.
+    assert_eq!(run.machine_said(&id, Said::Done(1)), []);
+    assert_eq!(run.ask_live("data", "a"), [Outcome::Taking]);
+}
+
+#[test]
+fn deleting_one_that_is_being_taken_takes_its_machines_entry_back() {
+    let mut run = run();
+    run.ask("vm/start", "db", json!({}));
+    run.drive();
+    assert_eq!(run.ask_live("data", "a"), [Outcome::Taking]);
+    let id = format!("snap-{:x}", run.offset);
+    // The one who asked for it, then the one who deletes it, twice: the
+    // machine never had it.
+    let said = run.ask("volume/delete-snapshot", "data", named("a"));
+    assert_eq!(
+        said,
+        [Outcome::Deleted, Outcome::Deleting, Outcome::Deleted]
+    );
+    assert_eq!(
+        run.copy_entry(),
+        (format!("vm-qemu.copy.{id}.node-1"), None)
+    );
 }

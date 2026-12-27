@@ -246,6 +246,7 @@ pub fn answer(store: &mut Store, request: &Request) -> (Reply, Option<OwnedFd>) 
         Request::List { after } => (list(store, after.as_ref()), None),
         Request::Ready(part) => (done(store.ready(part)), None),
         Request::Clone(part) => (done(store.clone_ready(part)), None),
+        Request::Snapshot(snaps) => (done(store.snapshot_running(snaps)), None),
         Request::Low => (
             store
                 .standing()
@@ -317,7 +318,7 @@ pub fn reason(e: &StepError) -> Reason {
         | StepError::Io(_) => Reason::Failed,
         StepError::Exists { .. } => Reason::Exists,
         StepError::OfTry => Reason::OfTry,
-        StepError::Try(No::Pieces { .. }) => Reason::Pieces,
+        StepError::Try(No::Pieces { .. }) | StepError::Pieces { .. } => Reason::Pieces,
         StepError::Try(No::Room { .. }) => Reason::Room,
         StepError::NoClones => Reason::NoClones,
         StepError::Unwatched => Reason::Unwatched,

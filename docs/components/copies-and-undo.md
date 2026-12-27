@@ -86,6 +86,7 @@ which the VM driver follows and claims as it does a VM's:
 | `clone` | Pauses its VMs and has their volumes cloned | `cloned` |
 | `go-on` | Lets them go on | `done`, with the longest that one stood still, or `gave-up` if one didn't stand still all the time |
 | `whole` | All of it, for an app on one machine | `done` or `gave-up` |
+| `snapshot` | Pauses its VMs, has a snapshot of each volume taken (storage-local's `snapshot`, 0033), lets them go on. Each VM's `as` is itself, and each volume's name is its snapshot's | `done` or `gave-up` |
 
 `gave-up` has the reason in it and is the end: `vm-placement` has the clones deleted. A
 VM that is off is cloned as it is, and it counts only if nobody started it meanwhile.

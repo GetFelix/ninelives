@@ -38,13 +38,14 @@ def block_records(lines=BLOCK) -> list[str]:
     return [rec(service="nl-issuer", step="provisioning", line=n, block=text) for n, text in enumerate(lines, 1)]
 
 
-def good_env(m: ft.Machine, ms: list[ft.Machine]) -> str:
+def good_env(m: ft.Machine, ms: list[ft.Machine], listener: str = "on") -> str:
     founders = [c for c in ms if c.role == "core"]
     env = {
         "FELIXD_NODE_ID": m.name, "FELIX_NODE_ID": m.name,
         "FELIX_NODE_ADVERTISE_ADDR": f"{m.address}:5001",
         "FELIX_BROKERS": ",".join(f"{s.address}:5000" for s in ms if s.role == "storage"),
         "NINELIVES_ISSUERS": "10.77.0.2:7443", "NINELIVES_ISSUER_NAME": ft.ISSUER_NAME, "NINELIVES_ATTESTED": "0",
+        "NINELIVES_BOOTSTRAP_LISTENER": listener,
         **ft.cluster_env(ms),
     }
     if m.role == "core":
@@ -69,7 +70,7 @@ def registered_line(m: ft.Machine) -> str:
             f"\x1b[3madvertise_addr\x1b[0m\x1b[2m=\x1b[0m{m.address}:5001 incarnation=1\n")
 
 
-def good_run(ms: list[ft.Machine]):
+def good_run(ms: list[ft.Machine], listener: str = "on"):
     consoles, approvals, data, zeroed = {}, {}, {}, {}
     made = False
     for m in ms:
@@ -90,7 +91,9 @@ def good_run(ms: list[ft.Machine]):
         if m.role == "core":
             formed = (ft.EXISTS if made else ft.MADE) + "\n"
             made = True
-        data[m.name] = {"env": good_env(m, ms), "formed": formed, "outputs": outputs}
+        off = "NINELIVES_BOOTSTRAP_LISTENER=off\n" if m.role == "core" and listener == "off" else None
+        data[m.name] = {"env": good_env(m, ms, listener), "formed": formed, "bootstrap_off": off,
+                        "outputs": outputs}
         zeroed[m.name] = True
     return consoles, approvals, data, zeroed
 
@@ -124,6 +127,17 @@ class Machines(unittest.TestCase):
         self.assertEqual(env, sorted(env))
         self.assertIn("FELIX_CONTROLPLANE_URL=https://10.77.0.11:8443", env)
         self.assertIn(f"FELIX_SERVER_NAME=broker.{ft.ISSUER_NAME}", env)
+        self.assertFalse(any(e.startswith("NINELIVES_BOOTSTRAP_LISTENER=") for e in env))
+
+    def test_the_request_asks_for_the_bootstrap_listener_off_only_when_told(self):
+        ms = ft.machines(3, 1)
+        self.assertEqual(ft.request_args(ms, "on"), ft.request_args(ms))
+        args = ft.request_args(ms, "off")
+        env = [args[i + 1] for i, a in enumerate(args) if a == "--env"]
+        self.assertEqual(env, sorted(env))
+        self.assertIn("NINELIVES_BOOTSTRAP_LISTENER=off", env)
+        with self.assertRaises(ValueError):
+            ft.request_args(ms, "yes")
 
     def test_a_tokens_line_gives_its_role_id_and_node(self):
         said = "made core token 00112233445566778899aabbccddeeff for node core-1; its join config is in /w/core-1"
@@ -153,8 +167,21 @@ class TheImages(unittest.TestCase):
     def test_the_join_takes_every_env_name_the_issuer_sends(self):
         join = self.services["join"]["exec"]
         names = join[join.index("--join-env") + 1].split(",")
-        for name in ft.cluster_env(ft.machines(1, 1)):
+        for name in [*ft.cluster_env(ft.machines(1, 1)), ft.BOOTSTRAP_LISTENER]:
             self.assertIn(name, names)
+
+    def test_the_name_and_the_record_are_the_joins(self):
+        answer = (REPO / "join" / "src" / "answer.rs").read_text()
+        formation = (REPO / "join" / "src" / "formation.rs").read_text()
+        self.assertIn(f'BOOTSTRAP_LISTENER_ENV: &str = "{ft.BOOTSTRAP_LISTENER}"', answer)
+        self.assertIn(f'BOOTSTRAP_OFF: &str = "{ft.BOOTSTRAP_OFF}"', formation)
+
+    def test_form_takes_the_choice_and_its_record_is_the_control_planes_env_unless(self):
+        self.assertIn(ft.BOOTSTRAP_LISTENER, self.services["form"]["join_env"])
+        unless = self.services["control-plane"]["env_unless"]
+        self.assertEqual(unless["file"], f"/var/lib/ninelives/{ft.BOOTSTRAP_OFF}")
+        self.assertEqual(sorted(unless["drop"]),
+                         ["FELIX_BOOTSTRAP_BIND_ADDR", "FELIX_BOOTSTRAP_ENABLED", "FELIX_BOOTSTRAP_TOKEN"])
 
     def test_the_issuer_serves_on_the_port_in_the_request(self):
         with (REPO / "images" / "issuer" / "init.toml").open("rb") as f:
@@ -272,6 +299,35 @@ class Checks(unittest.TestCase):
         for founders in (1, 3):
             ms = ft.machines(founders, 1)
             self.assertEqual(ft.verdict(ms, *good_run(ms)), [])
+
+    def test_a_run_with_the_bootstrap_listener_off_passes(self):
+        for founders in (1, 3):
+            ms = ft.machines(founders, 1)
+            self.assertEqual(ft.verdict(ms, *good_run(ms, "off"), listener="off"), [])
+
+    def test_the_bootstrap_listener_choice_is_checked_on_every_machine(self):
+        ms = ft.machines(3, 1)
+        # A run told off whose machines kept it on: no record on any core
+        # machine, and every join/env says on.
+        errors = ft.verdict(ms, *good_run(ms), listener="off")
+        for m in ms:
+            self.assertIn(f"{m.name}: join/env has NINELIVES_BOOTSTRAP_LISTENER='on', not 'off'", errors)
+        for m in ms[:3]:
+            self.assertTrue(any(e.startswith(f"{m.name}: no form/bootstrap-off") for e in errors), errors)
+        self.assertFalse(any(e.startswith("storage-1: no form/bootstrap-off") for e in errors), errors)
+        # A run left on whose core machines wrote the record anyway.
+        consoles, approvals, data, zeroed = good_run(ms)
+        data["core-2"]["bootstrap_off"] = "NINELIVES_BOOTSTRAP_LISTENER=off\n"
+        self.assertEqual(ft.verdict(ms, consoles, approvals, data, zeroed),
+                         ["core-2: form/bootstrap-off is there, though the cluster kept the listener on"])
+        # A record that says something else.
+        self.assertEqual(ft.bootstrap_errors({"core-1": "on\n"}, "off"),
+                         ["core-1: form/bootstrap-off says 'on'"])
+        # A join/env without the choice: the join wrote no default.
+        consoles, approvals, data, zeroed = good_run(ms)
+        data["storage-1"]["env"] = data["storage-1"]["env"].replace("NINELIVES_BOOTSTRAP_LISTENER=on\n", "")
+        self.assertEqual(ft.verdict(ms, consoles, approvals, data, zeroed),
+                         ["storage-1: join/env has NINELIVES_BOOTSTRAP_LISTENER=None, not 'on'"])
 
     def test_one_founder_makes_the_tenant_and_the_others_find_it(self):
         self.assertEqual(ft.form_errors({"core-1": ft.EXISTS, "core-2": ft.MADE + "\n", "core-3": ft.EXISTS}), [])

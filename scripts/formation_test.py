@@ -74,6 +74,12 @@ machines wrote on their data partitions:
     founder made the cluster tenant (Felix's 200) and every other found it
     made already (409, already_initialized), so the founders share one Raft
     store and its leader took the bootstrap;
+  - the cluster's choice for the bootstrap listener after formation
+    (--bootstrap-listener; formation.md, "The bootstrap listener after
+    formation") reached every machine's join/env, from the request with
+    `off` and from the join's own default with `on`, and with `off` every
+    core machine's `form` wrote form/bootstrap-off, which the init reads at
+    the control plane's next boot; with `on` none did;
   - each machine's join/env gives its broker the address its token named,
     and each founder's broker logged that it registered with the control
     plane at that address;
@@ -474,11 +480,26 @@ def cluster_env(ms: list[Machine]) -> dict[str, str]:
     }
 
 
-def request_args(ms: list[Machine]) -> list[str]:
-    """nl-test-ceremony request's arguments, after --state."""
+# The env name for the cluster's choice of bootstrap listener after
+# formation (join/src/answer.rs), the record nl-form writes for `off`
+# (join/src/formation.rs, BOOTSTRAP_OFF), and the choices.
+BOOTSTRAP_LISTENER = "NINELIVES_BOOTSTRAP_LISTENER"
+BOOTSTRAP_OFF = "form/bootstrap-off"
+LISTENER_CHOICES = ("on", "off")
+
+
+def request_args(ms: list[Machine], listener: str = "on") -> list[str]:
+    """nl-test-ceremony request's arguments, after --state. With the
+    bootstrap listener `on`, the default, the request carries no choice, so
+    each join writes its own default; with `off` it carries that."""
+    if listener not in LISTENER_CHOICES:
+        raise ValueError(f"the bootstrap listener is on or off, not {listener!r}")
     out = ["--issuer-name", ISSUER_NAME, "--address", f"{addr(ISSUER_BYTE)}:{ISSUER_PORT}",
            "--broker-port", str(CLIENT_PORT)]
-    for name, value in sorted(cluster_env(ms).items()):
+    env = cluster_env(ms)
+    if listener == "off":
+        env[BOOTSTRAP_LISTENER] = "off"
+    for name, value in sorted(env.items()):
         out += ["--env", f"{name}={value}"]
     return out
 
@@ -664,9 +685,11 @@ def env_values(text: str) -> dict[str, str]:
     return out
 
 
-def env_errors(m: Machine, ms: list[Machine], text: str | None) -> list[str]:
+def env_errors(m: Machine, ms: list[Machine], text: str | None, listener: str = "on") -> list[str]:
     """What the machine's join/env must say for formation (formation.md,
-    "What a core machine is given" and "A broker's own address")."""
+    "What a core machine is given" and "A broker's own address"), with the
+    cluster's bootstrap listener choice: the request's, or the join's own
+    `on` where the request has none."""
     if text is None:
         return [f"{m.name}: no join/env"]
     env = env_values(text)
@@ -674,6 +697,7 @@ def env_errors(m: Machine, ms: list[Machine], text: str | None) -> list[str]:
         "FELIXD_NODE_ID": m.name,
         "FELIX_NODE_ID": m.name,
         "FELIX_NODE_ADVERTISE_ADDR": f"{m.address}:{INTERNAL_PORT}",
+        BOOTSTRAP_LISTENER: listener,
         **cluster_env(ms),
     }
     founders = [c for c in ms if c.role == "core"]
@@ -752,6 +776,21 @@ def scrubbed(text: str) -> str:
     return SECRETS.sub("(redacted)", ANSI.sub("", text))
 
 
+def bootstrap_errors(off: dict[str, str | None], listener: str) -> list[str]:
+    """form/bootstrap-off on each core machine (formation.md, "The bootstrap
+    listener after formation"): with `off`, each one's form wrote it once
+    the tenant existed; with `on`, none did."""
+    errors = []
+    for node, text in sorted(off.items()):
+        if listener == "off" and text is None:
+            errors.append(f"{node}: no {BOOTSTRAP_OFF}, though the cluster chose {BOOTSTRAP_LISTENER}=off")
+        elif listener == "off" and text.strip() != f"{BOOTSTRAP_LISTENER}=off":
+            errors.append(f"{node}: {BOOTSTRAP_OFF} says {text.strip()!r}")
+        elif listener == "on" and text is not None:
+            errors.append(f"{node}: {BOOTSTRAP_OFF} is there, though the cluster kept the listener on")
+    return errors
+
+
 def redacted_env(text: str) -> str:
     """join/env for the logs: the bootstrap token never leaves the machine
     (formation.md, threat model)."""
@@ -760,12 +799,14 @@ def redacted_env(text: str) -> str:
 
 
 def verdict(ms: list[Machine], consoles: dict[str, list[dict]], approvals: dict[str, str],
-            data: dict[str, dict], zeroed: dict[str, bool], approved: bool = True) -> list[str]:
+            data: dict[str, dict], zeroed: dict[str, bool], approved: bool = True,
+            listener: str = "on") -> list[str]:
     """Every check, on what the run gathered: each machine's console
     records, the Approve each core join got (`done` or why not), and from
-    its data partition `env` (join/env), `formed` (form/formed) and
-    `outputs` (its services' output, by service). A development issuer's
-    core joins need no approval (`approved` False)."""
+    its data partition `env` (join/env), `formed` (form/formed),
+    `bootstrap_off` (form/bootstrap-off) and `outputs` (its services'
+    output, by service). A development issuer's core joins need no approval
+    (`approved` False); `listener` is the run's bootstrap listener choice."""
     errors = []
     for m in ms:
         recs = consoles.get(m.name, [])
@@ -777,11 +818,13 @@ def verdict(ms: list[Machine], consoles: dict[str, list[dict]], approvals: dict[
                 errors.append(f"{m.name}: its join was not approved ({approvals.get(m.name, 'no fingerprint shown')})")
             errors += [f"{m.name}: {e}" for e in jt.join_errors(recs, FORM)]
         d = data.get(m.name, {})
-        errors += env_errors(m, ms, d.get("env"))
+        errors += env_errors(m, ms, d.get("env"), listener)
         outputs = d.get("outputs", {})
         errors += registered_errors(m, outputs.get(BROKER[m.role], ""))
         errors += exchange_errors(m, outputs)
     errors += form_errors({m.name: data.get(m.name, {}).get("formed") for m in ms if m.role == "core"})
+    errors += bootstrap_errors({m.name: data.get(m.name, {}).get("bootstrap_off") for m in ms if m.role == "core"},
+                               listener)
     return errors
 
 
@@ -1176,7 +1219,7 @@ class Run:
     def issuer_provisioned(self) -> None:
         iss = issuer_machine()
         short = self.args.leaf_lifetime_s
-        log(self.ceremony("request", *request_args(self.ms),
+        log(self.ceremony("request", *request_args(self.ms, self.args.bootstrap_listener),
                           *(["--development", "--leaf-lifetime-s", str(short)] if short else [])))
         jt.write_config(self.disk(iss), (self.state / "request").read_bytes())
         write_partition(self.disk(iss), PEOPLE_PARTITION, (self.state / "people-request").read_bytes())
@@ -1613,9 +1656,9 @@ class Run:
         return Mount()
 
     def gathered(self, m: Machine) -> dict:
-        """What the machine wrote: join/env, form/formed and its services'
-        output, copied to the out directory with the bootstrap token taken
-        out."""
+        """What the machine wrote: join/env, form/formed, form/bootstrap-off
+        and its services' output, copied to the out directory with the
+        bootstrap token taken out."""
         dest = self.out / m.name
         dest.mkdir(parents=True, exist_ok=True)
         got: dict = {"outputs": {}}
@@ -1629,13 +1672,16 @@ class Run:
                         text = older.read_text(errors="replace") + text
                     got["outputs"][f.name] = text
                     (dest / f.name).write_text(text)
-            for key, rel in (("env", "join/env"), ("formed", "form/formed"), ("role", "join/role")):
+            for key, rel in (("env", "join/env"), ("formed", "form/formed"), ("bootstrap_off", BOOTSTRAP_OFF),
+                             ("role", "join/role")):
                 f = data / rel
                 got[key] = f.read_text(errors="replace") if f.is_file() else None
             if got["env"] is not None:
                 (dest / "join-env").write_text(redacted_env(got["env"]))
             if got["formed"] is not None:
                 (dest / "form-formed").write_text(got["formed"])
+            if got["bootstrap_off"] is not None:
+                (dest / "form-bootstrap-off").write_text(got["bootstrap_off"])
         return got
 
     def report(self, bad: bool) -> None:
@@ -1724,7 +1770,7 @@ class Run:
             errors = [why]
         else:
             errors = verdict(self.ms, consoles, self.approvals, data, zeros,
-                             approved=not self.args.leaf_lifetime_s)
+                             approved=not self.args.leaf_lifetime_s, listener=self.args.bootstrap_listener)
             if self.args.leaf_lifetime_s:
                 with open(REPO / "images" / "production" / "init.toml", "rb") as f:
                     errors += renewal_errors(self.ms, data, renewers(tomllib.load(f)))
@@ -1749,6 +1795,7 @@ class Run:
         self.report(bool(errors))
         result = {"ok": not errors, "seconds": round(time.monotonic() - start),
                   "founders": self.args.founders, "storage": self.args.storage,
+                  "bootstrap_listener": self.args.bootstrap_listener,
                   **({"errors": errors} if errors else {}),
                   "people": {name: got for name, (_, got) in self.people.items()},
                   "operator": self.operator, "machine_grants": self.refused, "waiting": WAITING}
@@ -1774,6 +1821,9 @@ def main() -> int:
     r.add_argument("--storage", type=int, default=1)
     r.add_argument("--leaf-lifetime-s", type=int, default=0,
                    help="a development issuer signing leaves this short, and the renewal run (#63)")
+    r.add_argument("--bootstrap-listener", default="on", choices=LISTENER_CHOICES,
+                   help="the cluster's choice for the bootstrap listener after formation: on, the default, "
+                        "leaves it out of the request; off asks for it (#64)")
     v = sub.add_parser("vms")
     for flag in ("--work", "--out", "--ovmf-code", "--ovmf-vars"):
         v.add_argument(flag, type=pathlib.Path, required=True)

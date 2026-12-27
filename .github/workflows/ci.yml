@@ -3685,7 +3685,9 @@ jobs:
     runs-on: ubuntu-24.04
     # The ceremony's build, the container's setup, two issuer boots, the
     # founders' joins and formation, then the storage machine's join, felixd
-    # init and felixd's first tries after it, under KVM.
+    # init and felixd's first tries after it, under KVM. The three-founder run
+    # provisions the bootstrap listener off after formation (#64), so one run
+    # tests the default and one the switch.
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -3693,10 +3695,13 @@ jobs:
         include:
           - founders: 1
             leaf_lifetime_s: 0
+            bootstrap_listener: "on"
           - founders: 3
             leaf_lifetime_s: 0
+            bootstrap_listener: "off"
           - founders: 1
             leaf_lifetime_s: 900
+            bootstrap_listener: "on"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -3722,6 +3727,7 @@ jobs:
         env:
           FOUNDERS: ${{ matrix.founders }}
           LEAF_LIFETIME_S: ${{ matrix.leaf_lifetime_s }}
+          BOOTSTRAP_LISTENER: ${{ matrix.bootstrap_listener }}
         run: |
           set -o pipefail
           if [[ -e /dev/kvm ]]; then echo "/dev/kvm is there: the container gets it, KVM"; else echo "no /dev/kvm: TCG, slow"; fi
@@ -3731,7 +3737,7 @@ jobs:
             --image "$(ls "$RUNNER_TEMP"/formation/image/*-production-x86_64.raw)" \
             --issuer-image "$(ls "$RUNNER_TEMP"/formation/issuer-image/*-issuer-x86_64.raw)" \
             --ceremony-bin issuer/target/debug/nl-test-ceremony --founders "$FOUNDERS" --storage 1 \
-            --leaf-lifetime-s "$LEAF_LIFETIME_S" \
+            --leaf-lifetime-s "$LEAF_LIFETIME_S" --bootstrap-listener "$BOOTSTRAP_LISTENER" \
             --fx-bin "$tools/fx" --felixd "$tools/felixd" --admission "$tools/programs/admission.wasm" \
             --work "$RUNNER_TEMP/formation/work" --out "$RUNNER_TEMP/formation/out" 2>&1 | tee "$RUNNER_TEMP/formation/formation.txt"
       - name: Summary
@@ -3739,10 +3745,12 @@ jobs:
         env:
           FOUNDERS: ${{ matrix.founders }}
           LEAF_LIFETIME_S: ${{ matrix.leaf_lifetime_s }}
+          BOOTSTRAP_LISTENER: ${{ matrix.bootstrap_listener }}
         run: |
           {
             echo "### Formation: $FOUNDERS founding core machine(s) and one storage machine"
             if [[ "$LEAF_LIFETIME_S" != 0 ]]; then echo "Renewal run: certificates of $LEAF_LIFETIME_S s"; fi
+            echo "Bootstrap listener after formation: $BOOTSTRAP_LISTENER"
             echo '```'
             grep -h -E '^\[|^formation-result' "$RUNNER_TEMP/formation/formation.txt" || true
             echo '```'
@@ -3752,7 +3760,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: formation-test-logs-${{ matrix.founders }}-${{ matrix.leaf_lifetime_s }}
+          name: formation-test-logs-${{ matrix.founders }}-${{ matrix.leaf_lifetime_s }}-${{ matrix.bootstrap_listener }}
           path: ${{ runner.temp }}/formation/out/
           if-no-files-found: warn
 

@@ -29,9 +29,9 @@
 # --rogue-ntp). shell is for the development image
 # (images/development/): prepare, then one boot that powers off from its
 # shell through the init's request FIFO (boot_image.py --shell). issuer is
-# for the issuer image (images/issuer/): prepare, then one power-down boot
-# that watches provisioning wait and retry with serving never started
-# (boot_image.py --issuer). console
+# for the issuer image (images/issuer/): prepare, then two power-down boots
+# that watch provisioning wait and retry with serving never started
+# (boot_image.py --issuer), the second with the host vouching for its clock. console
 # boots an image with its serial console on this terminal, for a person to
 # use the development image's shell (boot_image.py --console), and checks
 # nothing; the console is also kept as serial-console.log in --out. faults
@@ -204,7 +204,12 @@ case $cmd in
   issuer)
     [[ -f $image && -n $out ]] || { echo "issuer needs --image and --out" >&2; exit 2; }
     prepare
-    run_case issuer issuer
+    status=0
+    run_case issuer issuer || status=1
+    # The same with the host's word for its RTC, which is all the clock there
+    # is under TCG, as on macOS (init.md, "Programs it starts").
+    run_case issuer-host-clock issuer --host-clock || status=1
+    exit $status
     ;;
   faults)
     [[ -f $image && -n $out ]] || { echo "faults needs --image and --out" >&2; exit 2; }

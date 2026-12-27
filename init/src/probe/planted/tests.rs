@@ -93,3 +93,30 @@ fn the_wait_list_takes_addresses_and_ports_only() {
     assert!(super::wait_list("10.77.0.11").is_none());
     assert!(super::wait_list("broker-1:9444").is_none());
 }
+
+/// Every service of the test image that starts through this probe gives it
+/// arguments it takes: a rule on settings that refuses one of their names
+/// would leave the smoke test's Felix restarting for ever.
+#[test]
+fn takes_the_test_images_own_arguments() {
+    let config: toml::Table = include_str!("../../../../images/test/init.toml")
+        .parse()
+        .unwrap();
+    let started: Vec<Vec<OsString>> = config["service"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s.get("exec")?.as_array())
+        .filter(|exec| exec.get(2).and_then(|a| a.as_str()) == Some("planted"))
+        .map(|exec| {
+            exec.iter()
+                .skip(3)
+                .map(|a| OsString::from(a.as_str().unwrap()))
+                .collect()
+        })
+        .collect();
+    assert_eq!(started.len(), 3);
+    for args in started {
+        assert!(parse(&args).is_some(), "{args:?}");
+    }
+}

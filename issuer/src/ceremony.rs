@@ -338,6 +338,7 @@ pub fn request_with(
         env,
         addresses,
         people_root: keys.people.fingerprint(),
+        leaf_lifetime: None,
     };
     // What the issuer will read: checked here so a bad name or address
     // stops the ceremony, not the issuer.

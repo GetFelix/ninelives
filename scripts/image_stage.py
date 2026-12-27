@@ -357,7 +357,7 @@ def main() -> int:
     comp_inv = []
     for c in components:
         # A component with no build for this architecture is left out of its
-        # image (Felix's server has none for aarch64, felix#2797).
+        # image.
         art = c["artifacts"].get(arch)
         if art is None:
             continue
@@ -430,6 +430,10 @@ def main() -> int:
             write_file(root, path, data)
             origins[path] = {"type": "file", "mode": 0o444, "sha256": hashlib.sha256(data).hexdigest(),
                              "origin": "generated", "package": "ninelives-volumes"}
+    if profile["seal"]:
+        write_file(root, ic.SEAL_SWITCH, ic.SEAL_TEXT)
+        origins[ic.SEAL_SWITCH] = {"type": "file", "mode": 0o444, "sha256": hashlib.sha256(ic.SEAL_TEXT).hexdigest(),
+                                   "origin": "generated", "package": "ninelives-volumes"}
 
     users = ic.variant_users(args.variant)
     passwd, group = passwd_group(users)

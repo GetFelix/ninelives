@@ -251,6 +251,15 @@ fn a_renewal_is_due_at_half_life_of_the_first_kind_plus_the_jitter() {
         due(&current, Duration::from_secs(1800)),
         c.not_before + half + 1800
     );
+    // Never later than three quarters of its life, whatever the jitter.
+    let (mut short, _) = read_current(&disk, Service::Felixd).unwrap();
+    for c in &mut short {
+        c.not_after = c.not_before + 900;
+    }
+    assert_eq!(
+        due(&short, Duration::from_secs(3599)),
+        short[0].not_before + 450 + 225
+    );
     assert!(!expired(&current, Service::Felixd, c.not_after));
     assert!(expired(&current, Service::Felixd, c.not_after + 1));
 }

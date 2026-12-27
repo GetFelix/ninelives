@@ -1193,8 +1193,10 @@ waits for it.
 
 - **Where time comes from.** On qemu and clouds with a KVM clock, chrony
   reads the hypervisor's clock (`PTP_1588_CLOCK_KVM`,
-  [kernel design](kernel.md)), which needs no network and no certificate. On
-  bare metal, chrony uses NTS, and the chicken-and-egg is chrony's own
+  [kernel design](kernel.md)), which needs no network and no certificate.
+  Under a hypervisor without that clock, macOS's for one, the host can vouch
+  for the RTC it gives instead
+  ([init.md](init.md#the-hosts-clock-without-kvm)). On bare metal, chrony uses NTS, and the chicken-and-egg is chrony's own
   `nocerttimecheck` for its first updates. Decided: that first update, and
   only that one, counts as authenticated under S15, with the issuer's clock
   cross-check as the second factor ([#59](https://github.com/GetFelix/ninelives/issues/59)). Either way
@@ -1517,9 +1519,9 @@ and T28 (node trims) belong to the formation design.
 |---|---|---|
 | The single-use `jti` record is in memory in each control-plane replica | An assertion replayed on a replica that has not seen it is exchanged once more there, inside its 120 s window: at most one chain per replica, N-1 beyond the legitimate one: 2 extra on the 3-core cluster. The exchange also needs a certificate issued to the principal (S10), so the thief needs the machine's key as well | [felix#2844](https://github.com/GetFelix/felix/issues/2844) |
 | Exchange sleeps past a revocation cutoff instead of refusing older assertions | The operator tool waits 150 s between the issuer and Felix revocation steps | [felix#2839](https://github.com/GetFelix/felix/issues/2839) |
-| The broker reads its control-plane client certificate once | A 24-hour certificate expires under a running broker | [felix#2837](https://github.com/GetFelix/felix/issues/2837) |
+| The broker reads its control-plane client certificate once | `renew-broker` asks the init to restart the broker after each renewal ([renew.md](renew.md#the-services-restart)): its connections drop for a moment about twice a day, and Quorum streams ride it out | [felix#2837](https://github.com/GetFelix/felix/issues/2837) |
 | Connections outlive their certificate | A revoked machine's open connection outlives its certificate | [felix#2817](https://github.com/GetFelix/felix/issues/2817) |
-| Raft TLS read once | Control-plane members restart after Raft renewal (0008) | [felix#2815](https://github.com/GetFelix/felix/issues/2815) |
+| Raft TLS read once | None with Felix 0.8.1, which re-reads it every 30 s: no control-plane member restarts after a renewal, and 0008's restart and stagger are not built ([renew.md](renew.md#the-services-restart)) | [felix#2815](https://github.com/GetFelix/felix/issues/2815) |
 | Internal port serves before an identity-checked Hello | Any internal certificate acts as any broker on replication | [felix#2819](https://github.com/GetFelix/felix/issues/2819) |
 | A forwarded request has no proof that the client holds its certificate key | A compromised broker can replay a chain and token it was shown, until either expires (T73) | [felix#2818](https://github.com/GetFelix/felix/issues/2818) |
 | felixd presents no client certificate | felixd's tokens are bearer tokens | [felixd#275](https://github.com/GetFelix/felixd/issues/275) |

@@ -3,7 +3,7 @@
 //! `test-ceremony` feature, which no image build turns on.
 //!
 //! ```text
-//! nl-test-ceremony request --state DIR --issuer-name NAME --address IP:PORT... [--development]
+//! nl-test-ceremony request --state DIR --issuer-name NAME --address IP:PORT... [--development [--leaf-lifetime-s N]]
 //!                          [--broker-port PORT] [--env NAME=VALUE]...
 //! nl-test-ceremony answer --state DIR --block FILE
 //! nl-test-ceremony make-token --state DIR --role core|storage|worker --node ID [--address IP] --out FILE
@@ -45,7 +45,7 @@ use ninelives_join::state::Role;
 use ring::rand::SystemRandom;
 use zeroize::Zeroizing;
 
-const USAGE: &str = "usage: nl-test-ceremony request --state DIR --issuer-name NAME --address IP:PORT... [--development] [--broker-port PORT] [--env NAME=VALUE]...
+const USAGE: &str = "usage: nl-test-ceremony request --state DIR --issuer-name NAME --address IP:PORT... [--development [--leaf-lifetime-s N]] [--broker-port PORT] [--env NAME=VALUE]...
        nl-test-ceremony answer --state DIR --block FILE
        nl-test-ceremony make-token --state DIR --role core|storage|worker --node ID [--address IP] --out FILE
        nl-test-ceremony form --state DIR --node ID...
@@ -152,7 +152,16 @@ fn run(args: Vec<String>) -> Result<String, String> {
                 "--development",
                 "--broker-port",
                 "--env",
+                "--leaf-lifetime-s",
             ])?;
+            let leaf_lifetime = match flags.all("--leaf-lifetime-s").as_slice() {
+                [] => None,
+                [one] => Some(
+                    one.parse::<u32>()
+                        .map_err(|_| format!("bad --leaf-lifetime-s {one}"))?,
+                ),
+                _ => return Err("--leaf-lifetime-s is given twice".to_owned()),
+            };
             let broker_port = match flags.all("--broker-port").as_slice() {
                 [] => ceremony::BROKER_PORT,
                 [one] => one
@@ -184,6 +193,7 @@ fn run(args: Vec<String>) -> Result<String, String> {
                 flags.has("--development"),
                 broker_port,
                 env,
+                leaf_lifetime,
             )
         }
         "answer" => {
@@ -367,10 +377,11 @@ fn request(
     development: bool,
     broker_port: u16,
     env: Vec<(String, String)>,
+    leaf_lifetime: Option<u32>,
 ) -> Result<String, String> {
     let rng = SystemRandom::new();
     let keys = Keys::generate(&rng).map_err(|e| e.to_string())?;
-    let request = ceremony::request_with(
+    let mut request = ceremony::request_with(
         &keys,
         issuer,
         addresses,
@@ -380,6 +391,8 @@ fn request(
         &rng,
     )
     .map_err(|e| e.to_string())?;
+    // Only a development issuer takes it: write() checks, as the issuer will.
+    request.leaf_lifetime = leaf_lifetime;
     let partition = request.write().map_err(|e| e.to_string())?;
     let certificate = keys
         .operator_certificate(now()?, &rng)

@@ -273,6 +273,16 @@ class Setup(unittest.TestCase):
             cmd = bi.qemu_command("qemu", "tcg", p("i.raw"), p("c"), p("v"), p("l"), snapshot=True, arch=arch)
             self.assertEqual(cmd[cmd.index("virtio-rng-pci") - 1], "-device", arch)
 
+    def test_the_host_vouches_with_the_serial_the_init_looks_for(self):
+        p = pathlib.Path
+        cmd = bi.qemu_command("qemu", "tcg", p("i.raw"), p("c"), p("v"), p("l"), snapshot=True, voucher=p("v.raw"))
+        self.assertIn("virtio-blk-pci,drive=voucher0,serial=ninelives-host-clock", cmd)
+        self.assertIn("file=v.raw,if=none,id=voucher0,format=raw,readonly=on", cmd)
+        init = (p(bi.__file__).resolve().parent.parent / "init/src/ptp.rs").read_text()
+        self.assertIn(f'VOUCHER_SERIAL: &str = "{bi.VOUCHER_SERIAL}"', init)
+        # virtio-blk carries at most 20 bytes of serial.
+        self.assertLessEqual(len(bi.VOUCHER_SERIAL), 20)
+
     def test_x86_64_is_a_q35_machine(self):
         p = pathlib.Path
         cmd = bi.qemu_command("qemu", "kvm", p("i.raw"), p("c"), p("v"), p("l"), snapshot=False)
@@ -1178,6 +1188,15 @@ class Unprovisioned(unittest.TestCase):
             self.assertFalse(bi.unprovisioned(log), name)
             self.assertTrue(any("init state" in e for e in bi.verdict(log, "ready")), name)
 
+    def test_a_watched_restart_fifo_is_no_start(self):
+        watching = rec("booting", service="broker", step=bi.RESTART_FIFO, result="watching")
+        log = "\n".join([HEALTHY, watching, DROP, READY, JOIN_REFUSED, rec("degraded", step="role", result="no role")])
+        self.assertTrue(bi.unprovisioned(log))
+        self.assertEqual(bi.verdict(log, "ready"), [])
+        for other in ({"result": "lost", "error": 5}, {"error": 6}, {"state": "restarting"}):
+            wrong = "\n".join([log, rec("degraded", service="broker", step=bi.RESTART_FIFO, **other)])
+            self.assertFalse(bi.unprovisioned(wrong), other)
+
     def test_a_degradation_before_the_joins_exit_still_fails(self):
         log = "\n".join([HEALTHY, DROP, READY, rec("degraded"), JOIN_REFUSED])
         self.assertFalse(bi.unprovisioned(log))
@@ -1804,6 +1823,10 @@ class IssuerVerdicts(unittest.TestCase):
         both = [*ISSUER_BEFORE, *ISSUER_BLOCK, *PEOPLE_BEFORE]
         self.assertFalse(bi.issuer_settled("\n".join([PTP_GIVEN, READY, *both])))
         self.assertTrue(bi.issuer_settled("\n".join([PTP_GIVEN, READY, *both, *PEOPLE_BLOCK])))
+        # The host's word for its RTC is a clock too, so the blocks must show.
+        vouched = rec("booting", step="host clock", result="vouched for")
+        self.assertFalse(bi.issuer_settled("\n".join([vouched, READY, *both])))
+        self.assertTrue(bi.issuer_settled("\n".join([vouched, READY, *both, *PEOPLE_BLOCK])))
         # Without the hypervisor's clock no block can show: the exits are enough.
         self.assertTrue(bi.issuer_settled("\n".join([READY, *ISSUER_BEFORE, *PEOPLE_BEFORE])))
 
@@ -1974,6 +1997,21 @@ class NtpVerdicts(unittest.TestCase):
         self.assertIn("+3600.0 s off this host's at a record read 30 s into the boot", errors[0])
         self.assertIn("toward the rogue NTP server's +3600 s", errors[0])
         self.assertIn("moved 3600.0 s against its monotonic clock", errors[1])
+
+    def test_one_record_that_lost_digits_on_the_serial_line_is_passed_over(self):
+        lost = steady()
+        host, mono, wall = lost[4]
+        lost[4] = (host, mono, wall // 100_000)
+        self.assertEqual(bi.ntp_errors("", lost, [], GOOD_CAPTURE), [])
+        self.assertEqual(len(bi.undamaged(lost)), len(lost) - 1)
+        # Two in a row, the last one, or a clock that stays where it was moved
+        # to are no such thing.
+        for wrong in ([4, 5], [len(lost) - 1], range(4, len(lost))):
+            moved = steady()
+            for i in wrong:
+                host, mono, wall = moved[i]
+                moved[i] = (host, mono, wall + HOUR_MS)
+            self.assertNotEqual(bi.ntp_errors("", moved, [], GOOD_CAPTURE), [], wrong)
 
     def test_a_clock_slewed_off_without_a_step_fails_on_the_offset(self):
         samples = [(h, m, w + i * 4000) for i, (h, m, w) in enumerate(steady())]

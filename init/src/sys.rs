@@ -1,5 +1,6 @@
 //! Every `unsafe` in the init lives here ([0005]): the C entry point, the
-//! signal calls, the watchdog's timeout, the id calls rustix does not wrap (`getresuid`,
+//! signal calls, the watchdog's timeout, the partition table's and the device
+//! mapper's requests, the id calls rustix does not wrap (`getresuid`,
 //! `getresgid`, `setfsuid`, `setfsgid`), the Landlock and seccomp calls, the interface
 //! flags rustix does not wrap either, the launchers' `fork`, `close_range`
 //! and `_exit`, a start's `clone3`, signal reset, `dup3` and `execve`, and
@@ -127,6 +128,7 @@ struct BlkpgPartition {
 
 /// `BLKPG`, `_IO(0x12, 105)`, and its operations.
 const BLKPG: libc::Ioctl = 0x1269;
+const BLKPG_ADD_PARTITION: libc::c_int = 1;
 const BLKPG_DEL_PARTITION: libc::c_int = 2;
 const BLKPG_RESIZE_PARTITION: libc::c_int = 3;
 
@@ -165,6 +167,45 @@ fn blkpg(disk: impl AsFd, op: libc::c_int, number: u32, start: u64, length: u64)
 /// written, and a partition that is open or mounted is refused.
 pub(crate) fn partition_gone(disk: impl AsFd, number: u32) -> io::Result<()> {
     blkpg(disk, BLKPG_DEL_PARTITION, number, 0, 0)
+}
+
+/// Tells the kernel of partition `number` of `disk`, at byte `start` and
+/// `length` bytes long. The disk isn't written.
+pub(crate) fn partition_added(
+    disk: impl AsFd,
+    number: u32,
+    start: u64,
+    length: u64,
+) -> io::Result<()> {
+    blkpg(disk, BLKPG_ADD_PARTITION, number, start, length)
+}
+
+/// One call to the device-mapper control device: `request` (built by
+/// `sealed::dm::request`) with `message`, a `struct dm_ioctl` and what
+/// follows it, which the kernel overwrites with its answer.
+pub(crate) fn dm_call(control: impl AsFd, request: u32, message: &mut [u8]) -> io::Result<()> {
+    let header = u32::from_ne_bytes(
+        message
+            .get(12..16)
+            .and_then(|b| <[u8; 4]>::try_from(b).ok())
+            .ok_or(io::ErrorKind::InvalidInput)?,
+    );
+    // The kernel reads and writes `data_size` bytes from the pointer.
+    if usize::try_from(header).map_or(true, |size| size > message.len() || size < 312) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    #[allow(clippy::cast_possible_wrap, clippy::useless_conversion)]
+    let request = request as libc::Ioctl;
+    // SAFETY: the request reads a `struct dm_ioctl` and the bytes after it
+    // up to its `data_size`, and writes its answer within them; that size
+    // was checked above to lie within `message`, which lives and is
+    // borrowed mutably until the call returns. The descriptor is borrowed
+    // for the call.
+    let rc = unsafe { libc::ioctl(control.as_fd().as_raw_fd(), request, message.as_mut_ptr()) };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Tells the kernel that partition `number` of `disk`, which starts at byte
@@ -1140,6 +1181,28 @@ pub(crate) fn clock_synced() -> io::Result<bool> {
     // and the call above succeeded.
     let tx = unsafe { tx.assume_init() };
     Ok(tx.status & STA_UNSYNC == 0)
+}
+
+/// `ADJ_MAXERROR`, `ADJ_ESTERROR` and `ADJ_STATUS`: which fields of `timex`
+/// `adjtimex` takes.
+const ADJ_MARK: libc::c_uint = 0x0004 | 0x0008 | 0x0010;
+
+/// Tells the kernel that the clock is synchronized, without moving it: clears
+/// `STA_UNSYNC` and sets the error bounds, which grow again from there, to
+/// half the second an RTC counts in. Needs `CAP_SYS_TIME`.
+pub(crate) fn mark_clock_synced() -> io::Result<()> {
+    let mut tx = MaybeUninit::<libc::timex>::zeroed();
+    // SAFETY: zeroed is a valid `timex` (every field is a plain integer).
+    let marked = unsafe { tx.assume_init_mut() };
+    marked.modes = ADJ_MARK;
+    marked.maxerror = 500_000;
+    marked.esterror = 500_000;
+    // SAFETY: `tx` is a whole `timex`, and the pointer is valid for the whole
+    // call, which reads it and fills it in.
+    if unsafe { libc::adjtimex(tx.as_mut_ptr()) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// `CLOSE_RANGE_CLOEXEC`.

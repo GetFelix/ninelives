@@ -87,12 +87,10 @@ that runs them.
   stub and the kernel's `Image`. The allowlists (`executables.toml`,
   `rootfs/prune.toml`) take `{triplet}` and `{ld_so}` from it, and an entry can
   carry `arches`.
-- **No Felix server.** Felix publishes its server for x86_64 only
-  ([felix#2797](https://github.com/GetFelix/felix/issues/2797)), so the aarch64
-  root holds felixd and the init and not `felix-broker` or `felix-controlplane`:
-  the fetch and the staging leave out a component with no build for the
-  architecture. An aarch64 machine cannot take a core or storage role until
-  that changes.
+- **Components.** Felix and felixd both publish aarch64 builds, so an aarch64
+  machine can take any role that needs no VMs. The fetch and the staging leave
+  out a component with no build for the architecture. Felix's server came with
+  0.8.1; before it, an aarch64 image had none.
 - **Boot.** `qemu-system-aarch64` with the `virt` machine and Debian's AAVMF
   firmware (`qemu-efi-aarch64`), from the lock's boot set. GitHub's arm runners
   have no `/dev/kvm`, so the CI boot test runs under emulation (1500 s limit);
@@ -238,7 +236,7 @@ partitions only by GPT name, on the root's disk (init design, boot step 4).
 | 6a | `ninelives-people` (issuer image only) | NineLives provisioning, no filesystem, its own type | 1 MiB, fixed | Zeros in the image. The ceremony writes `nl-people`'s provisioning request here, then its answer ([issuer design](issuer.md#nl-people-beside-the-issuer)) | The ceremony; zeroed by `nl-people provision` once provisioned | Never. `nl-people provision` reads it raw through an fd PID 1 opens for it alone ([init design](init.md#the-config-partition-for-provisioning)) |
 | 7 | `ninelives-data` | Linux data | The target's `data_mib` (qemu: 128 MiB); where it is the last partition, [grown to the disk](data.md#growing) at boot | An empty ext4 filesystem the build writes ([data partition design](data.md)) | The build; then services, in their own directories | `data_mount`, `nosuid,nodev,noexec,prjquota,resuid=<init_uid>`, by the init |
 | 8 | `ninelives-volumes` | Linux data | Images of a profile with volumes only, the compute profile's ([#584](https://github.com/GetFelix/ninelives/issues/584)). The target's `volumes_mib` in the image (qemu: 512 MiB), grown to the disk by the init at first boot | A marker, then zeros, and the templates in the root at `/usr/lib/ninelives/volumes/`. An empty XFS from first boot on ([volumes partition design](volumes-partition.md)) | The init, once (planned); then the storage service | `nosuid,nodev,noexec`, by the init (planned) |
-| 9 | `ninelives-volumes-sums` | Linux data | 1% of partition 8, rounded up to a MiB, right after it, on the grown disk too | Zeros, for dm-integrity later (0033) | Nobody yet | Never |
+| 9 | `ninelives-volumes-sums` | Linux data | 1% of partition 8, rounded up to a MiB, right after it, on the grown disk too | Zeros, for dm-integrity's checksums (0033) when the profile seals ([0037](../decisions/0037-encryption-at-rest.md)) | The init, at first boot, through the device mapper, when the profile says `seal` | Never |
 
 **Profiles.** `NL_PROFILE` picks the deployment profile ([plugins](../plugins.md#deployment-profiles),
 0015): `base` when unset, the image above without partitions 8 and 9, byte for byte as before
@@ -842,7 +840,9 @@ the power button must power the machine off. With the hypervisor's clock
 (chrony on `/dev/ptp0`), each must also show its own block on the console,
 under its own header; without it, provisioning waits at the clock (exit
 75, "not synchronized yet") before it reads the partition, and no block
-can show. `image-issuer-aarch64` and `boot-issuer-aarch64` do
+can show. A second boot attaches the host's voucher for its RTC
+([init.md](init.md#the-hosts-clock-without-kvm)), so under TCG too each
+must show its block. `image-issuer-aarch64` and `boot-issuer-aarch64` do
 the same on aarch64. `init-rebuild` builds `nl-issuer` and `nl-people` a
 second time and `image-compare` requires each pair to be identical, as for
 the init

@@ -41,6 +41,10 @@ concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.ref || (github.event_name == 'push' && 'push-main' || github.sha) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# GitHub refuses a fetch now and then, and cargo's own three tries take ten seconds.
+env:
+  CARGO_NET_RETRY: "10"
+
 jobs:
   lint:
     permissions:

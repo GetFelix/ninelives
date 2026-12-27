@@ -2115,6 +2115,9 @@ def main() -> int:
         print("qemu stderr:\n" + stderr)
     result = {"expect": expect, "arch": args.arch, "accel": accel, "stopped": why, "seconds": round(secs, 1), "corruption": note,
               "ok": not errors, "errors": errors}
+    if expect == "verity":
+        # In every run's log, so that a KASLR with few places shows (K12).
+        result["kernel_offsets"] = kernel_offsets(text)
     if ntp is not None:
         result["ntp"] = ntp
     print("boot-result: " + json.dumps(result))

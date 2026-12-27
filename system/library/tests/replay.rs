@@ -127,7 +127,7 @@ fn decision(ask: &str, id: &str) -> Record {
         "format": 1, "request": 9, "id": format!("library/{id}"), "requester": "p:ann",
         "reads": 14, "outcome": "granted", "type": format!("ninelives:library/{ask}@1"),
         "key": id.replace('/', "_"),
-        "body": {"version": "1.0.0", "manifest": format!("sha256:{hash}")},
+        "body": {"version": "1.1.0", "manifest": format!("sha256:{hash}")},
     });
     (DECISIONS, decision.to_string().into_bytes())
 }
@@ -195,7 +195,7 @@ fn the_module_writes_what_the_library_gives_and_goes_on_from_any_snapshot() {
     let seen: Value = serde_json::from_str(&workload.inspect().unwrap()).unwrap();
     assert_eq!(
         seen,
-        json!({"format": 1, "entries": 11, "versions": 11, "manifests": 11})
+        json!({"format": 1, "entries": 12, "versions": 12, "manifests": 12})
     );
     let snapshot = workload.snapshot().unwrap();
     assert_eq!(snapshot, other.snapshot().unwrap());
@@ -240,5 +240,5 @@ fn a_large_library_stays_far_below_the_limits() {
     let limit = Limits::default().fuel_per_call;
     assert!(most < limit / 2, "{most} of {limit}");
     let restored = restarted(workload).inspect().unwrap();
-    assert!(restored.contains(r#""entries":309"#), "{restored}");
+    assert!(restored.contains(r#""entries":310"#), "{restored}");
 }

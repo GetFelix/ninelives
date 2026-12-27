@@ -1,0 +1,35 @@
+[package]
+name = "order-shop"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+description = "Example: a program outside the cluster that sends records to one inside, a shop's orders to the order fraud check"
+publish = false
+
+# Only Felix's public client, at the version the cluster's brokers speak, and
+# nothing of NineLives' own: any program could do this.
+[dependencies]
+anyhow = "1.0.100"
+felix-client = "=0.8.1"
+serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
+tokio = { version = "1.54.2", default-features = false, features = ["macros", "rt", "time"] }
+
+[lints]
+workspace = true
+
+[workspace]
+members = ["."]
+resolver = "3"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"

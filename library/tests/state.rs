@@ -46,7 +46,7 @@ fn manifest(id: &str, version: &str) -> String {
     std::fs::read_to_string("entries/getfelix/threshold-alert.toml")
         .unwrap()
         .replace("\"getfelix/threshold-alert\"", &format!("{id:?}"))
-        .replace("version = \"1.0.0\"", &format!("version = {version:?}"))
+        .replace("version = \"1.1.0\"", &format!("version = {version:?}"))
 }
 
 fn hash(manifest: &str) -> String {

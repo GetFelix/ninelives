@@ -85,9 +85,12 @@ fn alert(version: &str) -> String {
 }
 
 /// [`alert`] with a second program, `again`, that reads the first's output,
-/// as nl-library's own test of two programs makes it (library/tests/start.rs).
+/// as nl-library's own test of two programs makes it (library/tests/start.rs),
+/// without the example, which is about the first's one stream.
 fn two(version: &str) -> String {
     let text = alert(version);
+    let (before, rest) = text.split_once("[example]").unwrap();
+    let text = before.to_owned() + &rest[rest.find("[watch]").unwrap()..];
     let first = text.find("[[program]]").unwrap();
     let rest = text.find("[watch]").unwrap();
     let second = text[first..rest]

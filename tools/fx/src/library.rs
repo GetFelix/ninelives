@@ -554,6 +554,16 @@ pub(crate) fn prepare(ask: &StartAsk, kept: Kept) -> Result<Prepared, Vec<String
             .map_err(|why| wrong.push(format!("--module: {why:#}")))
             .ok()
     });
+    // One that NineLives builds itself comes with fx, so nobody has to fetch it.
+    let brought = || {
+        let program = kept.entry.programs.first()?;
+        let bytes = nl_library::shipped::module(&program.module)?;
+        Some(Module::new(bytes.to_vec()))
+    };
+    let module = match ask.module {
+        Some(_) => module,
+        None => brought(),
+    };
     let named = |stream: &String| Stream::Named(stream.clone());
     let mut streams: BTreeMap<String, Stream> = ask
         .streams
@@ -791,6 +801,30 @@ pub(crate) fn show_text(kept: &Kept) -> String {
             let _ = writeln!(out, "  {high} is not less than {low}");
         }
     }
+    if let Some(example) = &entry.example {
+        let _ = writeln!(out, "\nfor example: {}", say(&example.say));
+        if !example.set.is_empty() {
+            let set = example.set.iter().map(|(id, v)| format!("{id}={}", say(v)));
+            let _ = writeln!(out, "  with {}", set.collect::<Vec<_>>().join("  "));
+        }
+        let several = entry.programs.iter().any(|p| p.names.len() > 1);
+        for step in &example.steps {
+            let to = match several {
+                true => format!("{} ", step.to),
+                false => String::new(),
+            };
+            let _ = writeln!(out, "  {to}in:  {}", say(&step.record));
+            for record in &step.out {
+                let _ = writeln!(out, "    out: {}", say(record));
+            }
+            if let Some(why) = &step.rejected {
+                let _ = writeln!(out, "    rejected: {}", say(why));
+            }
+            if step.out.is_empty() && step.rejected.is_none() {
+                let _ = writeln!(out, "    nothing comes out");
+            }
+        }
+    }
     out
 }
 
@@ -958,5 +992,7 @@ pub(crate) fn not_ready_json(reasons: &[Reason]) -> String {
     .to_string()
 }
 
+#[cfg(test)]
+mod examples;
 #[cfg(test)]
 mod tests;

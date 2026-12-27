@@ -1,13 +1,13 @@
 # The module is validate.wasm of felixd 0.2.0-preview.5, and its hash is from that release's signed SHA256SUMS.
 format = 1
 id = "getfelix/check-records"
-version = "1.0.0"
+version = "1.1.0"
 name = "Check records"
-summary = "Passes on the records of the shape you give, and rejects the rest with the reason."
+summary = "Lets through only the records that look the way you say, and tells what is wrong with each of the others."
 licence = "MIT"
 category = "checks"
 for = ["home", "company"]
-needs-client = 1
+needs-client = 2
 
 [needs]
 level = 12
@@ -33,6 +33,20 @@ type = "field"
 label = "Name of the thing"
 help = "Writes each record under this name."
 default = "no name"
+
+[example]
+say = "A sale needs a sku and a quantity of 1 or more. The second record has none, so it is rejected with the reason."
+
+[example.set]
+schema = '{"type":"object","required":["sku","qty"],"properties":{"qty":{"type":"integer","minimum":1}}}'
+
+[[example.step]]
+in = '{"sku":"lamp","qty":2}'
+out = ['{"sku":"lamp","qty":2}']
+
+[[example.step]]
+in = '{"sku":"lamp"}'
+rejected = 'the record has no "qty"'
 
 [watch]
 healthy = "behind < 100 and last-input < 5m"

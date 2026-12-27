@@ -43,7 +43,7 @@ const CGROUP_ROOT: &str = "/sys/fs/cgroup";
 /// the most each may hold (init.md, "Programs it starts" and "What each
 /// service keeps"). Everything else holds none. The firewall holds its
 /// capability during early boot only, so it must be phase 0.
-pub(crate) const CAPABILITIES: [(&str, u8, &[&str]); 4] = [
+pub(crate) const CAPABILITIES: [(&str, u8, &[&str]); 5] = [
     ("firewall", 0, &["CAP_NET_ADMIN"]),
     ("time", 1, &["CAP_SYS_TIME"]),
     // The DHCP applier (network.md): `CAP_NET_RAW` only until its packet
@@ -54,7 +54,19 @@ pub(crate) const CAPABILITIES: [(&str, u8, &[&str]); 4] = [
     // VLANs, the tunnel's port and taps. It opens /dev/net/tun as its
     // group's (`group_devices`); creating a tap still needs the capability.
     ("net-bridge", 4, &["CAP_NET_ADMIN"]),
+    // The VMs' firewall rules on a compute machine (0023, vm-rules.md): loads
+    // their program and its maps before net-bridge makes a port, and ends.
+    (RULES_LOADER, 3, &["CAP_BPF", "CAP_NET_ADMIN"]),
 ];
+
+/// The service of [`CAPABILITIES`] that loads the VMs' firewall rules' program,
+/// `once`. The service that works on with what it made takes its uid
+/// (`state_of`), and nothing it holds.
+const RULES_LOADER: &str = "vm-rules-load";
+
+/// The one `[[mount]]` under `/sys`: where that program and its maps have
+/// their names, a file system with nothing else in it.
+const BPF_MOUNT: (&str, &str) = ("/sys/fs/bpf", "bpf");
 
 /// Directories on the data partition that belong to the init and the join
 /// (init.md and join.md), so no service may take one as its `state_dir`.
@@ -1545,7 +1557,8 @@ fn check_mounts(c: &Config, p: &mut Problems) {
     for (i, m) in c.mounts.iter().enumerate() {
         let at = format!("mount[{i}]");
         check_path(&m.target, &format!("{at}.target"), p);
-        if overlaps_protected(&m.target) || overlaps(&m.target, &c.machine.data_mount) {
+        let bpf = (m.target.as_str(), m.fstype.as_str()) == BPF_MOUNT;
+        if !bpf && (overlaps_protected(&m.target) || overlaps(&m.target, &c.machine.data_mount)) {
             p.add(
                 &at,
                 format!(
@@ -1578,6 +1591,13 @@ fn check_mounts(c: &Config, p: &mut Problems) {
             p.add(&format!("{at}.fstype"), "is empty");
         }
     }
+}
+
+/// The group that the bpf file system is given.
+fn bpf_group(c: &Config) -> Option<u32> {
+    let at = |m: &&MountEntry| (m.target.as_str(), m.fstype.as_str()) == BPF_MOUNT;
+    let mut options = c.mounts.iter().find(at)?.options.split(',');
+    options.find_map(|o| o.strip_prefix("gid=")?.parse().ok())
 }
 
 fn check_service(c: &Config, s: &Service, p: &mut Problems) {
@@ -1614,15 +1634,12 @@ fn check_service(c: &Config, s: &Service, p: &mut Problems) {
                 format!("`groups` has {g} twice, or the service's own gid"),
             );
         }
-        // The group another service gives its `run_dir`: groups are for
-        // entering such a directory, and for nothing else, so a service
-        // never runs in a group a device or another service's files are
-        // given to.
-        if !c
-            .services
-            .iter()
-            .any(|o| o.name != s.name && o.run_dir.is_some_and(|d| d.gid == *g))
-        {
+        // The group another service gives its `run_dir`, or that the bpf file
+        // system is given: groups are for entering such a directory, and for
+        // nothing else, so a service never runs in a group a device or another
+        // service's files are given to.
+        let run_dir = |o: &Service| o.name != s.name && o.run_dir.is_some_and(|d| d.gid == *g);
+        if !c.services.iter().any(run_dir) && bpf_group(c) != Some(*g) {
             p.add(
                 at,
                 format!("`groups` has {g}, which no other service's `run_dir` has"),
@@ -1960,7 +1977,7 @@ fn check_ambient(s: &Service, at: &str, p: &mut Problems) {
     let Some((_, phase, allowed)) = entry else {
         p.add(
             at,
-            "only the firewall, time, network and net-bridge services may hold capabilities",
+            "only the firewall, time, network, net-bridge and vm-rules-load services may hold capabilities",
         );
         return;
     };
@@ -1971,6 +1988,12 @@ fn check_ambient(s: &Service, at: &str, p: &mut Problems) {
         p.add(
             at,
             "the firewall holds its capability in early boot only, so it is `once`",
+        );
+    }
+    if s.name == RULES_LOADER && s.kind != Kind::Once {
+        p.add(
+            at,
+            "it holds its capabilities to load a program, so it is `once`",
         );
     }
     let mut seen = BTreeSet::new();
@@ -2204,12 +2227,15 @@ fn check_renewal(c: &Config, s: &Service, target: &str, at: &str, p: &mut Proble
 /// provisioning service is refused: no partition, no capability, no value
 /// from writable state, not the console. Its own `state_dir` would be a
 /// second directory for the same files, so it has none. At most one service
-/// takes any one service's state.
+/// takes any one service's state. The other service it may take over from is
+/// [`RULES_LOADER`]: that leaves its maps, which only its uid may write, to a
+/// service that the join gives a name.
 fn check_state_of(c: &Config, s: &Service, target: &str, at: &str, p: &mut Problems) {
+    let loader = target == RULES_LOADER;
     match c.services.iter().find(|t| t.name == target) {
         None => p.add(at, format!("`state_of` `{target}` is not a service")),
         Some(t) => {
-            if t.config_partition.is_none() || t.name == s.name {
+            if (t.config_partition.is_none() && !loader) || t.name == s.name {
                 p.add(
                     at,
                     format!("`state_of` `{target}` is not the `config_partition` service"),
@@ -2260,7 +2286,7 @@ fn check_state_of(c: &Config, s: &Service, target: &str, at: &str, p: &mut Probl
         || s.renews.is_some()
         || s.console
         || !s.ambient.is_empty()
-        || !s.join_env.is_empty()
+        || !(s.join_env.is_empty() || loader)
     {
         p.add(
             at,

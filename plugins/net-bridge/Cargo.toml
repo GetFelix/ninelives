@@ -16,8 +16,10 @@ name = "nl-net-bridge"
 path = "src/main.rs"
 
 # Only rustix: rtnetlink is a raw socket and the tap one ioctl, the one
-# unsafe call, in src/sys.rs (0005).
+# unsafe call, in src/sys.rs (0005). nl-vm-rules opens and attaches the program
+# that holds a card to its firewall rules (0023), and has libc alone.
 [target.'cfg(target_os = "linux")'.dependencies]
+nl-vm-rules = { path = "../vm-rules" }
 rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "net", "time", "thread", "event", "rand"] }
 
 [features]

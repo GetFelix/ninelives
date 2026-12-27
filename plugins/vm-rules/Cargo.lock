@@ -662,6 +662,7 @@ dependencies = [
 name = "nl-net-bridge"
 version = "0.1.0"
 dependencies = [
+ "nl-vm-rules",
  "rustix",
 ]
 

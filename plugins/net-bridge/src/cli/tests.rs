@@ -17,6 +17,7 @@ fn the_four_needed_and_defaults() {
             driver: 921,
             responder: 922,
             tunnel: None,
+            rules: None,
             uplink: None,
             max_learned: MAX_LEARNED_DEFAULT,
         }
@@ -32,10 +33,11 @@ fn the_default_is_the_devices() {
 #[test]
 fn the_optional_ones() {
     let a = Args::parse(&args(&format!(
-        "{BASE} --tunnel 923 --uplink mac:52:54:00:AB:cd:01 --max-learned 512"
+        "{BASE} --tunnel 923 --rules /sys/fs/bpf --uplink mac:52:54:00:AB:cd:01 --max-learned 512"
     )))
     .unwrap();
     assert_eq!(a.tunnel, Some(923));
+    assert_eq!(a.rules, Some("/sys/fs/bpf".into()));
     assert_eq!(a.uplink, Some(Uplink::Mac([0x52, 0x54, 0, 0xab, 0xcd, 1])));
     assert_eq!(a.max_learned, 512);
     let a = Args::parse(&args(&format!("{BASE} --uplink name:enp1s0"))).unwrap();

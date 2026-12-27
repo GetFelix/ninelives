@@ -470,7 +470,7 @@ fn the_network_services_hold_only_their_capabilities() {
     );
     refused(
         &parser,
-        "only the firewall, time, network and net-bridge services",
+        "only the firewall, time, network, net-bridge and vm-rules-load services",
     );
 }
 
@@ -1061,7 +1061,7 @@ fn capabilities_only_for_firewall_time_and_network_and_only_theirs() {
     );
     refused(
         &VALID.replacen(felixd_block(), &felixd_with_cap, 1),
-        "only the firewall, time, network and net-bridge",
+        "only the firewall, time, network, net-bridge",
     );
 }
 
@@ -1927,7 +1927,7 @@ cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "6
 fn a_production_init_refuses_the_sysctl_probe() {
     refused(
         &format!("{VALID}{SYSCTL_PROBE_SERVICE}"),
-        "only the firewall, time, network and net-bridge services may hold capabilities",
+        "only the firewall, time, network, net-bridge and vm-rules-load services may hold capabilities",
     );
 }
 
@@ -1960,7 +1960,7 @@ fn a_test_image_init_takes_exactly_the_sysctl_probe() {
         let service = SYSCTL_PROBE_SERVICE.replacen(from, to, 1);
         refused(
             &format!("{VALID}{service}"),
-            "only the firewall, time, network and net-bridge services may hold capabilities",
+            "only the firewall, time, network, net-bridge and vm-rules-load services may hold capabilities",
         );
     }
 }
@@ -2684,4 +2684,111 @@ fn net_bridge_needs_the_guest_rules() {
             );
         }
     }
+}
+
+// The VMs' firewall rules (0023, vm-rules.md).
+
+const RULES: &str = r#"
+[[mount]]
+target = "/sys/fs/bpf"
+fstype = "bpf"
+options = "nosuid,nodev,noexec,uid=1321,gid=1322,mode=02750"
+
+[[service]]
+name = "vm-rules-load"
+roles = ["worker"]
+phase = 3
+kind = "once"
+exec = ["/usr/lib/ninelives/nl-vm-rules", "load", "--dir", "/sys/fs/bpf"]
+uid = 1321
+gid = 1321
+ambient = ["CAP_BPF", "CAP_NET_ADMIN"]
+seccomp = "/usr/lib/ninelives/seccomp/vm-rules-load.bpf"
+landlock = { execute = ["/usr"], write = ["/sys/fs/bpf"] }
+run_timeout_s = 20
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 8 }
+
+[[service]]
+name = "vm-rules"
+roles = ["worker"]
+phase = 5
+kind = "long-running"
+exec = ["/usr/lib/ninelives/nl-vm-rules", "serve", "--dir", "/sys/fs/bpf"]
+uid = 1321
+gid = 1321
+state_of = "vm-rules-load"
+join_env = ["FELIXD_NODE_ID"]
+seccomp = "/usr/lib/ninelives/seccomp/vm-rules.bpf"
+landlock = { execute = ["/usr"] }
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 8 }
+"#;
+
+/// VALID with them, and with one exact substring of them replaced.
+fn rules_with(from: &str, to: &str) -> String {
+    assert!(RULES.contains(from), "`{from}` in RULES");
+    let rules = RULES.replacen(from, to, 1);
+    let (mount, services) = rules.split_once("[[service]]").unwrap();
+    let text = VALID.replacen("[[mount]]", &format!("{mount}[[mount]]"), 1);
+    format!("{text}\n[[service]]{services}")
+}
+
+#[test]
+fn the_rules_program_is_loaded_once_and_its_maps_left_to_one_service() {
+    let c = load(rules_with("", "").as_bytes()).unwrap_or_else(|p| panic!("{p:#?}"));
+    let named = |name: &str| c.services.iter().find(|s| s.name == name).unwrap();
+    let (loader, rules) = (named("vm-rules-load"), named("vm-rules"));
+    assert_eq!((loader.uid, loader.gid), (rules.uid, rules.gid));
+    assert!(rules.ambient.is_empty() && !rules.join_env.is_empty());
+    refused(
+        &rules_with("state_of = \"vm-rules-load\"\n", ""),
+        "uid 1321 is also vm-rules-load's",
+    );
+    refused(
+        &rules_with("\"CAP_BPF\", ", "\"CAP_BPF\", \"CAP_NET_RAW\", "),
+        "`CAP_NET_RAW` is not allowed for vm-rules-load",
+    );
+    refused(
+        &rules_with("phase = 3", "phase = 4"),
+        "holds capabilities only in phase 3",
+    );
+    refused(
+        &rules_with("kind = \"once\"", "kind = \"long-running\""),
+        "so it is `once`",
+    );
+    refused(
+        &rules_with(
+            "state_of = \"vm-rules-load\"",
+            "state_of = \"vm-rules-load\"\nambient = [\"CAP_BPF\"]",
+        ),
+        "`state_of` is refused with",
+    );
+    // No other name may hold it.
+    refused(
+        &rules_with("name = \"vm-rules-load\"", "name = \"vm-rules-lod\""),
+        "services may hold capabilities",
+    );
+}
+
+#[test]
+fn only_a_bpf_file_system_is_mounted_under_sys_and_only_there() {
+    let itself = "what the init mounts itself";
+    refused(
+        &rules_with("fstype = \"bpf\"", "fstype = \"tmpfs\""),
+        itself,
+    );
+    refused(&rules_with("\"/sys/fs/bpf\"", "\"/sys/fs/bpf/x\""), itself);
+    refused(
+        &rules_with("nosuid,nodev,noexec", "nodev,noexec"),
+        "`nosuid`",
+    );
+    // Its group is one that a service may be in, to open what is in it.
+    let group = "state_of = \"vm-rules-load\"";
+    let c = rules_with(group, &format!("{group}\ngroups = [1322]"));
+    load(c.as_bytes()).unwrap_or_else(|p| panic!("{p:#?}"));
+    refused(
+        &rules_with(group, &format!("{group}\ngroups = [1323]")),
+        "`groups` has 1323",
+    );
 }

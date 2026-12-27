@@ -10,7 +10,10 @@ mod tunnel;
 use std::fmt;
 use std::io;
 use std::os::fd::OwnedFd;
+use std::path::Path;
 
+use nl_vm_rules::bpf::{FROM_GUEST, Program, TO_GUEST};
+use nl_vm_rules::program::Way;
 use rustix::io::Errno;
 use rustix::net::netlink::SocketAddrNetlink;
 use rustix::net::{
@@ -175,6 +178,8 @@ pub struct Netlink {
     uplink: Option<String>,
     max_learned: u32,
     tunnel: Option<Tunnel>,
+    /// What holds each guest port to its VM's firewall rules, both ways.
+    rules: Option<[Program; 2]>,
 }
 
 impl Netlink {
@@ -188,6 +193,7 @@ impl Netlink {
             uplink: Some(uplink.to_owned()),
             max_learned,
             tunnel: None,
+            rules: None,
         })
     }
 
@@ -202,6 +208,16 @@ impl Netlink {
             .collect();
         cards.sort();
         Ok(cards)
+    }
+
+    /// Holds each guest port made from now on to its VM's firewall rules, by
+    /// the program with its names in `dir` (vm-rules.md).
+    pub fn set_rules(&mut self, dir: &Path) -> std::io::Result<()> {
+        self.rules = Some([
+            Program::open(&dir.join(FROM_GUEST), Way::FromGuest)?,
+            Program::open(&dir.join(TO_GUEST), Way::ToGuest)?,
+        ]);
+        Ok(())
     }
 
     /// The NIC that VLANs go out on from now on, as [`Netlink::open`] takes it.
@@ -366,7 +382,8 @@ impl Netlink {
 
     /// A guest port on `network` for `mac`: a tap named by the time since boot,
     /// made a port of the network's bridge with no addresses, locked, learning
-    /// and flooding off, the MAC pinned on it, and only then up (N2). The
+    /// and flooding off, held to its VM's rules, the MAC pinned on it, and only
+    /// then up (N2). The
     /// MAC must not be pinned on another port of the bridge (N3). The tap
     /// goes when its descriptor is closed, also when a step here fails.
     pub fn guest_port(&mut self, network: Network, mac: Mac) -> Result<(String, OwnedFd), Error> {
@@ -379,6 +396,10 @@ impl Netlink {
         }
         let (name, tap) = self.new_tap(network)?;
         let index = self.made(&name)?;
+        // Before anything passes: a port with no rules written yet is closed.
+        for program in self.rules.iter().flatten() {
+            program.attach(index)?;
+        }
         self.port(index, bridge, GUEST)?;
         self.request("pin the MAC", |s| rtnl::pin(s, index, mac.bytes()))?;
         self.request("bring a guest port up", |s| rtnl::up(s, index))?;

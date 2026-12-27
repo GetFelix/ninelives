@@ -2,12 +2,15 @@
 //!
 //! ```text
 //! nl-net-bridge --taps PATH --epochs DIR --driver UID --responder UID
-//!               [--tunnel UID] [--uplink only|name:NAME|mac:MAC] [--max-learned N]
+//!               [--tunnel UID] [--rules DIR] [--uplink only|name:NAME|mac:MAC]
+//!               [--max-learned N]
 //! ```
 //!
 //! The image's `init.toml` gives them, with the uids from its `users.toml`.
 //! Without `--uplink` the machine has no uplink and every VLAN is refused
-//! `no uplink`; the machines' own network and the tunnel's still work.
+//! `no uplink`; the machines' own network and the tunnel's still work. With
+//! `--rules` each guest port is held to its VM's firewall rules by the program
+//! that has its name in DIR (vm-rules.md); without it no port is.
 
 use std::fmt;
 use std::fs;
@@ -16,7 +19,7 @@ use std::path::{Path, PathBuf};
 /// Learned entries per bridge without `--max-learned`: `devices::MAX_LEARNED`.
 pub const MAX_LEARNED_DEFAULT: u32 = 4096;
 
-pub const USAGE: &str = "usage: nl-net-bridge --taps PATH --epochs DIR --driver UID --responder UID [--tunnel UID] [--uplink only|name:NAME|mac:MAC] [--max-learned N]";
+pub const USAGE: &str = "usage: nl-net-bridge --taps PATH --epochs DIR --driver UID --responder UID [--tunnel UID] [--rules DIR] [--uplink only|name:NAME|mac:MAC] [--max-learned N]";
 
 /// The NIC the VLANs go out on, as `--uplink` names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +39,7 @@ pub struct Args {
     pub driver: u32,
     pub responder: u32,
     pub tunnel: Option<u32>,
+    pub rules: Option<PathBuf>,
     pub uplink: Option<Uplink>,
     pub max_learned: u32,
 }
@@ -54,12 +58,13 @@ fn refused(what: impl Into<String>) -> Refused {
     Refused(what.into())
 }
 
-const FLAGS: [&str; 7] = [
+const FLAGS: [&str; 8] = [
     "--taps",
     "--epochs",
     "--driver",
     "--responder",
     "--tunnel",
+    "--rules",
     "--uplink",
     "--max-learned",
 ];
@@ -115,6 +120,7 @@ impl Args {
             driver,
             responder,
             tunnel,
+            rules: get("--rules").map(|v| path("--rules", v)).transpose()?,
             uplink: get("--uplink").map(parse_uplink).transpose()?,
             max_learned: match get("--max-learned") {
                 None => MAX_LEARNED_DEFAULT,

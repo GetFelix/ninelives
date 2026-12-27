@@ -68,6 +68,11 @@ fn main() -> ExitCode {
         Some(Err(e)) => return fail("uplink", &e),
     };
     nl.set_uplink(&uplink);
+    if let Some(dir) = &args.rules
+        && let Err(e) = nl.set_rules(dir)
+    {
+        return fail("the program of the VMs' firewall rules", &e);
+    }
     // The epochs' directory is the helper's own, under its directory in
     // /run: made the first time in a boot, kept when the helper restarts.
     {

@@ -132,7 +132,7 @@ fn a_production_init_refuses_the_test_images_config() {
     assert!(problems.iter().all(|l| l.contains("probe-sysctl")), "{err}");
     assert!(
         err.contains(
-            "only the firewall, time, network and net-bridge services may hold capabilities"
+            "only the firewall, time, network, net-bridge and vm-rules-load services may hold capabilities"
         ),
         "{err}"
     );

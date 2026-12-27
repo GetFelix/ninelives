@@ -253,12 +253,13 @@ pub(crate) fn pin(fd: BorrowedFd<'_>, path: &CStr) -> io::Result<()> {
     bpf(OBJ_PIN, &mut attr).map(drop)
 }
 
-/// The map or the program with this name.
-pub(crate) fn get(path: &CStr) -> io::Result<OwnedFd> {
+/// The map or the program with this name, a map to `read` alone or to write too.
+pub(crate) fn get(path: &CStr, read: bool) -> io::Result<OwnedFd> {
     let mut attr = Obj {
         path: address(path),
         fd: 0,
-        flags: 0,
+        // BPF_F_RDONLY.
+        flags: if read { 1 << 3 } else { 0 },
     };
     bpf(OBJ_GET, &mut attr).map(owned)
 }

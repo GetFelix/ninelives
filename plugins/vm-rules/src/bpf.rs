@@ -42,7 +42,7 @@ pub struct Ports(OwnedFd);
 impl Ports {
     /// The map that is pinned at `at`.
     pub fn open(at: &Path) -> io::Result<Self> {
-        sys::get(&path(at)?).map(Self)
+        sys::get(&path(at)?, false).map(Self)
     }
 
     pub fn write(&self, port: u32, entry: &[u8; ENTRY]) -> io::Result<()> {
@@ -84,9 +84,10 @@ pub struct Program {
 }
 
 impl Program {
-    /// The program that is pinned at `at`, for this way.
+    /// The program that is pinned at `at`, for this way, which whoever may read
+    /// it there may open.
     pub fn open(at: &Path, way: Way) -> io::Result<Self> {
-        let fd = sys::get(&path(at)?)?;
+        let fd = sys::get(&path(at)?, true)?;
         Ok(Self { way, fd })
     }
 

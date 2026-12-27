@@ -1,0 +1,36 @@
+[package]
+name = "nl-vm-rules-service"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+description = "Loads the program that holds each VM's card to its rules, and writes the rules of this machine's VMs into its map (#340)"
+publish = false
+
+[[bin]]
+name = "nl-vm-rules"
+path = "src/main.rs"
+
+[dependencies]
+nl-vm-rules = { path = ".." }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
+
+# The two views are read as the guest DHCP responder reads them, with its own
+# reader; the ports are found over netlink, whose messages are net-bridge's.
+[target.'cfg(target_os = "linux")'.dependencies]
+anyhow = "1.0.104"
+bytes = "1"
+felix-client = "0.8.1"
+felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "3742f7b4611f3e1a0d386aae0b32383fcb2c1558" }
+nl-driver-host = { path = "../../driver-host" }
+nl-guest-dhcp = { path = "../../guest-dhcp" }
+nl-net-bridge = { path = "../../net-bridge" }
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "net"] }
+tokio = { version = "1.54.1", features = ["macros", "rt", "sync", "time"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+tokio = { version = "1.54.1", features = ["macros", "rt", "test-util"] }
+
+[lints]
+workspace = true

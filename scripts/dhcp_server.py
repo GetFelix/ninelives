@@ -16,6 +16,8 @@ none to give.
 Standard library only, like every script the test host runs. `reply` is the
 whole protocol, without a socket, so the tests can run it.
 """
+from __future__ import annotations
+
 import argparse
 import ipaddress
 import socket

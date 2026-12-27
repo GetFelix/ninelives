@@ -24,9 +24,8 @@ impl Source for Fake {
 }
 
 const HOST: &str = r#"{"format":1,"vms":["db","web"]}"#;
-const DB: &str =
-    r#"{"format":1,"nics":[{"mac":"02:4e:00:00:00:07","allow":["tcp 5432 from office"]}]}"#;
-const WEB: &str = r#"{"format":1,"nics":[{"mac":"02:4e:00:00:00:08"}]}"#;
+const DB: &str = r#"{"format":1,"nics":[{"mac":"02:4e:00:00:00:07","vlan":7,"allow":["tcp 5432 from office"]}]}"#;
+const WEB: &str = r#"{"format":1,"nics":[{"mac":"02:4e:00:00:00:08","vlan":7}]}"#;
 
 #[tokio::test]
 async fn this_machines_vms_and_the_networks_they_name() {

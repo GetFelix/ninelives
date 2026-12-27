@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::os::fd::OwnedFd;
 
+use nl_net_bridge::names::Network;
 use nl_net_bridge::rtnl::{self, NTF_STICKY, NUD_NOARP, RTMGRP_LINK, Reply};
 use rustix::io::Errno;
 use rustix::net::netlink::SocketAddrNetlink;
@@ -14,11 +15,13 @@ use rustix::net::{
     AddressFamily, RecvFlags, SendFlags, SocketFlags, SocketType, bind, recv, send, socket_with,
 };
 
+use crate::record::Which;
+
 /// linux/rtnetlink.h's `RTMGRP_NEIGH`: the bridges' entries among them.
 const RTMGRP_NEIGH: u32 = 0x4;
 
-/// Each card's port, by its index, and the card's MAC.
-pub type Ports = BTreeMap<u32, [u8; 6]>;
+/// Each card's port, by its index, and which card it is.
+pub type Ports = BTreeMap<u32, Which>;
 
 /// Hears of ports that come and go.
 #[derive(Debug)]
@@ -31,16 +34,17 @@ fn socket(groups: u32) -> io::Result<OwnedFd> {
     Ok(fd)
 }
 
-/// The card's port that `reply` is about, if it is about one.
-fn card(reply: &Reply) -> Option<(u32, [u8; 6])> {
+/// The port, the bridge and the MAC of the card that `reply` is about, if it is
+/// about one.
+fn card(reply: &Reply) -> Option<(u32, Option<u32>, [u8; 6])> {
     match reply {
         Reply::Neigh {
             port,
             state,
             flags,
             mac: Some(mac),
-            ..
-        } if state & NUD_NOARP != 0 && flags & NTF_STICKY != 0 => Some((*port, *mac)),
+            master,
+        } if state & NUD_NOARP != 0 && flags & NTF_STICKY != 0 => Some((*port, *master, *mac)),
         _ => None,
     }
 }
@@ -59,22 +63,43 @@ fn replies(fd: &OwnedFd, room: &mut [u8]) -> io::Result<Vec<Reply>> {
     Ok(parsed.into_iter().map(|(_, reply)| reply).collect())
 }
 
-/// Every card's port on this machine now.
-pub fn ports() -> io::Result<Ports> {
+/// The answers to `ask`, which asks for all of something.
+fn all(ask: &[u8]) -> io::Result<Vec<Reply>> {
     let fd = socket(0)?;
-    // No bridge has the index 0: every one's entries.
-    send(&fd, &rtnl::dump_fdb(1, 0), SendFlags::empty())?;
+    send(&fd, ask, SendFlags::empty())?;
     let mut room = vec![0; 64 << 10];
-    let mut out = Ports::new();
+    let mut out = Vec::new();
     loop {
         for reply in replies(&fd, &mut room)? {
             match reply {
                 Reply::Done => return Ok(out),
                 Reply::Status(e) if e != 0 => return Err(io::Error::from_raw_os_error(e)),
-                reply => out.extend(card(&reply)),
+                reply => out.push(reply),
             }
         }
     }
+}
+
+/// Every card's port on this machine now.
+pub fn ports() -> io::Result<Ports> {
+    let links = all(&rtnl::dump_links(1))?;
+    let networks: BTreeMap<u32, u16> = links
+        .iter()
+        .filter_map(|link| match link {
+            Reply::Link {
+                index,
+                name: Some(name),
+                ..
+            } => Some((*index, Network::of_bridge(name)?.number())),
+            _ => None,
+        })
+        .collect();
+    // No bridge has the index 0: every one's entries.
+    let entries = all(&rtnl::dump_fdb(1, 0))?;
+    let cards = entries.iter().filter_map(card);
+    Ok(cards
+        .filter_map(|(port, bridge, mac)| Some((port, (*networks.get(&bridge?)?, mac))))
+        .collect())
 }
 
 impl Watch {

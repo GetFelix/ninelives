@@ -11,6 +11,7 @@ use nl_vm_rules::rule::ENTRY;
 
 use crate::cards::Ports;
 use crate::read::Vm;
+use crate::record::Which;
 
 /// The map of the ports' entries.
 pub trait Map {
@@ -50,15 +51,15 @@ pub fn settle(
             map.remove(port)?;
         }
     }
-    let mut at: BTreeMap<[u8; 6], Vec<u32>> = BTreeMap::new();
-    for (port, mac) in ports {
-        at.entry(*mac).or_default().push(*port);
+    let mut at: BTreeMap<Which, Vec<u32>> = BTreeMap::new();
+    for (port, card) in ports {
+        at.entry(*card).or_default().push(*port);
     }
     let mut held = Vec::new();
     for (vm, of) in vms {
         let mut all = !of.cards.is_empty();
-        for (mac, entry) in &of.cards {
-            let here = at.get(mac).map(Vec::as_slice).unwrap_or_default();
+        for (card, entry) in &of.cards {
+            let here = at.get(card).map(Vec::as_slice).unwrap_or_default();
             all &= !here.is_empty();
             for port in here {
                 if map.read(*port)?.as_ref() != Some(entry) {
@@ -104,8 +105,8 @@ mod tests {
         }
     }
 
-    fn mac(n: u8) -> [u8; 6] {
-        [2, 0x4e, 0, 0, 0, n]
+    fn mac(n: u8) -> Which {
+        (120, [2, 0x4e, 0, 0, 0, n])
     }
 
     fn vm(cards: &[(u8, u8)]) -> Vm {
@@ -122,7 +123,15 @@ mod tests {
         map.0.borrow_mut().extend([(3, 9), (5, 9), (6, 9)]);
         // 3 is gone, 5 is `db`'s, 6 a VM's that nothing is known of now, and
         // 7 and 8 are `web`'s two.
-        let ports = Ports::from([(5, mac(1)), (6, mac(2)), (7, mac(3)), (8, mac(4))]);
+        // 9 is a card of a copy of `db`, on a network of the copy's.
+        let copy = (121, mac(1).1);
+        let ports = Ports::from([
+            (5, mac(1)),
+            (6, mac(2)),
+            (7, mac(3)),
+            (8, mac(4)),
+            (9, copy),
+        ]);
         let mut vms = BTreeMap::from([
             ("db".to_owned(), vm(&[(1, 1)])),
             ("web".to_owned(), vm(&[(3, 3), (4, 4)])),

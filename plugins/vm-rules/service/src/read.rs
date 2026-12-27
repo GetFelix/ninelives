@@ -9,15 +9,15 @@ use nl_guest_dhcp::leases::host_vms;
 use nl_guest_dhcp::source::{Kept, host_key as placed_key, network_key};
 use nl_vm_rules::rule::ENTRY;
 
-use crate::record::{self, Card};
+use crate::record::{self, Card, Which};
 
 /// What one VM's ports are held to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Vm {
     /// The output of vm-placement that says so.
     pub at: u64,
-    /// Each card's MAC and its port's entry.
-    pub cards: Vec<([u8; 6], [u8; ENTRY])>,
+    /// Each card, and its port's entry.
+    pub cards: Vec<(Which, [u8; ENTRY])>,
 }
 
 /// One read of everything.
@@ -98,7 +98,7 @@ impl<P: Source, I: Source> Reader<P, I> {
         for (vm, (at, cards)) in vms {
             let held = cards
                 .iter()
-                .filter_map(|card| Some((card.mac, record::held(card, &networks)?)))
+                .filter_map(|card| Some((card.which, record::held(card, &networks)?)))
                 .collect();
             out.vms.insert(vm, Vm { at, cards: held });
         }

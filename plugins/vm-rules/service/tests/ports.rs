@@ -89,7 +89,7 @@ fn vm(at: u64, record: &str) -> Vm {
     let cards = record::cards(record.as_bytes()).unwrap();
     let cards = cards
         .iter()
-        .map(|card| (card.mac, record::held(card, &networks).unwrap()));
+        .map(|card| (card.which, record::held(card, &networks).unwrap()));
     Vm {
         at,
         cards: cards.collect(),
@@ -151,7 +151,10 @@ fn held(dir: &Path) {
     watch.next().unwrap();
     let mut db = port(DB);
     let ports = cards::ports().unwrap();
-    assert_eq!(ports.values().copied().collect::<Vec<_>>(), [WEB, DB]);
+    assert_eq!(
+        ports.values().copied().collect::<Vec<_>>(),
+        [(120, WEB), (120, DB)]
+    );
 
     let (client, server) = ((WEB, 10, 40000), (DB, 11, 5432));
     let ask = segment(client, server, 0x02);
@@ -167,14 +170,14 @@ fn held(dir: &Path) {
             "web".to_owned(),
             vm(
                 1,
-                r#"{"format":1,"nics":[{"mac":"02:4e:00:00:00:01","allow":[]}]}"#,
+                r#"{"format":1,"nics":[{"mac":"02:4e:00:00:00:01","vlan":120,"allow":[]}]}"#,
             ),
         ),
         (
             "db".to_owned(),
             vm(
                 2,
-                r#"{"format":1,"nics":[{"mac":"02:4e:00:00:00:02","allow":["tcp 5432 from 10.20.0.10"]}]}"#,
+                r#"{"format":1,"nics":[{"mac":"02:4e:00:00:00:02","vlan":120,"allow":["tcp 5432 from 10.20.0.10"]}]}"#,
             ),
         ),
     ]);
@@ -194,7 +197,7 @@ fn held(dir: &Path) {
         "db".to_owned(),
         vm(
             3,
-            r#"{"format":1,"nics":[{"mac":"02:4e:00:00:00:02","allow":["icmp from any"]}]}"#,
+            r#"{"format":1,"nics":[{"mac":"02:4e:00:00:00:02","vlan":120,"allow":["icmp from any"]}]}"#,
         ),
     );
     settle(&map, &ports, &vms).unwrap();

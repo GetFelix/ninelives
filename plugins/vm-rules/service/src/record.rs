@@ -1,8 +1,10 @@
 //! `vm-rules.vm.<vm>` in vm-placement's view: the VM's cards in their order,
-//! each with its MAC and what its `allow` says.
+//! each with its MAC, the number of its network on a machine, and what its
+//! `allow` says. A copy's cards have the MACs of the VM's it is of, on other
+//! networks, so a card is both.
 //!
 //! ```json
-//! {"format": 1, "nics": [{"mac": "02:4e:00:00:00:07", "allow": ["tcp 5432 from office"]}]}
+//! {"format": 1, "nics": [{"mac": "02:4e:00:00:00:07", "vlan": 120, "allow": ["tcp 5432 from office"]}]}
 //! ```
 //!
 //! A card with no list has no `allow`.
@@ -27,10 +29,13 @@ pub fn vm_key(vm: &str) -> String {
     format!("vm-rules.vm.{vm}")
 }
 
+/// Which card it is: the number of its network, and its MAC.
+pub type Which = (u16, [u8; 6]);
+
 /// A card's rules.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Card {
-    pub mac: [u8; 6],
+    pub which: Which,
     /// `None` for a card with no list.
     pub allow: Option<Vec<Rule>>,
 }
@@ -44,6 +49,7 @@ struct Wire {
 #[derive(Deserialize)]
 struct NicWire {
     mac: String,
+    vlan: u16,
     allow: Option<Vec<String>>,
 }
 
@@ -80,7 +86,10 @@ pub fn cards(record: &[u8]) -> Result<Vec<Card>, String> {
             Some(lines) => Some(lines.into_iter().map(rule).collect::<Result<_, _>>()?),
             None => None,
         };
-        Ok(Card { mac, allow })
+        Ok(Card {
+            which: (nic.vlan, mac),
+            allow,
+        })
     };
     wire.nics.into_iter().map(card).collect()
 }
@@ -160,14 +169,14 @@ mod tests {
     use super::*;
 
     const DB: &str = r#"{"format":1,"nics":[
-        {"mac":"02:4e:00:00:00:07","allow":["tcp 5432 from office","icmp from any"]},
-        {"mac":"02:4e:00:00:00:08"},
-        {"mac":"02:4e:00:00:00:09","allow":[]}]}"#;
+        {"mac":"02:4e:00:00:00:07","vlan":7,"allow":["tcp 5432 from office","icmp from any"]},
+        {"mac":"02:4e:00:00:00:08","vlan":7},
+        {"mac":"02:4e:00:00:00:09","vlan":8,"allow":[]}]}"#;
 
     #[test]
     fn a_vms_cards_and_what_their_ports_are_held_to() {
         let cards = cards(DB.as_bytes()).unwrap();
-        assert_eq!(cards[0].mac, [2, 0x4e, 0, 0, 0, 7]);
+        assert_eq!(cards[0].which, (7, [2, 0x4e, 0, 0, 0, 7]));
         assert_eq!(names(&cards[0]).collect::<Vec<_>>(), ["office"]);
         let mut networks = BTreeMap::new();
         // The network isn't there: its rule lets nobody in, the other holds.
@@ -193,8 +202,9 @@ mod tests {
             assert!(said.contains(why), "{said}");
         }
         let many = vec!["\"icmp from any\""; MOST + 1].join(",");
-        let many =
-            format!(r#"{{"format":1,"nics":[{{"mac":"02:4e:00:00:00:07","allow":[{many}]}}]}}"#);
+        let many = format!(
+            r#"{{"format":1,"nics":[{{"mac":"02:4e:00:00:00:07","vlan":7,"allow":[{many}]}}]}}"#
+        );
         assert!(cards(many.as_bytes()).unwrap_err().contains("33 rules"));
         assert!(network(br#"{"format":1,"subnet":"10.20.0.1/24"}"#).is_err());
     }

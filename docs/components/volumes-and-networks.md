@@ -354,11 +354,11 @@ version.
 
 ### Firewall rules
 
-Each VM's own rules are record 0023's, which is not accepted yet. Until then **the
+Each VM's own rules are record 0023's, which is accepted and not built yet. Until it is, **the
 network is the boundary**: what is on one network can talk, and what isn't can't.
 A database that only one program should reach goes on a private network with it.
 
-When 0023 is accepted, a card gets `allow`, a list such as `tcp 5432 from office`,
+Once it is, a card gets `allow`, a list such as `tcp 5432 from office`,
 in the same description and the same request.
 
 ### Storage on another box
@@ -482,7 +482,7 @@ body with. Each writes what a person has as `used/<principal>` on its output `ou
 | Two network ports as one | Second | A company's servers have two. The init can join them in phase 0, from the profile |
 | Backups to a share (NFS) | Second | A storage box is where many people want them. The service speaks NFS itself, so nothing is mounted |
 | Router VM: a way out and forwarded ports | Second | A private network at home is of little use without one |
-| Firewall rules per VM | After 0023 | Its design exists and isn't decided |
+| Firewall rules per VM | After 0023 | Its design is decided (0023) and not built |
 | DNS names for VMs (`db.office.internal`) | Later | Leases have the names. It needs a small server on each network |
 | [Storage on another box](#storage-on-another-box): iSCSI, NFS, Ceph | Third | For companies that have one |
 | Two disks in one machine as one | Third, with bare metal (#326) | Without it a dead disk takes every volume of the machine along. Joined in phase 0, so no service gets a capability |

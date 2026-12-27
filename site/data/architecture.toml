@@ -150,7 +150,7 @@ address-program = { is = "runs", since = 2026-12-26, see = ["scripts/vm_cluster_
 address-answer = { is = "runs", since = 2026-12-26, see = ["scripts/vm_cluster_test.py", "plugins/guest-dhcp/src"] }
 guest-rules = { is = "runs", since = 2026-12-26, see = ["scripts/vm_cluster_test.py", "init/src/firewall/guests.rs", "#346"] }
 router-vm = { is = "decided", since = 2026-12-25, see = ["docs/components/volumes-and-networks.md", "0032"] }
-vm-rules = { is = "proposed", since = 2026-12-25, see = ["0023", "#340"] }
+vm-rules = { is = "decided", since = 2026-12-27, see = ["0023", "#340"] }
 # Plugins
 plugin-programs = { is = "decided", since = 2026-12-23, see = ["0015", "docs/plugins.md"] }
 plugin-sandbox = { is = "decided", since = 2026-12-23, see = ["0015", "docs/plugins.md"] }

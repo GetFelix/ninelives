@@ -28,6 +28,8 @@ pub const HA: &str = "wl.vm-ha.out";
 
 /// The key of a VM's NICs on [`PLACEMENT`].
 pub const NICS: &str = "nics/";
+/// The key there of how far an app's copy is, before its name.
+const COPY: &str = "copy/";
 
 /// The largest record read. A network's body and four NICs are far below it.
 const MAX_RECORD: usize = 64 * 1024;
@@ -126,6 +128,19 @@ pub struct Controller {
     owners: BTreeMap<String, String>,
     used: BTreeMap<String, Used>,
     quotas: Quotas,
+    copies: Copies,
+}
+
+/// The networks of apps' copies, which go when their copy is over. The requests
+/// for them come on one stream and the end of the copy on another, so the end can
+/// be read first, of a copy that `vm-placement` refused.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct Copies {
+    /// The request that each network of a copy is of.
+    networks: BTreeMap<String, u64>,
+    /// The last request of each name whose copy is over, until a later request
+    /// than that was decided.
+    over: BTreeMap<String, u64>,
 }
 
 /// One network, as it counts for its owner.
@@ -146,6 +161,7 @@ impl Default for Controller {
             owners: BTreeMap::new(),
             used: BTreeMap::new(),
             quotas: Quotas::default(),
+            copies: Copies::default(),
         }
     }
 }
@@ -161,6 +177,14 @@ struct Decision {
     requester: Option<String>,
     #[serde(default)]
     body: Value,
+}
+
+/// How far a copy is. There are more fields, and they are for others.
+#[derive(Deserialize)]
+struct CopyWire {
+    format: u32,
+    request: u64,
+    state: String,
 }
 
 /// A VM's NICs. A field this build doesn't know may be one that changes what
@@ -212,6 +236,8 @@ impl Controller {
             .ok()
             .filter(|d: &Decision| d.format == 1)
             .ok_or(NotTaken::Unreadable("it isn't a decision"))?;
+        // Admission decides in order, so nothing more of that copy comes.
+        self.copies.over.retain(|_, of| *of >= decision.request);
         if decision.outcome != "granted" {
             return Ok(Vec::new());
         }
@@ -276,11 +302,35 @@ impl Controller {
                 return Ok(vec![answer("refused", Some(why))]);
             }
         }
+        let of_copy = match &ask {
+            NetworkRequest::Copy { copy, .. } => {
+                let over = self.copies.over.get(copy);
+                if over.is_some_and(|over| *over >= decision.request) {
+                    let why = "the copy it is for is over".to_owned();
+                    return Ok(vec![answer("refused", Some(("over", why)))]);
+                }
+                true
+            }
+            _ => false,
+        };
         let input = Input::Request {
             name: name.clone(),
             ask,
         };
         let done = self.ipam.step(&record(read, input));
+        for o in &done {
+            match o {
+                Outcome::NetworkEntry {
+                    network: Some(_), ..
+                } if of_copy => {
+                    self.copies.networks.insert(name.clone(), decision.request);
+                }
+                Outcome::NetworkEntry { network: None, .. } => {
+                    self.copies.networks.remove(&name);
+                }
+                _ => {}
+            }
+        }
         let counted = self.count(&done, by);
         let first = done.iter().find_map(|o| match o {
             Outcome::NetworkEntry { network, .. } => Some(match network {
@@ -325,10 +375,48 @@ impl Controller {
         Some(kept(key, used))
     }
 
-    /// What vm-placement writes: a VM's NICs, under `nics/<vm>`. Where a VM is
-    /// (`vm/<name>`) is for others.
+    /// Deletes the networks of the copy `copy` once it is over.
+    fn copy(&mut self, copy: &str, read: Read) -> Result<Vec<Written>, NotTaken> {
+        let wire: CopyWire = serde_json::from_slice(read.payload)
+            .ok()
+            .filter(|w: &CopyWire| w.format == 1)
+            .ok_or(NotTaken::Unreadable("it doesn't say how far a copy is"))?;
+        if wire.state != "over" {
+            return Ok(Vec::new());
+        }
+        self.copies.over.insert(copy.to_owned(), wire.request);
+        let is_its = |name: &String| {
+            let network = self.ipam.network(name);
+            network.is_some_and(|n| n.copy.as_deref() == Some(copy))
+        };
+        let its = self.copies.networks.iter();
+        let its = its.filter(|(name, of)| **of <= wire.request && is_its(name));
+        let its: Vec<String> = its.map(|(name, _)| name.clone()).collect();
+        let mut out = Vec::new();
+        for name in its {
+            let ask = NetworkRequest::Delete;
+            let input = Input::Request {
+                name: name.clone(),
+                ask,
+            };
+            let done = self.ipam.step(&record(read, input));
+            self.copies.networks.remove(&name);
+            // Whose it was is known by its name.
+            let counted = self.count(&done, String::new());
+            out.extend(Self::written(done));
+            out.extend(counted);
+        }
+        Ok(out)
+    }
+
+    /// What vm-placement writes: a VM's NICs, under `nics/<vm>`, and how far an
+    /// app's copy is, under `copy/<name>`. Where a VM is (`vm/<name>`) is for
+    /// others.
     fn placed(&mut self, read: Read) -> Result<Vec<Written>, NotTaken> {
         let key = std::str::from_utf8(read.key).map_err(|_| NotTaken::Unreadable("its key"))?;
+        if let Some(copy) = key.strip_prefix(COPY) {
+            return self.copy(copy, read);
+        }
         let Some(vm) = key.strip_prefix(NICS) else {
             return Ok(Vec::new());
         };

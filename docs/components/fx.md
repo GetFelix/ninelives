@@ -1731,7 +1731,7 @@ it directly, and `fx grant` says so.
 `network.vlan`, `image.read`, `image.upload`, `image.delete`,
 `node.reboot`, `node.poweroff`, `node.forget`, `node.view`, `machine.labels`,
 `credential.set`, `credential.delete`, `credential.cluster`, `library.offer`, `app.start`,
-`app.stop`, `app.update`, `alert.set`, `alert.delete`, `quota.set` and
+`app.stop`, `app.update`, `app.copy`, `alert.set`, `alert.delete`, `quota.set` and
 `workload.run`. Any other name reaches nothing admission checks, so it is refused with the names of the same kind. No grant's rule on
 every name reaches another grant's (admission's A7), which a test checks
 over the whole list.

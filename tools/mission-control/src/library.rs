@@ -16,17 +16,7 @@ pub(crate) mod form;
 
 /// The entries kept in the repository, which come with the app. No cluster
 /// serves any yet.
-const SAMPLE: [&str; 9] = [
-    include_str!("../../../library/entries/getfelix/threshold-alert.toml"),
-    include_str!("../../../library/entries/getfelix/rolling-summary.toml"),
-    include_str!("../../../library/entries/getfelix/latest-value.toml"),
-    include_str!("../../../library/entries/getfelix/filter-and-route.toml"),
-    include_str!("../../../library/entries/getfelix/check-records.toml"),
-    include_str!("../../../library/entries/getfelix/mask-fields.toml"),
-    include_str!("../../../library/entries/getfelix/only-changes.toml"),
-    include_str!("../../../library/entries/getfelix/remove-duplicates.toml"),
-    include_str!("../../../library/entries/getfelix/join-streams.toml"),
-];
+use nl_library::shipped::SHIPPED as SAMPLE;
 
 pub(crate) fn sample() -> Vec<Entry> {
     let read = |text: &&str| manifest::read(text.as_bytes()).ok();

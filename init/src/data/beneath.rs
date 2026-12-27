@@ -68,6 +68,16 @@ pub(crate) fn absent(data: &OwnedFd, file: &str) -> bool {
     matches!(open(data, file), Err(Errno::NOENT))
 }
 
+/// Whether `$DATA/<file>` is a regular file, looked up as `read` opens:
+/// a service's `env_unless` file. A link, a path that leaves `$DATA`, a
+/// FIFO or one that cannot be opened is not.
+pub(crate) fn regular(data: &OwnedFd, file: &str) -> bool {
+    open(data, file).is_ok_and(|fd| {
+        rustix::fs::fstat(&fd)
+            .is_ok_and(|s| FileType::from_raw_mode(s.st_mode) == FileType::RegularFile)
+    })
+}
+
 /// `$DATA/<dir>/block`, which a `config_partition` service, whose
 /// `state_dir` is `dir`, writes while it waits for the ceremony: `None` if
 /// there is none, and never shown unless it is in the exact form the

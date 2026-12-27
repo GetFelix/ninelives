@@ -1,13 +1,13 @@
 # The module is changes.wasm of felixd 0.2.0-preview.5, and its hash is from that release's signed SHA256SUMS.
 format = 1
 id = "getfelix/only-changes"
-version = "1.0.0"
+version = "1.1.0"
 name = "Only changes"
-summary = "Passes a record on when what it says of its thing has changed, and drops the rest."
+summary = "Passes a record on only when something has changed, so a sensor that says the same all day is quiet."
 licence = "MIT"
 category = "routing"
 for = ["home", "company"]
-needs-client = 1
+needs-client = 2
 
 [needs]
 level = 12
@@ -52,6 +52,24 @@ default = "1000"
 min = 1
 max = 10000
 whole = true
+
+[example]
+say = "A door says every minute how it is. Only the first record and the change go on."
+
+[example.set]
+key = "/door"
+value = "/is"
+
+[[example.step]]
+in = '{"door":"1","is":"shut"}'
+out = ['{"door":"1","is":"shut"}']
+
+[[example.step]]
+in = '{"door":"1","is":"shut"}'
+
+[[example.step]]
+in = '{"door":"1","is":"open"}'
+out = ['{"door":"1","is":"open"}']
 
 [watch]
 healthy = "behind < 100 and last-input < 5m"

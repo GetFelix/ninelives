@@ -83,7 +83,7 @@ fn the_childs_records_read_back() {
 fn a_start_builds_argv_env_from_nothing_dir_and_soft_limits() {
     let felixd = service("felixd");
     let values: Vec<(&str, &str)> = felixd.join_env.iter().map(|n| (n.as_str(), "v")).collect();
-    let e = exec(&felixd, "/var/lib/ninelives", &values, None).unwrap();
+    let e = exec(&felixd, "/var/lib/ninelives", &values, None, false).unwrap();
     assert_eq!(e.path, c("/usr/lib/felixd/felixd"));
     assert_eq!(e.argv, vec![c("/usr/lib/felixd/felixd"), c("agent")]);
     assert_eq!(e.dir, c("/var/lib/ninelives/felixd"));
@@ -103,11 +103,51 @@ fn a_start_builds_argv_env_from_nothing_dir_and_soft_limits() {
     );
 }
 
+/// A boot that found the `env_unless` file leaves the names out, from
+/// `env` and from the join's values alike; one that did not, or a service
+/// without `env_unless`, keeps them all.
+#[test]
+fn a_start_leaves_out_the_env_unless_names_only_when_boot_found_the_file() {
+    let mut felixd = service("felixd");
+    let values: Vec<(&str, &str)> = felixd.join_env.iter().map(|n| (n.as_str(), "v")).collect();
+    let env = |e: Exec| -> Vec<String> {
+        e.env
+            .iter()
+            .map(|s| s.to_str().unwrap().split('=').next().unwrap().to_owned())
+            .collect()
+    };
+    let all = env(exec(&felixd, "/var/lib/ninelives", &values, None, false).unwrap());
+    // `unless` alone drops nothing from a service without `env_unless`.
+    assert_eq!(
+        env(exec(&felixd, "/var/lib/ninelives", &values, None, true).unwrap()),
+        all
+    );
+    felixd.env_unless = Some(config::EnvUnless {
+        file: "/var/lib/ninelives/time/off".to_owned(),
+        drop: vec!["FELIX_CA_FILE".to_owned(), "FELIX_SERVER_NAME".to_owned()],
+    });
+    assert_eq!(
+        env(exec(&felixd, "/var/lib/ninelives", &values, None, false).unwrap()),
+        all
+    );
+    let left = env(exec(&felixd, "/var/lib/ninelives", &values, None, true).unwrap());
+    assert_eq!(
+        left,
+        [
+            "FELIX_AUTH_TOKEN_FILE",
+            "FELIX_BROKERS",
+            "FELIX_AUTH_TENANT",
+            "FELIX_CONTROLPLANE_URL",
+            "FELIXD_NODE_ID",
+        ]
+    );
+}
+
 #[test]
 fn a_service_without_a_state_directory_starts_in_the_root() {
     let firewall = service("firewall");
     assert_eq!(firewall.state_dir, None);
-    let e = exec(&firewall, "/var/lib/ninelives", &[], None).unwrap();
+    let e = exec(&firewall, "/var/lib/ninelives", &[], None, false).unwrap();
     assert_eq!(e.dir, c("/"));
     assert!(e.env.is_empty());
 }
@@ -115,12 +155,13 @@ fn a_service_without_a_state_directory_starts_in_the_root() {
 #[test]
 fn the_scope_is_the_firewalls_last_argument() {
     let firewall = service("firewall");
-    let plain = exec(&firewall, "/var/lib/ninelives", &[], None).unwrap();
+    let plain = exec(&firewall, "/var/lib/ninelives", &[], None, false).unwrap();
     let scoped = exec(
         &firewall,
         "/var/lib/ninelives",
         &[],
         Some(crate::firewall::Scope::FirstBoot),
+        false,
     )
     .unwrap();
     assert_eq!(scoped.argv.len(), plain.argv.len() + 1);
@@ -156,13 +197,13 @@ fn only_the_phase_0_launcher_takes_a_scope() {
 fn a_nul_or_an_unknown_limit_builds_nothing() {
     let mut s = service("firewall");
     s.env.insert("A".into(), "b\0c".into());
-    assert_eq!(exec(&s, "/d", &[], None), None);
+    assert_eq!(exec(&s, "/d", &[], None, false), None);
     let mut s = service("firewall");
     s.rlimits.insert("cpu".into(), 1);
-    assert_eq!(exec(&s, "/d", &[], None), None);
+    assert_eq!(exec(&s, "/d", &[], None, false), None);
     let mut s = service("firewall");
     s.exec.clear();
-    assert_eq!(exec(&s, "/d", &[], None), None);
+    assert_eq!(exec(&s, "/d", &[], None, false), None);
 }
 
 fn command(bytes: &[u8]) -> Command<'_> {

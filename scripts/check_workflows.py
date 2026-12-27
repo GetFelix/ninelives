@@ -15,8 +15,9 @@ docs/components/image.md, "Actions hygiene". A workflow fails on:
 - a `pull_request_target` trigger;
 - top-level `permissions` that is not `{}`: each job asks for what it needs;
 - `actions/checkout` without `persist-credentials: false`;
-- a release job that can run on anything but a push of a `v*` tag, or that
-  restores a cache (`actions/cache`, or a `cache` input to another Action);
+- a release job that can run on anything but a push of a `v*` tag or, in a
+  workflow with a schedule, main with the nightly switched on (NIGHTLY), or
+  that restores a cache (`actions/cache`, or a `cache` input to another Action);
 - a `run` step that downloads with curl or wget and pipes it into a shell,
   or does not check a SHA-256 (`sha256sum -c`) in the same step;
 - a job that the workflow's `ci-ok` job doesn't wait for, since `ci-ok` is
@@ -27,7 +28,9 @@ A release job is one that can sign or publish: it holds `id-token`,
 exception: a job whose only step is `actions/deploy-pages` and whose
 permissions are exactly `pages` and `id-token` write, since that token is
 good only for the Pages site. That the `v*` tags are protected is the
-ruleset's to enforce, not a workflow's.
+ruleset's to enforce, not a workflow's. A workflow that only others call
+(`workflow_call` and nothing else) gets no permission its caller doesn't
+hold, so its jobs are held to the rule through their callers.
 
 Workflows are read with the small YAML reader below, not a YAML library, so
 the check needs nothing outside the standard library. It reads the block
@@ -346,6 +349,9 @@ PIPE_TO_SHELL = re.compile(r"\|\s*(sudo\s+)?(\S*/)?(sh|bash|dash|zsh|python3?|pe
 # Jobs of ci.yml that may fail without holding up a merge, each for the reason
 # above it there.
 UNGATED = {"felixd-main", "image-test-felixd-main", "smoke-felixd-main", "felixd-main-report", "sizes"}
+# The one way to publish from a branch: the nightly, on main and only while
+# the repository variable is set. A job of it says exactly this.
+NIGHTLY = "github.ref == 'refs/heads/main' && vars.NL_NIGHTLY == 'on'"
 HASH_CHECK = re.compile(r"\bsha256sum\s+(-c|--check)\b")
 
 
@@ -390,6 +396,11 @@ def tag_push_only(on) -> bool:
             and all(isinstance(t, str) and t.startswith("v") for t in tags))
 
 
+def nightly_only(on, job: dict) -> bool:
+    ev = events(on)
+    return "schedule" in ev and set(ev) <= {"schedule", "workflow_dispatch"} and job.get("if") == NIGHTLY
+
+
 def check(wf, name: str) -> list[str]:
     if not isinstance(wf, dict):
         return [f"{name}: not a workflow"]
@@ -430,7 +441,8 @@ def check(wf, name: str) -> list[str]:
             if not (isinstance(image, str) and PINNED_IMAGE.fullmatch(image)):
                 problems.append(f"{at}: {what} image {image!r} is not pinned by sha256 digest")
         release = bool(writes(job.get("permissions")) & {*SIGNING, "*"}) and not is_pages_deploy(job)
-        if release and not tag_push_only(on):
+        called = set(events(on)) == {"workflow_call"}
+        if release and not (called or tag_push_only(on) or nightly_only(on, job)):
             problems.append(f"{at}: can sign or publish but runs on more than a push of a v* tag")
         steps = job.get("steps") or []
         if not isinstance(steps, list):

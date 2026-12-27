@@ -98,6 +98,8 @@ struct Lab {
     cas: RwLock<Cas>,
     keys: crate::rotation::DataKeys<crate::install::tests::MemData>,
     assertions: Mutex<Assertions>,
+    /// The env values every machine gets, as List shows them.
+    env: Vec<(String, String)>,
     registry: Registry<Disk>,
     disk: Disk,
     ana: Operator,
@@ -131,6 +133,10 @@ impl Lab {
             cas: RwLock::new(World::new().cas),
             keys: crate::rotation::DataKeys(crate::install::tests::MemData::default()),
             assertions: Mutex::new(assertions(true)),
+            env: vec![
+                ("FELIX_AUTH_TENANT".to_owned(), "lab".to_owned()),
+                ("NINELIVES_BOOTSTRAP_LISTENER".to_owned(), "off".to_owned()),
+            ],
             registry,
             disk,
             ana,
@@ -181,6 +187,7 @@ impl Lab {
             keys: &self.keys,
             assertions: &self.assertions,
             log: None,
+            env: &self.env,
         };
         admin(&mut self.registry, tools, cert, command, now)
     }
@@ -200,6 +207,7 @@ impl Lab {
             keys: &self.keys,
             assertions: &self.assertions,
             log: Some(key),
+            env: &self.env,
         };
         admin(&mut self.registry, tools, &cert, command, NOW)
             .unwrap()
@@ -323,6 +331,7 @@ fn no_list_means_no_operators() {
         keys: &keys,
         assertions: &assertions,
         log: None,
+        env: &[],
     };
     let (message, note) = admin(&mut registry, tools, &ana.cert, &remove("bo"), NOW).unwrap();
     let message = message.encode().unwrap().to_vec();
@@ -1182,6 +1191,47 @@ fn images_are_allowed_once_listed_and_removed() {
     assert_eq!(
         lab.send("ana", &list(Table::Images, Some(&[1; 31])), NOW).0,
         answered(Outcome::Refused)
+    );
+}
+
+/// List's env table: the config's values every machine gets, by name, from
+/// the name after the cursor; a cursor that is not text is refused.
+#[test]
+fn list_shows_the_env_every_machine_gets() {
+    let mut lab = Lab::new();
+    let env = |name: &str, value: &str| Row::Env {
+        name: name.into(),
+        value: value.into(),
+    };
+    let rows = page(lab.run("ana", &list(Table::Env, None), NOW).0);
+    assert_eq!(
+        rows.rows,
+        [
+            env("FELIX_AUTH_TENANT", "lab"),
+            env("NINELIVES_BOOTSTRAP_LISTENER", "off"),
+        ]
+    );
+    assert_eq!(rows.next, None);
+    let after = page(
+        lab.run("ana", &list(Table::Env, Some(b"FELIX_AUTH_TENANT")), NOW)
+            .0,
+    );
+    assert_eq!(after.rows, [env("NINELIVES_BOOTSTRAP_LISTENER", "off")]);
+    // A cursor need not be a name there.
+    let after = page(lab.run("ana", &list(Table::Env, Some(b"G")), NOW).0);
+    assert_eq!(after.rows, [env("NINELIVES_BOOTSTRAP_LISTENER", "off")]);
+    let after = page(lab.run("ana", &list(Table::Env, Some(b"Z")), NOW).0);
+    assert!(after.rows.is_empty());
+    assert_eq!(
+        lab.send("ana", &list(Table::Env, Some(&[0xff])), NOW).0,
+        answered(Outcome::Refused)
+    );
+    // A config without env values lists none.
+    lab.env.clear();
+    assert!(
+        page(lab.run("ana", &list(Table::Env, None), NOW).0)
+            .rows
+            .is_empty()
     );
 }
 

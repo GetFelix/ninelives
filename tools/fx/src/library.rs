@@ -319,8 +319,27 @@ impl Kept {
         }
     }
 
+    pub(crate) fn entry(&self) -> &Entry {
+        &self.entry
+    }
+
+    /// The sha256 of its manifest, 64 hex digits.
+    pub(crate) fn manifest(&self) -> &str {
+        &self.manifest
+    }
+
+    /// Where it was read, for people.
+    pub(crate) fn source(&self) -> String {
+        match &self.from {
+            From::Cluster { .. } => "in the cluster's library".to_owned(),
+            From::Fx { why: None } => "as it came with this fx".to_owned(),
+            From::Fx { why: Some(why) } => format!("as it came with this fx: {why}"),
+            From::File => "from the file".to_owned(),
+        }
+    }
+
     /// Why nobody may start it any more, in the publisher's words.
-    fn ended(&self) -> Option<String> {
+    pub(crate) fn ended(&self) -> Option<String> {
         let From::Cluster { state, .. } = &self.from else {
             return None;
         };
@@ -438,8 +457,37 @@ pub(crate) fn find(id: &str, why: Option<String>) -> Result<Kept, String> {
     })
 }
 
+/// Version `version` of the entry `id` in the cluster's library, read in
+/// `control`, the namespace its program runs in. Unlike [`entry`], never the
+/// one fx carries: an app is updated to what the cluster offers.
+pub(crate) async fn entry_version<C: Log>(
+    control: &C,
+    id: &str,
+    version: &str,
+) -> Result<Kept, String> {
+    let shown = escape(id.as_bytes());
+    let Some((publisher, name)) = id.split_once('/') else {
+        return Err(format!("{shown} is not <publisher>/<name>"));
+    };
+    match here::find_version(control, publisher, name, version).await {
+        Ok(Some(Listed { read, .. })) => read.map(Kept::of).map_err(|why| {
+            format!(
+                "the cluster's library has {shown} {version}, and this fx can't use it: {}",
+                escape(why.as_bytes())
+            )
+        }),
+        Ok(None) => Err(format!(
+            "the cluster's library has no version {} of {shown}; --entry <file> or --built-in \
+             gives it from elsewhere",
+            escape(version.as_bytes())
+        )),
+        Err(ReadError::NoStream) => Err(NO_LIBRARY.to_owned()),
+        Err(error) => Err(not_read(error)),
+    }
+}
+
 /// The entry `id` from the manifest at `path`, or everything wrong with it.
-fn from_file(path: &str, id: &str) -> Result<Kept, Vec<String>> {
+pub(crate) fn from_file(path: &str, id: &str) -> Result<Kept, Vec<String>> {
     let one = |why: String| vec![format!("--entry {path}: {why}")];
     // One byte past the bound is enough for the check to say it is too long.
     let mut bytes = Vec::new();
@@ -506,6 +554,16 @@ pub(crate) fn prepare(ask: &StartAsk, kept: Kept) -> Result<Prepared, Vec<String
             .map_err(|why| wrong.push(format!("--module: {why:#}")))
             .ok()
     });
+    // One that NineLives builds itself comes with fx, so nobody has to fetch it.
+    let brought = || {
+        let program = kept.entry.programs.first()?;
+        let bytes = nl_library::shipped::module(&program.module)?;
+        Some(Module::new(bytes.to_vec()))
+    };
+    let module = match ask.module {
+        Some(_) => module,
+        None => brought(),
+    };
     let named = |stream: &String| Stream::Named(stream.clone());
     let mut streams: BTreeMap<String, Stream> = ask
         .streams
@@ -743,6 +801,30 @@ pub(crate) fn show_text(kept: &Kept) -> String {
             let _ = writeln!(out, "  {high} is not less than {low}");
         }
     }
+    if let Some(example) = &entry.example {
+        let _ = writeln!(out, "\nfor example: {}", say(&example.say));
+        if !example.set.is_empty() {
+            let set = example.set.iter().map(|(id, v)| format!("{id}={}", say(v)));
+            let _ = writeln!(out, "  with {}", set.collect::<Vec<_>>().join("  "));
+        }
+        let several = entry.programs.iter().any(|p| p.names.len() > 1);
+        for step in &example.steps {
+            let to = match several {
+                true => format!("{} ", step.to),
+                false => String::new(),
+            };
+            let _ = writeln!(out, "  {to}in:  {}", say(&step.record));
+            for record in &step.out {
+                let _ = writeln!(out, "    out: {}", say(record));
+            }
+            if let Some(why) = &step.rejected {
+                let _ = writeln!(out, "    rejected: {}", say(why));
+            }
+            if step.out.is_empty() && step.rejected.is_none() {
+                let _ = writeln!(out, "    nothing comes out");
+            }
+        }
+    }
     out
 }
 
@@ -802,12 +884,7 @@ pub(crate) fn show_json(kept: &Kept) -> String {
 /// the log is escaped (I2).
 pub(crate) fn started_text(ask: &StartAsk, kept: &Kept, s: &Started) -> String {
     let mut out = String::new();
-    let from = match &kept.from {
-        From::Cluster { .. } => "in the cluster's library".to_owned(),
-        From::Fx { why: None } => "as it came with this fx".to_owned(),
-        From::Fx { why: Some(why) } => format!("as it came with this fx: {why}"),
-        From::File => "from the file".to_owned(),
-    };
+    let from = kept.source();
     let version = kept.entry.version;
     let _ = writeln!(out, "app {} from {} {version}, {from}", ask.app, ask.id);
     let _ = writeln!(out, "workload {}", s.id);
@@ -915,5 +992,7 @@ pub(crate) fn not_ready_json(reasons: &[Reason]) -> String {
     .to_string()
 }
 
+#[cfg(test)]
+mod examples;
 #[cfg(test)]
 mod tests;

@@ -58,26 +58,48 @@ are the same once those two sections are done.
 ```
 machine    address       power  what it does
 issuer     10.77.0.2     on     signs the cluster's certificates
-core-1     10.77.0.11    on     runs programs: 1 now
-core-2     10.77.0.12    on     runs programs
+core-1     10.77.0.11    on     runs programs: 0 now
+core-2     10.77.0.12    on     runs programs: 1 now
 core-3     10.77.0.13    on     runs programs
 storage-1  10.77.0.21    on     keeps the log
 ```
 
+Two programs are on it by then. `admission` decides what may start. The other,
+`order-check`, is the library's
+[order fraud check](../../library/programs/order-check/), and a
+[sample shop](../../examples/order-shop/) on this computer sends it an order a
+second for a minute.
+
 1. `tools/cluster.sh app` opens mission control. The top right says LIVE.
-2. Under Library, open Threshold alert and press Start. Name it `load`, set
+   Programs lists `order-check`, with the machine that holds it, and pressing it
+   shows what it wrote.
+2. `tools/cluster.sh shop --order 1450` sends one large first order and prints
+   the decision:
+
+   ```
+   A-413037208  held      $1450.00   2 espresso machines, Theo
+                This card has no approved order yet, and $1,450.00 is over $500.00, the most for a first one.
+   ```
+
+3. `tools/cluster.sh shop --orders 20` sends twenty. While it does, stop the
+   machine that holds the check, such as `tools/cluster.sh stop core-2`. Within
+   seconds Programs shows another holder and a higher epoch, and each of the
+   twenty orders gets its one decision. `tools/cluster.sh start core-2` brings
+   the machine back.
+4. `tools/cluster.sh fx what-if /proc/order-check --set first-order-over=300
+   --output decision` runs every past order again under another limit, and
+   lists the decisions that would change.
+
+To start one yourself:
+
+1. Under Library, open Threshold alert and press Start. Name it `load`, set
    Copies to `1`, since there is one storage machine, and Alert above to `5`.
    Press Start again.
-3. Programs lists it as `load-alert`, the name you gave and the entry's own,
-   with the machine that holds it.
-4. In a terminal, `tools/cluster.sh readings` sends it this Mac's load once a
-   second, and `tools/cluster.sh fx cat /proc/load-alert` reads what it wrote.
+2. Programs lists it as `load-alert`, the name you gave and the entry's own.
+3. In a terminal, `tools/cluster.sh readings` sends it this computer's load once
+   a second, and `tools/cluster.sh fx cat /proc/load-alert` reads what it wrote.
    Mission control doesn't show what goes in:
    `tools/cluster.sh fx cat /stream/wl.load-alert.in` does.
-5. Stop the machine that holds it, such as `tools/cluster.sh stop core-3`.
-   Within seconds Programs shows another holder and a higher epoch, and the
-   program goes on from the log. `tools/cluster.sh start core-3` brings the
-   machine back.
 
 ## What `up` does
 
@@ -100,6 +122,7 @@ nothing is put on a machine's disk but what those tools write there:
 5. The modules of the [workload library](../workload-library.md) go into the
    cluster, so that mission control can start its entries.
 6. Admission is a program too, and `up` waits until a core machine runs it.
+7. The order fraud check starts, and the sample shop sends it sixty orders.
 
 An `up` after a `down` boots the same machines again, with their disks as they
 were. One that was cut off half way is made again from the start.

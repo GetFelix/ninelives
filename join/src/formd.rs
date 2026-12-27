@@ -4,9 +4,12 @@
 //!
 //! `nl-form --data PATH`, a `once` service on the core role after the
 //! control plane, at a uid of its own, with `FELIX_AUTH_TENANT`,
-//! `FELIX_BOOTSTRAP_TOKEN` and `FELIX_RAFT_INITIAL_CLUSTER_STATE` from the
-//! join. It connects to `127.0.0.1:9095` only. Its output, one line per
-//! event, goes to stderr. It exits 0 once the tenant exists or there is
+//! `FELIX_BOOTSTRAP_TOKEN`, `FELIX_RAFT_INITIAL_CLUSTER_STATE` and
+//! `NINELIVES_BOOTSTRAP_LISTENER` from the join. It connects to
+//! `127.0.0.1:9095` only. Once the tenant exists it writes or removes
+//! `form/bootstrap-off`, the record that the control plane may start
+//! without its bootstrap listener. Its output, one line per event, goes to
+//! stderr. It exits 0 once the tenant exists or there is
 //! nothing to form, 75 to be started again, and 78 for bad arguments or
 //! anything a retry cannot change.
 #![deny(unsafe_code)]

@@ -9,7 +9,8 @@ publish = false
 
 # rustix: the store is files and directories under one state directory, the
 # attach socket is one SOCK_SEQPACKET listener, and every call goes through
-# rustix (0005). `unsafe` is in mod sys alone, for one ioctl it lacks. nl-vm-
+# rustix (0005). `unsafe` is in mod sys alone, for one ioctl and the
+# file lease it lacks, whose numbers are libc's. nl-vm-
 # images: the image cache reads an image's record and checks its SHA-256 with
 # the library's own definitions (vm-images.md).
 [dependencies]
@@ -20,6 +21,7 @@ nl-vm-images = { path = "../vm-images" }
 ring = { version = "0.17.14", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+libc = { version = "0.2", default-features = false }
 rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "net", "event"] }
 
 [lints]

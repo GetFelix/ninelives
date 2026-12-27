@@ -634,7 +634,7 @@ is left to M2, when the first cluster gets old enough to need it (see
 | Revoke node | 4 | Node id | done, also if it was revoked already; not found. Its current serials are refused from then on |
 | Refuse serial | 5 | Serial | done, also if it was refused already; not found if the issuer never signed it |
 | Store Raft token | 6 | Node id; the ciphertext | Retired with [Fetch](#fetch-the-raft-peer-token): refused, nothing written |
-| List | 7 | What: tokens, nodes, intermediates or allowed images; a cursor, optional | Up to 100 rows and the next cursor; refused if the cursor is not shaped like the table's keys |
+| List | 7 | What: tokens, nodes, intermediates, allowed images or the env every machine gets; a cursor, optional | Up to 100 rows and the next cursor; refused if the cursor is not shaped like the table's keys |
 | Alerts | 8 | A cursor, optional: the hash of the last alert's entry read | The alerts after it, up to 100, oldest first, and the next cursor; not found if no alert has that hash |
 | Export keys | 9 | None | Both assertion public keys, with their ids, and which is active |
 | Activate key | 10 | Key id | done, also if it is active already; refused if the key is not in `config` |
@@ -667,7 +667,8 @@ Decided, for the Admin wire:
   `done` answer carries it.
 - An operator list on the wire is 1 to 16 KiB, read by the issuer.
 - List's table is tag 3, 1 byte: `1` tokens by token id, `2` nodes by node
-  id, `3` intermediates (cluster, internal, Raft, storage, credentials). Tag 4, optional, is the
+  id, `3` intermediates (cluster, internal, Raft, storage, credentials), `4`
+  allowed images by the UKI's hash, `5` the env every machine gets by name. Tag 4, optional, is the
   cursor: the key of the last row read, 1 to 63 bytes. A page is
   AdminAnswer tag 4, the rows, each a record whose tag is the table's code
   and whose fields are records from tag 1; and tag 5, only when more rows
@@ -678,8 +679,21 @@ Decided, for the Admin wire:
   `notAfter` of its current certificates and whether it was revoked. An
   intermediate row is its CA, its certificate's SHA-256 and its `notAfter`.
   Times are milliseconds.
-- A page holds one table's rows. The largest row, a token's with the
-  longest node id, is 113 bytes, so a page of 100 is about 11 KiB.
+- The env table's rows are of kind 8, since kind 5 is a key's: a name and a
+  value, the config's `env` as provisioning set it, the values every
+  machine gets ([provisioning](#provisioning-an-issuer)), each checked
+  both ways as the join checks a `join/env` line. It lists no value the
+  issuer adds per machine (`FELIX_BROKERS`, the node id, the Raft values)
+  and no line the join writes itself. Every machine already holds these
+  values and the admin port is an operator's, so the values are shown, not
+  only the names. The config holds at most 24, so the table is one page.
+  The operator tool's `fx issuer list env` prints them and then the
+  cluster's choice for the bootstrap listener after formation,
+  `NINELIVES_BOOTSTRAP_LISTENER`, `on` where the config has none
+  ([formation](formation.md#the-bootstrap-listener-after-formation)).
+- A page holds one table's rows. The largest row of the paged tables, a
+  token's with the longest node id, is 113 bytes, so a page of 100 is about
+  11 KiB. An env row is at most about 1.1 KiB, and 24 of them about 27 KiB.
 - A cursor need not name a row that exists: the page starts after it in
   the table's order, so a row removed between pages loses nothing after it.
 - List reads the registry and writes nothing, and each one is still logged
@@ -947,7 +961,8 @@ Decided, for provisioning:
   Raft roots' SHA-256 fingerprints; 8 the 16-byte one-time code; 9 the
   storage brokers' Felix client port; 10 development, `0` or `1`; 11,
   repeated, `NAME=value` for the env every machine gets, by the join
-  policy's rules; 12, repeated one to four times, the addresses machines
+  policy's rules (among them `NINELIVES_BOOTSTRAP_LISTENER`, `on` or `off`
+  and nothing else: [formation](formation.md#the-bootstrap-listener-after-formation)); 12, repeated one to four times, the addresses machines
   reach the issuer at, written and checked as a join config's; 13 the
   storage root's SHA-256 fingerprint ([0029](../decisions/0029-storage-peer-certificates.md));
   14 the People root's (2026-12-25: [The People root](#the-people-root)); 15 the

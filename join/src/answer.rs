@@ -5,8 +5,9 @@
 //! - The issuer's time is within a minute of the local clock.
 //! - The node id, role and env values are well formed, the role is one the
 //!   image knows and needs exactly the kinds that were proven, every env
-//!   name is one the image's `join_env` lists, and `FELIXD_NODE_ID` is the
-//!   node id, as `FELIX_NODE_ID` is where the role runs a broker.
+//!   name is one the image's `join_env` lists, `FELIXD_NODE_ID` is the
+//!   node id, as `FELIX_NODE_ID` is where the role runs a broker, and
+//!   `NINELIVES_BOOTSTRAP_LISTENER`, where it comes, is `on` or `off`.
 //! - On a core machine, the Raft values (formation.md) come all
 //!   together or not at all: a member number, a peer list in number order
 //!   that names it, `new` or `existing`, and the cluster id they name. A
@@ -82,6 +83,30 @@ pub const JOIN_OWN_ENV: [&str; 5] = [
     INCARNATION_ENV,
     BOOTSTRAP_TOKEN_ENV,
 ];
+
+/// Whether a core machine's control plane keeps its bootstrap listener
+/// once the cluster is formed (formation.md, "The bootstrap listener after
+/// formation"): [`BOOTSTRAP_LISTENER_ON`], the default, or
+/// [`BOOTSTRAP_LISTENER_OFF`]. It comes from the cluster's `config` env,
+/// chosen at provisioning, like any value every machine gets. Where the
+/// answer has none, from a config without one or an issuer older than the
+/// choice, the join writes `on` itself, where the image lists the name
+/// ([`crate::exchange::issuer_lines`]): `nl-form` lists it in its
+/// `join_env`, and the init refuses a join env without a value a service
+/// lists.
+pub const BOOTSTRAP_LISTENER_ENV: &str = "NINELIVES_BOOTSTRAP_LISTENER";
+/// The listener stays on after formation, on loopback.
+pub const BOOTSTRAP_LISTENER_ON: &str = "on";
+/// `nl-form` records that it may go once the cluster is formed, and the
+/// control plane starts without it from its next start on a later boot.
+pub const BOOTSTRAP_LISTENER_OFF: &str = "off";
+
+/// Whether `value` is one [`BOOTSTRAP_LISTENER_ENV`] takes: exactly `on`
+/// or `off`.
+#[must_use]
+pub fn valid_bootstrap_listener(value: &str) -> bool {
+    value == BOOTSTRAP_LISTENER_ON || value == BOOTSTRAP_LISTENER_OFF
+}
 
 /// The storage brokers' seed list.
 pub const BROKERS_ENV: &str = "FELIX_BROKERS";
@@ -495,6 +520,9 @@ fn check_values(issued: &Issued, expected: &Expected<'_>) -> Result<Option<Membe
         }
         if name == NODE_ID_ENV {
             node_id = Some(value);
+        }
+        if name == BOOTSTRAP_LISTENER_ENV && !valid_bootstrap_listener(value) {
+            return Err(());
         }
         // The broker's node id, where there is a broker.
         if name == BROKER_NODE_ID_ENV

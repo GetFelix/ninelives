@@ -75,7 +75,7 @@ WORKER_MIB = 4096
 # memory, so that all five machines fit a CI runner.
 PAIR_DISK_GIB, PAIR_WORKER_MIB = 16, 3072
 MODULES = ("admission.wasm", "vm-placement.wasm", "ipam.wasm", "images.wasm", "tunnel.wasm", "volume-copies.wasm",
-           "vm-ha.wasm")
+           "vm-ha.wasm", "vm-backup.wasm")
 GRANTS = ("network.create", "network.vlan", "network.attach", "volume.create", "volume.attach",
           "vm.create", "vm.start", "vm.stop")
 # The VLAN: the host is its gateway, and the VM has the first of the pool.
@@ -161,7 +161,7 @@ def relay(port: int, host: int) -> None:
 
 class Run(ft.Run):
     def __init__(self, args: argparse.Namespace):
-        args.founders, args.storage = 1, 1
+        args.founders, args.storage, args.leaf_lifetime_s, args.bootstrap_listener = 1, 1, 0, "on"
         args.admission = args.programs / MODULES[0]
         super().__init__(args)
         self.cluster = list(self.ms)

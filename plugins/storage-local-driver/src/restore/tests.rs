@@ -18,7 +18,7 @@ struct Fake {
 }
 
 impl Steps for Arc<Fake> {
-    async fn call(&self, args: Vec<String>, fds: Vec<OwnedFd>) -> Result<Outcome> {
+    async fn call(&self, _: Of, args: Vec<String>, fds: Vec<OwnedFd>) -> Result<Outcome> {
         self.calls.lock().unwrap().push(args);
         if let Some(why) = *self.fail.lock().unwrap() {
             // A restore that stops part way has written some of it.

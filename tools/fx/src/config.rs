@@ -33,8 +33,13 @@ pub(crate) enum Command {
         conn: Box<Conn>,
     },
     WhatIf {
-        /// A component file's path or a module's sha256, as given.
-        module: String,
+        /// A component file's path or a module's sha256, as given. The
+        /// workload's own when left out.
+        module: Option<String>,
+        /// The settings that change, the others as the workload has them.
+        set: GuestSettings,
+        /// Tell only of the output of this name.
+        output: Option<String>,
         /// The workload's path, `/proc/<id>`.
         path: String,
         /// The first input compared, an offset or RFC 3339 time, as given.
@@ -127,6 +132,8 @@ pub(crate) enum Command {
     /// `fx undo --dry-run`: what putting a VM, a network or a volume back
     /// would do. It reads only.
     Undo(Box<crate::undo::Given>),
+    /// `fx app ...`: an app started, updated, stopped or described.
+    App(Box<crate::app::Given>),
     Run {
         /// The component file's path, as given.
         module: String,
@@ -169,9 +176,9 @@ usage: fx why <path>@<offset> [--json] [settings]
              [--max-inputs <n>] [--json] [settings]
        fx at <offset|time> /vm/<name>[/spec]|/vol/<name>[/spec]|/node/<id>[/log]
              [--json] [settings]
-       fx what-if <module> /proc/<id> [--from <offset|time>]
-             [--to <offset|time>] [--calls] [--max-inputs <n>] [--json]
-             [settings]
+       fx what-if [<module>] /proc/<id> [--set <name>=<value>]...
+             [--from <offset|time>] [--to <offset|time>] [--output <name>]
+             [--calls] [--max-inputs <n>] [--json] [settings]
        fx run <module> --in <path>... --as /proc/<id> [--set <name>=<value>]...
              [--wait-secs <n>] [--json] [settings]
        fx stop /proc/<id> [--wait-secs <n>] [--json] [settings]
@@ -181,6 +188,16 @@ usage: fx why <path>@<offset> [--json] [settings]
              [--in <name>=<stream>]... [--entry <file>|--built-in]
              [--module <file>] [--copies <n>] [--wait-secs <n>] [--json]
              [settings]
+       fx app start <app> <publisher>/<name> [--set [<program>.]<id>=<value>]...
+             [--in [<program>.]<name>=<stream>]... [--entry <file>|--built-in]
+             [--copies <n>] [--wait-secs <n>] [--json] [settings]
+       fx app update <app> <version> [--set [<program>.]<id>=<value>]...
+             [--in [<program>.]<name>=<stream>]... [--entry <file>|--built-in]
+             [--wait-secs <n>] [--follow-secs <n>] [--json] [settings]
+       fx app update <app> -f <body.json> [--wait-secs <n>] [--follow-secs <n>]
+             [--json] [settings]
+       fx app stop <app> [--wait-secs <n>] [--json] [settings]
+       fx app describe <app> [--json] [settings]
        fx storage add <name> --nfs <address>:<path> [--user <n>] [--group <n>]
              [--wait-secs <n>] [--json] [settings]
        fx storage add <name> --iscsi <address>[:<port>] --target <target>
@@ -265,7 +282,7 @@ usage: fx why <path>@<offset> [--json] [settings]
              [settings]
        fx credential rm <name> [--wait-secs <n>] [--json] [settings]
        fx credential recovery-key [--yes] control plane settings
-       fx issuer list tokens|nodes|intermediates|images [--json] [issuer settings]
+       fx issuer list tokens|nodes|intermediates|images|env [--json] [issuer settings]
        fx issuer alerts [--after <hash>] [--json] [issuer settings]
        fx issuer keys [--jwks] [--json] [issuer settings]
        fx issuer revoke-node <id> [--yes] [issuer settings]
@@ -360,7 +377,10 @@ state. It runs at most 1000000 inputs unless --max-inputs says more.
 
 what-if runs <module>, a component file or the sha256 of a module in the
 modules cache, over a workload's recorded inputs and lists every decision
-(output, rejection or effect request) it makes otherwise. Effects are
+(output, rejection or effect request) it makes otherwise. --set gives it
+another value for a setting, over every input, and with it <module> may be left
+out: the workload's own module then runs. --output tells only of the outputs of
+that name. Effects are
 record-only: a recorded response reaches the module only when it asked the
 same request, and nothing is ever performed. It compares from --from (the
 first input by default) to --to or the last input with a recorded decision,
@@ -404,6 +424,27 @@ that the cluster has the module and that the name is free, and says
 everything that is missing at once. --entry reads the entry from a file, and
 --module uploads the module from one if its sha256 is the entry's. --copies
 is how many machines keep the app's streams (3).
+
+app starts, updates, stops and describes apps: one library entry's programs
+under one name (docs/components/apps.md). start sends ninelives:app/start@1
+to sys.intake in system with every program of the entry, which admission
+accepts whole or refuses whole; with several programs, --set and --in name
+the program, as <program>.<id>. It checks first that the cluster has each
+program's module and that admission and a machine are new enough. update
+sends ninelives:app/update@1 for another version of the app's entry, with
+the settings, streams and copies the app has now (a setting the version
+doesn't have is left out, and said), or the body whole with -f; once
+granted, it reads how far the program apps is, on its view
+apps/update/<app>, every second for up to 20 minutes (or --follow-secs, 0
+for not at all), and prints each state and every program not healthy yet.
+It exits 0 when the update is done, and 1 when it went back, ended halfway,
+the app was stopped, or nothing ended it in time. An update that changes a
+program that runs is refused as not_supported for now. stop sends
+ninelives:app/stop@1: the programs stop, and streams and volumes stay. There
+is no app delete: each stream or volume is deleted by its own request.
+describe prints the app's entry, version, programs and latest update. All
+of it is read and sent in system, and waits up to 60 seconds (or
+--wait-secs) for admission's decision; a refusal prints its word and exits 1.
 
 volume and network make volumes and networks by name and give them to VMs
 (docs/components/volumes-and-networks.md), and vm makes, starts, stops,
@@ -523,11 +564,11 @@ storage.remove, storage.use, credential.use, network.create,
 network.change, network.delete, network.attach, network.lan, network.vlan,
 image.read, image.upload, image.delete, node.reboot, node.poweroff, node.forget,
 node.view, machine.labels, credential.set, credential.delete, credential.cluster,
-library.offer, app.start, app.stop, app.update,
+library.offer, app.start, app.stop, app.update, app.copy,
 alert.set, alert.delete or workload.run,
 on the names <name-pattern> matches: web-1 is that one, web-.* each that
 begins web-, and .* every one ('.' is any one character). An image is
-<namespace>_<name>, such as default_web-.*, and a program <namespace>.<id>.
+<namespace>_<name>, such as default_web-.*, and a program <namespace>_<id>.
 It is one Felix rule, publish on
 system.sys/ask.<grant>=<name-pattern>, which admission reads; an identity
 provider's group is refused, since admission counts no grant a group holds.
@@ -664,6 +705,7 @@ pub(crate) fn parse(
         Some("image") => return crate::image::parse(args.as_slice(), env),
         Some("quota") => return crate::quota::parse(args.as_slice(), env),
         Some("storage") => return crate::storage::parse(args.as_slice(), env),
+        Some("app") => return crate::app::parse(args.as_slice(), env),
         Some(of @ ("volume" | "network")) => return crate::typed::parse(of, args.as_slice(), env),
         Some("backup") => return crate::backup::parse(args.as_slice(), env),
         Some("machine") => return crate::machine::parse(args.as_slice(), env),
@@ -698,6 +740,7 @@ pub(crate) fn parse(
     let mut from_start = false;
     let mut calls = false;
     let mut max_inputs = None;
+    let mut output = None;
     let mut from = None;
     let mut to = None;
     let mut inputs: Vec<String> = Vec::new();
@@ -724,7 +767,12 @@ pub(crate) fn parse(
         } else if command == "run" && arg == "--in" {
             let value = args.next().ok_or("--in needs a path")?;
             inputs.push(value.clone());
-        } else if command == "run" && arg == "--set" {
+        } else if command == "what-if" && arg == "--output" {
+            let value = args.next().ok_or("--output needs an output's name")?;
+            if output.replace(value.clone()).is_some() {
+                return Err("--output given twice".to_owned());
+            }
+        } else if (command == "run" || command == "what-if") && arg == "--set" {
             let text = args.next().ok_or("--set needs <name>=<value>")?;
             let (name, value) =
                 guest_settings::parse(text).map_err(|why| format!("--set: {why}"))?;
@@ -817,7 +865,10 @@ pub(crate) fn parse(
         ("at", [position, path]) if crate::computed::asked(path).is_some() => {
             Shape::At(position.clone(), path.clone())
         }
-        ("what-if", [module, path]) => Shape::WhatIf(module.clone(), path.clone()),
+        ("what-if", [module, path]) => Shape::WhatIf(Some(module.clone()), path.clone()),
+        ("what-if", [path]) if path.starts_with("/proc/") && !set.is_empty() => {
+            Shape::WhatIf(None, path.clone())
+        }
         ("run", [module]) => match run_as.take() {
             Some(path) if !inputs.is_empty() => Shape::Run(module.clone(), path),
             Some(_) => {
@@ -836,7 +887,9 @@ pub(crate) fn parse(
         ("stop", _) => return Err("give one workload, such as fx stop /proc/stats".to_owned()),
         ("what-if", _) => {
             return Err(
-                "give fx what-if <module> /proc/<id>, such as fx what-if policy.wasm /proc/scheduler"
+                "give fx what-if <module> /proc/<id>, such as fx what-if policy.wasm \
+                 /proc/scheduler, or a changed setting, such as fx what-if /proc/boiler-alert \
+                 --set above=90"
                     .to_owned(),
             );
         }
@@ -875,6 +928,8 @@ pub(crate) fn parse(
         },
         Shape::WhatIf(module, path) => Command::WhatIf {
             module,
+            set: GuestSettings::try_from(set).map_err(|why| format!("--set: {why}"))?,
+            output,
             path,
             from,
             to,
@@ -1032,6 +1087,7 @@ fn parse_issuer(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result
         ["list", "nodes"] => Ask::List(Table::Nodes),
         ["list", "intermediates"] => Ask::List(Table::Intermediates),
         ["list", "images"] => Ask::List(Table::Images),
+        ["list", "env"] => Ask::List(Table::Env),
         ["alerts"] => Ask::Alerts { after },
         ["keys"] => Ask::Keys { jwks },
         ["revoke-node", node] => Ask::RevokeNode(node_id(node)?),
@@ -1069,7 +1125,8 @@ fn parse_issuer(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result
         ["remove-operator", name] => Ask::RemoveOperator(operator_name(name)?),
         _ => {
             return Err(
-                "give fx issuer list tokens|nodes|intermediates|images, alerts, keys, revoke-node <id>, \
+                "give fx issuer list tokens|nodes|intermediates|images|env, alerts, keys, \
+                 revoke-node <id>, \
                  revoke-token <token>, approve <token> <fingerprint>, make-token <role> <node> \
                  --out <path>, form <node>... or remove-operator <name>"
                     .to_owned(),
@@ -1280,7 +1337,7 @@ enum Shape {
     /// A path and, for a bind, a target.
     Bind(String, Option<String>),
     At(String, String),
-    WhatIf(String, String),
+    WhatIf(Option<String>, String),
     Run(String, String),
     Stop(String),
 }
@@ -1391,6 +1448,11 @@ mod tests {
         assert_eq!(ask, Ask::List(Table::Nodes));
         assert!(json);
         assert_eq!(conn.addresses, ["10.0.0.9:7443", "issuer.example:7443"]);
+        let Command::Issuer { ask, .. } = parse(&issuer_args(&["list", "env"]), &none).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(ask, Ask::List(Table::Env));
         assert_eq!(conn.root, [0xab; 32]);
         let hash = "0f".repeat(32);
         let Command::Issuer { ask, .. } =
@@ -2032,8 +2094,8 @@ mod tests {
             panic!()
         };
         assert_eq!(
-            (module.as_str(), path.as_str()),
-            ("policy.wasm", "/proc/scheduler")
+            (module.as_deref(), path.as_str()),
+            (Some("policy.wasm"), "/proc/scheduler")
         );
         assert_eq!((from, to), (None, None));
         assert_eq!(max_inputs, MAX_INPUTS);
@@ -2067,6 +2129,10 @@ mod tests {
         assert!(json && calls);
         for bad in [
             &["policy.wasm"][..],
+            &["/proc/scheduler"],
+            &["policy.wasm", "--set", "above=90"],
+            &["/proc/a", "--set", "above"],
+            &["/proc/a", "--set", "above=1", "--set", "above=2"],
             &["policy.wasm", "/proc/scheduler", "more"],
             &["policy.wasm", "/proc/scheduler", "--from"],
             &[
@@ -2082,6 +2148,17 @@ mod tests {
         ] {
             assert!(what_if(bad).is_err(), "{bad:?}");
         }
+        let Command::WhatIf {
+            module,
+            set,
+            output,
+            ..
+        } = what_if(&["/proc/a", "--set", "above=90", "--output", "alert"]).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!((module, output.as_deref()), (None, Some("alert")));
+        assert_eq!(set.iter().next(), Some(("above", "90")));
         // --from and --to are what-if's alone.
         let mut a = full();
         a.extend(args(&["--from", "1"]));

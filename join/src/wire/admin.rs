@@ -542,14 +542,19 @@ pub enum Table {
     /// `4`: the images allowed for attested joins, by the UKI's hash. Its
     /// rows are of kind 7, since kind 4 is an alert's.
     Images,
+    /// `5`: the env values the issuer's config gives every machine, by
+    /// name. Its rows are of kind 8, since kind 5 is a key's. At most
+    /// [`super::MAX_ENV`] values, so one page.
+    Env,
 }
 
 impl Table {
-    const ALL: [Table; 4] = [
+    const ALL: [Table; 5] = [
         Table::Tokens,
         Table::Nodes,
         Table::Intermediates,
         Table::Images,
+        Table::Env,
     ];
 
     fn code(self) -> u8 {
@@ -558,6 +563,7 @@ impl Table {
             Table::Nodes => 2,
             Table::Intermediates => 3,
             Table::Images => 4,
+            Table::Env => 5,
         }
     }
 
@@ -733,15 +739,24 @@ pub enum Row {
         /// Its name.
         name: String,
     },
+    /// One of the env values every machine gets, for List's env table:
+    /// its name and its value.
+    Env {
+        /// The name, the table's key.
+        name: String,
+        /// The value.
+        value: String,
+    },
 }
 
-/// A page's row kinds, which are their record tags in tag 4: the three List
-/// tables' codes, 4 for an alert, 5 for a key and 6 for a next intermediate
-/// key.
+/// A page's row kinds, which are their record tags in tag 4: the first
+/// three List tables' codes, 4 for an alert, 5 for a key, 6 for a next
+/// intermediate key, 7 for an image and 8 for an env value.
 const ROW_ALERT: u16 = 4;
 const ROW_KEY: u16 = 5;
 const ROW_NEXT_KEY: u16 = 6;
 const ROW_IMAGE: u16 = 7;
+const ROW_ENV: u16 = 8;
 
 impl Row {
     fn kind(&self) -> u16 {
@@ -753,6 +768,7 @@ impl Row {
             Row::Key { .. } => ROW_KEY,
             Row::NextKey { .. } => ROW_NEXT_KEY,
             Row::Image { .. } => ROW_IMAGE,
+            Row::Env { .. } => ROW_ENV,
         }
     }
 
@@ -767,6 +783,7 @@ impl Row {
             Row::Key { key, .. } => key.to_vec(),
             Row::NextKey { ca, .. } => vec![ca.code()],
             Row::Image { uki, .. } => uki.to_vec(),
+            Row::Env { name, .. } => name.as_bytes().to_vec(),
         }
     }
 
@@ -859,6 +876,13 @@ impl Row {
                     records::push(&mut out, 4, kernel)?;
                 }
             }
+            Row::Env { name, value } => {
+                if !super::valid_env_name(name) || !super::valid_env_value(value) {
+                    return Err(MessageError::Unencodable);
+                }
+                records::push(&mut out, 1, name.as_bytes())?;
+                records::push(&mut out, 2, value.as_bytes())?;
+            }
         }
         Ok(out)
     }
@@ -886,12 +910,13 @@ impl Row {
         let time = |bytes: &[u8]| -> Result<u64, MessageError> {
             Ok(u64::from_be_bytes(bytes.try_into().map_err(bad)?))
         };
-        // Kinds 1 to 3 are their tables' codes; the images table's rows
-        // are kind 7, and kind 4 is an alert's.
+        // Kinds 1 to 3 are their tables' codes; the images and env
+        // tables' rows are kinds 7 and 8, and kinds 4 and 5 are an
+        // alert's and a key's.
         let table = u8::try_from(kind)
             .ok()
             .and_then(Table::from_code)
-            .filter(|t| *t != Table::Images);
+            .filter(|t| ![Table::Images, Table::Env].contains(t));
         Ok(match (table, fields.as_slice()) {
             (None, [entry, code, subject, at]) if kind == ROW_ALERT => {
                 let [code] = (*code).try_into().map_err(bad)?;
@@ -933,6 +958,16 @@ impl Row {
                     pcr11: (*pcr11).try_into().map_err(bad)?,
                     name: String::from_utf8(name.to_vec()).map_err(|_| MessageError::BadRow)?,
                 }
+            }
+            (None, [name, value]) if kind == ROW_ENV => {
+                let text = |bytes: &[u8]| {
+                    String::from_utf8(bytes.to_vec()).map_err(|_| MessageError::BadRow)
+                };
+                let (name, value) = (text(name)?, text(value)?);
+                if !super::valid_env_name(&name) || !super::valid_env_value(&value) {
+                    return Err(MessageError::BadRow);
+                }
+                Row::Env { name, value }
             }
             (None, [ca, spki]) if kind == ROW_NEXT_KEY => {
                 let [code] = (*ca).try_into().map_err(bad)?;
@@ -1324,8 +1359,17 @@ fn encode_page(body: &mut Vec<u8>, page: &Page) -> Result<(), MessageError> {
 fn decode_page(rows: &[u8], next: Option<&[u8]>) -> Result<Page, MessageError> {
     let records = records::split(
         rows,
-        ROW_IMAGE,
-        &[1, 2, 3, ROW_ALERT, ROW_KEY, ROW_NEXT_KEY, ROW_IMAGE],
+        ROW_ENV,
+        &[
+            1,
+            2,
+            3,
+            ROW_ALERT,
+            ROW_KEY,
+            ROW_NEXT_KEY,
+            ROW_IMAGE,
+            ROW_ENV,
+        ],
     )
     .map_err(|_| MessageError::BadRow)?;
     if records.len() > MAX_LIST_ROWS {

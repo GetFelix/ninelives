@@ -633,6 +633,8 @@ main { display: block; }
 .post-body a { text-decoration-color: color-mix(in srgb, var(--amber-text) 45%, transparent); }
 .post-body a:hover { text-decoration-color: currentColor; }
 .post-body figure, .page-body figure { margin: 1.8em 0; }
+/* A page's commands and sentences wrap; its tables of text, which have no language, scroll. */
+.page-body pre[data-lang] code { white-space: pre-wrap; overflow-wrap: anywhere; }
 .page-body figure img { display: block; width: 100%; aspect-ratio: 1440 / 822; border-radius: 12px; border: 1px solid var(--line-hi); }
 .post-body figcaption, .page-body figcaption { margin-top: 12px; color: var(--muted); font-size: 0.92rem; line-height: 1.55; }
 .post-body svg { display: block; height: auto; margin: 1.8em auto; }

@@ -20,7 +20,7 @@
 <meta name="twitter:card" content="summary_large_image">
 <link rel="preload" href="/fonts/fraunces-400-800.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/fonts/hanken-grotesk-400-700.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="https://ninelives.getfelix.dev/css/site.css?h=f4c1fa0aa5ac">
+<link rel="stylesheet" href="https://ninelives.getfelix.dev/css/site.css?h=d605e2f2ba33">
 <link rel="stylesheet" href="https://ninelives.getfelix.dev/css/peek.css?h=66d077f54783">
 <script>
 (function () {
@@ -121,7 +121,7 @@ Next: `tools/cluster.sh app` opens mission control on it.
 <pre><code data-lang="sh">tools/cluster.sh shop --order 1450
 </code></pre>
 <p>It is held, and the program says why:</p>
-<pre><code>A-413037208  held      $1450.00   2 espresso machines, Theo
+<pre><code data-lang="text">A-413037208  held      $1450.00   2 espresso machines, Theo
              This card has no approved order yet, and $1,450.00 is over $500.00, the most for a first one.
 </code></pre>
 <h2 id="5-turn-off-the-machine-it-runs-on">5. Turn off the machine it runs on</h2>
@@ -143,7 +143,7 @@ tools/cluster.sh stop core-2
 <pre><code data-lang="sh">tools/cluster.sh fx what-if /proc/order-check \
   --set first-order-over=50 --output decision
 </code></pre>
-<pre><code>inputs 0 below 58: 55 inputs, 42 with a changed decision; 42 changed
+<pre><code data-lang="text">inputs 0 below 58: 55 inputs, 42 with a changed decision; 42 changed
   decision: 42 changed
 input 2 output 0, decision A-412982306: changed
   decision: approved -&gt; held

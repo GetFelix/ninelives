@@ -62,7 +62,7 @@ tools/cluster.sh shop --order 1450
 
 It is held, and the program says why:
 
-```
+```text
 A-413037208  held      $1450.00   2 espresso machines, Theo
              This card has no approved order yet, and $1,450.00 is over $500.00, the most for a first one.
 ```
@@ -97,7 +97,7 @@ tools/cluster.sh fx what-if /proc/order-check \
   --set first-order-over=50 --output decision
 ```
 
-```
+```text
 inputs 0 below 58: 55 inputs, 42 with a changed decision; 42 changed
   decision: 42 changed
 input 2 output 0, decision A-412982306: changed

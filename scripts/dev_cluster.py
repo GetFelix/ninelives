@@ -248,6 +248,11 @@ def fingerprint(recs: list[dict]) -> str | None:
     return shown[-1] if shown and re.fullmatch(r"[0-9a-f]{32}", shown[-1]) else None
 
 
+def listed(text: str) -> dict[str, str]:
+    """The directories that `fx ls` shows, each with what it says of it."""
+    return dict(re.findall(r"^(\S+)/  (.+)$", text, re.M))
+
+
 # --- the kit ------------------------------------------------------------------------
 
 def sha256(path: pathlib.Path) -> str:
@@ -768,12 +773,7 @@ class Cluster:
     def nodes(self) -> dict[str, str]:
         """What felixd says of each machine, by `fx ls /node`."""
         self.token("broker")
-        out = {}
-        for line in self.fx("ls", "/node", timeout=30).splitlines():
-            name, _, rest = line.strip().partition(" ")
-            if name:
-                out[name] = rest.strip()
-        return out
+        return listed(self.fx("ls", "/node", timeout=30))
 
     def nodes_up(self, ms: list[Machine]) -> None:
         want, last = {m.name for m in ms if m.role in ("worker", "storage")}, [""]

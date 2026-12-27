@@ -100,6 +100,15 @@ class Consoles(unittest.TestCase):
         self.assertTrue(dc.is_running(log, "felixd"))
 
 
+class Listings(unittest.TestCase):
+    def test_the_machines_that_fx_lists(self):
+        # As tools/fx/src/computed/tests.rs has it.
+        text = ("/node: computed from the nodes cache\n\nnode-a/  felixd 0.2.0-preview.4, holds 1 of 8, 1 lease\n"
+                "node-b/  felixd 0.2.0-preview.4, holds 1 of 8, 0 leases, draining\n")
+        self.assertEqual(dc.listed(text), {"node-a": "felixd 0.2.0-preview.4, holds 1 of 8, 1 lease",
+                                           "node-b": "felixd 0.2.0-preview.4, holds 1 of 8, 0 leases, draining"})
+
+
 class Machines(unittest.TestCase):
     def test_every_machine_has_its_own_address_and_mac(self):
         ms = dc.machines(8)

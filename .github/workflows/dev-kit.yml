@@ -11,21 +11,8 @@ name: Development kit
 #
 # FOR DEVELOPMENT ONLY: the ceremony in a kit makes throwaway root keys.
 on:
-  schedule:
-    - cron: "17 9 * * *"
-  workflow_dispatch:
-  workflow_call:
-    inputs:
-      commit:
-        description: The commit to build the tools from
-        type: string
-        required: true
-      run:
-        description: The run of ci.yml that built that commit's images
-        type: string
-        required: true
-  pull_request:
-    paths: [scripts/dev_kit.sh, .github/workflows/dev-kit.yml]
+  push:
+    branches: [probe/mac-kit]
 
 concurrency:
   # A called workflow has its caller's name and ref here, and a group of its own.
@@ -60,7 +47,7 @@ jobs:
             gh run list --workflow "$1" --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId'
           }
           if [ -n "$RUN" ]; then images=$RUN app=$GITHUB_RUN_ID
-          else images=$(newest ci.yml) app=$(newest mission-control-packages.yml); fi
+          else images=52153006455 app=52008029230; fi
           echo "images from run $images, mission control from run $app" | tee -a "$GITHUB_STEP_SUMMARY"
           gh run download "$images" --name image-qemu-aarch64 --dir image
           gh run download "$images" --name image-issuer-qemu-aarch64 --dir issuer
@@ -86,45 +73,3 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-  linux-x86_64:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    permissions:
-      contents: read
-      # Reads the artifacts of other runs in this repository.
-      actions: read
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-      KIT: ninelives-dev-kit-linux-x86_64
-      RUN: ${{ inputs.run }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: ${{ inputs.commit }}
-          persist-credentials: false
-      - name: The machine images
-        run: |
-          mkdir "$RUNNER_TEMP/in" && cd "$RUNNER_TEMP/in"
-          images=$RUN
-          if [ -z "$images" ]; then
-            images=$(gh run list --workflow ci.yml --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId')
-          fi
-          echo "images from run $images" | tee -a "$GITHUB_STEP_SUMMARY"
-          gh run download "$images" --name image-qemu-x86_64 --dir image
-          gh run download "$images" --name image-issuer-qemu-x86_64 --dir issuer
-      - name: The kit
-        run: |
-          in=$RUNNER_TEMP/in
-          scripts/dev_kit.sh --image "$(ls "$in"/image/*-production-x86_64.raw)" \
-            --issuer "$(ls "$in"/issuer/*-issuer-x86_64.raw)" --out "$RUNNER_TEMP/kit"
-          mkdir "$RUNNER_TEMP/out"
-          tar -czf "$RUNNER_TEMP/out/$KIT.tar.gz" -C "$RUNNER_TEMP/kit" .
-          ls -l "$RUNNER_TEMP/out"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: ninelives-dev-kit-linux-x86_64
-          path: ${{ runner.temp }}/out/
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 90

@@ -1,0 +1,236 @@
+//! Disks encrypted from the first boot ([0037]): the volumes partition is
+//! put under dm-crypt (AES-XTS), over dm-integrity with keyed checksums
+//! (HMAC-SHA256) in bitmap mode, whose checksums live on the partition the
+//! build left for them, `ninelives-volumes-sums` (0033). PID 1 sets it up
+//! before it drops its rights, through the device-mapper control device;
+//! the file system is then written into, and mounted from, the opened device.
+//!
+//! What is decided here, so that it is tested on bytes: whether an image asks
+//! for it, what the sums partition holds, the key file, and the two targets'
+//! tables. `volumes` runs it, and `sys` makes the device-mapper calls.
+//!
+//! Until verified boot (S13) seals it to the TPM, the key is a file beside
+//! the data, on `$DATA` ([`KEY_FILE`]): a disk taken away still shows
+//! everything, and what this gives now is that nothing is written again when
+//! the key moves, and that a machine is wiped by deleting one file.
+//!
+//! [0037]: ../../docs/decisions/0037-encryption-at-rest.md
+
+/// The image asks for it: a file in the root, which the build writes for a
+/// profile with `encrypt = true` (image_stage.py). Off by default until a
+/// real disk is measured (0037, "Consequences").
+pub(crate) const SWITCH: &str = "/usr/lib/ninelives/volumes/encrypt";
+/// The checksums' partition's GPT name, on the root's disk.
+pub(crate) const SUMS: &str = "ninelives-volumes-sums";
+/// The machine's keys, in the init's own directory on `$DATA`, 0400.
+pub(crate) const KEY_FILE: &str = "init/disk-keys";
+/// The device-mapper names: the checksums under, the encryption over them.
+pub(crate) const INTEGRITY_NAME: &str = "nl-volumes-sums";
+pub(crate) const CRYPT_NAME: &str = "nl-volumes";
+
+/// AES-256-XTS takes two keys of 32 bytes.
+pub(crate) const XTS_KEY: usize = 64;
+/// HMAC-SHA256's key.
+pub(crate) const HMAC_KEY: usize = 32;
+/// One partition's keys.
+pub(crate) const PART_KEY: usize = XTS_KEY + HMAC_KEY;
+/// The key file's first bytes, then one partition's keys: the volumes
+/// partition's. The data partition's follow when it is sealed too.
+pub(crate) const KEY_MAGIC: &[u8; 8] = b"NLKEYS1\n";
+pub(crate) const KEY_FILE_LEN: usize = KEY_MAGIC.len() + PART_KEY;
+
+/// An HMAC-SHA256 checksum's size, per block.
+pub(crate) const TAG: u32 = 32;
+/// The block the checksums and the encryption work in, as XFS's sectors.
+pub(crate) const BLOCK_SECTORS: u64 = 8;
+/// dm-integrity's superblock's first bytes, on the sums partition.
+pub(crate) const INTEGRITY_MAGIC: &[u8; 8] = b"integrt\0";
+/// The length of the first table, which only formats the sums partition;
+/// the second has the length the superblock says.
+pub(crate) const FORMAT_SECTORS: u64 = 8;
+
+/// The machine's keys for the volumes partition.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Keys {
+    pub(crate) xts: [u8; XTS_KEY],
+    pub(crate) hmac: [u8; HMAC_KEY],
+}
+
+impl std::fmt::Debug for Keys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Keys(..)")
+    }
+}
+
+/// The key file didn't read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BadKeys;
+
+impl Keys {
+    /// From [`PART_KEY`] random bytes.
+    pub(crate) fn from_random(bytes: &[u8; PART_KEY]) -> Keys {
+        let mut xts = [0u8; XTS_KEY];
+        let mut hmac = [0u8; HMAC_KEY];
+        xts.copy_from_slice(bytes.get(..XTS_KEY).unwrap_or(&[0; XTS_KEY]));
+        hmac.copy_from_slice(bytes.get(XTS_KEY..).unwrap_or(&[0; HMAC_KEY]));
+        Keys { xts, hmac }
+    }
+
+    /// The file's bytes.
+    pub(crate) fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(KEY_FILE_LEN);
+        out.extend_from_slice(KEY_MAGIC);
+        out.extend_from_slice(&self.xts);
+        out.extend_from_slice(&self.hmac);
+        out
+    }
+
+    /// Exactly [`KEY_FILE_LEN`] bytes with the magic; and neither key all
+    /// zeros, which no random source gives and a truncated write might.
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Keys, BadKeys> {
+        if bytes.len() != KEY_FILE_LEN || bytes.get(..KEY_MAGIC.len()) != Some(&KEY_MAGIC[..]) {
+            return Err(BadKeys);
+        }
+        let rest = bytes.get(KEY_MAGIC.len()..).ok_or(BadKeys)?;
+        let random = <&[u8; PART_KEY]>::try_from(rest).map_err(|_| BadKeys)?;
+        let keys = Keys::from_random(random);
+        if keys.xts.iter().all(|b| *b == 0) || keys.hmac.iter().all(|b| *b == 0) {
+            return Err(BadKeys);
+        }
+        Ok(keys)
+    }
+}
+
+/// What the sums partition's first sector is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Sums {
+    /// All zeros, as the build ships it: never formatted.
+    Empty,
+    /// dm-integrity's superblock: sealed before.
+    Sealed,
+    /// Anything else.
+    Other,
+}
+
+/// What the sums partition is, from its first sector.
+pub(crate) fn sums(first: &[u8]) -> Sums {
+    if first.iter().all(|b| *b == 0) {
+        Sums::Empty
+    } else if first.get(..INTEGRITY_MAGIC.len()) == Some(&INTEGRITY_MAGIC[..]) {
+        Sums::Sealed
+    } else {
+        Sums::Other
+    }
+}
+
+/// The sectors of 512 bytes the checksummed device offers, from its
+/// superblock (`provided_data_sectors`, at byte 16, little-endian), rounded
+/// down to whole blocks.
+pub(crate) fn provided(superblock: &[u8]) -> Option<u64> {
+    if superblock.get(..INTEGRITY_MAGIC.len()) != Some(&INTEGRITY_MAGIC[..]) {
+        return None;
+    }
+    let bytes = <[u8; 8]>::try_from(superblock.get(16..24)?).ok()?;
+    let sectors = u64::from_le_bytes(bytes);
+    let whole = sectors.checked_sub(sectors.checked_rem(BLOCK_SECTORS)?)?;
+    (whole > 0).then_some(whole)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
+    for b in bytes {
+        for nibble in [b >> 4, b & 15] {
+            out.push(char::from(*DIGITS.get(usize::from(nibble)).unwrap_or(&b'0')));
+        }
+    }
+    out
+}
+
+/// One device-mapper target: its type and its parameters, over `length`
+/// sectors from 0.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Target {
+    pub(crate) kind: &'static str,
+    pub(crate) length: u64,
+    pub(crate) params: String,
+}
+
+impl std::fmt::Debug for Target {
+    // The parameters hold keys: never printed.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Target({} over {} sectors)", self.kind, self.length)
+    }
+}
+
+/// The checksums' table: the volumes partition's data where it is, with its
+/// checksums on the sums partition (`meta_device`), keyed by `hmac`, in
+/// bitmap mode (B), with 4 KiB blocks. `recalculate` makes the checksums of
+/// what is already there in the background, once. No discards: a discarded
+/// block's checksum would be stale. Devices by `major:minor`.
+pub(crate) fn integrity(data: (u32, u32), meta: (u32, u32), length: u64, hmac: &[u8]) -> Target {
+    let params = format!(
+        "{}:{} 0 {TAG} B 4 meta_device:{}:{} block_size:4096 internal_hash:hmac(sha256):{} \
+         recalculate",
+        data.0,
+        data.1,
+        meta.0,
+        meta.1,
+        hex(hmac)
+    );
+    Target {
+        kind: "integrity",
+        length,
+        params,
+    }
+}
+
+/// The encryption's table over the checksummed device: AES-XTS with the
+/// sector number as tweak, and 4 KiB sectors.
+pub(crate) fn crypt(under: (u32, u32), length: u64, xts: &[u8]) -> Target {
+    let params = format!(
+        "aes-xts-plain64 {} 0 {}:{} 0 1 sector_size:4096",
+        hex(xts),
+        under.0,
+        under.1
+    );
+    Target {
+        kind: "crypt",
+        length,
+        params,
+    }
+}
+
+/// What PID 1 does about sealing, before the volumes partition's own rule
+/// (V1) is applied to what it finds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Plan {
+    /// The image doesn't ask for it, or the partition is plain from before:
+    /// the partition is used as it is.
+    Plain,
+    /// The first boot: a new key, the sums partition formatted, and the file
+    /// system written through the encryption.
+    Seal,
+    /// Sealed before: open it with the key on `$DATA`.
+    Open,
+    /// What is there can't be told apart from somebody else's disk: left
+    /// alone, and the machine is `degraded`.
+    NotOurs,
+}
+
+/// From the switch, what the sums partition holds, and whether the volumes
+/// partition shows the build's marker in plain text.
+pub(crate) fn plan(switch: bool, sums: Sums, marker: bool) -> Plan {
+    match (switch, sums, marker) {
+        // Formatted before: opened whatever the switch says now, since its
+        // data can only be read so.
+        (_, Sums::Sealed, _) => Plan::Open,
+        (true, Sums::Empty, true) => Plan::Seal,
+        // Made plain before the switch, or the switch is off.
+        (_, Sums::Empty, _) => Plan::Plain,
+        (_, Sums::Other, _) => Plan::NotOurs,
+    }
+}
+
+#[cfg(test)]
+mod tests;

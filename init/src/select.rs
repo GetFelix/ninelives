@@ -249,6 +249,7 @@ fn spec(config: &'static Config, s: &'static Service) -> Spec {
                 .services
                 .iter()
                 .any(|t| t.renews.as_deref() == Some(s.name.as_str())),
+        restart_fifo: s.restart_family(),
         first_boot: s.first_boot,
         // A `config_partition` service's block, under the header of the
         // partition it holds; `init check` holds its label to one with a

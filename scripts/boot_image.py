@@ -1497,6 +1497,9 @@ def time_service(log: str) -> tuple[bool, list[str]]:
 # a token (#6).
 JOIN = "join"
 JOIN_REFUSED = 78
+# The step of the init's records on a service's restart FIFO
+# (init/src/machine.rs, RESTART_STEP).
+RESTART_FIFO = "restart fifo"
 # Every other service of the production image's own, Felix's, felixd's,
 # their renewal helpers', nl-tpm's and nl-form's: each needs the role or the values the
 # join writes, so on an unprovisioned machine none of them ever starts.
@@ -1508,7 +1511,9 @@ def unprovisioned(log: str) -> bool:
     """True when the machine is degraded because the join exited 78, and
     for nothing else: the join's records show that exit before the first
     `degraded` machine state, no other service failed, and no service that
-    needs the join has a record at all, since none may start."""
+    needs the join has a record at all, since none may start. The one
+    record they may have is the init's at boot step 8, that it watches a
+    service's restart FIFO: every machine has those, whatever its role."""
     recs = init_records(log)
     degraded = next((i for i, r in enumerate(recs) if r.get("machine") == "degraded"), None)
     if degraded is None:
@@ -1516,7 +1521,8 @@ def unprovisioned(log: str) -> bool:
     refused = next((i for i, r in enumerate(recs) if r.get("service") == JOIN and r.get("state") == "exited"
                     and r.get("code") == JOIN_REFUSED), None)
     failed = {r.get("service") for r in recs if r.get("state") == "failed" or r.get("step") == "launcher lost"}
-    started = {r.get("service") for r in recs} & AFTER_JOIN
+    watching = {"step": RESTART_FIFO, "result": "watching"}
+    started = {r.get("service") for r in recs if not watching.items() <= r.items() or "state" in r} & AFTER_JOIN
     return refused is not None and refused < degraded and failed <= {JOIN} and not started
 
 

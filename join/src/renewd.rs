@@ -1,12 +1,16 @@
 //! `nl-renew`: keeps one service's certificates renewed (renew.md; the
 //! logic is [`ninelives_join::renewal`]).
 //!
-//! `nl-renew <service> --data PATH`, a long-running service at that
-//! service's uid, with `NINELIVES_ISSUERS`, `NINELIVES_ISSUER_NAME` and
-//! `NINELIVES_ATTESTED` from the join. For `broker` and `felixd` it also
-//! keeps the service's Felix token chain alive (felix-tokens.md), with
-//! `FELIX_CONTROLPLANE_URL` and `FELIX_AUTH_TENANT`; without them it says so
-//! once and renews certificates only. Both schedules run in one thread. Its
+//! `nl-renew <service> --data PATH [--restart FIFO]`, a long-running
+//! service at that service's uid, with `NINELIVES_ISSUERS`,
+//! `NINELIVES_ISSUER_NAME` and `NINELIVES_ATTESTED` from the join. With
+//! `--restart` it writes a byte to the init's restart FIFO for the service
+//! after each renewal it installs, for a service that reads a certificate
+//! only at start (renew.md, "The service's restart"). For `broker` and
+//! `felixd` it also keeps the service's Felix token chain alive
+//! (felix-tokens.md), with `FELIX_CONTROLPLANE_URL` and
+//! `FELIX_AUTH_TENANT`; without them it says so once and renews
+//! certificates only. Both schedules run in one thread. Its
 //! output, one line per event, goes to stderr. It exits 64 for bad arguments
 //! or a missing issuer address, and otherwise runs until stopped.
 #![deny(unsafe_code)]
@@ -43,6 +47,7 @@ mod linux {
     use ninelives_join::renewal::{
         self, Attempt, RETRY_SLOW, RETRY_SOON, RenewSession, Service, TpmSocket,
     };
+    use ninelives_join::restart::{self, Asked};
     use ninelives_join::tls;
     use ring::rand::{SecureRandom, SystemRandom};
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -68,17 +73,50 @@ mod linux {
     struct Args {
         service: Service,
         data: PathBuf,
+        /// The init's restart FIFO for the service, if it has one.
+        restart: Option<PathBuf>,
     }
 
     fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
+        let usage = || "usage: nl-renew <service> --data PATH [--restart FIFO]".to_owned();
         let name = args.next().ok_or("the service is missing")?;
         let service = Service::from_name(&name).ok_or(format!("`{name}` is not a service"))?;
-        match (args.next().as_deref(), args.next(), args.next()) {
-            (Some("--data"), Some(data), None) => Ok(Args {
+        let data = match (args.next().as_deref(), args.next()) {
+            (Some("--data"), Some(data)) => PathBuf::from(data),
+            _ => return Err(usage()),
+        };
+        let restart = match (args.next().as_deref(), args.next(), args.next()) {
+            (None, None, None) => None,
+            (Some("--restart"), Some(fifo), None) if fifo.starts_with('/') => {
+                Some(PathBuf::from(fifo))
+            }
+            _ => return Err(usage()),
+        };
+        Ok(Args {
+            service,
+            data,
+            restart,
+        })
+    }
+
+    /// Asks the init to restart the service, so it loads the certificates
+    /// just installed. Said either way; nothing here waits or retries.
+    fn ask_restart(service: Service, fifo: Option<&Path>) {
+        let Some(fifo) = fifo else { return };
+        match restart::ask(fifo) {
+            Asked::Asked => say(service, "asked the init to restart the service"),
+            Asked::Waiting => say(service, "a restart request is already waiting"),
+            Asked::NoReader => say(
                 service,
-                data: PathBuf::from(data),
-            }),
-            _ => Err("usage: nl-renew <service> --data PATH".to_owned()),
+                "the init does not read the restart FIFO: the service loads the new certificates at its next start",
+            ),
+            Asked::Failed(e) => say(
+                service,
+                &format!(
+                    "asking for a restart at {}: {e}; the service loads the new certificates at its next start",
+                    fifo.display()
+                ),
+            ),
         }
     }
 
@@ -183,7 +221,15 @@ mod linux {
                 t.due.after(up(), wait);
             }
             if certificates_due.is(up()) {
-                let wait = certificates(&data, service, &issuer, jitter, attested, &mut tpm);
+                let wait = certificates(
+                    &data,
+                    service,
+                    &issuer,
+                    jitter,
+                    attested,
+                    &mut tpm,
+                    args.restart.as_deref(),
+                );
                 certificates_due.after(up(), wait);
             }
             if brokers::starts_from_them(service) && brokers_due.is(up()) {
@@ -247,8 +293,9 @@ mod linux {
         name: &'a str,
     }
 
-    /// One pass of the certificate schedule: renews when due, and returns
-    /// how long to wait before the next pass.
+    /// One pass of the certificate schedule: renews when due, asks for the
+    /// service's restart after an install where it has a restart FIFO, and
+    /// returns how long to wait before the next pass.
     fn certificates(
         data: &DataDir,
         service: Service,
@@ -256,9 +303,13 @@ mod linux {
         jitter: Duration,
         attested: bool,
         tpm: &mut TpmSocket,
+        restart: Option<&Path>,
     ) -> Duration {
         match renewal::resume(data, service, Duration::from_secs(unix_now())) {
-            Ok(true) => say(service, "installed the renewal saved before a stop"),
+            Ok(true) => {
+                say(service, "installed the renewal saved before a stop");
+                ask_restart(service, restart);
+            }
             Ok(false) => {}
             Err(e) => {
                 say(service, &format!("finishing a saved renewal: {e}"));
@@ -294,6 +345,7 @@ mod linux {
         ) {
             Ok(Attempt::Renewed) => {
                 say(service, "renewed");
+                ask_restart(service, restart);
                 Duration::ZERO
             }
             Ok(Attempt::Retry(d)) if expired => d.max(RETRY_SLOW),

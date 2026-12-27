@@ -370,8 +370,35 @@ fn the_config_reads_back_and_refuses_what_it_did_not_write() {
         env: vec![("FELIX_TENANT".into(), "lab".into())],
         addresses: vec!["10.0.0.2:7443".parse().unwrap()],
         assertion_keys: vec![[3; 16], [4; 16]],
+        leaf_lifetime: None,
     };
     assert_eq!(Config::decode(&config.encode().unwrap()).unwrap(), config);
+    // A development issuer's shorter leaves read back; out of range, or on a
+    // production issuer, the file is refused.
+    let short = Config {
+        leaf_lifetime: Some(900),
+        ..config.clone()
+    };
+    assert_eq!(Config::decode(&short.encode().unwrap()).unwrap(), short);
+    for bad in [
+        Config {
+            leaf_lifetime: Some(599),
+            ..config.clone()
+        },
+        Config {
+            leaf_lifetime: Some(86_401),
+            ..config.clone()
+        },
+        Config {
+            development: false,
+            ..short.clone()
+        },
+    ] {
+        assert!(matches!(
+            Config::decode(&bad.encode().unwrap()),
+            Err(InstallError::Config)
+        ));
+    }
     let mut none = config.clone();
     none.assertion_keys.clear();
     assert!(matches!(

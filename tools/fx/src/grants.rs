@@ -111,7 +111,7 @@ pub(crate) const ACTIONS: &[Action] = &[
     action("alert.set", "alert rule", "alert rules"),
     action("alert.delete", "alert rule", "alert rules"),
     action("quota.set", "quota", "quotas"),
-    in_namespace("workload.run", "program", "programs", '.'),
+    in_namespace("workload.run", "program", "programs", '_'),
 ];
 
 /// The longest pattern fx writes: a key is at most 128 bytes.

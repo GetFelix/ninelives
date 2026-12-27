@@ -42,6 +42,10 @@ fn the_keys_come_from_files_and_no_message_has_one() {
     std::fs::write(dir.join("images"), format!("{}\n", "0a".repeat(32))).unwrap();
     let got = signer(&dir, FILE).unwrap();
     assert_eq!(got.images_key, [10; 32]);
+    assert_eq!(got.repository_key, None);
+    std::fs::write(dir.join("backups"), "0b".repeat(32)).unwrap();
+    let more = format!("{FILE}backup-key-file DIR/backups\n");
+    assert_eq!(signer(&dir, &more).unwrap().repository_key, Some([11; 32]));
     assert_eq!(got.creds.access_key, "AKIDEXAMPLE");
     assert_eq!(
         (got.endpoint.port, got.prefix.as_str()),

@@ -160,7 +160,8 @@ The address is the credential's target, so whoever may change where images go ha
 key again, and no key is ever used for another store. `nl-links` follows what the core
 machines say of the two. A new version of `bucket` is signed with within a second. Once every
 version is ended, it signs nothing. If a value can't be read, it says so in the init's log and
-goes on with the one before.
+goes on with the one before. A third, `backup-key`, is for backups alone, and images don't
+need it.
 
 Of `images-key` it takes the **oldest** version that isn't ended. Each image's key is wrapped
 with it, and no record says with which version, so a second version would open none of the

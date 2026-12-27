@@ -1,10 +1,12 @@
 """The development cluster (scripts/dev_cluster.py): what it puts on disks,
 reads off consoles and starts, without a machine. Its readers are held to the
 formation test's, which CI runs on real images."""
+import hashlib
 import json
 import os
 import pathlib
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -62,7 +64,6 @@ class Disks(unittest.TestCase):
             self.assertEqual(image.read_bytes(), before)
 
     def test_a_join_config_is_read_as_the_join_test_reads_it(self):
-        import hashlib
         body = struct.pack("!HH", dc.ISSUER_ROOT, 32) + b"r" * 32 + struct.pack("!HH", 9, 2) + b"xy"
         head = jt.MAGIC + b"\0\x01\0\0" + len(body).to_bytes(4, "big") + body
         config = (head + hashlib.sha256(head).digest()).ljust(jt.PARTITION, b"\0")
@@ -141,6 +142,64 @@ class Machines(unittest.TestCase):
             self.assertNotRegex(text, r"(?m)^\s*(match .*:|import tomllib)$")
 
 
+class Firmware(unittest.TestCase):
+    """qemu's files as Homebrew installs them, of 11.1 and of 11.2."""
+
+    def found(self, version: str, machine: str, *files: str):
+        with tempfile.TemporaryDirectory() as folder:
+            cellar = pathlib.Path(folder).resolve()
+            share = cellar / "share" / "qemu"
+            share.mkdir(parents=True)
+            for f in files:
+                (share / f).touch()
+            said = subprocess.CompletedProcess([], 0, stdout=f"QEMU emulator version {version}\n")
+            with mock.patch.object(dc.shutil, "which", return_value=str(cellar / "bin" / f"qemu-system-{machine}")), \
+                    mock.patch.object(dc.subprocess, "run", return_value=said), \
+                    mock.patch.object(dc, "arch", return_value=machine):
+                _, code, variables, _ = dc.find_qemu()
+            return code.name, variables.name
+
+    def test_the_template_has_another_name_from_qemu_11_2_on(self):
+        self.assertEqual(self.found("11.1.4", "aarch64", "edk2-aarch64-code.fd", "edk2-arm-code.fd", "edk2-arm-vars.fd"),
+                         ("edk2-aarch64-code.fd", "edk2-arm-vars.fd"))
+        self.assertEqual(self.found("11.2.0", "aarch64", "edk2-aarch64-code.fd", "edk2-aarch64-vars.fd"),
+                         ("edk2-aarch64-code.fd", "edk2-aarch64-vars.fd"))
+
+    def test_x86_64_has_a_template_of_qemus_until_11_2_and_then_the_systems(self):
+        self.assertEqual(self.found("11.1.4", "x86_64", "edk2-x86_64-code.fd", "edk2-i386-vars.fd"),
+                         ("edk2-x86_64-code.fd", "edk2-i386-vars.fd"))
+        if pathlib.Path("/usr/share/OVMF/OVMF_VARS_4M.fd").exists():
+            self.assertEqual(self.found("11.2.0", "x86_64", "edk2-x86_64-code.fd"), ("OVMF_CODE_4M.fd", "OVMF_VARS_4M.fd"))
+        else:
+            with self.assertRaisesRegex(dc.Stop, "no UEFI firmware for x86_64"):
+                self.found("11.2.0", "x86_64", "edk2-x86_64-code.fd")
+
+
+class CommandLine(unittest.TestCase):
+    def test_what_follows_fx_and_shop_goes_on_as_it_is(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, {"NINELIVES_DEV": folder}), \
+                mock.patch.object(dc, "accelerator", return_value="tcg"), \
+                mock.patch.object(dc.Cluster, "shop", return_value=0) as shop, \
+                mock.patch.object(dc.Cluster, "fx_command", return_value=0) as fx:
+            dc.main(["shop", "--order", "1450"])
+            dc.main(["fx", "why", "/proc/order-check@2", "--help"])
+            dc.main(["shop"])
+        self.assertEqual([c.args[0] for c in shop.call_args_list], [["--order", "1450"], []])
+        fx.assert_called_once_with(["why", "/proc/order-check@2", "--help"])
+
+
+class Accelerator(unittest.TestCase):
+    def test_a_kvm_that_is_not_ours_to_use_is_said_and_not_worked_around(self):
+        for there, ours, what in ((True, True, "kvm"), (False, False, "tcg"), (True, False, None)):
+            with mock.patch.object(dc, "MAC", False), mock.patch.object(dc.os, "access", return_value=ours), \
+                    mock.patch.object(dc.os.path, "exists", return_value=there):
+                if what:
+                    self.assertEqual(dc.accelerator(), what)
+                else:
+                    with self.assertRaisesRegex(dc.Stop, "usermod -aG kvm"):
+                        dc.accelerator()
+
+
 class Kits(unittest.TestCase):
     def test_a_file_that_changed_is_refused(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -183,6 +242,31 @@ class Programs(unittest.TestCase):
             programs.end("sleeper")
             self.assertIsNone(programs.pid("sleeper"))
             self.assertFalse(dc.alive(pid))
+
+
+class Fetching(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("jq"), "no jq")
+    def test_a_pull_request_s_kit_is_never_taken(self):
+        runs = [{"databaseId": 3, "event": "pull_request"}, {"databaseId": 2, "event": "schedule"},
+                {"databaseId": 1, "event": "workflow_dispatch"}]
+        for of, want in ((runs, "2"), (runs[:1], ""), (runs[2:], "1"), ([], "")):
+            got = subprocess.run(["jq", dc.NEWEST_KIT], input=json.dumps(of), capture_output=True, text=True, check=True)
+            self.assertEqual(got.stdout.strip(), want)
+
+    def test_a_file_of_a_release_is_checked_against_its_sums(self):
+        good = hashlib.sha256(b"kit").hexdigest()
+        for sums, fine in ((f"{'0' * 64}  other\n{good}  k.tar.gz\n", True), (f"{'0' * 64}  k.tar.gz\n", False), ("", False)):
+            def curl(argv, **_):
+                out = pathlib.Path(argv[argv.index("--output") + 1])
+                self.assertTrue(argv[-1].startswith("https://github.com/GetFelix/ninelives/releases/download/v0.1.0-preview.1/"))
+                out.write_bytes(sums.encode() if out.name == "SHA256SUMS" else b"kit")
+                return subprocess.CompletedProcess(argv, 0)
+            with tempfile.TemporaryDirectory() as folder, mock.patch.object(dc.subprocess, "run", curl):
+                if fine:
+                    dc.Cluster.from_release("v0.1.0-preview.1", "k.tar.gz", pathlib.Path(folder))
+                else:
+                    with self.assertRaisesRegex(dc.Stop, "not the file"):
+                        dc.Cluster.from_release("v0.1.0-preview.1", "k.tar.gz", pathlib.Path(folder))
 
 
 if __name__ == "__main__":

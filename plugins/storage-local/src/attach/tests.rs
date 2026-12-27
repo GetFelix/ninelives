@@ -210,6 +210,8 @@ fn messages_round_trip() {
         Request::Ready(part(1)),
         Request::Clone(part(crate::MAX_CLONES)),
         Request::Low,
+        Request::Snapshot(snaps(1)),
+        Request::Snapshot(snaps(crate::MAX_CLONES)),
     ];
     for r in requests {
         assert_eq!(Request::decode(&r.encode()), Ok(r));
@@ -334,7 +336,7 @@ fn bad_messages_are_layout_errors() {
         assert!(Reply::decode(&b).is_err(), "{b:?}");
     }
     assert_eq!(
-        Request::decode(&[14]),
+        Request::decode(&[15]),
         Err(LayoutError("unknown request type"))
     );
     // An image id is 32 bytes.
@@ -596,6 +598,28 @@ fn wait_says_when_a_request_is_waiting_without_the_store() {
     assert!(service.wait(Some(Duration::from_secs(5))).unwrap());
     service.turn(&mut store, Some(Duration::ZERO)).unwrap();
     assert!(client.recv().is_some());
+}
+
+/// A running VM's snapshots of `n` volumes.
+fn snaps(n: usize) -> crate::Snaps {
+    crate::Snaps {
+        vm: id("web-1"),
+        epoch: 4,
+        volumes: (0..n)
+            .map(|i| (id(&format!("web-1-{i}")), id(&format!("web-1-{i}-s"))))
+            .collect(),
+    }
+}
+
+#[test]
+fn a_running_vms_snapshots_name_one_volume_at_least_and_not_too_many() {
+    for n in [0, crate::MAX_CLONES + 1] {
+        assert!(Request::decode(&Request::Snapshot(snaps(n)).encode()).is_err());
+    }
+    assert!(Request::Snapshot(snaps(crate::MAX_CLONES)).encode().len() <= super::wire::MAX_MESSAGE);
+    // A volume's id cut short.
+    let whole = Request::Snapshot(snaps(1)).encode();
+    assert!(Request::decode(&whole[..whole.len() - 1]).is_err());
 }
 
 #[test]

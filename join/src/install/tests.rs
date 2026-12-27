@@ -599,6 +599,8 @@ fn saved_issuer_lines_must_be_the_join_s_own() {
         b"NINELIVES_ISSUERS\n",
         b"NINELIVES_ISSUERS=no newline",
         b"NINELIVES_ISSUERS=\xff\n",
+        // The bootstrap listener's default is `on` and nothing else.
+        b"NINELIVES_BOOTSTRAP_LISTENER=off\n",
     ] {
         let disk = Disk::default();
         w.save(&disk);
@@ -614,6 +616,23 @@ fn saved_issuer_lines_must_be_the_join_s_own() {
     w.save(&disk);
     disk.write(ISSUERS, b"", MODE_PENDING).unwrap();
     assert!(load(&disk).unwrap().issuers.is_empty());
+    // The default the join writes when the answer has no choice ends
+    // `join/env` with the other lines.
+    let disk = Disk::default();
+    w.save(&disk);
+    disk.write(
+        ISSUERS,
+        b"NINELIVES_ATTESTED=0\nNINELIVES_BOOTSTRAP_LISTENER=on\n",
+        MODE_PENDING,
+    )
+    .unwrap();
+    let saved = load(&disk).unwrap();
+    assert_eq!(install(&disk, &saved), Ok(Role::Worker));
+    assert!(
+        disk.file(ENV)
+            .unwrap()
+            .ends_with(b"NINELIVES_ATTESTED=0\nNINELIVES_BOOTSTRAP_LISTENER=on\n")
+    );
 }
 
 /// A founding core member's seed goes to `nl-form`'s credential

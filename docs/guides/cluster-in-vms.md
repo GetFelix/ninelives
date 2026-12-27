@@ -1,12 +1,16 @@
-# A cluster on your Mac
+# A cluster on your own computer
 
 `tools/cluster.sh up` starts a small NineLives cluster on an Apple silicon
-Mac, from the images a real machine boots: five VMs, formed the way an
-operator forms a cluster, on a network that only this Mac is on. Mission
-control connects to it. The short version, for someone who has never seen
-NineLives, is the [quick start](https://ninelives.getfelix.dev/quick-start/).
-This page has the rest: what runs where, why, and what to do when it doesn't
-work.
+Mac, or [in WSL2 on Windows](#on-windows-in-wsl2) or [on Linux](#on-linux), from the images a real machine boots: five VMs, formed the way an
+operator forms a cluster, on a network that only your computer is on. Mission
+control connects to it, and starts programs that you can watch as they run.
+
+```sh
+xcode-select --install; brew install qemu gh; gh auth login
+git clone https://github.com/GetFelix/ninelives && cd ninelives
+tools/cluster.sh up
+tools/cluster.sh app
+```
 
 > **For development only.** The cluster's root keys are made on this Mac by
 > `nl-test-ceremony` and lie there in the clear, in
@@ -19,6 +23,7 @@ work.
 > 90 days ([#620](https://github.com/GetFelix/ninelives/issues/620)).
 
 - [What you need](#what-you-need)
+- [A program, start to finish](#a-program-start-to-finish)
 - [What `up` does](#what-up-does)
 - [The machines](#the-machines)
 - [The network](#the-network)
@@ -28,19 +33,51 @@ work.
 - [Stopping and starting](#stopping-and-starting)
 - [When it doesn't work](#when-it-doesnt-work)
 - [Images and tools of your own](#images-and-tools-of-your-own)
+- [On Windows, in WSL2](#on-windows-in-wsl2)
 - [On Linux](#on-linux)
 - [What isn't there](#what-isnt-there)
+
+The rest of this page is written for a Mac. On Windows and Linux the commands
+are the same once those two sections are done.
 
 ## What you need
 
 | | |
 |---|---|
-| Mac | Apple silicon, with 16 GB of memory. The five VMs may take 7 GB between them |
+| Mac | Apple silicon, with 16 GB of memory. The five VMs take 7 GB between them |
 | macOS | 26 or later needs no password. Before that, macOS asks for yours once at each `up`, for [one small program](#the-network) |
 | Disk | 10 GB free |
 | Command Line Tools | `xcode-select --install`: git, clang and Python 3 |
 | Homebrew packages | `brew install qemu gh` |
 | GitHub | An account, and `gh auth login` |
+
+## A program, start to finish
+
+`up` ends with the machines and what each does:
+
+```
+machine    address       power  what it does
+issuer     10.77.0.2     on     signs the cluster's certificates
+core-1     10.77.0.11    on     runs programs: 1 now
+core-2     10.77.0.12    on     runs programs
+core-3     10.77.0.13    on     runs programs
+storage-1  10.77.0.21    on     keeps the log
+```
+
+1. `tools/cluster.sh app` opens mission control. The top right says LIVE.
+2. Under Library, open Threshold alert and press Start. Name it `load`, set
+   Copies to `1`, since there is one storage machine, and Alert above to `5`.
+   Press Start again.
+3. Programs lists it as `load-alert`, the name you gave and the entry's own,
+   with the machine that holds it.
+4. In a terminal, `tools/cluster.sh readings` sends it this Mac's load once a
+   second, and `tools/cluster.sh fx cat /proc/load-alert` reads what it wrote.
+   Mission control doesn't show what goes in:
+   `tools/cluster.sh fx cat /stream/wl.load-alert.in` does.
+5. Stop the machine that holds it, such as `tools/cluster.sh stop core-3`.
+   Within seconds Programs shows another holder and a higher epoch, and the
+   program goes on from the log. `tools/cluster.sh start core-3` brings the
+   machine back.
 
 ## What `up` does
 
@@ -52,15 +89,17 @@ nothing is put on a machine's disk but what those tools write there:
    its keys, and shows a block on its console. The ceremony signs the answer,
    and the issuer serves from its next boot on
    ([issuer.md](../components/issuer.md)).
-2. The core machine boots with a token for its place in the cluster. Its join
-   waits until someone approves the fingerprint on its console, and `up` reads
-   it there and does ([join.md](../components/join.md)). Then the machine forms
-   the cluster ([formation.md](../components/formation.md)).
+2. The core machines boot, each with a token for its place in the cluster. A
+   core machine's join waits until someone approves the fingerprint on its
+   console, and `up` reads it there and does
+   ([join.md](../components/join.md)). Then the first of them forms the cluster
+   ([formation.md](../components/formation.md)).
 3. fx makes the storage machine's token, and it joins.
-4. `fx cluster init` makes felixd's namespace, its caches and its admission.
+4. `fx cluster init` makes felixd's caches, the machines' rights and the
+   admission of the namespace `system`.
 5. The modules of the [workload library](../workload-library.md) go into the
-   cluster, so that mission control can start its entries. The workers join.
-6. `up` waits until every machine reports in.
+   cluster, so that mission control can start its entries.
+6. Admission is a program too, and `up` waits until a core machine runs it.
 
 An `up` after a `down` boots the same machines again, with their disks as they
 were. One that was cut off half way is made again from the start.
@@ -80,15 +119,19 @@ names:
 
 | Machine | Address | Memory | What it runs |
 |---|---|---|---|
-| `issuer` | 10.77.0.2 | 1 GiB | The cluster's certificate issuer, `nl-issuer`, and `nl-people` for its operators |
-| `core-1` | 10.77.0.11 | 2 GiB | Felix's control plane, a broker of its own, felixd |
-| `storage-1` | 10.77.0.21 | 2 GiB | The Felix broker that programs and people use, felixd |
-| `worker-1`, `worker-2` | 10.77.0.31, .32 | 1 GiB each | felixd |
+| `issuer` | 10.77.0.2 | 768 MiB | The cluster's certificate issuer, `nl-issuer`, and `nl-people` for its operators |
+| `core-1`, `core-2`, `core-3` | 10.77.0.11 to .13 | 1.5 GiB each | Felix's control plane, and felixd, which runs the programs |
+| `storage-1` | 10.77.0.21 | 1.5 GiB | The Felix broker that keeps the log |
 
-It is the smallest cluster in which a program can move: any machine with felixd
-takes a program whose machine is gone. What it isn't is safe. There is one
-storage machine, and one copy of every record, so a real cluster has three or
-more. `up --workers N` starts with another number of workers, 0 to 8.
+Programs run in the namespace `system`, on the core machines. A worker takes
+programs of the other namespaces, and those have no admission to let one in
+until decision [0036](../decisions/) is built, so there are no workers unless
+`up --workers N` asks for some. `up --cores 1` makes a smaller cluster, in
+which a program has nowhere to go when its machine stops.
+
+There is one storage machine, so one copy of every record: a program's streams
+are made with 1 copy, and stopping `storage-1` stops the cluster until it is
+back. A real cluster has three or more.
 
 ## The network
 
@@ -123,8 +166,11 @@ stand still, and they are behind when it wakes. `status` then says so, and
 
 ## Mission control
 
-`tools/cluster.sh app` opens it, from the kit or from `/Applications`, with this
-cluster's settings in its form. Press Connect.
+`tools/cluster.sh app` opens it, from the kit or from `/Applications`, connected
+to this cluster.
+
+Machines lists the ones that run programs, so the three core machines, and not
+`storage-1` or the issuer. `tools/cluster.sh status` has all five.
 
 It starts from the terminal and not from the Finder for two reasons: the app
 takes the settings from its environment, and macOS lets a program that a
@@ -151,7 +197,7 @@ What each command does is in [fx.md](../components/fx.md).
 ## Stopping and starting
 
 ```sh
-tools/cluster.sh stop worker-1     # its power button; `start worker-1` boots it again
+tools/cluster.sh stop core-2       # its power button; `start core-2` boots it again
 tools/cluster.sh down              # every machine off; the disks stay
 tools/cluster.sh up                # the same cluster again
 tools/cluster.sh reset             # the cluster is deleted; the kit stays
@@ -162,13 +208,13 @@ rm -r ~/.ninelives-dev             # everything
 
 | What you see | Why, and what to do |
 |---|---|
-| `qemu isn't installed` | `brew install qemu` |
+| `qemu isn't installed` | `brew install qemu`, or the first line under [On Linux](#on-linux) |
 | `clang failed on dev_vmnet.c` | The Command Line Tools are missing: `xcode-select --install` |
 | `this Mac didn't get its address on the machines' network` | Another program has 10.77.0.0/24, such as a VPN. Turn it off and `up` again |
 | Mission control or fx says `No route to host` | macOS keeps the program off the local network. Start it from Terminal, or allow it in System Settings, Privacy & Security, Local Network |
 | `<machine>: it didn't join` | Its console says why: `~/.ninelives-dev/logs/console-<machine>.log` |
 | The machines were on and programs have stopped | The Mac slept: see [the clock](#the-clock) |
-| It takes half an hour | qemu found no hypervisor and emulates the processor. `sysctl kern.hv_support` says 1 on a Mac that has one |
+| It says that it takes many times longer | qemu found no hypervisor and emulates the processor. A Mac that has one says 1 to `sysctl kern.hv_support`. In WSL2 and on Linux there is no `/dev/kvm`: virtualization is off in the PC's firmware settings, or nested virtualization is off in `.wslconfig` |
 
 ## Images and tools of your own
 
@@ -184,11 +230,50 @@ tools/cluster.sh up --kit my-kit
 
 It needs [rustup](https://rustup.rs) and takes some minutes.
 
+## On Windows, in WSL2
+
+> **Not tested on Windows yet.** The same steps have run on Ubuntu 24.04.
+
+You need Windows 11 on an Intel or AMD PC with 16 GB of memory. The VMs run
+inside WSL's own, which Windows 11 allows unless it was turned off.
+
+1. In PowerShell as administrator. WSL takes half the PC's memory unless told
+   otherwise, which is too little here. If you have a `.wslconfig`, set
+   `memory=12GB` under `[wsl2]` in it yourself and leave out the first line.
+   Restart Windows if it asks.
+
+   ```powershell
+   "[wsl2]`nmemory=12GB" | Set-Content "$env:USERPROFILE\.wslconfig"
+   wsl --install -d Ubuntu-24.04
+   wsl --shutdown
+   ```
+
+2. In Ubuntu, do what [On Linux](#on-linux) says. The network has to be made
+   again each time WSL restarts. Keep the Ubuntu window open, since WSL stops
+   when nothing uses it, and the machines with it.
+
 ## On Linux
 
-The same script runs on Linux, with KVM and x86_64 or aarch64 images. CI has no
-kit for it, so make one as above. The host's end of the network is a tap that
-you make once:
+The same script runs on Linux with KVM. CI makes a kit for x86_64; for aarch64
+make one as above. On Debian and Ubuntu:
+
+```sh
+sudo apt update && sudo apt install -y qemu-system-x86 ovmf gh git curl python3
+sudo usermod -aG kvm "$USER"    # then sign out and in again; in WSL, close the window and open it
+gh auth login
+git clone https://github.com/GetFelix/ninelives && cd ninelives
+```
+
+Mission control is a package of its own there. Until there is a release to take
+it from, CI has it:
+
+```sh
+run=$(gh run list -w mission-control-packages.yml -b main -e push -s success -L 1 --json databaseId --jq '.[0].databaseId')
+gh run download "$run" -n mission-control-deb -D mission-control && sudo apt install -y ./mission-control/*.deb
+```
+
+Your computer's end of the network is a tap, to be made again after each
+restart. Then `tools/cluster.sh up` and `app` work as on a Mac:
 
 ```sh
 sudo ip tuntap add dev nldev0 mode tap user "$USER"
@@ -201,12 +286,13 @@ sudo ip link set nldev0 up
 - **VMs on the cluster.** The workers here are not of the compute image, and
   its VMs would have to run inside a VM. [Your first VM](first-vm.md) is for
   machines with KVM.
-- **The namespace `system`,** with admission of its own and the controllers for
-  VMs, volumes and networks. Programs, the library and names in `default` work.
+- **Namespaces other than `system`.** Nothing starts in them yet.
+- **The controllers for VMs, volumes and networks,** so those pages of mission
+  control stay empty.
 - **A cluster that runs for days.** The machines' certificates are good for a
-  day, and not every service takes up a renewed one yet
-  ([#63](https://github.com/GetFelix/ninelives/issues/63)), so expect one to
-  stop working about a day after it was formed. `reset` and `up` make a new one.
+  day and are renewed as they run
+  ([#63](https://github.com/GetFelix/ninelives/issues/63)). That is tested on
+  one cluster in CI, and not on this one. `reset` and `up` make a new one.
 - **More than one copy** of a record, and what a real cluster does when a
   storage machine is lost.
 - **Encryption, a TPM, Secure Boot.** The VMs have none.

@@ -10,8 +10,10 @@
 //! A program's path is the other path: fx reads that one in its place, so
 //! `fx cat /app/receipts/db/state` is `fx cat /vm/receipts-db/state`. An app
 //! that was stopped is still listed, since stopping deletes nothing it
-//! started. Admission is felixd's own and answers in the namespace connected
-//! to, so all of it is read there.
+//! started. NineLives' admission decides apps in `system` (0019), so all of
+//! it is read there. A program's path is read where fx reads that path:
+//! `/proc/<id>` in the namespace connected to, which is `system` for an app's
+//! workloads (admission.md, "Requests"), and `/vm` as `/vm` is.
 
 use anyhow::{Result, anyhow};
 
@@ -338,7 +340,7 @@ pub(crate) async fn at<L: Log>(log: &L, path: &Path, target: Target) -> Result<T
         path: path.text.clone(),
         stream,
         end,
-        namespace: None,
+        namespace: Some(apps::NAMESPACE),
         what: format!("admission's accepted decisions about app {name}"),
         found,
     })

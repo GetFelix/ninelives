@@ -43,9 +43,12 @@ use felixd_driver::desired::Desired;
 use felixd_driver::reconcile::{Next, Plugin};
 use nl_driver_host::{Has, HostPlugin, OnHost};
 use nl_storage_local::{Action, Key, Step, Store, VolumeId};
+use nl_vm_backup::asks::Of;
 use nl_vm_backup::call::{Outcome, call};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+use crate::passes;
 
 /// The plugin's name, as the controller's keys and the drivers' claims have it.
 pub const PLUGIN: &str = "vm-backup";
@@ -62,27 +65,48 @@ const MOST_PRUNED: usize = 500;
 const MOST_REASON: usize = 400;
 
 /// What a machine's `nl-backup` is asked to do: a step's command line and
-/// descriptors, as [`nl_vm_backup::call`] has them.
+/// descriptors, as [`nl_vm_backup::call`] has them, and what it asks its links
+/// for.
 pub trait Steps: Send + Sync {
     fn call(
         &self,
+        of: Of,
         args: Vec<String>,
         fds: Vec<OwnedFd>,
     ) -> impl Future<Output = Result<Outcome>> + Send;
 }
 
-/// `nl-backup serve`'s socket.
-pub struct Socket(pub PathBuf);
+/// `nl-backup serve`'s socket, and who passes on what its steps ask.
+pub struct Socket {
+    pub path: PathBuf,
+    pub felix: Arc<passes::Felix>,
+}
 
 impl Steps for Socket {
-    async fn call(&self, args: Vec<String>, fds: Vec<OwnedFd>) -> Result<Outcome> {
-        let socket = self.0.clone();
+    async fn call(&self, of: Of, mut args: Vec<String>, mut fds: Vec<OwnedFd>) -> Result<Outcome> {
+        let socket = self.path.clone();
+        let (ours, theirs) = passes::ends().context("a step's asks")?;
+        // After the step's own, which are 3 and on.
+        args.push("--links-fd".to_owned());
+        args.push(fds.len().saturating_add(3).to_string());
+        fds.push(theirs);
         let done = tokio::task::spawn_blocking(move || {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
             let fds: Vec<_> = fds.iter().map(|fd| fd.as_fd()).collect();
             call(&socket, &args, &fds)
         });
-        done.await.context("nl-backup's step")?.context("nl-backup")
+        let passing = async {
+            if let Err(e) = self.felix.pass(ours, of).await {
+                eprintln_like(&format!("passing on what a step asks: {e}"));
+            }
+            // How the step ends is its own to say.
+            std::future::pending::<()>().await;
+        };
+        let done = tokio::select! {
+            done = done => done,
+            () = passing => bail!("no end to a step"),
+        };
+        done.context("nl-backup's step")?.context("nl-backup")
     }
 }
 
@@ -164,20 +188,18 @@ impl<S> BackupPlugin<S> {
     }
 }
 
-/// The volumes of `vm` here, with whether any is attached.
-fn volumes_of(store: &Mutex<Store>, vm: &VolumeId) -> Result<(Vec<(VolumeId, u64)>, bool)> {
-    let all = lock(store).probe().map_err(|e| anyhow!("{e}"))?;
+/// The volumes of `vm` here.
+fn volumes_of(store: &Store, vm: &VolumeId) -> Result<Vec<VolumeId>> {
+    let all = store.probe().map_err(|e| anyhow!("{e}"))?;
     let mut volumes = Vec::new();
-    let mut attached = false;
     for seen in all {
         let Some(r) = seen.record else { continue };
         if r.deleted || r.owner.as_ref() != Some(vm) {
             continue;
         }
-        attached |= r.attached;
-        volumes.push((seen.volume, r.length));
+        volumes.push(seen.volume);
     }
-    Ok((volumes, attached))
+    Ok(volumes)
 }
 
 fn lock(store: &Mutex<Store>) -> MutexGuard<'_, Store> {
@@ -187,8 +209,7 @@ fn lock(store: &Mutex<Store>) -> MutexGuard<'_, Store> {
 /// Takes, or deletes, the snapshot `name` of `volume`, at the volume's own
 /// epoch: the store's volume plugin, in this same process, holds its claim.
 /// A snapshot copies the whole disk while the store is held.
-fn snapshot(store: &Mutex<Store>, volume: &VolumeId, name: &VolumeId, delete: bool) -> Result<()> {
-    let mut store = lock(store);
+fn snapshot(store: &mut Store, volume: &VolumeId, name: &VolumeId, delete: bool) -> Result<()> {
     let seen = store.see(volume).map_err(|e| anyhow!("{e}"))?;
     let epoch = seen.record.map_or(0, |r| r.epoch);
     let what = if delete {
@@ -219,21 +240,35 @@ struct Snapshots {
     spec: Vec<u8>,
 }
 
-/// Takes each volume's snapshot and opens it, and says what the backup holds
-/// of the VM: its volumes and their lengths. `taken` gets every snapshot
-/// taken, also when a later one fails.
+/// Takes a snapshot of each volume of `vm` and opens it, and says what the
+/// backup holds of the VM: its volumes and their lengths. `taken` gets every
+/// snapshot taken, also when a later one fails. The store is held throughout,
+/// so the VM can't start in between: it is given its disks by the store.
 fn read(
     store: &Mutex<Store>,
-    volumes: &[(VolumeId, u64)],
+    vm: &VolumeId,
     name: &VolumeId,
     taken: &mut Vec<VolumeId>,
 ) -> Result<Snapshots> {
+    let store = &mut *lock(store);
+    let volumes = volumes_of(store, vm)?;
+    if volumes.is_empty() {
+        bail!("no volume of {vm} is on this machine");
+    }
+    for volume in &volumes {
+        if store.in_use(volume).map_err(|e| anyhow!("{volume}: {e}"))? {
+            bail!(
+                "{vm} is running; until its disks can be paused for a snapshot (0033), only a \
+                 stopped VM is backed up"
+            );
+        }
+    }
     let mut disks = Vec::new();
     let mut listed = Vec::new();
-    for (volume, _) in volumes {
+    for volume in &volumes {
         snapshot(store, volume, name, false)?;
         taken.push(volume.clone());
-        let (fd, length) = lock(store)
+        let (fd, length) = store
             .open_snapshot(volume, name)
             .map_err(|e| anyhow!("{volume}@{name}: {e}"))?;
         listed.push(json!({"serial": volume.as_str(), "length": length}));
@@ -248,7 +283,8 @@ fn read(
 /// Deletes every snapshot named `name`, which only a backup of that id takes:
 /// what a step that was under way when the program stopped left behind.
 fn tidy(store: &Mutex<Store>, name: &VolumeId) {
-    let Ok(all) = lock(store).probe() else { return };
+    let store = &mut *lock(store);
+    let Ok(all) = store.probe() else { return };
     for seen in all {
         let has = seen
             .record
@@ -285,14 +321,15 @@ fn clip(text: &str) -> String {
 }
 
 impl<S: Steps> BackupPlugin<S> {
-    /// Runs the step whose entry is `entry`, and says how it ended.
-    async fn run(&self, entry: &Entry) -> (&'static str, Option<String>) {
+    /// Runs the step `step`, whose entry is `entry`, and says how it ended.
+    async fn run(&self, step: &str, entry: &Entry) -> (&'static str, Option<String>) {
         let timeout = entry.deadline_s.clamp(1, MOST_S).to_string();
+        let of = Of::Step(step.to_owned());
         let done = match &entry.what {
-            What::BackUp { vm, backup } => self.back_up(vm, backup, entry, &timeout).await,
-            What::Prune { vm, backups } => self.prune(vm, backups, &timeout).await,
+            What::BackUp { vm, backup } => self.back_up(of, vm, backup, entry, &timeout).await,
+            What::Prune { vm, backups } => self.prune(&of, vm, backups, &timeout).await,
             What::Collect => {
-                self.one(vec!["--timeout".into(), timeout, "collect".into()])
+                self.one(&of, vec!["--timeout".into(), timeout, "collect".into()])
                     .await
             }
         };
@@ -304,15 +341,15 @@ impl<S: Steps> BackupPlugin<S> {
         }
     }
 
-    async fn one(&self, args: Vec<String>) -> Result<()> {
-        let Outcome { status, text } = self.steps.call(args, Vec::new()).await?;
+    async fn one(&self, of: &Of, args: Vec<String>) -> Result<()> {
+        let Outcome { status, text } = self.steps.call(of.clone(), args, Vec::new()).await?;
         match status {
             0 => Ok(()),
             _ => bail!("{}", clip(&text)),
         }
     }
 
-    async fn prune(&self, vm: &str, backups: &[String], timeout: &str) -> Result<()> {
+    async fn prune(&self, of: &Of, vm: &str, backups: &[String], timeout: &str) -> Result<()> {
         for backup in backups.iter().take(MOST_PRUNED) {
             let args = [
                 "--timeout",
@@ -323,33 +360,28 @@ impl<S: Steps> BackupPlugin<S> {
                 "--backup",
                 backup,
             ];
-            self.one(args.map(str::to_owned).to_vec()).await?;
+            self.one(of, args.map(str::to_owned).to_vec()).await?;
         }
         Ok(())
     }
 
-    async fn back_up(&self, vm: &str, backup: &str, entry: &Entry, timeout: &str) -> Result<()> {
+    async fn back_up(
+        &self,
+        of: Of,
+        vm: &str,
+        backup: &str,
+        entry: &Entry,
+        timeout: &str,
+    ) -> Result<()> {
         let time = entry
             .started_s
             .ok_or_else(|| anyhow!("the go has no time"))?;
         let vm_id = VolumeId::new(vm).map_err(|e| anyhow!("VM {vm:?}: {e}"))?;
         let name = VolumeId::new(backup).map_err(|e| anyhow!("backup {backup:?}: {e}"))?;
-        let store = self.store.clone();
-        let (volumes, attached) =
-            tokio::task::spawn_blocking(move || volumes_of(&store, &vm_id)).await??;
-        if volumes.is_empty() {
-            bail!("no volume of {vm} is on {}", self.host);
-        }
-        if attached {
-            bail!(
-                "{vm} is running; until its disks can be paused for a snapshot (0033), only a \
-                 stopped VM is backed up"
-            );
-        }
         let (store, at) = (self.store.clone(), name.clone());
         let (read, taken) = tokio::task::spawn_blocking(move || {
             let mut taken = Vec::new();
-            let read = read(&store, &volumes, &at, &mut taken);
+            let read = read(&store, &vm_id, &at, &mut taken);
             (read, taken)
         })
         .await?;
@@ -367,7 +399,7 @@ impl<S: Steps> BackupPlugin<S> {
                     fds.push(fd);
                 }
                 self.steps
-                    .call(args, fds)
+                    .call(of, args, fds)
                     .await
                     .and_then(|Outcome { status, text }| match status {
                         0 => Ok(()),
@@ -380,8 +412,9 @@ impl<S: Steps> BackupPlugin<S> {
         // whole disks.
         let store = self.store.clone();
         tokio::task::spawn_blocking(move || {
+            let store = &mut *lock(&store);
             for volume in &taken {
-                if let Err(e) = snapshot(&store, volume, &name, true) {
+                if let Err(e) = snapshot(store, volume, &name, true) {
                     eprintln_like(&format!("deleting the snapshot {volume}@{name}: {e:#}"));
                 }
             }
@@ -435,11 +468,14 @@ impl<S: Steps> Plugin for BackupPlugin<S> {
     ) -> Next {
         let entry = entry(desired).filter(|e| e.host == self.host);
         let Some(entry) = entry.filter(|_| placed) else {
-            // Off the list: once its file is gone there is nothing here.
-            return if seen == &Kept::default() {
-                Next::Release
-            } else {
-                Next::Step("forget".to_owned())
+            // Off the list: once its file is gone there is nothing here. On
+            // it, an entry that isn't read yet says nothing, and a release
+            // would only have the step claimed again at once.
+            return match desired {
+                None if placed => Next::Wait,
+                _ if seen != &Kept::default() => Next::Step("forget".to_owned()),
+                Some(Desired::Deleted { .. }) if placed => Next::Wait,
+                _ => Next::Release,
             };
         };
         if *claim != State::Held {
@@ -485,7 +521,7 @@ impl<S: Steps> Plugin for BackupPlugin<S> {
                 }
                 kept.ran = true;
                 self.keep(id, &kept)?;
-                let (ended, reason) = self.run(&entry).await;
+                let (ended, reason) = self.run(id, &entry).await;
                 kept.ended = Some(ended.to_owned());
                 kept.reason = reason;
                 self.keep(id, &kept)?;

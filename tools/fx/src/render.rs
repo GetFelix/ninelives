@@ -5,6 +5,7 @@
 //! workloads that may be hostile, and a record must not drive the reader's
 //! terminal. Text output is printable ASCII and line feeds only.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use serde_json::{Value, json};
@@ -15,7 +16,7 @@ use crate::whatif::Compared;
 use felixd_core::check::Produced;
 use felixd_core::guest_names::{Bound, Given, GuestNames};
 use felixd_core::guest_settings::GuestSettings;
-use felixd_core::whatif::{ChangeKind, Tally, decision_json, show};
+use felixd_core::whatif::{Change, ChangeKind, Tally, decision_json, show};
 use ninelives_reader::by_call::{self, ByCall, Verdict};
 use ninelives_reader::walk::{
     Bytes, Claim, End, Hop, Meta, Said, SpecFrom, Step, StepResult, Via, Walk, What,
@@ -677,6 +678,13 @@ pub(crate) fn whatif_text(c: &Compared, given: &str) -> String {
         name(&c.module),
         escape(given.as_bytes())
     );
+    if !c.set.is_empty() {
+        let set = c
+            .set
+            .iter()
+            .map(|(id, value)| format!("{id}={}", escape(value.as_bytes())));
+        let _ = writeln!(out, "with {}", set.collect::<Vec<_>>().join(", "));
+    }
     let _ = writeln!(
         out,
         "from {}, {} inputs run; feed {}",
@@ -694,11 +702,11 @@ pub(crate) fn whatif_text(c: &Compared, given: &str) -> String {
     }
     let span = format!("inputs {} below {}", report.from, report.end);
     if report.changed.is_empty() {
-        let _ = writeln!(
-            out,
-            "{span}: {} inputs, every decision as recorded",
-            report.inputs
-        );
+        let what = match &c.output {
+            Some(output) => format!("every {} as recorded", name(output)),
+            None => "every decision as recorded".to_owned(),
+        };
+        let _ = writeln!(out, "{span}: {} inputs, {what}", report.inputs);
     } else {
         let _ = writeln!(
             out,
@@ -735,11 +743,18 @@ pub(crate) fn whatif_text(c: &Compared, given: &str) -> String {
             }
             let _ = writeln!(
                 out,
-                "input {} output {}: {}",
+                "input {} output {}{}: {}",
                 input.input_offset,
                 change.index,
+                keyed(change),
                 notes.join(", ")
             );
+            if let Some(fields) = fields_changed(change) {
+                for (field, before, after) in fields {
+                    let _ = writeln!(out, "  {}: {before} -> {after}", name(&field));
+                }
+                continue;
+            }
             if let Some(recorded) = &change.recorded {
                 let _ = writeln!(out, "  recorded:  {}", name(&show(recorded)));
             }
@@ -762,6 +777,54 @@ pub(crate) fn whatif_text(c: &Compared, given: &str) -> String {
         let _ = writeln!(out, "and {more} more withheld responses, not listed");
     }
     out
+}
+
+/// Which thing an output is about, by its name and key, when it has a key and
+/// both sides are about the same one.
+fn keyed(change: &Change) -> String {
+    let of = |decision: &Option<Produced>| match decision {
+        Some(Produced::Output { name, key, .. }) => Some((name.clone(), key.clone()?)),
+        _ => None,
+    };
+    let (recorded, candidate) = (of(&change.recorded), of(&change.candidate));
+    let same = recorded == candidate || recorded.is_none() || candidate.is_none();
+    match recorded.or(candidate).filter(|_| same) {
+        Some((output, key)) => format!(", {} {}", name(&output), escape(&key)),
+        None => String::new(),
+    }
+}
+
+/// The fields that differ between two records of one output under one key,
+/// when both are JSON objects: each field with its value both ways, escaped.
+/// `None` when they are something else, which is shown whole.
+fn fields_changed(change: &Change) -> Option<Vec<(String, String, String)>> {
+    let object = |decision: &Option<Produced>| match decision {
+        Some(Produced::Output { name, key, payload }) => {
+            let fields: serde_json::Map<String, Value> = serde_json::from_slice(payload).ok()?;
+            Some(((name.clone(), key.clone()), fields))
+        }
+        _ => None,
+    };
+    let (of, before) = object(&change.recorded)?;
+    let (as_well, after) = object(&change.candidate)?;
+    if of != as_well {
+        return None;
+    }
+    let said = |fields: &serde_json::Map<String, Value>, field: &String| match fields.get(field) {
+        None => "nothing".to_owned(),
+        Some(Value::String(text)) => escape(text.as_bytes()),
+        Some(other) => escape(other.to_string().as_bytes()),
+    };
+    let mut names: Vec<&String> = before.keys().collect();
+    names.extend(after.keys().filter(|name| !before.contains_key(*name)));
+    let differ = names
+        .into_iter()
+        .filter(|n| before.get(*n) != after.get(*n));
+    let fields: Vec<_> = differ
+        .map(|field| (field.clone(), said(&before, field), said(&after, field)))
+        .collect();
+    // The same fields written another way: only the bytes differ.
+    (!fields.is_empty()).then_some(fields)
 }
 
 /// The same call by call, in place of the changed inputs: the counts, then
@@ -876,6 +939,8 @@ pub(crate) fn whatif_json(c: &Compared, given: &str) -> String {
         ("workload", json!(c.id)),
         ("module", json!(c.module)),
         ("module_given", json!(given)),
+        ("set", json!(c.set.iter().collect::<BTreeMap<&str, &str>>())),
+        ("only_output", json!(c.output)),
         ("started_from", json!(c.start.to_string())),
         (
             "snapshot_of",

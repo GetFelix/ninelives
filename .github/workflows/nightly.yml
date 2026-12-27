@@ -1,0 +1,70 @@
+name: Nightly
+
+# Publishes main's newest green CI run as a pre-release for people who want
+# the latest (docs/components/release.md, "Nightly"). It is off until the
+# repository variable NL_NIGHTLY is `on` (Settings, Secrets and variables,
+# Actions, Variables), and deleting the variable turns it off again. When no
+# run passed in the last 36 hours, or its commit is already out, it publishes
+# nothing. The newest three stay.
+
+on:
+  # CI's daily run starts at 11:23 at the earliest and takes a few hours; when
+  # it is late, tomorrow's nightly has it.
+  schedule:
+    - cron: "41 19 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/main' && vars.NL_NIGHTLY == 'on'
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-24.04
+    outputs:
+      publish: ${{ steps.plan.outputs.publish }}
+      version: ${{ steps.plan.outputs.version }}
+      commit: ${{ steps.plan.outputs.commit }}
+      run: ${{ steps.plan.outputs.run }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/release.py plan --kind nightly | tee -a "$GITHUB_OUTPUT"
+
+  files:
+    needs: plan
+    if: needs.plan.outputs.publish == 'true'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/release-files.yml
+    with:
+      kind: nightly
+      version: ${{ needs.plan.outputs.version }}
+      commit: ${{ needs.plan.outputs.commit }}
+      run: ${{ needs.plan.outputs.run }}
+
+  publish:
+    needs: [plan, files]
+    # The same words in every job that can publish: check_workflows.py asks
+    # for them.
+    if: github.ref == 'refs/heads/main' && vars.NL_NIGHTLY == 'on'
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/release-publish.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
+      commit: ${{ needs.plan.outputs.commit }}
+      keep-nightlies: 3

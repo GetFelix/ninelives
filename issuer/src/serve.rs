@@ -489,6 +489,7 @@ fn certified<D: Disk>(
                         keys: shared.keys.as_ref(),
                         assertions: &shared.assertions,
                         log: shared.log.as_ref(),
+                        env: shared.policy.env(),
                     },
                     client,
                     &command,

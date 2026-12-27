@@ -6,8 +6,10 @@ built in [`join/`](../../join/): the join's three `NINELIVES_*` lines
 (`exchange::issuer_lines`), the library (`renewal.rs`) and the `nl-renew`
 binary (`renewd.rs`). The production image runs `renew-controlplane`,
 `renew-broker` and `renew-felixd` and lists the names in `join_env`
-(`images/production/init.toml`); slice 5's qemu renewal test is not built.
-For it, a development issuer may be provisioned with a shorter leaf lifetime
+(`images/production/init.toml`). Slice 5's qemu renewal test is the
+formation test's renewal run (`scripts/formation_test.py --leaf-lifetime-s`,
+CI's third formation job): every renewal helper on a core and a storage
+machine must renew before its certificate runs out. For it, a development issuer may be provisioned with a shorter leaf lifetime
 (the request's optional last record, 10 minutes to a day; a production
 issuer keeps 24 hours), and the helper's jitter is at most a quarter of a
 certificate's life. A 15-minute certificate lives 20 minutes with its

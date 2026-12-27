@@ -8,6 +8,11 @@
 //! An image's object is `<prefix>/images/<namespace>/<id>`: the same image
 //! uploaded by two namespaces is two objects, under two keys.
 
+#[cfg(all(feature = "host", target_os = "linux"))]
+pub mod ask;
+#[cfg(all(feature = "host", target_os = "linux"))]
+pub mod steps;
+
 use nl_vm_images::Entry;
 use nl_vm_images::blocks::{ImageKey, NamespaceKey};
 use nl_vm_images::links::{Answer, Granted, Link, PARTS_PER_ANSWER, Request, What};
@@ -65,6 +70,8 @@ pub struct Signer {
     /// The repository prefix in the bucket, without a trailing `/`.
     pub prefix: String,
     pub images_key: [u8; 32],
+    /// The backup repository's key, if there is one yet.
+    pub repository_key: Option<[u8; 32]>,
 }
 
 fn refused(why: &str) -> Answer {

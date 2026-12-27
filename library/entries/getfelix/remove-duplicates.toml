@@ -1,13 +1,13 @@
 # The module is dedupe.wasm of felixd 0.2.0-preview.5, and its hash is from that release's signed SHA256SUMS.
 format = 1
 id = "getfelix/remove-duplicates"
-version = "1.0.0"
+version = "1.1.0"
 name = "Remove duplicates"
-summary = "Passes a record on once and drops the ones like it for a while."
+summary = "Passes each record on once and drops its copies, for a sender that may send the same thing twice."
 licence = "MIT"
 category = "routing"
 for = ["home", "company"]
-needs-client = 1
+needs-client = 2
 
 [needs]
 level = 12
@@ -51,6 +51,24 @@ type = "field"
 label = "Name of the thing"
 help = "Writes each record under this name."
 default = "no name"
+
+[example]
+say = "A payment is sent twice because the first answer was lost. One of the two goes on."
+
+[example.set]
+same = "/payment"
+within = "1d"
+
+[[example.step]]
+in = '{"payment":"p-1","amount":20}'
+out = ['{"payment":"p-1","amount":20}']
+
+[[example.step]]
+in = '{"payment":"p-1","amount":20}'
+
+[[example.step]]
+in = '{"payment":"p-2","amount":35}'
+out = ['{"payment":"p-2","amount":35}']
 
 [watch]
 healthy = "behind < 100 and last-input < 5m"

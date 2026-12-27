@@ -1,13 +1,13 @@
 # The module is summary.wasm of felixd 0.2.0-preview.4, and its hash is from that release's signed SHA256SUMS.
 format = 1
 id = "getfelix/rolling-summary"
-version = "1.0.0"
+version = "1.1.0"
 name = "Rolling summary"
-summary = "The count, mean, least and most of a number, for each thing and stretch of time."
+summary = "Adds up a number for each thing and stretch of time: how many there were, the mean, the least and the most."
 licence = "MIT"
 category = "summaries"
 for = ["home", "company"]
-needs-client = 1
+needs-client = 2
 
 [needs]
 level = 12
@@ -52,6 +52,31 @@ default = "1000"
 min = 1
 max = 2500
 whole = true
+
+[example]
+say = "A hall and a kitchen report their temperature. The first record after two minutes are over closes them, with one summary a room."
+
+[example.set]
+value = "/temp"
+key = "/room"
+every = "2m"
+
+[[example.step]]
+in = '{"room":"hall","temp":20}'
+
+[[example.step]]
+in = '{"room":"hall","temp":22}'
+
+[[example.step]]
+in = '{"room":"kitchen","temp":25}'
+out = ['{"key":"hall","count":2,"mean":21.0,"min":20.0,"max":22.0}']
+
+[[example.step]]
+in = '{"room":"kitchen","temp":27}'
+
+[[example.step]]
+in = '{"room":"hall","temp":21}'
+out = ['{"key":"kitchen","count":2,"mean":26.0,"min":25.0,"max":27.0}']
 
 [watch]
 healthy = "behind < 100 and last-input < 5m"

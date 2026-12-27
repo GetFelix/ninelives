@@ -10,7 +10,7 @@ use crate::VmBackup;
 // module, which nothing executes; felixd reads it as JSON.
 #[used]
 #[unsafe(link_section = "felixd.snapshot")]
-static SNAPSHOT_LAYOUT: [u8; 45] = *br#"{"format":"ninelives.vm-backup/1","reads":[]}"#;
+static SNAPSHOT_LAYOUT: [u8; 45] = *br#"{"format":"ninelives.vm-backup/2","reads":[]}"#;
 
 type Component = Shell<VmBackup>;
 

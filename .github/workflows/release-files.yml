@@ -1,0 +1,321 @@
+name: Release files
+
+# Makes and tries every file of a release, and publishes nothing
+# (docs/components/release.md). release.yml, nightly.yml and
+# release-dry-run.yml call it. The machine images, fx for x86_64 Linux and the
+# programs are the files a CI run on main built, tested and kept, and the rest
+# is built here from that run's commit. The result is the artifact
+# `release-files`.
+#
+# No job here can write to the repository or sign.
+
+on:
+  workflow_call:
+    inputs:
+      kind:
+        description: preview, nightly or dry-run
+        type: string
+        required: true
+      version:
+        type: string
+        required: true
+      commit:
+        description: The commit it is made from, on main
+        type: string
+        required: true
+      run:
+        description: The run of ci.yml on that commit whose artifacts it takes
+        type: string
+        required: true
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: always
+  VERSION: ${{ inputs.version }}
+  COMMIT: ${{ inputs.commit }}
+
+jobs:
+  # Which images these are is checked twice: each against the SHA256SUMS its
+  # build wrote, and at the end unpacked against the same list.
+  images:
+    permissions:
+      contents: read
+      # The artifacts of another run.
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      # The scripts of the commit that runs this workflow; `source`, where a
+      # job has it, is the commit that is released. On a tag they are the same.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: image-{qemu,issuer-qemu,qemu-compute}-{x86_64,aarch64}
+          path: ${{ runner.temp }}/ci
+          run-id: ${{ inputs.run }}
+          github-token: ${{ github.token }}
+      - name: Check and compress
+        run: python3 -I scripts/release.py images --version "$VERSION" --commit "$COMMIT" --in "$RUNNER_TEMP/ci" --out "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-part-images
+          path: ${{ runner.temp }}/out/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  # CI builds fx for x86_64 Linux only.
+  fx-linux-aarch64:
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.commit }}
+      - name: Build
+        working-directory: tools/fx
+        run: |
+          rustup toolchain install
+          cargo build --locked --release --bin fx
+          target/release/fx --version
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-part-fx-aarch64-unknown-linux-gnu
+          path: tools/fx/target/release/fx
+          if-no-files-found: error
+          retention-days: 7
+
+  fx-macos-aarch64:
+    permissions:
+      contents: read
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.commit }}
+      - name: Build
+        working-directory: tools/fx
+        run: |
+          rustup toolchain install
+          cargo build --locked --release --bin fx
+          target/release/fx --version
+          # The linker's own signature, with nobody's name: Apple silicon
+          # starts no program without one.
+          codesign --verify --verbose=2 target/release/fx
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-part-fx-aarch64-apple-darwin
+          path: tools/fx/target/release/fx
+          if-no-files-found: error
+          retention-days: 7
+
+  mission-control:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/mission-control-packages.yml
+    with:
+      commit: ${{ inputs.commit }}
+
+  licenses:
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.commit }}
+          path: source
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: image-source
+          path: ${{ runner.temp }}/ci
+          run-id: ${{ inputs.run }}
+          github-token: ${{ github.token }}
+      # cargo resolves and fetches, and builds nothing.
+      - name: Every crate's licence
+        run: |
+          (cd source/issuer && rustup toolchain install)
+          mkdir "$RUNNER_TEMP/out"
+          python3 -I scripts/third_party_licenses.py --source source --source-archive "$(ls "$RUNNER_TEMP"/ci/*.source.tar)" --out "$RUNNER_TEMP/out/licenses.txt"
+          ls -l "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-part-licenses
+          path: ${{ runner.temp }}/out/
+          if-no-files-found: error
+          retention-days: 7
+
+  assemble:
+    needs: [images, fx-linux-aarch64, fx-macos-aarch64, mission-control, licenses]
+    permissions:
+      contents: read
+      # The CI run's artifacts, and the logs that name each job's runner image.
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.commit }}
+          path: source
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: release-part-*
+          path: ${{ runner.temp }}/parts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: mission-control-{deb,dmg}
+          path: ${{ runner.temp }}/parts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: formation-tools-x86_64
+          path: ${{ runner.temp }}/parts/formation-tools-x86_64
+          run-id: ${{ inputs.run }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: image-source
+          path: ${{ runner.temp }}/parts/image-source
+          run-id: ${{ inputs.run }}
+          github-token: ${{ github.token }}
+      # Held to the pins of the released commit (S12; image.md, "The source
+      # archive").
+      - name: Check the source archive
+        run: python3 -I source/scripts/image_sources.py check "$(ls "$RUNNER_TEMP"/parts/image-source/*.source.tar)"
+      - name: Assemble
+        env:
+          KIND: ${{ inputs.kind }}
+          RUN: ${{ inputs.run }}
+        run: |
+          python3 -I scripts/release.py assemble --version "$VERSION" --commit "$COMMIT" --kind "$KIND" --run "$RUN" \
+            --parts "$RUNNER_TEMP/parts" --out "$RUNNER_TEMP/release"
+          cat "$RUNNER_TEMP/release/SHA256SUMS"
+      - name: Release notes
+        run: |
+          mkdir "$RUNNER_TEMP/notes"
+          python3 -I scripts/release.py notes --version "$VERSION" --dir "$RUNNER_TEMP/release" > "$RUNNER_TEMP/notes/notes.md"
+          cat "$RUNNER_TEMP/notes/notes.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-files
+          path: ${{ runner.temp }}/release/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/notes/
+          if-no-files-found: error
+          retention-days: 7
+
+  # From here each job has only what somebody who downloads the release has.
+  try-images:
+    needs: assemble
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.commit }}
+          path: source
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          path: tools
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-files
+          path: ${{ runner.temp }}/release
+      - name: Every file is there and is what it says
+        run: python3 -I tools/scripts/release.py check --version "$VERSION" --commit "$COMMIT" --dir "$RUNNER_TEMP/release" --deep
+      - name: fx
+        run: |
+          mkdir "$RUNNER_TEMP/fx" && tar -xzf "$RUNNER_TEMP/release/fx-$VERSION-x86_64-unknown-linux-gnu.tar.gz" -C "$RUNNER_TEMP/fx" --strip-components=1
+          "$RUNNER_TEMP/fx/fx" --version
+      - name: Boot the machine image and the issuer
+        run: |
+          for variant in production issuer; do
+            xz --decompress --stdout "$RUNNER_TEMP/release/ninelives-$VERSION-$variant-x86_64.raw.xz" > "$RUNNER_TEMP/$variant.raw"
+          done
+          source/tools/boot.sh --out "$RUNNER_TEMP/boot/production" --image "$RUNNER_TEMP/production.raw"
+          source/tools/boot.sh --out "$RUNNER_TEMP/boot/issuer" --image "$RUNNER_TEMP/issuer.raw" --issuer
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: release-boot-logs
+          path: ${{ runner.temp }}/boot/
+          if-no-files-found: warn
+          retention-days: 7
+
+  try-linux-aarch64:
+    needs: assemble
+    permissions: {}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-files
+          path: release
+      - name: Checksums and fx
+        run: |
+          (cd release && sha256sum --check --strict SHA256SUMS)
+          tar -xzf "release/fx-$VERSION-aarch64-unknown-linux-gnu.tar.gz"
+          "fx-$VERSION-aarch64-unknown-linux-gnu/fx" --version
+
+  try-macos:
+    needs: assemble
+    permissions: {}
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-files
+          path: release
+      - name: Checksums, fx, the app and the images, with what macOS has
+        run: |
+          (cd release && shasum -a 256 -c SHA256SUMS)
+          tar -xzf "release/fx-$VERSION-aarch64-apple-darwin.tar.gz"
+          "fx-$VERSION-aarch64-apple-darwin/fx" --version
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/disk" "release/mission-control-$VERSION-macos-aarch64.dmg"
+          codesign --verify --deep --strict "$RUNNER_TEMP"/disk/*.app
+          hdiutil detach "$RUNNER_TEMP/disk"
+          # macOS's own python3, which the quick start uses, reads the xz.
+          /usr/bin/python3 -I - "release/ninelives-$VERSION-production-aarch64.raw.xz" release/release.json <<'P'
+          import hashlib, json, lzma, pathlib, sys
+          name = pathlib.Path(sys.argv[1]).name
+          want = next(i["raw"]["sha256"] for i in json.load(open(sys.argv[2]))["images"] if i["file"] == name)
+          digest = hashlib.sha256()
+          with lzma.open(sys.argv[1]) as f:
+              for chunk in iter(lambda: f.read(1 << 22), b""):
+                  digest.update(chunk)
+          assert digest.hexdigest() == want, "not the image CI built"
+          print(sys.version.split()[0], "unpacked", name)
+          P

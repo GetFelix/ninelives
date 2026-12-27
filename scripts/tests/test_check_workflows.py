@@ -80,6 +80,24 @@ jobs:
 """
 
 
+NIGHTLY = f"""\
+on:
+  schedule:
+    - cron: "41 19 * * *"
+  workflow_dispatch:
+permissions: {{}}
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main' && vars.NL_NIGHTLY == 'on'
+    permissions:
+      contents: write
+      id-token: write
+    uses: ./.github/workflows/release-publish.yml
+"""
+
+CALLED = RELEASE.replace('  push:\n    tags: ["v*"]\n', "  workflow_call:\n")
+
+
 def problems(text: str) -> list[str]:
     return cw.check(cw.load(text, "t.yml"), "t.yml")
 
@@ -89,6 +107,8 @@ class Rules(unittest.TestCase):
         self.assertEqual(problems(GOOD), [])
         self.assertEqual(problems(RELEASE), [])
         self.assertEqual(problems(PAGES), [])
+        self.assertEqual(problems(NIGHTLY), [])
+        self.assertEqual(problems(CALLED), [])
 
     def assertOneProblem(self, text: str, words: str):
         found = problems(text)
@@ -124,6 +144,20 @@ class Rules(unittest.TestCase):
                               "persist-credentials")
         self.assertOneProblem(GOOD.replace("        with:\n          persist-credentials: false\n", ""),
                               "persist-credentials")
+
+    def test_a_nightly_publishes_only_from_main_and_switched_on(self):
+        guard = "    if: github.ref == 'refs/heads/main' && vars.NL_NIGHTLY == 'on'\n"
+        self.assertIn(guard, NIGHTLY)
+        for other in ("", "    if: vars.NL_NIGHTLY == 'on'\n", "    if: github.ref == 'refs/heads/main'\n",
+                      guard.replace("&&", "||"), guard.replace("== 'on'", "!= 'off'")):
+            with self.subTest(other=other):
+                self.assertOneProblem(NIGHTLY.replace(guard, other), "can sign or publish")
+        self.assertOneProblem(NIGHTLY.replace("  workflow_dispatch:\n", "  pull_request:\n"), "can sign or publish")
+        self.assertOneProblem(NIGHTLY.replace('  schedule:\n    - cron: "41 19 * * *"\n', ""), "can sign or publish")
+
+    def test_a_called_workflow_that_something_else_starts_too_fails(self):
+        self.assertOneProblem(CALLED.replace("  workflow_call:\n", "  workflow_call:\n  workflow_dispatch:\n"),
+                              "can sign or publish")
 
     def test_a_signing_job_reachable_from_a_branch_fails(self):
         for on in ("on:\n  push:\n    branches: [main]\n",

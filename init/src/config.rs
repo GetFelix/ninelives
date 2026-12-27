@@ -330,6 +330,30 @@ pub(crate) struct RunDir {
     pub(crate) gid: u32,
 }
 
+/// `env_unless`: a file beneath the data partition that, when PID 1 finds
+/// it at boot, before the launchers are forked, makes every start of the
+/// service that boot leave the `drop` names out of its environment, whether
+/// they come from `env` or `join_env` (init.md, "The config"). Another
+/// service records a choice this way that the image cannot know: `nl-form`
+/// writes `form/bootstrap-off` once the cluster is formed, and the control
+/// plane then starts without its bootstrap listener (formation.md). The
+/// file is read once a boot, so a start never waits on the disk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct EnvUnless {
+    /// The file's absolute path, in a service's `state_dir`.
+    pub(crate) file: String,
+    pub(crate) drop: Vec<String>,
+}
+
+impl EnvUnless {
+    /// The file's path beneath the data partition mounted at `data`.
+    pub(crate) fn beneath<'a>(&'a self, data: &str) -> Option<&'a str> {
+        self.file
+            .strip_prefix(data)
+            .and_then(|rest| rest.strip_prefix('/'))
+    }
+}
+
 /// The modes a `run_dir` may have: the service's alone, its group's too,
 /// or anyone's, for a socket whose peer it checks itself.
 pub(crate) const RUN_DIR_MODES: [u32; 3] = [0o700, 0o750, 0o755];
@@ -350,6 +374,10 @@ pub(crate) struct Service {
     /// the storage brokers as they are now, read by the launcher at each
     /// start in place of the join's `FELIX_BROKERS` ([`crate::brokers`]).
     pub(crate) brokers_file: Option<String>,
+    /// `env_unless = { file = "<path>", drop = ["NAME", ...] }`: names the
+    /// service's starts leave out of its environment on a boot that finds
+    /// `file` ([`EnvUnless`]).
+    pub(crate) env_unless: Option<EnvUnless>,
     pub(crate) ambient: Vec<String>,
     pub(crate) seccomp: String,
     pub(crate) landlock: Landlock,
@@ -817,7 +845,7 @@ fn parse_mount(t: &Table, i: usize, p: &mut Problems) -> Option<MountEntry> {
     })
 }
 
-const SERVICE_KEYS: [&str; 39] = [
+const SERVICE_KEYS: [&str; 40] = [
     "name",
     "roles",
     "phase",
@@ -829,6 +857,7 @@ const SERVICE_KEYS: [&str; 39] = [
     "env",
     "join_env",
     "brokers_file",
+    "env_unless",
     "ambient",
     "seccomp",
     "landlock",
@@ -891,6 +920,9 @@ fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
     let env = parse_env(&f, p);
     let join_env = f.strings("join_env", false, p).unwrap_or_default();
     let brokers_file = f.string("brokers_file", false, p);
+    let env_unless = f
+        .table("env_unless", false, p)
+        .and_then(|t| parse_env_unless(t, &f.at("env_unless"), p));
     let ambient = f.strings("ambient", false, p).unwrap_or_default();
     let seccomp = f.string("seccomp", true, p);
     let landlock = f
@@ -952,6 +984,7 @@ fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
         env,
         join_env,
         brokers_file,
+        env_unless,
         ambient,
         seccomp: seccomp?,
         landlock: landlock?,
@@ -1037,6 +1070,16 @@ fn parse_groups(f: &Fields<'_>, p: &mut Problems) -> Option<Vec<u32>> {
         }
     }
     Some(out)
+}
+
+fn parse_env_unless(t: &Table, at: &str, p: &mut Problems) -> Option<EnvUnless> {
+    let f = Fields::new(t, at, &["file", "drop"], p);
+    let file = f.string("file", true, p);
+    let drop = f.strings("drop", true, p);
+    Some(EnvUnless {
+        file: file?,
+        drop: drop?,
+    })
 }
 
 fn parse_run_dir(t: &Table, at: &str, p: &mut Problems) -> Option<RunDir> {
@@ -1718,6 +1761,9 @@ fn check_service(c: &Config, s: &Service, p: &mut Problems) {
     }
 
     check_env(s, at, p);
+    if let Some(unless) = &s.env_unless {
+        check_env_unless(c, s, unless, at, p);
+    }
     felix::check(s, at, p);
     check_ambient(s, at, p);
     check_landlock(s, at, p);
@@ -1963,6 +2009,59 @@ fn check_env(s: &Service, at: &str, p: &mut Problems) {
                 crate::launch::MAX_DATAGRAM
             ),
         );
+    }
+}
+
+/// `env_unless`: the file is a plain path in a service's `state_dir` on
+/// the data partition, so only that service and the init can make it, and
+/// boot looks for it beneath `$DATA` as it does for the join's files. The
+/// names are ones the service sets, each once, and none an S10 setting:
+/// leaving one of those out could leave a listener without its client CA.
+/// Not on phase 0, which runs before anything could record a choice there,
+/// and not on the join, which runs only on a first boot.
+fn check_env_unless(c: &Config, s: &Service, unless: &EnvUnless, at: &str, p: &mut Problems) {
+    let file = &unless.file;
+    let in_a_state_dir = unless.beneath(&c.machine.data_mount).is_some_and(|rest| {
+        c.services.iter().any(|o| {
+            o.state_dir
+                .as_deref()
+                .is_some_and(|dir| in_state_dir(rest, dir))
+        })
+    });
+    if !in_a_state_dir {
+        p.add(
+            at,
+            format!(
+                "`env_unless.file` `{file}` is not a plain path in a service's `state_dir` under `{}`",
+                c.machine.data_mount
+            ),
+        );
+    }
+    if unless.drop.is_empty() {
+        p.add(at, "`env_unless.drop` is empty");
+    }
+    let mut seen = BTreeSet::new();
+    for name in &unless.drop {
+        if !seen.insert(name.as_str()) {
+            p.add(at, format!("`env_unless.drop` lists `{name}` twice"));
+        }
+        if !s.env.contains_key(name) && !s.join_env.contains(name) {
+            p.add(
+                at,
+                format!(
+                    "`env_unless.drop` lists `{name}`, which is in neither `env` nor `join_env`"
+                ),
+            );
+        }
+        if felix::ruled(name) {
+            p.add(
+                at,
+                format!("`env_unless.drop` lists `{name}`, an S10 setting the image always sets"),
+            );
+        }
+    }
+    if s.phase == 0 || s.first_boot {
+        p.add(at, "`env_unless` is refused on phase 0 and on the join");
     }
 }
 

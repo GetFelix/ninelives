@@ -5,6 +5,7 @@
   tools/cluster.sh status                 its machines, and what to do next
   tools/cluster.sh app                    open mission control on it
   tools/cluster.sh fx ARG...              fx, connected to it as its operator
+  tools/cluster.sh shop [--order 1450]    the sample shop's orders to its fraud check, or one of yours
   tools/cluster.sh readings [PROGRAM]     send this computer's load to a program, once a second
   tools/cluster.sh stop NAME, start NAME  power one machine off or on
   tools/cluster.sh down                   power everything off; the disks stay
@@ -94,6 +95,8 @@ TOKEN_EVERY = 240
 SLEPT = 60
 APP_NAME = "NineLives mission control"
 REPOSITORY = "GetFelix/ninelives"
+# Of dev-kit.yml's runs, the newest that main started itself: daily or by hand.
+NEWEST_KIT = '[.[] | select(.event == "schedule" or .event == "workflow_dispatch")][0].databaseId // empty'
 KITS = ("ninelives-dev-kit-macos-aarch64", "ninelives-dev-kit-linux-x86_64")
 
 
@@ -276,12 +279,19 @@ def sha256(path: pathlib.Path) -> str:
     return digest.hexdigest()
 
 
+def release_here() -> str | None:
+    """The release that this checkout is, if its commit has a release's tag."""
+    done = subprocess.run(["git", "-C", str(SCRIPTS), "describe", "--tags", "--exact-match", "--match", "v[0-9]*"],
+                          capture_output=True, text=True)
+    return done.stdout.strip() or None
+
+
 class Kit:
     """The images and tools the cluster is made of."""
 
     FILES = {"image": "images/ninelives.raw", "issuer": "images/issuer.raw", "fx": "bin/fx",
              "ceremony": "bin/nl-test-ceremony", "felixd": "bin/felixd", "felixctl": "bin/felixctl",
-             "admission": "wasm/admission.wasm"}
+             "admission": "wasm/admission.wasm", "shop": "bin/order-shop"}
     # The modules of the workload library's entries (library/entries/).
     LIBRARY = "wasm/library"
 
@@ -323,13 +333,22 @@ def arch() -> str:
     return {"arm64": "aarch64", "aarch64": "aarch64", "x86_64": "x86_64", "AMD64": "x86_64"}[platform.machine()]
 
 
+def get(homebrew: str, debian: str) -> str:
+    """How to install something here."""
+    return f"brew install {homebrew}" if MAC else f"on Debian and Ubuntu, sudo apt install {debian}"
+
+
 def accelerator() -> str:
     """hvf on a Mac that has it, KVM on Linux, and otherwise qemu's own
     emulation, which is many times slower."""
     if MAC:
         said = subprocess.run(["sysctl", "-n", "kern.hv_support"], capture_output=True, text=True).stdout.strip()
         return "hvf" if said == "1" else "tcg"
-    return "kvm" if os.access("/dev/kvm", os.R_OK | os.W_OK) else "tcg"
+    if os.access("/dev/kvm", os.R_OK | os.W_OK):
+        return "kvm"
+    if os.path.exists("/dev/kvm"):
+        raise Stop("/dev/kvm is there, and you may not use it: sudo usermod -aG kvm \"$USER\", then sign in again")
+    return "tcg"
 
 
 def find_qemu() -> tuple[str, pathlib.Path, pathlib.Path, bool]:
@@ -337,20 +356,31 @@ def find_qemu() -> tuple[str, pathlib.Path, pathlib.Path, bool]:
     connects again to a switch that went away."""
     qemu = shutil.which(f"qemu-system-{arch()}")
     if qemu is None:
-        raise Stop("qemu isn't installed. On a Mac: brew install qemu")
+        raise Stop("qemu isn't installed: " + get("qemu", "qemu-system-x86 ovmf" if arch() == "x86_64" else "qemu-system-arm qemu-efi-aarch64"))
     said = subprocess.run([qemu, "--version"], capture_output=True, text=True).stdout
     version = re.search(r"version (\d+)\.(\d+)", said)
     if not version or (int(version[1]), int(version[2])) < QEMU_FIRST:
         raise Stop(f"qemu {'.'.join(map(str, QEMU_FIRST))} or later is needed, and this is {said.splitlines()[0]}")
     share = pathlib.Path(qemu).resolve().parent.parent / "share" / "qemu"
-    pairs = {"aarch64": [(share / "edk2-aarch64-code.fd", share / "edk2-arm-vars.fd"),
-                         (pathlib.Path("/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd"), pathlib.Path("/usr/share/AAVMF/AAVMF_VARS.fd"))],
-             "x86_64": [(share / "edk2-x86_64-code.fd", share / "edk2-i386-vars.fd"),
-                        (pathlib.Path("/usr/share/OVMF/OVMF_CODE_4M.fd"), pathlib.Path("/usr/share/OVMF/OVMF_VARS_4M.fd"))]}
-    for code, variables in pairs[arch()]:
+    for code, variables in firmware(share):
         if code.is_file() and variables.is_file():
             return qemu, code, variables, (int(version[1]), int(version[2])) >= QEMU_RECONNECTS
-    raise Stop(f"qemu's UEFI firmware isn't beside it, in {share}")
+    raise Stop(f"no UEFI firmware for {arch()} is beside qemu, in {share}, nor this system's own"
+               + ("" if MAC else ": " + get("", "ovmf" if arch() == "x86_64" else "qemu-efi-aarch64")))
+
+
+def firmware(share: pathlib.Path) -> list[tuple[pathlib.Path, pathlib.Path]]:
+    """Where UEFI and the template of its variables may be: qemu's own in its
+    share folder, and then Debian's. qemu 11.2 renamed the aarch64 template and
+    left out the x86_64 one."""
+    if arch() == "aarch64":
+        system = pathlib.Path("/usr/share/AAVMF")
+        return [(share / "edk2-aarch64-code.fd", share / "edk2-aarch64-vars.fd"),
+                (share / "edk2-aarch64-code.fd", share / "edk2-arm-vars.fd"),
+                (system / "AAVMF_CODE.no-secboot.fd", system / "AAVMF_VARS.fd")]
+    system = pathlib.Path("/usr/share/OVMF")
+    return [(share / "edk2-x86_64-code.fd", share / "edk2-i386-vars.fd"),
+            (system / "OVMF_CODE_4M.fd", system / "OVMF_VARS_4M.fd")]
 
 
 def qemu_command(qemu: str, accel: str, m: Machine, disk: pathlib.Path, code: pathlib.Path, variables: pathlib.Path,
@@ -664,11 +694,11 @@ class Cluster:
     def form(self) -> None:
         ms = self.machines
         issuer, cores, workers = ms[0], self.role("core"), self.role("worker")
-        minutes = "some minutes" if self.slow == 1 else "half an hour or more, since this computer can't run VMs by itself"
+        minutes = "some minutes" if self.slow == 1 else "many times longer than it should, since this computer has no " + ("hypervisor" if MAC else "/dev/kvm")
         say(f"Forming a cluster of {len(ms)} machines. It takes {minutes}.")
         for m in ms:
             copy_image(self.kit.path("issuer" if m is issuer else "image"), self.disk(m), DISK_GIB[m.role])
-        say("1/6 the issuer makes its keys, and the ceremony signs them")
+        say("1/7 the issuer makes its keys, and the ceremony signs them")
         self.ceremony("request", "--issuer-name", ISSUER_NAME, "--address", f"{issuer.address}:{ISSUER_PORT}",
                       "--broker-port", str(CLIENT_PORT),
                       *(x for name, value in sorted(cluster_env().items()) for x in ("--env", f"{name}={value}")))
@@ -688,7 +718,7 @@ class Cluster:
         self.wait_for(issuer, "the issuer wasn't serving", 180,
                       lambda r: all(last_exit(r, s) == 0 and is_running(r, f"{s}-serve") for s in ("nl-issuer", "nl-people")))
 
-        say("2/6 the core machines join, each approved with the fingerprint on its console")
+        say("2/7 the core machines join, each approved with the fingerprint on its console")
         tokens = {}
         for m in cores:
             config = self.join_config(m)
@@ -713,7 +743,7 @@ class Cluster:
         for m in cores:
             self.wait_for(m, "it didn't form the cluster", 600, lambda r: last_exit(r, "form") == 0)
 
-        say("3/6 the storage machine joins" + (", and the workers" if workers else ""))
+        say("3/7 the storage machine joins" + (", and the workers" if workers else ""))
         self.admit(self.role("storage")[0])
         for m in workers:
             self.admit(m, wait=False)
@@ -721,17 +751,19 @@ class Cluster:
             self.joined(m)
         # What follows needs the storage machine's broker, which registers once
         # its helper has its tokens: soon, but not at once.
-        say("4/6 the cluster gets its caches, its rights and its admission")
+        say("4/7 the cluster gets its caches, its rights and its admission")
         self.until(900, "the cluster didn't take its programs' settings", lambda: self.fx(
             "cluster", "init", "--namespace", NAMESPACE, "--felixd", str(self.kit.path("felixd")), "--admission",
             str(self.kit.path("admission")), "--replication-factor", "1", "--yes", timeout=600), 10)
-        say("5/6 the workload library's modules go in")
+        say("5/7 the workload library's modules go in")
         self.library()
         # A core machine's felixd gets what `init` gave its role with the next
         # token its helper fetches, which can take some minutes.
-        say("6/6 admission starts, which can take some minutes")
+        say("6/7 admission starts, which can take some minutes")
         self.admitting()
         self.save(formed=True)
+        say("7/7 a sample shop sends its orders to a fraud check, one a second for a minute")
+        self.open_shop()
 
     def until(self, seconds: float, what: str, ask, every: float):
         """What `ask` came to, once it raises nothing and isn't false."""
@@ -753,6 +785,22 @@ class Cluster:
         """Until admission runs: the cluster starts nothing before."""
         self.until(1200, "admission didn't start",
                    lambda: any(re.search(r"holds [1-9]", said) for said in self.nodes().values()), 5)
+
+    def open_shop(self) -> None:
+        """Something to see at once: the library's order fraud check, and the
+        shop of examples/order-shop beside it. The cluster is whole without."""
+        try:
+            self.fx("library", "start", "getfelix/order-check", "--as", "order", "--copies", "1")
+            self.token("broker")
+        except (Stop, subprocess.TimeoutExpired) as e:
+            say(f"    it didn't start, and the cluster is up all the same: {e}")
+            return
+        self.programs.start("shop", [str(self.kit.path("shop"))], env=self.fx_env())
+
+    def shop(self, argv: list[str]) -> int:
+        self.ready()
+        self.token("broker")
+        return subprocess.run([str(self.kit.path("shop")), *argv], env=self.fx_env()).returncode
 
     def library(self) -> None:
         """The modules of the workload library into the cluster, so that its
@@ -818,7 +866,7 @@ class Cluster:
 
     # the commands
 
-    def up(self, cores: int, workers: int, kit: pathlib.Path | None) -> None:
+    def up(self, cores: int, workers: int, kit: pathlib.Path | None, release: str | None = None) -> None:
         self.folders()
         find_qemu()
         state = self.state()
@@ -832,7 +880,7 @@ class Cluster:
             if state:
                 say("The last start didn't finish, so the cluster is made again.")
                 self.clear()
-            self.take_kit(kit)
+            self.take_kit(kit, release)
             machines(cores, workers)
             self.save(cores=cores, workers=workers)
             self.network_up()
@@ -842,7 +890,7 @@ class Cluster:
         say()
         self.status()
 
-    def take_kit(self, given: pathlib.Path | None) -> None:
+    def take_kit(self, given: pathlib.Path | None, release: str | None = None) -> None:
         if given is not None:
             given = given.resolve()
             if Kit(given).missing():
@@ -852,18 +900,50 @@ class Cluster:
             elif self.kit.root.exists():
                 shutil.rmtree(self.kit.root)
             self.kit.root.symlink_to(given)
-        elif self.kit.missing():
-            self.fetch_kit()
+        elif release or self.kit.missing():
+            self.fetch_kit(release)
         self.kit.check()
 
-    def fetch_kit(self) -> None:
-        """The newest kit that CI made of main (.github/workflows/dev-kit.yml).
-        GitHub gives a run's files only to someone who is signed in."""
+    def fetch_kit(self, release: str | None = None) -> None:
+        """The kit of a release, when this checkout is one, and otherwise the
+        newest that CI made of main."""
         kit = f"ninelives-dev-kit-{'macos' if MAC else 'linux'}-{arch()}"
         if kit not in KITS:
             raise Stop("CI makes no kit for this computer. Make one here with scripts/dev_kit.sh, and give it with --kit")
+        release = release or release_here()
+        fresh = self.root / "kit.new"
+        shutil.rmtree(fresh, ignore_errors=True)
+        fresh.mkdir()
+        if release:
+            say(f"Fetching the machine images and tools of {release}, about 250 MB, once.")
+            self.from_release(release, f"{kit}.tar.gz", fresh)
+        else:
+            self.from_ci(kit, fresh)
+        subprocess.run(["tar", "-xzf", str(fresh / f"{kit}.tar.gz"), "-C", str(fresh)], check=True)
+        (fresh / f"{kit}.tar.gz").unlink()
+        if self.kit.root.is_symlink():
+            self.kit.root.unlink()
+        shutil.rmtree(self.kit.root, ignore_errors=True)
+        fresh.replace(self.kit.root)
+
+    @staticmethod
+    def from_release(release: str, name: str, folder: pathlib.Path) -> None:
+        """One file of a release, checked against the release's SHA256SUMS."""
+        for f, quiet in (("SHA256SUMS", "-sS"), (name, "-#")):
+            done = subprocess.run(["curl", "--fail", "--location", "--retry", "3", quiet, "--output", str(folder / f),
+                                   f"https://github.com/{REPOSITORY}/releases/download/{release}/{f}"])
+            if done.returncode != 0:
+                raise Stop(f"the release {release} has no {f}, or GitHub can't be reached")
+        sums = dict(reversed(line.split(maxsplit=1)) for line in (folder / "SHA256SUMS").read_text().splitlines())
+        if sums.get(name) != sha256(folder / name):
+            raise Stop(f"{name} is not the file that the release's SHA256SUMS lists")
+
+    @staticmethod
+    def from_ci(kit: str, folder: pathlib.Path) -> None:
+        """A run's files, which GitHub gives only to someone who is signed in
+        (.github/workflows/dev-kit.yml)."""
         if shutil.which("gh") is None:
-            raise Stop("the images and tools come from GitHub with gh: brew install gh")
+            raise Stop("the images and tools come from GitHub with gh: " + get("gh", "gh"))
 
         def gh(*argv: str) -> str:
             done = subprocess.run(["gh", *argv], capture_output=True, text=True)
@@ -871,21 +951,13 @@ class Cluster:
                 raise Stop(f"gh {' '.join(argv[:2])}: {done.stderr.strip()[-400:]}\nIf you aren't signed in: gh auth login")
             return done.stdout.strip()
 
+        # A pull request from a fork's own main has that branch name too, and its kit is anybody's.
         found = gh("run", "list", "--repo", REPOSITORY, "--workflow", "dev-kit.yml", "--branch", "main", "--status",
-                   "success", "--limit", "1", "--json", "databaseId", "--jq", ".[0].databaseId")
+                   "success", "--limit", "100", "--json", "databaseId,event", "--jq", NEWEST_KIT)
         if not found:
             raise Stop(f"no kit is kept at {REPOSITORY} now: they go after 90 days")
-        say("Fetching the machine images and tools, about 250 MB, once.")
-        fresh = self.root / "kit.new"
-        shutil.rmtree(fresh, ignore_errors=True)
-        fresh.mkdir()
-        gh("run", "download", found, "--repo", REPOSITORY, "--name", kit, "--dir", str(fresh))
-        subprocess.run(["tar", "-xzf", str(fresh / f"{kit}.tar.gz"), "-C", str(fresh)], check=True)
-        (fresh / f"{kit}.tar.gz").unlink()
-        if self.kit.root.is_symlink():
-            self.kit.root.unlink()
-        shutil.rmtree(self.kit.root, ignore_errors=True)
-        fresh.replace(self.kit.root)
+        say("Fetching the machine images and tools of main, about 250 MB, once.")
+        gh("run", "download", found, "--repo", REPOSITORY, "--name", kit, "--dir", str(folder))
 
     def status(self) -> None:
         state = self.state()
@@ -968,8 +1040,10 @@ class Cluster:
         program's own input, once a second until Ctrl-C."""
         self.ready()
         self.token("broker")
-        if program not in listed(self.fx("ls", "/proc")):
-            raise Stop(f"no program {program} is on the cluster: start one from mission control's library first")
+        try:
+            self.fx("cat", f"/proc/{program}")
+        except Stop as e:
+            raise Stop(f"no program {program} is on the cluster: start one from mission control's library first") from e
         say(f"Sending this computer's load to {program}, once a second. Ctrl-C stops it.")
         started = renewed = time.monotonic()
         with contextlib.suppress(KeyboardInterrupt):
@@ -990,7 +1064,7 @@ class Cluster:
         if not self.state():
             say("There is no cluster here.")
             return
-        for name in ("keeper", "app"):
+        for name in ("keeper", "app", "shop"):
             self.programs.end(name)
         # Workers first and storage last, so that each still has where to write
         # what it says as it goes.
@@ -1005,7 +1079,7 @@ class Cluster:
         """Everything of the cluster but the kit."""
         for m in every_machine():
             self.programs.end(m.name, wait=3)
-        for name in ("keeper", "app", "switch", "link"):
+        for name in ("keeper", "app", "shop", "switch", "link"):
             self.programs.end(name)
         for folder in (self.disks, self.logs, self.run, self.operator, self.ceremony_dir):
             shutil.rmtree(folder, ignore_errors=True)
@@ -1039,7 +1113,8 @@ def main(argv: list[str] | None = None) -> int:
     up = sub.add_parser("up")
     up.add_argument("--cores", type=int, default=3, help="for a new cluster: 1, 3 unless given, or 5 core machines")
     up.add_argument("--workers", type=int, default=0, help="for a new cluster: 0 unless given, to 8")
-    up.add_argument("--kit", type=pathlib.Path, help="a folder with the images and tools, instead of CI's newest")
+    up.add_argument("--kit", type=pathlib.Path, help="a folder with the images and tools, instead of fetching them")
+    up.add_argument("--release", metavar="TAG", help="the images and tools of this release, instead of this checkout's")
     for name in ("status", "app", "down", "reset", "keep"):
         sub.add_parser(name)
     for name in ("stop", "start"):
@@ -1047,12 +1122,16 @@ def main(argv: list[str] | None = None) -> int:
     readings = sub.add_parser("readings")
     readings.add_argument("program", nargs="?", default="load-alert")
     readings.add_argument("--seconds", type=float, help="stop after this long")
-    sub.add_parser("fx").add_argument("argv", nargs=argparse.REMAINDER)
-    args = ap.parse_args(argv)
-    cluster = Cluster(pathlib.Path(os.environ.get("NINELIVES_DEV") or pathlib.Path.home() / ".ninelives-dev"))
+    for name in ("fx", "shop"):
+        sub.add_parser(name)
+    # What follows these two is theirs, options too, which argparse would take.
+    argv = sys.argv[1:] if argv is None else argv
+    theirs = argv[1:] if argv[:1] in (["fx"], ["shop"]) else []
+    args = ap.parse_args(argv[:1] if theirs else argv)
     try:
+        cluster = Cluster(pathlib.Path(os.environ.get("NINELIVES_DEV") or pathlib.Path.home() / ".ninelives-dev"))
         if args.command == "up":
-            cluster.up(args.cores, args.workers, args.kit)
+            cluster.up(args.cores, args.workers, args.kit, args.release)
         elif args.command == "stop":
             m = cluster.machine(args.machine)
             cluster.power_off([m])
@@ -1065,7 +1144,9 @@ def main(argv: list[str] | None = None) -> int:
             cluster.clear()
             say("The cluster is gone. The images and tools stay, for the next one.")
         elif args.command == "fx":
-            return cluster.fx_command(args.argv)
+            return cluster.fx_command(theirs)
+        elif args.command == "shop":
+            return cluster.shop(theirs)
         elif args.command == "readings":
             cluster.readings(args.program, args.seconds)
         else:

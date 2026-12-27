@@ -102,7 +102,7 @@ design. Every one runs under its own non-zero uid from its first instruction
 | join | the join ([#5](https://github.com/GetFelix/ninelives/issues/5)) | all | 2, first boot only | The join's uid never runs again after it succeeds (T71). PID 1 starts it only when `$DATA/join/role` does not exist; the join writes that file last, after everything else it writes is synced. A machine with a broken join state is wiped and rejoins. |
 | nl-tpm | `nl-tpm` ([attested-join.md](attested-join.md#renewal)) | core | 3 | Signs renewals with the cluster key for the renewal helpers' uids; the only process that opens the TPM after the join. |
 | control-plane | Felix release | core | 3 | Raft over mutual TLS with the member's certificate, the API over TLS with the cluster's client CA, the bootstrap listener on loopback ([formation.md](formation.md)). |
-| form | `nl-form` ([formation.md](formation.md#the-cluster-tenant)) | core | 4, once each boot | Makes the cluster tenant through its own control plane's bootstrap listener, once, and records that it has; every later boot it reads the record and exits 0 at once. Its own uid, `form`, not the control plane's (below). |
+| form | `nl-form` ([formation.md](formation.md#the-cluster-tenant)) | core | 4, once each boot | Makes the cluster tenant through its own control plane's bootstrap listener, once, and records that it has; every later boot it reads the record and exits 0 at once. Once formed, it records the cluster's choice for the bootstrap listener, `form/bootstrap-off`, which the control plane's `env_unless` names. Its own uid, `form`, not the control plane's (below). |
 | broker, broker-storage | Felix release | core; storage | 4 | Needs the control plane. One program as two services, `broker` on core (internal-only) and its [role variant](#role-variants) `broker-storage` on storage (shards and clients), at one account; each advertises its machine's fixed address, which the issuer sends ([formation.md](formation.md#a-brokers-own-address)). |
 | felixd | felixd release | all | 5 | Needs Felix ([felixd-contract.md](../felixd-contract.md#starting)). |
 | felixd-system | felixd release | core | 5 | The felixd that runs the system programs, in the namespace `system` ([0019](../decisions/0019-system-programs-namespace.md)), at a uid of its own beside the other. |
@@ -422,6 +422,22 @@ What each part is for:
   roles, with its own env, ports and `state_dir` but the service's account,
   credential directory and renewal helper: the production image's
   `broker-storage` ([Role variants](#role-variants)).
+- `env_unless = { file = "<path>", drop = ["NAME", ...] }` leaves the
+  `drop` names out of every start of the service on a boot that finds
+  `file`: the production image's control plane starts without its
+  bootstrap listener once `nl-form` has written `form/bootstrap-off`
+  ([formation.md](formation.md#the-bootstrap-listener-after-formation)).
+  `init check` holds `file` to a plain path in a service's `state_dir` on
+  the data partition, so only that service and the init can make it, and
+  each name to one the service sets in `env` or `join_env`, once, and no
+  S10 setting (leaving out a client CA would leave a listener without
+  one). It is refused on phase 0 and on the join. PID 1 looks for the file
+  once a boot, as root, at step 9 before it forks the service's launcher,
+  beneath `$DATA` the way it reads the join's files, and counts only a
+  regular file; the launcher is told, and leaves the names out of each
+  start's environment, from `env` and the join's values alike. Once a
+  boot, not at each start, because PID 1's loop never waits on the disk:
+  a file written during a boot counts from the next one.
 
 CI runs `init check` (the same binary, not as PID 1) against every image's
 config, so a malformed config fails the build rather than a boot.
@@ -757,7 +773,10 @@ and reads only the kernel, the read-only root and directory entries on
    so nothing runs under its service's ids, and the service has no
    launcher when it next needs a start (see "A launcher that dies cannot
    be replaced" below). Refusing to boot would cost every other service
-   for one; nothing is gained by it.
+   for one; nothing is gained by it. Just before a service's launcher is
+   forked, PID 1 looks for its `env_unless` file, if it has one, and
+   records `env_unless` with the service's name when it finds it; the
+   launcher is told and holds that for the boot.
 10. Run phase 0: send `start` to the firewall's launcher and wait up to 30 s
     for the loader to exit 0. Anything else is `emergency`. The launcher
     runs the service's `exec` with one more argument, the scope: the role
@@ -1569,7 +1588,8 @@ child is in the service's `run` cgroup from its first instruction, then:
 8. Waits for one byte on a close-on-exec pipe, which the launcher writes
    when PID 1 sends `go`. End of file instead means `_exit`.
 9. `execve` with an environment built from nothing: the config's `env`, then
-   the `join_env` values the launcher checked.
+   the `join_env` values the launcher checked, less the `env_unless` names
+   on a boot that found its file.
 
 Any failing step makes the child `_exit(127)` before `execve`, after writing
 the step and errno to the error pipe. The launcher reports it, and the
@@ -1772,10 +1792,14 @@ Felix contract page like [felixd-contract.md](../felixd-contract.md); see
 [Open questions](#open-questions).
 
 The independent check is end to end. A test publisher writes records to a
-Felix stream configured with `Periodic` fsync, the widest loss window, and
-keeps every acknowledged offset; the harness requests power-off while it is
-still publishing. After the next boot a consumer reads the stream back, and
-the test fails if any acknowledged record is missing. A check that only
+Felix stream and keeps every acknowledged one; the harness requests power-off
+while it is still publishing. After the next boot a consumer reads the stream
+back, and the test fails if any acknowledged record is missing or the boot
+doesn't call the shutdown `clean`. It is part of the formation test
+(`scripts/formation_test.py`), on a storage machine of the production image,
+whose brokers run with `FELIX_DURABLE_FSYNC_MODE = on_commit`; a stream with
+`Periodic` fsync, the widest loss window, would test the chain harder, and
+waits for a way to choose it per stream from `felixctl`. A check that only
 looks for a torn tail would pass even with the sync skipped, because ext4
 can drop unsynced appends without leaving one. Felix's own recovery plan
 (`felixctl data inspect segments`, run from outside the VM on the powered-off

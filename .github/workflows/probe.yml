@@ -14,7 +14,7 @@ jobs:
     timeout-minutes: 60
     env:
       GH_TOKEN: ${{ github.token }}
-      IMAGES_RUN: "52008029553"
+      IMAGES_RUN: "52149347824"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -28,7 +28,7 @@ jobs:
         id: kit
         with:
           path: /home/runner/kit
-          key: kit-x86-7c47f203cca39bc87d2d1682a52c4785841fb85b2f5ecf9781710c37be1b0245
+          key: kit-x86-v3-${{ hashFiles('scripts/dev_kit.sh', 'tools/fx/**/*.rs', 'examples/order-shop/**') }}-52149347824
       - if: steps.kit.outputs.cache-hit != 'true'
         run: |
           mkdir -p ~/in && cd ~/in
@@ -42,12 +42,7 @@ jobs:
           path: /home/runner/kit
           key: ${{ steps.kit.outputs.cache-primary-key }}
       - run: |
-          mkdir -p ~/kit/wasm/library; cd ~/kit; rm -f wasm/threshold.wasm
-          for r in v0.2.0-preview.4 v0.2.0-preview.5; do u=https://github.com/GetFelix/felixd/releases/download/$r
-            curl -fsSL $u/SHA256SUMS | grep '\.wasm$' | while read -r sha name; do grep -qr "sha256:$sha" "$GITHUB_WORKSPACE/library/entries" && curl -fsSLo wasm/library/$name $u/$name; done; done || true
-          find COMMIT images bin wasm -type f | LC_ALL=C sort | xargs shasum -a 256 > SHA256SUMS; ls wasm/library
-      - run: |
-          gh run download 52008029230 -R "$GITHUB_REPOSITORY" -n mission-control-deb -D /tmp/deb
+          gh run download 52179551325 -R "$GITHUB_REPOSITORY" -n mission-control-deb -D /tmp/deb
           sudo apt-get install -qy --no-install-recommends /tmp/deb/*.deb xvfb xdotool imagemagick fonts-dejavu-core > /dev/null
       - run: probe/cluster.sh
         timeout-minutes: 25

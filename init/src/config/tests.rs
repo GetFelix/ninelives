@@ -987,6 +987,84 @@ fn a_brokers_file_is_beside_the_credentials_the_service_reads() {
     );
 }
 
+/// `env_unless`: a file in a service's `state_dir`, and names the service
+/// sets, each once, none an S10 setting; not on phase 0 or the join.
+#[test]
+fn env_unless_names_a_state_dir_file_and_the_services_own_names() {
+    let line = "join_env = [\"FELIX_BROKERS\", ";
+    let unless = |file: &str, drop: &str| {
+        with(
+            line,
+            &format!("env_unless = {{ file = \"{file}\", drop = [{drop}] }}\n{line}"),
+        )
+    };
+    let good = unless(
+        "/var/lib/ninelives/time/off",
+        "\"FELIX_CA_FILE\", \"FELIX_BROKERS\"",
+    );
+    let c = load(good.as_bytes()).unwrap_or_else(|p| panic!("{p:#?}"));
+    let felixd = c.services.iter().find(|s| s.name == "felixd").unwrap();
+    let got = felixd.env_unless.as_ref().unwrap();
+    assert_eq!(got.drop, ["FELIX_CA_FILE", "FELIX_BROKERS"]);
+    assert_eq!(got.beneath("/var/lib/ninelives"), Some("time/off"));
+    for file in [
+        "/var/lib/ninelives/off",
+        "/var/lib/ninelives/nobody/off",
+        "/var/lib/ninelives/time/../join/role",
+        "/var/lib/ninelives/time/",
+        "/var/lib/ninelives/time//off",
+        "/var/lib/ninelivesx/time/off",
+        "/etc/off",
+        "time/off",
+    ] {
+        refused(
+            &unless(file, "\"FELIX_CA_FILE\""),
+            "is not a plain path in a service's `state_dir`",
+        );
+    }
+    let file = "/var/lib/ninelives/time/off";
+    refused(&unless(file, ""), "`env_unless.drop` is empty");
+    refused(
+        &unless(file, "\"FELIX_CA_FILE\", \"FELIX_CA_FILE\""),
+        "lists `FELIX_CA_FILE` twice",
+    );
+    refused(
+        &unless(file, "\"FELIX_OTHER\""),
+        "which is in neither `env` nor `join_env`",
+    );
+    // An S10 setting stays, so a listener never loses its client CA.
+    refused(
+        &with(
+            "FELIX_CA_FILE = ",
+            "FELIX_CONTROLPLANE_METRICS_BIND = \"127.0.0.1:9101\", FELIX_CA_FILE = ",
+        )
+        .replacen(
+            line,
+            &format!(
+                "env_unless = {{ file = \"{file}\", drop = [\"FELIX_CONTROLPLANE_METRICS_BIND\"] }}\n{line}"
+            ),
+            1,
+        ),
+        "an S10 setting the image always sets",
+    );
+    refused(
+        &with(
+            "landlock.read = [\"/usr/lib/ninelives/firewall.nft\"]",
+            "landlock.read = [\"/usr/lib/ninelives/firewall.nft\"]\nenv = { A = \"1\" }\n\
+             env_unless = { file = \"/var/lib/ninelives/time/off\", drop = [\"A\"] }",
+        ),
+        "`env_unless` is refused on phase 0 and on the join",
+    );
+    refused(
+        &unless(file, "\"FELIX_CA_FILE\"").replacen(
+            "env_unless = { file",
+            "env_unless = { other = 1, file",
+            1,
+        ),
+        "other",
+    );
+}
+
 #[test]
 fn loader_variables_are_refused_in_either_list() {
     refused(&with("FELIX_CA_FILE = ", "LD_PRELOAD = "), "LD_PRELOAD");

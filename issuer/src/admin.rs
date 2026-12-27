@@ -111,7 +111,7 @@ impl Maker {
 
 /// What the commands use besides the registry: Make token's addresses and
 /// random source, the CAs List shows and Intermediate changes, the
-/// intermediates' keys, and the assertion keys. The caller holds the
+/// intermediates' keys, the assertion keys, and the env values List shows. The caller holds the
 /// registry's lock, and the CAs' and assertion keys' locks are taken after
 /// it, as every other request takes them.
 #[derive(Clone, Copy)]
@@ -128,6 +128,9 @@ pub struct Tools<'a> {
     pub assertions: &'a Mutex<Assertions>,
     /// The log key, when Start names one.
     pub log: Option<&'a EcdsaKeyPair>,
+    /// The env values the config gives every machine, names strictly
+    /// increasing (`join::Policy::env`).
+    pub env: &'a [(String, String)],
 }
 
 /// Log (security-log.md): the mirror records after `after`, at most `max`
@@ -485,7 +488,7 @@ fn run<D: Disk>(
         Command::Log { .. } => return Ok(None),
         Command::List { table, after } => {
             let cas = cx.tools.cas.read().map_err(|_| Stop::Registry)?;
-            let page = list(state, &cas, *table, after.as_deref());
+            let page = list(state, &cas, cx.tools.env, *table, after.as_deref());
             return Ok(Some(match page {
                 Some(page) => Answer {
                     outcome: Outcome::Done,
@@ -697,7 +700,16 @@ mod tests;
 /// cursor for the next page if more follow. `None` is a cursor that is not
 /// one of the table's keys' shape, which answers `refused`. A cursor need
 /// not be a key that exists, so a row removed between pages loses nothing.
-fn list(state: &State, cas: &Cas, table: Table, after: Option<&[u8]>) -> Option<Page> {
+/// The env table is the config's, as provisioning set it: what every
+/// machine gets, so nothing in it is secret from an operator, and never more
+/// than one page.
+fn list(
+    state: &State,
+    cas: &Cas,
+    env: &[(String, String)],
+    table: Table,
+    after: Option<&[u8]>,
+) -> Option<Page> {
     // One row past the page says whether another page follows.
     let take = MAX_LIST_ROWS.saturating_add(1);
     let mut rows: Vec<Row> = match table {
@@ -772,6 +784,20 @@ fn list(state: &State, cas: &Cas, table: Table, after: Option<&[u8]>) -> Option<
                 not_after: key.not_after().saturating_mul(1000),
             })
             .collect()
+        }
+        Table::Env => {
+            let after = match after {
+                Some(after) => Some(std::str::from_utf8(after).ok()?),
+                None => None,
+            };
+            env.iter()
+                .filter(|(name, _)| after.is_none_or(|a| name.as_str() > a))
+                .take(take)
+                .map(|(name, value)| Row::Env {
+                    name: name.clone(),
+                    value: value.clone(),
+                })
+                .collect()
         }
     };
     let next = if rows.len() > MAX_LIST_ROWS {

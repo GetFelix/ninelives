@@ -7,7 +7,7 @@ admission accepted into what machines should do. What it decides is in its own c
 | Crate | What it is |
 |---|---|
 | `shell` | felixd's workload contract 0.5 around a state: the bindings, the settings and the snapshots. Its `sys` module has the only `unsafe` but for the link section in each workload's own (0005) |
-| `apps` | The updates of apps, step by step ([apps.md](../../docs/components/apps.md)). It is `nl_library::carry` |
+| `apps` | The updates of apps, step by step, and the end of a copy of one ([apps.md](../../docs/components/apps.md)). It is `nl_library::carry` |
 | `ipam` | Networks, and an address for each VM's card ([guest-leases.md](../../docs/components/guest-leases.md)). It is `nl_ipam::controller` |
 | `vm-placement` | VMs and volumes, each on a machine ([vm-placement.md](../../docs/components/vm-placement.md)). It is `nl_vm_placement::controller` |
 | `images` | The disk images that VMs are made from, by name ([vm-images.md](../../docs/components/vm-images.md)). It is `nl_vm_images::library::controller` |
@@ -20,14 +20,14 @@ admission accepted into what machines should do. What it decides is in its own c
 ## Running it
 
 They aren't deployed yet. Their specs, in the namespace `system`, under the ids `ipam`,
-`vm-placement`, `volume-copies`, `vm-ha`, `images`, `tunnel` and `apps`:
+`vm-placement`, `volume-copies`, `vm-ha`, `images`, `vm-backup`, `tunnel` and `apps`:
 
-| | `ipam` | `vm-placement` | `volume-copies` | `vm-ha` | `images` | `tunnel` | `apps` |
-|---|---|---|---|---|---|---|---|
-| Inputs | `wl.admission.out`, `wl.vm-placement.out`, `wl.vm-ha.out` | `wl.admission.out`, `wl.ipam.out`, `wl.images.out`, `obs.vm-qemu`, `obs.storage-local`, `obs.storage-box`, `wl.volume-copies.out`, `wl.vm-ha.out` | `wl.admission.out`, `wl.vm-placement.out`, `wl.vm-ha.out`, `obs.storage-replicated` | `wl.vm-placement.out`, `wl.volume-copies.out`, `wl.ipam.out`, `obs.vm-qemu` | `wl.admission.out` | `inputs.tunnel` | `wl.admission.out` |
-| Settings | `lease-seconds`, the responders' lease time; `lan-guests`, the ranges for VMs on the machines' own network, if there are any | `issuer`, as the issuer's assertions name it | `issuer`, too | `issuer`, too | `quota-gib`, the bucket space of each namespace's images, 1024 if it isn't given | `issuer`, as for `vm-placement` | none |
-| Effects | none | none | none | none | none | none | `ninelives:app/ask@0.1.0`, `ninelives:app/look@0.1.0`, `felixd:time/alarm@0.1.0` |
-| View | `out` | `desired` | `desired` | `out` | `out` | `out` | `update` |
+| | `ipam` | `vm-placement` | `volume-copies` | `vm-ha` | `images` | `vm-backup` | `tunnel` | `apps` |
+|---|---|---|---|---|---|---|---|---|
+| Inputs | `wl.admission.out`, `wl.vm-placement.out`, `wl.vm-ha.out` | `wl.admission.out`, `wl.ipam.out`, `wl.images.out`, `obs.vm-qemu`, `obs.storage-local`, `obs.storage-box`, `wl.volume-copies.out`, `wl.vm-ha.out` | `wl.admission.out`, `wl.vm-placement.out`, `wl.vm-ha.out`, `obs.storage-replicated` | `wl.vm-placement.out`, `wl.volume-copies.out`, `wl.ipam.out`, `obs.vm-qemu` | `wl.admission.out` | `wl.admission.out`, `wl.vm-placement.out`, `obs.vm-backup` | `inputs.tunnel` | `wl.admission.out`, `wl.vm-placement.out` |
+| Settings | `lease-seconds`, the responders' lease time; `lan-guests`, the ranges for VMs on the machines' own network, if there are any | `issuer`, as the issuer's assertions name it | `issuer`, too | `issuer`, too | `quota-gib`, the bucket space of each namespace's images, 1024 if it isn't given | `issuer`, too | `issuer`, as for `vm-placement` | none |
+| Effects | none | none | none | none | none | none | none | `ninelives:app/ask@0.1.0`, `ninelives:app/look@0.1.0`, `felixd:time/alarm@0.1.0` |
+| View | `out` | `desired` | `desired` | `out` | `out` | `desired` | `out` | `update` |
 
 felixd's own admission lets no workload read its decisions, so all but `tunnel` are refused
 there. With
@@ -41,9 +41,7 @@ is a little over half of what felixd gives by default. Before a cluster has 8,00
 `limits.snapshot_fuel` higher in `vm-placement`'s spec: it takes snapshots long after it can
 no longer be restored from one.
 
-`vm-backup`, under the id `vm-backup`, reads `wl.admission.out`, `wl.vm-placement.out` and
-`obs.vm-backup`, with the setting `issuer`, no effects and the view `desired`. It takes a
-driver's report only from the machine's own backup driver, so the brokers have to record
+`vm-backup` takes a driver's report only from the machine's own backup driver, so the brokers have to record
 publishers for it too.
 
 A workload waits for each of its inputs, so `ipam` and `vm-placement` run only where

@@ -65,7 +65,7 @@ def parts(folder: pathlib.Path) -> None:
     write(p / "release-part-fx-aarch64-apple-darwin" / "fx", b"\xcf\xfa\xed\xfe mac")
     write(p / "release-part-licenses" / "licenses.txt",
           "AGPL-3.0-only ninelives-fx ninelives-mission-control nl-vm-driver felixd SIL OPEN FONT LICENSE")
-    write(p / "mission-control-dmg" / "NineLives.dmg", b"dmg")
+    write(p / "mission-control-dmg" / "NineLives mission control_0.1.0_aarch64.dmg", b"dmg")
     write(p / "mission-control-deb" / "app.deb", b"!<arch>\ndeb")
     sums(p / "mission-control-dmg", "SHA256SUMS-dmg", "*.dmg")
     sums(p / "mission-control-deb", "SHA256SUMS-deb", "*.deb")
@@ -202,6 +202,15 @@ class Checking(Made):
         self.assertIn(f"--source-ref refs/tags/{VERSION}", text)
         with self.assertRaisesRegex(release.ReleaseError, "write what works"):
             release.notes("v9.9.9", self.dir)
+
+    def test_a_package_that_its_build_does_not_list_fails(self):
+        with tempfile.TemporaryDirectory(dir=self.tmp) as t:
+            path = write(pathlib.Path(t) / "a b.dmg", "one")
+            sums(path.parent, "SUMS", "*.dmg")
+            self.assertEqual(release.same_as_sums(path.parent, "SUMS", path), path)
+            path.write_text("two")
+            with self.assertRaisesRegex(release.ReleaseError, "not the file SUMS lists"):
+                release.same_as_sums(path.parent, "SUMS", path)
 
     def test_images_that_their_build_does_not_list_fail(self):
         with tempfile.TemporaryDirectory(dir=self.tmp) as t:

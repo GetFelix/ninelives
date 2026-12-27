@@ -321,7 +321,8 @@ def one(folder: pathlib.Path, pattern: str) -> pathlib.Path:
 
 
 def same_as_sums(folder: pathlib.Path, sums: str, path: pathlib.Path) -> pathlib.Path:
-    if parse_sums((folder / sums).read_text(encoding="utf-8")).get(path.name) != sha256(path):
+    # The app's name has spaces, which parse_sums takes in no file of a release.
+    if f"{sha256(path)}  {path.name}" not in (folder / sums).read_text(encoding="utf-8").splitlines():
         fail(f"{path.name} is not the file {sums} lists")
     return path
 

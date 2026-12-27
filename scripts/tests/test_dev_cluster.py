@@ -1,10 +1,12 @@
 """The development cluster (scripts/dev_cluster.py): what it puts on disks,
 reads off consoles and starts, without a machine. Its readers are held to the
 formation test's, which CI runs on real images."""
+import hashlib
 import json
 import os
 import pathlib
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -62,7 +64,6 @@ class Disks(unittest.TestCase):
             self.assertEqual(image.read_bytes(), before)
 
     def test_a_join_config_is_read_as_the_join_test_reads_it(self):
-        import hashlib
         body = struct.pack("!HH", dc.ISSUER_ROOT, 32) + b"r" * 32 + struct.pack("!HH", 9, 2) + b"xy"
         head = jt.MAGIC + b"\0\x01\0\0" + len(body).to_bytes(4, "big") + body
         config = (head + hashlib.sha256(head).digest()).ljust(jt.PARTITION, b"\0")
@@ -183,6 +184,31 @@ class Programs(unittest.TestCase):
             programs.end("sleeper")
             self.assertIsNone(programs.pid("sleeper"))
             self.assertFalse(dc.alive(pid))
+
+
+class Fetching(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("jq"), "no jq")
+    def test_a_pull_request_s_kit_is_never_taken(self):
+        runs = [{"databaseId": 3, "event": "pull_request"}, {"databaseId": 2, "event": "schedule"},
+                {"databaseId": 1, "event": "workflow_dispatch"}]
+        for of, want in ((runs, "2"), (runs[:1], ""), (runs[2:], "1"), ([], "")):
+            got = subprocess.run(["jq", dc.NEWEST_KIT], input=json.dumps(of), capture_output=True, text=True, check=True)
+            self.assertEqual(got.stdout.strip(), want)
+
+    def test_a_file_of_a_release_is_checked_against_its_sums(self):
+        good = hashlib.sha256(b"kit").hexdigest()
+        for sums, fine in ((f"{'0' * 64}  other\n{good}  k.tar.gz\n", True), (f"{'0' * 64}  k.tar.gz\n", False), ("", False)):
+            def curl(argv, **_):
+                out = pathlib.Path(argv[argv.index("--output") + 1])
+                self.assertTrue(argv[-1].startswith("https://github.com/GetFelix/ninelives/releases/download/v0.1.0-preview.1/"))
+                out.write_bytes(sums.encode() if out.name == "SHA256SUMS" else b"kit")
+                return subprocess.CompletedProcess(argv, 0)
+            with tempfile.TemporaryDirectory() as folder, mock.patch.object(dc.subprocess, "run", curl):
+                if fine:
+                    dc.Cluster.from_release("v0.1.0-preview.1", "k.tar.gz", pathlib.Path(folder))
+                else:
+                    with self.assertRaisesRegex(dc.Stop, "not the file"):
+                        dc.Cluster.from_release("v0.1.0-preview.1", "k.tar.gz", pathlib.Path(folder))
 
 
 if __name__ == "__main__":

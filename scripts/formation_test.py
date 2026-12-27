@@ -417,8 +417,9 @@ def retagged(config: bytes, tag: int, value: bytes) -> bytes:
 
 
 def peer_lines(log: str, address: str) -> list[str]:
-    """The issuer's output lines about connections from `address`."""
-    said = f"nl-issuer: {address}: "
+    """The issuer's output lines about connections from `address`, which it
+    writes as a mapped address: it listens on `[::]`."""
+    said = f"nl-issuer: ::ffff:{address}: "
     return [line.removeprefix(said) for line in log.splitlines() if line.startswith(said)]
 
 

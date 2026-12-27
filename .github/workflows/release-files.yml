@@ -126,6 +126,19 @@ jobs:
     with:
       commit: ${{ inputs.commit }}
 
+  # What tools/cluster.sh starts a cluster with, for a Mac and for Linux: the
+  # images of the same run, tools built from the same commit, and for the Mac
+  # the app that the job above built and started.
+  dev-kit:
+    needs: mission-control
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/dev-kit.yml
+    with:
+      commit: ${{ inputs.commit }}
+      run: ${{ inputs.run }}
+
   licenses:
     permissions:
       contents: read
@@ -162,7 +175,7 @@ jobs:
           retention-days: 7
 
   assemble:
-    needs: [images, fx-linux-aarch64, fx-macos-aarch64, mission-control, licenses]
+    needs: [images, fx-linux-aarch64, fx-macos-aarch64, mission-control, dev-kit, licenses]
     permissions:
       contents: read
       # The CI run's artifacts, and the logs that name each job's runner image.
@@ -186,7 +199,7 @@ jobs:
           path: ${{ runner.temp }}/parts
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          pattern: mission-control-{deb,dmg}
+          pattern: "{mission-control-deb,mission-control-dmg,ninelives-dev-kit-macos-aarch64,ninelives-dev-kit-linux-x86_64}"
           path: ${{ runner.temp }}/parts
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -273,6 +286,49 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  # A cluster from the release's own kit, the way the quick start has it: an
+  # issuer, core and storage machines, formed, and answering fx.
+  try-kit:
+    needs: assemble
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      NINELIVES_DEV: /home/runner/dev
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.commit }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-files
+          path: ${{ runner.temp }}/release
+      - name: qemu, KVM and this computer's end of the machines' network
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends qemu-system-x86 ovmf > /dev/null
+          sudo chmod 666 /dev/kvm
+          sudo ip tuntap add dev nldev0 mode tap user "$USER"
+          sudo ip addr add 10.77.0.1/24 dev nldev0
+          sudo ip link set nldev0 up
+      - name: Start a cluster
+        run: |
+          (cd "$RUNNER_TEMP/release" && sha256sum --check --strict --quiet SHA256SUMS)
+          mkdir "$RUNNER_TEMP/kit" && tar -xzf "$RUNNER_TEMP/release/ninelives-dev-kit-linux-x86_64.tar.gz" -C "$RUNNER_TEMP/kit"
+          tools/cluster.sh up --kit "$RUNNER_TEMP/kit"
+          tools/cluster.sh fx ls /node | tee "$RUNNER_TEMP/nodes.txt"
+          grep -q core-1 "$RUNNER_TEMP/nodes.txt"
+          tools/cluster.sh down
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: failure()
+        with:
+          name: release-kit-logs
+          path: /home/runner/dev/logs/
+          if-no-files-found: warn
+          retention-days: 7
+
   try-linux-aarch64:
     needs: assemble
     permissions: {}
@@ -307,6 +363,11 @@ jobs:
           hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/disk" "release/mission-control-$VERSION-macos-aarch64.dmg"
           codesign --verify --deep --strict "$RUNNER_TEMP"/disk/*.app
           hdiutil detach "$RUNNER_TEMP/disk"
+          mkdir kit && tar -xzf release/ninelives-dev-kit-macos-aarch64.tar.gz -C kit
+          (cd kit && shasum -a 256 -c SHA256SUMS > /dev/null)
+          kit/bin/fx --version
+          for program in kit/bin/*; do codesign --verify "$program"; done
+          codesign --verify --deep --strict kit/*.app
           # macOS's own python3, which the quick start uses, reads the xz.
           /usr/bin/python3 -I - "release/ninelives-$VERSION-production-aarch64.raw.xz" release/release.json <<'P'
           import hashlib, json, lzma, pathlib, sys

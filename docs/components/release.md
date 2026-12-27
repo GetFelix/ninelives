@@ -31,6 +31,7 @@ a file missing, changed or extra. `V` is the version.
 | `ninelives-V-programs.tar.gz` | The CI run: admission and the controllers that `fx cluster init --programs` starts |
 | `fx-V-<target>.tar.gz` | The CI run for x86_64 Linux; built here for aarch64 Linux and Apple silicon |
 | `mission-control-V-macos-aarch64.dmg`, `mission-control-V-amd64.deb` | Built, installed and started here, by [`mission-control-packages.yml`](../../.github/workflows/mission-control-packages.yml) |
+| `ninelives-dev-kit-macos-aarch64.tar.gz`, `ninelives-dev-kit-linux-x86_64.tar.gz` | Made here by [`dev-kit.yml`](../../.github/workflows/dev-kit.yml) from the CI run's images: everything `tools/cluster.sh up --release V` starts a cluster in VMs with. No version in the name, so the command finds it at any tag, without a GitHub account |
 | `ninelives-V-licenses.txt` | Made here ([Licences](#licences)) |
 | `release.json` | Which commit, which runs, each image's unpacked size and SHA-256, and the runner image of every job that built something |
 | `SHA256SUMS`, `SHA256SUMS.sigstore.json`, `provenance.sigstore.json` | Over and about everything above |
@@ -65,10 +66,11 @@ release.yml (v* tag)         nightly.yml (main, switched on)     release-dry-run
    every commit has one: the failure names the newest commit that does.
 2. **`release-files.yml`** takes that run's artifacts and builds what CI
    doesn't. No job of it can write to the repository or sign.
-3. **Three jobs try the result** with only what somebody who downloads it has:
+3. **Four jobs try the result** with only what somebody who downloads it has:
    every hash, every archive read, each image unpacked and compared with the
    file CI built, `fx` started on all three systems, the app's disk image
-   opened, and the x86_64 machine and issuer images booted.
+   opened, the x86_64 machine and issuer images booted, and a cluster formed in
+   VMs from the Linux kit.
 4. **`sign`** in `release-publish.yml` is the only job with a signing identity.
    It checks that the release is whole, signs `SHA256SUMS` with cosign and
    attests build provenance for every file in it, both keyless: a short-lived
@@ -173,8 +175,8 @@ turns it off.
 - The two tag rulesets above.
 - aarch64 images that hold Felix and take a host's clock, from a CI run that
   passed after both were merged. Without them no cluster forms on a Mac.
-- The development kit for the quick start, `ninelives-dev-kit-macos-aarch64.tar.gz`,
-  as one more file. It isn't only a convenience: `nl-ceremony`, which makes a
-  real cluster's keys, isn't written ([issuer.md](issuer.md)), so without the
-  kit nobody can form a cluster from the files above. On Linux nobody can
-  until a kit for x86_64 is added too.
+- The steps of the quick start, tried on a Mac with the kit of a dry run.
+
+`nl-ceremony`, which makes a real cluster's keys, isn't written
+([issuer.md](issuer.md)). Until it is, the kit's throwaway keys are the only way
+to form a cluster from a release, so a preview's clusters are for trying.

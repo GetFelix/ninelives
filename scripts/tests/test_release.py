@@ -4,6 +4,7 @@ Run from the repository root: python3 -m unittest discover -s scripts/tests
 """
 import contextlib
 import datetime
+import hashlib
 import io
 import json
 import lzma
@@ -52,6 +53,32 @@ def ci_artifacts(folder: pathlib.Path) -> None:
         sums(folder / image.artifact)
 
 
+def kit(folder: pathlib.Path, kind: str, ci: pathlib.Path, over: dict[str, bytes] | None = None, link: bool = False) -> None:
+    """A kit as dev-kit.yml packs one."""
+    arch, magic = release.KITS[kind]
+    raws = {v: next((ci / f"image-{a}qemu-{arch}").glob("*.raw")).read_bytes() for v, a in (("ninelives", ""), ("issuer", "issuer-"))}
+    files = {name: b"words" for name in release.KIT_FILES if name != "SHA256SUMS"}
+    files |= {name: magic + name.encode() for name in files if name.startswith("bin/")}
+    files |= {"COMMIT": COMMIT.encode() + b"\n", "wasm/library/route.wasm": b"module", "bin/order-shop": magic,
+              **{f"images/{v}.raw": data for v, data in raws.items()}, **(over or {})}
+    listed = "".join(f"{hashlib.sha256(d).hexdigest()}  {n}\n" for n, d in sorted(files.items()))
+    files.setdefault("SHA256SUMS", listed.encode())
+    if kind.startswith("macos"):
+        files["NineLives mission control.app/Contents/MacOS/mission-control"] = magic
+    path = folder / f"ninelives-dev-kit-{kind}.tar.gz"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with release.tar_gz(path, 0) as tar:
+        top = tarfile.TarInfo(".")
+        top.type = tarfile.DIRTYPE
+        tar.addfile(top)
+        for name, data in files.items():
+            release.add(tar, f"./{name}", data, 0, 0o755 if name.startswith("bin/") else 0o644)
+        if link:
+            to = tarfile.TarInfo("./bin/x")
+            to.type, to.linkname = tarfile.SYMTYPE, "/etc/passwd"
+            tar.addfile(to)
+
+
 def parts(folder: pathlib.Path) -> None:
     """Everything that `assemble` takes."""
     ci_artifacts(folder / "ci")
@@ -69,6 +96,8 @@ def parts(folder: pathlib.Path) -> None:
     write(p / "mission-control-deb" / "app.deb", b"!<arch>\ndeb")
     sums(p / "mission-control-dmg", "SHA256SUMS-dmg", "*.dmg")
     sums(p / "mission-control-deb", "SHA256SUMS-deb", "*.deb")
+    for kind in release.KITS:
+        kit(p / f"ninelives-dev-kit-{kind}", kind, folder / "ci")
     source = p / "image-source" / f"ninelives-dev-{COMMIT[:12]}.source.tar"
     source.parent.mkdir()
     with tarfile.open(source, "w") as tar:
@@ -187,6 +216,22 @@ class Checking(Made):
             tar.addfile(link)
         self.again()
         self.assertRefused("no file under")
+
+    def test_a_kit_that_is_not_this_releases_fails(self):
+        magic = b"\x7fELF"
+        for words, over in (("is of commit", {"COMMIT": b"e" * 40}), ("holds other images", {"images/issuer.raw": b"another"}),
+                            ("no program for linux", {"bin/fx": b"\xcf\xfa\xed\xfe"}), ("isn't what its SHA256SUMS lists", {"SHA256SUMS": b""})):
+            with self.subTest(words=words):
+                kit(self.dir, "linux-x86_64", self.tmp / "ci", over)
+                self.again()
+                self.assertRefused(words)
+        kit(self.dir, "linux-x86_64", self.tmp / "ci", link=True)
+        self.again()
+        self.assertRefused("no file or folder of its own")
+        # A program more than the start command needs is no fault.
+        kit(self.dir, "linux-x86_64", self.tmp / "ci", {"bin/another": magic})
+        self.again()
+        self.check()
 
     def test_the_source_of_another_commit_fails(self):
         with tarfile.open(self.dir / f"ninelives-{VERSION}.source.tar", "w") as tar:
@@ -377,6 +422,13 @@ class Lists(unittest.TestCase):
         ids = re.findall(r'^        id: "([a-z-]+)",$', text, re.M)
         self.assertTrue(ids)
         self.assertEqual(sorted([*ids, "admission"]), list(release.PROGRAMS))
+
+    def test_the_kits_are_the_ones_the_start_command_fetches(self):
+        import dev_cluster
+        self.assertEqual({f"ninelives-dev-kit-{k}" for k in release.KITS}, set(dev_cluster.KITS))
+        self.assertLessEqual(set(dev_cluster.Kit.FILES.values()), set(release.KIT_FILES))
+        for k in dev_cluster.KITS:
+            self.assertIn(f"{k}.tar.gz", release.files(VERSION))
 
     def test_ci_makes_every_artifact_a_release_takes(self):
         ci = (release.ROOT / ".github/workflows/ci.yml").read_text()

@@ -82,7 +82,9 @@ MADE_TOKEN = re.compile(r"^made (core|storage|worker) token ([0-9a-f]{32}) for n
 MARKER = "FOR DEVELOPMENT ONLY"
 # The longest path a unix socket may have on macOS, with its end.
 SOCKET_PATH_MAX = 103
-QEMU_FIRST = (9, 2)
+# The first qemu with `-netdev stream`, and the first that connects it again by
+# itself when the switch comes back.
+QEMU_FIRST, QEMU_RECONNECTS = (7, 2), (9, 2)
 TOKEN_EVERY = 240
 SLEPT = 60
 APP_NAME = "NineLives mission control"
@@ -302,8 +304,9 @@ def accelerator() -> str:
     return "kvm" if os.access("/dev/kvm", os.R_OK | os.W_OK) else "tcg"
 
 
-def find_qemu() -> tuple[str, pathlib.Path, pathlib.Path]:
-    """qemu, its UEFI firmware and the template of its variables."""
+def find_qemu() -> tuple[str, pathlib.Path, pathlib.Path, bool]:
+    """qemu, its UEFI firmware, the template of its variables, and whether it
+    connects again to a switch that went away."""
     qemu = shutil.which(f"qemu-system-{arch()}")
     if qemu is None:
         raise Stop("qemu isn't installed. On a Mac: brew install qemu")
@@ -318,12 +321,13 @@ def find_qemu() -> tuple[str, pathlib.Path, pathlib.Path]:
                         (pathlib.Path("/usr/share/OVMF/OVMF_CODE_4M.fd"), pathlib.Path("/usr/share/OVMF/OVMF_VARS_4M.fd"))]}
     for code, variables in pairs[arch()]:
         if code.is_file() and variables.is_file():
-            return qemu, code, variables
+            return qemu, code, variables, (int(version[1]), int(version[2])) >= QEMU_RECONNECTS
     raise Stop(f"qemu's UEFI firmware isn't beside it, in {share}")
 
 
 def qemu_command(qemu: str, accel: str, m: Machine, disk: pathlib.Path, code: pathlib.Path, variables: pathlib.Path,
-                 voucher: pathlib.Path, switch: pathlib.Path, qmp: pathlib.Path, console: pathlib.Path) -> list[str]:
+                 voucher: pathlib.Path, switch: pathlib.Path, qmp: pathlib.Path, console: pathlib.Path,
+                 reconnects: bool) -> list[str]:
     """One machine. The guest's disk is written through to this computer's
     (cache=writeback with the guest's flushes honoured, qemu's default)."""
     board = "virt" if arch() == "aarch64" else "q35"
@@ -337,7 +341,7 @@ def qemu_command(qemu: str, accel: str, m: Machine, disk: pathlib.Path, code: pa
             "-drive", f"file={voucher},if=none,id=voucher0,format=raw,readonly=on",
             "-device", f"virtio-blk-pci,drive=voucher0,serial={VOUCHER_SERIAL}",
             "-device", "virtio-rng-pci",
-            "-netdev", f"stream,id=net0,server=off,addr.type=unix,addr.path={switch},reconnect-ms=1000",
+            "-netdev", f"stream,id=net0,server=off,addr.type=unix,addr.path={switch}" + (",reconnect-ms=1000" if reconnects else ""),
             "-device", f"virtio-net-pci,netdev=net0,mac={m.mac},romfile="]
 
 
@@ -543,7 +547,7 @@ class Cluster:
     def boot(self, m: Machine) -> None:
         if self.on(m):
             return
-        qemu, code, variables = find_qemu()
+        qemu, code, variables, reconnects = find_qemu()
         own, voucher = self.disks / f"{m.name}.vars", self.disks / "host-clock.raw"
         if not own.exists():
             shutil.copyfile(variables, own)
@@ -555,7 +559,7 @@ class Cluster:
             console.replace(console.with_suffix(".previous.log"))
         qmp.unlink(missing_ok=True)
         self.programs.start(m.name, qemu_command(qemu, self.accel, m, self.disk(m), code, own, voucher, self.switch,
-                                                 qmp, console))
+                                                 qmp, console, reconnects))
         time.sleep(0.5)
         if not self.on(m):
             raise Stop(f"{m.name} didn't start:\n{self.programs.last_words(m.name)}")

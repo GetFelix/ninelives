@@ -15,6 +15,7 @@ use crate::clock_watch;
 use crate::config;
 use crate::phases::{self, Phases};
 use crate::provisioning;
+use crate::ptp;
 use crate::record::ledger::{self, Ledger, Verdict};
 use crate::record::{MachineState, Record};
 use crate::service::{self, End, Exit, Report, Why};
@@ -720,8 +721,13 @@ impl Machine {
             clock_ms: Some(breach.ms()),
             ..Record::new(self.state())
         }));
-        if self.launcher_loss(clock_watch::TIME_SERVICE, now, actions)
-            && let Some(index) = self.services.index_of(clock_watch::TIME_SERVICE)
+        // Either service that may keep this machine's clock; one runs a boot.
+        let running = [clock_watch::TIME_SERVICE, ptp::HOST_SERVICE]
+            .into_iter()
+            .find_map(|name| self.services.index_of(name).map(|index| (name, index)));
+        let name = running.map_or(clock_watch::TIME_SERVICE, |(name, _)| name);
+        if self.launcher_loss(name, now, actions)
+            && let Some((_, index)) = running
         {
             let done = self
                 .services

@@ -46,6 +46,26 @@ landlock = { read = ["/usr", "/etc/chrony", "/etc/passwd"], execute = ["/usr"], 
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
 
+# The time service where the hypervisor has no KVM clock and the host
+# vouches for the RTC it gives instead (init.md, "Programs it starts"; S15):
+# macOS's hypervisor, and qemu without KVM. The init starts it only when
+# there is no KVM clock and the host attached a disk with the serial
+# `ninelives-host-clock`, and never beside `time`. The kernel has set the
+# clock from the RTC at boot; `init host-clock` marks it synchronized and
+# keeps it so. It never sets the clock and reads no input at all.
+[[service]]
+name = "time-host"
+roles = ["core", "storage", "worker"]
+phase = 1
+kind = "long-running"
+exec = ["/usr/lib/ninelives/init", "host-clock"]
+uid = 913
+gid = 913
+ambient = ["CAP_SYS_TIME"]
+seccomp = "/usr/lib/ninelives/seccomp/time.bpf"
+landlock = { read = ["/usr"], execute = ["/usr"] }
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
 
 # The network service (docs/components/network.md): a DHCPv4 client in two
 # services, on every machine, the issuer's included, with or without the

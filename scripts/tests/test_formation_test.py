@@ -681,10 +681,12 @@ class RefusedJoins(unittest.TestCase):
     """Step 9: S20's refused joins (join.md, "Test plan")."""
 
     def test_each_case_has_its_own_machine_and_address(self):
+        import vm_cluster_test as vt
         ms = ft.refusers()
         self.assertEqual([m.name for m in ms], ["refused-reused", "refused-expired", "refused-unknown",
                                                  "refused-wrong-ca"])
-        taken = {m.address for m in ft.machines(5, 9)} | {ft.issuer_machine().address}
+        # The VM test brings up the same network with workers of its own.
+        taken = {m.address for m in [*ft.machines(5, 9), ft.issuer_machine(), vt.WORKER, vt.SECOND]}
         self.assertFalse({m.address for m in ms} & taken)
         self.assertTrue(all(m.role in ft.MEMORY_MIB for m in ms))
 

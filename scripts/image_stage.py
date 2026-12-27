@@ -357,7 +357,7 @@ def main() -> int:
     comp_inv = []
     for c in components:
         # A component with no build for this architecture is left out of its
-        # image (Felix's server has none for aarch64, felix#2797).
+        # image.
         art = c["artifacts"].get(arch)
         if art is None:
             continue

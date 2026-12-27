@@ -96,6 +96,7 @@ design. Every one runs under its own non-zero uid from its first instruction
 |---|---|---|---|---|
 | firewall | the init binary, `init firewall load` ([firewall.md](firewall.md)) | all | 0, run once, before the drop | Loads the S7 and S18 ruleset, compiled from this config at image build, before any interface is configured, so no packet arrives unfiltered, and before the drop, so no running service needs netfilter access. No `nft` or its libraries in the image. |
 | time | `chronyd` (Debian `chrony`) | all | 1 | Runs in the foreground (`-d`), starts non-root with only `CAP_SYS_TIME` (`-U`), ships its own seccomp filter (`-F 1`), opens no port (`port 0`, `cmdport 0`), and supports NTS. Its config, `images/chrony.conf`, has one source, the hypervisor's clock (`refclock PHC /dev/ptp0`), and no NTP or NTS server yet, so nothing on the network can move a qemu machine's clock. A physical machine has no hypervisor clock: until NTS servers are added for it, its clock is never synchronized and it cannot join ([#59](https://github.com/GetFelix/ninelives/issues/59)). The test image's qemu boot checks this: an NTP server on its network, at the gateway's address and an hour ahead, is never asked, its pushed packets are ignored, and the machine's wall clock stays with the host's, under KVM and under TCG (`boot_image.py --services --rogue-ntp`, CI's `boot-test` jobs). Two layers hold there, chronyd's config and the packet filter, which lets no service send to or receive on udp/123; the check does not say which. On the issuer image it runs on the issuer role. |
+| time-host | `init host-clock` | all | 1 | In the time service's place where the hypervisor has no KVM clock and the host vouches for the RTC it gives ([The host's clock without KVM](#the-hosts-clock-without-kvm)). Non-root with only `CAP_SYS_TIME`; marks the clock synchronized at start and every hour, never sets it, and reads nothing: no file, no socket, no argument. |
 | network, network-parse | `nl-network`, a small DHCPv4 client of our own in two services ([network.md](network.md)) | all | 1 | `network-parse` reads every frame from the network with no capability, no file and no socket but its listener at `/run/ninelives/network/parse`; `network`, the applier, holds `CAP_NET_ADMIN`, keeps one packet socket per NIC and drops `CAP_NET_RAW` once they are open, reads only the parser's typed answers, and applies a lease within fixed bounds by routing netlink, writing `/run/resolv/resolv.conf`. No hook script, so no shell is needed (S1). Every image runs both; the smoke test's machines lease their addresses from a DHCP server on the host's bridge, and the `--rogue-ntp` boot from qemu's (#265, #59). |
 | renew-felixd, renew-broker, renew-controlplane, renew-felixd-system, renew-credentials, renew-links, renew-figures; on the compute image renew-storage-local, renew-guest-dhcp, renew-tunnel, renew-vm-qemu | `nl-renew` ([renew.md](renew.md)) | the roles of the service it renews | 3 | Renews one service's certificate at that service's uid, writing only that service's credential directory; all but the control plane's also look after their service's Felix tokens ([felix-tokens.md](felix-tokens.md)). The init starts it like any other long-running service. It starts after the join, so the first certificate is already there. |
 | join | the join ([#5](https://github.com/GetFelix/ninelives/issues/5)) | all | 2, first boot only | The join's uid never runs again after it succeeds (T71). PID 1 starts it only when `$DATA/join/role` does not exist; the join writes that file last, after everything else it writes is synced. A machine with a broken join state is wiped and rejoins. |
@@ -673,6 +674,11 @@ and reads only the kernel, the read-only root and directory entries on
    other source. It gets no launcher (its record says why), the clock is
    never marked synchronized, and the join waits, fail closed (S15,
    [#59](https://github.com/GetFelix/ninelives/issues/59)).
+   With no `/dev/ptp0` at all, and a `time-host` service in the config, the
+   init looks for the host's voucher, a block device with the serial
+   `ninelives-host-clock` (`host clock`: `vouched for` or `not offered`),
+   and starts `time-host` only where it is there
+   ([The host's clock without KVM](#the-hosts-clock-without-kvm)).
    Each device a service or a pool lists in `group_devices` goes to its
    group, with or without the data partition: opened `O_PATH` without
    following a link, checked to be the character device with the number
@@ -2726,6 +2732,7 @@ set as its service, in permitted and inheritable only.
 |---|---|---|---|
 | firewall | own | `CAP_NET_ADMIN`, ambient, during early boot only | Loading the packet filter needs it. It runs once, before the drop, and exits before any other service starts. |
 | time (chronyd) | `time` | `CAP_SYS_TIME`, ambient | Setting the clock has no unprivileged path. chronyd's `-U` lets it start non-root. Its one source, the hypervisor's clock `/dev/ptp0`, is its group's, read-only, from boot step 5. |
+| time-host (`init host-clock`) | `time-host` | `CAP_SYS_TIME`, ambient | Marking the clock synchronized is a write to the kernel's clock state (`adjtimex`), which has no unprivileged path. Never runs beside chronyd. |
 | net-bridge (compute image) | `net-bridge` | `CAP_NET_ADMIN`, ambient | Making bridges, VLANs, the tunnel's port and taps, and their forwarding entries, has no unprivileged path. It opens `/dev/net/tun` as its gid's (`group_devices`), holds no other capability, takes nothing from the join, and makes no IPv4 or IPv6 socket (its seccomp profile). |
 | network-parse, the DHCP parser | `network-parse` (912) | none | It handles packets from the network, so it holds nothing. `init check` holds its `--caller`, the one uid it answers, to the applier's uid. |
 | network, the DHCP applier | `network` (911) | `CAP_NET_ADMIN`, ambient; `CAP_NET_RAW` only until it has opened one packet socket per NIC, then dropped by the applier itself | Configuring addresses and routes needs `CAP_NET_ADMIN`, and sending before there is an address needs a packet socket. It keeps its packet sockets rather than passing them to the parser (network.md), and binds no port, so it needs no `CAP_NET_BIND_SERVICE`. |
@@ -3054,6 +3061,37 @@ change outside the policy as a compromised time client.
   `time` service's. At the limit the time service is retired: its instance
   killed, `failed` with `result` `retired`, never started again this boot.
   A timer that cannot be armed is recorded as `clock watch`, `not armed`.
+
+#### The host's clock without KVM
+
+The KVM PTP clock is the one the images read, and not every hypervisor has
+it: macOS's (hvf) hasn't, nor has qemu without KVM. What each of them does
+give is an RTC, which on a virtual machine is the hypervisor's clock too:
+qemu's follows the host's time, the host is already trusted with the
+machine's memory, and the kernel sets the clock from it at boot
+(`RTC_HCTOSYS`). What the machine can't tell from inside is whether an RTC
+is a hypervisor's or a board's own battery clock, which nothing keeps
+right. So it is the host that says so, by attaching a disk with the serial
+`ninelives-host-clock` (`-device
+virtio-blk-pci,serial=ninelives-host-clock`; the disk is never read). Then
+the `time-host` service runs in the time service's place.
+
+- **It only marks.** `init host-clock` clears `STA_UNSYNC` and sets the
+  error bounds, at start and every hour, since the kernel calls a clock
+  unsynchronized again once its bound passes 16 s. It never sets the clock,
+  so a step is still outside the policy above, and at the reboot limit it is
+  the service that is retired.
+- **Who can vouch.** Whoever attaches disks to the machine: the host, or
+  hands on the hardware. Either could set the RTC as well, so the voucher
+  gives them nothing they lack. A machine with a PTP clock never looks for
+  it. Nothing on the network can offer it, and a physical machine
+  without it still never gets a synchronized clock, fail closed. The join's
+  own check, 60 s against the issuer's clock, holds as before.
+- **What it doesn't do.** Nothing corrects the clock after boot. A guest
+  whose host slept wakes with a clock that is behind by the sleep, and
+  needs a restart to read the RTC again. It is for a machine on a desk, not
+  for a cluster in production, where the hypervisor should offer a clock
+  that can be read.
 
 **The network (T70).** The DHCP applier keeps `CAP_NET_ADMIN` with netlink
 limited to `NETLINK_ROUTE`. What that reaches is narrower than the threat

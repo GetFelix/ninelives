@@ -67,8 +67,8 @@ pub(crate) struct Booted {
     /// `$DATA/join/env`, read with the role on a boot after the join, or
     /// `None` on a first boot or without `$DATA`.
     pub(crate) env: Option<Result<JoinEnv, &'static str>>,
-    /// Whether the time service has the hypervisor's clock (`ptp`).
-    pub(crate) clock: bool,
+    /// The clock this boot's time service keeps (`ptp`).
+    pub(crate) clock: ptp::Clock,
     pub(crate) outcome: BootOutcome,
     /// The test image's fault switch, read in boot (`fault`).
     #[cfg(feature = "test-image")]
@@ -362,6 +362,10 @@ impl BootOps for Linux {
 
     fn ptp_device(&mut self, gid: u32) -> Result<ptp::Device, i32> {
         ptp::linux::give_device(gid).map_err(Errno::raw_os_error)
+    }
+
+    fn host_vouches(&mut self) -> Result<bool, i32> {
+        ptp::linux::host_vouches().map_err(Errno::raw_os_error)
     }
 
     fn event_log(&mut self, holder: tpm::Holder) -> Result<tpm::Log, i32> {

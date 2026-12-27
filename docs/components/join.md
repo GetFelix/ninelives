@@ -1194,8 +1194,10 @@ waits for it.
 
 - **Where time comes from.** On qemu and clouds with a KVM clock, chrony
   reads the hypervisor's clock (`PTP_1588_CLOCK_KVM`,
-  [kernel design](kernel.md)), which needs no network and no certificate. On
-  bare metal, chrony uses NTS, and the chicken-and-egg is chrony's own
+  [kernel design](kernel.md)), which needs no network and no certificate.
+  Under a hypervisor without that clock, macOS's for one, the host can vouch
+  for the RTC it gives instead
+  ([init.md](init.md#the-hosts-clock-without-kvm)). On bare metal, chrony uses NTS, and the chicken-and-egg is chrony's own
   `nocerttimecheck` for its first updates. Decided: that first update, and
   only that one, counts as authenticated under S15, with the issuer's clock
   cross-check as the second factor ([#59](https://github.com/GetFelix/ninelives/issues/59)). Either way

@@ -44,8 +44,6 @@ url = "https://github.com/GetFelix/felix/archive/refs/tags/v0.8.1.tar.gz"
 sha256 = "140e3831c51ae095212ec4eeb4b3c8a320728b69cc520cbf4c8a982bc666aeef"
 commit = "a7b8422391e03f0a2f18d0e556d8ca7cd2c76c91"
 
-# Felix publishes its server for Linux x86_64 only (felix#2797), so an
-# aarch64 machine cannot take a core or storage role.
 [component.signature]
 kind = "sigstore"
 checksums = "https://github.com/GetFelix/felix/releases/download/v0.8.1/SHA256SUMS"
@@ -56,3 +54,7 @@ issuer = "https://token.actions.githubusercontent.com"
 [component.artifacts.x86_64]
 url = "https://github.com/GetFelix/felix/releases/download/v0.8.1/felix-v0.8.1-linux-x86_64.tar.gz"
 sha256 = "700fd36fe7e64e95e7672d37751b1bb99d7441f77491c5f3ecb9bb28d9bb299e"
+
+[component.artifacts.aarch64]
+url = "https://github.com/GetFelix/felix/releases/download/v0.8.1/felix-v0.8.1-linux-aarch64.tar.gz"
+sha256 = "0f3fd030c855327968c92cd183b7cdcd346726a991c67ad63bdb384d56708f04"

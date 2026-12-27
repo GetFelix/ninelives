@@ -42,10 +42,8 @@ cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "6
 # FELIX_CONTROLPLANE_URL (https://<core address>:8443), FELIX_RAFT_CLUSTER_ID
 # and FELIX_SERVER_NAME (the cluster's broker name). The init refuses a
 # machine's whole join env when a name its role's services list is missing,
-# so a cluster whose config lacks one starts none of these. Felix publishes
-# its server for x86_64 only (felix#2797): on aarch64 the control plane and
-# the broker cannot start, so such a machine cannot take a core or storage
-# role. The seccomp profiles were recorded from the smoke test's Felix
+# so a cluster whose config lacks one starts none of these. The seccomp
+# profiles were recorded from the smoke test's Felix
 # (images/test/init.toml), which runs the same programs without TLS on the
 # API and with a Raft peer token; the image build's check of the qemu
 # boot's syscall trace is what shows whether TLS everywhere needs more.

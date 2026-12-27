@@ -47,7 +47,9 @@ def our_programs(source: pathlib.Path) -> dict[str, tuple[str, ...]]:
     spec = importlib.util.spec_from_file_location("image_common_of_the_release", source / "scripts" / "image_common.py")
     common = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(common)
-    return {**OURS, **{crate: TARGETS[:2] for crate in common.PROGRAMS.values()}}
+    # fx carries the workload library's own programs (library/modules).
+    library = {str(f.parent.relative_to(source)): WASM for f in sorted(source.glob("library/programs/*/Cargo.toml"))}
+    return {**OURS, **library, **{crate: TARGETS[:2] for crate in common.PROGRAMS.values()}}
 
 
 def metadata(folder: pathlib.Path, targets: tuple[str, ...]) -> dict:

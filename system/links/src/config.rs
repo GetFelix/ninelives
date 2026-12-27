@@ -10,15 +10,19 @@ use nl_machine_felix::{ENVIRONMENT, Felix, INCARNATION, incarnation};
 use nl_vm_backup::links::Signer;
 use nl_vm_backup::service::{self, MAX_CONFIG_FILE, MAX_SECRET_FILE};
 
+/// The name of the cluster's issuer, which every principal's hash has in it.
+const ISSUER: &str = "NINELIVES_ISSUER_NAME";
+
 pub fn usage() -> String {
     format!(
         "\
 usage: nl-links --trust DIR
        nl-links --bucket FILE
 
-  --trust DIR    asks the core machines for the bucket's key and the images key,
-                 the credentials `bucket` and `images-key` in the namespace, and
-                 takes the answer that chains to DIR/credentials.pem
+  --trust DIR    asks the core machines for the bucket's key, the images key and
+                 the backups' key, the credentials `bucket`, `images-key` and
+                 `backup-key` in the namespace, and takes the answer that chains
+                 to DIR/credentials.pem
   --bucket FILE  for a cluster that stores no keys: where the images are, a name
                  and a value to a line:
 
@@ -30,11 +34,15 @@ usage: nl-links --trust DIR
     access-key-file /run/ninelives/nl-links/access-key
     secret-key-file /run/ninelives/nl-links/secret-key
     images-key-file /run/ninelives/nl-links/images-key
+    backup-key-file /run/ninelives/nl-links/backup-key
 
-port is 443 if not given. The images key is 64 hex digits.
+port is 443 if not given. The images key and the backups' key are 64 hex digits
+each. Without a backups' key nothing is backed up.
 
-From the environment: {ENVIRONMENT}. With --trust also FELIXD_NODE_ID, the
-machine's name, and {INCARNATION}, which joining of the cluster it is by."
+From the environment: {ENVIRONMENT}, and {ISSUER}, the
+issuer's name, without which no machine gets links for a backup. With --trust
+also FELIXD_NODE_ID, the machine's name, and {INCARNATION}, which joining
+of the cluster it is by."
     )
 }
 
@@ -42,6 +50,7 @@ machine's name, and {INCARNATION}, which joining of the cluster it is by."
 pub struct Config {
     pub keys: Keys,
     pub felix: Felix,
+    pub issuer: Option<String>,
 }
 
 /// Where the keys come from.
@@ -79,12 +88,17 @@ impl Config {
             (None, Some(file)) => Keys::Files(file),
             _ => return Err("it takes either --trust or --bucket".to_owned()),
         };
+        let issuer = env(ISSUER).filter(|name| !name.is_empty());
         let felix = Felix::from(env)?;
         // It signs its asks with the certificate.
         if matches!(keys, Keys::Stored(_)) && felix.identity.is_none() {
             return Err("FELIX_CLIENT_CERT_FILE is not set".to_owned());
         }
-        Ok(Config { keys, felix })
+        Ok(Config {
+            keys,
+            felix,
+            issuer,
+        })
     }
 }
 
@@ -104,6 +118,7 @@ impl Keys {
             access,
             secret,
             images,
+            backups,
         ] = service::lines(
             &text,
             [
@@ -115,6 +130,7 @@ impl Keys {
                 "access-key-file",
                 "secret-key-file",
                 "images-key-file",
+                "backup-key-file",
             ],
         )
         .map_err(said)?;
@@ -127,12 +143,18 @@ impl Keys {
         let access = secret_of(access, "absolute access-key-file path")?;
         let secret = secret_of(secret, "absolute secret-key-file path")?;
         let images = secret_of(images, "absolute images-key-file path")?;
+        let backups = backups
+            .map(|path| secret_of(Some(path), "absolute backup-key-file path"))
+            .transpose()?
+            .map(|key| service::key_of(&key).ok_or("backup-key-file: not a key of 64 hex digits"))
+            .transpose()?;
         Ok(Signer {
             endpoint,
             creds: service::Config::credentials(&access, &secret).map_err(said)?,
             prefix,
             images_key: service::key_of(&images)
                 .ok_or("images-key-file: not a key of 64 hex digits")?,
+            repository_key: backups,
         })
     }
 }

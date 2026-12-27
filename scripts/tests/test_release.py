@@ -481,6 +481,14 @@ class Licenses(unittest.TestCase):
         for crate in ours:
             self.assertTrue((licenses.ROOT / crate / "Cargo.lock").is_file(), crate)
 
+    def test_the_librarys_own_programs_are_covered(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = pathlib.Path(folder)
+            write(source / "scripts" / "image_common.py", "PROGRAMS = {}\n")
+            for program in ("library/programs/order-check", "library/programs/another"):
+                write(source / program / "Cargo.toml", "")
+                self.assertEqual(licenses.our_programs(source)[program], licenses.WASM)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1312,7 +1312,8 @@ Stored passwords and keys ([credentials.md](credentials.md)). No command shows a
 ```
 fx credential set nas-login --for iscsi=10.0.0.5:3260
 fx credential set backups --for bucket=https://s3.example/backups < key.txt
-fx credential make images --for cluster=images-key
+fx credential make images-key --for cluster=images-key
+fx credential make backup-key --for cluster=backup-key
 fx credential ls
 fx credential end nas-login --version 1
 fx credential rm nas-login
@@ -1380,7 +1381,9 @@ before connecting what it would refuse: `--every` under an hour or over a
 year (`<n>h`, `<n>d` or `<n>w`), a count over 1,000, a schedule that keeps
 nothing, `--off` beside a schedule. A count not given is 0, as the body
 reads it. The schedule belongs to the VM's name, and `--off` keeps the
-backups there are.
+backups there are. A cluster of the images backs up once it has two stored
+credentials, the bucket's key and `backup-key`
+([vm-backup.md](vm-backup.md#keys-and-credentials)).
 
 The controller answers under `answers` on `wl.vm-backup.out`, keyed by the
 decision's offset: `asked` (its machine backs it up once no collection of
@@ -1558,7 +1561,7 @@ The read-only ones come first:
 
 | Command | Admin command | Prints |
 |---|---|---|
-| `fx issuer list tokens\|nodes\|intermediates\|images` | List, page after page until the table ends | One row per line: a token's id, role, node, expiry and state; a node's id, role, incarnation, last `notAfter` and whether it was revoked; an intermediate's CA, SHA-256 and `notAfter`; an allowed image's name, UKI hash, kernel hash where it has one, and PCR 11 |
+| `fx issuer list tokens\|nodes\|intermediates\|images\|env` | List, page after page until the table ends | One row per line: a token's id, role, node, expiry and state; a node's id, role, incarnation, last `notAfter` and whether it was revoked; an intermediate's CA, SHA-256 and `notAfter`; an allowed image's name, UKI hash, kernel hash where it has one, and PCR 11; an env value every machine gets, `env NAME=value`, then `bootstrap listener after formation: on` or `off`, the config's choice or `on` where it has none ([formation](formation.md#the-bootstrap-listener-after-formation)) |
 | `fx issuer alerts [--after <hash>]` | Alerts, one page | Each alert's entry hash, code, subject and time, then the cursor to give `--after` next |
 | `fx issuer keys [--jwks]` | Export keys | Each assertion key's id, whether it is active and its SHA-256; with `--jwks`, the JWK set for Felix's inline `jwks` |
 

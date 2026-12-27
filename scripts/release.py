@@ -94,7 +94,7 @@ ARTIFACTS = (*(i.artifact for i in IMAGES), TOOLS, SOURCE)
 PART = "release-part-"
 # What `fx cluster init --programs` takes: tools/fx/src/cluster/programs.rs,
 # and admission. A unit test holds this list to that file.
-PROGRAMS = ("admission", "images", "ipam", "tunnel", "vm-ha", "vm-placement", "volume-copies")
+PROGRAMS = ("admission", "images", "ipam", "tunnel", "vm-backup", "vm-ha", "vm-placement", "volume-copies")
 FX = ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin")
 # The development kit (scripts/dev_kit.sh), by the kind of computer: which
 # images it holds, and what a program on that computer begins with. Its names
@@ -351,8 +351,8 @@ def same_as_sums(folder: pathlib.Path, sums: str, path: pathlib.Path) -> pathlib
 
 def assemble(version: str, commit: str, kind: str, run: int, parts: pathlib.Path, out: pathlib.Path) -> None:
     """PARTS holds a folder for each artifact: PART-images (above),
-    PART-fx-<target> and PART-licenses, the two kits as dev-kit.yml made them, the CI run's tools and source archive,
-    and mission control's two packages."""
+    PART-fx-<target> and PART-licenses, the two kits as dev-kit.yml made them,
+    the CI run's tools and source archive, and mission control's two packages."""
     out.mkdir(parents=True)
     prefix = commit_of(version)
     if not COMMIT.fullmatch(commit) or (prefix and not commit.startswith(prefix)):

@@ -1,6 +1,7 @@
 """What scripts/vm_cluster_test.py reads of fx's listings."""
 
 import pathlib
+import re
 import sys
 import unittest
 
@@ -36,3 +37,14 @@ class Listings(unittest.TestCase):
         leases = "10.20.0.10  card 0 of VM web, x\n10.20.0.11  card 0 of VM pair, y\n"
         self.assertEqual(t.lease_address(leases, "pair"), "10.20.0.11")
         self.assertIsNone(t.lease_address(leases, "pai"))
+
+
+class Arguments(unittest.TestCase):
+    def test_every_argument_the_formation_run_reads_is_here(self):
+        scripts = pathlib.Path(t.__file__).resolve().parent
+        reads = set(re.findall(r"self\.args\.(\w+)", (scripts / "formation_test.py").read_text()))
+        mine = (scripts / "vm_cluster_test.py").read_text()
+        given = {flag.replace("-", "_") for flag in re.findall(r'"--([\w-]+)"', mine)}
+        given |= set(re.findall(r"\bargs\.(\w+)(?=[^\n()]* = )", mine))
+        self.assertIn("image", reads)
+        self.assertEqual(reads - given, set())

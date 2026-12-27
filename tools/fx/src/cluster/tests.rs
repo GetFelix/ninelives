@@ -365,6 +365,7 @@ fn a_system_init(dir: &Path) -> Init {
         "vm-ha.wasm",
         "vm-placement.wasm",
         "images.wasm",
+        "vm-backup.wasm",
         "tunnel.wasm",
     ] {
         std::fs::write(programs.join(file), file).unwrap();
@@ -430,7 +431,9 @@ fn a_system_init_names_the_copiers_and_starts_the_programs() {
         "plg.credentials.says in system Stream(Seconds(604800))"
     );
     let commands: Vec<_> = runner.ran.iter().map(|(_, args)| args[0].clone()).collect();
-    assert_eq!(commands, ["init", "run", "run", "run", "run", "run", "run"]);
+    let runs = programs::PROGRAMS.iter().map(|_| "run");
+    let all: Vec<_> = ["init"].into_iter().chain(runs).collect();
+    assert_eq!(commands, all);
 
     // The live core machines' principals, as Felix has them: bare hashes.
     let of = |node: &str, incarnation: &str| {
@@ -569,6 +572,7 @@ fn a_system_preview_names_each_program_and_its_hash() {
         "volume-copies",
         "vm-ha",
         "images",
+        "vm-backup",
         "tunnel",
     ] {
         let file = format!("{program}.wasm");
@@ -576,7 +580,7 @@ fn a_system_preview_names_each_program_and_its_hash() {
         let line = format!("{program} sha256 {hash}");
         assert!(text.contains(&line), "{text}");
     }
-    assert!(text.contains("plg.vm.images.links.reply."), "{text}");
+    assert!(text.contains("plg.vm-backup.links.reply."), "{text}");
     std::fs::remove_file(dir.join("programs/ipam.wasm")).unwrap();
     assert!(preview(&c, &init).unwrap_err().contains("ipam.wasm"));
 }

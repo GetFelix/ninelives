@@ -295,13 +295,16 @@ pub fn client_ca(issued: &Issued) -> Vec<u8> {
 }
 
 /// The join's own env lines: each `NAME=value`, a name the join fills
-/// (`answer::JOIN_OWN_ENV`), at most once, with a value `join/env` takes.
+/// (`answer::JOIN_OWN_ENV`, or the bootstrap listener's default, `on`, in
+/// place of the answer's), at most once, with a value `join/env` takes.
 fn parse_issuers(bytes: &[u8]) -> Option<Vec<(String, String)>> {
     let text = std::str::from_utf8(bytes).ok()?;
     let mut out: Vec<(String, String)> = Vec::new();
     for line in text.split_terminator('\n') {
         let (name, value) = line.split_once('=')?;
-        if !crate::answer::JOIN_OWN_ENV.contains(&name)
+        let default = name == crate::answer::BOOTSTRAP_LISTENER_ENV
+            && value == crate::answer::BOOTSTRAP_LISTENER_ON;
+        if !(crate::answer::JOIN_OWN_ENV.contains(&name) || default)
             || !wire::valid_env_value(value)
             || out.iter().any(|(n, _)| n == name)
         {

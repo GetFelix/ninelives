@@ -127,7 +127,9 @@ impl std::fmt::Debug for Local<'_> {
 /// `join/env` naming one no service takes: the config's issuer addresses,
 /// in its order, the issuer's name, whether this join attested
 /// (renew.md) and its incarnation; on a core machine, the control plane's bootstrap token
-/// (formation.md), which only the join ever holds.
+/// (formation.md), which only the join ever holds; and, when `answer_env`,
+/// the Issued answer's values, has no bootstrap listener choice, `on`, the
+/// default (formation.md, "The bootstrap listener after formation").
 #[must_use]
 pub fn issuer_lines(
     config: &JoinConfig,
@@ -135,6 +137,7 @@ pub fn issuer_lines(
     attested: bool,
     incarnation: &[u8; 16],
     bootstrap: Option<&[u8; 32]>,
+    answer_env: &[(String, String)],
 ) -> Vec<u8> {
     let addresses: Vec<String> = config
         .issuer_addresses()
@@ -168,6 +171,13 @@ pub fn issuer_lines(
         out.push_str(name);
         out.push('=');
         push_hex(&mut out, token);
+        out.push('\n');
+    }
+    let name = crate::answer::BOOTSTRAP_LISTENER_ENV;
+    if join_env.contains(&name) && !answer_env.iter().any(|(n, _)| n == name) {
+        out.push_str(name);
+        out.push('=');
+        out.push_str(crate::answer::BOOTSTRAP_LISTENER_ON);
         out.push('\n');
     }
     out.into_bytes()
@@ -315,6 +325,7 @@ pub fn exchange(
                 did_attest,
                 &issued.incarnation,
                 bootstrap.as_deref(),
+                &issued.env,
             ));
             answer::check(
                 &issued,

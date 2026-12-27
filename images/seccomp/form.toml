@@ -29,7 +29,7 @@
 program = "/usr/lib/ninelives/nl-form"
 
 [[allow]]
-why = "$DATA: credentials/form/seed.json read, form/formed checked and written whole (a temporary file, fchmod, fsync, rename, the directory's fsync, and unlinkat of the temporary file when a step fails, from join/src/data.rs); every file call is confined by Landlock and RESOLVE_BENEATH, not here. write is also the one stderr line per event"
+why = "$DATA: credentials/form/seed.json read, form/formed and form/bootstrap-off checked and written whole (a temporary file, fchmod, fsync, rename, the directory's fsync, and unlinkat of the temporary file when a step fails, from join/src/data.rs), and form/bootstrap-off removed with unlinkat and the directory's fsync; every file call is confined by Landlock and RESOLVE_BENEATH, not here. write is also the one stderr line per event"
 calls = ["open", "openat", "openat2", "close", "read", "write", "fstat", "newfstatat", "fchmod", "fsync",
          "renameat", "renameat2", "unlinkat"]
 

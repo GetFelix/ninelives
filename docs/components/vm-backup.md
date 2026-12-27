@@ -86,19 +86,64 @@ manifest over several objects would lift this and needs a new format.
 storage machines, is the one service that holds the bucket's key, for
 backups and images alike. It signs a link for each request (SigV4's query
 form, 15 minutes) and sends it sealed to the asker over Felix, so no
-machine that runs VMs holds a bucket key. `nl-backup` asks it for the
-links a step needs: a batch of up to 1000 objects per request for chunks
-(`HEAD` and `PUT` for a backup, `GET` for a restore), the manifest's, and
-list and delete links for a collection.
+machine that runs VMs holds a bucket key.
 
-Proposed: the repository key (32 bytes) is `nl-links`'s too, and reaches
-`nl-backup` inside the same sealed answer for each step, held in memory for
-that step only, so a compute machine keeps no key of the repository's
-either. Both keys come from the cluster's secret source, which plugins.md
-leaves open (shared with `nl-sandbox`'s credentials, plugins.md "Open
-questions"). Backups run nowhere but a test cluster until that is decided.
-Losing the repository key loses every backup; mission control shows its
-fingerprint, and the operator keeps a copy off the cluster.
+The repository key (32 bytes) is `nl-links`'s too. It is one of the cluster's
+stored credentials ([0034](../decisions/0034-credentials-are-sealed-to-the-core-machines.md)):
+`backup-key`, for the target `{"cluster": "backup-key"}`, drawn on a core
+machine with `fx credential make backup-key --for cluster=backup-key`. A
+repository is of one key, so of several versions `nl-links` takes the oldest
+that isn't ended. A cluster without one takes no backup, and each step says
+why.
+
+**As built: a step's links.** `nl-backup` has no connection to Felix, and
+`storage-local`, which has it do the step, has no way out to the bucket. So a
+step comes with one more descriptor (`--links-fd`), one end of a pair of
+sockets, and asks there:
+
+1. `nl-backup` sends an ask: an id, a key made for this ask alone, and what it
+   needs, up to 100 things. Each is named by what it is (`config`, a chunk by its
+   id, a manifest by its VM and backup, a page of a list), never by a key of
+   the bucket.
+2. `storage-local` puts in front which machine this is, by which joining, and
+   the step or the new volume it is for, and appends it to
+   `plg.vm-backup.links.ask`, which is kept for an hour. It asks up to six times
+   if no answer comes in 20 seconds.
+3. `nl-links` believes none of that. The broker says who published the record,
+   and that has to be `storage-local`'s service on the machine it names. The
+   step has to be in vm-backup's `desired` view, with the go, for that machine
+   and with its deadline ahead, or the volume in vm-placement's, on that machine
+   and made from a backup. And the step has to need what is asked:
+
+   | Step | What it gets |
+   |---|---|
+   | Each | A read of `config` |
+   | A backup | A look at any chunk and a write of it, `config` if there is none, and its own manifest |
+   | A prune | The delete of the manifests it names |
+   | A collection | The lists, a read of each manifest, and the delete of chunks |
+   | A volume from a backup | A read of that backup's manifest, and of chunks |
+
+   Every write is signed with `If-None-Match: *`, so nothing that is there is
+   written over.
+4. The answer goes to `plg.vm-backup.links.reply`, in memory and kept for a
+   minute, sealed to the ask's key as an image's is. `storage-local` hands it
+   on and can't read it.
+
+The repository key comes in the same sealed answer as the link for `config`,
+which is every step's first, and where the repository is comes with that link.
+`nl-backup` has the key in memory until the step ends. A refusal is one word, and
+the step's reason has it: `machine`, `step`, `key` (there is no `backup-key`),
+`malformed` or `failed`.
+
+What a machine that is taken over gets by this: the key, once a step of a VM on it
+runs, and then the chunks it knows the ids of. It gets no list, no other VM's
+manifest, so no ids, and nothing to delete.
+
+Losing the repository key loses every backup. Mission control is to show its
+fingerprint. The key is sealed to the operator's recovery key as each stored
+credential is, but the command that opens one with it isn't built
+([credentials.md](credentials.md)), so until then a cluster that is lost takes
+its backups with it.
 
 ### Services and steps
 
@@ -130,15 +175,16 @@ each message, at most four at a time.
   bucket, and `listen` on one that isn't bound opens a port that Landlock doesn't see
   ([init.md](init.md), "Service profiles").
 
-**Without a config** (`serve` with no `--config`, as the compute image runs it) it does
-`image-fetch` alone, and refuses every other step. An image comes from the bucket its link
-names, over TLS to the public certificate authorities, which are compiled in, or to the CAs in
+**Without a config** (`serve` with no `--config`, as the compute image runs it) it has the
+bucket by links alone: a step on the repository asks for its own ("Keys and credentials"), and
+an image comes from the bucket its link names, over TLS to the public certificate authorities, which are compiled in, or to the CAs in
 a file given with `--ca`. So a machine isn't told where the bucket is, and a bucket that moves
 is followed with the next link. The packet filter limits what it reaches by port and not by
 address ([firewall.md](firewall.md)), so a link is as good a word on that as a config: whoever
 could forge one gets a GET sent from the machine to a host whose certificate is good, and sees
-nothing of it, and its bytes are no image. A bucket on another port than 443, or with a
-CA of its own, isn't reached from the image yet, and neither is an NFS share.
+nothing of it, and its bytes are no image. With a config, the config's repository is used and `--links-fd` isn't. A bucket on
+another port than 443, or with a CA of its own, isn't reached from the image yet, and neither is
+an NFS share.
 
 A step that ends without an answer says nothing about the step, which is then looked for in the
 bucket (`has`) or done again. A caller that goes away doesn't stop its step: that ends by its own
@@ -200,6 +246,7 @@ that principal is storage-local's service's. It writes:
 | `desired` | `vm-backup.step.<step>` | `{"format": 1, "host", "what", "deadline_s"}`; `what` is `{"kind": "back_up", "vm", "backup"}`, `{"kind": "prune", "vm", "backups"}` or `{"kind": "collect"}`. Once its start report is taken it is written again with `"go": true` and `started_s`, the report's time on the log |
 | `out` | `backup/<vm>/<backup>` | `{"format": 1, "vm", "backup", "time"}`, taken out once pruned |
 | `out` | `schedule/<vm>` | The schedule, taken out with it |
+| `out` | `missed/<vm>` | `{"format": 1, "vm", "backup", "at_s", "why"}`: the VM's last backup was not taken, with the machine's reason or that it never started or never said how it ended. Taken out once a backup is taken, or with the VM. `fx backup list` shows it |
 | `answers` | The request's offset | `{"format": 1, "request", "vm", "outcome"}`: `scheduled`, `unscheduled`, `asked`, `no_vm` (a backup now of a VM on no machine), `too_many` (past 8,192 schedules) or `invalid` |
 
 A step's driver reports its status `started`, and sends nothing to the
@@ -376,7 +423,7 @@ second target beside the first.
 
 | Failure | What happens | Why that is acceptable |
 |---|---|---|
-| S3 unreachable or refusing | The backup step's outcome is a failure; the snapshot is deleted; the next schedule tries again | Nothing half-written counts as a backup (B2) |
+| S3 unreachable or refusing | The backup step's outcome is a failure, which `fx backup list` shows with its reason until a backup is taken; the snapshot is deleted; the next schedule tries again | Nothing half-written counts as a backup (B2) |
 | A backup stops part way | Chunks without a manifest; collection removes them after 48 hours | Room on S3 for two days |
 | The machine is lost mid-backup | The same, from the controller's view: an intent with no outcome resolves `unknown`, then a new attempt | Driver semantics (0013) |
 | A chunk is missing or altered in the bucket | Restore stops and names it (B3); other backups that do not name it still restore | Content ids find it; nothing guesses |
@@ -389,13 +436,11 @@ second target beside the first.
 ## Security
 
 `nl-backup` runs as its own user with no capability, reaches the S3
-endpoint and Felix only, and holds the repository key and S3 credentials.
-It reads volumes only through descriptors it is given, so it cannot read a
-volume nobody asked it to back up. The bucket is another matter: every
-compute machine's `nl-backup` holds the same key and credentials, so one
-that is taken over can read, and delete, the backups of every VM in the
-cluster. A key per tenant, and credentials that can write but not delete on
-the machines that only back up, are for the secret source's design. The bucket's owner sees object sizes,
+endpoint only, and holds no key but the repository's, for as long as a step
+runs. It reads volumes only through descriptors it is given, so it cannot read a
+volume nobody asked it to back up. In the bucket it does what its step needs
+and no more ("Keys and credentials"). A key per tenant is for later. The
+bucket's owner sees object sizes,
 counts and times, and nothing of their content or which chunks are equal
 across clusters. A bucket owner who deletes or rolls back objects can deny
 a restore but not change what it writes (B3). Object lock, so that a
@@ -421,10 +466,6 @@ which restores from here when a volume's `hosts` leave it nowhere to start.
 
 ## Open questions
 
-- The cluster's secret source for the repository key and S3 credentials,
-  shared with plugins.md's open question. Decided in
-  [0034](../decisions/0034-credentials-are-sealed-to-the-core-machines.md), and to be built
-  before backups leave a test cluster.
 - Freezing guest filesystems for consistent backups of a running VM,
   through QEMU's guest agent.
 - A shorter pause for a running VM: QEMU copying blocks before they are

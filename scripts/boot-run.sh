@@ -179,8 +179,16 @@ case $cmd in
     run_case clean || status=1
     run_case corrupt-root root || status=1
     # Both corrupted boots end in a panic that prints the kernel's offset; the
-    # second must print another one (K12).
-    run_case corrupt-hash hash --offset-differs-from "$out/serial-corrupt-root.log" || status=1
+    # second must print another one (K12). x86_64 has about 480 places for the
+    # kernel, so one pair in 480 is the same by chance. When that is all that
+    # was wrong, a third boot decides.
+    if ! run_case corrupt-hash hash --offset-differs-from "$out/serial-corrupt-root.log"; then
+      if grep -q '^boot-result: .*"errors": \["two panicking boots printed the same [^"]*"\]' "$out/boot-corrupt-hash.txt"; then
+        run_case corrupt-hash-again hash --offset-differs-from "$out/serial-corrupt-root.log" || status=1
+      else
+        status=1
+      fi
+    fi
     run_case powerdown powerdown || status=1
     # qemu's display device and OVMF's GOP driver are x86_64 here; the stub's
     # splash code is the same on aarch64.

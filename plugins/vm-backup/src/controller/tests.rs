@@ -464,3 +464,60 @@ fn a_vm_that_goes_takes_its_backup_now_with_it() {
     let out = placed(&mut log, T0, "web", "h1");
     assert!(asked(&out).is_empty());
 }
+
+#[test]
+fn a_missed_backup_says_so_until_one_is_taken() {
+    let mut log = Log::new();
+    let told = |out: &[Output]| -> Vec<Option<(String, i64, String)>> {
+        let told = out.iter().filter_map(|o| match o {
+            Output::Missed {
+                vm,
+                backup,
+                at_s,
+                why,
+            } => {
+                assert_eq!(vm, "a");
+                Some(Some((backup.clone(), *at_s, why.clone())))
+            }
+            Output::Mended { .. } => Some(None),
+            _ => None,
+        });
+        told.collect()
+    };
+    placed(&mut log, T0, "a", "pve-1");
+    let ask = |log: &mut Log, at: i64| {
+        let out = log.at(at, Input::Now { vm: "a".into() });
+        asked(&out)[0].0.clone()
+    };
+    let failed = |step: &str| Input::Ended {
+        step: step.to_owned(),
+        ended: Ended::Failed("a is running".into()),
+    };
+    let first = ask(&mut log, T0);
+    let out = log.at(T0 + 5, failed(&first));
+    let why = "a is running".to_owned();
+    assert_eq!(told(&out), [Some((first, T0 + 5, why))]);
+    // Taken: said once.
+    let second = ask(&mut log, T0 + 10);
+    assert_eq!(told(&back_up(&mut log, &second, T0 + 11)), [None]);
+    let third = ask(&mut log, T0 + 100);
+    assert_eq!(told(&back_up(&mut log, &third, T0 + 101)), []);
+    // Never started.
+    let fourth = ask(&mut log, T0 + 200);
+    let out = log.at(T0 + 201 + BACKUP_DEADLINE, Input::Tick);
+    assert_eq!(told(&out)[0].as_ref().unwrap().0, fourth);
+    assert_eq!(told(&out)[0].as_ref().unwrap().2, NOT_STARTED);
+    // Started, and no end came.
+    let t = T0 + 5 * DAY;
+    let fifth = ask(&mut log, t);
+    let step = fifth.clone();
+    log.at(t + 1, Input::Started { step });
+    let out = log.at(t + 2 + BACKUP_DEADLINE + GRACE, Input::Tick);
+    assert_eq!(told(&out)[0].as_ref().unwrap().2, NO_END);
+    // The VM goes: nothing is left to say of it, nor of its last step.
+    let last = ask(&mut log, t + 3 * DAY);
+    let vm = "a".to_owned();
+    let out = log.at(t + 3 * DAY + 1, Input::Placed { vm, host: None });
+    assert_eq!(told(&out), [None]);
+    assert_eq!(told(&log.at(t + 3 * DAY + 2, failed(&last))), []);
+}

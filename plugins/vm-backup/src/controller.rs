@@ -157,7 +157,21 @@ pub enum Output {
     },
     /// A prune ended, and these backups of `vm` are gone.
     Pruned { vm: String, backups: Vec<String> },
+    /// A backup of `vm` was not taken, and why. It is the VM's last word until
+    /// the next that fails, or [`Output::Mended`].
+    Missed {
+        vm: String,
+        backup: String,
+        at_s: i64,
+        why: String,
+    },
+    /// A backup of `vm` was taken since the one it missed, or the VM is gone.
+    Mended { vm: String },
 }
+
+/// Why a backup that nobody reported the end of was missed.
+const NOT_STARTED: &str = "its machine did not start it in time";
+const NO_END: &str = "it started, and its machine never said how it ended";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Live {
@@ -200,6 +214,8 @@ pub struct Controller {
     /// Backups that started and were let go with no outcome: step to VM
     /// and time.
     lost: BTreeMap<String, (String, i64)>,
+    /// VMs whose last backup was missed.
+    missed: BTreeSet<String>,
     /// When the next collection is due: from the first backup on.
     collect_at_s: Option<i64>,
     /// Collections since the last one that finished: which machine is next.
@@ -235,6 +251,7 @@ impl Controller {
                 None => {
                     self.hosts.remove(&vm);
                     self.wanted.remove(&vm);
+                    self.mended(vm, &mut out);
                 }
             },
             Input::Started { step } => match self.live.get_mut(&step) {
@@ -299,8 +316,31 @@ impl Controller {
                 self.collect_at_s = Some(now.saturating_add(COLLECT_EVERY));
                 self.collect_tries = 0;
             }
+            (What::BackUp { vm, .. }, Ended::Failed(why)) => {
+                self.miss(vm, step, now, why, out);
+            }
             // Failed, or an outcome of another step's kind: nothing counts.
             _ => {}
+        }
+    }
+
+    /// Says that `step` took no backup of `vm`. Not of one that is gone.
+    fn miss(&mut self, vm: String, step: &str, at_s: i64, why: String, out: &mut Vec<Output>) {
+        if !self.hosts.contains_key(&vm) {
+            return;
+        }
+        self.missed.insert(vm.clone());
+        out.push(Output::Missed {
+            vm,
+            backup: step.to_owned(),
+            at_s,
+            why,
+        });
+    }
+
+    fn mended(&mut self, vm: String, out: &mut Vec<Output>) {
+        if self.missed.remove(&vm) {
+            out.push(Output::Mended { vm });
         }
     }
 
@@ -326,6 +366,7 @@ impl Controller {
             backup: step.to_owned(),
             time,
         });
+        self.mended(vm.clone(), out);
         self.prune(&vm, now, offset, out);
     }
 
@@ -433,11 +474,15 @@ impl Controller {
         for step in gone {
             if let Some(Live {
                 what: What::BackUp { vm, .. },
-                started_s: Some(time),
+                started_s,
                 ..
             }) = self.live.remove(&step)
             {
-                self.lost.insert(step, (vm, time));
+                let why = started_s.map_or(NOT_STARTED, |_| NO_END);
+                self.miss(vm.clone(), &step, now, why.to_owned(), out);
+                if let Some(time) = started_s {
+                    self.lost.insert(step, (vm, time));
+                }
             }
         }
     }

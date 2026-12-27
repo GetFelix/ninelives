@@ -13,6 +13,8 @@ mod retention;
 pub mod workload;
 
 #[cfg(all(feature = "call", target_os = "linux"))]
+pub mod asks;
+#[cfg(all(feature = "call", target_os = "linux"))]
 pub mod call;
 #[cfg(all(feature = "host", target_os = "linux"))]
 mod chunks;
@@ -24,6 +26,8 @@ pub mod http;
 pub mod https;
 #[cfg(all(feature = "upload", unix))]
 pub mod image;
+#[cfg(all(feature = "host", target_os = "linux"))]
+pub mod linked;
 #[cfg(all(feature = "upload", unix))]
 pub mod links;
 #[cfg(all(feature = "host", target_os = "linux"))]

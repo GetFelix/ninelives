@@ -74,6 +74,12 @@ machines wrote on their data partitions:
     founder made the cluster tenant (Felix's 200) and every other found it
     made already (409, already_initialized), so the founders share one Raft
     store and its leader took the bootstrap;
+  - the cluster's choice for the bootstrap listener after formation
+    (--bootstrap-listener; formation.md, "The bootstrap listener after
+    formation") reached every machine's join/env, from the request with
+    `off` and from the join's own default with `on`, and with `off` every
+    core machine's `form` wrote form/bootstrap-off, which the init reads at
+    the control plane's next boot; with `on` none did;
   - each machine's join/env gives its broker the address its token named,
     and each founder's broker logged that it registered with the control
     plane at that address;
@@ -117,6 +123,14 @@ machines wrote on their data partitions:
     sent. Its next boot calls that shutdown `clean` (every service exited on
     its own before its deadline, then the sync), and every acknowledged
     record is read back.
+
+With --leaf-lifetime-s N, the renewal run (#63; renew.md, slice 5): the
+issuer is a development one (core joins need no approval) that signs leaves
+of N seconds, the refused joins and the clean shutdown are left out, and
+after the operator's steps every machine stays up until three quarters of
+N plus a margin past the last join. Then every renewal helper the
+production image runs on a machine's role (renew-* in its init config) must
+have said `renewed`, and none that its certificate ran out.
 
 Not waited for, and listed as `waiting` in the result: the founders'
 felixd. Their renewal helpers were refused before `felixd init` and wait up
@@ -275,6 +289,12 @@ CONFIG_TOKEN_ID, CONFIG_ISSUER_ROOT, CONFIG_CLUSTER_ROOT = 1, 5, 6
 # storage machine's power button is pressed, after this many are
 # acknowledged, and read back after its next boot.
 SHUTDOWN_STREAM, ACKED_BEFORE_PRESS = "shutdown", 5
+# The renewal run (#63; renew.md, slice 5): with --leaf-lifetime-s, the
+# issuer is a development one that signs leaves of that many seconds, and
+# the run waits until every helper is due (half the lifetime, plus a jitter
+# of at most a quarter: renewal.rs's `due`) and this long after, then needs
+# each helper to have said RENEWED and none NO_LONGER.
+RENEWAL_MARGIN, RENEWED, NO_LONGER = 150, "renewed", "the certificate it connects with has expired"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -343,6 +363,33 @@ def shutdown_errors(acked: list[str], after: list[dict], read: str, said: str | 
     lost = [n for n in acked if not re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", read)]
     if lost:
         errors.append(f"clean shutdown: {len(lost)} of {len(acked)} acknowledged records are gone: {lost[:3]}")
+    return errors
+
+
+def renewers(init: dict) -> dict[str, list[str]]:
+    """The helpers that renew a certificate (services named renew-*), by role,
+    from the production image's init config."""
+    out: dict[str, list[str]] = {}
+    for svc in init.get("service", []):
+        if svc["name"].startswith("renew-"):
+            for role in svc.get("roles", []):
+                out.setdefault(role, []).append(svc["name"])
+    return out
+
+
+def renewal_errors(ms: list[Machine], data: dict[str, dict], helpers: dict[str, list[str]]) -> list[str]:
+    """Why the helpers' output doesn't show every certificate renewed before
+    it ran out (#63, renew.md slice 5)."""
+    errors = []
+    for m in ms:
+        outputs = data.get(m.name, {}).get("outputs", {})
+        for helper in helpers.get(m.role, []):
+            said = outputs.get(helper, "")
+            if NO_LONGER in said:
+                errors.append(f"{m.name}: {helper} let its certificate expire")
+            if not re.search(rf"(?m)\b{RENEWED}$", said):
+                last = (said.splitlines() or ["nothing"])[-1]
+                errors.append(f"{m.name}: {helper} never renewed; it last said: {scrubbed(last)}")
     return errors
 
 
@@ -435,11 +482,26 @@ def cluster_env(ms: list[Machine]) -> dict[str, str]:
     }
 
 
-def request_args(ms: list[Machine]) -> list[str]:
-    """nl-test-ceremony request's arguments, after --state."""
+# The env name for the cluster's choice of bootstrap listener after
+# formation (join/src/answer.rs), the record nl-form writes for `off`
+# (join/src/formation.rs, BOOTSTRAP_OFF), and the choices.
+BOOTSTRAP_LISTENER = "NINELIVES_BOOTSTRAP_LISTENER"
+BOOTSTRAP_OFF = "form/bootstrap-off"
+LISTENER_CHOICES = ("on", "off")
+
+
+def request_args(ms: list[Machine], listener: str = "on") -> list[str]:
+    """nl-test-ceremony request's arguments, after --state. With the
+    bootstrap listener `on`, the default, the request carries no choice, so
+    each join writes its own default; with `off` it carries that."""
+    if listener not in LISTENER_CHOICES:
+        raise ValueError(f"the bootstrap listener is on or off, not {listener!r}")
     out = ["--issuer-name", ISSUER_NAME, "--address", f"{addr(ISSUER_BYTE)}:{ISSUER_PORT}",
            "--broker-port", str(CLIENT_PORT)]
-    for name, value in sorted(cluster_env(ms).items()):
+    env = cluster_env(ms)
+    if listener == "off":
+        env[BOOTSTRAP_LISTENER] = "off"
+    for name, value in sorted(env.items()):
         out += ["--env", f"{name}={value}"]
     return out
 
@@ -625,9 +687,11 @@ def env_values(text: str) -> dict[str, str]:
     return out
 
 
-def env_errors(m: Machine, ms: list[Machine], text: str | None) -> list[str]:
+def env_errors(m: Machine, ms: list[Machine], text: str | None, listener: str = "on") -> list[str]:
     """What the machine's join/env must say for formation (formation.md,
-    "What a core machine is given" and "A broker's own address")."""
+    "What a core machine is given" and "A broker's own address"), with the
+    cluster's bootstrap listener choice: the request's, or the join's own
+    `on` where the request has none."""
     if text is None:
         return [f"{m.name}: no join/env"]
     env = env_values(text)
@@ -635,6 +699,7 @@ def env_errors(m: Machine, ms: list[Machine], text: str | None) -> list[str]:
         "FELIXD_NODE_ID": m.name,
         "FELIX_NODE_ID": m.name,
         "FELIX_NODE_ADVERTISE_ADDR": f"{m.address}:{INTERNAL_PORT}",
+        BOOTSTRAP_LISTENER: listener,
         **cluster_env(ms),
     }
     founders = [c for c in ms if c.role == "core"]
@@ -713,6 +778,21 @@ def scrubbed(text: str) -> str:
     return SECRETS.sub("(redacted)", ANSI.sub("", text))
 
 
+def bootstrap_errors(off: dict[str, str | None], listener: str) -> list[str]:
+    """form/bootstrap-off on each core machine (formation.md, "The bootstrap
+    listener after formation"): with `off`, each one's form wrote it once
+    the tenant existed; with `on`, none did."""
+    errors = []
+    for node, text in sorted(off.items()):
+        if listener == "off" and text is None:
+            errors.append(f"{node}: no {BOOTSTRAP_OFF}, though the cluster chose {BOOTSTRAP_LISTENER}=off")
+        elif listener == "off" and text.strip() != f"{BOOTSTRAP_LISTENER}=off":
+            errors.append(f"{node}: {BOOTSTRAP_OFF} says {text.strip()!r}")
+        elif listener == "on" and text is not None:
+            errors.append(f"{node}: {BOOTSTRAP_OFF} is there, though the cluster kept the listener on")
+    return errors
+
+
 def redacted_env(text: str) -> str:
     """join/env for the logs: the bootstrap token never leaves the machine
     (formation.md, threat model)."""
@@ -721,11 +801,14 @@ def redacted_env(text: str) -> str:
 
 
 def verdict(ms: list[Machine], consoles: dict[str, list[dict]], approvals: dict[str, str],
-            data: dict[str, dict], zeroed: dict[str, bool]) -> list[str]:
+            data: dict[str, dict], zeroed: dict[str, bool], approved: bool = True,
+            listener: str = "on") -> list[str]:
     """Every check, on what the run gathered: each machine's console
     records, the Approve each core join got (`done` or why not), and from
-    its data partition `env` (join/env), `formed` (form/formed) and
-    `outputs` (its services' output, by service)."""
+    its data partition `env` (join/env), `formed` (form/formed),
+    `bootstrap_off` (form/bootstrap-off) and `outputs` (its services'
+    output, by service). A development issuer's core joins need no approval
+    (`approved` False); `listener` is the run's bootstrap listener choice."""
     errors = []
     for m in ms:
         recs = consoles.get(m.name, [])
@@ -733,15 +816,17 @@ def verdict(ms: list[Machine], consoles: dict[str, list[dict]], approvals: dict[
         if not zeroed.get(m.name, False):
             errors.append(f"{m.name}: the config partition is not zeroed after the join")
         if m.role == "core":
-            if approvals.get(m.name) != "done":
+            if approved and approvals.get(m.name) != "done":
                 errors.append(f"{m.name}: its join was not approved ({approvals.get(m.name, 'no fingerprint shown')})")
             errors += [f"{m.name}: {e}" for e in jt.join_errors(recs, FORM)]
         d = data.get(m.name, {})
-        errors += env_errors(m, ms, d.get("env"))
+        errors += env_errors(m, ms, d.get("env"), listener)
         outputs = d.get("outputs", {})
         errors += registered_errors(m, outputs.get(BROKER[m.role], ""))
         errors += exchange_errors(m, outputs)
     errors += form_errors({m.name: data.get(m.name, {}).get("formed") for m in ms if m.role == "core"})
+    errors += bootstrap_errors({m.name: data.get(m.name, {}).get("bootstrap_off") for m in ms if m.role == "core"},
+                               listener)
     return errors
 
 
@@ -1014,6 +1099,8 @@ class Run:
         self.refusers = refusers()
         # What went wrong while a refusal case ran, by case.
         self.refusals: dict[str, str] = {}
+        # When the last machine joined, which the renewal run waits from.
+        self.last_join: float | None = None
         # The clean shutdown's records: acknowledged, read back, and what
         # went wrong while it ran.
         self.shutdown: dict = {"acked": [], "read": "", "said": None}
@@ -1133,7 +1220,9 @@ class Run:
 
     def issuer_provisioned(self) -> None:
         iss = issuer_machine()
-        log(self.ceremony("request", *request_args(self.ms)))
+        short = self.args.leaf_lifetime_s
+        log(self.ceremony("request", *request_args(self.ms, self.args.bootstrap_listener),
+                          *(["--development", "--leaf-lifetime-s", str(short)] if short else [])))
         jt.write_config(self.disk(iss), (self.state / "request").read_bytes())
         write_partition(self.disk(iss), PEOPLE_PARTITION, (self.state / "people-request").read_bytes())
         self.boot(iss)
@@ -1349,6 +1438,7 @@ class Run:
             if within(STORAGE_TIMEOUT, joined, every=3) is not True:
                 raise RuntimeError("the storage machines did not all join")
             log("every storage machine joined, after formation")
+            self.last_join = time.monotonic()
             for m in storage:
                 within(STORAGE_TIMEOUT, lambda m=m: self.cp_get(f"/v1/nodes/{m.name}") == 200, every=10)
                 got["registered"][m.name] = self.cp_get(f"/v1/nodes/{m.name}")
@@ -1485,6 +1575,14 @@ class Run:
             except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as e:
                 self.refusals[case] = f"{type(e).__name__}: {e}"
 
+    def renewals_waited(self) -> None:
+        """The renewal run: every machine up until each helper's renewal is
+        due, at three quarters of a leaf's life at the latest, and a margin."""
+        since = self.last_join if self.last_join is not None else time.monotonic()
+        until = since + self.args.leaf_lifetime_s * 3 / 4 + RENEWAL_MARGIN
+        log(f"waiting {round(until - time.monotonic())} s for the renewals")
+        time.sleep(max(0.0, until - time.monotonic()))
+
     def shutdown_kept_records(self) -> None:
         """#48: records go to a stream of its own on the first storage
         machine one by one, and once some are acknowledged its power button is
@@ -1560,9 +1658,9 @@ class Run:
         return Mount()
 
     def gathered(self, m: Machine) -> dict:
-        """What the machine wrote: join/env, form/formed and its services'
-        output, copied to the out directory with the bootstrap token taken
-        out."""
+        """What the machine wrote: join/env, form/formed, form/bootstrap-off
+        and its services' output, copied to the out directory with the
+        bootstrap token taken out."""
         dest = self.out / m.name
         dest.mkdir(parents=True, exist_ok=True)
         got: dict = {"outputs": {}}
@@ -1576,13 +1674,16 @@ class Run:
                         text = older.read_text(errors="replace") + text
                     got["outputs"][f.name] = text
                     (dest / f.name).write_text(text)
-            for key, rel in (("env", "join/env"), ("formed", "form/formed"), ("role", "join/role")):
+            for key, rel in (("env", "join/env"), ("formed", "form/formed"), ("bootstrap_off", BOOTSTRAP_OFF),
+                             ("role", "join/role")):
                 f = data / rel
                 got[key] = f.read_text(errors="replace") if f.is_file() else None
             if got["env"] is not None:
                 (dest / "join-env").write_text(redacted_env(got["env"]))
             if got["formed"] is not None:
                 (dest / "form-formed").write_text(got["formed"])
+            if got["bootstrap_off"] is not None:
+                (dest / "form-bootstrap-off").write_text(got["bootstrap_off"])
         return got
 
     def report(self, bad: bool) -> None:
@@ -1627,7 +1728,9 @@ class Run:
             if why is None:
                 self.people_handshakes()
                 self.operator_steps()
-                if "stopped" not in self.operator:
+                if self.args.leaf_lifetime_s:
+                    self.renewals_waited()
+                elif "stopped" not in self.operator:
                     self.shutdown_kept_records()
                     self.joins_refused()
                 # Last of the storage machine: it takes its broker's refresh
@@ -1673,12 +1776,16 @@ class Run:
         if why is not None:
             errors = [why]
         else:
-            errors = verdict(self.ms, consoles, self.approvals, data, zeros)
+            errors = verdict(self.ms, consoles, self.approvals, data, zeros,
+                             approved=not self.args.leaf_lifetime_s, listener=self.args.bootstrap_listener)
+            if self.args.leaf_lifetime_s:
+                with open(REPO / "images" / "production" / "init.toml", "rb") as f:
+                    errors += renewal_errors(self.ms, data, renewers(tomllib.load(f)))
             storage = next(x for x in self.ms if x.role == "storage")
             errors += refusal_errors(storage, self.refused.get(storage.name, {}))
             errors += people_errors(self.people)
             errors += operator_errors(self.ms, self.operator)
-            if "stopped" not in self.operator:
+            if "stopped" not in self.operator and not self.args.leaf_lifetime_s:
                 if issuer_said is not None:
                     errors.append(issuer_said)
                 for (case, _), m in zip(REFUSALS, self.refusers):
@@ -1697,6 +1804,7 @@ class Run:
         self.report(bool(errors))
         result = {"ok": not errors, "seconds": round(time.monotonic() - start),
                   "founders": self.args.founders, "storage": self.args.storage,
+                  "bootstrap_listener": self.args.bootstrap_listener,
                   **({"errors": errors} if errors else {}),
                   "people": {name: got for name, (_, got) in self.people.items()},
                   "operator": self.operator, "machine_grants": self.refused, "waiting": WAITING}
@@ -1720,6 +1828,11 @@ def main() -> int:
     r.add_argument("--work", type=pathlib.Path)
     r.add_argument("--founders", type=int, default=1, choices=FOUNDERS)
     r.add_argument("--storage", type=int, default=1)
+    r.add_argument("--leaf-lifetime-s", type=int, default=0,
+                   help="a development issuer signing leaves this short, and the renewal run (#63)")
+    r.add_argument("--bootstrap-listener", default="on", choices=LISTENER_CHOICES,
+                   help="the cluster's choice for the bootstrap listener after formation: on, the default, "
+                        "leaves it out of the request; off asks for it (#64)")
     v = sub.add_parser("vms")
     for flag in ("--work", "--out", "--ovmf-code", "--ovmf-vars"):
         v.add_argument(flag, type=pathlib.Path, required=True)

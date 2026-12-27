@@ -3,7 +3,8 @@ name: Mission control packages
 # Builds the desktop app as a Debian package and as a macOS disk image,
 # installs each as a person would, starts it, and keeps both with their
 # checksums as artifacts. It publishes nothing; a release calls it for the
-# packages it holds (release-files.yml). Neither package says who made it: there is no signing account (docs/threat-model.md, T116).
+# packages it holds (release-files.yml). Neither package says who made it:
+# there is no signing account (docs/threat-model.md, T116).
 
 on:
   workflow_dispatch:

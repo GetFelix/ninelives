@@ -1,7 +1,8 @@
 //! VM backups, as the backup controller keeps them (vm-backup.md, "As built:
 //! the controller's workload"): on `wl.vm-backup.out` in `system` (0019),
-//! `out` outputs keyed `backup/<vm>/<backup>` for each backup taken and
-//! `schedule/<vm>` for each VM's schedule, and `desired` outputs keyed
+//! `out` outputs keyed `backup/<vm>/<backup>` for each backup taken,
+//! `schedule/<vm>` for each VM's schedule and `missed/<vm>` for a VM whose last
+//! backup was not taken, and `desired` outputs keyed
 //! `vm-backup.step.<step>` for each step a machine's driver is asked to run.
 //! An empty record takes its key out: a backup once pruned, a schedule once
 //! taken away, a step once it ended or can no longer be running.
@@ -9,12 +10,13 @@
 //! The records are the ones `nl_vm_backup::workload` writes (on
 //! backup/workload): a backup `{"format": 1, "vm", "backup", "time"}`, a
 //! schedule `{"format": 1, "every_s", "keep": {"last", "daily", "weekly",
-//! "monthly"}}`, a step `{"format": 1, "host", "what", "deadline_s"}` with
+//! "monthly"}}`, a missed backup `{"format": 1, "vm", "backup", "at_s",
+//! "why"}`, a step `{"format": 1, "host", "what", "deadline_s"}` with
 //! `what` `{"kind": "back_up", "vm", "backup"}`, `{"kind": "prune", "vm",
 //! "backups"}` or `{"kind": "collect"}`, and `"go": true` and `started_s`
-//! once its driver said it started. A step's end, and why one failed, are
-//! the drivers' events on `obs.vm-backup`, which the controller takes only
-//! from the right machine's driver; they are not folded here.
+//! once its driver said it started. A step's end is the driver's event on
+//! `obs.vm-backup`, which the controller takes only from the right machine's
+//! driver; those are not folded here.
 //!
 //! [`Backups`] folds the last [`SCAN`] records, as [`crate::networks`] folds
 //! the address controller's. fx's `fx backup list` reads through here, and
@@ -46,6 +48,9 @@ pub const BACKUP: &str = "backup/";
 
 /// The first part of a schedule's output key.
 pub const SCHEDULE: &str = "schedule/";
+
+/// The first part of the output key of a VM's missed backup.
+pub const MISSED: &str = "missed/";
 
 /// The first part of a step's output key.
 pub const STEP: &str = "vm-backup.step.";
@@ -100,6 +105,19 @@ pub struct Keep {
     pub daily: u32,
     pub weekly: u32,
     pub monthly: u32,
+}
+
+/// A backup that was not taken, the last of its VM.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Missed {
+    pub vm: String,
+    /// The step that should have taken it.
+    pub backup: String,
+    /// When it failed or was given up, in seconds since 1970 by the log's
+    /// clock.
+    pub at_s: i64,
+    /// The machine's reason, or the controller's.
+    pub why: String,
 }
 
 /// What a step does.
@@ -183,6 +201,17 @@ pub fn backup(bytes: &[u8]) -> Result<Backup, String> {
     })
 }
 
+/// Decodes the record of a missed backup.
+pub fn missed(bytes: &[u8]) -> Result<Missed, String> {
+    let map = format_1(bytes)?;
+    Ok(Missed {
+        vm: text(&map, "vm")?,
+        backup: text(&map, "backup")?,
+        at_s: whole(&map, "at_s")?,
+        why: text(&map, "why")?,
+    })
+}
+
 /// Decodes a schedule's record.
 pub fn schedule(bytes: &[u8]) -> Result<Schedule, String> {
     let map = format_1(bytes)?;
@@ -256,6 +285,8 @@ pub struct Backups {
     pub backups: BTreeMap<(String, String), Found<Backup>>,
     /// By VM.
     pub schedules: BTreeMap<String, Found<Schedule>>,
+    /// By VM.
+    pub missed: BTreeMap<String, Found<Missed>>,
     /// By step.
     pub steps: BTreeMap<String, Found<Step>>,
     /// The offsets folded, `from..next`.
@@ -322,6 +353,10 @@ impl Backups {
                     && crate::path::valid_id(vm)
                 {
                     put(&mut self.schedules, vm.to_owned(), at, value, schedule);
+                } else if let Some(vm) = key.strip_prefix(MISSED)
+                    && crate::path::valid_id(vm)
+                {
+                    put(&mut self.missed, vm.to_owned(), at, value, missed);
                 }
             }
             DESIRED => {
@@ -340,6 +375,7 @@ impl Backups {
             .keys()
             .map(|(vm, _)| vm.as_str())
             .chain(self.schedules.keys().map(String::as_str))
+            .chain(self.missed.keys().map(String::as_str))
             .chain(
                 self.steps
                     .values()

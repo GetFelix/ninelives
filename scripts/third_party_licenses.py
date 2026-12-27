@@ -47,9 +47,11 @@ def our_programs(source: pathlib.Path) -> dict[str, tuple[str, ...]]:
     spec = importlib.util.spec_from_file_location("image_common_of_the_release", source / "scripts" / "image_common.py")
     common = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(common)
-    # The library's own programs and the examples, where the commit has them.
-    more = {"library/programs/order-check": WASM, "examples/order-shop": TARGETS}
-    return {**OURS, **{d: t for d, t in more.items() if (source / d / "Cargo.lock").is_file()}, **{crate: TARGETS[:2] for crate in common.PROGRAMS.values()}}
+    # fx carries the workload library's own programs (library/modules).
+    library = {str(f.parent.relative_to(source)): WASM for f in sorted(source.glob("library/programs/*/Cargo.toml"))}
+    # An example that a kit holds, where the commit has it.
+    examples = {d: TARGETS for d in ("examples/order-shop",) if (source / d / "Cargo.lock").is_file()}
+    return {**OURS, **library, **examples, **{crate: TARGETS[:2] for crate in common.PROGRAMS.values()}}
 
 
 def metadata(folder: pathlib.Path, targets: tuple[str, ...]) -> dict:

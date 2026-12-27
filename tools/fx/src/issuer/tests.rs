@@ -677,3 +677,55 @@ fn removing_an_operator_is_one_admin_command_with_yes() {
     assert!(answered(&ask, Outcome::Refused).contains("themselves"));
     assert!(answered(&ask, Outcome::NotFound).contains("no operator bo"));
 }
+
+/// `fx issuer list env`: each value every machine gets, and a line that
+/// says what the cluster chose for the bootstrap listener after formation:
+/// the config's value, or `on` where it has none.
+#[test]
+fn the_env_table_shows_the_bootstrap_listener_choice() {
+    let env = |name: &str, value: &str| Row::Env {
+        name: name.to_owned(),
+        value: value.to_owned(),
+    };
+    let ask = Ask::List(Table::Env);
+    let mut s = Script::new(vec![page(
+        vec![
+            env("FELIX_AUTH_TENANT", "lab"),
+            env("NINELIVES_BOOTSTRAP_LISTENER", "off"),
+        ],
+        None,
+    )]);
+    let got = run(&mut s, &ask).unwrap();
+    assert_eq!(
+        text(&ask, &got),
+        "env FELIX_AUTH_TENANT=lab\nenv NINELIVES_BOOTSTRAP_LISTENER=off\n\
+         bootstrap listener after formation: off\n"
+    );
+    let json: serde_json::Value = serde_json::from_str(&json_of(&ask, &got)).unwrap();
+    assert_eq!(json["bootstrap_listener"], "off");
+    assert_eq!(json["rows"][0]["name"], "FELIX_AUTH_TENANT");
+    assert_eq!(json["rows"][0]["value"], "lab");
+    assert_eq!(json["complete"], true);
+    // Absent is on; an empty table says so too.
+    let mut s = Script::new(vec![page(vec![env("FELIX_AUTH_TENANT", "lab")], None)]);
+    let got = run(&mut s, &ask).unwrap();
+    assert!(
+        text(&ask, &got).ends_with("bootstrap listener after formation: on\n"),
+        "{}",
+        text(&ask, &got)
+    );
+    let mut s = Script::new(vec![page(Vec::new(), None)]);
+    let got = run(&mut s, &ask).unwrap();
+    assert_eq!(
+        text(&ask, &got),
+        "none\nbootstrap listener after formation: on\n"
+    );
+    // Other tables print no such line.
+    let mut s = Script::new(vec![page(vec![node("node-1")], None)]);
+    let nodes = Ask::List(Table::Nodes);
+    let got = run(&mut s, &nodes).unwrap();
+    assert!(!text(&nodes, &got).contains("bootstrap listener"));
+    // Another table's rows in an env page are refused.
+    let mut s = Script::new(vec![page(vec![node("node-1")], None)]);
+    assert!(matches!(run(&mut s, &ask), Err(Fail::Error(_))));
+}

@@ -2,7 +2,7 @@
 
 The program of the library entry [Order fraud check](../../entries/getfelix/order-check.toml): it reads a shop's orders and approves each one or holds it for a person, with the rule it met in plain words.
 
-An order is a JSON object:
+[`examples/order-shop`](../../../examples/order-shop/) sends it orders, for trying it out. An order is a JSON object:
 
 ```json
 {"order":"A-1002","customer":"Theo Vance","items":"2 espresso machines","total":1450,
@@ -17,7 +17,7 @@ An order is a JSON object:
 | Large first order | No order on the card was approved yet, and the total is over `first-order-over` | 500 |
 | Ships to another country | The card's country isn't the one it ships to, and the total is over `abroad-over` | 100 |
 
-The first rule that an order meets is the one it names, in that order. The time is the one the broker appended the order at, so a replay decides the same.
+An order that meets several names each of them. The time is the one the broker appended the order at, so a replay decides the same.
 
 | Output | Key | Holds |
 |---|---|---|

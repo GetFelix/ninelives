@@ -30,7 +30,6 @@ pub mod credential;
 pub mod library;
 mod ready;
 pub mod run;
-pub mod shop;
 mod start;
 pub mod stop;
 pub mod typed;

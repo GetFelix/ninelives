@@ -1,11 +1,10 @@
 //! The only code in this crate that writes to Felix (I13).
 //!
-//! It has five write methods: a cache put on `modules`, under a key the
+//! It has four write methods: a cache put on `modules`, under a key the
 //! module store names by the content's hash, a conditional publish on
 //! `sys.intake`, and a conditional publish on `sys.intake` of the namespace
 //! the controllers run in, for a typed request, and a cache put on
-//! `credentials` there, of a value that is sealed already, and a conditional
-//! publish on a workload's own input stream, for the sample shop. Tests fail if this file calls
+//! `credentials` there, of a value that is sealed already. Tests fail if this file calls
 //! anything else that writes, or if another file names the client.
 
 use std::sync::Arc;
@@ -144,26 +143,6 @@ impl Requests for Submitter {
     }
 }
 
-impl crate::shop::Orders for Submitter {
-    async fn publish_order(
-        &self,
-        id: &str,
-        payload: Vec<u8>,
-        expected: u64,
-    ) -> Result<Published, WriteError> {
-        let stream = names::input_stream(id);
-        let publish = self.client.publish_if(
-            &self.tenant,
-            &self.namespace,
-            &stream,
-            None,
-            vec![payload],
-            expected,
-        );
-        within(self.timeout, publish).await.map(Published::from)
-    }
-}
-
 impl Values for Submitter {
     async fn put_sealed(&self, key: &str, value: Vec<u8>) -> Result<(), WriteError> {
         let put = self.client.cache_put(
@@ -220,9 +199,9 @@ mod tests {
     }
 
     #[test]
-    fn i13_it_writes_only_modules_sealed_values_two_intake_requests_and_orders() {
+    fn i13_it_writes_only_modules_sealed_values_and_two_intake_requests() {
         let code = code(include_str!("writes.rs"));
-        // The only calls on the client are these five, each to its one place.
+        // The only calls on the client are these four, each to its one place.
         let calls: Vec<&str> = code
             .match_indices("self.client.")
             .map(|(i, _)| {
@@ -232,13 +211,7 @@ mod tests {
             .collect();
         assert_eq!(
             calls,
-            [
-                "cache_put",
-                "publish_if",
-                "publish_if",
-                "publish_if",
-                "cache_put"
-            ]
+            ["cache_put", "publish_if", "publish_if", "cache_put"]
         );
         // Nor does it go round `self.client`: `connect` makes the client and
         // hands it on without calling it.
@@ -248,8 +221,6 @@ mod tests {
         assert!(code.contains("&self.namespace,names::MODULES,key,"));
         assert!(code.contains("&self.system,names::INTAKE,None,vec![payload],expected,"));
         assert!(code.contains("&self.control,names::INTAKE,None,vec![payload],expected,"));
-        assert!(code.contains("letstream=names::input_stream(id);"));
-        assert!(code.contains("&self.namespace,&stream,None,vec![payload],expected,"));
         assert!(code.contains("control:format!(\"{}.sys\",crate::typed::CONTROL),"));
         assert!(code.contains("&self.tenant,crate::typed::CONTROL,CACHE,key,"));
         assert_eq!(
@@ -301,7 +272,6 @@ mod tests {
             for (write, by) in [
                 (".publish_typed(", "typed.rs"),
                 (".put_sealed(", "credential.rs"),
-                (".publish_order(", "shop.rs"),
             ] {
                 assert!(file == by || !code.contains(write), "{file} calls {write}");
             }
@@ -323,7 +293,6 @@ mod tests {
                 "library.rs",
                 "ready.rs",
                 "run.rs",
-                "shop.rs",
                 "start.rs",
                 "stop.rs",
                 "typed.rs",

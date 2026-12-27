@@ -102,6 +102,7 @@ CRATES = {
     "guest_dhcp": re.compile(r"^plugins/(guest-dhcp|net-bridge|driver-host)/"),
     "net_bridge": re.compile(r"^plugins/net-bridge/"),
     "network": re.compile(r"^network/"),
+    "examples": re.compile(r"^examples/"),
     "library": re.compile(r"^library/"),
     # The job also gets certificates from a test authority.
     "web": re.compile(r"^(web/|join/|scripts/web_certs_test\.sh$)"),

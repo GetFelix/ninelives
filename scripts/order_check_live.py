@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""The order fraud check and the sample shop on a real cluster, while a
-machine dies.
+"""The order fraud check and the example that sends it orders
+(examples/order-shop) on a real cluster, while a machine dies.
 
   order_check_live.py --felixd-src DIR --felixd BIN --wasm DIR --fx BIN
-                      --out DIR [--keep]
+                      --shop BIN --out DIR [--keep]
 
 Brings up felixd's deploy/compose.yaml (three brokers, three felixd nodes)
 with docker, on a Linux host, as mission_control_live.py does, and then, as a
 person with fx:
 
   - starts the order fraud check from the library, with no module given;
-  - opens the sample shop, and kills the node that runs the check while orders
-    come in: every order gets one decision, and the check runs elsewhere;
-  - places an order that is held, and asks why;
+  - runs the shop, and kills the node that runs the check while orders come in:
+    every order gets one decision, and the check runs elsewhere;
+  - sends an order that is held, and asks why;
   - tries a lower limit on the orders so far (`fx what-if --set`).
 
 DIR in --wasm holds felixd's admission.wasm. What fx printed is in --out. The
@@ -91,28 +91,40 @@ def check(a, stack, work):
         fail("no node runs the check")
 
     shop = subprocess.Popen(
-        [a.fx.resolve(), "shop", "open", CHECK, "--orders", str(ORDERS), "--every", "500"],
+        [a.shop.resolve(), "--orders", str(ORDERS)],
         env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
     )
     time.sleep(10)
     stack("kill", f"felixd-{first}")
     print(f"killed node {first}", flush=True)
     text, _ = shop.communicate(timeout=300)
-    said.append(f"$ fx shop open {CHECK} --orders {ORDERS}   (node {first} was killed after 10 s)\n{text}\n")
-    print(said[-1], flush=True)
-    if shop.returncode or f"{ORDERS} orders decided, 0 of them twice" not in text:
-        fail(f"the shop's orders: status {shop.returncode}")
+    print(f"$ order-shop --orders {ORDERS}   (node {first} was killed after 10 s)\n{text}", flush=True)
+    (a.out / "shop.txt").write_text(text)
+    if shop.returncode:
+        fail(f"the shop: status {shop.returncode}")
+
+    def decisions():
+        """Each decision on the log: the order, and where it is."""
+        log = run(a.fx.resolve(), "cat", CHECK, "--last", "1000", env=env)
+        return re.findall(r'^@(\d+)  output \d+ "decision" key "([^"]+)"', log, re.M)
+
+    orders = re.findall(r"^(A-\d+)", text, re.M)
+    decided = [order for _, order in decisions()]
+    print(f"{len(orders)} orders, {len(decided)} decisions, {len(set(decided))} of them of different orders", flush=True)
+    if len(orders) != ORDERS or sorted(orders) != sorted(decided):
+        fail("some order has no decision, or more than one")
     second = runs_on()
     print(f"the check now runs on node {second}", flush=True)
     if second in (None, first):
         fail(f"the check still runs on {second}")
 
-    held = fx("shop", "order", CHECK, "--total", "1450")
-    if "HELD" not in held or "is over $500.00" not in held:
-        fail("the suspicious order was not held for what it is")
-    why = fx("why", re.search(r"fx why (\S+)", held).group(1))
-    if "by workload order-check" not in why or "published by \"p:shop\"" not in why:
-        fail("fx why says nothing of the check")
+    held = run(a.shop.resolve(), "--order", "1450", env=env)
+    print(f"$ order-shop --order 1450\n{held}", flush=True)
+    if "held" not in held or "is over $500.00" not in held:
+        fail("the large first order was not held for what it is")
+    why = fx("why", f"{CHECK}@{decisions()[-1][0]}")
+    if held.split()[0] not in why or "by workload order-check" not in why or 'published by "p:shop"' not in why:
+        fail("fx why does not lead from the decision to the order")
     tried = fx("what-if", CHECK, "--set", "first-order-over=50", "--output", "decision")
     if "decision: approved -> held" not in tried:
         fail("a lower limit holds no order that was approved")
@@ -120,7 +132,7 @@ def check(a, stack, work):
 
 def main():
     cli = argparse.ArgumentParser()
-    for name in ("felixd-src", "felixd", "wasm", "fx", "out"):
+    for name in ("felixd-src", "felixd", "wasm", "fx", "shop", "out"):
         cli.add_argument(f"--{name}", required=True, type=pathlib.Path)
     cli.add_argument("--keep", action="store_true")
     a = cli.parse_args()

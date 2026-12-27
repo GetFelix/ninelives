@@ -319,8 +319,27 @@ impl Kept {
         }
     }
 
+    pub(crate) fn entry(&self) -> &Entry {
+        &self.entry
+    }
+
+    /// The sha256 of its manifest, 64 hex digits.
+    pub(crate) fn manifest(&self) -> &str {
+        &self.manifest
+    }
+
+    /// Where it was read, for people.
+    pub(crate) fn source(&self) -> String {
+        match &self.from {
+            From::Cluster { .. } => "in the cluster's library".to_owned(),
+            From::Fx { why: None } => "as it came with this fx".to_owned(),
+            From::Fx { why: Some(why) } => format!("as it came with this fx: {why}"),
+            From::File => "from the file".to_owned(),
+        }
+    }
+
     /// Why nobody may start it any more, in the publisher's words.
-    fn ended(&self) -> Option<String> {
+    pub(crate) fn ended(&self) -> Option<String> {
         let From::Cluster { state, .. } = &self.from else {
             return None;
         };
@@ -438,8 +457,37 @@ pub(crate) fn find(id: &str, why: Option<String>) -> Result<Kept, String> {
     })
 }
 
+/// Version `version` of the entry `id` in the cluster's library, read in
+/// `control`, the namespace its program runs in. Unlike [`entry`], never the
+/// one fx carries: an app is updated to what the cluster offers.
+pub(crate) async fn entry_version<C: Log>(
+    control: &C,
+    id: &str,
+    version: &str,
+) -> Result<Kept, String> {
+    let shown = escape(id.as_bytes());
+    let Some((publisher, name)) = id.split_once('/') else {
+        return Err(format!("{shown} is not <publisher>/<name>"));
+    };
+    match here::find_version(control, publisher, name, version).await {
+        Ok(Some(Listed { read, .. })) => read.map(Kept::of).map_err(|why| {
+            format!(
+                "the cluster's library has {shown} {version}, and this fx can't use it: {}",
+                escape(why.as_bytes())
+            )
+        }),
+        Ok(None) => Err(format!(
+            "the cluster's library has no version {} of {shown}; --entry <file> or --built-in \
+             gives it from elsewhere",
+            escape(version.as_bytes())
+        )),
+        Err(ReadError::NoStream) => Err(NO_LIBRARY.to_owned()),
+        Err(error) => Err(not_read(error)),
+    }
+}
+
 /// The entry `id` from the manifest at `path`, or everything wrong with it.
-fn from_file(path: &str, id: &str) -> Result<Kept, Vec<String>> {
+pub(crate) fn from_file(path: &str, id: &str) -> Result<Kept, Vec<String>> {
     let one = |why: String| vec![format!("--entry {path}: {why}")];
     // One byte past the bound is enough for the check to say it is too long.
     let mut bytes = Vec::new();
@@ -802,12 +850,7 @@ pub(crate) fn show_json(kept: &Kept) -> String {
 /// the log is escaped (I2).
 pub(crate) fn started_text(ask: &StartAsk, kept: &Kept, s: &Started) -> String {
     let mut out = String::new();
-    let from = match &kept.from {
-        From::Cluster { .. } => "in the cluster's library".to_owned(),
-        From::Fx { why: None } => "as it came with this fx".to_owned(),
-        From::Fx { why: Some(why) } => format!("as it came with this fx: {why}"),
-        From::File => "from the file".to_owned(),
-    };
+    let from = kept.source();
     let version = kept.entry.version;
     let _ = writeln!(out, "app {} from {} {version}, {from}", ask.app, ask.id);
     let _ = writeln!(out, "workload {}", s.id);

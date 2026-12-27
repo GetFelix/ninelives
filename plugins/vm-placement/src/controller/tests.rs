@@ -603,9 +603,14 @@ fn settings_are_checked() {
         &[][..],
         &[("issuer", "")],
         &[("issuer", "x"), ("vlans", "1-2")],
+        &[("issuer", "x"), ("live_snapshots", "yes")],
     ] {
         assert!(Settings::read(bad.iter().copied()).is_err(), "{bad:?}");
     }
+    // Off unless it is said.
+    assert!(!settings().live_snapshots);
+    let on = Settings::read([("issuer", "x"), ("live_snapshots", "true")]).unwrap();
+    assert!(on.live_snapshots);
 }
 
 /// A principal by hand: `printf '%s' 'https://issuer.example|nl/a/0123…/vm-qemu' | sha256sum`.

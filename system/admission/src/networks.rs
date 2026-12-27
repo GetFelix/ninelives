@@ -4,7 +4,9 @@ use felixd_core::admission::{Allowed, Asked, Change, Refusal};
 use nl_ipam::alloc::{NetworkAsk, name_ok};
 use nl_ipam::{Kind, body};
 
-use crate::{invalid, known};
+use serde_json::{Value, json};
+
+use crate::invalid;
 
 /// A grant for a network on the wire the machines are on.
 const LAN: &str = "network.lan";
@@ -16,10 +18,20 @@ pub(crate) const ALSO: &[&str] = &[LAN, VLAN];
 pub(crate) fn create(asked: &Asked) -> Result<Allowed, Refusal> {
     named(asked)?;
     let (kind, ask) = body::create(&asked.request.body).map_err(invalid)?;
-    if kind == Kind::Lan {
+    let kept = if kind == Kind::Lan {
         asked.holds(LAN, &asked.request.key)?;
-    }
-    vlan(asked, &ask)
+        json!({"lan": true})
+    } else {
+        Value::Null
+    };
+    vlan(asked, &ask, kept)
+}
+
+/// Whether `network` is the wire the machines are on, by the request that made
+/// it. An app's copy has no network in place of that one.
+pub(crate) fn is_lan(asked: &Asked, network: &str) -> bool {
+    let network = asked.other("network", network);
+    network.is_some_and(|network| network.body.get("lan").is_some())
 }
 
 /// A change doesn't say of which kind the network is. It can't make a LAN of
@@ -27,7 +39,8 @@ pub(crate) fn create(asked: &Asked) -> Result<Allowed, Refusal> {
 pub(crate) fn change(asked: &Asked) -> Result<Allowed, Refusal> {
     named(asked)?;
     let ask = body::change(&asked.request.body).map_err(invalid)?;
-    vlan(asked, &ask)
+    let kept = asked.held().map_or(Value::Null, |held| held.body.clone());
+    vlan(asked, &ask, kept)
 }
 
 pub(crate) fn delete(asked: &Asked) -> Result<Allowed, Refusal> {
@@ -36,11 +49,11 @@ pub(crate) fn delete(asked: &Asked) -> Result<Allowed, Refusal> {
     Ok(Change::Delete.into())
 }
 
-fn vlan(asked: &Asked, ask: &NetworkAsk) -> Result<Allowed, Refusal> {
+fn vlan(asked: &Asked, ask: &NetworkAsk, kept: Value) -> Result<Allowed, Refusal> {
     if ask.vlan.is_some() {
         asked.holds(VLAN, &asked.request.key)?;
     }
-    known()
+    Ok(Change::Hold(kept).into())
 }
 
 fn named(asked: &Asked) -> Result<(), Refusal> {

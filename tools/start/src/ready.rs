@@ -491,6 +491,37 @@ async fn held<L: Log>(log: &L, hash: &str, given: bool, chunks: Chunks) -> Resul
     Ok(held)
 }
 
+/// A module the cluster holds, as a start reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stored {
+    /// Its length.
+    pub bytes: u64,
+    /// Its chunks are under keyed addresses, which a machine reads from
+    /// [`module::KEYED_READS`] on.
+    pub keyed: bool,
+    /// What could not be checked of it, and why.
+    pub unchecked: Option<String>,
+}
+
+/// Module `hash` in the `modules` cache `log` reads, looking at its last
+/// chunk as [`ready()`] does, or why it can't be started from: the reason a
+/// start of a program of an app ([`crate::typed::decide`]) gives no length
+/// for it. An error means a read failed.
+pub async fn stored<L: Log>(log: &L, hash: &str) -> Result<std::result::Result<Stored, Reason>> {
+    let held = held(log, hash, false, Chunks::Last).await?;
+    Ok(match (held.reason, held.bytes) {
+        (Some(reason), _) => Err(reason),
+        (None, Some(bytes)) => Ok(Stored {
+            bytes,
+            keyed: held.keyed,
+            unchecked: held.unchecked,
+        }),
+        (None, None) => Err(Reason::NoModule {
+            hash: hash.to_owned(),
+        }),
+    })
+}
+
 /// What is found of a module the caller has, and may not look for.
 fn uploaded(why: &str) -> Held {
     let why = format!("whether the cluster has the module, so it is uploaded: {why}");

@@ -9,6 +9,7 @@
 
 #![deny(unsafe_code)]
 
+mod app;
 mod at;
 mod backup;
 mod bind;
@@ -467,6 +468,8 @@ fn run(command: Command) -> ExitCode {
         }
         Command::WhatIf {
             module,
+            set,
+            output,
             path,
             from,
             to,
@@ -492,13 +495,12 @@ fn run(command: Command) -> ExitCode {
                 Err(error) => return fail(&error.to_string()),
             };
             // A file is read before connecting, so a wrong path costs nothing.
-            let file = if whatif::is_hash(&module) {
-                None
-            } else {
-                match whatif::read_file(&module) {
+            let file = match module.as_deref().filter(|given| !whatif::is_hash(given)) {
+                None => None,
+                Some(path) => match whatif::read_file(path) {
                     Ok(file) => Some(file),
                     Err(error) => return fail(&format!("{error:#}")),
-                }
+                },
             };
             if let Err(error) = conn::check_files(&conn) {
                 return fail(&error);
@@ -517,7 +519,7 @@ fn run(command: Command) -> ExitCode {
                 };
                 let candidate = match file {
                     Some(file) => file,
-                    None => match whatif::candidate(&felix, &module).await {
+                    None => match whatif::candidate(&felix, &id, module.as_deref()).await {
                         Ok(candidate) => candidate,
                         Err(error) => return stopped("what-if", &format!("{error:#}"), json),
                     },
@@ -528,14 +530,19 @@ fn run(command: Command) -> ExitCode {
                     max_inputs,
                     calls,
                 };
+                let candidate = whatif::Candidate { set, ..candidate };
                 match whatif::what_if(&felix, &id, candidate, options).await {
-                    Ok(compared) => {
+                    Ok(mut compared) => {
+                        if let Some(output) = &output {
+                            whatif::only(&mut compared, output);
+                        }
+                        let module = module.as_deref().unwrap_or("its own");
                         let text = if json {
-                            let mut j = render::whatif_json(&compared, &module);
+                            let mut j = render::whatif_json(&compared, module);
                             j.push('\n');
                             j
                         } else {
-                            render::whatif_text(&compared, &module)
+                            render::whatif_text(&compared, module)
                         };
                         out(&text, ExitCode::SUCCESS)
                     }
@@ -621,6 +628,7 @@ fn run(command: Command) -> ExitCode {
         Command::Typed(given) => typed_request(&given),
         Command::Image(given) => image_library(&given),
         Command::VmDescribe(ask) => vm_describe(&ask),
+        Command::App(given) => app_command(&given),
         Command::Credential(given) => credential_command(&given),
         Command::RecoveryKey(given) => recovery_key(&given),
         Command::QuotaList(ask) => quota_list(&ask),
@@ -1181,6 +1189,117 @@ fn image_library(given: &image::Given) -> ExitCode {
         Ok(text) => out(&(text + "\n"), ExitCode::SUCCESS),
         Err(error) => stopped(&format!("image {word}"), &error, given.json),
     }
+}
+
+/// `fx app`: an app's typed request, sent and decided in `system`, and for
+/// an update how far `apps` carries it out; or, for `describe`, the app read.
+fn app_command(given: &app::Given) -> ExitCode {
+    let command = given.ask.command();
+    // An entry from a file or this fx is refused before connecting.
+    let early = match app::early(&given.ask).transpose() {
+        Ok(early) => early,
+        Err(wrong) => return not_sent(command, &wrong, ExitCode::from(2)),
+    };
+    if let Err(error) = conn::check_files(&given.conn) {
+        return fail(&error);
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(&format!("start: {error}")),
+    };
+    let json = given.json;
+    runtime.block_on(async {
+        if let app::Ask::Describe { app: name } = &given.ask {
+            let felix = match felix::Felix::connect(&given.conn).await {
+                Ok(felix) => felix,
+                Err(error) => return fail(&format!("{error:#}")),
+            };
+            let control = typed::control(&felix);
+            return match app::describe(&control, name).await {
+                Ok(described) if json => {
+                    out(&(app::described_json(&described) + "\n"), ExitCode::SUCCESS)
+                }
+                Ok(described) => out(&app::described_text(&described), ExitCode::SUCCESS),
+                Err(why) => stopped(command, &why, json),
+            };
+        }
+        let (felix, intake) = match ninelives_start::connect(&given.conn).await {
+            Ok(connected) => connected,
+            Err(error) => return fail(&format!("{error:#}")),
+        };
+        let control = typed::control(&felix);
+        let mut prepared = match app::prepare(&control, &given.ask, early).await {
+            Ok(prepared) => prepared,
+            Err(app::NotSent::Form(wrong)) => return not_sent(command, &wrong, ExitCode::from(2)),
+            Err(app::NotSent::NotReady(wrong)) => {
+                return not_sent(command, &wrong, ExitCode::from(1));
+            }
+            Err(app::NotSent::Read(why)) => return fail(&format!("fx {command}: {why}")),
+        };
+        match app::ready(&control, &mut prepared).await {
+            Ok(()) => {}
+            Err(app::NotSent::NotReady(wrong)) => {
+                return not_sent(command, &wrong, ExitCode::from(1));
+            }
+            Err(app::NotSent::Form(wrong)) => return not_sent(command, &wrong, ExitCode::from(2)),
+            Err(app::NotSent::Read(why)) => return fail(&format!("fx {command}: {why}")),
+        }
+        let (sent, settled) = match app::send(&control, &intake, &prepared, given.wait).await {
+            Ok(sent) => sent,
+            Err(typed::Stopped::Unasked(error)) => {
+                return fail(&format!("fx {command}: {error:#}"));
+            }
+            Err(typed::Stopped::MayHaveAsked { asked_at, why }) => {
+                return request_stopped(command, &format!("{why:#}"), Some(asked_at), json);
+            }
+            Err(typed::Stopped::Unsettled { request, why }) => {
+                return request_stopped(command, &format!("{why:#}"), Some(request), json);
+            }
+        };
+        let follows = matches!(given.ask, app::Ask::Update { .. }) && app::granted(&settled);
+        let mut done = app::Done {
+            prepared,
+            sent,
+            settled,
+            states: Vec::new(),
+            followed: app::Followed::Not,
+        };
+        if !json {
+            let _ = out(&app::head(&done), ExitCode::SUCCESS);
+        }
+        if follows {
+            let mut states = Vec::new();
+            let mut seen = |progress: &ninelives_reader::apps::Progress| {
+                if !json {
+                    let _ = out(&app::line(progress), ExitCode::SUCCESS);
+                }
+                states.push(progress.clone());
+            };
+            let key = done.prepared.request.key.clone();
+            done.followed =
+                app::follow(&control, &key, sent, given.follow, app::POLL, &mut seen).await;
+            done.states = states;
+        }
+        let code = ExitCode::from(done.code());
+        match json {
+            true => out(&(app::json(&done) + "\n"), code),
+            false => out(&app::end(&done), code),
+        }
+    })
+}
+
+/// Prints everything that keeps `fx <command>` from sending, one a line,
+/// escaped.
+fn not_sent(command: &str, wrong: &[String], code: ExitCode) -> ExitCode {
+    let mut stderr = std::io::stderr().lock();
+    let _ = writeln!(stderr, "fx {command}: nothing was sent:");
+    for why in wrong {
+        let _ = writeln!(stderr, "  {}", render::escape(why.as_bytes()));
+    }
+    code
 }
 
 /// `fx credential`: a value sealed here and sent, or another request for one,

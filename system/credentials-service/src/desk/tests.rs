@@ -64,6 +64,8 @@ struct World {
     says: Vec<Vec<u8>>,
     told: Vec<Value>,
     cache: BTreeMap<String, Vec<u8>>,
+    /// What the records say of the work that is asked for.
+    work: Option<Use>,
     now: u64,
 }
 
@@ -79,6 +81,7 @@ impl World {
             says: Vec::new(),
             told: Vec::new(),
             cache: BTreeMap::new(),
+            work: None,
             now: NOW,
         };
         for node in CORES {
@@ -207,8 +210,12 @@ impl World {
     /// As a person's device does it: the sealed value goes into the cache, then
     /// the request. `value` is for a bucket.
     fn set(&mut self, by: &str, name: &str, version: u32, value: &[u8]) {
+        self.set_for(by, name, version, value, for_bucket());
+    }
+
+    fn set_for(&mut self, by: &str, name: &str, version: u32, value: &[u8], targets: Targets) {
         let value = Secret::new(value.to_vec()).unwrap();
-        let sealed = Sealed::new(name_of(name), version, for_bucket(), &value);
+        let sealed = Sealed::new(name_of(name), version, targets.clone(), &value);
         let (sealed, key) = sealed.unwrap();
         for node in CORES {
             let raw = &self.cache[&sealing_key(node)];
@@ -223,7 +230,7 @@ impl World {
         let hash = sealed.hash();
         self.cache.insert(value_key(&hash), sealed.encode());
         let does = Does::Set {
-            targets: for_bucket(),
+            targets,
             sealed: hash,
             note: String::new(),
         };
@@ -253,8 +260,9 @@ impl World {
     /// The answer of `core`, with the record that goes before it.
     fn answer(&self, core: &str, waiting: &Waiting) -> Result<(u32, Secret, Value), NoValue> {
         let desk = &self.desks[core];
-        let raw = match desk.ask(&waiting.ask().encode(), &self.rules, self.now) {
-            Asked::Nobody => panic!("no answer"),
+        let raw = waiting.ask().encode();
+        let ask = desk.who_asks(&raw, self.now).expect("no answer");
+        let raw = match desk.ask(ask, self.work.clone(), &self.rules) {
             Asked::Refused(ask, why) => (Value::Null, desk.refuse(&ask, why).unwrap()),
             Asked::Give(both) => {
                 let (ask, given) = *both;
@@ -471,19 +479,69 @@ fn an_ask_that_gets_nothing() {
     let old = links("bucket", bucket()).ask().encode();
     let later = world.now + 301;
     let desk = &world.desks["core-1"];
-    assert_eq!(desk.ask(&old, &world.rules, later), Asked::Nobody);
-    assert_eq!(desk.ask(b"what?", &world.rules, NOW), Asked::Nobody);
+    assert_eq!(desk.who_asks(&old, later), None);
+    assert_eq!(desk.who_asks(b"what?", NOW), None);
     let real = std::mem::replace(&mut world.machines, certs::Ca::new("Machines"));
     let forged = world.links("store-1", "bucket", bucket()).ask().encode();
     world.machines = real;
     let desk = &world.desks["core-1"];
-    assert_eq!(desk.ask(&forged, &world.rules, NOW), Asked::Nobody);
+    assert_eq!(desk.who_asks(&forged, NOW), None);
 
     // The storage machine was taken out of the cluster. Its certificate has
     // some hours left.
     world.rules = rules(&CORES, &["store-1"]);
     let gone = world.links("store-1", "bucket", bucket());
     assert_eq!(refused(&world, &gone), Why::Machine);
+}
+
+/// The password of a storage box goes to the machine that sees to a volume on
+/// that box, for as long as it does, and to no other.
+#[test]
+fn a_box_s_password_reaches_the_machine_of_its_volume() {
+    let mut world = World::new();
+    let nas = || Target::Iscsi("10.0.0.5:3260".parse().unwrap());
+    let targets = Targets::new(vec![nas()]).unwrap();
+    world.set_for("a11ce", "nas-login", 1, b"once-upon-a", targets);
+    world.set("a11ce", "bucket", 1, b"first");
+    let volume = name_of("v12");
+    let entry = |host: &str, address: &str, credential: &str| {
+        let at = json!({"kind": "iscsi", "address": address, "target": "iqn.x:vms", "lun": 3,
+            "sign_in": {"user": "nl", "credential": credential}});
+        json!({"format": 1, "host": host, "length": 512, "at": at, "start": 4, "vm": "web"})
+    };
+    let read = |entry: &Value| crate::work::volume_uses(&volume, entry.to_string().as_bytes());
+    let asks = |world: &World, node: &str| {
+        let work = Some(Work::Volume(volume.clone()));
+        let waiting = world.asks(node, Service::Storage, "nas-login", nas(), work);
+        world.answer("core-2", &waiting)
+    };
+    world.work = read(&entry("work-1", "10.0.0.5:3260", "nas-login"));
+    let (version, value, told) = asks(&world, "work-1").unwrap();
+    assert_eq!((version, value.as_bytes()), (1, &b"once-upon-a"[..]));
+    assert_eq!(told["work"], "volume:home/system/v12");
+    let refused = |world: &World, node: &str| match asks(world, node) {
+        Err(NoValue::Refused(why)) => why,
+        other => panic!("{other:?}"),
+    };
+    // Another machine, and this one once the volume went to another.
+    assert_eq!(refused(&world, "work-2"), Why::Work);
+    world.work = read(&entry("work-2", "10.0.0.5:3260", "nas-login"));
+    assert_eq!(refused(&world, "work-1"), Why::Work);
+    // The volume is on another box, or its box has another password.
+    world.work = read(&entry("work-1", "10.0.0.9:3260", "nas-login"));
+    assert_eq!(refused(&world, "work-1"), Why::Use);
+    world.work = read(&entry("work-1", "10.0.0.5:3260", "bucket"));
+    assert_eq!(refused(&world, "work-1"), Why::Use);
+    // What uses no password at all, or can't be read.
+    let mut open = entry("work-1", "10.0.0.5:3260", "nas-login");
+    open["at"].as_object_mut().unwrap().remove("sign_in");
+    let nfs = json!({"format": 1, "host": "work-1", "length": 512, "start": 4,
+        "at": {"kind": "nfs", "address": "10.0.0.5", "path": "/v", "file": "x"}});
+    let mut later = entry("work-1", "10.0.0.5:3260", "nas-login");
+    later["format"] = json!(2);
+    for none in [open, nfs, later, json!({})] {
+        assert_eq!(read(&none), None);
+    }
 }
 
 /// A core machine is off while things change, and another one loses its disk.

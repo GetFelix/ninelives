@@ -59,7 +59,7 @@ name = "nl-tpm"
 roles = ["core"]
 phase = 3
 kind = "long-running"
-exec = ["/usr/lib/ninelives/nl-tpm", "--data", "/var/lib/ninelives", "--callers", "1101,1102,1105,1107,1108"]
+exec = ["/usr/lib/ninelives/nl-tpm", "--data", "/var/lib/ninelives", "--callers", "1101,1102,1105,1107,1108,1110"]
 uid = 1200
 gid = 1200
 seccomp = "/usr/lib/ninelives/seccomp/tpm.bpf"
@@ -180,6 +180,23 @@ connect = ["tcp/7443", "tcp/8443"]
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
 
+[[service]]
+name = "renew-figures"
+roles = ["core", "storage", "worker"]
+phase = 3
+kind = "long-running"
+renews = "figures"
+on_launcher_loss = "reboot"
+exec = ["/usr/lib/ninelives/nl-renew", "figures", "--data", "/var/lib/ninelives"]
+uid = 1110
+gid = 1110
+join_env = ["FELIX_AUTH_TENANT", "FELIX_CONTROLPLANE_URL", "NINELIVES_ATTESTED", "NINELIVES_ISSUERS", "NINELIVES_ISSUER_NAME"]
+seccomp = "/usr/lib/ninelives/seccomp/renew.bpf"
+landlock = { read = ["/var/lib/ninelives/trust"], execute = ["/usr"], write = ["/var/lib/ninelives/credentials/figures"] }
+connect = ["tcp/7443", "tcp/8443"]
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
+
 # The control plane (formation.md, "What a core machine is given" and "The
 # cluster tenant"). Raft peers authenticate by mutual TLS with the Raft
 # certificate, which names the member (felix#2802), so there is no peer
@@ -187,6 +204,10 @@ cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "3
 # token to its caller's certificate (S10). The bootstrap listener is on
 # loopback only, with the token the join made on this machine, for nl-form
 # (the service `form` below).
+# Felix's three programs run without RUST_LOG, so they use Felix's own filter:
+# RUST_LOG = "info" also logs every heartbeat of every shard's Raft group,
+# hundreds of lines a second, which pushes everything else out of the kept
+# output (init.md, output) and writes to the disk all day.
 # FELIX_CONTROLPLANE_STORAGE_BACKEND = raft makes a member without the Raft
 # values refuse to start, rather than run on an empty store in memory.
 [[service]]
@@ -200,7 +221,7 @@ gid = 1101
 state_dir = "control-plane"
 quota = "1G"
 on_launcher_loss = "reboot"
-env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CONTROLPLANE_STORAGE_BACKEND = "raft", FELIX_RAFT_DATA_DIR = "/var/lib/ninelives/control-plane/raft", FELIX_RAFT_BIND_ADDR = "0.0.0.0:9444", FELIX_RAFT_TLS_CERT = "/var/lib/ninelives/credentials/control-plane/raft.pem", FELIX_RAFT_TLS_KEY = "/var/lib/ninelives/credentials/control-plane/raft.key", FELIX_RAFT_TLS_CA = "/var/lib/ninelives/trust/raft.pem", FELIX_CONTROLPLANE_BIND = "0.0.0.0:8443", FELIX_CONTROLPLANE_TLS_CERT = "/var/lib/ninelives/credentials/control-plane/api.pem", FELIX_CONTROLPLANE_TLS_KEY = "/var/lib/ninelives/credentials/control-plane/api.key", FELIX_CONTROLPLANE_TLS_CLIENT_CA = "/var/lib/ninelives/trust/client-ca.pem", FELIX_CONTROLPLANE_TLS_CLIENT_CERT_BIND_SUBJECT = "true", FELIX_CONTROLPLANE_METRICS_BIND = "127.0.0.1:9101", FELIX_BOOTSTRAP_ENABLED = "true", FELIX_BOOTSTRAP_BIND_ADDR = "127.0.0.1:9095" }
+env = { NO_COLOR = "1", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CONTROLPLANE_STORAGE_BACKEND = "raft", FELIX_RAFT_DATA_DIR = "/var/lib/ninelives/control-plane/raft", FELIX_RAFT_BIND_ADDR = "0.0.0.0:9444", FELIX_RAFT_TLS_CERT = "/var/lib/ninelives/credentials/control-plane/raft.pem", FELIX_RAFT_TLS_KEY = "/var/lib/ninelives/credentials/control-plane/raft.key", FELIX_RAFT_TLS_CA = "/var/lib/ninelives/trust/raft.pem", FELIX_CONTROLPLANE_BIND = "0.0.0.0:8443", FELIX_CONTROLPLANE_TLS_CERT = "/var/lib/ninelives/credentials/control-plane/api.pem", FELIX_CONTROLPLANE_TLS_KEY = "/var/lib/ninelives/credentials/control-plane/api.key", FELIX_CONTROLPLANE_TLS_CLIENT_CA = "/var/lib/ninelives/trust/client-ca.pem", FELIX_CONTROLPLANE_TLS_CLIENT_CERT_BIND_SUBJECT = "true", FELIX_CONTROLPLANE_METRICS_BIND = "127.0.0.1:9101", FELIX_BOOTSTRAP_ENABLED = "true", FELIX_BOOTSTRAP_BIND_ADDR = "127.0.0.1:9095" }
 join_env = ["FELIX_BOOTSTRAP_TOKEN", "FELIX_RAFT_CLUSTER_ID", "FELIX_RAFT_INITIAL_CLUSTER_STATE", "FELIX_RAFT_NODE_ID", "FELIX_RAFT_PEERS"]
 seccomp = "/usr/lib/ninelives/seccomp/felix-controlplane.bpf"
 landlock = { read = ["/etc/ld.so.cache", "/proc", "/var/lib/ninelives/credentials/control-plane", "/var/lib/ninelives/trust"], write = ["/var/lib/ninelives/control-plane"], execute = ["/usr/lib"] }
@@ -270,7 +291,7 @@ gid = 1102
 state_dir = "broker"
 quota = "64G"
 on_launcher_loss = "reboot"
-env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_NODE_ROLE = "internal", FELIX_CONTROLPLANE_CA = "/var/lib/ninelives/trust/cluster.pem", FELIX_CONTROLPLANE_CLIENT_CERT = "/var/lib/ninelives/credentials/broker/cp-client.pem", FELIX_CONTROLPLANE_CLIENT_KEY = "/var/lib/ninelives/credentials/broker/cp-client.key", FELIX_NODE_TOKEN_FILE = "/var/lib/ninelives/credentials/broker/node.jwt", FELIX_NODE_REFRESH_TOKEN_FILE = "/var/lib/ninelives/credentials/broker/node-refresh.jwt", FELIX_QUIC_BIND = "0.0.0.0:5000", FELIX_TLS_CERT = "/var/lib/ninelives/credentials/broker/tls.pem", FELIX_TLS_KEY = "/var/lib/ninelives/credentials/broker/tls.key", FELIX_TLS_REQUIRE_CERT = "true", FELIX_TLS_CLIENT_CA = "/var/lib/ninelives/trust/client-ca.pem", FELIX_TLS_CLIENT_CERT_BIND_SUBJECT = "true", FELIX_INTERNAL_BIND = "0.0.0.0:5001", FELIX_INTERNAL_TLS_CERT = "/var/lib/ninelives/credentials/broker/internal.pem", FELIX_INTERNAL_TLS_KEY = "/var/lib/ninelives/credentials/broker/internal.key", FELIX_INTERNAL_TLS_CA = "/var/lib/ninelives/trust/internal.pem", FELIX_BROKER_METRICS_BIND = "127.0.0.1:9100", FELIX_LEASE_TOKEN_KEY_FILE = "/var/lib/ninelives/credentials/broker/lease-keys", FELIX_DURABLE_FSYNC_MODE = "on_commit", FELIX_DURABLE_STORAGE_DIR = "/var/lib/ninelives/broker/durable" }
+env = { NO_COLOR = "1", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_NODE_ROLE = "internal", FELIX_CONTROLPLANE_CA = "/var/lib/ninelives/trust/cluster.pem", FELIX_CONTROLPLANE_CLIENT_CERT = "/var/lib/ninelives/credentials/broker/cp-client.pem", FELIX_CONTROLPLANE_CLIENT_KEY = "/var/lib/ninelives/credentials/broker/cp-client.key", FELIX_NODE_TOKEN_FILE = "/var/lib/ninelives/credentials/broker/node.jwt", FELIX_NODE_REFRESH_TOKEN_FILE = "/var/lib/ninelives/credentials/broker/node-refresh.jwt", FELIX_QUIC_BIND = "0.0.0.0:5000", FELIX_TLS_CERT = "/var/lib/ninelives/credentials/broker/tls.pem", FELIX_TLS_KEY = "/var/lib/ninelives/credentials/broker/tls.key", FELIX_TLS_REQUIRE_CERT = "true", FELIX_TLS_CLIENT_CA = "/var/lib/ninelives/trust/client-ca.pem", FELIX_TLS_CLIENT_CERT_BIND_SUBJECT = "true", FELIX_INTERNAL_BIND = "0.0.0.0:5001", FELIX_INTERNAL_TLS_CERT = "/var/lib/ninelives/credentials/broker/internal.pem", FELIX_INTERNAL_TLS_KEY = "/var/lib/ninelives/credentials/broker/internal.key", FELIX_INTERNAL_TLS_CA = "/var/lib/ninelives/trust/internal.pem", FELIX_BROKER_METRICS_BIND = "127.0.0.1:9100", FELIX_LEASE_TOKEN_KEY_FILE = "/var/lib/ninelives/credentials/broker/lease-keys", FELIX_DURABLE_FSYNC_MODE = "on_commit", FELIX_DURABLE_STORAGE_DIR = "/var/lib/ninelives/broker/durable" }
 join_env = ["FELIX_CONTROLPLANE_URL", "FELIX_NODE_ADVERTISE_ADDR", "FELIX_NODE_ID"]
 seccomp = "/usr/lib/ninelives/seccomp/felix-broker.bpf"
 landlock = { read = ["/etc/ld.so.cache", "/proc", "/var/lib/ninelives/trust"], write = ["/var/lib/ninelives/broker", "/var/lib/ninelives/credentials/broker"], execute = ["/usr/lib"] }
@@ -302,7 +323,7 @@ gid = 1102
 state_dir = "broker-storage"
 quota = "64G"
 on_launcher_loss = "reboot"
-env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CONTROLPLANE_CA = "/var/lib/ninelives/trust/cluster.pem", FELIX_CONTROLPLANE_CLIENT_CERT = "/var/lib/ninelives/credentials/broker/cp-client.pem", FELIX_CONTROLPLANE_CLIENT_KEY = "/var/lib/ninelives/credentials/broker/cp-client.key", FELIX_NODE_TOKEN_FILE = "/var/lib/ninelives/credentials/broker/node.jwt", FELIX_NODE_REFRESH_TOKEN_FILE = "/var/lib/ninelives/credentials/broker/node-refresh.jwt", FELIX_QUIC_BIND = "0.0.0.0:5000", FELIX_TLS_CERT = "/var/lib/ninelives/credentials/broker/tls.pem", FELIX_TLS_KEY = "/var/lib/ninelives/credentials/broker/tls.key", FELIX_TLS_REQUIRE_CERT = "true", FELIX_TLS_CLIENT_CA = "/var/lib/ninelives/trust/client-ca.pem", FELIX_TLS_CLIENT_CERT_BIND_SUBJECT = "true", FELIX_INTERNAL_BIND = "0.0.0.0:5001", FELIX_INTERNAL_TLS_CERT = "/var/lib/ninelives/credentials/broker/internal.pem", FELIX_INTERNAL_TLS_KEY = "/var/lib/ninelives/credentials/broker/internal.key", FELIX_INTERNAL_TLS_CA = "/var/lib/ninelives/trust/internal.pem", FELIX_BROKER_METRICS_BIND = "127.0.0.1:9100", FELIX_LEASE_TOKEN_KEY_FILE = "/var/lib/ninelives/credentials/broker/lease-keys", FELIX_DURABLE_FSYNC_MODE = "on_commit", FELIX_DURABLE_STORAGE_DIR = "/var/lib/ninelives/broker-storage/durable" }
+env = { NO_COLOR = "1", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CONTROLPLANE_CA = "/var/lib/ninelives/trust/cluster.pem", FELIX_CONTROLPLANE_CLIENT_CERT = "/var/lib/ninelives/credentials/broker/cp-client.pem", FELIX_CONTROLPLANE_CLIENT_KEY = "/var/lib/ninelives/credentials/broker/cp-client.key", FELIX_NODE_TOKEN_FILE = "/var/lib/ninelives/credentials/broker/node.jwt", FELIX_NODE_REFRESH_TOKEN_FILE = "/var/lib/ninelives/credentials/broker/node-refresh.jwt", FELIX_QUIC_BIND = "0.0.0.0:5000", FELIX_TLS_CERT = "/var/lib/ninelives/credentials/broker/tls.pem", FELIX_TLS_KEY = "/var/lib/ninelives/credentials/broker/tls.key", FELIX_TLS_REQUIRE_CERT = "true", FELIX_TLS_CLIENT_CA = "/var/lib/ninelives/trust/client-ca.pem", FELIX_TLS_CLIENT_CERT_BIND_SUBJECT = "true", FELIX_INTERNAL_BIND = "0.0.0.0:5001", FELIX_INTERNAL_TLS_CERT = "/var/lib/ninelives/credentials/broker/internal.pem", FELIX_INTERNAL_TLS_KEY = "/var/lib/ninelives/credentials/broker/internal.key", FELIX_INTERNAL_TLS_CA = "/var/lib/ninelives/trust/internal.pem", FELIX_BROKER_METRICS_BIND = "127.0.0.1:9100", FELIX_LEASE_TOKEN_KEY_FILE = "/var/lib/ninelives/credentials/broker/lease-keys", FELIX_DURABLE_FSYNC_MODE = "on_commit", FELIX_DURABLE_STORAGE_DIR = "/var/lib/ninelives/broker-storage/durable" }
 join_env = ["FELIX_CLIENT_ADVERTISE_ADDR", "FELIX_CONTROLPLANE_URL", "FELIX_NODE_ADVERTISE_ADDR", "FELIX_NODE_ID"]
 seccomp = "/usr/lib/ninelives/seccomp/felix-broker.bpf"
 landlock = { read = ["/etc/ld.so.cache", "/proc", "/var/lib/ninelives/trust"], write = ["/var/lib/ninelives/broker-storage", "/var/lib/ninelives/credentials/broker"], execute = ["/usr/lib"] }
@@ -421,3 +442,72 @@ connect = ["udp/5000"]
 stop_timeout_s = 5
 rlimits = { nofile = 4096 }
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "128M", io_weight = 100, pids_max = 64 }
+
+# What reports a machine's figures (figures.md; #339): every 10 seconds one
+# report to inputs.figures, from /proc, /sys, the data partition's size and the
+# metrics ports of the services on its own machine, on loopback. It writes
+# nothing on the machine and listens on nothing. A worker has no port for it to
+# read; a core machine has the broker's and the control plane's, a storage
+# machine the broker's. The variants give theirs in NL_FIGURES_PORTS, since a
+# role variant runs its service's exec. --slots is where a compute worker's VM
+# slots are; nl-figures looks there only for a VM that the VM driver's port
+# names, so elsewhere it reads nothing.
+[[service]]
+name = "figures"
+roles = ["worker"]
+phase = 5
+kind = "long-running"
+exec = ["/usr/lib/ninelives/nl-figures", "--data", "/var/lib/ninelives", "--slots", "/sys/fs/cgroup/ninelives/system/vm-qemu/children"]
+uid = 1110
+gid = 1110
+env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CA_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_AUTH_TOKEN_FILE = "/var/lib/ninelives/credentials/figures/token.jwt", FELIX_CLIENT_CERT_FILE = "/var/lib/ninelives/credentials/figures/client.pem", FELIX_CLIENT_KEY_FILE = "/var/lib/ninelives/credentials/figures/client.key" }
+join_env = ["FELIXD_NODE_ID", "FELIX_AUTH_TENANT", "FELIX_BROKERS", "FELIX_SERVER_NAME", "NINELIVES_INCARNATION"]
+brokers_file = "/var/lib/ninelives/credentials/figures/brokers"
+seccomp = "/usr/lib/ninelives/seccomp/figures.bpf"
+landlock = { execute = ["/usr/lib"], read = ["/etc/ld.so.cache", "/proc", "/sys", "/var/lib/ninelives/credentials/figures", "/var/lib/ninelives/trust"] }
+connect = ["udp/5000"]
+stop_timeout_s = 5
+rlimits = { nofile = 1024 }
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 32 }
+
+[[service]]
+name = "figures-core"
+roles = ["core"]
+role_variant_of = "figures"
+phase = 5
+kind = "long-running"
+exec = ["/usr/lib/ninelives/nl-figures", "--data", "/var/lib/ninelives", "--slots", "/sys/fs/cgroup/ninelives/system/vm-qemu/children"]
+uid = 1110
+gid = 1110
+env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CA_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_AUTH_TOKEN_FILE = "/var/lib/ninelives/credentials/figures/token.jwt", FELIX_CLIENT_CERT_FILE = "/var/lib/ninelives/credentials/figures/client.pem", FELIX_CLIENT_KEY_FILE = "/var/lib/ninelives/credentials/figures/client.key", NL_FIGURES_PORTS = "broker=127.0.0.1:9100 controlplane=127.0.0.1:9101" }
+join_env = ["FELIXD_NODE_ID", "FELIX_AUTH_TENANT", "FELIX_BROKERS", "FELIX_SERVER_NAME", "NINELIVES_INCARNATION"]
+brokers_file = "/var/lib/ninelives/credentials/figures/brokers"
+seccomp = "/usr/lib/ninelives/seccomp/figures.bpf"
+landlock = { execute = ["/usr/lib"], read = ["/etc/ld.so.cache", "/proc", "/sys", "/var/lib/ninelives/credentials/figures", "/var/lib/ninelives/trust"] }
+connect = ["udp/5000"]
+# The broker's and the control plane's metrics listeners.
+connect_local = ["tcp/9100", "tcp/9101"]
+stop_timeout_s = 5
+rlimits = { nofile = 1024 }
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 32 }
+
+[[service]]
+name = "figures-storage"
+roles = ["storage"]
+role_variant_of = "figures"
+phase = 5
+kind = "long-running"
+exec = ["/usr/lib/ninelives/nl-figures", "--data", "/var/lib/ninelives", "--slots", "/sys/fs/cgroup/ninelives/system/vm-qemu/children"]
+uid = 1110
+gid = 1110
+env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CA_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_AUTH_TOKEN_FILE = "/var/lib/ninelives/credentials/figures/token.jwt", FELIX_CLIENT_CERT_FILE = "/var/lib/ninelives/credentials/figures/client.pem", FELIX_CLIENT_KEY_FILE = "/var/lib/ninelives/credentials/figures/client.key", NL_FIGURES_PORTS = "broker=127.0.0.1:9100" }
+join_env = ["FELIXD_NODE_ID", "FELIX_AUTH_TENANT", "FELIX_BROKERS", "FELIX_SERVER_NAME", "NINELIVES_INCARNATION"]
+brokers_file = "/var/lib/ninelives/credentials/figures/brokers"
+seccomp = "/usr/lib/ninelives/seccomp/figures.bpf"
+landlock = { execute = ["/usr/lib"], read = ["/etc/ld.so.cache", "/proc", "/sys", "/var/lib/ninelives/credentials/figures", "/var/lib/ninelives/trust"] }
+connect = ["udp/5000"]
+# The broker's metrics listener.
+connect_local = ["tcp/9100"]
+stop_timeout_s = 5
+rlimits = { nofile = 1024 }
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 32 }

@@ -16,7 +16,7 @@ use crate::connect::Form;
 use crate::data::{Lag, Stand, Workload, thousands};
 use crate::feed::{Feed, Host, Millis, Problem, Read, Report, Says};
 use crate::names::read;
-use crate::volumes;
+use crate::{networks, vms, volumes};
 
 /// How long a machine that stopped reporting stays listed. After that it is
 /// taken to be gone for good.
@@ -53,7 +53,10 @@ fn tell(feed: Feed, seen: &mut Seen, news: News, at: Millis) {
         again(feed.requests, failed(why), at);
         again(feed.names, failed(why), at);
         again(feed.vms, failed(why), at);
+        again(feed.placed, failed(why), at);
+        again(feed.runs, failed(why), at);
         again(feed.volumes, failed(why), at);
+        again(feed.networks, failed(why), at);
     };
     match news {
         News::Cluster(Ok(Look { workloads, nodes })) => {
@@ -91,18 +94,30 @@ fn tell(feed: Feed, seen: &mut Seen, news: News, at: Millis) {
             at,
         ),
         // The one kind there is: VMs.
-        News::Resources(_, listed) => again(
-            feed.vms,
-            listed
-                .map(|listed| read::vms(&listed))
-                .map_err(|e| problem(e, "cache.read on views and observed")),
-            at,
-        ),
-        News::Volumes(found) => again(
-            feed.volumes,
+        News::Resources(_, listed) => {
+            let listed = listed.map_err(|e| problem(e, vms::RUNS_GRANT));
+            again(
+                feed.vms,
+                listed.as_ref().map(read::vms).map_err(Clone::clone),
+                at,
+            );
+            again(feed.runs, listed.map(|all| vms::read::runs(&all)), at);
+        }
+        // The records of where the VMs are, are on the same stream.
+        News::Volumes(found) => {
+            let found = found.map_err(|e| problem(e, volumes::kept::GRANT));
+            again(
+                feed.placed,
+                found.as_ref().map(vms::read::placed).map_err(Clone::clone),
+                at,
+            );
+            again(feed.volumes, found.map(|all| volumes::read::kept(&all)), at);
+        }
+        News::Networks(found) => again(
+            feed.networks,
             found
-                .map(|found| volumes::read::kept(&found))
-                .map_err(|e| problem(e, volumes::kept::GRANT)),
+                .map(|found| networks::read::kept(&found))
+                .map_err(|e| problem(e, networks::kept::GRANT)),
             at,
         ),
         News::Slow => all("The cluster is slow to answer."),

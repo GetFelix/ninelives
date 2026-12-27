@@ -217,6 +217,7 @@ fn every_type_needs_its_own_grant() {
         ("node/reboot", "core-2", stop(120)),
         ("node/poweroff", "core-2", stop(120)),
         ("node/forget", "core-2", json!({})),
+        ("machine/labels", "core-2", json!({"labels": {"gpu": true}})),
         ("library/offer", "acme.importer", offer("1.0.0", 'a')),
         ("library/withdraw", "acme.importer", offer("1.0.0", 'a')),
         (
@@ -469,7 +470,8 @@ fn a_vm_request_that_could_not_be_carried_out_is_refused() {
         // An order to use a copy is volume-copies' to carry out.
         let its = (rule.kind.starts_with("ninelives:vm/")
             || rule.kind.starts_with("ninelives:storage/")
-            || rule.kind.starts_with("ninelives:volume/"))
+            || rule.kind.starts_with("ninelives:volume/")
+            || rule.kind.starts_with("ninelives:machine/"))
             && rule.kind != "ninelives:volume/use-copy@1";
         assert_eq!(its, placement::TYPES.contains(&rule.kind), "{}", rule.kind);
     }
@@ -1532,4 +1534,54 @@ fn a_restart_takes_the_right_to_stop_and_to_start() {
     assert_eq!(both.ask(ANA, "vm/restart", "web-1", forced), "ok");
     let long = json!({"how": "clean", "within_s": 3601});
     assert_eq!(both.ask(ANA, "vm/restart", "web-1", long), "invalid_body");
+}
+
+/// A machine's labels are set by whoever holds `machine.labels` on it, with a
+/// body that `vm-placement` reads. Whether the machine is there is its to say.
+#[test]
+fn labels_on_a_machine_need_the_grant_on_it() {
+    let mut admission = Admission::new(&[(ANA, &["machine.labels=core-.*"])]);
+    let gpu = json!({"labels": {"gpu": true, "ssd": false, "rack-a": null}});
+    assert_eq!(
+        admission.ask(ANA, "machine/labels", "core-1", gpu.clone()),
+        "ok"
+    );
+    // Never heard of here: vm-placement answers no_machine.
+    assert_eq!(
+        admission.ask(ANA, "machine/labels", "core-9", gpu.clone()),
+        "ok"
+    );
+    assert_eq!(
+        admission.ask(ANA, "machine/labels", "edge-1", gpu.clone()),
+        "no_grant"
+    );
+    assert_eq!(
+        admission.ask(BEN, "machine/labels", "core-1", gpu.clone()),
+        "no_grant"
+    );
+    assert_eq!(
+        admission.ask(ANA, "machine/labels", "core-1_a", gpu),
+        "invalid_key"
+    );
+    let many: serde_json::Map<String, Value> =
+        (0..65).map(|n| (format!("l{n}"), json!(true))).collect();
+    for bad in [
+        json!({"labels": {}}),
+        json!({"labels": {"GPU": true}}),
+        json!({"labels": {"gpu": "yes"}}),
+        json!({"labels": ["gpu"]}),
+        json!({"gpu": true}),
+        json!({"labels": Value::Object(many)}),
+    ] {
+        assert_eq!(
+            admission.ask(ANA, "machine/labels", "core-1", bad.clone()),
+            "invalid_body",
+            "{bad}"
+        );
+    }
+    // Nor is it a right on a machine's reboot, or the other way round.
+    assert_eq!(
+        admission.ask(ANA, "node/reboot", "core-1", stop(120)),
+        "no_grant"
+    );
 }

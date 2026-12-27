@@ -191,7 +191,7 @@ impl Front {
             if !self.offers(volume, start) {
                 return None;
             }
-            if let Ok(s) = UnixStream::connect(&*socket_now) {
+            if let Ok(s) = socket::connect(socket_now) {
                 return Some(s);
             }
             match self.ask_open(volume, start) {
@@ -272,7 +272,7 @@ fn refused(reason: Reason) -> Reply {
 
 /// One request to the service, a line of JSON each way.
 fn ask(service: &Path, request: &Request) -> io::Result<Reply> {
-    let conn = UnixStream::connect(service)?;
+    let conn = socket::connect(service)?;
     conn.set_read_timeout(Some(SERVICE_WITHIN))?;
     let mut line = serde_json::to_vec(request).map_err(io::Error::other)?;
     line.push(b'\n');

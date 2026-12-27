@@ -42,14 +42,24 @@ pub const MAX_TIMEOUT: Duration = Duration::from_secs(24 * 3600);
 /// `port` is optional (443). The secrets are files, not values, so the
 /// config itself holds nothing secret and the files can come from
 /// whichever secret source the cluster settles on.
+///
+/// With `nfs-address` and `nfs-path`, and maybe `nfs-user` and `nfs-group`
+/// (numbers, 0 when left out), the repository is on that NFS share in place
+/// of the bucket, under the same `prefix` (`crate::share`, with the feature
+/// `share`). The bucket's
+/// lines then serve only an image's fetch, and the two key files may be
+/// left out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     pub endpoint: Endpoint,
     pub prefix: String,
     pub ca: String,
-    pub access_key_file: String,
-    pub secret_key_file: String,
+    /// Without a share, both are there.
+    pub access_key_file: Option<String>,
+    pub secret_key_file: Option<String>,
     pub repository_key_file: String,
+    /// The share that holds the repository, if not the bucket.
+    pub share: Option<ShareTarget>,
 }
 
 /// Why the config, a secret or the command line was refused.
@@ -151,6 +161,46 @@ pub fn bucket(fields: [Option<String>; 5]) -> Result<(Endpoint, String), UsageEr
     Ok((endpoint, prefix))
 }
 
+/// Where an NFS share is that holds the repository.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareTarget {
+    pub address: std::net::IpAddr,
+    pub path: String,
+    pub user: u32,
+    pub group: u32,
+}
+
+/// The share from the lines `nfs-address`, `nfs-path`, `nfs-user` and
+/// `nfs-group`, if the config names one.
+fn share_target(
+    address: Option<String>,
+    path: Option<String>,
+    user: Option<String>,
+    group: Option<String>,
+) -> Result<Option<ShareTarget>, UsageError> {
+    let (address, path) = match (address, path) {
+        (None, None) if user.is_none() && group.is_none() => return Ok(None),
+        (Some(a), Some(p)) => (a, p),
+        _ => return Err(UsageError::Missing("both nfs-address and nfs-path")),
+    };
+    let address = address
+        .parse()
+        .map_err(|_| UsageError::Missing("valid nfs-address, an IP address"))?;
+    if !path_ok(&path) || path.len() > 1024 {
+        return Err(UsageError::Missing("absolute nfs-path"));
+    }
+    let number = |n: Option<String>, what| {
+        n.map_or(Ok(0), |n| n.parse::<u32>())
+            .map_err(|_| UsageError::Missing(what))
+    };
+    Ok(Some(ShareTarget {
+        address,
+        path,
+        user: number(user, "valid nfs-user, a number")?,
+        group: number(group, "valid nfs-group, a number")?,
+    }))
+}
+
 /// The absolute path that a config's line `name` gives.
 pub fn file(value: Option<String>, name: &'static str) -> Result<String, UsageError> {
     value
@@ -160,7 +210,21 @@ pub fn file(value: Option<String>, name: &'static str) -> Result<String, UsageEr
 
 impl Config {
     pub fn parse(text: &str) -> Result<Self, UsageError> {
-        let [endpoint, port, region, at, prefix, ca, access, secret, repo] = lines(
+        let [
+            endpoint,
+            port,
+            region,
+            at,
+            prefix,
+            ca,
+            access,
+            secret,
+            repo,
+            address,
+            path,
+            user,
+            group,
+        ] = lines(
             text,
             [
                 "endpoint",
@@ -172,16 +236,26 @@ impl Config {
                 "access-key-file",
                 "secret-key-file",
                 "repository-key-file",
+                "nfs-address",
+                "nfs-path",
+                "nfs-user",
+                "nfs-group",
             ],
         )?;
         let (endpoint, prefix) = bucket([endpoint, port, region, at, prefix])?;
+        let share = share_target(address, path, user, group)?;
+        let key_file = |value: Option<String>, name| match (&share, value) {
+            (Some(_), None) => Ok(None),
+            (_, value) => file(value, name).map(Some),
+        };
         Ok(Self {
             endpoint,
             prefix,
             ca: file(ca, "absolute ca path")?,
-            access_key_file: file(access, "absolute access-key-file path")?,
-            secret_key_file: file(secret, "absolute secret-key-file path")?,
+            access_key_file: key_file(access, "absolute access-key-file path")?,
+            secret_key_file: key_file(secret, "absolute secret-key-file path")?,
             repository_key_file: file(repo, "absolute repository-key-file path")?,
+            share,
         })
     }
 

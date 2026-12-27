@@ -4,8 +4,12 @@
 //! are what the declaration lists. An action is previewed as its request and
 //! admission's grant check; nothing is sent in this build.
 //!
-//! These draw the sample. A cluster's volumes have pages of their own.
+//! These draw the sample. A cluster's virtual machines, volumes and networks
+//! have pages of their own, one module each.
 
+mod networks;
+mod shared;
+mod vms;
 mod volumes;
 
 use dioxus::prelude::*;
@@ -128,8 +132,12 @@ pub(crate) fn Resources(noun: String) -> Element {
     if use_context::<Feed>().whole {
         rsx! { SampleList { noun } }
     } else {
-        // A cluster's shell opens these pages for volumes alone.
-        rsx! { volumes::Volumes {} }
+        // A cluster's shell opens these pages for these three alone.
+        match noun.as_str() {
+            "vm" => rsx! { vms::Vms {} },
+            "network" => rsx! { networks::Networks {} },
+            _ => rsx! { volumes::Volumes {} },
+        }
     }
 }
 
@@ -138,7 +146,11 @@ pub(crate) fn Resource(noun: String, name: String) -> Element {
     if use_context::<Feed>().whole {
         rsx! { SampleOne { noun, name } }
     } else {
-        rsx! { volumes::Volume { name } }
+        match noun.as_str() {
+            "vm" => rsx! { vms::One { name } },
+            "network" => rsx! { networks::One { name } },
+            _ => rsx! { volumes::Volume { name } },
+        }
     }
 }
 

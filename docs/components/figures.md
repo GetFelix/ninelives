@@ -5,8 +5,8 @@ Mission control's graphs and alert rules are built on sample data
 ([mission-control.md](mission-control.md)). The report, the folds and the rules are
 built as a library in [`system/figures/`](../../system/figures/), the service in
 [`system/figures-service/`](../../system/figures-service/) and the two workloads in
-[`system/figures-workloads/`](../../system/figures-workloads/). No image and no cluster has
-them yet.
+[`system/figures-workloads/`](../../system/figures-workloads/). The production image runs the
+service on every machine; no cluster has the workloads yet.
 
 ## What it does
 
@@ -242,9 +242,14 @@ minutes in place of reports, so a peak shorter than one may be missed.
 1. The report: `nl-figures`' readers and its record, as a library with fixtures. Built.
 2. The folds of `figures` and `alerts`, as functions over reports. Built, but for the
    fuzz target of the ports' text. Mission control's rules move onto the second later.
-3. The service in the image, with its port rules. Needs Felix in the image (step 1 of the
-   plan) and a way to publish as the machine: a certificate, a token and a renewal helper
-   of its own. The service itself is built.
+3. The service in the image, with its port rules. Built: the production image runs it as
+   `figures` at uid 1110 on every role, with `renew-figures` for its certificate and token.
+   It reads `/proc` and `/sys`, connects to Felix and, through `connect_local`, to the
+   broker's port (9100) on core and storage machines and the control plane's (9101) on
+   core ones, which the role variants `figures-core` and `figures-storage` give it in
+   `NL_FIGURES_PORTS`. On a compute worker the profile's `figures` takes the base one's place
+   with the VM driver's port (9102, `vm-qemu`'s `--metrics`), and every one names the slots'
+   control groups. felixd's port is left until felixd has one in the image.
 4. The two workloads, on felixd's workload contract 0.5. Built and run in felixd's runtime.
    `alerts` starts only on a felixd that has the alarm
    ([proposal](https://github.com/GetFelix/felixd/blob/main/docs/proposals/456-alarm.md)):

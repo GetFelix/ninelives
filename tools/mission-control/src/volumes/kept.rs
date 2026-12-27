@@ -144,14 +144,11 @@ pub(crate) fn sample() -> Kept {
             "ci-data",
             Record {
                 image: Some("getfelix/alpine-3.21".to_string()),
-                ..record(247, 20, Some("worker-2"), Some("ci-cache"))
+                ..record(247, 20, Some("worker-2"), Some("ci"))
             },
         ),
         entry("cold-store", record(392, 250, None, None)),
-        entry(
-            "ledger",
-            record(230, 200, Some("worker-3"), Some("pg-replica")),
-        ),
+        entry("ledger", record(230, 200, Some("worker-3"), Some("db"))),
         Entry {
             name: "mail".to_string(),
             record: Err("format 2, not 1, the volume records this build reads".to_string()),
@@ -160,7 +157,7 @@ pub(crate) fn sample() -> Kept {
             "photos",
             Record {
                 refused: Some("too little room: 120 GiB asked for, 64 GiB free".to_string()),
-                ..record(263, 120, Some("worker-1"), Some("win-test"))
+                ..record(263, 120, Some("worker-1"), Some("files"))
             },
         ),
         entry("reports", record(189, 50, Some("worker-3"), None)),
@@ -175,7 +172,7 @@ pub(crate) fn sample() -> Kept {
             "vault",
             Record {
                 twice: true,
-                ..record(301, 80, None, Some("db"))
+                ..record(301, 80, None, None)
             },
         ),
     ];
@@ -219,9 +216,9 @@ mod tests {
     #[test]
     fn a_volume_on_two_machines_is_placed_though_it_names_none() {
         let mut vault = sample().volumes.pop().unwrap().record.unwrap();
-        assert_eq!(vault.state(&down()), State::Attached("db".to_string()));
-        vault.vm = None;
         assert_eq!(vault.state(&down()), State::FreeOnTwo);
+        vault.vm = Some("db".to_string());
+        assert_eq!(vault.state(&down()), State::Attached("db".to_string()));
         vault.deleting = true;
         assert_eq!(vault.state(&down()), State::Deleting);
     }

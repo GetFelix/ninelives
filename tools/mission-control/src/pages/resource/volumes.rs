@@ -3,52 +3,17 @@
 use dioxus::prelude::*;
 
 use super::link;
+use super::shared::{Led, Machines, OnMachine, WhyByFx, size};
 use crate::Route;
-use crate::data::thousands;
-use crate::feed::{Feed, Host, Place, Read};
+use crate::feed::Feed;
 use crate::pages::PageHead;
 use crate::plugins::dot;
 use crate::ui::{Panel, ReadNotice, Scroll};
-use crate::volumes::kept::{Entry, Kept, NAMESPACE, Record};
+use crate::volumes::kept::{Entry, Kept, Record};
 
 /// Said once on each of these pages.
 const MISSING: &str = "Not available yet: the room a volume uses, its snapshots, the machines of \
     a volume that is kept on two, the VM it was made for, its history, and whether a VM it was detached from still has it open.";
-
-/// The machines, as they were last read.
-#[derive(Default)]
-struct Machines {
-    /// They were read. Until then nothing is known of any.
-    read: bool,
-    all: Vec<String>,
-    /// Those that do not report.
-    down: Vec<String>,
-}
-
-impl Machines {
-    fn of(read: &Read<Vec<Host>>) -> Machines {
-        let Some(hosts) = read.value() else {
-            return Machines::default();
-        };
-        let lost = hosts.iter().filter(|m| m.lost);
-        Machines {
-            read: true,
-            all: hosts.iter().map(|m| m.id.clone()).collect(),
-            down: lost.map(|m| m.id.clone()).collect(),
-        }
-    }
-
-    /// Whether the machines were read and `host` is not one of them, which
-    /// does not say that it is down.
-    fn unlisted(&self, host: Option<&str>) -> bool {
-        self.read && !self.lists(host)
-    }
-
-    /// Whether `host` is none, or one of the machines that were read.
-    fn lists(&self, host: Option<&str>) -> bool {
-        host.is_none_or(|host| self.all.iter().any(|id| id == host))
-    }
-}
 
 /// How a volume stands: its rank, the lowest needing a person most, its dot
 /// and its word.
@@ -120,26 +85,9 @@ fn summary(all: &[Entry], machines: &Machines) -> String {
     out
 }
 
-/// A length in the largest unit that gives it in full.
-fn size(bytes: u64) -> String {
-    for (unit, name) in [(1 << 30, "GiB"), (1 << 20, "MiB")] {
-        if bytes >= unit && bytes.is_multiple_of(unit) {
-            let n = bytes.checked_div(unit).unwrap_or(0);
-            return format!("{} {name}", thousands(n));
-        }
-    }
-    format!("{} bytes", thousands(bytes))
-}
-
 /// The decision that made it, as fx writes it.
 fn decision(record: &Record) -> String {
     format!("/proc/admission@{}", record.made)
-}
-
-/// Whether Why finds that decision. It reads the namespace connected to, and
-/// in another one the same offset is another decision.
-fn why_reads(place: &Place) -> bool {
-    matches!(place, Place::Cluster { namespace, .. } if namespace == NAMESPACE)
 }
 
 /// The volumes and the machines, with what to say of each read. The machines'
@@ -177,12 +125,6 @@ fn Notes(left_out: Vec<String>, machines_read: bool) -> Element {
         }
         p { class: "note", {MISSING} }
     }
-}
-
-/// The VM's place in the tree of names, as a virtual machine has no page on a
-/// cluster yet.
-fn vm(name: &str) -> Route {
-    Route::names(&format!("/vm/{name}"))
 }
 
 #[component]
@@ -239,7 +181,7 @@ pub(super) fn Volumes() -> Element {
                                         td { OnMachine { host: r.host.clone(), twice: r.twice, storage: r.storage.clone(), unlisted: machines.unlisted(r.host.as_deref()) } }
                                         td {
                                             if let Some(name) = &r.vm {
-                                                Link { class: "mono", to: vm(name), "{name}" }
+                                                Link { class: "mono", to: link("vm", name), "{name}" }
                                             } else {
                                                 span { class: "muted", "no VM" }
                                             }
@@ -268,40 +210,9 @@ pub(super) fn Volumes() -> Element {
     }
 }
 
-/// A link to the machine a volume is on.
-#[component]
-fn OnMachine(
-    #[props(!optional)] host: Option<String>,
-    twice: bool,
-    #[props(!optional)] storage: Option<String>,
-    unlisted: bool,
-) -> Element {
-    if twice {
-        return rsx! { "two machines" };
-    }
-    let Some(host) = host else {
-        if let Some(storage) = storage {
-            return rsx! { "none, it is on {storage}" };
-        }
-        return rsx! {
-            span { class: "muted", "none yet" }
-        };
-    };
-    rsx! {
-        Link { class: "mono", to: Route::Node { id: host.clone() }, "{host}" }
-        if let Some(storage) = storage {
-            ", on {storage}"
-        }
-        if unlisted {
-            span { class: "muted", " (not listed)" }
-        }
-    }
-}
-
 #[component]
 pub(super) fn Volume(name: String) -> Element {
     let look = look(&use_context::<Feed>());
-    let place = use_context::<Place>();
     let back = rsx! {
         Link { class: "btn", to: Route::Resources { noun: "volume".to_string() }, "All volumes" }
     };
@@ -362,7 +273,7 @@ pub(super) fn Volume(name: String) -> Element {
                         dt { "Attached to" }
                         dd {
                             if let Some(name) = &r.vm {
-                                Link { class: "mono", to: vm(name), "{name}" }
+                                Link { class: "mono", to: link("vm", name), "{name}" }
                             } else {
                                 "no VM"
                             }
@@ -374,13 +285,7 @@ pub(super) fn Volume(name: String) -> Element {
                         dt { "File" }
                         dd { class: "mono", "{r.id}" }
                         dt { "Decision" }
-                        dd { class: "mono",
-                            if why_reads(&place) {
-                                Link { to: Route::Why { from: decision(r) }, "{decision(r)}" }
-                            } else {
-                                "{decision(r)} in {NAMESPACE}"
-                            }
-                        }
+                        dd { Led { from: decision(r) } }
                     }
                     if r.twice {
                         p { class: "note", "This page does not say yet which machines keep it, or whether both are up." }
@@ -388,12 +293,7 @@ pub(super) fn Volume(name: String) -> Element {
                     if machines.unlisted(r.host.as_deref()) {
                         p { class: "note", "{machine(r)} is not in the list of machines, so whether it is up is not known." }
                     }
-                    if !why_reads(&place) {
-                        p { class: "note",
-                            "In a terminal, this follows the decision that made it: "
-                            code { class: "mono", "fx why {decision(r)} --namespace {NAMESPACE}" }
-                        }
-                    }
+                    WhyByFx { from: decision(r) }
                 }
             },
         }
@@ -408,7 +308,7 @@ pub(super) fn Volume(name: String) -> Element {
 mod tests {
     use super::*;
     use crate::data;
-    use crate::feed::Problem;
+    use crate::feed::{Problem, Read};
     use crate::volumes::kept;
 
     fn read() -> Machines {
@@ -495,26 +395,6 @@ mod tests {
         for name in ["ci-data", "attic", "cold-store"] {
             assert_eq!(problem(&named(name)), None, "{name}");
         }
-    }
-
-    #[test]
-    fn a_size_is_given_in_full() {
-        assert_eq!(size(200 << 30), "200 GiB");
-        assert_eq!(size(3 << 29), "1,536 MiB");
-        assert_eq!(size((1 << 30) + 1), "1,073,741,825 bytes");
-        assert_eq!(size(0), "0 bytes");
-    }
-
-    #[test]
-    fn a_decision_leads_to_why_only_where_why_reads_it() {
-        let on = |namespace: &str| Place::Cluster {
-            name: "lab".to_string(),
-            tenant: "acme".to_string(),
-            namespace: namespace.to_string(),
-        };
-        assert!(why_reads(&on(NAMESPACE)));
-        assert!(!why_reads(&on("default")));
-        assert!(!why_reads(&Place::Sample));
         let record = named("ledger").record.unwrap();
         assert_eq!(decision(&record), "/proc/admission@230");
     }

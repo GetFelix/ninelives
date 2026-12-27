@@ -635,6 +635,7 @@ dependencies = [
  "felixd-core",
  "nl-credentials",
  "nl-machine-felix",
+ "nl-views",
  "rustix",
  "rustls",
  "rustls-pki-types",
@@ -649,6 +650,15 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "felix-client",
+]
+
+[[package]]
+name = "nl-views"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "felix-client",
+ "felixd-core",
 ]
 
 [[package]]

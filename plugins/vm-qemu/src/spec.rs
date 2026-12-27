@@ -144,11 +144,41 @@ pub enum Source {
     /// own or `system`, which the controller checked when it wrote the
     /// entry; storage-local opens it only if it was fetched for that one.
     Image { id: String, namespace: String },
-    /// A volume of two copies (storage-replicated.md), opened for this
-    /// start of the VM by the machine's `nl-storage-replicated`, which
-    /// writes each write to both copies before it answers. QEMU reads and
-    /// writes it over NBD, on a connection the driver hands it.
-    Replicated { volume: String, start: u64 },
+    /// A volume that another service of the machine opens, for this start of
+    /// the VM alone. QEMU reads and writes it over NBD, on a connection the
+    /// driver hands it.
+    Served {
+        by: Provider,
+        volume: String,
+        start: u64,
+    },
+}
+
+/// The service that opens a [`Source::Served`] volume.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Provider {
+    /// `nl-storage-replicated`: a volume of two copies, each write in both
+    /// before it is answered (storage-replicated.md).
+    Replicated,
+    /// `nl-storage-box`: a volume on a storage box, over NFS or iSCSI
+    /// (storage-box.md).
+    Box,
+}
+
+impl Provider {
+    pub const ALL: [Self; 2] = [Self::Replicated, Self::Box];
+
+    /// Its plugin's name, as entries have it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Replicated => "storage-replicated",
+            Self::Box => "storage-box",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.name() == name)
+    }
 }
 
 /// The controller a disk is on. A new VM's disks are virtio-blk. The others
@@ -355,7 +385,7 @@ impl VmSpec {
         let vars = self.firmware.vars().into_iter();
         let volumes: Vec<&str> = vars
             .chain(self.disks.iter().filter_map(|d| match &d.source {
-                Source::Volume(v) | Source::Replicated { volume: v, .. } => Some(v.as_str()),
+                Source::Volume(v) | Source::Served { volume: v, .. } => Some(v.as_str()),
                 Source::Image { .. } => None,
             }))
             .collect();

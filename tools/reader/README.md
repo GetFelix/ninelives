@@ -14,11 +14,11 @@ same thing for the same record.
 | `cluster` | Every workload and node, as `felixd ps` shows them; the machines alone for fx's `/node` |
 | `names` | The name service's tree, what a path names in it for one person, and reading it again cheaply |
 | `resources` | Plugins' resources: what their controller wants from its view in `views`, what their driver saw from `observed`, and which of the drivers' events on `obs.<plugin>` are about one, for fx's `/vm` and mission control's tree |
-| `volumes` | Volumes from `vm-placement`'s record of each on `wl.vm-placement.out`, for fx's `/vol`, folded on from the last look when followed |
+| `volumes` | Volumes from `vm-placement`'s record of each on `wl.vm-placement.out`, for fx's `/vol` and mission control, folded on from the last look when followed. The same read keeps where each VM is, whose it is and what its machine refuses |
 | `credentials` | Stored passwords and keys, by what each core machine says of them in the cache `credentials` of `system`: names, versions, targets, never a value |
-| `networks` | Networks and each card's lease from the address controller's records on `wl.ipam.out`, for fx's `/net` and `fx network change` |
+| `networks` | Networks and each card's lease from the address controller's records on `wl.ipam.out`, for fx's `/net`, `fx network change` and mission control, folded on in the same way |
 | `backups` | VMs' backup schedules, the backups taken and the steps under way, from the backup controller's records on `wl.vm-backup.out`, for `fx backup list` |
-| `vms` | A VM's description as admission last granted it, and its disks by volume, for attaching, detaching and reconfiguring; the latest granted request about any typed resource, for `if` |
+| `vms` | A VM's description as admission last granted it, and its disks by volume, for attaching, detaching and reconfiguring; the latest granted request about any typed resource, for `if`; and what `vm-placement` wants of it, from its entry in `views` |
 | `follow` | A cluster looked at again and again, for a page that is live |
 | `records` | The last records a workload wrote, for its page |
 | `walk_back` | One walk with a time limit, for a page that shows why |

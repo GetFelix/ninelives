@@ -30,7 +30,9 @@ starts, and `tools/fx/tests/cluster.rs` makes, changes and deletes a network,
 a volume and VMs through fx, with drivers that stand in for one machine and
 no QEMU: a VM from an image by its name, `fx grant` and `fx revoke` for a
 second person, a stop with a time of its own and a forced one, and a disk the
-machine refuses, with its reason in `fx ls /vol`.
+machine refuses, with its reason in `fx ls /vol`. The guide
+[Your first VM](../guides/first-vm.md) is those steps for a person, checked
+against the test's command lines by `scripts/tests/test_first_vm_guide.py`.
 `fx credential` ([below](#fx-credential)) is built and was run against three
 `nl-credentials`.
 `fx what-if` and `fx run` are designed below ([`fx what-if`](#fx-what-if),
@@ -140,6 +142,8 @@ refused. A path names exactly one stream.
 | `fx credential recovery-key` | Nothing | With `--yes`, one rule at the control plane | [`fx credential`](#fx-credential) |
 | `fx backup now\|schedule <vm>` | `wl.admission.out` and `wl.vm-backup.out` in `system` | One `ninelives:backup/now@1` or `backup/schedule@1` on `sys.intake` in `system` | [`fx backup`](#fx-backup) |
 | `fx backup list [<vm>]` | `wl.vm-backup.out` in `system`, its last 1,048,576 records | Nothing | [`fx backup`](#fx-backup) |
+| `fx machine label <machine> <label>[=on\|=off\|=]...` | `wl.admission.out` and `wl.vm-placement.out` in `system` | One `ninelives:machine/labels@1` on `sys.intake` in `system` | [`fx machine`](#fx-machine) |
+| `fx machine labels <machine>` | `wl.vm-placement.out` in `system`, back from its end, its last 1,048,576 records | Nothing | [`fx machine`](#fx-machine) |
 | `fx undo /vm\|net\|vol/<name> --to <time\|request\|last> --dry-run` | `vm-placement`'s or `ipam`'s spec, merge log, snapshots, modules and inputs in `system`, as `fx at` reads them, twice; admission's last 65,536 records for the moment and the latest request | Nothing | [`fx undo`](#fx-undo) |
 | `fx what-if <module> <path> [--from <time\|offset>] [--to <time\|offset>] [--calls]` | What `fx at` reads, plus the workload's held output records | Nothing | 4 |
 | `fx issuer list\|alerts\|keys` | The issuer's registry, through Admin | Nothing; the issuer logs each command with the operator | below |
@@ -1318,6 +1322,38 @@ each of its disks and making a VM that names the new volumes.
 
 **Not yet.** A backup of one volume: the request's key is a VM, and every
 volume of it is backed up.
+### `fx machine`
+
+The labels an operator sets on a machine over those its image gives it, which
+`vm-placement` places VMs and volumes by
+([vm-placement.md](vm-placement.md#labels-an-operator-sets)).
+
+```
+fx machine label core-2 gpu ssd=off rack-a=
+fx machine labels core-2 [--json]
+```
+
+| Command | Type | Key | Body |
+|---|---|---|---|
+| `machine label` | `ninelives:machine/labels@1` | the machine | `{"labels": {...}}`: `<label>` or `<label>=on` is `true`, `<label>=off` is `false`, and `<label>=` is `null` |
+
+**Label** gives the machine a label (`gpu`, `gpu=on`), takes one of its
+image's away (`ssd=off`), or takes back what was set (`rack-a=`), so that the
+image's word counts again. A label it doesn't name stays as it is. It is sent
+and waited for as [`fx volume`'s](#fx-volume-and-fx-network) requests are, and
+checked first as `vm-placement` reads the body: 1 to 64 labels, each 1 to 64
+of `a-z`, `0-9` and `-`, each named once. It is answered `changed` with the
+labels the machine is placed by now; what is on it already stays. A machine
+`vm-placement` never heard from is refused as `no_machine`, and more than 64
+set as `too_many_labels`. Admission asks for `machine.labels` on the machine.
+
+**Labels** reads `vm-placement`'s record of the machine, `labels/<machine>`
+on `wl.vm-placement.out` in `system`, from the end back as `/vol` reads a
+volume's: the labels it is placed by, its image's, and those set, with where
+the record is. `--json` gives `machine`, `at`, `image`, `set` and `labels`
+in one object. It reads only. `fx ls /node` lists felixd's own machines from
+the namespace connected to, and says nothing of labels, which are
+`vm-placement`'s in `system`.
 
 ### `fx undo`
 
@@ -1344,7 +1380,7 @@ another of its name. So fx rebuilds the controller's workload in `system`,
 (felixd's own code), once up to the moment and once up to its latest step,
 and takes its state as its module's snapshot holds it. It reads that state
 only when the module declares the layout this build reads
-(`ninelives.vm-placement/1`, `ninelives.ipam/1`), with the controllers' own
+(`ninelives.vm-placement/3`, `ninelives.ipam/1`), with the controllers' own
 crates and postcard, as their shell writes it. A time is the replay's own
 stopping point (every step appended before it). A request's number or `last`
 is found among admission's last 65,536 decisions, and then its step on the
@@ -1500,8 +1536,8 @@ Decided:
   `cache.read` and `cache.write` over the claim on that machine, `<id>.<plugin>`
   in felixd's `driver-hosts` and `driver-host-epochs`, for
   `role:<service>-node-<id>`, and that role's grouping for
-  `group:<iss>#<service>-node-<id>`. The services are `vm-qemu`, `storage-local` and
-  `storage-replicated`, each the driver of the plugin of its name, and `storage-local` of
+  `group:<iss>#<service>-node-<id>`. The services are `vm-qemu`, `storage-local`,
+  `storage-replicated` and `storage-box`, each the driver of the plugin of its name, and `storage-local` of
   `vm-backup` too. felixd takes a driver's word for the machine
   whose claim it holds, so this is what keeps one machine from speaking for
   another. And for `nl-vm-console`, in the same way, the streams of its own VMs'
@@ -1587,8 +1623,8 @@ Decided:
   and felixd starts with an empty environment, so no `FELIX_*` variable of
   the person's changes where it connects or what it trusts. Tokens go as
   files, never on the command line. Of the grant flags only
-  `--grant-driver` is passed, for vm-qemu, storage-local, vm-backup and
-  storage-replicated, whose drivers run on every worker with VMs: never `--grant-trim` (threat model T28), and not `--grant-wide-publish`, which
+  `--grant-driver` is passed, for vm-qemu, storage-local, vm-backup,
+  storage-replicated and storage-box, whose drivers run on every worker with VMs: never `--grant-trim` (threat model T28), and not `--grant-wide-publish`, which
   waits on the lease key (threat model, worker). Its exit is fx's: 0, or
   exit 1 naming felixd's status.
 - **Which felixd and admission.** The operator gives both files, whose whole
@@ -1693,7 +1729,7 @@ it directly, and `fx grant` says so.
 `storage.use`, `credential.use`, `network.create`,
 `network.change`, `network.delete`, `network.attach`, `network.lan`,
 `network.vlan`, `image.read`, `image.upload`, `image.delete`,
-`node.reboot`, `node.poweroff`, `node.forget`, `node.view`,
+`node.reboot`, `node.poweroff`, `node.forget`, `node.view`, `machine.labels`,
 `credential.set`, `credential.delete`, `credential.cluster`, `library.offer`, `app.start`,
 `app.stop`, `app.update`, `alert.set`, `alert.delete`, `quota.set` and
 `workload.run`. Any other name reaches nothing admission checks, so it is refused with the names of the same kind. No grant's rule on

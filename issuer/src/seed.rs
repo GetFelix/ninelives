@@ -101,7 +101,7 @@ type Rule = (&'static str, &'static str, &'static str);
 /// "Assertions"), granted `role:ninelives.<service>`. What each may do is all
 /// it does: Felix gives no token to a principal with no rights, so these are
 /// here and not left to an operator.
-const SERVICES: [(Service, &[Rule]); 11] = [
+const SERVICES: [(Service, &[Rule]); 12] = [
     // credentials.md. It reads the tenant's rules too ([`build`]).
     (
         Service::Credentials,
@@ -114,6 +114,14 @@ const SERVICES: [(Service, &[Rule]); 11] = [
             ("stream", "plg.credentials.out", "stream.publish"),
             ("cache", "credentials", "cache.read"),
             ("cache", "credentials", "cache.write"),
+            // Which machine sees to a volume on a storage box, and the password
+            // that box needs: what an ask for one is held against.
+            (
+                "cache",
+                "views/vm-placement/desired/storage-box.volume.*",
+                "cache.read",
+            ),
+            ("stream", "wl.vm-placement.out", "stream.subscribe"),
         ],
     ),
     (
@@ -181,6 +189,23 @@ const SERVICES: [(Service, &[Rule]); 11] = [
             ),
             ("stream", "wl.volume-copies.out", "stream.subscribe"),
             ("stream", "obs.storage-replicated", "stream.publish"),
+        ],
+    ),
+    // Volumes on storage boxes (storage-box.md). A box's password comes from
+    // `nl-credentials` by an ask, as the bucket's key does for `nl-links`.
+    (
+        Service::StorageBox,
+        &[
+            (
+                "cache",
+                "views/vm-placement/desired/storage-box.*",
+                "cache.read",
+            ),
+            ("stream", "wl.vm-placement.out", "stream.subscribe"),
+            ("stream", "obs.storage-box", "stream.publish"),
+            ("stream", "plg.credentials.ask", "stream.publish"),
+            ("stream", "plg.credentials.answer", "stream.subscribe"),
+            ("cache", "credentials/state/*", "cache.read"),
         ],
     ),
     // Which address each VM has, from what placed it and what gave it one.
@@ -251,6 +276,7 @@ fn felixd_roles(service: Service) -> &'static [&'static str] {
             "role:felixd.default.driver-vm-backup",
         ],
         Service::StorageReplicated => &["role:felixd.default.driver-storage-replicated"],
+        Service::StorageBox => &["role:felixd.default.driver-storage-box"],
         Service::Apps => &["role:felixd.system.viewer", "role:felixd.default.viewer"],
         _ => &[],
     }

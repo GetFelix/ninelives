@@ -13,6 +13,7 @@ library, [`credentials/`](../credentials/). No `unsafe`.
 | `control` | Reads them from the control plane on this machine |
 | `files` | The certificates and roots, and its own book and sealing key |
 | `felix` | The streams and the cache |
+| `work` | Which box a volume is on and which machine sees to it, from `vm-placement`'s view |
 | `keeper` | All of these, one thing after the other. The book is on the disk before anything that rests on it is said |
 
 What it is started with is in `config::usage`.
@@ -30,5 +31,6 @@ from `nl-issuer`, one of the three killed and started again without its disk.
 In the production image it is the service `credentials` of a core machine
 (`images/production/init.toml`).
 
-**Not yet:** its streams on a new cluster, and which box a volume
-is on or which credential a workload binds, until which only `nl-links` gets an answer.
+`nl-links` and `nl-storage-box` get answers.
+
+**Not yet:** its streams on a new cluster, and which credential a workload binds.

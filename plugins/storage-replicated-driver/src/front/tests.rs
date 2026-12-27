@@ -48,23 +48,37 @@ struct Service {
     asked: Mutex<Vec<Request>>,
     bytes: Arc<Mutex<Vec<u8>>>,
     live: Mutex<Option<(PathBuf, Vec<UnixStream>)>>,
+    /// It can't listen, as `nl-storage-box` can't.
+    doors: bool,
+}
+
+/// The connections that come to `path`, one at each call.
+fn coming(path: &Path, doors: bool) -> Box<dyn FnMut() -> io::Result<UnixStream> + Send> {
+    if doors {
+        let door = socket::door(path).unwrap();
+        let me = std::fs::metadata(path).unwrap().uid();
+        return Box::new(move || Ok(socket::taken_from(&door, me)?.unwrap()));
+    }
+    let listener = UnixListener::bind(path).unwrap();
+    Box::new(move || Ok(listener.accept()?.0))
 }
 
 impl Service {
-    fn start(dir: &Path) -> (Arc<Service>, PathBuf) {
+    fn start(dir: &Path, doors: bool) -> (Arc<Service>, PathBuf) {
         let s = Arc::new(Service {
             dir: dir.to_owned(),
             opens: AtomicUsize::new(0),
             asked: Mutex::new(Vec::new()),
             bytes: Arc::new(Mutex::new(vec![0; LEN as usize])),
             live: Mutex::new(None),
+            doors,
         });
         let attach = dir.join("service");
-        let l = UnixListener::bind(&attach).unwrap();
+        let mut next = coming(&attach, doors);
         let me = s.clone();
         std::thread::spawn(move || {
-            for conn in l.incoming() {
-                let conn = conn.unwrap();
+            loop {
+                let conn = next().unwrap();
                 let mut line = String::new();
                 BufReader::new(&conn).read_line(&mut line).unwrap();
                 let request: Request = serde_json::from_str(&line).unwrap();
@@ -92,12 +106,12 @@ impl Service {
         }
         let n = self.opens.fetch_add(1, Ordering::SeqCst);
         let path = self.dir.join(format!("nbd-{n}"));
-        let l = UnixListener::bind(&path).unwrap();
+        let mut next = coming(&path, self.doors);
         *live = Some((path.clone(), Vec::new()));
         let (me, this) = (self.clone(), path.clone());
         std::thread::spawn(move || {
-            for conn in l.incoming() {
-                let Ok(mut conn) = conn else { return };
+            loop {
+                let Ok(mut conn) = next() else { return };
                 // A connection that got in as the socket went is gone too.
                 match me.live.lock().unwrap().as_mut() {
                     Some((p, conns)) if *p == this => conns.push(conn.try_clone().unwrap()),
@@ -158,8 +172,18 @@ fn write(qemu: &mut UnixStream, handle: u64, offset: u64, byte: u8) -> u32 {
 /// service to open the volume again each time, as its own uid.
 #[test]
 fn a_vms_disk_goes_on_through_restarts_of_the_service() {
-    let dir = scratch("restarts");
-    let (service, attach) = Service::start(&dir);
+    goes_on("restarts", false);
+}
+
+/// The same with a service that has its connections brought to it.
+#[test]
+fn a_vms_disk_goes_on_through_restarts_of_a_service_that_cant_listen() {
+    goes_on("doors", true);
+}
+
+fn goes_on(name: &str, doors: bool) {
+    let dir = scratch(name);
+    let (service, attach) = Service::start(&dir, doors);
     let uid = std::fs::metadata(&dir).unwrap().uid();
     let front = Arc::new(Front::new(attach, dir.join("relay"), uid));
     let open = Request::Open {

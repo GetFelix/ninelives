@@ -104,7 +104,7 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "system/controllers/ipam/src/lib.rs"), {"controllers", "fx_cluster"})
         self.assertEqual(ran("pull_request", "system/tunnel/list/src/list.rs"), {"controllers", "tunnel", "fx_cluster"})
         self.assertEqual(ran("pull_request", "system/tunnel/service/src/list.rs"), {"tunnel"})
-        self.assertEqual(ran("pull_request", "system/machine-felix/src/lib.rs"), {"credentials_service", "figures_service", "links", "tunnel", "fx"})
+        self.assertEqual(ran("pull_request", "system/machine-felix/src/lib.rs"), {"credentials_service", "figures_service", "links", "tunnel", "fx", "storage_box_driver"})
         self.assertEqual(ran("pull_request", "plugins/guest-dhcp/src/lib.rs"), {"guest_dhcp"})
         self.assertEqual(ran("pull_request", "library/entries/getfelix/latest-value.toml"), {"library", "library_workload", "fx", "mission_control", "controllers", "admission"})
         self.assertEqual(ran("pull_request", "system/library/src/lib.rs"), {"library_workload"})
@@ -123,7 +123,7 @@ class Outputs(unittest.TestCase):
         # The name service is a workload of its own, in no image yet; fx and
         # mission control read names by the program's own crate.
         self.assertEqual(ran("pull_request", "system/names/src/decide.rs"), {"names", "fx", "mission_control"})
-        self.assertEqual(ran("pull_request", "system/credentials/src/book.rs"), {"credentials", "credentials_service", "links", "tunnel", "admission", "fx", "mission_control"})
+        self.assertEqual(ran("pull_request", "system/credentials/src/book.rs"), {"credentials", "credentials_service", "links", "storage_box_driver", "tunnel", "admission", "fx", "mission_control"})
         self.assertEqual(ran("pull_request", "system/credentials-service/src/desk.rs"), {"credentials_service", "fx"})
         self.assertEqual(ran("pull_request", "system/figures/src/fold.rs"), {"figures", "figures_service", "figures_workloads", "admission"})
         # fx's test holds the programs it starts to their specs there.
@@ -132,12 +132,13 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "system/credentials-service/Cargo.lock"), {"credentials_service", "fx", "run"})
         self.assertEqual(ran("pull_request", "system/figures-service/src/port.rs"), {"figures_service"})
         self.assertEqual(ran("pull_request", "system/links/src/ask.rs"), {"links", "fx"})
-        self.assertEqual(ran("pull_request", "system/views/src/lib.rs"), {"links", "storage_local_driver", "vm_driver", "fx"})
+        self.assertEqual(ran("pull_request", "system/views/src/lib.rs"), {"credentials_service", "links", "storage_local_driver", "vm_driver", "fx"})
         self.assertEqual(ran("pull_request", "system/figures-workloads/alerts/src/lib.rs"), {"figures_workloads"})
         self.assertEqual(ran("pull_request", "plugins/volume-copies/src/record.rs"), {"volume_copies", "controllers", "fx_cluster", "storage_replicated_driver"})
         self.assertEqual(ran("pull_request", "plugins/vm-ha/src/step.rs"), {"vm_ha", "controllers", "fx_cluster"})
-        self.assertEqual(ran("pull_request", "plugins/storage-replicated/src/gate.rs"), {"storage_replicated", "storage_replicated_driver", "storage_box", "storage_box_driver"})
-        self.assertEqual(ran("pull_request", "plugins/storage-box/src/nfs.rs"), {"storage_box", "storage_box_driver"})
+        self.assertEqual(ran("pull_request", "plugins/storage-replicated/src/gate.rs"), {"storage_replicated", "storage_replicated_driver", "storage_box", "storage_box_driver", "vm_backup"})
+        # nl-backup keeps a repository on an NFS share with storage-box's client.
+        self.assertEqual(ran("pull_request", "plugins/storage-box/src/nfs.rs"), {"storage_box", "storage_box_driver", "vm_backup"})
         self.assertEqual(ran("pull_request", "plugins/storage-box-driver/src/disks.rs"), {"storage_box_driver"})
         self.assertEqual(ran("pull_request", "security-relay/src/relay.rs"), {"security_relay"})
         self.assertEqual(ran("pull_request", "plugins/vm-driver/src/act.rs"), {"vm_driver"})
@@ -175,7 +176,7 @@ class Outputs(unittest.TestCase):
     def test_an_image_change_runs_x86_64_and_waits_for_main_for_aarch64(self):
         for f in ("init/src/main.rs", "images/init.toml", "scripts/image_stage.py", "scripts/fault_image.py",
                   "tools/boot.sh", "rootfs/x", "join/src/renewd.rs", "network/src/client.rs",
-                  "system/credentials-service/Cargo.lock", "system/links/Cargo.lock", "issuer/src/serve.rs", "scripts/formation_test.py", "scripts/dhcp_server.py", "scripts/join_test.py"):
+                  "system/credentials-service/Cargo.lock", "system/links/Cargo.lock", "system/figures-service/Cargo.lock", "issuer/src/serve.rs", "scripts/formation_test.py", "scripts/dhcp_server.py", "scripts/join_test.py"):
             self.assertIn("run", ran("pull_request", f), f)
             self.assertNotIn("full", ran("pull_request", f), f)
             self.assertEqual(arches("pull_request", f), ["x86_64"], f)
@@ -199,7 +200,7 @@ class Outputs(unittest.TestCase):
         # templates with the compute image (#584), and the credential service's
         # lock with the service (#613).
         before = (r"^(kernel/|images/|rootfs/|init/|join/|network/|"
-                  r"system/(credentials-service|links)/(Cargo\.lock|rust-toolchain\.toml)$|"
+                  r"system/(credentials-service|links|figures-service)/(Cargo\.lock|rust-toolchain\.toml)$|"
                   r"issuer/|boot/|tools/(image|boot)\.sh$|scripts/(arch\.sh|base_image\.py|"
                   r"bootstrap\.sh|check_kernel_config\.py|fetch_kernel\.py|kernel_build\.sh|image[-_a-z]*\.(py|sh)|"
                   r"init[-_a-z]*\.(py|sh)|pin_toolchain\.py|boot[-_a-z]*\.(py|sh)|fault_image\.py|fetch_image\.py|"

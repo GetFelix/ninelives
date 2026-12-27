@@ -152,3 +152,40 @@ gid = 1315
 [[group]]
 name = "backup-steps"
 gid = 1316
+
+# storage-box's service, the volumes on NFS and iSCSI boxes (storage-box.md).
+[[user]]
+name = "storage-box"
+uid = 1317
+gid = 1317
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "S24, T95: the volumes on storage boxes and the boxes' passwords, under a uid of its own, the one that reaches the boxes' ports"
+
+[[group]]
+name = "storage-box"
+gid = 1317
+
+# The group of /run/ninelives/storage-box: its relay is in it. The attach
+# socket there answers the relay's uid alone.
+[[group]]
+name = "storage-box-attach"
+gid = 1318
+
+# The disk relay between the VM driver and storage-box's service.
+[[user]]
+name = "box-relay"
+uid = 1319
+gid = 1319
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "S24, T95: holds VMs' disk connections, as disk-relay does, for volumes on storage boxes"
+
+[[group]]
+name = "box-relay"
+gid = 1319
+
+# The group of /run/ninelives/box-relay: the VM driver is in it.
+[[group]]
+name = "box-relay-attach"
+gid = 1320

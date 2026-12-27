@@ -76,8 +76,6 @@ pub struct Read {
 /// What an ask comes to.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Asked {
-    /// Nobody of ours asks that, or it is an old one. It gets no answer.
-    Nobody,
     Refused(Box<Ask>, Why),
     /// It is to be given, once the value is there: [`Desk::give`].
     Give(Box<(Ask, Given)>),
@@ -399,17 +397,16 @@ impl Desk {
         Some(out)
     }
 
-    /// Who asks for what, and whether they may have it. `rules` are not older
-    /// than a minute.
-    pub fn ask(&self, payload: &[u8], rules: &Rules, now_s: u64) -> Asked {
-        let Ok(ask) = Ask::decode(payload) else {
-            return Asked::Nobody;
-        };
-        let Place { issuer, .. } = &self.place;
-        if ask.check(&self.roots.machines, issuer, now_s).is_err() {
-            return Asked::Nobody;
-        }
-        let ask = Box::new(ask);
+    /// Who asks for what. `None` if none of the machines' services does.
+    pub fn who_asks(&self, payload: &[u8], now_s: u64) -> Option<Box<Ask>> {
+        let ask = Ask::decode(payload).ok()?;
+        let is = ask.check(&self.roots.machines, &self.place.issuer, now_s);
+        is.is_ok().then(|| Box::new(ask))
+    }
+
+    /// Whether they may have it. `rules` are not older than a minute, and `work`
+    /// is what the ask's work uses and where it is, by the records there are.
+    pub fn ask(&self, ask: Box<Ask>, work: Option<Use>, rules: &Rules) -> Asked {
         let Some(book) = self.machine.book() else {
             return Asked::Refused(ask, Why::Version);
         };
@@ -418,16 +415,16 @@ impl Desk {
         }
         // `nl-links` runs on storage machines, by the kind of its certificate,
         // and may always have what is for it: a bucket's key and the cluster's
-        // own. Volumes on a storage box and workloads that call websites have
-        // no record yet that says where they are and what they use.
+        // own.
         let always = Use {
             node: ask.asker.node.clone(),
             credential: ask.credential.clone(),
             targets: vec![ask.target.clone()],
             on: None,
         };
-        let uses = |work: Option<&_>, asker: &nl_credentials::ask::Asker| {
-            (work.is_none() && asker.service == Service::Links).then_some(always)
+        let uses = |of: Option<&_>, asker: &nl_credentials::ask::Asker| match of {
+            None => (asker.service == Service::Links).then_some(always),
+            Some(_) => work,
         };
         match may_have(&ask, uses, book, self.machine.books()) {
             Ok(given) => Asked::Give(Box::new((*ask, given))),

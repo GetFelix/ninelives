@@ -1,12 +1,17 @@
 //! Networks and the addresses on them
 //! (docs/components/volumes-and-networks.md). A network and a lease here have
 //! the fields of the address controller's records (guest-leases.md), and what
-//! the machines say of who hears whom. This build has the sample's only.
+//! the machines say of who hears whom. [`kept`] has a cluster's.
 
 use std::cmp::Reverse;
 use std::net::Ipv4Addr;
 
 use crate::plugins::{Cell, NETWORK, Object, Ref, Rows, VM};
+
+pub(crate) mod kept;
+// The same from a cluster, through the reader.
+#[cfg(all(feature = "desktop", unix))]
+pub(crate) mod read;
 
 /// From this number up a network is a tunnel's, below it a VLAN.
 const TUNNEL: u64 = 4096;
@@ -20,7 +25,7 @@ pub(crate) struct Cause {
 
 impl Cause {
     /// As `fx why` takes it.
-    fn path(&self) -> String {
+    pub(crate) fn path(&self) -> String {
         let id = self
             .stream
             .strip_prefix("wl.")
@@ -80,7 +85,7 @@ pub(crate) struct Lease {
 }
 
 impl Lease {
-    fn address(&self) -> String {
+    pub(crate) fn address(&self) -> String {
         match (&self.leased, &self.refused) {
             (Some((_, at)), _) => at.to_string(),
             (None, Some((word, reason))) => format!("none, {word}: {reason}"),
@@ -129,12 +134,12 @@ fn deaf(heard: &[Heard], vlan: u64) -> Vec<String> {
 }
 
 impl Network {
-    fn is_lan(&self) -> bool {
+    pub(crate) fn is_lan(&self) -> bool {
         self.kind == "lan"
     }
 
     /// The VLAN its frames go in between machines, if they go in one.
-    fn tagged(&self) -> Option<u64> {
+    pub(crate) fn tagged(&self) -> Option<u64> {
         (1..TUNNEL).contains(&self.vlan).then_some(self.vlan)
     }
 
@@ -159,7 +164,16 @@ impl Network {
         ("ready", means.to_string())
     }
 
-    fn notes(&self) -> Vec<String> {
+    /// The VLAN or the tunnel that carries it between machines.
+    pub(crate) fn carried(&self) -> String {
+        match (self.vlan, self.tagged()) {
+            (_, Some(vlan)) => format!("VLAN {vlan}"),
+            (0, None) => "neither".to_string(),
+            (number, None) => format!("tunnel {number}"),
+        }
+    }
+
+    pub(crate) fn notes(&self) -> Vec<String> {
         let (first, last) = self.pool;
         let mut notes = Vec::new();
         if self.is_lan() {
@@ -184,7 +198,7 @@ impl Network {
 
     /// How much of the range it hands out is taken. A fixed address can be
     /// outside that range, and takes nothing of it.
-    fn in_use(&self, leases: &[Lease]) -> String {
+    pub(crate) fn in_use(&self, leases: &[Lease]) -> String {
         let (first, last) = self.pool;
         let all = u32::from(last)
             .saturating_sub(u32::from(first))
@@ -227,14 +241,7 @@ impl Network {
                         self.kind.clone()
                     },
                 ),
-                (
-                    "vlan_or_tunnel",
-                    match (self.vlan, self.tagged()) {
-                        (_, Some(vlan)) => format!("VLAN {vlan}"),
-                        (0, None) => "neither".to_string(),
-                        (number, None) => format!("tunnel {number}"),
-                    },
-                ),
+                ("vlan_or_tunnel", self.carried()),
                 ("range", self.subnet.clone()),
                 ("handed_out", format!("{first} to {last}")),
                 ("in_use", self.in_use(leases)),

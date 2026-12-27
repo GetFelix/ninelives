@@ -1,8 +1,8 @@
-//! `fx volume`, `fx network`, `fx vm` and `fx backup`'s requests: volumes
-//! and networks made by name, given to VMs and taken back
+//! `fx volume`, `fx network`, `fx vm`, `fx backup` and `fx machine label`'s
+//! requests: volumes and networks made by name, given to VMs and taken back
 //! (volumes-and-networks.md, decision 0032), VMs made, started, stopped,
-//! changed and deleted (vm-placement.md), and VMs backed up now or on a
-//! schedule (vm-backup.md).
+//! changed and deleted, and the labels an operator sets on a machine
+//! (vm-placement.md), and VMs backed up now or on a schedule (vm-backup.md).
 //!
 //! Each sends one typed request through `ninelives-start`, on `sys.intake`
 //! of `system`, where admission and the controllers that carry the requests
@@ -21,6 +21,7 @@
 //! the network whole, from the address controller's record of it, with the
 //! latest granted request about the network as `if`.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::net::Ipv4Addr;
 use std::time::Duration;
@@ -199,6 +200,13 @@ pub(crate) enum Ask {
         vm: String,
         schedule: crate::backup::Scheduled,
     },
+    /// `ninelives:machine/labels@1`: labels set on machine `name` over its
+    /// image's, `Some(true)` on, `Some(false)` off, and `None` back to the
+    /// image's word.
+    MachineLabels {
+        name: String,
+        labels: BTreeMap<String, Option<bool>>,
+    },
 }
 
 /// What happens to a deleted VM's volumes.
@@ -283,6 +291,7 @@ impl Ask {
             Ask::QuotaDelete { .. } => "quota delete",
             Ask::BackupNow { .. } => "backup now",
             Ask::BackupSchedule { .. } => "backup schedule",
+            Ask::MachineLabels { .. } => "machine label",
         }
     }
 
@@ -399,6 +408,9 @@ impl Ask {
             Ask::QuotaDelete { who } => request("quota/delete", who, json!({})),
             Ask::BackupNow { vm } => request("backup/now", vm, json!({})),
             Ask::BackupSchedule { vm, schedule } => request("backup/schedule", vm, schedule.body()),
+            Ask::MachineLabels { name, labels } => {
+                request("machine/labels", name, json!({ "labels": labels }))
+            }
             Ask::Vm { .. } | Ask::VmWhole { .. } | Ask::NetworkChange { .. } => return None,
         })
     }
@@ -871,6 +883,18 @@ fn meaning(done: &Done, answer: &Value) -> String {
         }
         (Some("changed"), _) if kind == nl_quota::SET => {
             ", held against what is asked for from now on".to_owned()
+        }
+        (Some("changed"), _) if kind == "ninelives:machine/labels@1" => {
+            let labels = answer.get("labels").and_then(Value::as_array);
+            let labels: Vec<String> = (labels.into_iter().flatten())
+                .filter_map(Value::as_str)
+                .map(e)
+                .collect();
+            let labels = match labels.is_empty() {
+                true => "no label".to_owned(),
+                false => labels.join(", "),
+            };
+            format!(": what is placed from now on goes by {labels}; what is there stays")
         }
         (Some("changed"), _) => ", seen by its VM from that VM's next start".to_owned(),
         (Some("forgotten"), _) => {

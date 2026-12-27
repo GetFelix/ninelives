@@ -27,6 +27,7 @@ a long-running service at that service's uid and gid
 | broker | `renew-broker` | broker client listener, broker internal, broker control-plane client | broker internal (`internal.pem`) |
 | control plane | `renew-controlplane` | control-plane API, control-plane Raft | control-plane Raft (`raft.pem`) |
 | storage-replicated | `renew-storage-replicated` | storage peer, storage-replicated client | storage-replicated client (`client.pem`), [0029](../decisions/0029-storage-peer-certificates.md) |
+| storage-box | `renew-storage-box` | storage-box client | storage-box client (`client.pem`) |
 | credentials | `renew-credentials` | credentials, credentials client | credentials client (`client.pem`), [0034](../decisions/0034-credentials-are-sealed-to-the-core-machines.md) |
 | figures | `renew-figures` | figures client | figures client (`client.pem`) |
 | tunnel | `renew-tunnel` | tunnel client | tunnel client (`client.pem`) |

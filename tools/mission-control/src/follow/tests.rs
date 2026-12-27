@@ -275,3 +275,37 @@ fn volumes_that_cannot_be_read_spoil_nothing_else() {
         assert!(feed.machines.peek().stale());
     });
 }
+
+fn no_grant<T>(grant: &str) -> Read<T> {
+    Read::Refused {
+        grant: grant.to_string(),
+    }
+}
+
+/// Where the VMs are and how they run are two reads, and the networks a third.
+#[test]
+fn vms_and_networks_that_cannot_be_read_spoil_nothing_else() {
+    use ninelives_reader::networks::Networks;
+    use ninelives_reader::resources::{KINDS, Listed};
+    use ninelives_reader::volumes::Volumes;
+    with_feed(|feed| {
+        let mut seen = Seen::default();
+        let no = || ReadError::Refused("no".to_string());
+        let mut tell = |news| tell(feed, &mut seen, news, AT);
+        tell(News::Volumes(Ok(Volumes::default())));
+        tell(News::Networks(Ok(Networks::default())));
+        tell(News::Resources(&KINDS[0], Err(no())));
+        assert_eq!(*feed.runs.peek(), no_grant(vms::RUNS_GRANT));
+        assert_eq!(*feed.vms.peek(), no_grant(vms::RUNS_GRANT));
+        assert!(feed.placed.peek().current() && feed.networks.peek().current());
+        tell(News::Resources(&KINDS[0], Ok(Listed::default())));
+        tell(News::Volumes(Err(no())));
+        tell(News::Networks(Err(no())));
+        assert_eq!(*feed.placed.peek(), no_grant(vms::PLACED_GRANT));
+        assert_eq!(*feed.networks.peek(), no_grant(networks::kept::GRANT));
+        assert!(feed.runs.peek().current() && feed.vms.peek().current());
+        tell(News::Lost("closed".to_string()));
+        assert!(matches!(*feed.networks.peek(), Read::Failed { .. }));
+        assert!(feed.runs.peek().stale());
+    });
+}

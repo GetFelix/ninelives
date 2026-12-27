@@ -2,6 +2,7 @@
 //! that a VM's disk is read and written over.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use nl_storage_box::held::Connect;
 use nl_storage_box::iscsi::{Disk, SignIn, Target};
@@ -15,19 +16,25 @@ const INITIATOR: &str = "iqn.2026-12.io.github.getfelix:nl-";
 
 /// Where a box's password comes from.
 pub trait Passwords: Send + Sync + 'static {
-    /// The newest password in the credential `name`, for the box at `address`
-    /// and nothing else. `Err` says why not.
-    fn password(&self, name: &str, address: SocketAddr) -> Result<Vec<u8>, String>;
+    /// The newest password for who signs in, `by`, at the box at `address` and
+    /// nowhere else. `Err` says why not. It may take as long as an ask does.
+    fn password(&self, by: &By, address: SocketAddr) -> Result<Vec<u8>, String>;
 }
 
-/// No service that keeps passwords is asked yet
-/// (credentials.md, "Order of building", 5).
+impl<P: Passwords + ?Sized> Passwords for Arc<P> {
+    fn password(&self, by: &By, address: SocketAddr) -> Result<Vec<u8>, String> {
+        (**self).password(by, address)
+    }
+}
+
+/// For a service that wasn't told whom to ask (`--trust`).
 pub struct NoPasswords;
 
 impl Passwords for NoPasswords {
-    fn password(&self, name: &str, _: SocketAddr) -> Result<Vec<u8>, String> {
+    fn password(&self, by: &By, _: SocketAddr) -> Result<Vec<u8>, String> {
         Err(format!(
-            "it needs the password {name}, which this version can't ask for yet"
+            "it needs the password {}, and this service was started without --trust",
+            by.credential
         ))
     }
 }
@@ -112,11 +119,10 @@ impl<P: Passwords> Network<P> {
             } => {
                 let who = match sign_in {
                     None => None,
-                    Some(By { user, credential }) => Some(SignIn {
-                        user: user.clone(),
-                        // Asked for at each sign-in: it may have been changed.
-                        password: (self.passwords.password(credential, *address))
-                            .map_err(Fail::SignIn)?,
+                    Some(by) => Some(SignIn {
+                        user: by.user.clone(),
+                        // At each sign-in: it may have been changed.
+                        password: (self.passwords.password(by, *address)).map_err(Fail::SignIn)?,
                     }),
                 };
                 let target = Target {
@@ -321,6 +327,7 @@ pub(crate) mod tests {
             sign_in: Some(By {
                 user: "nl".to_owned(),
                 credential: "san-login".to_owned(),
+                volume: "v12".to_owned(),
             }),
         };
         let no = network.find(&at).unwrap_err();

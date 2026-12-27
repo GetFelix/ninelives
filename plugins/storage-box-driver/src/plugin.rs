@@ -73,7 +73,7 @@ pub fn decide(
         return Next::Wait;
     };
     let step = |s: &str| Next::Step(s.to_owned());
-    let Ok(wanted) = wire::wanted(value) else {
+    let Ok(wanted) = wire::wanted(&seen.volume, value) else {
         return Next::Wait;
     };
     if wanted.host != host {
@@ -121,7 +121,7 @@ pub fn status(seen: &Seen, host: &str) -> serde_json::Value {
 impl<B: Boxes> BoxPlugin<B> {
     /// Takes `step`: what the box has now, or why not.
     async fn take(&self, volume: &str, step: &str, value: &[u8]) -> Result<Result<Found, Fail>> {
-        let wanted = wire::wanted(value)?;
+        let wanted = wire::wanted(volume, value)?;
         let boxes = self.boxes.clone();
         let step = step.to_owned();
         let volume = volume.to_owned();
@@ -172,7 +172,7 @@ impl<B: Boxes> Plugin for BoxPlugin<B> {
         let next = decide(&self.host, desired, seen, claim, acted_on, placed);
         // The VM driver's requests are held against this round's read.
         let wanted = match desired {
-            Some(Desired::Set { value, .. }) => wire::wanted(value).ok(),
+            Some(Desired::Set { value, .. }) => wire::wanted(&seen.volume, value).ok(),
             _ => None,
         };
         let new = wanted != seen.known.wanted;

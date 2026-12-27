@@ -24,7 +24,7 @@ They aren't deployed yet. Their specs, in the namespace `system`, under the ids 
 
 | | `ipam` | `vm-placement` | `volume-copies` | `vm-ha` | `images` | `tunnel` | `apps` |
 |---|---|---|---|---|---|---|---|
-| Inputs | `wl.admission.out`, `wl.vm-placement.out`, `wl.vm-ha.out` | `wl.admission.out`, `wl.ipam.out`, `wl.images.out`, `obs.vm-qemu`, `obs.storage-local`, `wl.volume-copies.out`, `wl.vm-ha.out` | `wl.admission.out`, `wl.vm-placement.out`, `wl.vm-ha.out`, `obs.storage-replicated` | `wl.vm-placement.out`, `wl.volume-copies.out`, `wl.ipam.out`, `obs.vm-qemu` | `wl.admission.out` | `inputs.tunnel` | `wl.admission.out` |
+| Inputs | `wl.admission.out`, `wl.vm-placement.out`, `wl.vm-ha.out` | `wl.admission.out`, `wl.ipam.out`, `wl.images.out`, `obs.vm-qemu`, `obs.storage-local`, `obs.storage-box`, `wl.volume-copies.out`, `wl.vm-ha.out` | `wl.admission.out`, `wl.vm-placement.out`, `wl.vm-ha.out`, `obs.storage-replicated` | `wl.vm-placement.out`, `wl.volume-copies.out`, `wl.ipam.out`, `obs.vm-qemu` | `wl.admission.out` | `inputs.tunnel` | `wl.admission.out` |
 | Settings | `lease-seconds`, the responders' lease time; `lan-guests`, the ranges for VMs on the machines' own network, if there are any | `issuer`, as the issuer's assertions name it | `issuer`, too | `issuer`, too | `quota-gib`, the bucket space of each namespace's images, 1024 if it isn't given | `issuer`, as for `vm-placement` | none |
 | Effects | none | none | none | none | none | none | `ninelives:app/ask@0.1.0`, `ninelives:app/look@0.1.0`, `felixd:time/alarm@0.1.0` |
 | View | `out` | `desired` | `desired` | `out` | `out` | `out` | `update` |

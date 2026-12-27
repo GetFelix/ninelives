@@ -1142,6 +1142,7 @@ dependencies = [
  "felixd-core",
  "nl-credentials",
  "nl-machine-felix",
+ "nl-views",
  "rustix",
  "rustls",
  "rustls-pki-types",

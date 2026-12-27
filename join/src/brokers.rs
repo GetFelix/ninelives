@@ -35,6 +35,7 @@ pub fn starts_from_them(service: Service) -> bool {
         | Service::VmQemu
         | Service::StorageLocal
         | Service::StorageReplicated
+        | Service::StorageBox
         | Service::GuestDhcp
         | Service::VmConsole
         | Service::Links

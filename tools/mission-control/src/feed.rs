@@ -14,7 +14,9 @@ mod big;
 use crate::audit::{Entry, Source};
 use crate::data::{self, Workload};
 use crate::names::{self, Bound, Thing};
+use crate::networks::kept as networks;
 use crate::teams::{self, NOW_MS};
+use crate::vms::{self, Placed, Runs};
 use crate::volumes::kept::{self, Kept};
 
 /// What the console is open on.
@@ -65,7 +67,13 @@ pub(crate) struct Feed {
     pub(crate) requests: Signal<Read<Vec<Entry>>>,
     /// What the name service holds, as this person sees it.
     pub(crate) names: Signal<Read<Bound>>,
+    /// The virtual machines, as the tree of names lists them.
     pub(crate) vms: Signal<Read<Vec<Thing>>>,
+    /// Where each virtual machine is, and how it runs: two reads, each with a
+    /// grant of its own.
+    pub(crate) placed: Signal<Read<Placed>>,
+    pub(crate) runs: Signal<Read<Runs>>,
+    pub(crate) networks: Signal<Read<networks::Kept>>,
     pub(crate) volumes: Signal<Read<Kept>>,
 }
 
@@ -82,6 +90,11 @@ impl Feed {
             State::Big => (big::hosts(), big::workloads()),
             _ => (data::hosts(), data::workloads()),
         };
+        let things = match state {
+            None => crate::plugins::vms(),
+            Some(_) => vms::sample_things(),
+        };
+        let (placed, runs) = vms::sample();
         Feed {
             whole: state.is_none(),
             reads_up_to: None,
@@ -89,7 +102,10 @@ impl Feed {
             workloads: Signal::new(s.of(workloads, "cache.read on workloads")),
             requests: Signal::new(s.of(requests, "stream.subscribe on sys.intake")),
             names: Signal::new(s.of(names::sample(), "stream.subscribe on wl.names.out")),
-            vms: Signal::new(s.of(crate::plugins::vms(), "cache.read on views")),
+            vms: Signal::new(s.of(things, vms::RUNS_GRANT)),
+            placed: Signal::new(s.of(placed, vms::PLACED_GRANT)),
+            runs: Signal::new(s.of(runs, vms::RUNS_GRANT)),
+            networks: Signal::new(s.of(networks::sample(), networks::GRANT)),
             volumes: Signal::new(s.of(kept::sample(), kept::GRANT)),
         }
     }
@@ -106,13 +122,16 @@ impl Feed {
             requests: Signal::new(Read::Loading),
             names: Signal::new(Read::Loading),
             vms: Signal::new(Read::Loading),
+            placed: Signal::new(Read::Loading),
+            runs: Signal::new(Read::Loading),
+            networks: Signal::new(Read::Loading),
             volumes: Signal::new(Read::Loading),
         }
     }
 
-    /// Whether every read a page is made of is current. The names and the
-    /// virtual machines are the tree's, and the volumes are their own pages',
-    /// which say so themselves.
+    /// Whether every read a page is made of is current. The names are the
+    /// tree's, and the virtual machines, the volumes and the networks have
+    /// pages of their own, which say so themselves.
     pub(crate) fn current(&self) -> bool {
         self.machines.read().current()
             && self.workloads.read().current()

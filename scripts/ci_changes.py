@@ -46,13 +46,13 @@ import sys
 # What goes into an image, and the scripts that build, boot and check it.
 # join/ is in every image since #5 (nl-join, nl-tpm, nl-renew, nl-form), and
 # network/ since the network service (nl-network). Of the production image's
-# own programs (nl-credentials, nl-links), what decides which crates the image
+# own programs (nl-credentials, nl-links, nl-figures), what decides which crates the image
 # build vendors for them: their code has its crate's own job. issuer/ is the issuer
 # image's nl-issuer, and the formation test's ceremony, which boots it
 # beside the production image (scripts/formation_test.py, with the DHCP
 # server and the join test's pieces it uses).
 IMAGE = re.compile(
-    r"^(kernel/|images/|rootfs/|init/|join/|network/|system/(credentials-service|links)/(Cargo\.lock|rust-toolchain\.toml)$|"
+    r"^(kernel/|images/|rootfs/|init/|join/|network/|system/(credentials-service|links|figures-service)/(Cargo\.lock|rust-toolchain\.toml)$|"
     r"issuer/|boot/|tools/(image|boot)\.sh$|"
     r"scripts/(arch\.sh|base_image\.py|bootstrap\.sh|check_kernel_config\.py|fetch_kernel\.py|kernel_build\.sh|"
     r"image[-_a-z]*\.(py|sh)|init[-_a-z]*\.(py|sh)|pin_toolchain\.py|boot[-_a-z]*\.(py|sh)|fault_image\.py|"
@@ -66,8 +66,8 @@ IMAGE = re.compile(
 # the build that vendors them): a lock that names an unpinned source fails
 # only there. The programs' code has its crates' own jobs.
 COMPUTE = re.compile(
-    r"^(images/(profiles/|qemu-x86_64/target\.toml$|budget\.toml$|seccomp/(net-bridge|storage-local|storage-replicated|disk-relay|backup|guest-dhcp|vm-qemu|qemu|tunnel)\.toml$)|"
-    r"(plugins/(net-bridge|guest-dhcp|vm-backup|vm-driver|storage-local-driver|storage-replicated-driver)|system/tunnel)/(Cargo\.lock|rust-toolchain\.toml)$|"
+    r"^(images/(profiles/|qemu-x86_64/target\.toml$|budget\.toml$|seccomp/(net-bridge|storage-local|storage-replicated|storage-box|disk-relay|backup|guest-dhcp|vm-qemu|qemu|tunnel)\.toml$)|"
+    r"(plugins/(net-bridge|guest-dhcp|vm-backup|vm-driver|storage-local-driver|storage-replicated-driver|storage-box-driver)|system/tunnel)/(Cargo\.lock|rust-toolchain\.toml)$|"
     r"scripts/(init-build\.sh|init_toolchain\.py|image_inventory\.py|image_sbom\.py)$|"
     r"kernel/(profiles/compute\.toml|fragments/profile-compute[-a-z0-9_]*\.config|resolved/qemu-compute-x86_64\.config|policy\.toml)$|"
     r"init/src/volumes|scripts/(volumes_templates|image_assemble|image_stage|image_common|check_image|image_hardening|vm_cluster_test)\.py$|"
@@ -92,7 +92,7 @@ CRATES = {
         r"^(tools/(mission-control|reader|start)/|system/(names|credentials)/|library/|plugins/quota/|tools/fx/Cargo\.toml$|scripts/mission_control_(pages|live|policy)\.py$|images/(components|tools)\.toml$|\.github/workflows/mission-control\.yml$)"),
     "storage_local": re.compile(r"^plugins/(storage-local|vm-images)/"),
     "ops": re.compile(r"^ops/"),
-    "vm_backup": re.compile(r"^plugins/(vm-backup|vm-images)/"),
+    "vm_backup": re.compile(r"^plugins/(vm-backup|vm-images|storage-box|storage-replicated)/"),
     # The job also tests plugins/quota/ by itself.
     "ipam": re.compile(r"^plugins/(ipam|quota)/"),
     "vm_images": re.compile(r"^plugins/vm-images/"),
@@ -112,7 +112,9 @@ CRATES = {
     "storage_local_driver": re.compile(r"^(plugins/(storage-local|storage-local-driver|driver-host|vm-images|vm-backup)|system/views)/"),
     # A volume on a box goes to QEMU through storage-replicated's NBD server.
     "storage_box": re.compile(r"^plugins/(storage-box|storage-replicated)/"),
-    "storage_box_driver": re.compile(r"^plugins/(storage-box|storage-box-driver|storage-replicated|driver-host)/"),
+    "storage_box_driver": re.compile(
+        r"^(plugins/(storage-box|storage-box-driver|storage-replicated|driver-host)|system/(credentials|machine-felix))/"
+    ),
     "storage_replicated_driver": re.compile(
         r"^(plugins/(storage-replicated|storage-replicated-driver|volume-copies|driver-host)/|scripts/replicated_kill_test\.py$)"
     ),
@@ -125,7 +127,7 @@ CRATES = {
     # The program around the library, with the entries it ships.
     "library_workload": re.compile(r"^(system/library/|library/)"),
     "credentials": re.compile(r"^system/credentials/"),
-    "credentials_service": re.compile(r"^system/(credentials|credentials-service|machine-felix)/"),
+    "credentials_service": re.compile(r"^system/(credentials|credentials-service|machine-felix|views)/"),
     "figures": re.compile(r"^system/figures/"),
     "figures_service": re.compile(r"^system/(figures|figures-service|machine-felix)/"),
     "links": re.compile(r"^(system/(credentials|links|views|machine-felix)|plugins/(vm-images|vm-backup))/"),

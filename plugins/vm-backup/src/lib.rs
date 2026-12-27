@@ -36,6 +36,8 @@ pub mod s3;
 pub mod serve;
 #[cfg(all(feature = "host", target_os = "linux"))]
 pub mod service;
+#[cfg(all(feature = "share", target_os = "linux"))]
+pub mod share;
 #[cfg(all(feature = "standin", target_os = "linux"))]
 pub mod standin;
 #[allow(unsafe_code)]

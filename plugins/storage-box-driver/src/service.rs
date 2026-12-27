@@ -4,12 +4,13 @@
 //!
 //! ```text
 //! nl-storage-box --state DIR --vm-driver UID [--attach SOCKET] [--disks DIR]
-//!                [--namespace NS]
+//!                [--namespace NS] [--trust DIR]
 //! ```
 
 use std::path::PathBuf;
 
-pub const USAGE: &str = "usage: nl-storage-box --state DIR --vm-driver UID [--attach SOCKET] [--disks DIR] [--namespace NS]
+pub const USAGE: &str = "usage: nl-storage-box --state DIR --vm-driver UID [--attach SOCKET] [--disks DIR] [--namespace NS] [--trust DIR]
+--trust: DIR/credentials.pem is the root of the core machines, which are asked for the boxes' passwords.
 From the environment: FELIXD_NODE_ID, NINELIVES_INCARNATION, and FELIX_BROKERS, FELIX_SERVER_NAME, FELIX_AUTH_TENANT, FELIX_AUTH_TOKEN_FILE and FELIX_CA_FILE (FELIX_CLIENT_CERT_FILE and FELIX_CLIENT_KEY_FILE together, if given).";
 
 /// Where the machine's felixd agent is a node (0019's tenant namespace).
@@ -24,16 +25,19 @@ pub struct Args {
     pub attach: PathBuf,
     pub disks: PathBuf,
     pub namespace: String,
+    /// Where the clusters' roots are, for who answers with a password.
+    pub trust: Option<PathBuf>,
 }
 
 impl Args {
     pub fn parse(argv: &[String]) -> Result<Self, String> {
-        const FLAGS: [&str; 5] = [
+        const FLAGS: [&str; 6] = [
             "--state",
             "--vm-driver",
             "--attach",
             "--disks",
             "--namespace",
+            "--trust",
         ];
         let mut seen: Vec<(&str, &str)> = Vec::new();
         let mut it = argv.iter();
@@ -70,6 +74,7 @@ impl Args {
             attach: path("--attach", Some(crate::disks::ATTACH))?,
             disks: path("--disks", Some(crate::disks::DISKS))?,
             namespace,
+            trust: get("--trust").map(|_| path("--trust", None)).transpose()?,
         })
     }
 }

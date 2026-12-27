@@ -53,6 +53,8 @@ pub struct Listing {
 pub enum StoreError {
     Transport(TransportError),
     S3(S3Error),
+    /// The NFS share, in its client's words.
+    Share(String),
 }
 
 impl fmt::Display for StoreError {
@@ -60,6 +62,7 @@ impl fmt::Display for StoreError {
         match self {
             Self::Transport(e) => write!(f, "{e}"),
             Self::S3(e) => write!(f, "{e}"),
+            Self::Share(e) => write!(f, "{e}"),
         }
     }
 }

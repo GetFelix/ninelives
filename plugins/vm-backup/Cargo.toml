@@ -15,6 +15,11 @@ publish = false
 [features]
 host = ["call", "upload", "dep:getrandom", "dep:webpki-roots"]
 
+# A repository on an NFS share in place of a bucket, over storage-box's
+# client: nl-backup on a machine is built with it; what only fetches images
+# or asks nl-backup needs none of it.
+share = ["host", "dep:nl-storage-box"]
+
 # What a service on the machine asks `nl-backup serve` with, and no more.
 call = ["dep:rustix"]
 
@@ -41,6 +46,8 @@ rustls = { version = "0.23.49", default-features = false, features = ["ring", "s
 webpki-roots = { version = "1", default-features = false, optional = true }
 # A VM image's record and the checks on its fetch (vm-images.md).
 nl-vm-images = { path = "../vm-images", optional = true }
+# The NFS client, for a repository on a share in place of a bucket.
+nl-storage-box = { path = "../storage-box", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "net"], optional = true }

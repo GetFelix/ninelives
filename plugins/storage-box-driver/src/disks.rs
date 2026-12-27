@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::{UnixDatagram, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -233,8 +233,8 @@ impl<B: Boxes> Disks<B> {
             Reason::Failed
         })?;
         let path = socket::path(&self.dir, volume, start);
-        let listener = std::fs::create_dir_all(&self.dir)
-            .and_then(|()| socket::listen(&path))
+        let door = std::fs::create_dir_all(&self.dir)
+            .and_then(|()| socket::door(&path))
             .and_then(|l| l.set_nonblocking(true).map(|()| l))
             .map_err(|e| {
                 tracing::warn!(volume, error = %e, "the disk's socket");
@@ -254,7 +254,7 @@ impl<B: Boxes> Disks<B> {
         };
         let (this, name, over) = (self.clone(), volume.to_owned(), open.over.clone());
         std::thread::spawn(move || {
-            this.offer(&listener, uid, &name, held, &over);
+            this.offer(&door, uid, &name, held, &over);
             let _ = std::fs::remove_file(&path);
             this.gone(&name, start, &say);
         });
@@ -264,7 +264,7 @@ impl<B: Boxes> Disks<B> {
     /// Serves the disk until it is over, and flushes it.
     fn offer(
         &self,
-        listener: &UnixListener,
+        door: &UnixDatagram,
         uid: u32,
         volume: &str,
         mut disk: Held<To<B>>,
@@ -272,7 +272,7 @@ impl<B: Boxes> Disks<B> {
     ) {
         let mut since = Instant::now();
         while !over.is() {
-            let mut conn = match socket::accept_from(listener, uid) {
+            let mut conn = match socket::taken_from(door, uid) {
                 Ok(Some(c)) => c,
                 Ok(None) => continue,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
@@ -346,19 +346,19 @@ fn refused(reason: Reason) -> Reply {
     Reply::Refused { reason }
 }
 
-/// Binds the socket that the VM driver asks on.
-pub fn listen(path: &Path) -> io::Result<UnixListener> {
+/// Binds the socket that the VM driver asks on, through the disk relay.
+pub fn door(path: &Path) -> io::Result<UnixDatagram> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    socket::listen(path)
+    socket::door(path)
 }
 
-/// Answers `uid`'s requests on `listener`, each on a thread of its own, since
+/// Answers `uid`'s requests on `door`, each on a thread of its own, since
 /// a box may take long. Returns when the socket fails.
-pub fn serve<B: Boxes>(listener: &UnixListener, uid: u32, disks: &Arc<Disks<B>>) -> io::Error {
+pub fn serve<B: Boxes>(door: &UnixDatagram, uid: u32, disks: &Arc<Disks<B>>) -> io::Error {
     loop {
-        match socket::accept_from(listener, uid) {
+        match socket::taken_from(door, uid) {
             Ok(Some(conn)) => {
                 let disks = disks.clone();
                 std::thread::spawn(move || {

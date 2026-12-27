@@ -227,7 +227,7 @@ pub(crate) fn Node(id: String) -> Element {
                     ul {
                         for vm in vms {
                             li { key: "{vm.id}",
-                                Link { class: "mono", to: Route::names(&format!("/vm/{}", vm.id)), "{vm.id}" }
+                                Link { class: "mono", to: crate::pages::resource::link("vm", &vm.id), "{vm.id}" }
                                 " {vm.says}"
                             }
                         }

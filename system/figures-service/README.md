@@ -35,6 +35,6 @@ The tests read a machine's files from a directory, and ports that they open them
 Against a Felix 0.8.1 broker it was run by hand: with the broker stopped for half a minute,
 the reports of that time arrived after it, each at its own time.
 
-**Not yet:** its place in the image, with a certificate and a token of its own
-([figures.md, order of work](../../docs/components/figures.md#order-of-work)), and the VM
-driver's metrics port, until which a report has no VMs.
+In the production image it runs on every machine as `figures`, with `renew-figures` for its
+certificate and token (images/production/init.toml), and on a compute worker with the VM
+driver's port and the slots (images/profiles/compute/production/init.toml).

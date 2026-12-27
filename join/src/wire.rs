@@ -168,11 +168,13 @@ pub enum Kind {
     /// How the service that keeps VM disks' copies reaches Felix. Its link to
     /// the other copies' machines is [`Kind::StoragePeer`]'s.
     StorageReplicatedClient,
+    /// How the service that opens volumes on storage boxes reaches Felix.
+    StorageBoxClient,
 }
 
 impl Kind {
     /// Every kind, in wire order.
-    pub const ALL: [Kind; 19] = [
+    pub const ALL: [Kind; 20] = [
         Kind::FelixdClient,
         Kind::BrokerTls,
         Kind::BrokerInternal,
@@ -192,6 +194,7 @@ impl Kind {
         Kind::LinksClient,
         Kind::AppsClient,
         Kind::StorageReplicatedClient,
+        Kind::StorageBoxClient,
     ];
 
     /// The kind with this wire value.
@@ -223,6 +226,7 @@ impl Kind {
             Kind::LinksClient => 17,
             Kind::AppsClient => 18,
             Kind::StorageReplicatedClient => 19,
+            Kind::StorageBoxClient => 20,
         }
     }
 }

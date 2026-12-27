@@ -41,7 +41,8 @@ fn the_service_names_are_the_credential_directories() {
             "felixd-system",
             "vm-console",
             "links",
-            "apps"
+            "apps",
+            "storage-box"
         ]
     );
 }
@@ -55,6 +56,7 @@ fn only_a_brokers_group_for_its_machine_begins_with_node() {
         Service::VmQemu,
         Service::StorageLocal,
         Service::StorageReplicated,
+        Service::StorageBox,
         Service::VmConsole,
     ] {
         let group = service.node_group("w1").unwrap();

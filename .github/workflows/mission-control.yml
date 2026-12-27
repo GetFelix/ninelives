@@ -43,7 +43,7 @@ jobs:
         run: |
           bin=$RUNNER_TEMP/bin
           mkdir -p "$bin" && cd "$RUNNER_TEMP"
-          get() { curl -fsSLo "$1" "$3"; echo "$2  $1" | sha256sum -c -; }
+          get() { curl --retry 5 --retry-all-errors -fsSLo "$1" "$3"; echo "$2  $1" | sha256sum -c -; }
           get dx.tar.gz "$DX_SHA256" https://github.com/DioxusLabs/dioxus/releases/download/v0.7.10/dx-x86_64-unknown-linux-gnu.tar.gz
           get bindgen.tar.gz "$BINDGEN_SHA256" https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz
           get binaryen.tar.gz "$BINARYEN_SHA256" https://github.com/WebAssembly/binaryen/releases/download/version_127/binaryen-version_127-x86_64-linux.tar.gz
@@ -133,7 +133,7 @@ jobs:
           DX_SHA256: 4363e4ed2a3f1eb7f4d38d2d59aed59ce43271c44c16b425e92c89a64761fbe7
         run: |
           cd "$RUNNER_TEMP"
-          curl -fsSLo dx.tar.gz https://github.com/DioxusLabs/dioxus/releases/download/v0.7.10/dx-x86_64-unknown-linux-gnu.tar.gz
+          curl --retry 5 --retry-all-errors -fsSLo dx.tar.gz https://github.com/DioxusLabs/dioxus/releases/download/v0.7.10/dx-x86_64-unknown-linux-gnu.tar.gz
           echo "$DX_SHA256  dx.tar.gz" | sha256sum -c -
           mkdir -p bin && tar -xzf dx.tar.gz -C bin
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
@@ -160,17 +160,17 @@ jobs:
           P
           )
           cd "$RUNNER_TEMP"
-          curl -fsSLo felixd.tgz "$url"
+          curl --retry 5 --retry-all-errors -fsSLo felixd.tgz "$url"
           echo "$sha  felixd.tgz" | sha256sum -c -
           mkdir -p release wasm felixd-src
           # The module of the entry the check starts, from the release that ships it.
-          curl -fsSLo threshold.wasm "https://github.com/GetFelix/felixd/releases/download/v$ships/threshold.wasm"
+          curl --retry 5 --retry-all-errors -fsSLo threshold.wasm "https://github.com/GetFelix/felixd/releases/download/v$ships/threshold.wasm"
           echo "$module  threshold.wasm" | sha256sum -c -
           tar -xzf felixd.tgz -C release --strip-components=1
           git init -q felixd-src
           git -C felixd-src fetch -q --depth 1 https://github.com/GetFelix/felixd "$commit"
           git -C felixd-src checkout -q --detach FETCH_HEAD
-          curl -fsSLo wasm-tools.tgz "https://github.com/bytecodealliance/wasm-tools/releases/download/v$wasm_tools/wasm-tools-$wasm_tools-x86_64-linux.tar.gz"
+          curl --retry 5 --retry-all-errors -fsSLo wasm-tools.tgz "https://github.com/bytecodealliance/wasm-tools/releases/download/v$wasm_tools/wasm-tools-$wasm_tools-x86_64-linux.tar.gz"
           echo "$WASM_TOOLS_SHA256  wasm-tools.tgz" | sha256sum -c -
           tar -xzf wasm-tools.tgz --strip-components=1 --wildcards '*/wasm-tools'
           cd felixd-src

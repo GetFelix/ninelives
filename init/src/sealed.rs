@@ -20,8 +20,6 @@
 /// profile with `encrypt = true` (image_stage.py). Off by default until a
 /// real disk is measured (0037, "Consequences").
 pub(crate) const SWITCH: &str = "/usr/lib/ninelives/volumes/encrypt";
-/// The checksums' partition's GPT name, on the root's disk.
-pub(crate) const SUMS: &str = "ninelives-volumes-sums";
 /// The machine's keys, in the init's own directory on `$DATA`, 0400.
 pub(crate) const KEY_FILE: &str = "init/disk-keys";
 /// The device-mapper names: the checksums under, the encryption over them.
@@ -203,6 +201,15 @@ pub(crate) fn crypt(under: (u32, u32), length: u64, xts: &[u8]) -> Target {
     }
 }
 
+/// The sectors the checksummed device offers, from its status line
+/// (`<mismatches> <provided_data_sectors> ...`), rounded down to whole
+/// blocks: what the first table's load formatted.
+pub(crate) fn provided_by_status(line: &str) -> Option<u64> {
+    let sectors: u64 = line.split(' ').nth(1)?.parse().ok()?;
+    let whole = sectors.checked_sub(sectors.checked_rem(BLOCK_SECTORS)?)?;
+    (whole > 0).then_some(whole)
+}
+
 /// What PID 1 does about sealing, before the volumes partition's own rule
 /// (V1) is applied to what it finds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -254,9 +261,9 @@ pub(crate) mod dm {
     const VERSION: [u32; 3] = [4, 0, 0];
 
     pub(crate) const DEV_CREATE: u8 = 3;
-    pub(crate) const DEV_REMOVE: u8 = 4;
     pub(crate) const DEV_SUSPEND: u8 = 6;
     pub(crate) const TABLE_LOAD: u8 = 9;
+    pub(crate) const TABLE_STATUS: u8 = 12;
 
     /// `_IOWR(0xfd, nr, struct dm_ioctl)`, as x86_64 and aarch64 encode it.
     pub(crate) fn request(nr: u8) -> u32 {
@@ -330,6 +337,22 @@ pub(crate) mod dm {
         out.resize(size, 0);
         put(&mut out, 12, u32::try_from(size).map_err(|_| TooLong)?)?; // data_size
         Ok(out)
+    }
+
+    /// The first target's status line in an answer to [`TABLE_STATUS`]:
+    /// after `data_start`, a target spec, then the line.
+    pub(crate) fn status(answer: &[u8]) -> Option<&str> {
+        let u32_at = |at: usize| -> Option<usize> {
+            let b = <[u8; 4]>::try_from(answer.get(at..at.checked_add(4)?)?).ok()?;
+            usize::try_from(u32::from_ne_bytes(b)).ok()
+        };
+        let (used, start, count) = (u32_at(12)?, u32_at(16)?, u32_at(20)?);
+        if count == 0 || used > answer.len() {
+            return None;
+        }
+        let line = answer.get(start.checked_add(SPEC)?..used)?;
+        let end = line.iter().position(|b| *b == 0)?;
+        std::str::from_utf8(line.get(..end)?).ok()
     }
 
     /// The device's `major:minor` from an answer's `dev`

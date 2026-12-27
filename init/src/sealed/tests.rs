@@ -104,7 +104,7 @@ fn a_table_load_is_laid_out_as_dm_ioctl_h_says() {
     assert_eq!(u64::from_ne_bytes(spec[8..16].try_into().unwrap()), 16);
     let next = u32::from_ne_bytes(spec[20..24].try_into().unwrap()) as usize;
     assert_eq!(next % 8, 0);
-    assert!(next >= 40 + t.params.len() + 1);
+    assert!(next > 40 + t.params.len());
     assert_eq!(&spec[24..29], b"crypt");
     assert_eq!(&spec[40..40 + t.params.len()], t.params.as_bytes());
     assert_eq!(spec[40 + t.params.len()], 0);

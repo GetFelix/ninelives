@@ -291,6 +291,11 @@ enum Did {
     Mount,
     Grow(u64),
     Dir(String),
+    /// Sealing: the keys written, a device-mapper call (its request, the
+    /// mapping, the target and its length), the encrypted device mounted.
+    Keys,
+    Dm(u8, String, Option<(String, u64)>),
+    MountSealed((u32, u32)),
 }
 
 struct Fake {
@@ -308,6 +313,15 @@ struct Fake {
     grow: Result<bool, i32>,
     dir: Result<(), i32>,
     did: Vec<Did>,
+    switch: bool,
+    /// The partition behind the volumes: its first sector.
+    sums: Option<[u8; SECTOR]>,
+    key_file: Option<Vec<u8>>,
+    /// What the checksums offer once formatted, in sectors.
+    provided: u64,
+    /// The encrypted device.
+    mapped: Rc<RefCell<Seen>>,
+    dm_fails: Option<u8>,
 }
 
 impl Fake {
@@ -333,6 +347,15 @@ impl Fake {
             grow: Ok(true),
             dir: Ok(()),
             did: Vec::new(),
+            switch: false,
+            sums: None,
+            key_file: None,
+            provided: (3 << 30) / 512 - 8,
+            mapped: Rc::new(RefCell::new(Seen {
+                first: vec![0x5a; BLOCK],
+                ..Seen::default()
+            })),
+            dm_fails: None,
         }
     }
 }
@@ -358,8 +381,8 @@ impl VolumesOps for Fake {
         self.did.push(Did::Resized(plan.volumes.length));
         self.resized
     }
-    fn first_block(&mut self, _: &mut Part) -> Result<[u8; BLOCK], i32> {
-        Ok(self.disk.borrow().first[..].try_into().unwrap())
+    fn first_block(&mut self, part: &mut Part) -> Result<[u8; BLOCK], i32> {
+        Ok(part.0.borrow().first[..].try_into().unwrap())
     }
     fn made(&mut self) -> Made {
         self.made
@@ -372,10 +395,11 @@ impl VolumesOps for Fake {
         self.did.push(Did::Record);
         self.record
     }
-    fn mount(&mut self) -> Result<(), i32> {
+    fn mount(&mut self, mapped: Option<(u32, u32)>) -> Result<(), i32> {
         // The partition is closed first: the mount wants it to itself.
         assert!(!self.disk.borrow().open);
-        self.did.push(Did::Mount);
+        assert!(!self.mapped.borrow().open);
+        self.did.push(mapped.map_or(Did::Mount, Did::MountSealed));
         self.mount
     }
     fn grow(&mut self, blocks: u64) -> Result<bool, i32> {
@@ -386,7 +410,66 @@ impl VolumesOps for Fake {
         self.did.push(Did::Dir(dir.name.clone()));
         self.dir
     }
+    fn switch(&mut self) -> bool {
+        self.switch
+    }
+    fn sums(&mut self, _: Option<table::Span>) -> Result<Option<SumsPart>, i32> {
+        Ok(self.sums.map(|first| SumsPart {
+            first,
+            dev: (259, 9),
+        }))
+    }
+    fn number(&mut self, _: &Part) -> Result<(u32, u32), i32> {
+        Ok((259, 8))
+    }
+    fn keys(&mut self) -> Result<Option<Vec<u8>>, i32> {
+        Ok(self.key_file.clone())
+    }
+    fn record_keys(&mut self, bytes: &[u8]) -> Result<(), i32> {
+        assert!(self.key_file.is_none());
+        self.key_file = Some(bytes.to_vec());
+        self.did.push(Did::Keys);
+        Ok(())
+    }
+    fn random(&mut self) -> Result<[u8; sealed::PART_KEY], i32> {
+        Ok([7; sealed::PART_KEY])
+    }
+    fn dm(&mut self, nr: u8, message: Vec<u8>) -> Result<Vec<u8>, i32> {
+        // The volumes partition is closed before the device mapper claims it.
+        assert!(!self.disk.borrow().open);
+        let at = |i: usize| u32::from_ne_bytes(message[i..i + 4].try_into().unwrap()) as usize;
+        let name_end = message[48..176].iter().position(|b| *b == 0).unwrap();
+        let name = String::from_utf8(message[48..48 + name_end].to_vec()).unwrap();
+        let target = (at(20) == 1).then(|| {
+            let spec = &message[sealed::dm::HEADER..];
+            let kind_end = spec[24..40].iter().position(|b| *b == 0).unwrap();
+            let kind = String::from_utf8(spec[24..24 + kind_end].to_vec()).unwrap();
+            (kind, u64::from_ne_bytes(spec[8..16].try_into().unwrap()))
+        });
+        self.did.push(Did::Dm(nr, name.clone(), target));
+        if self.dm_fails == Some(nr) {
+            return Err(6);
+        }
+        let mut answer = message;
+        let minor: u64 = if name == sealed::CRYPT_NAME { 1 } else { 0 };
+        answer[40..48].copy_from_slice(&((253u64 << 8) | minor).to_ne_bytes());
+        if nr == sealed::dm::TABLE_STATUS {
+            let line = format!("0 {} -\0", self.provided + 3);
+            let at = sealed::dm::HEADER + 40;
+            answer[at..at + line.len()].copy_from_slice(line.as_bytes());
+            answer[12..16].copy_from_slice(&((at + line.len()) as u32).to_ne_bytes());
+            answer[20..24].copy_from_slice(&1u32.to_ne_bytes());
+        }
+        Ok(answer)
+    }
+    fn mapped(&mut self, dev: (u32, u32)) -> Result<(Part, u64), i32> {
+        assert_eq!(dev, (253, 1));
+        self.mapped.borrow_mut().open = true;
+        Ok((Part(self.mapped.clone()), self.provided * 512))
+    }
 }
+
+mod sealing;
 
 fn store() -> Dir {
     Dir {
@@ -400,7 +483,13 @@ fn store() -> Dir {
 fn a_services_directory_is_made_after_the_grow() {
     let mut f = Fake::new(&marker());
     let got = run(&mut f, &[store()]);
-    assert_eq!(got, Ok(Outcome::Made { grown: true }));
+    assert_eq!(
+        got,
+        Ok(Outcome::Made {
+            grown: true,
+            sealed: false
+        })
+    );
     assert_eq!(f.did.last(), Some(&Did::Dir("store".to_owned())));
     assert!(matches!(f.did[f.did.len() - 2], Did::Grow(_)));
 }
@@ -442,7 +531,13 @@ fn no_partition_is_nothing_to_do() {
 #[test]
 fn the_marker_is_written_over_then_made_then_mounted_and_grown() {
     let mut f = Fake::new(&marker());
-    assert_eq!(run(&mut f, &[]), Ok(Outcome::Made { grown: true }));
+    assert_eq!(
+        run(&mut f, &[]),
+        Ok(Outcome::Made {
+            grown: true,
+            sealed: false
+        })
+    );
     // 3 GiB: the 2 GiB template, then grown to the partition.
     assert_eq!(
         f.did,
@@ -463,7 +558,13 @@ fn a_new_partition_is_grown_to_the_disk_first() {
     let mut f = Fake::new(&marker());
     f.whole = (table::tests::image(3072).0, 20 << 21);
     f.template = Ok(template(16 << 30).encode());
-    assert_eq!(run(&mut f, &[]), Ok(Outcome::Made { grown: true }));
+    assert_eq!(
+        run(&mut f, &[]),
+        Ok(Outcome::Made {
+            grown: true,
+            sealed: false
+        })
+    );
     let [Did::Resized(length), rest @ ..] = &f.did[..] else {
         panic!("{:?}", f.did);
     };
@@ -519,7 +620,10 @@ fn a_file_system_there_is_mounted_and_made_recorded_if_missing() {
         f.grow = Ok(false);
         assert_eq!(
             run(&mut f, &[]),
-            Ok(Outcome::Mounted { grown: false }),
+            Ok(Outcome::Mounted {
+                grown: false,
+                sealed: false
+            }),
             "{made:?}"
         );
         let want: Vec<Did> = record
@@ -615,6 +719,12 @@ fn a_boot_cut_after_the_write_mounts_what_it_wrote() {
     assert!(run(&mut f, &[]).is_err());
     let first = f.disk.borrow().first.clone();
     let mut again = Fake::new(&first);
-    assert_eq!(run(&mut again, &[]), Ok(Outcome::Mounted { grown: true }));
+    assert_eq!(
+        run(&mut again, &[]),
+        Ok(Outcome::Mounted {
+            grown: true,
+            sealed: false
+        })
+    );
     assert_eq!(again.did[0], Did::Record);
 }

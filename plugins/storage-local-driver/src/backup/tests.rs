@@ -136,6 +136,8 @@ impl Machine {
 
     /// Takes `step` from its first round to its end: started, the go, run.
     async fn run(&self, step: &str, what: Value) -> Value {
+        // The host loop asks before it has read the entry.
+        assert_eq!(self.round(step, None, true).await, Next::Wait);
         let waiting = desired(&what, false);
         assert_eq!(
             self.round(step, Some(&waiting), true).await,

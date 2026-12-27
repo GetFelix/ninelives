@@ -467,11 +467,14 @@ impl<S: Steps> Plugin for BackupPlugin<S> {
     ) -> Next {
         let entry = entry(desired).filter(|e| e.host == self.host);
         let Some(entry) = entry.filter(|_| placed) else {
-            // Off the list: once its file is gone there is nothing here.
-            return if seen == &Kept::default() {
-                Next::Release
-            } else {
-                Next::Step("forget".to_owned())
+            // Off the list: once its file is gone there is nothing here. On
+            // it, an entry that isn't read yet says nothing, and a release
+            // would only have the step claimed again at once.
+            return match desired {
+                None if placed => Next::Wait,
+                _ if seen != &Kept::default() => Next::Step("forget".to_owned()),
+                Some(Desired::Deleted { .. }) if placed => Next::Wait,
+                _ => Next::Release,
             };
         };
         if *claim != State::Held {

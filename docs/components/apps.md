@@ -11,8 +11,9 @@ changes (`app.rs`) and how one is carried out (`drive.rs`, `carry.rs`) are funct
 `library/`, which both use. An update can start new programs and stop those that are
 gone. One that changes a program that runs is refused as `not_supported`: felixd takes
 no request for that yet, and nothing makes the backup that a VM's change needs. The
-[service](#what-apps-asks-for) that `apps` asks isn't built, so no update moves on a
-cluster yet. `fx` reads the [paths](#paths).
+service that `apps` [asks](#what-apps-asks-for) is `nl-apps`, in
+[`system/apps-service`](../../system/apps-service/). It is in no image yet, so no update
+moves on a cluster. `fx` reads the [paths](#paths).
 
 ## What it does
 
@@ -126,14 +127,14 @@ So an update's steps, who asked for it, and why it stopped are all on
 ### What `apps` asks for
 
 A felixd workload publishes on no stream but its own, and reads no cache. So a small
-service on the same machine does two things for `apps`, as felixd's
+service on the same machine, `nl-apps`, does two things for `apps`, as felixd's
 [executor services](https://github.com/GetFelix/felixd/blob/main/crates/service/README.md)
 do:
 
 | Effect | Holds | Answer |
 |---|---|---|
 | `ninelives:app/ask@0.1.0` | `{"n", "key", "body"}` of one step | `{"n", "at"}`: the offset the request got on `sys.intake` |
-| `ninelives:app/look@0.1.0` | `{"n", "app", "entry", "manifest", "programs": {"shop-search": 9121}}`: each changed program and the request under which it is to run | `{"n", "found": {"shop-search": null}}` for a healthy one, or else why it isn't |
+| `ninelives:app/look@0.1.0` | `{"n", "app", "entry", "version", "manifest", "programs": {"shop-search": {"is": "workload", "under": 9121}}}`: each changed program, a workload or a VM, and the request under which it is to run | `{"n", "found": {"shop-search": null}}` for a healthy one, or else why it isn't |
 
 `n` is `apps`' own number for what it asked. felixd names the request that it answers by the
 place of the step on the workload's merge log, and contract 0.5 gives a step the place of its
@@ -141,7 +142,7 @@ record on that record's own stream. So a workload that asks for effects can't te
 name what was answered.
 
 The service writes the request's type itself, so that it can be made to ask for nothing
-but a step. An answer is a record on the log, so `apps` does the same in a replay.
+but a step. It does nothing for a workload that isn't `apps`. An answer is a record on the log, so `apps` does the same in a replay.
 
 **When one is lost.** `apps` asks again after 30 seconds if the service failed or nobody
 knows what came of it, and after 5 minutes if no decision came. A failure doesn't say which
@@ -149,6 +150,14 @@ ask it was, so all that are open count as failed. Admission takes each step
 once. If the first ask did arrive, the second is refused, and `apps` passes over that,
 since it knows which request was the one it waits for. The same goes for refusals of
 requests that others made about the app.
+
+**Healthy** means, for a workload, that somebody holds it and it runs, and that it is no
+further behind its input than its entry's rule allows. The rest of the rule, how old the
+last input may be, is for the page and not for an update: a quiet input says nothing of
+the program. For a VM it means that its driver says it runs as `vm-placement` last asked
+for it. It says so in the namespace where every machine is a node, not in `system`
+([names.md](names.md#where-a-kinds-records-are)). What is inside the VM isn't looked at yet. If the service can't read one of these,
+it gives no answer for any program, and `apps` asks again.
 
 **The time** is that of the records it reads, and felixd's alarm. An alarm that can't be
 set stops `apps`, since nobody would then notice that a program is ill.
@@ -218,7 +227,8 @@ for by a person. The page shows what it would lose first.
 
 `apps` is a system program with no grant beyond reading admission's decisions. The service
 beside it may publish on `sys.intake` and holds `app.step`, and nobody else should hold
-that. Admission takes a step only for an update that a person, with a grant for each item,
+that. To see how far behind a program is, it may also ask where any stream ends, and read
+felixd's records of workloads, as an operator's `fx` does. Admission takes a step only for an update that a person, with a grant for each item,
 had accepted, and decides the program's item as that person. So if `apps` or the service
 is taken over, it can hold up or go back on updates people asked for, or say that a
 program is healthy that isn't. It can't start or reach anything else.
@@ -232,6 +242,7 @@ program is healthy that isn't. It can't start or reach anything else.
 | A1: the apps folded from recorded decisions, in one read and in two | `library/tests/app.rs` |
 | Steps: a backup that fails, a program that never turns healthy or turns ill, a step refused, a stop at any step, asks and answers lost in every order, nobody to look (A8) | `library/tests/drive.rs`, against an admission and a cluster of its own |
 | Who may ask for an update and a step, as whom it is done, and A3 | `system/admission/tests/rules.rs`, with `apps` over admission's own records |
+| What the service calls healthy, that it asks for nothing but a step and only for `apps`, and what it answers when a write fails or may have | `system/apps-service/tests/service.rs`, over a log in memory |
 | A restart between any two inputs, and felixd's limits with 200 apps and 1,000 programs | `system/controllers/replay/tests/apps.rs`, in felixd's runtime |
 | An update that is well and one that isn't, on a real cluster | felixd's three-node test cluster, once felixd can change an admitted workload |
 

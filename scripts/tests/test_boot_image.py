@@ -1975,6 +1975,21 @@ class NtpVerdicts(unittest.TestCase):
         self.assertIn("toward the rogue NTP server's +3600 s", errors[0])
         self.assertIn("moved 3600.0 s against its monotonic clock", errors[1])
 
+    def test_one_record_that_lost_digits_on_the_serial_line_is_passed_over(self):
+        lost = steady()
+        host, mono, wall = lost[4]
+        lost[4] = (host, mono, wall // 100_000)
+        self.assertEqual(bi.ntp_errors("", lost, [], GOOD_CAPTURE), [])
+        self.assertEqual(len(bi.undamaged(lost)), len(lost) - 1)
+        # Two in a row, the last one, or a clock that stays where it was moved
+        # to are no such thing.
+        for wrong in ([4, 5], [len(lost) - 1], range(4, len(lost))):
+            moved = steady()
+            for i in wrong:
+                host, mono, wall = moved[i]
+                moved[i] = (host, mono, wall + HOUR_MS)
+            self.assertNotEqual(bi.ntp_errors("", moved, [], GOOD_CAPTURE), [], wrong)
+
     def test_a_clock_slewed_off_without_a_step_fails_on_the_offset(self):
         samples = [(h, m, w + i * 4000) for i, (h, m, w) in enumerate(steady())]
         errors = bi.clock_errors(samples)

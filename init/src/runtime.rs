@@ -1,5 +1,6 @@
 //! What step 5 makes on `/run` (init.md, "Boot, as root", step 5): the
-//! init's directory with the request FIFO, and the network service's
+//! init's directory with the request FIFO and the restart FIFOs, and the
+//! network service's
 //! directory for `resolv.conf`, and the sockets' directories of `nl-tpm`
 //! and the network service's parser. `/run` is the tmpfs PID 1 mounted in
 //! step 1, so it starts empty on every boot.
@@ -11,7 +12,8 @@ use crate::privilege::STOP_GID;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
     Dir,
-    /// The request FIFO (init.md, "Signals and requests").
+    /// The request FIFO or a restart FIFO (init.md, "Signals and
+    /// requests").
     Fifo,
 }
 
@@ -39,6 +41,31 @@ pub(crate) const INIT_DIR: &str = "ninelives/init";
 
 /// The request FIFO's path beneath `/run`.
 pub(crate) const REQUEST: &str = "ninelives/init/request";
+
+/// The prefix of a restart FIFO's name in `INIT_DIR`: `restart-<family>`.
+pub(crate) const RESTART_PREFIX: &str = "restart-";
+
+/// The restart FIFO of `family` beneath `/run`.
+pub(crate) fn restart_path(family: &str) -> String {
+    format!("{INIT_DIR}/{RESTART_PREFIX}{family}")
+}
+
+/// Each restart FIFO the config asks for (`restart_fifo`), once per
+/// family, in the config's order: the family, the group that may write it
+/// (the family's gid, which `init check` holds every variant to), and its
+/// path beneath `/run`. Made for every family whatever this machine's role,
+/// as `run_dir`s are, since on a first boot the role is not known yet.
+pub(crate) fn restart_fifos(config: &Config) -> Vec<(&str, u32, String)> {
+    let mut out: Vec<(&str, u32, String)> = Vec::new();
+    for s in &config.services {
+        if let Some(family) = s.restart_family()
+            && !out.iter().any(|(f, _, _)| *f == family)
+        {
+            out.push((family, s.gid, restart_path(family)));
+        }
+    }
+    out
+}
 
 /// The state snapshot's name in `INIT_DIR` (init.md, "State reports"), and
 /// the name it is written under before the rename puts it there.
@@ -125,6 +152,19 @@ pub(crate) fn nodes(config: &Config) -> Vec<Node> {
                 mode: dir.mode,
             });
         }
+    }
+    // The restart FIFOs (renew.md, "The service's restart"): the
+    // init's, as the request FIFO is, with the group of the service they
+    // restart, so only it and its renewal helper, which runs at its uid and
+    // gid, can write one. Leaked, as the `run_dir`s are.
+    for (_, gid, path) in restart_fifos(config) {
+        nodes.push(Node {
+            path: String::leak(path),
+            kind: Kind::Fifo,
+            uid: init.0,
+            gid,
+            mode: 0o620,
+        });
     }
     nodes
 }

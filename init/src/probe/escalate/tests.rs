@@ -67,6 +67,10 @@ fn every_cgroup_file_is_one_the_plan_writes_or_the_kernel_makes() {
 #[test]
 fn the_fifo_is_the_one_the_init_reads() {
     assert_eq!(request_fifo(), "/run/ninelives/init/request");
+    assert_eq!(
+        restart_fifo("probe-deaf"),
+        "/run/ninelives/init/restart-probe-deaf"
+    );
 }
 
 #[test]

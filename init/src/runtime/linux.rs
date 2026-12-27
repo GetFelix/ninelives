@@ -49,6 +49,18 @@ pub(crate) fn make(node: &Node) -> Result<(), Errno> {
 /// requester's open never blocks or fails for want of a reader. PID 1
 /// writes nothing to it.
 pub(crate) fn open_request() -> Result<OwnedFd, Errno> {
+    open_fifo(super::REQUEST)
+}
+
+/// Opens a restart FIFO (`runtime::restart_fifos`, its path beneath
+/// `/run`) exactly as the request FIFO: read and write, so the loop never
+/// sees a hangup and a renewal helper's non-blocking open always finds a
+/// reader.
+pub(crate) fn open_restart(path: &str) -> Result<OwnedFd, Errno> {
+    open_fifo(path)
+}
+
+fn open_fifo(path: &str) -> Result<OwnedFd, Errno> {
     let run = open(
         "/run",
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
@@ -56,7 +68,7 @@ pub(crate) fn open_request() -> Result<OwnedFd, Errno> {
     )?;
     let fd = openat2(
         &run,
-        super::REQUEST,
+        path,
         OFlags::RDWR | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW,
         Mode::empty(),
         ResolveFlags::NO_SYMLINKS | ResolveFlags::BENEATH | ResolveFlags::NO_XDEV,

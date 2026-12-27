@@ -2685,3 +2685,86 @@ fn net_bridge_needs_the_guest_rules() {
         }
     }
 }
+
+// Restart FIFOs (renew.md, "The control plane's restart").
+
+/// [`with_role_variant`] with a restart FIFO on the broker and its
+/// variant: one FIFO for both, named after the broker.
+fn with_restart_fifos() -> String {
+    with_role_variant()
+        .replace(
+            "state_dir = \"felix-broker\"\n",
+            "state_dir = \"felix-broker\"\nrestart_fifo = true\n",
+        )
+        .replace(
+            "state_dir = \"felix-broker-storage\"\n",
+            "state_dir = \"felix-broker-storage\"\nrestart_fifo = true\n",
+        )
+}
+
+#[test]
+fn a_role_variant_shares_its_services_restart_fifo() {
+    let text = with_restart_fifos();
+    let c = load(text.as_bytes()).unwrap_or_else(|p| panic!("{p:#?}"));
+    let families: Vec<(&str, Option<&str>)> = c
+        .services
+        .iter()
+        .filter(|s| s.restart_fifo)
+        .map(|s| (s.name.as_str(), s.restart_family()))
+        .collect();
+    assert_eq!(
+        families,
+        [
+            ("felix-broker", Some("felix-broker")),
+            ("felix-broker-storage", Some("felix-broker"))
+        ]
+    );
+    // One FIFO, the broker's group, 0620, the init's.
+    let fifos: Vec<_> = crate::runtime::nodes(&c)
+        .into_iter()
+        .filter(|n| n.path.contains("restart-"))
+        .collect();
+    assert_eq!(
+        fifos,
+        [crate::runtime::Node {
+            path: "ninelives/init/restart-felix-broker",
+            kind: crate::runtime::Kind::Fifo,
+            uid: c.machine.init_uid,
+            gid: 1102,
+            mode: 0o620,
+        }]
+    );
+}
+
+#[test]
+fn a_restart_fifo_is_for_a_long_running_service_and_all_its_forms() {
+    // On the broker alone, not its variant.
+    let split = with_role_variant().replace(
+        "state_dir = \"felix-broker\"\n",
+        "state_dir = \"felix-broker\"\nrestart_fifo = true\n",
+    );
+    refused(
+        &split,
+        "`restart_fifo` is the same for felix-broker and each of its role variants",
+    );
+    // On a renewal helper.
+    refused(
+        &with_restart_fifos().replace(
+            "renews = \"felix-broker\"\n",
+            "renews = \"felix-broker\"\nrestart_fifo = true\n",
+        ),
+        "`restart_fifo` is only for a long-running service",
+    );
+    // On a `once` service: the join.
+    refused(
+        &with(
+            "first_boot = true\n",
+            "first_boot = true\nrestart_fifo = true\n",
+        ),
+        "`restart_fifo` is only for a long-running service",
+    );
+    refused(
+        &with_restart_fifos().replace("restart_fifo = true", "restart_fifo = \"yes\""),
+        "must be true or false",
+    );
+}

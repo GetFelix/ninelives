@@ -30,6 +30,7 @@ enum Call {
     OpenKernelLog,
     OpenPowerButtons,
     OpenRequest,
+    OpenRestart(&'static str, String),
     Launcher(String),
     NoLauncher,
     // Boxed: a record is far larger than the other calls.
@@ -60,6 +61,7 @@ struct Fake {
     kernel_log: Result<(), i32>,
     buttons: Result<usize, i32>,
     request: Result<(), i32>,
+    restart: Result<(), i32>,
     /// Services whose launcher fails, with the failure.
     fail_launcher: Option<(&'static str, Failure)>,
     /// Whether the file `absent` asks about is absent.
@@ -98,6 +100,7 @@ impl Default for Fake {
             kernel_log: Ok(()),
             buttons: Ok(1),
             request: Ok(()),
+            restart: Ok(()),
             fail_launcher: None,
             absent: true,
             present: Vec::new(),
@@ -250,6 +253,10 @@ impl BootOps for Fake {
     fn open_request(&mut self) -> Result<(), i32> {
         self.calls.push(Call::OpenRequest);
         self.request
+    }
+    fn open_restart(&mut self, family: &'static str, path: &str) -> Result<(), i32> {
+        self.calls.push(Call::OpenRestart(family, path.to_owned()));
+        self.restart
     }
     fn launcher(&mut self, service: &'static Service, _data: &'static str) -> Result<(), Failure> {
         self.calls.push(Call::Launcher(service.name.clone()));
@@ -2332,4 +2339,72 @@ fn an_emergency_never_touches_the_volumes_partition() {
     let planned = run(&mut fake);
     assert!(planned.emergency.is_some());
     assert!(!fake.calls.contains(&Call::Volumes));
+}
+
+/// [`with_services`] with a restart FIFO for `two`.
+fn with_a_restart_fifo() -> &'static [u8] {
+    let text = std::str::from_utf8(with_services())
+        .unwrap()
+        .replace("gid = 1002\n", "gid = 1002\nrestart_fifo = true\n");
+    Box::leak(text.into_bytes().into_boxed_slice())
+}
+
+fn restart_record(result: Result<(), i32>) -> Record {
+    Record {
+        service: Some("two"),
+        step: Some("restart fifo"),
+        result: result.is_ok().then_some("watching"),
+        error: result.err(),
+        ..Record::new(MachineState::Booting)
+    }
+}
+
+/// Step 5 makes the FIFO, step 8 opens it after the request FIFO and before
+/// any launcher, which closes every fd but its own.
+#[test]
+fn a_restart_fifo_is_made_then_opened_before_any_launcher() {
+    let mut fake = Fake {
+        config: Ok(with_a_restart_fifo()),
+        ..Fake::default()
+    };
+    assert_eq!(emergency(&mut fake), None);
+    let path = "ninelives/init/restart-two";
+    let opened = Call::OpenRestart("two", path.to_owned());
+    assert!(position(&fake.calls, &Call::RunNode(path)) < position(&fake.calls, &opened));
+    assert!(position(&fake.calls, &Call::OpenRequest) < position(&fake.calls, &opened));
+    assert!(
+        position(&fake.calls, &opened) < position(&fake.calls, &Call::Launcher("one".to_owned()))
+    );
+    assert_eq!(
+        fake.calls[position(&fake.calls, &opened) + 1],
+        Call::Record(Box::new(restart_record(Ok(()))))
+    );
+    // Without the opt-in there is none.
+    let mut fake = Fake {
+        config: Ok(with_services()),
+        ..Fake::default()
+    };
+    assert_eq!(emergency(&mut fake), None);
+    assert!(
+        !fake
+            .calls
+            .iter()
+            .any(|c| matches!(c, Call::OpenRestart(..)))
+    );
+}
+
+#[test]
+fn a_failed_restart_fifo_is_recorded_and_never_stops_boot() {
+    let mut fake = Fake {
+        config: Ok(with_a_restart_fifo()),
+        restart: Err(2),
+        ..Fake::default()
+    };
+    let planned = run(&mut fake);
+    assert_eq!(planned.emergency, None);
+    assert_eq!(planned.degraded, None);
+    assert!(
+        fake.calls
+            .contains(&Call::Record(Box::new(restart_record(Err(2)))))
+    );
 }

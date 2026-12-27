@@ -79,6 +79,12 @@ pub(crate) enum Event {
     Request(StopKind),
     /// The request FIFO failed with this errno and is no longer read.
     RequestLost(i32),
+    /// A wakeup's bytes on the restart FIFO of this family, the service
+    /// that `restart_fifo` names it after: one restart request.
+    Restart(&'static str),
+    /// That family's restart FIFO failed with this errno and is no longer
+    /// read.
+    RestartLost { family: &'static str, errno: i32 },
     /// The number of children the last reap collected.
     Reaped(u64),
     /// A service's group could not be killed in the first final step:
@@ -296,6 +302,21 @@ impl Machine {
             Event::Request(kind) => self.on_stop(kind, Origin::Request, now, &mut actions),
             Event::RequestLost(errno) => actions.push(Action::Record(Record {
                 step: Some(REQUEST_STEP),
+                result: Some("lost"),
+                error: Some(errno),
+                ..Record::new(self.state())
+            })),
+            // A restart FIFO: only the services hear it, and only while
+            // they can (renew.md, "The control plane's restart").
+            Event::Restart(family) => {
+                if let Phase::Up | Phase::Stopping { .. } = self.phase {
+                    let done = self.services.handle(now, phases::Event::Restart(family));
+                    self.services_did(done, now, &mut actions);
+                }
+            }
+            Event::RestartLost { family, errno } => actions.push(Action::Record(Record {
+                service: Some(family),
+                step: Some(RESTART_STEP),
                 result: Some("lost"),
                 error: Some(errno),
                 ..Record::new(self.state())
@@ -646,6 +667,14 @@ impl Machine {
                     }));
                     self.degrade(actions);
                 }
+                phases::Action::NoRestartTarget(family) => {
+                    actions.push(Action::Record(Record {
+                        service: Some(family),
+                        step: Some(RESTART_STEP),
+                        result: Some("ignored, no such service here"),
+                        ..Record::new(self.state())
+                    }));
+                }
                 phases::Action::ReadRole => actions.push(Action::ReadRole),
                 phases::Action::Service(index, action) => {
                     actions.push(Action::Service(index, action));
@@ -831,6 +860,9 @@ pub(crate) const GROUP_KILL_STEP: &str = "group kill";
 /// The step a request FIFO record names.
 pub(crate) const REQUEST_STEP: &str = "request fifo";
 
+/// The step a restart FIFO's records name.
+pub(crate) const RESTART_STEP: &str = "restart fifo";
+
 impl Origin {
     fn record(self, machine: MachineState) -> Record {
         match self {
@@ -860,7 +892,7 @@ impl Origin {
 pub(crate) fn service_record(machine: MachineState, name: &'static str, report: Report) -> Record {
     let record = Record {
         service: Some(name),
-        state: Some(report.state()),
+        state: report.state(),
         ..Record::new(machine)
     };
     match report {
@@ -901,6 +933,20 @@ pub(crate) fn service_record(machine: MachineState, name: &'static str, report: 
         },
         Report::Failed(Why::Retired) => Record {
             result: Some("retired"),
+            ..record
+        },
+        Report::Restarting => Record {
+            step: Some(RESTART_STEP),
+            ..record
+        },
+        Report::RestartDeferred => Record {
+            step: Some(RESTART_STEP),
+            result: Some("deferred until it has run 60 s"),
+            ..record
+        },
+        Report::RestartIgnored => Record {
+            step: Some(RESTART_STEP),
+            result: Some("ignored, not running"),
             ..record
         },
         Report::Starting

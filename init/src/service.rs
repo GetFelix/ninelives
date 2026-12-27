@@ -27,6 +27,18 @@ pub(crate) const START_BOUND: Duration = Duration::from_secs(10);
 pub(crate) const KILL_WAIT: Duration = Duration::from_secs(5);
 /// The jitter either way, in thousandths of the delay (±25%).
 const JITTER_PERMILLE: u64 = 250;
+/// A restart request (`restart_fifo`, renew.md "The control plane's
+/// restart") restarts an instance only once it has run this long; one that
+/// comes sooner, or while it starts, waits until then. So a helper or a
+/// service that loops on its FIFO restarts the service at most once a
+/// minute, and a request that comes just as an instance starts, which may
+/// have read the old files, is not lost. The same as `HEALTHY_AFTER`: an
+/// instance it restarts has run long enough to count as healthy, so the
+/// restart count starts over.
+pub(crate) const RESTART_AFTER: Duration = HEALTHY_AFTER;
+/// An ignored restart request is recorded at most once in this long, so a
+/// writer that floods the FIFO costs one record a minute, not one a wakeup.
+pub(crate) const IGNORED_QUIET: Duration = Duration::from_secs(60);
 
 /// The step of a child's setup that failed, as `setup_failed` names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,6 +126,10 @@ pub(crate) enum Event {
     /// Take it out for the rest of the boot: kill what runs, then `failed`,
     /// with no restart.
     Retire,
+    /// A byte on the service's restart FIFO: stop the running instance as a
+    /// stop would and start it again at once, with no backoff and without
+    /// counting it as a restart (I5).
+    Restart,
     /// The loop woke up; deadlines are checked against the time.
     Tick,
 }
@@ -153,22 +169,36 @@ pub(crate) enum Report {
     Stopping,
     KilledAtDeadline,
     Stopped,
+    /// `SIGTERM` sent for a requested restart; it starts again once its
+    /// group is empty.
+    Restarting,
+    /// A restart request for an instance that is starting or has run for
+    /// less than `RESTART_AFTER`: it is restarted once it has. Not a state
+    /// change: its record carries no state.
+    RestartDeferred,
+    /// A restart request that changed nothing: no instance was starting or
+    /// running, or the shutdown had begun. The next start, if any, reads
+    /// what the request was for. No state either.
+    RestartIgnored,
 }
 
 impl Report {
-    /// The service state the record carries.
-    pub(crate) fn state(self) -> &'static str {
+    /// The service state the record carries; none for a report that
+    /// changes no state.
+    pub(crate) fn state(self) -> Option<&'static str> {
         match self {
-            Report::Starting => "starting",
-            Report::Running => "running",
-            Report::Exited(_) => "exited",
-            Report::Backoff(_) => "backoff",
-            Report::CrashLooping => "crash-looping",
-            Report::Failed(_) | Report::LauncherLost => "failed",
-            Report::Stuck => "stuck",
-            Report::Stopping => "stopping",
-            Report::KilledAtDeadline => "killed-at-deadline",
-            Report::Stopped => "stopped",
+            Report::Starting => Some("starting"),
+            Report::Running => Some("running"),
+            Report::Exited(_) => Some("exited"),
+            Report::Backoff(_) => Some("backoff"),
+            Report::CrashLooping => Some("crash-looping"),
+            Report::Failed(_) | Report::LauncherLost => Some("failed"),
+            Report::Stuck => Some("stuck"),
+            Report::Stopping => Some("stopping"),
+            Report::KilledAtDeadline => Some("killed-at-deadline"),
+            Report::Stopped => Some("stopped"),
+            Report::Restarting => Some("restarting"),
+            Report::RestartDeferred | Report::RestartIgnored => None,
         }
     }
 }
@@ -177,6 +207,8 @@ impl Report {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Then {
     Restart,
+    /// A requested restart: start again at once, not counted (I5).
+    Requested,
     Done,
     Fail(Why),
     Stop,
@@ -195,9 +227,11 @@ enum State {
     Running {
         since: Duration,
     },
-    /// `SIGTERM` sent; killed at the deadline.
+    /// `SIGTERM` sent; killed at the deadline. `restart` for a requested
+    /// restart, which starts again once the group is empty.
     Stopping {
         deadline: Duration,
+        restart: bool,
     },
     /// The instance ended or was killed; waiting for `populated 0` (I4).
     Draining {
@@ -231,6 +265,11 @@ pub(crate) struct Service {
     launcher_lost: bool,
     /// Set by the first `Stop` or `Kill`; nothing starts after it (I7).
     stopping: bool,
+    /// Until when an ignored restart request goes unrecorded.
+    quiet_until: Option<Duration>,
+    /// A restart request waits for this instance to have run
+    /// `RESTART_AFTER`. A new instance clears it: it reads the files anew.
+    restart_owed: bool,
 }
 
 impl Service {
@@ -244,6 +283,8 @@ impl Service {
             ever_ran: false,
             launcher_lost: false,
             stopping: false,
+            quiet_until: None,
+            restart_owed: false,
         }
     }
 
@@ -286,6 +327,7 @@ impl Service {
             Event::Stop => self.on_stop(now, &mut actions),
             Event::Kill => self.on_kill(now, &mut actions),
             Event::Retire => self.on_retire(now, &mut actions),
+            Event::Restart => self.on_restart(now, &mut actions),
             Event::Tick => self.on_tick(now, &mut actions),
         }
         actions
@@ -296,8 +338,17 @@ impl Service {
         match self.state {
             State::Backoff { at } if !self.stopping => Some(at),
             State::Starting { since } => Some(since.saturating_add(START_BOUND)),
-            State::Running { since } => self.run_timeout.map(|t| since.saturating_add(t)),
-            State::Stopping { deadline } => Some(deadline),
+            State::Running { since } => {
+                let owed = self
+                    .restart_owed
+                    .then(|| since.saturating_add(RESTART_AFTER));
+                let timeout = self.run_timeout.map(|t| since.saturating_add(t));
+                match (owed, timeout) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                }
+            }
+            State::Stopping { deadline, .. } => Some(deadline),
             State::Draining {
                 since,
                 stuck: false,
@@ -340,6 +391,7 @@ impl Service {
     }
 
     fn begin_start(&mut self, now: Duration, actions: &mut Vec<Action>) {
+        self.restart_owed = false;
         actions.push(Action::Start);
         actions.push(Action::Report(Report::Starting));
         self.state = State::Starting { since: now };
@@ -378,7 +430,14 @@ impl Service {
                 self.end(now, End::Exit(exit), then, actions);
             }
             State::Starting { .. } => self.end(now, End::Exit(exit), Then::Restart, actions),
-            State::Stopping { .. } => self.end(now, End::Exit(exit), Then::Stop, actions),
+            State::Stopping { restart, .. } => {
+                let then = if restart && !self.stopping {
+                    Then::Requested
+                } else {
+                    Then::Stop
+                };
+                self.end(now, End::Exit(exit), then, actions);
+            }
             // The main process of an instance that was already killed.
             State::Draining {
                 since,
@@ -453,6 +512,62 @@ impl Service {
                 self.state = State::Stopped;
             }
             Then::Restart => self.restart(now, since, random, actions),
+            Then::Requested => self.restart_now(now, actions),
+        }
+    }
+
+    /// A requested restart's instance is gone: start the next one at once,
+    /// with no backoff and no count, unless a stop came or the launcher is
+    /// gone.
+    fn restart_now(&mut self, now: Duration, actions: &mut Vec<Action>) {
+        if self.stopping {
+            actions.push(Action::Report(Report::Stopped));
+            self.state = State::Stopped;
+        } else if self.launcher_lost {
+            self.fail(Why::LauncherLost, actions);
+        } else {
+            self.begin_start(now, actions);
+        }
+    }
+
+    /// A byte on the restart FIFO. A `running` instance that has run for
+    /// `RESTART_AFTER` gets `SIGTERM` and its `stop_timeout_s`, as at a stop,
+    /// and starts again once its group is empty (I4). One that is starting
+    /// or has run less is restarted when it has. Anything else is ignored,
+    /// and recorded once a minute.
+    fn on_restart(&mut self, now: Duration, actions: &mut Vec<Action>) {
+        match self.state {
+            _ if self.stopping => self.ignore_restart(now, actions),
+            State::Running { since } if now >= since.saturating_add(RESTART_AFTER) => {
+                self.begin_restart(now, actions);
+            }
+            State::Running { .. } | State::Starting { .. } => {
+                if !self.restart_owed {
+                    self.restart_owed = true;
+                    actions.push(Action::Report(Report::RestartDeferred));
+                }
+            }
+            _ => self.ignore_restart(now, actions),
+        }
+    }
+
+    fn begin_restart(&mut self, now: Duration, actions: &mut Vec<Action>) {
+        // It ran healthy for `RESTART_AFTER`, so the count starts over, as
+        // it would at an exit (I5).
+        self.restarts = 0;
+        self.restart_owed = false;
+        actions.push(Action::Term);
+        actions.push(Action::Report(Report::Restarting));
+        self.state = State::Stopping {
+            deadline: now.saturating_add(self.stop_timeout),
+            restart: true,
+        };
+    }
+
+    fn ignore_restart(&mut self, now: Duration, actions: &mut Vec<Action>) {
+        if self.quiet_until.is_none_or(|t| now >= t) {
+            self.quiet_until = Some(now.saturating_add(IGNORED_QUIET));
+            actions.push(Action::Report(Report::RestartIgnored));
         }
     }
 
@@ -515,11 +630,24 @@ impl Service {
                 actions.push(Action::Report(Report::Stopping));
                 self.state = State::Stopping {
                     deadline: now.saturating_add(self.stop_timeout),
+                    restart: false,
+                };
+            }
+            // A requested restart already sent `SIGTERM`: it becomes this
+            // stop, with the deadline it has.
+            State::Stopping {
+                deadline,
+                restart: true,
+            } => {
+                actions.push(Action::Report(Report::Stopping));
+                self.state = State::Stopping {
+                    deadline,
+                    restart: false,
                 };
             }
             State::Draining {
                 since,
-                then: Then::Restart,
+                then: Then::Restart | Then::Requested,
                 stuck,
                 owed,
                 emptied,
@@ -533,7 +661,7 @@ impl Service {
                 };
             }
             State::Draining { .. }
-            | State::Stopping { .. }
+            | State::Stopping { restart: false, .. }
             | State::Done
             | State::Failed
             | State::Stopped => {}
@@ -553,7 +681,7 @@ impl Service {
             }
             State::Draining {
                 since,
-                then: Then::Restart,
+                then: Then::Restart | Then::Requested,
                 stuck,
                 owed,
                 emptied,
@@ -564,6 +692,18 @@ impl Service {
                     stuck,
                     owed,
                     emptied,
+                };
+            }
+            // A requested restart under way is no restart now: its instance
+            // ends and stays down, as a stop's would (I7).
+            State::Stopping {
+                deadline,
+                restart: true,
+            } => {
+                actions.push(Action::Report(Report::Stopping));
+                self.state = State::Stopping {
+                    deadline,
+                    restart: false,
                 };
             }
             _ => {}
@@ -630,12 +770,22 @@ impl Service {
                     && now >= since.saturating_add(timeout)
                 {
                     self.end(now, End::RunTimeout, Then::Restart, actions);
+                } else if self.restart_owed
+                    && !self.stopping
+                    && now >= since.saturating_add(RESTART_AFTER)
+                {
+                    self.begin_restart(now, actions);
                 }
             }
-            State::Stopping { deadline } if now >= deadline => {
+            State::Stopping { deadline, restart } if now >= deadline => {
                 actions.push(Action::Kill);
                 actions.push(Action::Report(Report::KilledAtDeadline));
-                self.state = draining(now, Then::Stop, true);
+                let then = if restart && !self.stopping {
+                    Then::Requested
+                } else {
+                    Then::Stop
+                };
+                self.state = draining(now, then, true);
             }
             // The group emptied but the exit never came, which the loop's
             // reaping rules out: go on without it rather than wait forever.

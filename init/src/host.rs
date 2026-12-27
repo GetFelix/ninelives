@@ -75,6 +75,9 @@ pub(crate) struct LinuxOs {
     buttons: Vec<OwnedFd>,
     /// The request FIFO, open for reading and writing, so it never hangs up.
     request: Option<OwnedFd>,
+    /// The restart FIFOs, each with its family, opened as the request FIFO
+    /// is; one that fails leaves the list.
+    restarts: Vec<(&'static str, OwnedFd)>,
     /// `/dev/watchdog`, petted by every wait, up to `reboot(2)`.
     watchdog: Option<Watchdog>,
     /// `/dev/kmsg`, while it can be read, and what is held of it for
@@ -264,6 +267,7 @@ impl LinuxOs {
             clock_read: false,
             clock_synced: false,
             request,
+            restarts: Vec::new(),
             watchdog: None,
             kernel_log: None,
             kernel_held: Held::default(),
@@ -464,6 +468,12 @@ impl LinuxOs {
     /// Hands it the kernel log step 8 opened, if any.
     pub(crate) fn with_kernel_log(mut self, kernel_log: Option<OwnedFd>) -> LinuxOs {
         self.kernel_log = kernel_log;
+        self
+    }
+
+    /// Hands it the restart FIFOs step 8 opened.
+    pub(crate) fn with_restarts(mut self, restarts: Vec<(&'static str, OwnedFd)>) -> LinuxOs {
+        self.restarts = restarts;
         self
     }
 
@@ -691,6 +701,54 @@ impl LinuxOs {
         }
         if let Some(kind) = request::meaning(&seen) {
             events.push(Event::Request(kind));
+        }
+    }
+
+    /// Reads each ready restart FIFO as the request FIFO is read: until it
+    /// is empty or the bound, so a flooding writer costs one bounded read
+    /// per wakeup, and any bytes of one wakeup are one request. A FIFO that
+    /// fails is dropped, recorded, and the loop goes on without it.
+    fn read_restarts(&mut self, ready: &[PollFlags], events: &mut Vec<Event>) {
+        let mut lost = Vec::new();
+        for (index, ((family, fd), revents)) in self.restarts.iter().zip(ready).enumerate() {
+            if revents.is_empty() {
+                continue;
+            }
+            if !revents.contains(PollFlags::IN) {
+                lost.push(index);
+                events.push(Event::RestartLost {
+                    family,
+                    errno: Errno::IO.raw_os_error(),
+                });
+                continue;
+            }
+            let mut buf = [0u8; request::READ_BYTES];
+            let mut any = false;
+            for _ in 0..request::MAX_READS {
+                match read(fd, &mut buf) {
+                    Ok(n) => {
+                        any |= n > 0;
+                        if n < buf.len() {
+                            break;
+                        }
+                    }
+                    Err(Errno::AGAIN | Errno::INTR) => break,
+                    Err(e) => {
+                        lost.push(index);
+                        events.push(Event::RestartLost {
+                            family,
+                            errno: e.raw_os_error(),
+                        });
+                        break;
+                    }
+                }
+            }
+            if any {
+                events.push(Event::Restart(family));
+            }
+        }
+        for index in lost.into_iter().rev() {
+            self.restarts.remove(index);
         }
     }
 
@@ -1041,6 +1099,7 @@ impl Os for LinuxOs {
             self.buttons
                 .len()
                 .saturating_add(self.services.len().saturating_mul(3))
+                .saturating_add(self.restarts.len())
                 .saturating_add(3),
         );
         if let Some(fd) = &self.signals {
@@ -1053,6 +1112,9 @@ impl Os for LinuxOs {
             fds.push(PollFd::new(fd, PollFlags::IN));
         }
         if let Some(fd) = &self.request {
+            fds.push(PollFd::new(fd, PollFlags::IN));
+        }
+        for (_, fd) in &self.restarts {
             fds.push(PollFd::new(fd, PollFlags::IN));
         }
         if let Some(fd) = &self.kernel_log {
@@ -1203,6 +1265,7 @@ impl Os for LinuxOs {
         } else {
             PollFlags::empty()
         };
+        let restarts: Vec<PollFlags> = ready.by_ref().take(self.restarts.len()).collect();
         let kernel_log = if self.kernel_log.is_some() {
             ready.next().unwrap_or(PollFlags::empty())
         } else {
@@ -1228,6 +1291,7 @@ impl Os for LinuxOs {
         if !request.is_empty() {
             self.read_request(request, events);
         }
+        self.read_restarts(&restarts, events);
         if !kernel_log.is_empty() {
             self.read_kernel_log();
         }

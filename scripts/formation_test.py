@@ -100,7 +100,17 @@ machines wrote on their data partitions:
     client certificate, from its data partition, are refused (403) when
     they try to write a rule or a grouping at a founder's control plane
     (formation.md, "A storage machine joined after formation": only the
-    operator role holds those rights).
+    operator role holds those rights);
+  - S20's refused joins, each on a fresh machine of its own whose address
+    the issuer's output names (join.md, "Test plan"): the first storage
+    machine's config again after it joined, a token made with a one-minute
+    lifetime and used after it, that config with a token id the issuer
+    never made, and that config pinning the cluster root for the issuer.
+    The first three fail for good with the issuer's one refusal for that
+    machine (Reused, Expired, UnknownToken), and a second boot stops at
+    once and asks the issuer nothing; the fourth only retries (75), and the
+    issuer hears no Join from it, since the token goes only to an issuer
+    under the root the config pins.
 
 Not waited for, and listed as `waiting` in the result: the founders'
 felixd. Their renewal helpers were refused before `felixd init` and wait up
@@ -225,7 +235,7 @@ MACHINE_REFRESH, MACHINE_CERT, MACHINE_KEY, CLUSTER_CA = (
     "credentials/broker/node-refresh.jwt", "credentials/broker/cp-client.pem",
     "credentials/broker/cp-client.key", "trust/cluster.pem")
 # Memory: a core machine runs a control plane and a broker, the issuer one program.
-MEMORY_MIB = {"issuer": 1024, "core": 2048, "storage": 2048}
+MEMORY_MIB = {"issuer": 1024, "core": 2048, "storage": 2048, "refused": 1024}
 # The container's setup, a boot to the block or to serving, all joins, the
 # founders' bootstrap, then the settle: a renewal helper checks its tokens
 # each minute while the cluster has not formed, and an exchange refused
@@ -236,6 +246,23 @@ STOP_WAIT = 150
 # How long a machine has to power off after its power button before it is killed.
 POWER_OFF_WAIT = 120
 ADMIN_TRIES, ADMIN_EVERY = 12, 5
+# Joins that must be refused (join.md, "Test plan"; S20): each case boots a
+# fresh copy of the image with its own address, so the issuer's output says
+# which machine each attempt came from. `reused` is the first storage
+# machine's config again, after it joined; `expired` a token made with a
+# lifetime of one minute and booted after it; `unknown` that config with a
+# token id the issuer never made; `wrong-ca` that config pinning another
+# root for the issuer, so the join never sends the token.
+REFUSALS = (("reused", 31), ("expired", 32), ("unknown", 33), ("wrong-ca", 34))
+# What the issuer's output says of each refused attempt ("<peer>: <Done:?>").
+REFUSED_AS = {"reused": "Join(Refused(Reused))", "expired": "Join(Refused(Expired))",
+              "unknown": "Join(Refused(UnknownToken))"}
+# How long past its expiry the expired token is used, and how long a join
+# that may only retry is watched.
+EXPIRED_AFTER, RETRYING_FOR = 75, 150
+# Config tags (join/src/config.rs): the token's id, the issuer's root and
+# the cluster's root, which is another CA.
+CONFIG_TOKEN_ID, CONFIG_ISSUER_ROOT, CONFIG_CLUSTER_ROOT = 1, 5, 6
 
 
 @dataclasses.dataclass(frozen=True)
@@ -280,6 +307,79 @@ def machines(founders: int, storage: int) -> list[Machine]:
 
 def issuer_machine() -> Machine:
     return Machine(ISSUER, "issuer", ISSUER_BYTE)
+
+
+def refusers() -> list[Machine]:
+    """One fresh machine per refused join, with a storage machine's memory."""
+    return [Machine(f"refused-{case}", "refused", byte) for case, byte in REFUSALS]
+
+
+def config_records(config: bytes) -> list[tuple[int, bytes]]:
+    """A join config's records, in order (join/src/config.rs's layout)."""
+    if config[:8] != jt.MAGIC:
+        raise ValueError("not a join config")
+    n = int.from_bytes(config[12:16], "big")
+    body, at, out = config[16:16 + n], 0, []
+    while at < len(body):
+        tag, length = int.from_bytes(body[at:at + 2], "big"), int.from_bytes(body[at + 2:at + 4], "big")
+        out.append((tag, body[at + 4:at + 4 + length]))
+        at += 4 + length
+    if at != len(body):
+        raise ValueError("a record runs past the body")
+    return out
+
+
+def retagged(config: bytes, tag: int, value: bytes) -> bytes:
+    """`config` with the record `tag` holding `value`, its digest made again
+    and padded to the partition: what an operator who changed one field would
+    write."""
+    recs = config_records(config)
+    if not any(t == tag for t, _ in recs):
+        raise ValueError(f"no record {tag}")
+    body = b"".join(t.to_bytes(2, "big") + len(v).to_bytes(2, "big") + v
+                    for t, v in ((t, value if t == tag else v) for t, v in recs))
+    head = config[:12] + len(body).to_bytes(4, "big") + body
+    out = head + hashlib.sha256(head).digest()
+    return out + bytes(jt.PARTITION - len(out))
+
+
+def peer_lines(log: str, address: str) -> list[str]:
+    """The issuer's output lines about connections from `address`."""
+    return [line.split(": ", 1)[1] for line in log.splitlines() if line.startswith(f"{address}: ")]
+
+
+def refusal_join_errors(case: str, address: str, runs: list[list[dict]], issuer_log: str) -> list[str]:
+    """Why a case's joins, one console per boot, and the issuer's output don't
+    show the refusal S20 asks for: a refused token fails for good on its
+    first boot, with one refusal in the issuer's output, and a second boot
+    stops at once and asks nothing; under another root the join only
+    retries, and the issuer hears no Join from it."""
+    seen = peer_lines(issuer_log, address)
+    joins = [line for line in seen if line.startswith("Join(")]
+    first = runs[0] if runs else []
+    if not first:
+        return [f"{case}: its machine left no console"]
+    errors = []
+    if exited_zero(first, JOIN):
+        return [f"{case}: the join exited 0"]
+    if case in REFUSED_AS:
+        if not failed(first, JOIN):
+            errors.append(f"{case}: the join did not fail for good")
+        want = REFUSED_AS[case]
+        if joins != [want]:
+            errors.append(f"{case}: the issuer's output from {address} is {joins}, not [{want!r}]")
+        if len(runs) < 2:
+            errors.append(f"{case}: no second boot")
+        elif not failed(runs[1], JOIN) or exited_zero(runs[1], JOIN):
+            errors.append(f"{case}: on its second boot the join did not stop for good")
+    else:
+        if failed(first, JOIN):
+            errors.append(f"{case}: the join failed for good, where it can only retry")
+        if not any(r["state"] == "exited" and r.get("code") == jt.TEMPORARY for r in states(first, JOIN)):
+            errors.append(f"{case}: the join never exited {jt.TEMPORARY}")
+        if joins:
+            errors.append(f"{case}: the issuer heard {joins} from {address}")
+    return errors
 
 
 def leases(ms: list[Machine]) -> dict[bytes, str]:
@@ -877,6 +977,9 @@ class Run:
         self.state = self.work / "ceremony"
         self.configs = self.work / "configs"
         self.ms = machines(args.founders, args.storage)
+        self.refusers = refusers()
+        # What went wrong while a refusal case ran, by case.
+        self.refusals: dict[str, str] = {}
         self.runs: dict[str, int] = {}
         self.tokens: dict[str, str] = {}
         self.approvals: dict[str, str] = {}
@@ -950,7 +1053,7 @@ class Run:
         sh("ip", "link", "add", BRIDGE, "type", "bridge")
         sh("ip", "addr", "add", f"{HOST}/{PREFIX}", "dev", BRIDGE)
         sh("ip", "link", "set", BRIDGE, "up")
-        for m in [issuer_machine(), *self.ms]:
+        for m in [issuer_machine(), *self.ms, *self.refusers]:
             sh("ip", "tuntap", "add", "dev", m.tap, "mode", "tap")
             sh("ip", "link", "set", m.tap, "master", BRIDGE)
             sh("ip", "link", "set", m.tap, "up")
@@ -963,14 +1066,14 @@ class Run:
             with dhcp_log.open("a", encoding="utf-8") as f:
                 f.write(line + "\n")
 
-        self.dhcp = dhcp_server.Server(BRIDGE, HOST, PREFIX, leases(self.ms), log=note).start()
+        self.dhcp = dhcp_server.Server(BRIDGE, HOST, PREFIX, leases([*self.ms, *self.refusers]), log=note).start()
 
     def net_down(self) -> None:
         if self.dhcp is not None:
             self.dhcp.stop()
             self.dhcp = None
         sh("iptables", "-D", "FORWARD", "-i", BRIDGE, "-o", BRIDGE, "-j", "ACCEPT", check=False, capture_output=True)
-        for m in [issuer_machine(), *self.ms]:
+        for m in [issuer_machine(), *self.ms, *self.refusers]:
             sh("ip", "link", "del", m.tap, check=False, capture_output=True)
         sh("ip", "link", "del", BRIDGE, check=False, capture_output=True)
 
@@ -1291,6 +1394,60 @@ class Run:
 
     # after the run
 
+    def joins_refused(self) -> None:
+        """Step 9, S20's refused joins (join.md, "Test plan"), one fresh
+        machine at a time: a used, an expired and an unknown token, then a
+        config that pins another root for the issuer. What went wrong while
+        they ran goes in self.refusals; the verdict reads the consoles and the
+        issuer's output once every machine is off."""
+        by_case = dict(zip((case for case, _ in REFUSALS), self.refusers))
+        storage = next(m for m in self.ms if m.role == "storage")
+        used = (self.configs / storage.name).read_bytes()
+        cluster_root = dict(config_records(used))[CONFIG_CLUSTER_ROOT]
+        configs = {
+            "reused": used,
+            "unknown": retagged(used, CONFIG_TOKEN_ID, os.urandom(16)),
+            "wrong-ca": retagged(used, CONFIG_ISSUER_ROOT, cluster_root),
+        }
+        late = by_case["expired"]
+        try:
+            cp = self.operator_token("controlplane")
+            said = self.fx("issuer", "make-token", "storage", late.name, "--address", late.address,
+                           "--lifetime-mins", "1", "--out", str(self.configs / late.name), "--yes",
+                           *self.issuer_settings, *self.cp_settings, "--token-file", str(cp),
+                           "--cert-file", str(self.fx_dir / "tokens" / CLUSTER / "operator.pem"),
+                           "--key-file", str(self.fx_dir / "operator-key.pem"))
+            made = time.monotonic()
+            configs["expired"] = (self.configs / late.name).read_bytes()
+            log(f"a one-minute token for {late.name}: {scrubbed(said.strip())[-200:]}")
+        except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+            self.refusals["expired"] = f"no one-minute token: {e}"
+            made = None
+        for case, m in by_case.items():
+            if case not in configs:
+                continue
+            if case == "expired" and made is not None:
+                time.sleep(max(0.0, made + EXPIRED_AFTER - time.monotonic()))
+            try:
+                sh("cp", "--sparse=always", str(self.args.image), str(self.disk(m)))
+                jt.write_config(self.disk(m), configs[case])
+                self.boot(m)
+                if case in REFUSED_AS:
+                    # Refused for good, then a second boot that stops at once.
+                    for boot in (1, 2):
+                        if not within(STORAGE_TIMEOUT, lambda m=m: failed(self.console(m), JOIN)
+                                      or exited_zero(self.console(m), JOIN) or self.exited(m), every=3):
+                            self.refusals.setdefault(case, f"boot {boot}: the join neither failed nor exited 0")
+                        self.power_off(m)
+                        if boot == 1:
+                            self.boot(m)
+                else:
+                    time.sleep(RETRYING_FOR)
+                    self.power_off(m)
+                log(f"{m.name}: done")
+            except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as e:
+                self.refusals[case] = f"{type(e).__name__}: {e}"
+
     def mounted(self, m: Machine):
         run = self
 
@@ -1380,6 +1537,8 @@ class Run:
                 self.people_handshakes()
                 self.operator_steps()
                 self.machine_cannot_grant()
+                if "stopped" not in self.operator:
+                    self.joins_refused()
         except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as e:
             why = f"{type(e).__name__}: {e}"
         finally:
@@ -1403,6 +1562,15 @@ class Run:
                 data[m.name] = self.gathered(m)
             except (subprocess.CalledProcessError, OSError, ValueError) as e:
                 print(f"{m.name}: could not read its data partition: {e}", flush=True)
+        issuer_log = ""
+        try:
+            issuer_log = self.gathered(issuer_machine())["outputs"].get(SERVE, "")
+        except (subprocess.CalledProcessError, OSError, ValueError) as e:
+            print(f"the issuer: could not read its data partition: {e}", flush=True)
+        refused_runs = {}
+        for m in self.refusers:
+            logs = [self.vms_out / f"serial-{m.name}-{n}.log" for n in range(1, self.runs.get(m.name, 0) + 1)]
+            refused_runs[m.name] = [records(bi.read_log(f)) for f in logs if f.is_file()]
         if why is not None:
             errors = [why]
         else:
@@ -1411,6 +1579,11 @@ class Run:
             errors += refusal_errors(storage, self.refused.get(storage.name, {}))
             errors += people_errors(self.people)
             errors += operator_errors(self.ms, self.operator)
+            if "stopped" not in self.operator:
+                for (case, _), m in zip(REFUSALS, self.refusers):
+                    if case in self.refusals:
+                        errors.append(f"{case}: {self.refusals[case]}")
+                    errors += refusal_join_errors(case, m.address, refused_runs[m.name], issuer_log)
             if not zeroed(self.disk(issuer_machine())):
                 errors.append("the issuer's config partition is not zeroed after provisioning")
         os.system(f"chmod -R a+rX {self.out}")

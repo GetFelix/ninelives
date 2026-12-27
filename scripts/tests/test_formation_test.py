@@ -619,3 +619,67 @@ class TheOperatorsSteps(unittest.TestCase):
 
     def test_felixctl_is_pinned_by_digest(self):
         self.assertIn("@sha256:", ft.felixctl_pin())
+
+
+class RefusedJoins(unittest.TestCase):
+    """Step 9: S20's refused joins (join.md, "Test plan")."""
+
+    def test_each_case_has_its_own_machine_and_address(self):
+        ms = ft.refusers()
+        self.assertEqual([m.name for m in ms], ["refused-reused", "refused-expired", "refused-unknown",
+                                                 "refused-wrong-ca"])
+        taken = {m.address for m in ft.machines(5, 9)} | {ft.issuer_machine().address}
+        self.assertFalse({m.address for m in ms} & taken)
+        self.assertTrue(all(m.role in ft.MEMORY_MIB for m in ms))
+
+    def test_a_retagged_config_changes_one_record_and_still_reads(self):
+        from test_join_test import config
+        original = config()
+        changed = ft.retagged(original, ft.CONFIG_ISSUER_ROOT, b"\x99" * 40)
+        self.assertEqual(len(changed), ft.jt.PARTITION)
+        before, after = ft.config_records(original), ft.config_records(changed)
+        self.assertEqual([t for t, _ in before], [t for t, _ in after])
+        self.assertEqual(dict(after)[ft.CONFIG_ISSUER_ROOT], b"\x99" * 40)
+        self.assertEqual({t: v for t, v in before if t != ft.CONFIG_ISSUER_ROOT},
+                         {t: v for t, v in after if t != ft.CONFIG_ISSUER_ROOT})
+        # Its digest is made again, as the join checks it.
+        n = int.from_bytes(changed[12:16], "big")
+        self.assertEqual(changed[16 + n:48 + n], hashlib.sha256(changed[:16 + n]).digest())
+        self.assertFalse(any(changed[48 + n:]))
+        # The pins as join_test reads them: only the issuer's moved.
+        self.assertEqual(ft.jt.pins(changed)["issuer"], b"\x99" * 40)
+        self.assertEqual(ft.jt.pins(changed)["cluster"], ft.jt.pins(original)["cluster"])
+        with self.assertRaises(ValueError):
+            ft.retagged(original, 12, b"x")
+
+    def test_the_issuers_lines_are_found_by_peer(self):
+        log = "10.77.0.31: Join(Refused(Reused))\n10.77.0.310: Join(Issued)\n10.77.0.21: Join(Issued)\n"
+        self.assertEqual(ft.peer_lines(log, "10.77.0.31"), ["Join(Refused(Reused))"])
+
+    def refused(self, code=78):
+        return console(rec(service="join", state="exited", code=75), rec(service="join", state="exited", code=code))
+
+    def test_a_refused_token_fails_for_good_twice_with_one_refusal(self):
+        log = "10.77.0.31: Join(Refused(Reused))\n"
+        runs = [self.refused(), self.refused()]
+        self.assertEqual(ft.refusal_join_errors("reused", "10.77.0.31", runs, log), [])
+        # The second boot asked again, or a second refusal is in the output.
+        again = log + "10.77.0.31: Join(Refused(Reused))\n"
+        self.assertTrue(ft.refusal_join_errors("reused", "10.77.0.31", runs, again))
+        self.assertTrue(ft.refusal_join_errors("reused", "10.77.0.31", runs[:1], log))
+        self.assertTrue(ft.refusal_join_errors("reused", "10.77.0.31", [runs[0], self.refused(75)], log))
+        # Refused for another reason than the case's.
+        other = "10.77.0.31: Join(Refused(Expired))\n"
+        self.assertTrue(ft.refusal_join_errors("reused", "10.77.0.31", runs, other))
+        joined = console(rec(service="join", state="exited", code=0))
+        self.assertEqual(ft.refusal_join_errors("unknown", "10.77.0.33", [joined], ""),
+                         ["unknown: the join exited 0"])
+
+    def test_under_another_root_the_join_only_retries_and_sends_nothing(self):
+        retrying = console(rec(service="join", state="exited", code=75), rec(service="join", state="running"))
+        dropped = "10.77.0.34: Dropped(UnexpectedEof)\n"
+        self.assertEqual(ft.refusal_join_errors("wrong-ca", "10.77.0.34", [retrying], dropped), [])
+        heard = dropped + "10.77.0.34: Join(Refused(Reused))\n"
+        self.assertTrue(ft.refusal_join_errors("wrong-ca", "10.77.0.34", [retrying], heard))
+        self.assertTrue(ft.refusal_join_errors("wrong-ca", "10.77.0.34", [self.refused()], dropped))
+        self.assertTrue(ft.refusal_join_errors("wrong-ca", "10.77.0.34", [], dropped))

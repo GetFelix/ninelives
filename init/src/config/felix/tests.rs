@@ -72,6 +72,40 @@ fn a_never_set_setting_is_refused_at_any_value_in_either_list() {
     );
 }
 
+/// S20: the bootstrap listener takes its token on loopback only, wherever
+/// in the config it is set.
+#[test]
+fn the_bootstrap_listener_is_on_loopback_only() {
+    let bind = |at: &str| {
+        cp(
+            "FELIX_CONTROLPLANE_METRICS_BIND",
+            &format!("FELIX_BOOTSTRAP_BIND_ADDR = \"{at}\", FELIX_CONTROLPLANE_METRICS_BIND"),
+        )
+    };
+    if let Err(Problems(found)) = load(bind("127.0.0.1:9095").as_bytes()) {
+        panic!("{found:#?}");
+    }
+    for at in [
+        "0.0.0.0:9095",
+        "10.0.0.5:9095",
+        "127.0.0.1:0",
+        "localhost:9095",
+    ] {
+        refused(
+            &bind(at),
+            &format!("`FELIX_BOOTSTRAP_BIND_ADDR` must be a loopback address and port, not `{at}`"),
+        );
+    }
+    refused(
+        &VALID.replacen(
+            "\"FELIX_BROKERS\", ",
+            "\"FELIX_BROKERS\", \"FELIX_BOOTSTRAP_BIND_ADDR\", ",
+            1,
+        ),
+        "`FELIX_BOOTSTRAP_BIND_ADDR` is an S10 setting and comes from the image",
+    );
+}
+
 #[test]
 fn an_s10_setting_never_comes_from_the_join() {
     for name in [

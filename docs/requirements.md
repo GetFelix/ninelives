@@ -84,7 +84,11 @@ questions this page left open: authenticated time (S15), encryption at rest
   `FELIX_RAFT_INSECURE_PEERS`, `FELIX_CONTROLPLANE_DELEGATE_UNBOUND_TOKENS`
   and `FELIX_CONTROLPLANE_LEGACY_UNSCOPED_GROUPS`, which links identity-provider
   groups under bare names and would let any registered issuer claim another's
-  grants ([join design](components/join.md#felix-tokens-after-the-join)).
+  grants ([join design](components/join.md#felix-tokens-after-the-join));
+  `FELIX_RAFT_PEER_TOKEN`, a secret every control plane would share (S19); and
+  `FELIX_BOOTSTRAP_DEV_TOKENS`, which mints a token for whoever holds the
+  bootstrap token (S20). `init check` refuses each at any value, and a
+  `FELIX_BOOTSTRAP_BIND_ADDR` that isn't a loopback address and port.
 
 ## Networking
 

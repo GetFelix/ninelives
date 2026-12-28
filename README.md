@@ -74,7 +74,8 @@ history and lists each decision it would change.
   replayed without asking the model again, or refused by admission. The design
   is [inference as an effect](docs/inference-as-effect.md).
 
-> **Status:** early build, with no release yet. Images build and boot in qemu in
+> **Status:** early build. The first preview starts a cluster in VMs on your own
+> computer: [quick start](https://ninelives.getfelix.dev/quick-start/). Images build and boot in qemu in
 > CI (x86_64 and aarch64), with our init as PID 1. In CI, machines that boot them
 > join, form a cluster and start Felix and felixd, and `fx` makes a network, a
 > volume and a VM on that cluster. The test image runs Felix and felixd on three

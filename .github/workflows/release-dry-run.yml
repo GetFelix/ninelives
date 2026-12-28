@@ -13,6 +13,8 @@ on:
       - .github/workflows/release*.yml
       - .github/workflows/nightly.yml
       - .github/workflows/mission-control-packages.yml
+      - .github/workflows/dev-kit.yml
+      - scripts/dev_kit.sh
       - scripts/release.py
       - scripts/third_party_licenses.py
       - docs/releases/**

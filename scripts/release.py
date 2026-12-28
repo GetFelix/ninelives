@@ -96,6 +96,13 @@ PART = "release-part-"
 # and admission. A unit test holds this list to that file.
 PROGRAMS = ("admission", "images", "ipam", "tunnel", "vm-backup", "vm-ha", "vm-placement", "volume-copies")
 FX = ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin")
+# The development kit (scripts/dev_kit.sh), by the kind of computer: which
+# images it holds, and what a program on that computer begins with. Its names
+# carry no version, so tools/cluster.sh finds them at any tag.
+KITS = {"macos-aarch64": ("aarch64", b"\xcf\xfa\xed\xfe"), "linux-x86_64": ("x86_64", b"\x7fELF")}
+# What the start command can't do without. A kit may hold more programs.
+KIT_FILES = ("COMMIT", "SHA256SUMS", "images/ninelives.raw", "images/issuer.raw", "bin/fx", "bin/felixd", "bin/felixctl",
+             "bin/nl-test-ceremony", "wasm/admission.wasm", "licenses/felix-LICENSE", "licenses/felixd-LICENSE", "licenses/ninelives-LICENSE")
 # What of an image's records goes in the records archive. The disk image holds
 # the root, its hash tree and the kernel image, so those aren't shipped apart.
 RECORDS = ("inventory.json", "files.json", "origins.json", "roothash")
@@ -122,6 +129,8 @@ def files(version: str) -> dict[str, str]:
     for target in FX:
         out[f"fx-{version}-{target}.tar.gz"] = f"The command line client, {target}"
     out[f"ninelives-{version}-programs.tar.gz"] = "The programs that `fx cluster init --programs` starts a cluster with"
+    out["ninelives-dev-kit-macos-aarch64.tar.gz"] = "What `tools/cluster.sh` starts a cluster in VMs with, on a Mac with Apple silicon: images, tools and the app"
+    out["ninelives-dev-kit-linux-x86_64.tar.gz"] = "The same for Linux, x86_64, without the app"
     out[f"mission-control-{version}-macos-aarch64.dmg"] = "The desktop app for Macs with Apple silicon"
     out[f"mission-control-{version}-amd64.deb"] = "The desktop app for Ubuntu 24.04, Debian 13 and later, x86_64"
     out[f"ninelives-{version}-records.tar.xz"] = "Every package, component and file of each image"
@@ -342,8 +351,8 @@ def same_as_sums(folder: pathlib.Path, sums: str, path: pathlib.Path) -> pathlib
 
 def assemble(version: str, commit: str, kind: str, run: int, parts: pathlib.Path, out: pathlib.Path) -> None:
     """PARTS holds a folder for each artifact: PART-images (above),
-    PART-fx-<target> and PART-licenses, the CI run's tools and source archive,
-    and mission control's two packages."""
+    PART-fx-<target> and PART-licenses, the two kits as dev-kit.yml made them,
+    the CI run's tools and source archive, and mission control's two packages."""
     out.mkdir(parents=True)
     prefix = commit_of(version)
     if not COMMIT.fullmatch(commit) or (prefix and not commit.startswith(prefix)):
@@ -368,6 +377,9 @@ def assemble(version: str, commit: str, kind: str, run: int, parts: pathlib.Path
         for name in got:
             add(tar, f"{top}/{name}", parts / TOOLS / "programs" / name, epoch)
         add(tar, f"{top}/LICENSE", license_text, epoch)
+    for kit in KITS:
+        name = f"ninelives-dev-kit-{kit}"
+        one(parts / name, f"{name}.tar.gz").rename(out / f"{name}.tar.gz")
     for folder, sums, pattern, name in (
             ("mission-control-dmg", "SHA256SUMS-dmg", "*.dmg", f"mission-control-{version}-macos-aarch64.dmg"),
             ("mission-control-deb", "SHA256SUMS-deb", "*.deb", f"mission-control-{version}-amd64.deb")):
@@ -466,6 +478,8 @@ def check_deep(folder: pathlib.Path, version: str, about: dict) -> None:
     # A component, not a plain module: felixd runs no other.
     if {n for n, head in got.items() if head == b"\0asm\x0d\0\x01\0"} != {f"{top}/{p}.wasm" for p in PROGRAMS}:
         fail(f"{top}.tar.gz doesn't hold every program as a component")
+    for kit in KITS:
+        check_kit(folder / f"ninelives-dev-kit-{kit}.tar.gz", kit, about)
     records = {m.name for m, _ in members(folder / f"ninelives-{version}-records.tar.xz")}
     for i in IMAGES:
         for part in RECORDS:
@@ -484,6 +498,45 @@ def check_deep(folder: pathlib.Path, version: str, about: dict) -> None:
         head = f.read(8)
     if head != b"!<arch>\n":
         fail("the Debian package is no Debian package")
+
+
+def check_kit(path: pathlib.Path, kit: str, about: dict) -> None:
+    """The kit is whole by its own SHA256SUMS, of this commit, and its images
+    are the release's."""
+    arch, magic = KITS[kit]
+    digests, small, folders = {}, {}, set()
+    with tarfile.open(path) as tar:
+        for m in tar:
+            name = m.name.removeprefix("./")
+            if name.startswith("/") or ".." in pathlib.PurePosixPath(name).parts or not (m.isreg() or m.isdir()):
+                fail(f"{path.name} holds {m.name!r}, which is no file or folder of its own")
+            folders.add(name.split("/")[0])
+            if not m.isreg():
+                continue
+            digest, head, f = hashlib.sha256(), b"", tar.extractfile(m)
+            while chunk := f.read(1 << 22):
+                head = head or chunk
+                digest.update(chunk)
+            digests[name] = digest.hexdigest()
+            if name in ("COMMIT", SUMS):
+                small[name] = head.decode()
+            if name.startswith("bin/") and (head[:4] != magic or not m.mode & 0o100):
+                fail(f"{name} in {path.name} is no program for {kit}")
+    if missing := [f for f in KIT_FILES if f not in digests]:
+        fail(f"{path.name} lacks {', '.join(missing)}")
+    if small["COMMIT"].strip() != about["commit"]:
+        fail(f"{path.name} is of commit {small['COMMIT'].strip()}")
+    # The app is a bundle with a signature of its own, and in no list.
+    listed = parse_sums(small[SUMS])
+    if listed != {n: d for n, d in digests.items() if n != SUMS and ".app/" not in n}:
+        fail(f"{path.name} isn't what its SHA256SUMS lists")
+    raws = {(i["variant"], i["arch"]): i["raw"]["sha256"] for i in about["images"]}
+    if (digests["images/ninelives.raw"], digests["images/issuer.raw"]) != (raws["production", arch], raws["issuer", arch]):
+        fail(f"{path.name} holds other images than the release")
+    if not any(n.startswith("wasm/library/") for n in digests):
+        fail(f"{path.name} holds no program of the library")
+    if any(f.endswith(".app") for f in folders) != kit.startswith("macos"):
+        fail(f"{path.name}: mission control goes with the Mac's kit, and only that one")
 
 
 # --- notes --------------------------------------------------------------------

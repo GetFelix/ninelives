@@ -49,7 +49,9 @@ def our_programs(source: pathlib.Path) -> dict[str, tuple[str, ...]]:
     spec.loader.exec_module(common)
     # fx carries the workload library's own programs (library/modules).
     library = {str(f.parent.relative_to(source)): WASM for f in sorted(source.glob("library/programs/*/Cargo.toml"))}
-    return {**OURS, **library, **{crate: TARGETS[:2] for crate in common.PROGRAMS.values()}}
+    # An example that a kit holds, where the commit has it.
+    examples = {d: TARGETS for d in ("examples/order-shop",) if (source / d / "Cargo.lock").is_file()}
+    return {**OURS, **library, **examples, **{crate: TARGETS[:2] for crate in common.PROGRAMS.values()}}
 
 
 def metadata(folder: pathlib.Path, targets: tuple[str, ...]) -> dict:
@@ -171,6 +173,9 @@ def main(argv=None) -> int:
                 programs[folder.name] = (folder, TARGETS[:2])
             if len(programs) != ours + 2:
                 raise SystemExit("third_party_licenses: the source archive doesn't hold Felix and felixd")
+            # felixd's workload modules, which the library's entries name, are a workspace of their own.
+            for folder in sorted(pathlib.Path(tmp).glob("felixd-*/workloads")):
+                programs[f"{folder.parent.name}/workloads"] = (folder, WASM)
         args.out.write_text(collect(source, programs), encoding="utf-8")
     return 0
 

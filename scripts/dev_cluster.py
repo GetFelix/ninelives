@@ -1056,6 +1056,9 @@ class Cluster:
         try:
             self.fx("cat", f"/proc/{program}")
         except Stop as e:
+            # One that never started says why.
+            if "knows no stream" not in str(e):
+                raise
             raise Stop(f"no program {program} is on the cluster: start one from mission control's library first") from e
         say(f"Sending this computer's load to {program}, once a second. Ctrl-C stops it.")
         started = renewed = time.monotonic()

@@ -76,6 +76,7 @@ async fn workload<L: Log + Caches>(
         None => return Ok(Some("it hasn't been made yet".to_owned())),
         Some(Err(Unread::Read(why))) => return Err(why),
         Some(Err(Unread::Records(why))) => return Ok(Some(why)),
+        Some(Err(Unread::Short(held))) => return Ok(Some(held.short.to_string())),
         Some(Ok(found)) => found,
     };
     if found.state != State::Running {

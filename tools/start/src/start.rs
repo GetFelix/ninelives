@@ -15,6 +15,7 @@ use felixd_core::module::KEYED_READS;
 use felixd_core::names;
 use felixd_core::spec::WorkloadSpec;
 use ninelives_reader::cluster::Caches;
+use ninelives_reader::copies::USUAL;
 use ninelives_reader::walk::Log;
 use nl_library::entry::Source;
 use nl_library::start::{Given, Stream, body, id};
@@ -36,14 +37,17 @@ pub struct Start<'a> {
     /// The settings and streams of the entry's program. `module_bytes` is not
     /// read: the cluster or the module says that.
     pub given: &'a Given,
-    /// How many machines keep each of its streams.
-    pub copies: u32,
+    /// How many machines keep each of its streams. As many as the cluster has
+    /// room for, up to three, when `None`.
+    pub copies: Option<u32>,
 }
 
 impl Start<'_> {
     /// Everything wrong with what was filled in, by its place in the entry.
     pub fn problems(&self) -> Vec<Problem> {
-        self.request(1, false).err().unwrap_or_default()
+        self.request(1, false, self.shown_copies())
+            .err()
+            .unwrap_or_default()
     }
 
     /// What keeps the entry from starting on any cluster, such as a module
@@ -55,7 +59,8 @@ impl Start<'_> {
     /// The spec it asks for, for a caller that can run the module on its
     /// settings and limits before asking.
     pub fn spec(&self) -> Result<WorkloadSpec, Vec<Problem>> {
-        let spec = self.request(1, false)?.get("spec").cloned();
+        let request = self.request(1, false, self.shown_copies())?;
+        let spec = request.get("spec").cloned();
         serde_json::from_value(spec.unwrap_or_default()).map_err(|why| {
             let at = "program".to_owned();
             let what = format!("makes a spec felixd does not read: {why}");
@@ -63,10 +68,15 @@ impl Start<'_> {
         })
     }
 
+    /// The copies where it is not known yet what the cluster has room for.
+    fn shown_copies(&self) -> u32 {
+        self.copies.unwrap_or(USUAL)
+    }
+
     /// The request, for a module of `module_bytes` bytes, whose chunks are
-    /// under keyed addresses when `keyed`: what felixd's admission reads on
-    /// `sys.intake`.
-    fn request(&self, module_bytes: u64, keyed: bool) -> Result<Value, Vec<Problem>> {
+    /// under keyed addresses when `keyed`, and `copies` of its streams: what
+    /// felixd's admission reads on `sys.intake`.
+    fn request(&self, module_bytes: u64, keyed: bool, copies: u32) -> Result<Value, Vec<Problem>> {
         // With several programs what was filled in has no one place, and
         // `never` refuses the entry.
         let given = self.entry.programs.first().map(|program| {
@@ -77,7 +87,7 @@ impl Start<'_> {
             (program.name.clone(), given)
         });
         let given = given.into_iter().collect();
-        let mut body = body(self.entry, self.manifest, self.app, &given, self.copies)?;
+        let mut body = body(self.entry, self.manifest, self.app, &given, copies)?;
         let workload = body.pointer_mut("/items/0/workload").map(Value::take);
         let mut workload = workload.unwrap_or_default();
         // A machine below this level would take the workload and fail on its
@@ -111,6 +121,8 @@ pub struct Started {
     pub reads: Vec<Read>,
     /// The stream it writes.
     pub output: String,
+    /// How many machines keep each of its streams.
+    pub copies: u32,
     /// The request's offset on `sys.intake`.
     pub request: u64,
     pub settled: Settled,
@@ -183,7 +195,7 @@ pub async fn start_checked<L: Log + Caches, I: Intake>(
         return Err(unasked(anyhow!("the entry's module was not found")));
     };
     let request = start
-        .request(bytes, found.keyed)
+        .request(bytes, found.keyed, found.copies)
         .map_err(NotStarted::Form)?;
     let sent = request.get("spec").cloned().unwrap_or_default();
     let id = id(start.app, &program.name);
@@ -207,6 +219,7 @@ pub async fn start_checked<L: Log + Caches, I: Intake>(
         module_bytes: bytes,
         reads: reads.collect(),
         output: names::output_stream(&id),
+        copies: found.copies,
         request: offset,
         settled,
         unchecked: found.unchecked,

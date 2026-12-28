@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use felixd_core::admission::{self, Outcome, Owners, Policy};
 use felixd_core::lease::Lease;
 use felixd_core::output::{self, Addressed, OutputHeader};
+use ninelives_reader::copies::{Machines, Short};
 use ninelives_reader::path::StreamRef;
 use ninelives_reader::testing::{MemLog, run};
 use ninelives_reader::walk::{Page, ReadError};
@@ -120,7 +121,10 @@ impl Cluster {
     /// One that can start the alert: two machines, the first with admission,
     /// and the module.
     pub(crate) fn new(admission: Admission) -> Cluster {
-        let mut log = MemLog::default();
+        let mut log = MemLog {
+            machines: Some(Machines { up: 3, named: 3 }),
+            ..MemLog::default()
+        };
         let runs =
             br#"{"module":"a","input":"sys.intake","output":"wl.admission.out","state":"running"}"#;
         log.cache.insert(names::ADMISSION.to_owned(), runs.to_vec());
@@ -294,6 +298,10 @@ impl Caches for Cluster {
     async fn version(&self, _: &str, _: &str) -> Result<Option<u64>, ReadError> {
         panic!("a start asks for no version")
     }
+
+    async fn storage_machines(&self) -> Result<Option<Machines>, ReadError> {
+        self.log.borrow().storage_machines().await
+    }
 }
 
 impl Intake for Cluster {
@@ -349,7 +357,7 @@ pub(crate) fn asked<'a>(entry: &'a Entry, given: &'a Given) -> Start<'a> {
         manifest: MANIFEST,
         app: "boiler",
         given,
-        copies: 3,
+        copies: None,
     }
 }
 
@@ -382,6 +390,7 @@ fn an_entry_starts_as_one_workload() {
                 new: true,
             }],
             output: "wl.boiler-alert.out".to_owned(),
+            copies: 3,
             request: 2,
             settled: Settled::Accepted {
                 decision: 2,
@@ -519,6 +528,63 @@ fn i13_nothing_is_written_when_the_cluster_is_not_ready() {
         let found = run(ready(&cluster, &asked(&entry, &named), None)).unwrap();
         assert_eq!(found.reasons, reasons);
     }
+}
+
+#[test]
+fn a_start_asks_for_the_copies_the_cluster_has_machines_for() {
+    let copies = |cluster: &Cluster| {
+        let sent = cluster.intake.borrow().last().cloned().unwrap();
+        serde_json::from_slice::<Value>(&sent).unwrap()["replication_factor"].clone()
+    };
+    for (up, named, asked) in [(1, 1, 1), (2, 1, 2), (5, 1, 3)] {
+        let cluster = Cluster::new(Admission::Decides);
+        cluster.log.borrow_mut().machines = Some(Machines { up, named });
+        assert_eq!(begin(&cluster).unwrap().copies, asked);
+        assert_eq!(copies(&cluster), json!(asked));
+    }
+    // One that doesn't say how many it has is asked for the usual three.
+    let cluster = Cluster::new(Admission::Decides);
+    cluster.log.borrow_mut().machines = None;
+    let started = begin(&cluster).unwrap();
+    assert!(started.unchecked[0].contains("for 3 copies"), "{started:?}");
+    assert_eq!(copies(&cluster), json!(3));
+}
+
+#[test]
+fn i13_more_copies_than_machines_are_refused_before_a_write() {
+    let cluster = Cluster::new(Admission::Decides);
+    let before = cluster.intake.borrow().len();
+    let refused = |cluster: &Cluster, copies| {
+        let (entry, given) = (alert(), given(Stream::New));
+        let start = Start {
+            copies,
+            ..asked(&entry, &given)
+        };
+        let answer = run(start_checked(
+            cluster,
+            cluster,
+            &start,
+            None,
+            Duration::from_secs(5),
+            |_| Ok(()),
+        ));
+        match answer {
+            Err(NotStarted::NotReady(reasons)) => reasons,
+            other => panic!("{other:?}"),
+        }
+    };
+    cluster.log.borrow_mut().machines = Some(Machines { up: 1, named: 1 });
+    let reasons = refused(&cluster, Some(3));
+    let short = Short { copies: 3, up: 1 };
+    assert_eq!(reasons, [Reason::TooManyCopies(short)]);
+    let said = reasons[0].to_string();
+    assert!(said.contains("Ask for 1, or"), "{said}");
+    // One of three is down. A program made now with two would keep two for
+    // good, so it isn't made with fewer unasked.
+    cluster.log.borrow_mut().machines = Some(Machines { up: 2, named: 3 });
+    let short = Short { copies: 3, up: 2 };
+    assert_eq!(refused(&cluster, None), [Reason::TooManyCopies(short)]);
+    assert_eq!(cluster.intake.borrow().len(), before);
 }
 
 #[test]

@@ -15,6 +15,8 @@ use felixd_core::lease::Lease;
 use felixd_core::output::{self, Addressed, OutputHeader};
 use felixd_core::spec::SpecRecord;
 
+use ninelives_reader::copies::Machines;
+
 use super::*;
 use crate::writes::{Published, WriteError};
 use ninelives_reader::testing::{MemLog, run as on_paused_clock};
@@ -91,7 +93,10 @@ struct Cluster {
 
 impl Cluster {
     fn new(admission: Admission) -> Cluster {
-        let mut log = MemLog::default();
+        let mut log = MemLog {
+            machines: Some(Machines { up: 3, named: 3 }),
+            ..MemLog::default()
+        };
         // Admission runs, and has decided requests before.
         log.cache.insert(
             names::ADMISSION.to_owned(),
@@ -211,6 +216,10 @@ impl Caches for Cluster {
     async fn version(&self, _: &str, _: &str) -> Result<Option<u64>, ReadError> {
         panic!("fx run asks for no version")
     }
+
+    async fn storage_machines(&self) -> Result<Option<Machines>, ReadError> {
+        self.log.borrow().storage_machines().await
+    }
 }
 
 /// A node that reads record level `reads`, with room for more.
@@ -278,7 +287,7 @@ fn ask(inputs: &[&str]) -> Ask {
         reads: 0,
         snapshot_every: spec::DEFAULT_SNAPSHOT_EVERY,
         limits: Limits::default(),
-        copies: REPLICATION_FACTOR,
+        copies: None,
         expects: Labels::new(),
         wait: Duration::from_secs(60),
     }
@@ -857,7 +866,7 @@ fn the_shown_request_is_the_one_published_with_what_was_chosen() {
     let mut asked = ask(&["orders"]);
     asked.snapshot_every = 5;
     asked.limits.fuel_per_call = 7;
-    asked.copies = 2;
+    asked.copies = Some(2);
     let module = counter();
     let shown: Value = serde_json::from_str(&shown(&asked, &module)).unwrap();
     submit(&cluster, &asked, &module).unwrap();
@@ -867,6 +876,63 @@ fn the_shown_request_is_the_one_published_with_what_was_chosen() {
     assert_eq!(request.spec.snapshot_every, 5);
     assert_eq!(request.spec.limits.fuel_per_call, 7);
     assert_eq!(request.replication_factor, 2);
+}
+
+#[test]
+fn a_new_program_gets_the_copies_there_are_machines_for_and_one_there_keeps_its_own() {
+    let cluster = Cluster::new(Admission::Decides);
+    let machines = |up, named| cluster.log.borrow_mut().machines = Some(Machines { up, named });
+    let sent = |cluster: &Cluster| {
+        let last = cluster.intake.borrow().last().unwrap().clone();
+        Request::decode(&last).unwrap().replication_factor
+    };
+    let unasked = |cluster: &Cluster, asked: &Ask| match submit(cluster, asked, &counter()) {
+        Err(Stopped::Unasked(why)) => format!("{why:#}"),
+        other => panic!("{other:?}"),
+    };
+    let module = counter();
+    let mut asked = ask(&["orders"]);
+    machines(1, 1);
+    submit(&cluster, &asked, &module).unwrap();
+    assert_eq!(sent(&cluster), 1);
+
+    asked.copies = Some(3);
+    let why = unasked(&cluster, &asked);
+    assert!(why.contains("1 storage machine can take one now"), "{why}");
+    let found = on_paused_clock(look(&cluster, &asked, &module, &FX)).unwrap();
+    assert_eq!((found.copies, found.reasons.len()), (3, 1), "{found:?}");
+
+    // It was made with three, and is asked for again.
+    machines(3, 3);
+    asked.copies = None;
+    submit(&cluster, &asked, &module).unwrap();
+    let made = {
+        let log = cluster.log.borrow();
+        let last = log.streams[names::SPECS].last().unwrap();
+        let mut spec = SpecRecord::decode(&last.payload).unwrap().spec;
+        spec.record = Some(last.offset);
+        spec
+    };
+    {
+        let mut log = cluster.log.borrow_mut();
+        log.cache.insert(asked.id.clone(), made.encode());
+        log.streams.insert(made.output.clone(), Vec::new());
+    }
+    // A machine that is down now is no reason against one that has run.
+    machines(2, 2);
+    submit(&cluster, &asked, &module).unwrap();
+    assert_eq!(sent(&cluster), 3);
+    asked.copies = Some(1);
+    let why = unasked(&cluster, &asked);
+    assert!(why.contains("there with 3 of each stream"), "{why}");
+    // Unless Felix never opened its streams.
+    asked.copies = None;
+    cluster.log.borrow_mut().closed.push(made.output.clone());
+    let why = unasked(&cluster, &asked);
+    assert!(
+        why.contains("there and never started: it asks for 3 copies"),
+        "{why}"
+    );
 }
 
 #[test]

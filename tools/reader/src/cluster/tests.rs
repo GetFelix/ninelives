@@ -2,7 +2,7 @@ use felixd_core::class::ErrorClass;
 use felixd_core::merge::Entry;
 
 use super::*;
-use crate::testing::{MemLog, claim, module, output, run};
+use crate::testing::{MemLog, claim, held_closed, module, output, run};
 
 fn spec(id: &str, inputs: &[&str]) -> Vec<u8> {
     let input = match inputs {
@@ -266,6 +266,21 @@ fn a_workload_whose_stream_is_not_served_does_not_hold_up_the_rest() {
 }
 
 /// It has a spec, a lease or none, and no stream yet.
+#[test]
+fn one_with_too_many_copies_is_told_from_one_not_served_for_now() {
+    let found = row(&held_closed("load", 3, 1), "load").found;
+    let Err(Unread::Short(held)) = found else {
+        panic!("{found:?}");
+    };
+    assert_eq!((held.short.copies, held.short.up), (3, 1));
+    assert_eq!(held.spec.output, "wl.load.out");
+    let found = row(&held_closed("load", 3, 3), "load").found;
+    assert!(
+        matches!(found, Err(Unread::Read(ReadError::NotReady(_)))),
+        "{found:?}"
+    );
+}
+
 #[test]
 fn a_workload_just_started_is_starting_and_not_unread() {
     let mut log = cluster();

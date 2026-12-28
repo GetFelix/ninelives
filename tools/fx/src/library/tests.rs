@@ -139,7 +139,7 @@ fn list_and_show_need_no_connection() {
 fn a_start_reads_its_flags() {
     let ask = starting(&[]);
     assert_eq!((ask.id.as_str(), ask.app.as_str()), (ALERT, "boiler"));
-    assert_eq!((ask.copies, ask.wait), (3, Duration::from_secs(60)));
+    assert_eq!((ask.copies, ask.wait), (None, Duration::from_secs(60)));
     assert!(ask.set.is_empty() && ask.streams.is_empty() && !ask.json);
     let ask = starting(&[
         "--set",
@@ -162,7 +162,7 @@ fn a_start_reads_its_flags() {
     assert_eq!(ask.set["for"], "3m");
     assert_eq!(ask.set["value"], "/a=b");
     assert_eq!(ask.streams["in"], "orders");
-    assert_eq!((ask.copies, ask.wait), (1, Duration::from_secs(5)));
+    assert_eq!((ask.copies, ask.wait), (Some(1), Duration::from_secs(5)));
     assert_eq!(ask.entry.as_deref(), Some("a.toml"));
     assert_eq!(ask.module.as_deref(), Some("a.wasm"));
     assert!(ask.json);
@@ -471,6 +471,7 @@ fn started(settled: Settled) -> Started {
             read("limits", "limits", false),
         ],
         output: "wl.boiler-alert.out".to_owned(),
+        copies: 1,
         request: 7,
         settled,
         unchecked: vec!["the machines\u{1b}[2J".to_owned()],
@@ -492,6 +493,7 @@ fn an_accepted_start_says_where_to_send_records() {
          operator has to grant whoever sends them publish on it\n",
         "reads limits from limits\n",
         "writes wl.boiler-alert.out\n",
+        "copies 1 of each stream\n",
         "not checked: the machines\\x1b[2J\n",
     ] {
         assert!(text.contains(says), "{says:?} in {text}");

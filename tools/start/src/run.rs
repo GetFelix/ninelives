@@ -12,6 +12,7 @@ use felixd_core::labels::Labels;
 use felixd_core::spec::{self, WorkloadSpec, WorkloadState};
 use felixd_core::{module, names};
 use ninelives_reader::cluster::Caches;
+use ninelives_reader::copies;
 use ninelives_reader::error::said;
 use ninelives_reader::expect;
 use ninelives_reader::path::{self, Space, StreamRef};
@@ -20,6 +21,7 @@ use serde_json::Value;
 
 pub use crate::ask::Upload;
 use crate::ask::{Accepted, Module, Settled, ask_noting};
+use crate::ready::{Copies, Reason};
 use crate::writes::Intake;
 
 pub use felixd_core::guest_settings::GuestSettings;
@@ -30,9 +32,9 @@ pub use felixd_core::spec::Limits;
 /// against Cargo.lock.
 pub const LINKED: &str = "0.2.0-preview.6";
 
-/// Replicas of the workload's output and snapshot streams, as `felixd run`
-/// asks by default.
-pub const REPLICATION_FACTOR: u32 = 3;
+/// Replicas of the workload's output and snapshot streams where the cluster
+/// has machines for them, as `felixd run` asks by default.
+pub const REPLICATION_FACTOR: u32 = copies::USUAL;
 
 /// The largest module felixd runs.
 pub const MOST_BYTES: u64 = module::MAX_MODULE_BYTES;
@@ -107,8 +109,9 @@ pub struct Ask {
     /// The inputs from one snapshot to the next.
     pub snapshot_every: u64,
     pub limits: Limits,
-    /// Replicas of its output and snapshot streams.
-    pub copies: u32,
+    /// Replicas of its output and snapshot streams. When `None`, those it has,
+    /// and for a new one as many as the cluster has room for, up to three.
+    pub copies: Option<u32>,
     /// What is expected of its inputs ([`ninelives_reader::expect`]). [`run`]
     /// takes it from the workload that is there, as [`look`] gives it.
     pub expects: Labels,
@@ -133,7 +136,7 @@ impl Ask {
             reads,
             snapshot_every: spec::DEFAULT_SNAPSHOT_EVERY,
             limits: Limits::default(),
-            copies: REPLICATION_FACTOR,
+            copies: None,
             expects: Labels::new(),
             wait,
         }
@@ -243,15 +246,16 @@ pub fn spec_of(id: &str, module: &str, inputs: Vec<String>) -> WorkloadSpec {
     spec
 }
 
-fn request(ask: &Ask, module: &Module) -> (WorkloadSpec, Vec<u8>) {
+fn request(ask: &Ask, module: &Module, copies: u32) -> (WorkloadSpec, Vec<u8>) {
     let spec = asked_spec(ask, &module.hash);
-    let request = Request::new(&ask.id, spec.clone(), module.len(), ask.copies).encode();
+    let request = Request::new(&ask.id, spec.clone(), module.len(), copies).encode();
     (spec, request)
 }
 
-/// The request [`run`] would publish, laid out to be read.
+/// The request [`run`] would publish, laid out to be read. Its copies are the
+/// usual ones where `ask` gives none: [`look`] says what they would be.
 pub fn shown(ask: &Ask, module: &Module) -> String {
-    let (_, request) = request(ask, module);
+    let (_, request) = request(ask, module, ask.copies.unwrap_or(REPLICATION_FACTOR));
     serde_json::from_slice::<Value>(&request)
         .and_then(|value| serde_json::to_string_pretty(&value))
         .unwrap_or_else(|_| String::from_utf8_lossy(&request).into_owned())
@@ -267,6 +271,8 @@ pub struct Look {
     /// The cluster has a workload of this id already, so this asks for it
     /// again.
     pub there: bool,
+    /// The copies of its streams this asks for.
+    pub copies: u32,
     /// What is expected of that one's inputs, which the request keeps
     /// ([`Ask::expects`]).
     pub expects: Labels,
@@ -298,7 +304,10 @@ pub async fn look<L: Log + Caches>(
 ) -> Result<Look> {
     let ask = &as_watched(log, ask).await?;
     let spec = asked_spec(ask, &module.hash);
+    let (room, there) = room(log, ask).await?;
     let mut found = Look {
+        copies: room.copies,
+        there,
         expects: ask.expects.clone(),
         ..Look::default()
     };
@@ -308,6 +317,12 @@ pub async fn look<L: Log + Caches>(
     }
     if !admission_runs(log).await? {
         found.reasons.push(NO_ADMISSION.to_owned());
+    }
+    found.unchecked.extend(room.unchecked);
+    if let Some(why) = room.reason {
+        found.reasons.push(why.to_string());
+        // Felix may keep the streams that the rest reads closed.
+        return Ok(found);
     }
     found
         .reasons
@@ -320,15 +335,49 @@ pub async fn look<L: Log + Caches>(
         found
             .reasons
             .extend(nodes.reasons.iter().map(ToString::to_string));
-        found.unchecked = nodes.unchecked;
+        found.unchecked.extend(nodes.unchecked);
     }
-    found.there = log
+    Ok(found)
+}
+
+/// The copies `ask` gets, whether there is room for them, and whether the
+/// workload is there already. One that is keeps the copies its streams were
+/// made with, whatever is asked. If Felix serves them, a machine that is down
+/// now is no reason against it.
+async fn room<L: Log + Caches>(log: &L, ask: &Ask) -> Result<(Copies, bool)> {
+    let entry = log
         .cache_get(names::WORKLOADS, &ask.id)
         .await
         .map_err(said)
-        .with_context(|| format!("read workload {}'s entry in the workloads cache", ask.id))?
-        .is_some();
-    Ok(found)
+        .with_context(|| format!("read workload {}'s entry in the workloads cache", ask.id))?;
+    let there = entry.is_some();
+    let of = |copies, reason| Copies {
+        copies,
+        reason,
+        unchecked: None,
+    };
+    let made = match entry.and_then(|entry| WorkloadSpec::decode(&entry).ok()) {
+        Some(spec) => copies::asked(log, &ask.id, &spec)
+            .await
+            .map_err(said)
+            .with_context(|| format!("read how many copies workload {} was made with", ask.id))?,
+        None => None,
+    };
+    let Some(made) = made else {
+        return Ok((crate::ready::copies(log, ask.copies).await, there));
+    };
+    let output = StreamRef::named(&names::output_stream(&ask.id));
+    if matches!(log.tail(&output).await, Err(ReadError::NotReady(_))) {
+        let room = crate::ready::copies(log, Some(made)).await;
+        let reason = room.reason.map(|reason| match reason {
+            Reason::TooManyCopies(short) => Reason::NeverOpened(short),
+            reason => reason,
+        });
+        return Ok((Copies { reason, ..room }, there));
+    }
+    let reason = ask.copies.filter(|asked| *asked != made);
+    let reason = reason.map(|asked| Reason::OtherCopies { made, asked });
+    Ok((of(made, reason), there))
 }
 
 const NO_ADMISSION: &str = "admission does not run in this namespace (the workloads cache has no \
@@ -354,7 +403,7 @@ pub async fn run<L: Log + Caches, I: Intake>(
     upload: &mut Upload,
 ) -> Result<Submitted, Stopped> {
     let ask = &as_watched(log, ask).await.map_err(Stopped::Unasked)?;
-    let (spec, request) = request(ask, module);
+    let spec = asked_spec(ask, &module.hash);
     if let Err(invalid) = spec::validate_inputs(&ask.id, &spec.inputs) {
         return Err(Stopped::Unasked(anyhow!("{invalid}")));
     }
@@ -365,6 +414,9 @@ pub async fn run<L: Log + Caches, I: Intake>(
         Some(why) => Err(Stopped::Unasked(anyhow!(why))),
         None => Ok(()),
     };
+    // First, as the next reads streams that Felix may keep closed.
+    let (room, _) = room(log, ask).await.map_err(Stopped::Unasked)?;
+    refused(room.reason.map(|why| format!("{why}; nothing was written")))?;
     refused(
         unchanged_otherwise(log, &ask.id, &spec, caller)
             .await
@@ -375,9 +427,11 @@ pub async fn run<L: Log + Caches, I: Intake>(
             .await
             .map_err(Stopped::Unasked)?,
     )?;
-    let unchecked = nodes_read(log, spec.reads)
+    let mut unchecked = nodes_read(log, spec.reads)
         .await
         .map_err(Stopped::Unasked)?;
+    unchecked.extend(room.unchecked);
+    let (_, request) = request(ask, module, room.copies);
     let (request, settled) = ask_noting(
         log,
         intake,

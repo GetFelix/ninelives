@@ -90,14 +90,20 @@ second for a minute.
    --output decision` runs every past order again under another limit, and
    lists the decisions that would change.
 
-To start one yourself:
+To start one yourself, take Threshold alert. It watches one number in the
+records of a stream, whatever the number measures, and says when it goes past a
+limit and when it is back. It knows nothing of load by itself: here you send it
+this computer's.
 
-1. Under Library, open Threshold alert and press Start. Name it `load`, set
-   Copies to `1`, since there is one storage machine, and Alert above to `5`.
-   Press Start again.
-2. Programs lists it as `load-alert`, the name you gave and the entry's own.
-3. In a terminal, `tools/cluster.sh readings` sends it this computer's load once
-   a second, and `tools/cluster.sh fx cat /proc/load-alert` reads what it wrote.
+1. Under Library, open Threshold alert and press Start. Name it `load` and set
+   Alert above to `5`. Leave Copies empty: it takes what the cluster has room
+   for, 1 here, as there is one storage machine. Press Start again.
+2. Programs lists it as `load-alert`, the name you gave and the entry's own. Its
+   stream, `wl.load-alert.in`, was made with it and is empty.
+3. In a terminal, `tools/cluster.sh readings` sends this computer's load there
+   once a second, as records such as `{"value": 12.5}`, and
+   `tools/cluster.sh fx cat /proc/load-alert` reads what it wrote. Until a
+   reading is over 5 percent it writes nothing.
    Mission control doesn't show what goes in:
    `tools/cluster.sh fx cat /stream/wl.load-alert.in` does.
 
@@ -153,8 +159,9 @@ until decision [0036](../decisions/) is built, so there are no workers unless
 which a program has nowhere to go when its machine stops.
 
 There is one storage machine, so one copy of every record: a program's streams
-are made with 1 copy, and stopping `storage-1` stops the cluster until it is
-back. A real cluster has three or more.
+are made with 1 copy, and a start that asks for more is refused, as Felix would
+never open them. Stopping `storage-1` stops the cluster until it is back. A real
+cluster has three or more.
 
 ## The network
 

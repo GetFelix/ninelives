@@ -684,7 +684,7 @@ a module file that cannot be read.
 
 ### `fx run`
 
-`fx run <module> --in <path>... --as /proc/<id> [--set <name>=<value>]... [--wait-secs n]` asks the
+`fx run <module> --in <path>... --as /proc/<id> [--set <name>=<value>]... [--copies n] [--wait-secs n]` asks the
 cluster to run `<module>`, a component file on the user's computer, as
 workload `<id>`, reading the streams the `--in` paths name, and waits for
 admission's decision. It is the submitter half of `felixd run`
@@ -727,8 +727,11 @@ writing anything. The workload's own input stream, `wl.<id>.in`, is made with
 it and need not be there. A stream the user may not read is left to
 admission.
 
-Several inputs are merged through a merge log, as felixd does. The spec is
-felixd's defaults for everything else: snapshot cadence, limits, no effects,
+Several inputs are merged through a merge log, as felixd does. `--copies` is
+how many storage machines keep each of its streams, and left out it is
+[as many as the cluster has, up to three](#copies). A workload that is there
+keeps the number its streams were made with, so `fx run` refuses another. The
+spec is felixd's defaults for everything else: snapshot cadence, limits, no effects,
 no group, no labels. What is beyond the module, its inputs and its settings,
 and upgrades and skips, stay with `felixd run`, an operator tool; a later slice can
 add the ones users need.
@@ -760,8 +763,7 @@ separate writing adapter:
    felixd-core's `module::split` cuts it, chunks first. The keys are the
    content's hashes, so an upload changes nothing a reader trusts: a wrong
    value under a hash is refused on read.
-6. Publish one request (felixd-core's `admission::Request`, replication
-   factor 3) on `sys.intake` with a conditional publish at its tail, as
+6. Publish one request (felixd-core's `admission::Request`) on `sys.intake` with a conditional publish at its tail, as
    felixd does; a refused write carries the new tail and is tried again
    there. A submitter may publish to `sys.intake` but not read it, so its
    tail comes from a conditional publish at an offset no stream reaches,
@@ -783,6 +785,26 @@ skipped by the projector, when the publish's answer was lost (naming the
 intake offset it asked at, in `--json` as `request`), or when admission does
 not run; 2 for a usage, configuration or connection error, a module refused
 before writing, or a write Felix refused.
+
+#### Copies
+
+A stream asked for with three copies needs three storage machines to put them
+on. On fewer, Felix makes the stream and never opens it: each read and write is
+answered "this broker is still opening the shard". Admission does not see that,
+so it accepts a workload that then never starts, and whose streams keep the
+number they were made with. So `fx run`, `fx library start`, `fx app start` and
+Mission control's form look at how many storage machines there are first
+(`ninelives_reader::copies`), from the client's list of brokers and the
+bootstrap addresses:
+
+- left out, `--copies` is the number of storage machines, three at most. One
+  that is down for now counts, since a stream's copies are never added to later;
+- a number larger than what is up now is refused before anything is written,
+  with both numbers and the one to ask for;
+- when the list can't be read, the default is three and the number is printed
+  under `not checked`.
+
+The answer names the number the streams were made with.
 
 ### `fx stop`
 
@@ -914,7 +936,7 @@ the program's name in the entry.
 | `--entry <file>` | Reads the entry from a manifest on this computer. It has to be the one named |
 | `--built-in` | Takes the entry this fx was built with, whatever the cluster has |
 | `--module <file>` | Uploads the module from a file when the cluster does not have it. Its sha256 has to be the one the entry names, and it has to compile |
-| `--copies <n>` | How many machines keep each stream. 3 unless set |
+| `--copies <n>` | How many storage machines keep each stream. Unless set, [as many as the cluster has, up to 3](#copies) |
 | `--wait-secs <n>` | How long to wait for admission. 60 unless set |
 
 **It only starts new things.** It refuses a name the cluster already has a
@@ -1313,7 +1335,8 @@ out. An asked-for stream with no `--in` is a new one, `wl.<app>-<program>.in`. B
 sends anything, fx reads each program's module in `modules` in `system`, where the
 programs run, as `fx library start` does, and checks that admission and a machine read the
 record level the start needs. A module that isn't there is said; `--module` uploads one
-only for `fx library start`. `--copies` is how many machines keep each stream (3).
+only for `fx library start`. `--copies` is how many storage machines
+keep each stream, [by default as many as there are, up to 3](#copies).
 
 **Update** to `<version>` reads the app as admission last set it (its start or update
 decision, from the last 65,536 records), takes that version of the entry from the

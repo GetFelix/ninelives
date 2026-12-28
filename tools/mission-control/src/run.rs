@@ -13,18 +13,16 @@ use dioxus::prelude::*;
 
 use crate::connect;
 use crate::feed::Place;
-use crate::library::form::quoted;
+use crate::library::form::{self, quoted};
 
 /// The largest module felixd runs. A desktop test holds it to felixd's.
 pub(crate) const MOST_BYTES: u64 = 64 << 20;
 
 /// What `fx run` sends for what it has no flag for. A desktop test holds these
 /// to felixd's defaults.
-const COPIES: &str = "3";
 const SNAPSHOT: &str = "1000";
 const FUEL: &str = "50000000";
 const MEMORY: &str = "64";
-const MOST_COPIES: u32 = 99;
 
 /// The fields' places, which are also their ids on the page.
 pub(crate) const FILE: &str = "run-file";
@@ -52,6 +50,7 @@ pub(crate) struct Filled {
     pub(crate) inputs: String,
     /// `name=value` a line.
     pub(crate) settings: String,
+    /// Empty for as many as the cluster has room for.
     pub(crate) copies: String,
     pub(crate) snapshot: String,
     pub(crate) fuel: String,
@@ -66,7 +65,7 @@ impl Default for Filled {
             name: String::new(),
             inputs: String::new(),
             settings: String::new(),
-            copies: COPIES.to_string(),
+            copies: String::new(),
             snapshot: SNAPSHOT.to_string(),
             fuel: FUEL.to_string(),
             memory: MEMORY.to_string(),
@@ -100,9 +99,9 @@ impl Filled {
         lines.filter(|line| !line.is_empty()).collect()
     }
 
-    pub(crate) fn copies(&self) -> Option<u32> {
-        let copies = self.copies.trim().parse().ok()?;
-        (1..=MOST_COPIES).contains(&copies).then_some(copies)
+    /// How many machines keep what it writes, if that was given.
+    pub(crate) fn copies(&self) -> Result<Option<u32>, String> {
+        form::copies(&self.copies)
     }
 
     pub(crate) fn snapshot(&self) -> Option<u64> {
@@ -133,8 +132,7 @@ impl Filled {
         if let Some(line) = self.set_lines().iter().find(|l| !l.contains('=')) {
             found.insert(SETTINGS, format!("holds a line with no =: {line}"));
         }
-        if self.copies().is_none() {
-            let why = format!("is not a whole number from 1 to {MOST_COPIES}");
+        if let Err(why) = self.copies() {
             found.insert(COPIES_AT, why);
         }
         let number = "is not a whole number above 0";
@@ -160,6 +158,9 @@ impl Filled {
         for line in self.set_lines() {
             words.push(format!("--set {}", quoted(line)));
         }
+        if !self.copies.trim().is_empty() {
+            words.push(format!("--copies {}", quoted(self.copies.trim())));
+        }
         words.push(format!("--as {}", quoted(&format!("/proc/{}", self.name))));
         words.join(" \\\n  ")
     }
@@ -168,7 +169,6 @@ impl Filled {
     /// for it.
     pub(crate) fn beyond_fx(&self) -> Option<String> {
         let changed: Vec<&str> = [
-            ("copies", &self.copies, COPIES),
             ("snapshot cadence", &self.snapshot, SNAPSHOT),
             ("fuel", &self.fuel, FUEL),
             ("memory", &self.memory, MEMORY),
@@ -314,6 +314,8 @@ pub(crate) struct Found {
     pub(crate) note: Option<String>,
     /// The request, once there is enough to make one.
     pub(crate) request: Option<String>,
+    /// The copies a program gets here when none are given.
+    pub(crate) room: Option<u32>,
 }
 
 impl Look {
@@ -321,6 +323,14 @@ impl Look {
     pub(crate) fn ready(&self, filled: &Filled) -> bool {
         matches!(self, Look::Found(f)
             if f.about == *filled && f.missing.is_empty() && f.request.is_some())
+    }
+
+    /// The copies a program gets here when none are given, once it is known.
+    pub(crate) fn room(&self) -> Option<u32> {
+        match self {
+            Look::Found(found) => found.room,
+            _ => None,
+        }
     }
 }
 
@@ -606,6 +616,9 @@ mod tests {
             "fx run stats.wasm \\\n  --in /stream/orders \\\n  --in /proc/prices \\\n  \
              --set above=80 \\\n  --set 'note=a b' \\\n  --as /proc/stats"
         );
+        assert_eq!(filled.beyond_fx(), None);
+        filled.copies = "2".to_string();
+        assert!(filled.command().contains("  --copies 2 \\\n  --as"));
         assert_eq!(filled.beyond_fx(), None);
         filled.fuel = "1".to_string();
         assert!(filled.beyond_fx().unwrap().contains("no flag for fuel"));

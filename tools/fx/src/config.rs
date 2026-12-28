@@ -145,6 +145,8 @@ pub(crate) enum Command {
         inputs: Vec<String>,
         /// The module's settings, by name.
         settings: GuestSettings,
+        /// How many machines keep each of its streams, if given.
+        copies: Option<u32>,
         /// How long to wait for admission's decision and its spec record.
         wait: Duration,
         json: bool,
@@ -182,7 +184,7 @@ usage: fx why <path>@<offset> [--json] [settings]
              [--from <offset|time>] [--to <offset|time>] [--output <name>]
              [--calls] [--max-inputs <n>] [--json] [settings]
        fx run <module> --in <path>... --as /proc/<id> [--set <name>=<value>]...
-             [--wait-secs <n>] [--json] [settings]
+             [--copies <n>] [--wait-secs <n>] [--json] [settings]
        fx stop /proc/<id> [--wait-secs <n>] [--json] [settings]
        fx expect /proc/<id> [<time>|nothing] [--input <n>] [--wait-secs <n>]
              [--json] [settings]
@@ -427,7 +429,9 @@ it asks, start checks that admission and at least one machine are new enough,
 that the cluster has the module and that the name is free, and says
 everything that is missing at once. --entry reads the entry from a file, and
 --module uploads the module from one if its sha256 is the entry's. --copies
-is how many machines keep the app's streams (3).
+is how many storage machines keep the app's streams: 3 when it is left out, or
+as many as the cluster has. More than it has is refused, as the app would
+never start.
 
 app starts, updates, stops and describes apps: one library entry's programs
 under one name (docs/components/apps.md). start sends ninelives:app/start@1
@@ -758,6 +762,7 @@ pub(crate) fn parse(
     let mut run_as = None;
     let mut set: BTreeMap<String, String> = BTreeMap::new();
     let mut wait_secs = None;
+    let mut copies = None;
     let mut root = false;
     let mut last = None;
     let mut given: Vec<(&str, String)> = Vec::new();
@@ -797,6 +802,18 @@ pub(crate) fn parse(
                 return Err("--as given twice".to_owned());
             }
             run_as = Some(value.clone());
+        } else if command == "run" && arg == "--copies" {
+            let value = args.next().ok_or("--copies needs a value")?;
+            if copies.is_some() {
+                return Err("--copies given twice".to_owned());
+            }
+            copies = Some(
+                value
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|n| (1..=99).contains(n))
+                    .ok_or("--copies is 1 to 99")?,
+            );
         } else if (command == "bind" || command == "unbind") && arg == "--root" {
             root = true;
         } else if command == "cat" && arg == "--last" {
@@ -954,6 +971,7 @@ pub(crate) fn parse(
             path,
             inputs,
             settings: GuestSettings::try_from(set).map_err(|why| format!("--set: {why}"))?,
+            copies,
             wait: Duration::from_secs(wait_secs.unwrap_or(WAIT_SECS)),
             json,
             conn,

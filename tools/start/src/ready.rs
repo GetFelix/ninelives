@@ -17,6 +17,7 @@ use felixd_core::node::{Needs, NodeInfo};
 use felixd_core::spec::{WorkloadSpec, WorkloadState};
 use felixd_core::{DecodeError, module, names, output};
 use ninelives_reader::cluster::Caches;
+use ninelives_reader::copies::{self, Short};
 use ninelives_reader::error::said;
 use ninelives_reader::path::{StreamRef, valid_stream};
 use ninelives_reader::walk::{self, Log, ReadError};
@@ -82,6 +83,14 @@ pub enum Reason {
     Loop { name: String, through: Vec<String> },
     /// The stream named for `name` is not there.
     NoStream { name: String, stream: String },
+    /// Its streams would have more copies than there are machines, and Felix
+    /// would keep them closed.
+    TooManyCopies(Short),
+    /// The workload is there, and its streams were made with `made` copies.
+    OtherCopies { made: u32, asked: u32 },
+    /// The workload is there and never started, as its streams were made with
+    /// more copies than there are machines.
+    NeverOpened(Short),
 }
 
 impl Reason {
@@ -105,6 +114,9 @@ impl Reason {
             Reason::Used { .. } => "name_used",
             Reason::Loop { .. } => "loop",
             Reason::NoStream { .. } => "no_stream",
+            Reason::TooManyCopies(_) => "too_many_copies",
+            Reason::OtherCopies { .. } => "other_copies",
+            Reason::NeverOpened(_) => "never_opened",
         }
     }
 }
@@ -191,6 +203,24 @@ impl std::fmt::Display for Reason {
             Reason::NoStream { name, stream } => {
                 write!(f, "there is no stream {stream} to read as {name}")
             }
+            Reason::TooManyCopies(short) => {
+                let most = short.up;
+                write!(
+                    f,
+                    "{short}, so it would never start. Ask for {most}, or start it once there are \
+                     more"
+                )
+            }
+            Reason::OtherCopies { made, asked } => write!(
+                f,
+                "it is there with {made} of each stream, and asking for it again with {asked} does \
+                 not change that. Leave the copies out, or run it under another name"
+            ),
+            Reason::NeverOpened(short) => write!(
+                f,
+                "it is there and never started: {short}. Its streams keep the number they were \
+                 made with, so run it under another name"
+            ),
         }
     }
 }
@@ -209,6 +239,43 @@ pub struct Ready {
     /// machine reads from [`module::KEYED_READS`] on, so the start asks for
     /// that level.
     pub keyed: bool,
+    /// How many copies of its streams it asks for: what was given, or what the
+    /// cluster has machines for.
+    pub copies: u32,
+}
+
+/// How many copies a start asks for, and whether the cluster has room for
+/// them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Copies {
+    pub copies: u32,
+    pub reason: Option<Reason>,
+    /// Why it is not known whether there is room.
+    pub unchecked: Option<String>,
+}
+
+/// The copies to ask for when `given` were, or none were given: as many as
+/// the cluster has storage machines, up to [`copies::USUAL`].
+pub async fn copies<L: Caches>(log: &L, given: Option<u32>) -> Copies {
+    let (machines, unchecked) = match log.storage_machines().await {
+        Ok(Some(machines)) => (Some(machines), None),
+        Ok(None) => (
+            None,
+            Some("the brokers do not say how many there are".to_owned()),
+        ),
+        Err(why) => (None, Some(format!("{:#}", said(why)))),
+    };
+    let usual = machines.map_or(copies::USUAL, copies::Machines::usual);
+    let copies = given.unwrap_or(usual);
+    let short = machines.and_then(|machines| Short::of(copies, machines));
+    Copies {
+        copies,
+        reason: short.map(Reason::TooManyCopies),
+        // One copy fits wherever there is a cluster.
+        unchecked: unchecked.filter(|_| copies > 1).map(|why| {
+            format!("whether the cluster has storage machines for {copies} copies: {why}")
+        }),
+    }
 }
 
 /// What keeps `entry` from starting on any cluster.
@@ -282,6 +349,10 @@ pub(crate) async fn look<L: Log + Caches>(
     if !found.reasons.is_empty() {
         return Ok((found, None));
     }
+    let room = copies(log, start.copies).await;
+    found.copies = room.copies;
+    found.reasons.extend(room.reason);
+    found.unchecked.extend(room.unchecked);
     let held = held(log, &program.module, module.is_some(), chunks).await?;
     let mut needs = level(start.entry, start.given);
     if held.keyed {

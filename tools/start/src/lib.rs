@@ -45,7 +45,7 @@ pub use ask::{
     Accepted, Module, Settled, Stopped, Unpublished, ask, decisions_stream, publish_at_tail,
     put_module, wait_for,
 };
-pub use ready::{Ready, Reason, Stored, reads, ready, stored};
+pub use ready::{Copies, Ready, Reason, Stored, copies, reads, ready, stored};
 pub use start::{NotStarted, Read, Start, Started, start, start_checked};
 pub use writes::connect;
 

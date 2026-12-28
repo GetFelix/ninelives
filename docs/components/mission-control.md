@@ -314,8 +314,10 @@ nothing keeps a list in a cluster yet.
 
 **Starting an entry.** Start on an entry's page opens a form
 (`/library/<publisher>/<name>/start`): a name, where its records come from (a
-stream made with it, or one there is), its settings, and how many machines keep
-its streams. What is wrong with a field is said under it. Beside the form the
+stream made with it, or one there is), its settings, and how many storage
+machines keep its streams. Left empty, that is as many as the cluster has, up to
+three, and the page says how many that is
+([fx.md, "Copies"](fx.md#copies)). What is wrong with a field is said under it. Beside the form the
 page says what the cluster still lacks, such as the entry's module, a machine
 that can run it, or a free name, and looks again when the form changes and
 every ten seconds. Under that is the `fx library start` command that sends the
@@ -328,6 +330,17 @@ The checks and the request are `ninelives-start`'s, which `fx library start`
 uses too, so both start the same thing or refuse it for the same reason. Starting
 an entry never uploads its module: when a cluster lacks one, `fx library start
 --module` puts it there.
+
+**Why a program doesn't run.** A program whose streams ask for more copies than
+there are storage machines never starts, and every read of its records is
+refused. The table says so in its state ("can't start: 3 copies, 1 storage
+machine", or "stopped, never started" once it is stopped), and its panel says
+why in a sentence and what to do. A program that waits for a machine, for a
+newer felixd, for a label or an ability no machine has, or for memory, says which, and one that
+failed or was parked shows its reason with the next step beside it. A program
+whose records can't be read just now is "not known", never "failed". The words
+come from `ninelives_reader::copies` and `ninelives_reader::waits`, which `fx cat`
+uses for a program that never started.
 
 **Stopping a program.** On a cluster, the program picked on Programs has a Stop
 button, unless it is one of the cluster's own or is stopped already. Pressing it

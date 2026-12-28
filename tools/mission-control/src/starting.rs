@@ -69,6 +69,7 @@ struct Checked {
     streams: BTreeMap<String, String>,
     /// Settings need a newer felixd than none.
     set: bool,
+    copies: String,
 }
 
 impl Checked {
@@ -77,6 +78,7 @@ impl Checked {
             app: form.app.clone(),
             streams: form.streams.clone(),
             set: form.settings.values().any(|v| !v.trim().is_empty()),
+            copies: form.copies.clone(),
         }
     }
 }
@@ -146,10 +148,14 @@ async fn once(conn: &Conn, felix: &RefCell<Option<Felix>>, entry: &Entry, form: 
     let start = start(entry, &form, &given, &manifest);
     match ninelives_start::ready(&reader, &start, None).await {
         Ok(ready) => {
+            // What the form leaves to the cluster is asked for apart, so that
+            // the field says it whatever is typed there.
+            let room = ninelives_start::copies(&reader, None).await;
             felix.replace(Some(reader));
             Look::Found {
                 missing: said(&ready.reasons),
                 unchecked: ready.unchecked.iter().map(|u| sentence(u)).collect(),
+                room: room.unchecked.is_none().then_some(room.copies),
             }
         }
         Err(why) => Look::Failed(sentence(&format!("{why:#}"))),
@@ -266,7 +272,8 @@ fn start<'a>(entry: &'a Entry, form: &'a Form, given: &'a Given, manifest: &'a s
         manifest,
         app: &form.app,
         given,
-        copies: form.copies().unwrap_or(0),
+        // The page sends no form with a problem.
+        copies: form.copies().unwrap_or_default(),
     }
 }
 

@@ -20,6 +20,7 @@ use futures_util::future::{join_all, try_join, try_join_all};
 use futures_util::{StreamExt, stream};
 use tokio::time::{Instant, timeout};
 
+use crate::copies::{self, Machines, Short};
 use crate::expect::{self, Expected, Last};
 use crate::formats::workloads_value;
 use crate::path::{StreamRef, valid_id};
@@ -48,6 +49,11 @@ pub trait Caches {
 
     /// The version of a key's value, which a failure record names.
     async fn version(&self, cache: &str, key: &str) -> Result<Option<u64>, ReadError>;
+
+    /// The storage machines there are, or `None` when the brokers do not say.
+    async fn storage_machines(&self) -> Result<Option<Machines>, ReadError> {
+        Ok(None)
+    }
 }
 
 /// A borrowed reader reads as the one it borrows, so one reader can stand in
@@ -59,6 +65,10 @@ impl<T: Caches> Caches for &T {
 
     async fn version(&self, cache: &str, key: &str) -> Result<Option<u64>, ReadError> {
         (**self).version(cache, key).await
+    }
+
+    async fn storage_machines(&self) -> Result<Option<Machines>, ReadError> {
+        (**self).storage_machines().await
     }
 }
 
@@ -101,6 +111,17 @@ pub enum Unread {
     Records(String),
     /// Felix did not serve them.
     Read(ReadError),
+    /// Felix keeps its streams closed, as there are too few storage machines
+    /// for the copies it asks for. It never started.
+    Short(Box<TooFew>),
+}
+
+/// A workload that is [`Unread::Short`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TooFew {
+    pub short: Short,
+    /// What it would run, as the `workloads` cache holds it.
+    pub spec: WorkloadSpec,
 }
 
 impl From<ReadError> for Unread {
@@ -216,11 +237,17 @@ async fn row<L: Log + Caches>(
         Err(why) => Err(Unread::Records(format!("its lease: {why}"))),
         Ok(held) => {
             let read = standing(log, memory, id, spec, held.as_ref());
-            timeout(ROW_WITHIN, read).await.unwrap_or_else(|_| {
+            let found = timeout(ROW_WITHIN, read).await.unwrap_or_else(|_| {
                 let within = ROW_WITHIN.as_secs();
                 let why = format!("no answer within {within} seconds");
                 Err(Unread::Read(ReadError::NotReady(why)))
-            })
+            });
+            match found {
+                Err(Unread::Read(ReadError::NotReady(why))) => {
+                    Err(unserved(log, id, spec, why).await)
+                }
+                found => found,
+            }
         }
     };
     Workload {
@@ -228,6 +255,20 @@ async fn row<L: Log + Caches>(
         system: names::is_system(id),
         holder,
         found,
+    }
+}
+
+/// Why workload `id`'s streams are not served: too few storage machines for
+/// its copies when it is that, and else `why`, as Felix said it.
+async fn unserved<L: Log + Caches>(log: &L, id: &str, spec: &[u8], why: String) -> Unread {
+    let not_ready = Unread::Read(ReadError::NotReady(why));
+    let Ok(spec) = workloads_value(spec) else {
+        return not_ready;
+    };
+    let short = timeout(ROW_WITHIN, copies::short(log, id, &spec)).await;
+    match short {
+        Ok(Some(short)) => Unread::Short(Box::new(TooFew { short, spec })),
+        _ => not_ready,
     }
 }
 

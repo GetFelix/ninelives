@@ -23,6 +23,7 @@ use std::path::PathBuf;
 
 use felixd_core::output::{self, Addressed, OutputHeader};
 use felixd_core::views::{Entry as ViewEntry, Value as ViewValue};
+use ninelives_reader::copies::Machines;
 use ninelives_reader::testing::{MemLog, run};
 use ninelives_reader::walk::Page;
 use ninelives_start::writes::{Published, WriteError};
@@ -148,7 +149,10 @@ struct System {
 
 impl System {
     fn new(admission: Admission) -> System {
-        let mut log = MemLog::default();
+        let mut log = MemLog {
+            machines: Some(Machines { up: 3, named: 3 }),
+            ..MemLog::default()
+        };
         // Something else admission decided before, which is read past.
         let other = json!({"format": 1, "request": 0, "id": "vm/db", "requester": "p:ann",
             "outcome": "granted", "type": "ninelives:vm/start@1", "key": "db", "body": {}});
@@ -241,6 +245,20 @@ impl Log for System {
 
     async fn offset_for_time(&self, _: &StreamRef, _: u64) -> Result<Option<u64>, ReadError> {
         panic!("no time is asked for")
+    }
+}
+
+impl Caches for System {
+    async fn entries(&self, cache: &str) -> Result<BTreeMap<String, Vec<u8>>, ReadError> {
+        self.log.borrow().entries(cache).await
+    }
+
+    async fn version(&self, _: &str, _: &str) -> Result<Option<u64>, ReadError> {
+        panic!("no version is asked for")
+    }
+
+    async fn storage_machines(&self) -> Result<Option<Machines>, ReadError> {
+        self.log.borrow().storage_machines().await
     }
 }
 
@@ -343,7 +361,7 @@ fn the_words_and_flags_are_read() {
     else {
         panic!("{start:?}")
     };
-    assert_eq!((app.as_str(), id.as_str(), copies), ("boiler", ALERT, 3));
+    assert_eq!((app.as_str(), id.as_str(), copies), ("boiler", ALERT, None));
     assert_eq!(form.set, [("above".to_owned(), "80".to_owned())]);
     assert_eq!(form.streams, [("in".to_owned(), "readings".to_owned())]);
     let update = given(&["update", "boiler", "1.1.0", "--follow-secs", "0"]).unwrap();
@@ -453,6 +471,50 @@ fn a_start_sends_the_app_whole_as_the_library_makes_it() {
         (&json!("granted"), &json!(1), &json!(1))
     );
     assert_eq!(json["request"]["body"], library);
+}
+
+#[test]
+fn a_start_makes_no_more_copies_than_there_are_storage_machines() {
+    let words = |path: &str, copies: Option<&str>| {
+        let mut words = vec![
+            "start", "boiler", ALERT, "--entry", path, "--set", "above=80",
+        ];
+        words.extend(copies.into_iter().flat_map(|n| ["--copies", n]));
+        words.into_iter().map(str::to_owned).collect::<Vec<_>>()
+    };
+    let path = file("one-machine.toml", alert("1.0.0").as_bytes());
+    let start = |copies| {
+        let system = System::new(Admission::Grants);
+        system.log.borrow_mut().machines = Some(Machines { up: 1, named: 1 });
+        let words = words(&path, copies);
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        let done = sent(&system, &words);
+        let bodies = system
+            .intake
+            .borrow()
+            .iter()
+            .skip(1)
+            .cloned()
+            .collect::<Vec<_>>();
+        (done, bodies)
+    };
+    // Left out, it is what the cluster can hold.
+    let (done, sent) = start(None);
+    assert_eq!(done.unwrap().code(), 0);
+    let spec = &sent[0]["body"]["items"][0]["workload"];
+    assert_eq!(spec["replication_factor"], 1, "{spec}");
+    // Asked for, it is refused before anything is sent.
+    let (done, sent) = start(Some("3"));
+    let why = match done {
+        Ok(done) => text(&done),
+        Err(why) => format!("{why:?}"),
+    };
+    assert!(
+        why.contains("3 copies") && why.contains("1 storage machine"),
+        "{why}"
+    );
+    assert!(sent.is_empty(), "{sent:?}");
+    std::fs::remove_file(&path).unwrap();
 }
 
 #[test]

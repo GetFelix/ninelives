@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use super::{Host, Report, Says};
-use crate::data::{Lag, Stand, Workload, thousands};
+use crate::data::{Lag, Stand, Trouble, Workload, thousands};
 use crate::teams::NOW_MS;
 
 const MACHINES: usize = 500;
@@ -86,6 +86,10 @@ fn program(i: usize) -> Workload {
         spec: Vec::new(),
         inputs: Vec::new(),
         system: matches!(i, 100 | 2_600 | 4_100),
+        trouble: stuck.then(|| Trouble {
+            why: "Every machine passes over it: Module missing.".to_string(),
+            next: "Run the same module again under its name, which stores it anew.".to_string(),
+        }),
         name,
     }
 }

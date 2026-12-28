@@ -23,6 +23,8 @@ pub(crate) enum Look {
     Found {
         missing: Vec<String>,
         unchecked: Vec<String>,
+        /// The copies a program gets here when none are given.
+        room: Option<u32>,
     },
     /// The cluster did not answer, and is asked again.
     Failed(String),
@@ -31,6 +33,14 @@ pub(crate) enum Look {
 impl Look {
     pub(crate) fn ready(&self) -> bool {
         matches!(self, Look::Found { missing, .. } if missing.is_empty())
+    }
+
+    /// The copies a program gets here when none are given, once it is known.
+    pub(crate) fn room(&self) -> Option<u32> {
+        match self {
+            Look::Found { room, .. } => *room,
+            _ => None,
+        }
     }
 }
 
@@ -328,6 +338,7 @@ mod sample {
         let found = |missing: &[&str], unchecked: &[&str]| Look::Found {
             missing: missing.iter().map(|m| (*m).to_string()).collect(),
             unchecked: unchecked.iter().map(|m| (*m).to_string()).collect(),
+            room: Some(3),
         };
         match asked {
             Some("looking") => Look::Looking,
@@ -336,6 +347,7 @@ mod sample {
                 &[
                     "The cluster already has a workload threshold-alert. Changing one that was started is an update, which can't be done yet, so give another name.",
                     "No machine that is up can run it: it needs felixd's record level 12, and the newest reads up to 11.",
+                    "It asks for 5 copies of its records, each on a storage machine of its own, and 3 storage machines can take one now, so it would never start. Ask for 3, or start it once there are more.",
                 ],
                 &[
                     "Whether admission's module is new enough: it has decided nothing since it was last changed.",
@@ -345,6 +357,7 @@ mod sample {
             None => Look::Found {
                 missing: unpublished(entry).into_iter().collect(),
                 unchecked: Vec::new(),
+                room: None,
             },
         }
     }
@@ -388,6 +401,7 @@ mod tests {
         let found = |missing: Vec<String>| Look::Found {
             missing,
             unchecked: vec!["Whether it is new enough.".to_string()],
+            room: Some(1),
         };
         assert!(found(Vec::new()).ready());
         assert!(!found(vec!["No machine is up.".to_string()]).ready());

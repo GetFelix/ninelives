@@ -42,6 +42,7 @@ fn a_ready_cluster_says_how_long_the_module_is() {
     let found = look(|_| {});
     let whole = Ready {
         module_bytes: Some(wasm().len()),
+        copies: 3,
         ..Ready::default()
     };
     assert_eq!(found, whole);
@@ -343,6 +344,7 @@ fn a_module_with_keyed_chunks_is_there_without_the_secret() {
     let whole = Ready {
         module_bytes: Some(module::MAX_WHOLE_BYTES as u64 + 1),
         keyed: true,
+        copies: 3,
         ..Ready::default()
     };
     assert_eq!(found, whole);
@@ -378,7 +380,11 @@ fn a_module_whose_chunks_are_gone_is_said_or_uploaded() {
     // With the module in hand it is stored again, whole or under plain keys,
     // which needs no higher level.
     let found = look_keyed(gone, true);
-    assert_eq!(found, Ready::default());
+    let nothing = Ready {
+        copies: 3,
+        ..Ready::default()
+    };
+    assert_eq!(found, nothing);
 }
 
 /// What a start of an app's program reads of one module: its length, whether

@@ -36,7 +36,7 @@ use crate::computed::read_error;
 use crate::config::{Command, WAIT_SECS, conn};
 use crate::instance::Instance;
 use crate::render::{escape, escaped};
-use crate::run::{REPLICATION_FACTOR, read_module};
+use crate::run::read_module;
 
 /// What `fx library` was asked to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,7 +70,8 @@ pub(crate) struct StartAsk {
     pub(crate) built_in: bool,
     /// The file the module is uploaded from.
     pub(crate) module: Option<String>,
-    pub(crate) copies: u32,
+    /// `--copies`, if given.
+    pub(crate) copies: Option<u32>,
     pub(crate) wait: Duration,
     pub(crate) json: bool,
     pub(crate) conn: Box<Conn>,
@@ -145,14 +146,15 @@ pub(crate) fn parse(
             if built_in && once.contains_key("--entry") {
                 return Err("give --entry or --built-in, not both".to_owned());
             }
-            let number = |value: Option<String>, flag: &str, or: u32, most: u32| match value {
-                None => Ok(or),
-                Some(value) => value
-                    .parse::<u32>()
-                    .ok()
-                    .filter(|n| (1..=most).contains(n))
-                    .ok_or_else(|| format!("{flag} is 1 to {most}")),
-            };
+            let copies = once
+                .remove("--copies")
+                .map(|v| {
+                    v.parse::<u32>()
+                        .ok()
+                        .filter(|n| (1..=99).contains(n))
+                        .ok_or("--copies is 1 to 99")
+                })
+                .transpose()?;
             let wait = once
                 .remove("--wait-secs")
                 .map(|v| {
@@ -170,7 +172,7 @@ pub(crate) fn parse(
                 entry: once.remove("--entry"),
                 built_in,
                 module: once.remove("--module"),
-                copies: number(once.remove("--copies"), "--copies", REPLICATION_FACTOR, 99)?,
+                copies,
                 wait: Duration::from_secs(wait.unwrap_or(WAIT_SECS)),
                 json,
                 conn: conn(&given, env)?,
@@ -915,6 +917,7 @@ pub(crate) fn started_text(ask: &StartAsk, kept: &Kept, s: &Started) -> String {
                 };
             }
             let _ = writeln!(out, "writes {}", s.output);
+            let _ = writeln!(out, "copies {} of each stream", s.copies);
         }
         Settled::Rejected {
             decision,
@@ -970,6 +973,7 @@ pub(crate) fn started_json(ask: &StartAsk, kept: &Kept, s: &Started) -> String {
         "bytes": s.module_bytes,
         "reads": reads,
         "writes": s.output,
+        "copies": s.copies,
         "request": s.request,
         "unchecked": s.unchecked,
         "complete": true,

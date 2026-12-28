@@ -15,7 +15,7 @@ fn the_needed_and_the_defaults() {
     assert_eq!(a.taps, PathBuf::from(crate::taps::SOCKET));
     assert_eq!(
         a.vars_template,
-        PathBuf::from(crate::volumes::VARS_TEMPLATE)
+        PathBuf::from(nl_vm_qemu::Board::HERE.firmware_vars())
     );
     assert_eq!(a.console_proxy, None);
     assert_eq!(a.keep, Keep::default());

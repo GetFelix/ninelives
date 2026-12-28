@@ -718,8 +718,14 @@ impl VmAsk {
             .fold(self.base(), Need::plus)
     }
 
+    /// Whether it asks for what an Arm machine hasn't got: BIOS, or a disk on
+    /// SATA. A CD drive is on another controller there (vm-qemu).
+    pub fn needs_pc(&self) -> bool {
+        self.firmware == FirmwareAsk::Bios || self.disks.iter().any(|d| d.bus == BusAsk::Sata)
+    }
+
     /// What the VM itself takes, its volumes aside: vCPUs, MiB and its
-    /// variable store.
+    /// variable store. An Arm machine's is longer ([`crate::pick::more_on`]).
     pub fn base(&self) -> Need {
         Need {
             vcpus: u32::from(self.vcpus),

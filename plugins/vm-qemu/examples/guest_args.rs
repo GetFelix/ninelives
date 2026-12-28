@@ -1,7 +1,9 @@
 //! Prints the command line that the driver would start QEMU with, for the
 //! guest boot test (scripts/guest_boot.py): one argument to a line.
 //!
-//!   cargo run --example guest_args -- uefi|bios virtio|scsi|sata
+//!   cargo run --example guest_args -- uefi|bios virtio|scsi|sata [x86-64|aarch64]
+//!
+//! For the processor it runs on, unless one is named.
 //!
 //! One disk, the seed of `guest_seed`, and one NIC with the MAC that the
 //! seed names. The test hands it the fds in `fd_order`, which is the order
@@ -13,7 +15,7 @@ use std::io::Write as _;
 use std::process::ExitCode;
 
 use nl_vm_qemu::{
-    Addressing, Bus, CloudInit, Disk, Firmware, Mac, Nic, Source, VmId, VmSpec, args,
+    Addressing, Board, Bus, CloudInit, Disk, Firmware, Mac, Nic, Source, VmId, VmSpec, args_on,
 };
 
 fn main() -> ExitCode {
@@ -33,8 +35,16 @@ fn main() -> ExitCode {
         Some(&"sata") => Some(Bus::Sata),
         _ => None,
     };
-    let (Some(firmware), Some(bus), 2) = (firmware, bus, asked.len()) else {
-        let _ = writeln!(err, "usage: guest_args uefi|bios virtio|scsi|sata");
+    let board = match asked.get(2) {
+        Some(name) => Board::of(name),
+        None => Some(Board::HERE),
+    };
+    let (Some(firmware), Some(bus), Some(board), 2 | 3) = (firmware, bus, board, asked.len())
+    else {
+        let _ = writeln!(
+            err,
+            "usage: guest_args uefi|bios virtio|scsi|sata [x86-64|aarch64]"
+        );
         return ExitCode::from(2);
     };
     let lines = (|| -> Result<String, String> {
@@ -64,7 +74,7 @@ fn main() -> ExitCode {
             }),
             app: None,
         };
-        let args = args(&spec).map_err(|e| e.to_string())?;
+        let args = args_on(board, &spec).map_err(|e| e.to_string())?;
         Ok(args.iter().map(|a| format!("{a}\n")).collect())
     })();
     match lines.and_then(|l| {

@@ -701,3 +701,35 @@ async fn a_served_disk_that_is_refused_says_why() {
     v.close(&web.id, 5, &key()).await.unwrap();
     assert_eq!(boxes.asked(), [close("v20", 7), close("v21", 8)]);
 }
+
+/// AAVMF's store is 64 MiB, zeros but for its head: those aren't written, so
+/// the volume takes no more room than what is in it.
+#[test]
+fn a_stores_zeros_stay_a_hole() {
+    let dir = TempDir::new();
+    let (template, vars) = (dir.0.join("template"), dir.0.join("vars"));
+    let length = nl_vm_qemu::Board::Virt.vars_bytes();
+    fs::write(&template, vec![7u8; 9000]).unwrap();
+    for p in [&template, &vars] {
+        let f = fs::File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(p);
+        f.unwrap().set_len(length).unwrap();
+    }
+    let open = || {
+        fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&vars)
+            .unwrap()
+    };
+    assert!(super::fill_vars(&open().into(), &template).unwrap());
+    let meta = fs::metadata(&vars).unwrap();
+    assert_eq!(meta.len(), length);
+    assert!(meta.blocks() * 512 < 1 << 20, "{} blocks", meta.blocks());
+    assert!(fs::read(&vars).unwrap() == fs::read(&template).unwrap());
+    // It is the VM's own from then on.
+    assert!(!super::fill_vars(&open().into(), &template).unwrap());
+}

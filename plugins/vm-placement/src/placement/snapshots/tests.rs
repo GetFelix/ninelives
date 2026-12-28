@@ -62,6 +62,7 @@ fn run() -> Run {
                 .map(|p| (*p).to_owned())
                 .collect(),
             heard: std::collections::BTreeMap::new(),
+            arm: false,
             stops_ms: 0,
         }),
     });

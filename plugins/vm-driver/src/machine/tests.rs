@@ -18,7 +18,7 @@ fn what_is_left_for_vms() {
         let machine = Machine::new(processors, MEMINFO, ceiling, KEEP, labels(&["ssd"]));
         serde_json::Value::from(machine.unwrap().has())
     };
-    let left = |vcpus: u32, mib: u64| serde_json::json!({"vcpus": vcpus, "memory_mib": mib, "labels": ["ssd"]});
+    let left = |vcpus: u32, mib: u64| serde_json::json!({"vcpus": vcpus, "memory_mib": mib, "labels": ["ssd"], "processor": Board::HERE.processor()});
     assert_eq!(has(8, None), left(7, 15_000));
     // The group's limit where it is the smaller one.
     assert_eq!(has(8, Some(4 << 30)), left(7, 3096));

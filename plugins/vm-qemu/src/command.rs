@@ -10,6 +10,71 @@ pub const FIRMWARE_CODE: &str = "/usr/share/OVMF/OVMF_CODE_4M.fd";
 /// Read-only under `/usr`, like OVMF, and run in the guest.
 pub const FIRMWARE_BIOS: &str = "/usr/share/seabios/bios-256k.bin";
 
+/// AAVMF's code from Debian's `qemu-efi-aarch64` package, on an Arm machine.
+pub const ARM_FIRMWARE_CODE: &str = "/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd";
+
+/// The variable stores that come with the two, empty.
+const FIRMWARE_VARS: &str = "/usr/share/OVMF/OVMF_VARS_4M.fd";
+const ARM_FIRMWARE_VARS: &str = "/usr/share/AAVMF/AAVMF_VARS.fd";
+
+/// The machine that QEMU makes, which follows from the processor it runs on:
+/// KVM runs guests for that one alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Board {
+    /// x86_64: a PC.
+    Q35,
+    /// aarch64: QEMU's `virt`, which has UEFI alone and no SATA controller.
+    Virt,
+}
+
+impl Board {
+    /// This machine's.
+    pub const HERE: Self = if cfg!(target_arch = "aarch64") {
+        Self::Virt
+    } else {
+        Self::Q35
+    };
+
+    /// The UEFI firmware's code.
+    pub fn firmware_code(self) -> &'static str {
+        match self {
+            Self::Q35 => FIRMWARE_CODE,
+            Self::Virt => ARM_FIRMWARE_CODE,
+        }
+    }
+
+    /// The firmware's empty variable store, from the same package.
+    pub fn firmware_vars(self) -> &'static str {
+        match self {
+            Self::Q35 => FIRMWARE_VARS,
+            Self::Virt => ARM_FIRMWARE_VARS,
+        }
+    }
+
+    /// The length of that store, which QEMU's flash device needs exactly.
+    pub fn vars_bytes(self) -> u64 {
+        match self {
+            Self::Q35 => 540_672,
+            Self::Virt => 64 << 20,
+        }
+    }
+
+    /// Its processor, as a machine's label has it (vm-placement.md).
+    pub fn processor(self) -> &'static str {
+        match self {
+            Self::Q35 => "x86-64",
+            Self::Virt => "aarch64",
+        }
+    }
+
+    /// The board of a processor's name.
+    pub fn of(processor: &str) -> Option<Self> {
+        [Self::Q35, Self::Virt]
+            .into_iter()
+            .find(|b| b.processor() == processor)
+    }
+}
+
 /// The hot-plug ports, one for each place in a VM's disks that a disk can be
 /// added at while it runs.
 pub const HOT_PORTS: usize = crate::spec::MAX_DISKS;
@@ -100,11 +165,20 @@ fn on_off(b: bool) -> &'static str {
     if b { "on" } else { "off" }
 }
 
-/// QEMU's arguments for `spec`, without the program name, which the pool
-/// fixes. Every value comes from the checked spec or from constants here,
-/// so nothing a tenant writes reaches the command line unchecked.
+/// QEMU's arguments for `spec` on this machine, without the program name,
+/// which the pool fixes. Every value comes from the checked spec or from
+/// constants here, so nothing a tenant writes reaches the command line
+/// unchecked.
 pub fn args(spec: &VmSpec) -> Result<Vec<String>, SpecError> {
+    args_on(Board::HERE, spec)
+}
+
+/// [`args`] for a machine that may be another.
+pub fn args_on(board: Board, spec: &VmSpec) -> Result<Vec<String>, SpecError> {
     spec.check()?;
+    if board == Board::Virt && spec.needs_pc() {
+        return Err(SpecError::NeedsPc);
+    }
     let order = fd_order(spec);
     let n = |fd: Fd| number_of(&order, fd);
     let mut a: Vec<String> = Vec::new();
@@ -122,29 +196,38 @@ pub fn args(spec: &VmSpec) -> Result<Vec<String>, SpecError> {
     // driver passes, and a display device the firmware drives. With BIOS
     // that is a VGA card: a system started that way writes its text to VGA's
     // memory, which bochs-display hasn't got, and its screen would stand
-    // still at the boot loader's last line.
-    let display = match spec.firmware {
-        Firmware::Uefi { .. } => "bochs-display",
-        Firmware::Bios => "VGA",
+    // still at the boot loader's last line. On Arm it is a framebuffer in the
+    // guest's own memory: QEMU would read a card's stale, since the guest maps
+    // the card's memory uncached and QEMU doesn't.
+    let display = match (board, &spec.firmware) {
+        (Board::Virt, _) => "ramfb",
+        (Board::Q35, Firmware::Uefi { .. }) => "bochs-display",
+        (Board::Q35, Firmware::Bios) => "VGA",
     };
     push(&["-vnc", "none", "-device", display]);
-    // The compute kernel has no in-kernel I/O APIC (KVM_IOAPIC, #347), so
-    // the local APICs are KVM's and the rest is QEMU's.
     let uefi = spec.firmware.vars().is_some();
     let flash = if uefi {
         ",pflash0=fw-code,pflash1=fw-vars"
     } else {
         ""
     };
+    let machine = match board {
+        // The compute kernel has no in-kernel I/O APIC (KVM_IOAPIC, #347), so
+        // the local APICs are KVM's and the rest is QEMU's.
+        Board::Q35 => "q35,accel=kvm,kernel-irqchip=split,smm=off",
+        // The interrupt controller is KVM's, of the version that the
+        // machine's own processor has.
+        Board::Virt => "virt,accel=kvm,gic-version=host",
+    };
     push(&[
         "-machine",
-        &format!(
-            "q35,accel=kvm,kernel-irqchip=split,smm=off,usb=off,dump-guest-core=off,mem-merge=off{flash}"
-        ),
+        &format!("{machine},usb=off,dump-guest-core=off,mem-merge=off{flash}"),
     ]);
     push(&["-cpu", "host"]);
-    // An option ROM QEMU loads to patch 32-bit guests' TPR accesses.
-    push(&["-global", "apic-common.vapic=off"]);
+    if board == Board::Q35 {
+        // An option ROM QEMU loads to patch 32-bit guests' TPR accesses.
+        push(&["-global", "apic-common.vapic=off"]);
+    }
     push(&["-smp", &spec.vcpus.to_string()]);
     push(&["-m", &format!("size={}M", spec.memory_mib)]);
     push(&["-overcommit", "mem-lock=off"]);
@@ -175,7 +258,8 @@ pub fn args(spec: &VmSpec) -> Result<Vec<String>, SpecError> {
             push(&[
                 "-blockdev",
                 &format!(
-                    "driver=file,node-name=fw-code-file,filename={FIRMWARE_CODE},read-only=on"
+                    "driver=file,node-name=fw-code-file,filename={},read-only=on",
+                    board.firmware_code()
                 ),
             ]);
             push(&[
@@ -198,7 +282,10 @@ pub fn args(spec: &VmSpec) -> Result<Vec<String>, SpecError> {
         Firmware::Bios => push(&["-bios", FIRMWARE_BIOS, "-boot", "strict=on"]),
     }
 
-    if spec.disks.iter().any(|d| d.bus == Bus::Scsi) {
+    // `virt` has no SATA controller, so a CD drive is on the SCSI one there,
+    // which its firmware starts an installer from too.
+    let scsi = |bus| bus == Bus::Scsi || board == Board::Virt && bus == Bus::Cd;
+    if spec.disks.iter().any(|d| scsi(d.bus)) {
         push(&["-device", "virtio-scsi-pci,id=scsi"]);
     }
     let mut port: usize = 0;
@@ -251,6 +338,7 @@ pub fn args(spec: &VmSpec) -> Result<Vec<String>, SpecError> {
             }
             // On the same ports, for every guest: an installer without
             // virtio's driver still finds it, with UEFI or BIOS.
+            Bus::Cd if board == Board::Virt => format!("scsi-cd,bus=scsi.0,scsi-id={i}"),
             Bus::Cd => {
                 let here = port;
                 port = port.saturating_add(1);
@@ -326,8 +414,13 @@ pub fn args(spec: &VmSpec) -> Result<Vec<String>, SpecError> {
     // Entropy from QEMU's getrandom, not a path under /dev it cannot open.
     push(&["-object", "rng-builtin,id=rng"]);
     push(&["-device", "virtio-rng-pci,rng=rng"]);
+    // The screen's keyboard and pointer. A PC has PS/2's.
+    if board == Board::Virt {
+        push(&["-device", "virtio-keyboard-pci"]);
+        push(&["-device", "virtio-tablet-pci"]);
+    }
     // A hot-plug port for each place a disk can be added at while the guest
-    // runs (volumes-and-networks.md, "Attaching while a VM runs"): q35's root
+    // runs (volumes-and-networks.md, "Attaching while a VM runs"): the root
     // bus takes none. `hp<i>` is the place `i` in the spec's disks. Last, so
     // that every device before keeps the PCI address it had, and a guest's
     // names for its cards with it.

@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::net::Ipv4Addr;
 
+use nl_vm_qemu::Board;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest as _, Sha256};
@@ -556,6 +557,7 @@ impl Controller {
             pool_bytes: of("storage-local").map_or(0, |f| f.pool_bytes),
             labels: of("vm-qemu").map_or_else(BTreeSet::new, |f| f.labels.clone()),
             plugins: drivers.keys().cloned().collect(),
+            arm: of("vm-qemu").and_then(Facts::board) == Some(Board::Virt),
             stops_ms: drivers.values().map(|d| d.stops_ms).max().unwrap_or(0),
             heard: (drivers.iter().map(|(p, d)| (p.clone(), d.heard_ms))).collect(),
         };

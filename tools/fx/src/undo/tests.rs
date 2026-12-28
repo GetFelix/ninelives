@@ -124,6 +124,7 @@ impl Placed {
                 labels: BTreeSet::new(),
                 plugins: PLUGINS.iter().map(|p| (*p).to_owned()).collect(),
                 heard: BTreeMap::new(),
+                arm: false,
                 stops_ms: 0,
             }),
         });

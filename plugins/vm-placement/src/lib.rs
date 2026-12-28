@@ -23,7 +23,9 @@ pub use placement::{
     VolumeOut, VolumeView, Whereabouts, where_key,
 };
 
-/// The firmware's variable store: one volume per VM, of
-/// `OVMF_VARS_4M.fd`'s size (storage-local.md), which QEMU's flash device
-/// needs exactly.
+/// The firmware's variable store: one volume per VM, of `OVMF_VARS_4M.fd`'s
+/// size (storage-local.md). On an Arm machine it is [`Board::vars_bytes`],
+/// some 64 MiB more.
+///
+/// [`Board::vars_bytes`]: nl_vm_qemu::Board::vars_bytes
 pub const VARS_BYTES: u64 = 540_672;

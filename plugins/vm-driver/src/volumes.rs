@@ -20,7 +20,7 @@ use felixd_driver::actions::{ActionKey, Verdict};
 use nl_storage_local::attach::wire::{MAX_MESSAGE, Open, Reason, Reply, Request};
 use nl_storage_local::{Part as Clones, Snaps, VolumeId};
 use nl_vm_images::ImageId;
-use nl_vm_qemu::{Disk, Provider, Source, VmId, VmSpec};
+use nl_vm_qemu::{Board, Disk, Provider, Source, VmId, VmSpec};
 use rustix::fs::{fdatasync, fstat};
 use rustix::io::{Errno, pread, pwrite};
 use rustix::net::sockopt::{Timeout, set_socket_timeout};
@@ -47,15 +47,11 @@ pub const BOXES: &str = "/run/ninelives/box-relay/attach";
 pub const SERVED: &str = "served.json";
 /// The longest reply read from a service.
 const MAX_SERVED_REPLY: u64 = 4096;
-/// OVMF's empty variable store, from the same package as its code
-/// (`nl_vm_qemu::FIRMWARE_CODE`), copied into a VM's vars volume before its
-/// first start.
-pub const VARS_TEMPLATE: &str = "/usr/share/OVMF/OVMF_VARS_4M.fd";
 /// The part of the vars store written last, whose being zero says the copy
 /// never finished.
 const VARS_HEAD: usize = 4096;
-/// Larger than any OVMF variable store.
-const MAX_TEMPLATE: u64 = 4 << 20;
+/// AAVMF's variable store, the largest there is: nearly all of it zeros.
+const MAX_TEMPLATE: u64 = 64 << 20;
 
 /// How long a reply may take. storage-local answers from its own disk;
 /// one that takes longer is stuck, and the step fails and is tried again.
@@ -113,9 +109,9 @@ fn served_of(spec: &VmSpec) -> BTreeSet<ServedDisk> {
 }
 
 impl StorageLocal {
-    /// On `socket`, filling new vars stores from [`VARS_TEMPLATE`].
+    /// On `socket`, filling new vars stores from the machine's own firmware's.
     pub fn new(socket: impl Into<PathBuf>) -> Self {
-        Self::with_template(socket, VARS_TEMPLATE)
+        Self::with_template(socket, Board::HERE.firmware_vars())
     }
 
     pub fn with_template(socket: impl Into<PathBuf>, template: impl Into<PathBuf>) -> Self {
@@ -599,11 +595,14 @@ fn fill_vars(vars: &OwnedFd, template: &Path) -> Result<bool> {
     if length > MAX_TEMPLATE {
         bail!("{length} bytes is larger than any variable store");
     }
-    let bytes = std::fs::read(template)?;
     let size = u64::try_from(fstat(vars)?.st_size).unwrap_or(0);
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > size {
-        bail!("{} bytes do not fit the vars volume's {size}", bytes.len());
+    if length > size {
+        bail!("{length} bytes do not fit the vars volume's {size}");
     }
+    let mut bytes = std::fs::read(template)?;
+    // The volume is new, so it has the zeros at the end already, as a hole.
+    let end = bytes.iter().rposition(|&b| b != 0);
+    bytes.truncate(end.map_or(0, |last| last.saturating_add(1)));
     let split = bytes.len().min(VARS_HEAD);
     let (first, rest) = bytes.split_at(split);
     if first.iter().all(|&b| b == 0) {

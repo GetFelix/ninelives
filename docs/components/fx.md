@@ -1491,7 +1491,7 @@ another of its name. So fx rebuilds the controller's workload in `system`,
 (felixd's own code), once up to the moment and once up to its latest step,
 and takes its state as its module's snapshot holds it. It reads that state
 only when the module declares the layout this build reads
-(`ninelives.vm-placement/3`, `ninelives.ipam/1`), with the controllers' own
+(`ninelives.vm-placement/4`, `ninelives.ipam/1`), with the controllers' own
 crates and postcard, as their shell writes it. A time is the replay's own
 stopping point (every step appended before it). A request's number or `last`
 is found among admission's last 65,536 decisions, and then its step on the

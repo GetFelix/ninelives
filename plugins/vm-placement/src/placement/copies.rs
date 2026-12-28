@@ -322,6 +322,7 @@ impl Placement {
                     copy: Some(of_copy),
                     // The same ISOs: they are shared, and never written.
                     cds: original.rare.cds.clone(),
+                    arm: original.rare.arm,
                     ..RareVm::default()
                 }
                 .into(),
@@ -667,7 +668,7 @@ impl Placement {
             let disks = vm.disks.iter().filter_map(|d| self.vols.get(d));
             let of_try = disks.filter(|v| v.rare.of_try.as_ref() == Some(&id));
             let bytes = of_try.map(|v| Need::volume(v.bytes).pool_bytes);
-            let bytes = bytes.fold(vm.ask.base().pool_bytes, u64::saturating_add);
+            let bytes = bytes.fold(vm.base().pool_bytes, u64::saturating_add);
             let here = more.entry(&vm.host).or_default();
             here.pool_bytes = here.pool_bytes.saturating_add(bytes);
         }

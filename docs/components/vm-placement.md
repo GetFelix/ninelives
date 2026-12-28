@@ -70,7 +70,7 @@ every two minutes:
 
 | Driver | Status |
 |---|---|
-| vm-qemu | `{"incarnation": "<32 hex digits>", "vcpus": 16, "memory_mib": 60000, "labels": ["ssd"]}`: what VMs may have, the machine's own share taken out |
+| vm-qemu | `{"incarnation": "<32 hex digits>", "vcpus": 16, "memory_mib": 60000, "processor": "x86-64", "labels": ["ssd", "x86-64"]}`: what VMs may have, the machine's own share taken out ([Arm machines](#arm-machines)) |
 | storage-local | `{"incarnation": "<32 hex digits>", "pool_bytes": 1000000000000}` |
 | storage-box | `{"incarnation": "<32 hex digits>", "kinds": ["nfs", "iscsi"]}`. A machine without it runs every VM but those with a disk on a storage box |
 
@@ -252,6 +252,23 @@ waits for the drivers to say that nothing of it runs.
 `fx node forget <machine> --machine-off` asks for it, and admission grants it by
 `node.forget` on the machine's name. A backup of a VM that was
 lost this way is restored as a new VM. The labels an operator set on it go with it.
+
+## Arm machines
+
+A VM runs on its machine's own processor, x86-64 or aarch64, which vm-qemu's
+driver reports as `processor`. A driver that says none is from before Arm
+machines, and on x86-64. On an Arm machine:
+
+- Its variable store is 64 MiB, AAVMF's, and counts as that.
+- There is UEFI alone and no SATA controller. A VM that asks for `bios` or a
+  `sata` disk passes such a machine over, and can't be changed to have one there.
+  A CD drive is on the SCSI controller instead.
+
+No image says yet which processor it is for. In a cluster that has machines of
+both, a VM's `on` names the one its image needs, `aarch64` or `x86-64`, which
+every machine has as a label, and so does the `on` of a volume of two copies: a
+VM that vm-ha starts on a machine of the other processor finds a disk that it
+can't boot.
 
 ## Labels an operator sets
 

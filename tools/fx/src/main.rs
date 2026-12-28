@@ -19,6 +19,7 @@ mod computed;
 mod config;
 mod controlplane;
 mod credential;
+mod expect;
 mod grants;
 mod image;
 mod import;
@@ -632,6 +633,7 @@ fn run(command: Command) -> ExitCode {
         Command::Credential(given) => credential_command(&given),
         Command::RecoveryKey(given) => recovery_key(&given),
         Command::QuotaList(ask) => quota_list(&ask),
+        Command::Expect(ask) => expect_command(&ask),
         Command::VolumeSnapshots(ask) => volume_snapshots(&ask),
         Command::BackupList(list) => backup_list(&list),
         Command::StorageList(ask) => storage_list(&ask),
@@ -1555,6 +1557,61 @@ fn quota_list(ask: &quota::List) -> ExitCode {
                 let why = format!("read in {}: {error:#}", typed::CONTROL);
                 stopped("quota ls", &why, ask.json)
             }
+        }
+    })
+}
+
+/// `fx expect`: how often data should reach a workload's inputs, shown or
+/// changed.
+fn expect_command(ask: &expect::Given) -> ExitCode {
+    if let Err(error) = conn::check_files(&ask.conn) {
+        return fail(&error);
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(&format!("start: {error}")),
+    };
+    runtime.block_on(async {
+        let Some((input, pace)) = ask.change else {
+            let felix = match felix::Felix::connect(&ask.conn).await {
+                Ok(felix) => felix,
+                Err(error) => return fail(&format!("{error:#}")),
+            };
+            return match expect::read(&felix, &ask.id).await {
+                Ok(found) => out(&expect::shown(&ask.id, &found, ask.json), ExitCode::SUCCESS),
+                Err(why) => stopped("expect", &why, ask.json),
+            };
+        };
+        let (felix, intake) = match ninelives_start::connect(&ask.conn).await {
+            Ok(connected) => connected,
+            Err(error) => return fail(&format!("{error:#}")),
+        };
+        let asked = expect::expect(&felix, &intake, &ask.id, input, pace, ask.wait);
+        match asked.await {
+            Ok(answer) => {
+                let rejected = matches!(
+                    answer,
+                    stop::Answer::Asked {
+                        settled: run::Settled::Rejected { .. },
+                        ..
+                    }
+                );
+                let text = expect::answered(&ask.id, input, pace, &answer, ask.json);
+                out(&text, ExitCode::from(u8::from(rejected)))
+            }
+            Err(stop::Stopped::Unasked(error)) => fail(&format!("fx expect: {error:#}")),
+            Err(stop::Stopped::MayHaveAsked { asked_at, why }) => {
+                request_stopped("expect", &format!("{why:#}"), Some(asked_at), ask.json)
+            }
+            Err(stop::Stopped::Unsettled { request, why }) => request_stopped(
+                "expect",
+                &format!("the request at sys.intake:{request}: {why:#}"),
+                Some(request),
+                ask.json,
+            ),
         }
     })
 }

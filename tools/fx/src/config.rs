@@ -121,6 +121,8 @@ pub(crate) enum Command {
     RecoveryKey(Box<crate::credential::RecoveryKey>),
     /// `fx quota ls`: what each person has and may have. It reads only.
     QuotaList(Box<crate::quota::List>),
+    /// `fx expect`: how often data should reach a workload's inputs.
+    Expect(Box<crate::expect::Given>),
     /// `fx volume snapshots <volume>`: a volume's snapshots, read.
     VolumeSnapshots(Box<crate::typed::Snapshots>),
     /// `fx backup list [<vm>]`: the backup controller's records, read.
@@ -182,6 +184,8 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx run <module> --in <path>... --as /proc/<id> [--set <name>=<value>]...
              [--wait-secs <n>] [--json] [settings]
        fx stop /proc/<id> [--wait-secs <n>] [--json] [settings]
+       fx expect /proc/<id> [<time>|nothing] [--input <n>] [--wait-secs <n>]
+             [--json] [settings]
        fx library list [--built-in] [--json] [settings]
        fx library show <publisher>/<name> [--built-in] [--json] [settings]
        fx library start <publisher>/<name> --as <app> [--set <id>=<value>]...
@@ -475,6 +479,12 @@ with what is given in place, naming the latest request about it; its pool's
 last address is the DHCP responder's, as on create, and its VLAN is the
 one it has unless --vlan names another.
 
+expect says how often data should reach what a workload reads, such as 1s, 5m,
+2h or 1d, or nothing. Mission control warns once nothing came for half as long
+again, and 10 seconds more at least. Without a time it shows each input, what
+is expected of it and when data last came. --input picks one of several, by the
+number shown. A change starts the workload again from its last snapshot.
+
 quota limits what one person's VMs, volumes and networks take together: a
 request that would take them over it is refused, and what they have stays,
 also where that is more. set replaces the whole quota, so what it doesn't
@@ -703,6 +713,7 @@ pub(crate) fn parse(
         Some("credential") => return crate::credential::parse(args.as_slice(), env),
         Some("undo") => return crate::undo::parse(args.as_slice(), env),
         Some("image") => return crate::image::parse(args.as_slice(), env),
+        Some("expect") => return crate::expect::parse(args.as_slice(), env),
         Some("quota") => return crate::quota::parse(args.as_slice(), env),
         Some("storage") => return crate::storage::parse(args.as_slice(), env),
         Some("app") => return crate::app::parse(args.as_slice(), env),

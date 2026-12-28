@@ -279,6 +279,7 @@ fn ask(inputs: &[&str]) -> Ask {
         snapshot_every: spec::DEFAULT_SNAPSHOT_EVERY,
         limits: Limits::default(),
         copies: REPLICATION_FACTOR,
+        expects: Labels::new(),
         wait: Duration::from_secs(60),
     }
 }
@@ -689,6 +690,33 @@ fn a_stopped_workload_is_run_again_as_it_was() {
     let requests = cluster.requests();
     let asked = requests.iter().find(|r| r.id == ID).unwrap();
     assert_eq!(asked.spec.state, WorkloadState::Running);
+}
+
+#[test]
+fn what_is_expected_of_its_inputs_stays_when_it_is_run_again() {
+    let cluster = Cluster::new(Admission::Decides);
+    let mut stopped = spec_of(ID, &module::hash(COUNTER), vec!["orders".into()]);
+    stopped.state = WorkloadState::Stopped;
+    let watched = Labels::from([("expect.1".to_owned(), "30s".to_owned())]);
+    stopped.labels.clone_from(&watched);
+    existing(&cluster, &stopped, true);
+    let mut asked = ask(&["orders"]);
+    let found = on_paused_clock(look(&cluster, &asked, &counter(), &FX)).unwrap();
+    assert_eq!((&found.reasons, &found.expects), (&vec![], &watched));
+    submit(&cluster, &asked, &counter()).unwrap();
+    let sent = cluster.intake.borrow().last().unwrap().clone();
+    let request = Request::decode(&sent).unwrap();
+    assert_eq!(request.spec.labels, watched);
+    // What is shown is what was sent.
+    asked.expects = found.expects;
+    let shown: Value = serde_json::from_str(&shown(&asked, &counter())).unwrap();
+    assert_eq!(shown, serde_json::from_slice::<Value>(&sent).unwrap());
+    // Another label is still not dropped without a word.
+    let cluster = Cluster::new(Admission::Decides);
+    stopped.labels.insert("team".to_owned(), "heat".to_owned());
+    existing(&cluster, &stopped, true);
+    let why = unasked(&cluster, &ask(&["orders"]), &counter());
+    assert!(why.contains("sets labels"), "{why}");
 }
 
 #[test]

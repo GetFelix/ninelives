@@ -12,6 +12,7 @@
 //! - [`error`]: a read that failed, in words.
 //! - [`check`]: which setting to look at when a connection does not work.
 //! - [`cluster`]: every workload and node, as `felixd ps` shows them.
+//! - [`expect`]: how often data should reach a workload's inputs, and whether it does.
 //! - [`follow`]: a cluster looked at again and again, for a page that is live.
 //! - [`resources`]: plugins' resources, from the `desired` and `observed` caches.
 //! - [`library`]: the workload library's entries, from the `library` program's view.
@@ -47,6 +48,7 @@ pub mod cluster;
 pub mod conn;
 pub mod credentials;
 pub mod error;
+pub mod expect;
 pub mod felix;
 pub mod follow;
 pub mod formats;

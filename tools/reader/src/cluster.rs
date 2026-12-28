@@ -16,10 +16,11 @@ use felixd_core::snapshot::{self, SnapshotHeader};
 use felixd_core::spec::WorkloadSpec;
 use felixd_core::status::{self, Found, State};
 use felixd_core::{merge, names};
-use futures_util::future::{try_join, try_join_all};
+use futures_util::future::{join_all, try_join, try_join_all};
 use futures_util::{StreamExt, stream};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 
+use crate::expect::{self, Expected, Last};
 use crate::formats::workloads_value;
 use crate::path::{StreamRef, valid_id};
 use crate::walk::{Log, ReadError, Rec, known_tail, read};
@@ -32,6 +33,9 @@ const KEPT_BYTES: usize = 4096;
 /// How long one workload's streams may take, so that one whose brokers are
 /// away does not hold up the others.
 const ROW_WITHIN: Duration = Duration::from_secs(5);
+/// How long the last data on an input may take. Less than a row's time, so the
+/// row is there without it.
+const EXPECTED_WITHIN: Duration = Duration::from_secs(2);
 /// How many records back from a stream's tail a look goes for the last output
 /// or snapshot. Claims, trims and notes come after those.
 const LOOK_BACK: u64 = 16;
@@ -121,6 +125,9 @@ pub struct Standing {
     /// nothing within the bounds of a look shows how far it is, or a stream it
     /// takes them from is gone.
     pub behind: Option<Behind>,
+    /// The inputs that data is expected on, and the last of it. None are read
+    /// for a stopped workload.
+    pub expected: Vec<Expected>,
 }
 
 /// How many input records a workload has not taken. One that writes nothing
@@ -142,6 +149,18 @@ pub struct Memory {
     snapshots: RefCell<HashMap<String, (u64, Option<SnapshotHeader>)>>,
     /// The streams a look found records on.
     written: RefCell<HashSet<String>>,
+    /// By stream that data is expected on, the offset it ended at then.
+    arrived: RefCell<HashMap<String, (u64, Arrived)>>,
+    /// When the spec at an offset of `sys.specs` was recorded.
+    recorded: RefCell<HashMap<u64, u64>>,
+}
+
+/// The last data a look found on an input.
+#[derive(Clone, Debug)]
+struct Arrived {
+    last: Last,
+    /// When a look found that it had moved on.
+    moved: Option<Instant>,
 }
 
 /// What the end of an output stream says.
@@ -149,8 +168,8 @@ pub struct Memory {
 struct End {
     /// The last record, and when it was written.
     last: Option<(Vec<u8>, u64)>,
-    /// The last output, rejection or request.
-    written: Option<(u64, OutputHeader)>,
+    /// The last output, rejection or request, and when it was written.
+    written: Option<(u64, OutputHeader, u64)>,
 }
 
 /// Reads the cluster once. Pass the same `memory` each time.
@@ -273,26 +292,130 @@ async fn standing<L: Log + Caches>(
         }
         _ => None,
     };
-    let (last_written, written) = written.unzip();
+    let (last_written, written) = written.map(|(at, header, _)| (at, header)).unzip();
     let behind = match behind(log, memory, id, &spec, lease, made, written).await {
         // A stream it was seen to use, and Felix says there is none. An input
         // can be deleted, and the rest of the row still holds.
         Err(Unread::Read(ReadError::Unassigned)) => None,
         behind => behind?,
     };
+    let state = status::state(Found {
+        spec: &spec,
+        lease,
+        last_record: last.as_deref(),
+        spec_version,
+    });
+    let expected = match state {
+        State::Stopped => Vec::new(),
+        _ => expected(log, memory, &spec).await,
+    };
     Ok(Standing {
-        state: status::state(Found {
-            spec: &spec,
-            lease,
-            last_record: last.as_deref(),
-            spec_version,
-        }),
+        state,
         outputs,
         last_written,
         last_micros,
         behind,
+        expected,
         spec,
     })
+}
+
+/// The inputs that data is expected on. One that can't be read says so, and
+/// the rest of the row still holds.
+async fn expected<L: Log>(log: &L, memory: &Memory, spec: &WorkloadSpec) -> Vec<Expected> {
+    let paces = expect::paces(spec).into_iter();
+    let inputs = paces.filter_map(|(input, pace)| {
+        let stream = spec.inputs.get(input.checked_sub(1)?)?;
+        Some((input, pace, stream))
+    });
+    let read = inputs.map(async |(input, pace, stream)| {
+        let within = EXPECTED_WITHIN;
+        let last = async {
+            let found = arrived(log, memory, stream).await?;
+            Ok(match found.last {
+                Last::Never { .. } => {
+                    let since = recorded(log, memory, spec).await;
+                    (Last::Never { since }, None)
+                }
+                last => (last, found.moved),
+            })
+        };
+        let late = |_| {
+            let why = format!("no answer within {} seconds", within.as_secs());
+            Err(ReadError::NotReady(why))
+        };
+        let (last, moved) = timeout(within, last)
+            .await
+            .unwrap_or_else(late)
+            .unwrap_or_else(|error| (Last::Unread(error), None));
+        Expected {
+            input,
+            stream: stream.clone(),
+            pace,
+            last,
+            seen_ago: moved.map(|at| u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX)),
+        }
+    });
+    join_all(read).await
+}
+
+/// The last data on `stream`.
+async fn arrived<L: Log>(log: &L, memory: &Memory, stream: &str) -> Result<Arrived, ReadError> {
+    let tail = seen(log, memory, stream).await?.unwrap_or(0);
+    let known = memory.arrived.borrow().get(stream).cloned();
+    if let Some((_, known)) = known.as_ref().filter(|(at, _)| *at == tail) {
+        return Ok(known.clone());
+    }
+    let last = match tail {
+        0 => Last::Never { since: None },
+        _ if names::output_of(stream).is_some() => {
+            match end(log, memory, stream, tail).await?.written {
+                Some((offset, _, micros)) => Last::At { offset, micros },
+                // All there ever was is felixd's own.
+                None if tail <= LOOK_BACK => Last::Never { since: None },
+                None => Last::Hidden,
+            }
+        }
+        _ => {
+            let from = tail.saturating_sub(1);
+            let (from, records) = held_from(log, stream, from, tail).await?;
+            match records.last() {
+                Some(record) => Last::At {
+                    offset: record.offset,
+                    micros: record.timestamp_micros,
+                },
+                None if from >= tail => Last::LetGo,
+                None => {
+                    let why = "its last record is not served yet".to_owned();
+                    return Err(ReadError::NotReady(why));
+                }
+            }
+        }
+    };
+    // A claim on another workload's output moves the stream on, and not its data.
+    let moved = known.and_then(|(_, before)| match before.last == last {
+        true => before.moved,
+        false => Some(Instant::now()),
+    });
+    let arrived = Arrived { last, moved };
+    let mut all = memory.arrived.borrow_mut();
+    all.insert(stream.to_owned(), (tail, arrived.clone()));
+    Ok(arrived)
+}
+
+/// When the workload's spec was recorded, if that can be read.
+async fn recorded<L: Log>(log: &L, memory: &Memory, spec: &WorkloadSpec) -> Option<u64> {
+    let at = spec.record?;
+    let known = memory.recorded.borrow().get(&at).copied();
+    if known.is_some() {
+        return known;
+    }
+    let records = held(log, names::SPECS, at, at.saturating_add(1))
+        .await
+        .ok()?;
+    let micros = records.first()?.timestamp_micros;
+    memory.recorded.borrow_mut().insert(at, micros);
+    Some(micros)
 }
 
 async fn behind<L: Log>(
@@ -373,7 +496,7 @@ async fn end<L: Log>(log: &L, memory: &Memory, name: &str, tail: u64) -> Result<
         return Ok(end);
     }
     let recent = held(log, name, tail.saturating_sub(1), tail).await?;
-    let written = |r: &Rec| written(&r.payload).map(|header| (r.offset, header));
+    let written = |r: &Rec| written(&r.payload).map(|h| (r.offset, h, r.timestamp_micros));
     // The last record is nearly always it.
     let found = match recent.last().and_then(written) {
         Some(found) => Some(found),
@@ -435,7 +558,7 @@ async fn last_of<L: Log, T>(
     Ok(None)
 }
 
-fn written(record: &[u8]) -> Option<OutputHeader> {
+pub(crate) fn written(record: &[u8]) -> Option<OutputHeader> {
     match output::decode(record).ok()? {
         output::Record::Output(w, _)
         | output::Record::Rejection(w, _)

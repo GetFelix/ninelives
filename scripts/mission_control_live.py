@@ -14,6 +14,7 @@ while the cluster is broken:
   - an entry of the workload library starts with `fx library start`, which
     uploads its module (`--module`), and then again from the desktop app's
     form, and each says when a reading goes past its limit and when it is back;
+  - data that is expected each second and does not come is said, until it comes;
   - killing the node that holds a workload shows that node gone within the
     lease time and a few seconds, and then the workload on another node;
   - stopping every broker shows the cluster as lost, and starting them again
@@ -201,6 +202,7 @@ def start_entries(a, stack, env, work, admin, follow, processes):
         raise SystemExit("FAILED: a new name on a cluster that is up left something unchecked")
     follow.wait("the entry fx started runs", r"kiln-alert@node-\d:running", 60)
     alerts(stack, fx, env, "kiln-alert")
+    silence(stack, fx, env, follow, "kiln-alert")
     stop_entry(fx, env, follow)
     if not a.app:
         return
@@ -273,6 +275,19 @@ def stop_entry(fx, env, follow):
     follow.wait("no node has the stopped entry", r"kiln-alert@none:stopped", 30, since)
     if "stopped already" not in run(fx, "stop", "/proc/kiln-alert", env=env):
         raise SystemExit("FAILED: a stopped program was asked for again")
+
+
+def silence(stack, fx, env, follow, workload):
+    """Has data expected each second where none comes, then sends some."""
+    since = time.time()
+    print(run(fx, "expect", f"/proc/{workload}", "1s", env=env), flush=True)
+    follow.wait("data that stopped is said", rf"{workload}@node-\d:running( behind=\?)? no-data", 40, since)
+    if "STOPPED" not in run(fx, "expect", f"/proc/{workload}", env=env):
+        raise SystemExit("FAILED: fx does not say that the data stopped")
+    since = time.time()
+    publish(stack, "p:starter", f"wl.{workload}.in", json.dumps({"value": 61}))
+    follow.wait("data that is back is said", rf"{workload}@node-\d:running(?!( behind=\?)? no-data)", 40, since)
+    print(run(fx, "expect", f"/proc/{workload}", "nothing", env=env), flush=True)
 
 
 def alerts(stack, fx, env, workload):

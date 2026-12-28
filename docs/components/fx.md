@@ -126,6 +126,7 @@ refused. A path names exactly one stream.
 | `fx at <offset\|time> /proc/<id> inspect` | The workload's spec, its first claim, the nearest snapshot, the modules and the inputs after the snapshot, as `felixd replay --to` does | Nothing | 2 |
 | `fx run <module> --in <path>... --as /proc/<id> [--set <name>=<value>]...` | Admission's decision on `wl.admission.out` | The module to `modules`, one request on `sys.intake` | 3 |
 | `fx stop /proc/<id>` | `workloads`, the workload's spec record on `sys.specs`, and admission's decisions on `wl.admission.out` | One request on `sys.intake` | [`fx stop`](#fx-stop) |
+| `fx expect /proc/<id> [<time>\|nothing] [--input <n>]` | With a time or `nothing`, as `fx stop`. Without, `workloads`, the program's streams and the end of each input | With a time or `nothing`, one request on `sys.intake` | [`fx expect`](#fx-expect) |
 | `fx library list`, `fx library show <publisher>/<name>` | `views` in `system`, and `wl.library.out` there for an entry too large for the cache; with no connection, nothing | Nothing | [`fx library`](#fx-library) |
 | `fx library start <publisher>/<name> --as <app>` | The entry, as `show`; `workloads`, `modules`, `nodes`, `drains`, `leases`, the streams it is given, and admission's decision on `wl.admission.out` | One request on `sys.intake`, and with `--module` the module to `modules` if it is not there | [`fx library`](#fx-library) |
 | `fx volume create\|grow\|delete\|use-copy <name>`, `fx volume snapshot\|rollback\|delete-snapshot <volume> <snapshot>`, `fx storage add\|remove <name>`, `fx network create\|delete <name>`, `fx vm create\|start\|stop\|restart\|delete <name>` | `wl.admission.out` and the controller's output stream, `wl.vm-placement.out`, `wl.volume-copies.out` or `wl.ipam.out`, in `system` | One typed request on `sys.intake` in `system` | [`fx volume` and `fx network`](#fx-volume-and-fx-network) |
@@ -821,6 +822,52 @@ as it was before it.
 run` prints it. `--json`: one object with `outcome` as `accepted`, `rejected` or
 `already_stopped`. Exit status: as `fx run`'s, except that admission not running
 is 2, with nothing written.
+
+### `fx expect`
+
+`fx expect /proc/<id> 30s [--input n]` says that data should reach an input of
+workload `<id>` at least every 30 seconds, and `fx expect /proc/<id> nothing` that it
+may be silent again. A time is a number and `s`, `m`, `h` or `d`, from a second to 30
+days. `--input` is the input's number, from 1, for a workload that reads several.
+Without a time it prints each input, what is expected of it and when data last came.
+For an input that nothing is expected of, it says what time the last 64 records kept
+to.
+
+**Where it is kept.** In the workload's spec, as the label `expect.<n>`, such as
+`expect.1=30s`. Labels are felixd's place for what an operator says of a workload:
+they go with it from machine to machine, each change is a record with who asked for it,
+and nothing places or runs the workload by them. No felixd, admission or grant has to
+change for it. The change is the request that admission last accepted with other
+labels, sent as a [stop](#fx-stop) is, with the same rights, refusals and exit
+status. As with any new spec, the machine that has the workload starts it again from
+its last snapshot.
+
+`fx run` on a workload that is there keeps these labels. A new version of an app's
+entry (`fx app update`) does not yet: say it again after one.
+
+**When data has stopped.** When nothing came for half as long again as expected, and
+for 10 seconds more at least: 11 seconds for `1s`, 45 for `30s`, 90 minutes for `1h`.
+One record is enough to end it. An input that never had a record counts from when the
+spec was recorded. For the output of another workload only its outputs count, not the
+claims and marks that felixd writes there. A stopped workload's inputs are not looked
+at.
+
+**By which clock.** A record's time is the broker's. When that clock is behind the
+reader's, as a virtual machine's is after the computer it is on slept, new data would
+look old. So mission control, which looks every two seconds, goes by when it saw the
+last record appear if that is later. `fx expect` looks once and has the brokers' time
+alone.
+
+**Nobody is told while nobody looks.** What is wrong follows from the log, so whoever
+looks next sees it and since when, but nothing sends a message. That is for the
+`alerts` program, once a cluster runs it and it can send one
+([figures.md](figures.md#alerts)). It reads a fixed list of streams, so it would need a
+record of a workload's silent inputs from the machine that has the workload.
+
+**Output.** Text, or with `--json` one object: for a change as `fx stop`'s, with
+`already_expected` when nothing was asked; else `inputs`, each with `path`,
+`every_seconds`, `last` and `state`, which is `arriving`, `stopped`, `none_yet`,
+`none_came` or `unknown`.
 
 ### `fx library`
 
@@ -2166,7 +2213,8 @@ later stored and for an archive that 0.2.0-preview.6 or later wrote. Unlike `fel
 `sys.specs` and `wl.admission.out`, write on `cache:t/n/modules`, read on
 `workloads`. No control plane right: fx never creates a stream.
 `fx stop` needs `workloads`, `sys.specs` and `wl.admission.out` of that, and publish on
-`sys.intake`.
+`sys.intake`. So does a change by `fx expect`; showing needs read on `workloads` and
+`leases` and on the workload's streams and inputs.
 `fx library start` needs the same as `fx run`, and read on each stream it is given. With
 `cache.read` on `modules`, which the submitter role does not have, it uses the
 module the cluster has and needs no write there; without it, it needs
@@ -2227,7 +2275,7 @@ answered by I2. The threats to a person's own computer are T110 to T120.
 | `fx bind`, `fx unbind` | Against an in-memory log whose name service is the program's own `decide`: the request bytes exact for each target and view; accepted, rejected (`not_operator`, `not_bound`) and not decided before the wait; a built-in path and the program's other caller-free rejections refused before publishing, with its reason; no name service; a refused write retried at the new tail; a lost answer not retried; target parsing; text and JSON, escaped. In the program's crate: every request the client check refuses, the program rejects with the same reason and words, from any requester | unit |
 | `fx library` | The entries fx carries are those in `library/entries/`; those of a cluster's view are listed and started instead, a withdrawn one is not, one of another format is said, and without a library, or without the grant, fx's own are used and it says why; flags; every problem at once by its flag; an entry and a module from files; text and JSON, escaped. In `ninelives-start`, against an in-memory cluster with an admission stand-in: each reason a cluster is not ready, with nothing written; the request is the library's own item; accepted, rejected, not decided and passed over; a lost answer not retried; a leader move waited out; settings dropped by an older admission and by an older machine | unit |
 | I13, `fx cluster` | No module but `cluster.rs` starts a process, and it starts one; `felixd init` gets files and flags only, an empty environment, no grant flag but the drivers'; `system`'s names each live core machine's felixd as a copier and starts the programs, and stops at the first that fails; a token run exchanges, then refreshes at once; a token with 10 minutes left is used as it is; a refused refresh starts a new chain; a refresh whose answer was lost is set aside and never sent again; one never sent is kept; a refused exchange writes nothing; token directories open to others and shared token files are refused; removing an operator removes them at `nl-people` and revokes `op/<name>` after the issuer, also when a list holds them no more, revokes when `nl-people` cannot be reached, and asks neither when the issuer refused; the client certificate is asked for, held while it has 10 minutes left, refused and not kept when it is for another key or too short, and `--cert-file` and `FX_CERT_FILE` are never used | unit |
-| I13 | The two writing adapters' sources have only the four writes. In fx, only `run.rs`, `stop.rs` and `library.rs` reach `ninelives-start`'s asking, only `typed.rs` and `app.rs` its typed requests and only `bind.rs` the names request; in `ninelives-start`, only `ask.rs` calls the first two writes and only `typed.rs` the typed request, and the check before a start cannot; a module that imports or is not a component is refused with nothing written; in `ninelives-start`, against an in-memory log with an admission stand-in: an accepted request records its spec, a rejected one prints the reason escaped, a decision that never comes ends at the wait, a lost publish answer is not retried, a refused conditional write is retried at the new tail, an accepted spec that differs is reported | unit |
+| I13 | The two writing adapters' sources have only the four writes. In fx, only `run.rs`, `stop.rs`, `expect.rs` and `library.rs` reach `ninelives-start`'s asking, only `typed.rs` and `app.rs` its typed requests and only `bind.rs` the names request; in `ninelives-start`, only `ask.rs` calls the first two writes and only `typed.rs` the typed request, and the check before a start cannot; a module that imports or is not a component is refused with nothing written; in `ninelives-start`, against an in-memory log with an admission stand-in: an accepted request records its spec, a rejected one prints the reason escaped, a decision that never comes ends at the wait, a lost publish answer is not retried, a refused conditional write is retried at the new tail, an accepted spec that differs is reported | unit |
 | `fx storage`, `--storage` | Each command's type, key and body, over NFS and iSCSI, IPv4 and IPv6; a name for an address, loopback, a flag of the other kind, a user without a password's name, an image or a machine beside `--storage` and a `lun=` without `storage=` refused before connecting; the list from records with a box removed, one of a later format and another output's left out, escaped, as text and JSON; a boxed volume's claim key and events are `storage-box`'s | unit |
 | `fx volume`, `fx network` | Each command's type, key and body, snapshots' and `create --from` included; `volume snapshots` read from a record as `VolumeOut` writes it, and a snapshot's and a roll back's answers; what nobody would take refused before connecting; against `system` in memory with admission and a controller stand-in: a granted request waits for the controller's answer keyed by its decision, past another's; a controller's refusal and admission's show their word and reason; a controller with no stream yet is waited for; one that never answers leaves the grant and exits 1; a decision that never comes is unsettled at its offset; a lost publish answer is not retried; attaching sends the description whole with the new disk named by its volume and `if`; what is attached already, isn't, or is the boot disk sends nothing; `network attach --address` adds the card with its address, and the forms `vm-placement` refuses are refused before connecting; an answer to a description with a fixed address says where its lease is. A network change sends the network whole from its record, the pool to its responder, a VLAN only when given, `if` the latest grant; a copy's, the LAN with a VLAN, a record with no responder and no change send nothing. `/net` from the address controller's records: networks and leases by key, gone ones left out, trimmed history said, text and JSON escaped | unit |
 | `fx vm` | Each command's type, key and body; a description by flags equal to the fixtures of admission's rule tests and `vm-placement`'s body tests, and one from `-f`; `--machine` and `--spread` as `vm-placement`'s tests write them, in a file too, and a reconfigure that pins a VM or puts it in a spread sending its description whole; what `vm-placement` refuses of either refused before connecting; each body those tests refuse refused before connecting; flags a word doesn't take, a missing `--volumes`, sizes and names refused; a card's fixed address by `--network <network>=<address>` equal to `vm-placement`'s body test of fixed addresses, the addresses that test refuses refused, null taken, one address asked twice on one network refused; against `system` in memory: create answered `placed` with its machine; start and stop; reconfigure by size with every disk by its volume and `if`, whole with the latest `if` or `--if`; describe | unit |

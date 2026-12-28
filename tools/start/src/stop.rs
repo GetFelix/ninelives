@@ -61,15 +61,30 @@ pub async fn request<L: Log>(log: &L, id: &str) -> Result<Option<Value>> {
     if names::is_system(id) {
         bail!("{id} is one of the cluster's own programs, which only an operator stops");
     }
+    let stopped = |now: &WorkloadSpec| {
+        let stopped = now.state == WorkloadState::Stopped;
+        Ok((!stopped).then(|| ("state", json!("stopped"))))
+    };
+    again(log, id, stopped).await
+}
+
+/// The request admission last accepted for workload `id`, with one field of
+/// its spec as `change` says, or `None` when that says there is nothing to
+/// change. `change` is given the spec as the `workloads` cache holds it.
+pub(crate) async fn again<L: Log>(
+    log: &L,
+    id: &str,
+    change: impl FnOnce(&WorkloadSpec) -> Result<Option<(&'static str, Value)>>,
+) -> Result<Option<Value>> {
     let Some(found) = entry(log, id).await? else {
         bail!("there is no workload {id}");
     };
     let now = WorkloadSpec::decode(&found).map_err(|e| {
         anyhow!("workload {id}'s entry in the workloads cache does not read: {e:?}")
     })?;
-    if now.state == WorkloadState::Stopped {
+    let Some(change) = change(&now)? else {
         return Ok(None);
-    }
+    };
     if entry(log, names::ADMISSION).await?.is_none() {
         bail!(
             "admission does not run in this namespace, so nothing would decide the request; \
@@ -83,7 +98,7 @@ pub async fn request<L: Log>(log: &L, id: &str) -> Result<Option<Value>> {
     let by_operator = || {
         anyhow!(
             "an operator wrote what workload {id} runs, past admission, so only an operator stops \
-             it; nothing was written"
+             or changes it; nothing was written"
         )
     };
     let at = now.record.ok_or_else(by_operator)?;
@@ -119,7 +134,8 @@ pub async fn request<L: Log>(log: &L, id: &str) -> Result<Option<Value>> {
     for field in ["owner", "record", "failure"] {
         spec.remove(field);
     }
-    spec.insert("state".to_owned(), json!("stopped"));
+    let (field, value) = change;
+    spec.insert(field.to_owned(), value);
     Ok(Some(json!({
         "format": 1,
         "id": id,
@@ -163,4 +179,4 @@ fn as_sent(id: &str, sent: &Value, accepted: Accepted<'_>) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

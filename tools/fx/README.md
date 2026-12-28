@@ -10,7 +10,7 @@ client a person runs on their own computer, with their own Felix credentials
 in the image. The design is [docs/components/fx.md](../../docs/components/fx.md)
 ([#12](https://github.com/GetFelix/ninelives/issues/12)).
 
-`fx why`, `fx at`, `fx what-if`, `fx run` and `fx stop` are built, and `fx issuer`'s
+`fx why`, `fx at`, `fx what-if`, `fx run`, `fx stop` and `fx expect` are built, and `fx issuer`'s
 commands but Log. So are `fx library list`, `show` and `start`, `fx ls`, `fx cat`, `fx bind` and `fx unbind`, and the
 computed paths `/vm` and `/node`.
 
@@ -97,6 +97,14 @@ fx stop /proc/stats
 asks admission to stop workload `stats`, and waits as `fx run` does. Its owner
 or an operator may. Its streams stay, so `fx run` with the same module, inputs
 and settings goes on from where it stopped.
+
+```sh
+fx expect /proc/stats 30s
+```
+
+says that data should reach what `stats` reads at least every 30 seconds. Mission
+control then warns when it stops. `fx expect /proc/stats` shows each input and when
+data last came, and `nothing` in place of the time ends it.
 
 ```sh
 fx library list

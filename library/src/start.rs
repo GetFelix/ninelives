@@ -12,7 +12,10 @@ use serde_json::{Map, Value, json};
 use crate::entry::{Entry, Name, Program, Source};
 use crate::request::MAX_APP;
 use crate::text::is_id;
-use crate::{Problem, manifest, settings};
+use crate::{Problem, links, manifest, settings};
+
+/// The longest id of a workload, and name of an output, that felixd takes.
+const MAX_ID: usize = 64;
 
 /// The longest name a stream a person picks may have.
 const MAX_STREAM: usize = 256;
@@ -34,6 +37,68 @@ pub enum Stream {
     New,
     /// One that is there already.
     Named(String),
+    /// What program `id` writes under the name `output`
+    /// (docs/components/connecting.md).
+    Output { id: String, output: String },
+}
+
+/// The output that felixd gives a reader when its spec names none.
+pub const USUAL_OUTPUT: &str = "out";
+
+/// The felixd record level that brought reading an output of another name. An
+/// older felixd drops the name and gives the reader what is called `out`.
+pub const OUTPUT_LEVEL: u32 = 21;
+
+impl Stream {
+    /// What a person names: a program's output by its path,
+    /// `/proc/<id>/<output>` or `/proc/<id>` for its `out`, and a stream by its
+    /// name. What is neither stays a name, and [`body`] says what is wrong with it.
+    pub fn of(text: &str) -> Stream {
+        let path = text.strip_prefix("/proc/");
+        let (id, output) = match path.map(|p| p.split_once('/').unwrap_or((p, USUAL_OUTPUT))) {
+            Some((id, output)) if is_id(id, MAX_ID) && is_id(output, MAX_ID) => (id, output),
+            _ => return Stream::Named(text.to_owned()),
+        };
+        Stream::Output {
+            id: id.to_owned(),
+            output: output.to_owned(),
+        }
+    }
+
+    /// The stream's own name, when program `reader` reads it.
+    pub fn name(&self, reader: &str) -> String {
+        match self {
+            Stream::New => new_stream(reader),
+            Stream::Named(stream) => stream.clone(),
+            Stream::Output { id, .. } => output(id),
+        }
+    }
+
+    /// The program that writes it, if one does.
+    pub fn writer(&self) -> Option<&str> {
+        match self {
+            Stream::New => None,
+            Stream::Named(stream) => links::writer(stream),
+            Stream::Output { id, .. } => Some(id),
+        }
+    }
+
+    /// As [`Stream::of`] reads it, and as `--in` takes it.
+    pub fn shown(&self, reader: &str) -> String {
+        match self {
+            Stream::Output { id, output } if output == USUAL_OUTPUT => format!("/proc/{id}"),
+            Stream::Output { id, output } => format!("/proc/{id}/{output}"),
+            stream => stream.name(reader),
+        }
+    }
+
+    /// The output's name, where the spec has to say it.
+    fn unusual(&self) -> Option<&str> {
+        match self {
+            Stream::Output { output, .. } if output != USUAL_OUTPUT => Some(output),
+            _ => None,
+        }
+    }
 }
 
 /// What a person filled in for one program, and what the client looked up.
@@ -58,11 +123,15 @@ pub fn id(app: &str, program: &str) -> String {
 pub fn level(entry: &Entry, given: &Given) -> u32 {
     let set = given.settings.values().any(|value| !value.is_empty());
     let new = given.streams.values().any(|s| *s == Stream::New);
+    let named = given.streams.values().any(|s| s.unusual().is_some());
+    let mut level = entry.level;
     if set || new {
-        entry.level.max(SETTINGS_LEVEL)
-    } else {
-        entry.level
+        level = level.max(SETTINGS_LEVEL);
     }
+    if named {
+        level = level.max(OUTPUT_LEVEL);
+    }
+    level
 }
 
 /// The stream a client writes to when it sends records to a program whose
@@ -111,7 +180,7 @@ pub fn body(
     for program in &entry.programs {
         let at = format!("program.{}", program.name);
         let id = id(app, &program.name);
-        if !is_id(&id, 64) {
+        if !is_id(&id, MAX_ID) {
             problem(
                 at.clone(),
                 format!("would be {id}, and a workload's id has at most 64 characters"),
@@ -182,11 +251,12 @@ fn inputs(
                     continue;
                 }
                 Some(Stream::New) => new_stream(id),
-                Some(Stream::Named(stream)) => {
-                    if let Some(why) = stream_problem(stream, &output) {
+                Some(stream) => {
+                    let stream = stream.name(id);
+                    if let Some(why) = stream_problem(&stream, &output) {
                         problem(name, why.to_owned());
                     }
-                    stream.clone()
+                    stream
                 }
             },
         };
@@ -240,6 +310,14 @@ fn spec(entry: &Entry, program: &Program, given: &Given, id: &str, inputs: &[Str
         let read = |(name, input): (&Name, &String)| (name.name.clone(), json!({"read": input}));
         let names: Map<String, Value> = program.names.iter().zip(inputs).map(read).collect();
         set("names", Value::Object(names));
+    }
+    let outputs: BTreeMap<String, &str> = given
+        .streams
+        .values()
+        .filter_map(|stream| Some((stream.name(id), stream.unusual()?)))
+        .collect();
+    if !outputs.is_empty() {
+        set("reads_output", json!(outputs));
     }
     set("output", json!(output(id)));
     let settings: BTreeMap<&String, &String> = given

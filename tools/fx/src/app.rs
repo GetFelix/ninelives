@@ -642,7 +642,7 @@ fn made(
             filled.settings.insert(id.clone(), value.clone());
         }
         for (id, stream) in streams.get(name).into_iter().flatten() {
-            let stream = Stream::Named(stream.clone());
+            let stream = Stream::of(stream);
             filled.streams.insert(id.clone(), stream);
         }
         for asked in program.names.iter().filter(|n| n.read == Source::Asked) {

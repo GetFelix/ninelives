@@ -21,6 +21,7 @@ use ninelives_reader::error::said;
 use ninelives_reader::path::{StreamRef, valid_stream};
 use ninelives_reader::walk::{self, Log, ReadError};
 use nl_library::Entry;
+use nl_library::links;
 use nl_library::start::{SETTINGS_LEVEL, Stream, level};
 
 use crate::ask::{Module, decisions_stream};
@@ -75,6 +76,10 @@ pub enum Reason {
     Taken { id: String },
     /// A workload of this id ran before, and its records are still there.
     Used { id: String },
+    /// What `name` is to read is written by a program that reads, itself or
+    /// through others, what the new one writes. The programs of the loop,
+    /// from the one read to the new one.
+    Loop { name: String, through: Vec<String> },
     /// The stream named for `name` is not there.
     NoStream { name: String, stream: String },
 }
@@ -98,6 +103,7 @@ impl Reason {
             Reason::NoNodeTakes { .. } => "no_machine_free",
             Reason::Taken { .. } => "name_taken",
             Reason::Used { .. } => "name_used",
+            Reason::Loop { .. } => "loop",
             Reason::NoStream { .. } => "no_stream",
         }
     }
@@ -170,6 +176,18 @@ impl std::fmt::Display for Reason {
                 "a workload {id} ran here before and its records are still on the log, so a new one \
                  can't take its place. Give another name"
             ),
+            Reason::Loop { name, through } => {
+                // In the order the records would take.
+                let source = through.first().map_or("", String::as_str);
+                write!(f, "reading {source} as {name} would close a loop: ")?;
+                for pair in through.windows(2).rev() {
+                    if let [reader, writer] = pair {
+                        write!(f, "{writer} feeds {reader}, ")?;
+                    }
+                }
+                let new = through.last().map_or("", String::as_str);
+                write!(f, "and {source} would feed {new} again")
+            }
             Reason::NoStream { name, stream } => {
                 write!(f, "there is no stream {stream} to read as {name}")
             }
@@ -291,8 +309,11 @@ pub(crate) async fn look<L: Log + Caches>(
     if new && let Some(tail) = tails.next() {
         free(&id, tail, &mut found);
     }
-    for ((name, stream), tail) in named.into_iter().zip(tails) {
+    for ((name, stream), tail) in named.iter().zip(tails) {
         exists(name, stream, tail, &mut found)?;
+    }
+    for (name, stream) in &named {
+        loops(log, &id, name, stream, &mut found).await;
     }
     Ok((found, held.module))
 }
@@ -673,24 +694,76 @@ fn free(id: &str, tail: Result<Option<u64>, ReadError>, found: &mut Ready) {
 
 /// The streams a person named, by the entry's name for each, that can be
 /// looked for.
-fn named<'a>(start: &Start<'a>, found: &mut Ready) -> Vec<(&'a str, &'a str)> {
+fn named<'a>(start: &Start<'a>, found: &mut Ready) -> Vec<(&'a str, String)> {
     let mut named = Vec::new();
     for (name, stream) in &start.given.streams {
-        let Stream::Named(stream) = stream else {
+        // The start makes this one.
+        if *stream == Stream::New {
             continue;
-        };
+        }
+        let stream = stream.name("");
         // The form refuses these.
         if stream.is_empty() || stream.starts_with("sys.") {
             continue;
         }
-        if valid_stream(stream) {
-            named.push((name.as_str(), stream.as_str()));
+        if valid_stream(&stream) {
+            named.push((name.as_str(), stream));
         } else {
             let why = format!("whether there is a stream {stream}: its name is not one this reads");
             found.unchecked.push(why);
         }
     }
     named
+}
+
+/// The most programs a look for a loop asks about, one read each.
+const MOST_SOURCES: usize = 64;
+
+/// Whether program `id` reading `stream` would close a loop. A program reads
+/// only what was there before it, so a loop takes one that was removed and is
+/// started again under its old name.
+async fn loops<L: Log>(log: &L, id: &str, name: &str, stream: &str, found: &mut Ready) {
+    // The form refuses a program's own output.
+    let Some(from) = links::writer(stream).filter(|from| *from != id) else {
+        return;
+    };
+    let mut reads = links::Reads::new();
+    let mut ask = vec![from.to_owned()];
+    while let Some(next) = ask.pop() {
+        // It reads nothing yet, and what it is asked to read is this stream.
+        if next == id || reads.contains_key(&next) {
+            continue;
+        }
+        if reads.len() == MOST_SOURCES {
+            let what = format!("whether reading {stream} closes a loop: too many programs feed it");
+            return found.unchecked.push(what);
+        }
+        let inputs = match log.cache_get(names::WORKLOADS, &next).await {
+            Ok(None) => Vec::new(),
+            Ok(Some(spec)) => match WorkloadSpec::decode(&spec) {
+                Ok(spec) => spec.inputs,
+                Err(why) => {
+                    let what = "whether reading it closes a loop";
+                    let why = format!("{what}: the entry of {next} does not read: {why}");
+                    return found.unchecked.push(why);
+                }
+            },
+            Err(why) => {
+                let why = said(why);
+                let what = format!("whether reading {stream} closes a loop: {why:#}");
+                return found.unchecked.push(what);
+            }
+        };
+        let sources = inputs.iter().filter_map(|input| links::writer(input));
+        ask.extend(sources.map(str::to_owned));
+        reads.insert(next, inputs);
+    }
+    if let Some(through) = links::back(&reads, from, id) {
+        found.reasons.push(Reason::Loop {
+            name: name.to_owned(),
+            through,
+        });
+    }
 }
 
 /// Whether the stream a person named is there, by where it ends.

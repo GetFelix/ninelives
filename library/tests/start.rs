@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use nl_library::start::{Given, SETTINGS_LEVEL, Stream, body, id, level, new_stream};
+use nl_library::start::{Given, OUTPUT_LEVEL, SETTINGS_LEVEL, Stream, body, id, level, new_stream};
 use nl_library::{Entry, read, request};
 use serde_json::{Value, json};
 
@@ -207,6 +207,12 @@ fn settings_and_a_new_stream_raise_the_level_a_start_needs() {
         let body = body(&low, HASH, "boiler", &one(given), 3).unwrap();
         assert_eq!(body["items"][0]["workload"]["spec"]["reads"], needs);
     }
+    let output = Stream::of("/proc/load-summary/summary");
+    assert_eq!(level(&low, &filled("", output)), OUTPUT_LEVEL);
+    assert_eq!(
+        level(&low, &filled("", Stream::of("/proc/load-summary"))),
+        7
+    );
     // One that asks for more keeps its own.
     let high = entry(&ALERT.replace("level = 12", "level = 13"));
     assert_eq!(level(&high, &boiler()), 13);
@@ -238,6 +244,81 @@ fn several_streams_keep_the_order_of_their_names() {
         twice[0].to_string(),
         "program.alert.names.north: needs a stream there is: only one can be made with the program"
     );
+}
+
+/// A stream a person names, read as a program's output where its path is given.
+#[test]
+fn a_path_of_a_program_is_its_output() {
+    let output = |id: &str, output: &str| Stream::Output {
+        id: id.to_owned(),
+        output: output.to_owned(),
+    };
+    for (text, want) in [
+        (
+            "/proc/load-summary/summary",
+            output("load-summary", "summary"),
+        ),
+        ("/proc/load-summary", output("load-summary", "out")),
+    ] {
+        let stream = Stream::of(text);
+        assert_eq!(stream, want);
+        assert_eq!(stream.shown("x"), text);
+        assert_eq!(stream.name("x"), "wl.load-summary.out");
+        assert_eq!(stream.writer(), Some("load-summary"));
+    }
+    let own = Stream::of("wl.load-summary.out");
+    assert_eq!(
+        (own.writer(), own.shown("x")),
+        (Some("load-summary"), "wl.load-summary.out".into())
+    );
+    assert_eq!(Stream::of("readings").writer(), None);
+    // What is no such path is no stream's name either, which the form says.
+    for text in [
+        "/proc/",
+        "/proc/Load",
+        "/proc/load/",
+        "/proc/load/a/b",
+        "/proc/load/Out",
+        "/sys/specs",
+    ] {
+        assert_eq!(Stream::of(text), Stream::Named(text.to_owned()));
+        let said = wrong("boiler", |given| {
+            given.streams.insert("in".to_owned(), Stream::of(text));
+        });
+        assert_eq!(
+            said,
+            ["program.alert.names.in: is not the name of a stream"],
+            "{text}"
+        );
+    }
+}
+
+/// The spec names the output and asks for a felixd that reads the name: an
+/// older one would give the program what is called `out`, which is nothing.
+#[test]
+fn a_programs_named_output_is_in_the_spec_that_reads_it() {
+    let spec = |stream: &str| {
+        let mut given = boiler();
+        given.streams.insert("in".to_owned(), Stream::of(stream));
+        let body = body(&entry(ALERT), HASH, "boiler", &one(given), 3).unwrap();
+        body["items"][0]["workload"]["spec"].clone()
+    };
+    let named = spec("/proc/load-summary/summary");
+    assert_eq!(named["input"], "wl.load-summary.out");
+    assert_eq!(
+        named["reads_output"],
+        json!({"wl.load-summary.out": "summary"})
+    );
+    assert_eq!(named["reads"], OUTPUT_LEVEL);
+    let usual = spec("/proc/load-summary");
+    assert_eq!(usual, spec("wl.load-summary.out"));
+    assert_eq!(usual.get("reads_output"), None);
+    assert_eq!(usual["reads"], SETTINGS_LEVEL);
+    let own = wrong("boiler", |given| {
+        let own = Stream::of("/proc/boiler-alert/alert");
+        given.streams.insert("in".to_owned(), own);
+    });
+    assert!(own[0].ends_with("so it would feed itself"), "{own:?}");
 }
 
 /// The longest names that fit do, and one more is said, not cut.

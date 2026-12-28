@@ -63,8 +63,10 @@ nothing yet has its entry's example instead, and the form says so.
 ### As a path
 
 `/proc/<id>/<output>` is the output `<output>` of program `<id>`, and `/proc/<id>` is its
-`out`. `fx library start --in in=/proc/load-summary/summary` and `fx run --in` take
-both, beside `/stream/<name>` and a bare stream name.
+`out`. `fx library start --in in=/proc/load-summary/summary` takes both, beside
+`/stream/<name>` and a bare stream name. `fx run --in` takes the first when it is built
+on a felixd that has the field: it makes its spec with felixd's own types, where the
+library's start is plain JSON.
 
 ### The request
 

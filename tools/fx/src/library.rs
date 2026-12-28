@@ -15,7 +15,7 @@ use anyhow::{Context, Result, anyhow};
 use felixd_runtime::Runtime;
 use nl_library::entry::{Entry, Kind, Program, Setting, Source};
 use nl_library::shipped::SHIPPED;
-use nl_library::start::{Given, Stream};
+use nl_library::start::{Given, Stream, USUAL_OUTPUT};
 use nl_library::view::{self, Shown, State};
 use nl_library::{Problem, manifest};
 use serde_json::{Value, json};
@@ -248,9 +248,15 @@ fn pair(all: &mut BTreeMap<String, String>, flag: &str, text: &str) -> Result<()
 }
 
 /// A stream by its name, or by the path every other command takes. No
-/// stream's name holds a `/`.
+/// stream's name holds a `/`. `/proc/<id>/<output>`, a program's output under
+/// that name, stays the path it is, and [`Stream::of`] reads it.
 fn stream_name(flag: &str, text: &str) -> Result<String, String> {
     if !text.starts_with('/') {
+        return Ok(text.to_owned());
+    }
+    if let Stream::Output { output, .. } = Stream::of(text)
+        && output != USUAL_OUTPUT
+    {
         return Ok(text.to_owned());
     }
     let shown = escape(text.as_bytes());
@@ -564,11 +570,10 @@ pub(crate) fn prepare(ask: &StartAsk, kept: Kept) -> Result<Prepared, Vec<String
         Some(_) => module,
         None => brought(),
     };
-    let named = |stream: &String| Stream::Named(stream.clone());
     let mut streams: BTreeMap<String, Stream> = ask
         .streams
         .iter()
-        .map(|(name, stream)| (name.clone(), named(stream)))
+        .map(|(name, stream)| (name.clone(), Stream::of(stream)))
         .collect();
     if let [program] = kept.entry.programs.as_slice() {
         for name in program.names.iter().filter(|n| n.read == Source::Asked) {

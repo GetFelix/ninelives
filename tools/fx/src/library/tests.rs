@@ -167,6 +167,8 @@ fn a_start_reads_its_flags() {
     assert_eq!(ask.module.as_deref(), Some("a.wasm"));
     assert!(ask.json);
     // A stream may be given by the path the other commands take.
+    let ask = starting(&["--in", "in=/proc/prices/latest"]);
+    assert_eq!(ask.streams["in"], "/proc/prices/latest");
     let ask = starting(&["--in", "in=/proc/prices"]);
     assert_eq!(ask.streams["in"], "wl.prices.out");
 }

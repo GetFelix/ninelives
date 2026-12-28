@@ -6,9 +6,10 @@
 #
 # The images are the image build's own, for this computer's processor. The
 # tools are built here from this commit (fx, admission and the ceremony, with
-# the feature that no image build turns on), from Felix's source at the version
-# the images run (felixctl, which Felix releases only as a container), or taken
-# from felixd's releases (felixd, and the modules of the workload library).
+# the feature that no image build turns on, and the sample shop), from Felix's
+# source at the version the images run (felixctl, which Felix releases only as a
+# container), or taken from felixd's releases (felixd, and the modules of the
+# workload library).
 # Every download is checked against the SHA-256 below or in the library's
 # entries. APP is mission control's app bundle, for a Mac.
 #
@@ -69,6 +70,8 @@ done
 
 (cd "$repo/tools/fx" && rustup toolchain install && cargo build --locked --release --bin fx)
 install -m 755 "$repo/tools/fx/target/release/fx" "$out/bin/fx"
+(cd "$repo/examples/order-shop" && rustup toolchain install && cargo build --locked --release --bin order-shop)
+install -m 755 "$repo/examples/order-shop/target/release/order-shop" "$out/bin/order-shop"
 (cd "$repo/issuer" && rustup toolchain install && cargo build --locked --release --features test-ceremony --bin nl-test-ceremony)
 install -m 755 "$repo/issuer/target/release/nl-test-ceremony" "$out/bin/nl-test-ceremony"
 

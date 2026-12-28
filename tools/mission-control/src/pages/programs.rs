@@ -6,6 +6,7 @@ use std::rc::Rc;
 use dioxus::prelude::*;
 
 use super::PageHead;
+use super::inputs::Inputs;
 use super::records::Records;
 use crate::data::{self, EFFECTS, RAW_9407, RECORDS, Stand, Tally, Workload};
 use crate::feed::{Feed, Place};
@@ -37,9 +38,18 @@ fn hex_of(text: &str, max: usize) -> String {
     data::hex(text.as_bytes().get(..max).unwrap_or(text.as_bytes()))
 }
 
+/// What the list says of a program that misses data.
+fn no_data(w: &Workload) -> &'static str {
+    if w.misses_data() {
+        "no data comes in"
+    } else {
+        ""
+    }
+}
+
 /// Whether the program matches every word of the filter.
 fn keeps(w: &Workload, filter: &str) -> bool {
-    let hay = format!("{} {} {}", w.name, w.holder, w.state).to_lowercase();
+    let hay = format!("{} {} {} {}", w.name, w.holder, w.state, no_data(w)).to_lowercase();
     filter
         .to_lowercase()
         .split_whitespace()
@@ -272,7 +282,13 @@ pub(crate) fn Programs() -> Element {
                                 }
                                 td { class: if row.needs_operator() { "mono dim" } else { "mono" }, "{row.holder}" }
                                 td { class: if row.needs_operator() { "num dim" } else { "num" }, "{row.epoch}" }
-                                td { class: if row.needs_operator() { "warn" } else { "" }, "{row.state}" }
+                                td { class: if row.needs_operator() { "warn" } else { "" },
+                                    "{row.state}"
+                                    if row.misses_data() {
+                                        " · "
+                                        span { class: "warn", {no_data(&row)} }
+                                    }
+                                }
                                 td { class: if row.needs_operator() { "num dim" } else { "num" }, "{row.lag}" }
                                 td { class: if row.needs_operator() { "num dim" } else { "num" }, "{row.last}" }
                             }
@@ -448,6 +464,18 @@ pub(crate) fn Programs() -> Element {
             if whole && !is_ta && !is_cam {
                 p { class: "note",
                     "The sample has records for temp-alerts only. Open temp-alerts to see the records, lease history, effects, spec and state views."
+                }
+            }
+        }
+
+        if !w.inputs.is_empty() {
+            // Its key starts it afresh for another program.
+            for name in [w.name.clone()] {
+                Inputs {
+                    key: "{name}",
+                    id: name.clone(),
+                    inputs: w.inputs.clone(),
+                    change: !place.sample() && !w.system && w.stand != Stand::Unknown,
                 }
             }
         }

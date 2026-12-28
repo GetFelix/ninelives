@@ -15,6 +15,7 @@ mod data;
 mod feed;
 #[cfg(all(feature = "desktop", unix))]
 mod follow;
+mod inputs;
 mod library;
 #[cfg(all(feature = "desktop", unix))]
 mod live;
@@ -226,6 +227,8 @@ fn App() -> Element {
     use_context_provider(|| starter);
     let stopper = start::use_stopper(cluster);
     use_context_provider(|| stopper);
+    let changer = inputs::use_changer(cluster);
+    use_context_provider(|| changer);
     let runner = run::use_runner(cluster);
     use_context_provider(|| runner);
     let font = format!(

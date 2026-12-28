@@ -1,5 +1,5 @@
-//! Starts an entry and stops a program on a cluster, as the person using the
-//! app. In the desktop build only. With src/running.rs, the only file that
+//! Starts an entry, stops a program and says how often data should reach one,
+//! on a cluster and as the person using the app. In the desktop build only. With src/running.rs, the only file that
 //! names `ninelives-start` (I2).
 //!
 //! It never uploads an entry's module: a cluster without it says so, and
@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use dioxus::prelude::*;
 use ninelives_reader::conn::Conn;
+use ninelives_reader::expect::Pace;
 use ninelives_reader::felix::Felix;
 use ninelives_start::stop::Answer;
 use ninelives_start::{NotStarted, Reason, Settled, Start, Started, Stopped};
@@ -21,6 +22,7 @@ use sha2::{Digest, Sha256};
 
 use crate::connect;
 use crate::follow::cut;
+use crate::inputs::Change;
 use crate::library;
 use crate::library::form::Form;
 use crate::start::{Ask, Halted, Look, Reads, Sent};
@@ -217,6 +219,21 @@ pub(crate) async fn halt(on: connect::Form, id: String) -> Halted {
         Err(why) => return Halted::Kept(sentence(&format!("{why:#}"))),
     };
     halted(ninelives_start::stop::stop(&reader, &intake, &id, WAIT).await)
+}
+
+/// Asks for `change`, over a connection of its own.
+pub(crate) async fn expect(on: connect::Form, change: Change) -> Halted {
+    let every = change.every.as_deref().map(Pace::read).transpose();
+    let (Ok(conn), Ok(every)) = (crate::live::conn(&on), every) else {
+        return Halted::Kept("The connection's settings are not complete.".to_string());
+    };
+    let (reader, intake) = match ninelives_start::connect(&conn).await {
+        Ok(both) => both,
+        Err(why) => return Halted::Kept(sentence(&format!("{why:#}"))),
+    };
+    let Change { id, input, .. } = change;
+    let asked = ninelives_start::expect::expect(&reader, &intake, &id, input, every, WAIT);
+    halted(asked.await)
 }
 
 fn halted(answer: Result<Answer, Stopped>) -> Halted {

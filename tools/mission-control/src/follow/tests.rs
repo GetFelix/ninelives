@@ -23,6 +23,7 @@ fn found(id: &str, holder: Option<&str>, state: State) -> Found {
                 at_least: 12,
                 at_most: 1_012,
             }),
+            expected: Vec::new(),
         }),
     }
 }
@@ -137,7 +138,7 @@ fn a_lost_machine_counts_its_leases_and_says_when_it_was_seen() {
 
 #[test]
 fn a_row_says_what_the_records_say() {
-    let r = row(found("stats", Some("node-a"), State::Running));
+    let r = row(found("stats", Some("node-a"), State::Running), AT);
     assert_eq!((r.holder.as_str(), r.epoch.as_str()), ("node-a", "3"));
     assert_eq!((r.lag.as_str(), r.last.as_str()), ("up to 1,012", "@1,234"));
     assert!(r.falls_behind());
@@ -146,7 +147,7 @@ fn a_row_says_what_the_records_say() {
         class: ninelives_reader::status::ErrorClass::Poison,
         detail: "bad \u{1b}[2J step\u{202e}".to_string(),
     };
-    let r = row(found("stats", None, State::Failed(failure)));
+    let r = row(found("stats", None, State::Failed(failure)), AT);
     assert!(r.needs_operator() && !r.falls_behind());
     assert_eq!(r.holder, "none");
     assert!(
@@ -157,7 +158,7 @@ fn a_row_says_what_the_records_say() {
 
     let mut unread = found("stats", None, State::Running);
     unread.found = Err(Unread::Read(ReadError::NotReady("no leader".to_string())));
-    let r = row(unread);
+    let r = row(unread, AT);
     assert_eq!(r.stand, Stand::Unknown);
     assert_eq!(r.holder, "none");
     assert_eq!(r.state, "not known: no leader");
@@ -168,7 +169,7 @@ fn a_row_says_what_the_records_say() {
 
     let mut lease = found("stats", None, State::Running);
     lease.holder = Err("not a lease".to_string());
-    assert_eq!(row(lease).holder, "not known");
+    assert_eq!(row(lease, AT).holder, "not known");
 }
 
 #[test]
@@ -185,7 +186,7 @@ fn what_needs_someone_is_first_and_felixds_own_last() {
         found("z", None, needs),
         found("a", None, State::Stopped),
     ];
-    let names: Vec<String> = rows(all).into_iter().map(|w| w.name).collect();
+    let names: Vec<String> = rows(all, AT).into_iter().map(|w| w.name).collect();
     assert_eq!(names, ["z", "a", "b", "admission"]);
 }
 
@@ -308,4 +309,45 @@ fn vms_and_networks_that_cannot_be_read_spoil_nothing_else() {
         assert!(matches!(*feed.networks.peek(), Read::Failed { .. }));
         assert!(feed.runs.peek().stale());
     });
+}
+
+#[test]
+fn a_program_that_misses_data_is_told_of_until_it_comes() {
+    use crate::inputs::Now;
+    use ninelives_reader::expect::{Expected, Last, Pace};
+    let now_micros = AT * 1_000;
+    let missing = |seconds: u64| {
+        let mut w = found("stats", Some("node-a"), State::Running);
+        let at = w.found.as_mut().unwrap();
+        at.expected = vec![Expected {
+            input: 1,
+            stream: "in".to_string(),
+            pace: Pace::read("1s"),
+            last: Last::At {
+                offset: 7,
+                micros: now_micros - seconds * 1_000_000,
+            },
+            seen_ago: None,
+        }];
+        w
+    };
+    let r = row(missing(75), AT);
+    assert!(r.misses_data() && !r.needs_operator());
+    let (what, rest) = r.inputs[0].alert(&r.name).unwrap();
+    assert_eq!(what, "stats no longer gets data from /stream/in.");
+    assert!(
+        rest.starts_with("Nothing came for 1 minute 15 seconds."),
+        "{rest}"
+    );
+    let again = row(missing(0), AT);
+    assert!(!again.misses_data());
+    assert_eq!(again.inputs[0].expected.as_ref().unwrap().now, Now::Arrives);
+    // One with nothing expected of it is listed, and not told of.
+    let silent = row(found("stats", None, State::Running), AT);
+    assert_eq!(silent.inputs[0].path, "/stream/in");
+    assert!(silent.inputs[0].expected.is_none() && !silent.misses_data());
+    // It comes before those that are well.
+    let all = vec![found("a", None, State::Running), missing(75)];
+    let names: Vec<String> = rows(all, AT).into_iter().map(|w| w.name).collect();
+    assert_eq!(names, ["stats", "a"]);
 }

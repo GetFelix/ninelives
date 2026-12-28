@@ -4,12 +4,12 @@
 use dioxus::prelude::*;
 
 use super::PageHead;
-use crate::Route;
 use crate::audit::Outcome;
 use crate::data::{Stand, Tally, Workload};
 use crate::feed::{Feed, Host, Read};
 use crate::rows::{self, ShowMore};
 use crate::ui::{AreaChart, Donut, Gauge, Kpi, Panel, Part, ReadNotice, Scroll};
+use crate::{Moment, Route};
 
 /// Effect time p95 over the last 24 h, one value an hour, seconds.
 pub(crate) const EFFECT_P95: [f64; 24] = [
@@ -105,6 +105,8 @@ pub(crate) struct Need {
     since: Option<String>,
     page: Route,
     page_name: &'static str,
+    /// The program the page opens on.
+    program: Option<String>,
 }
 
 /// What needs a person now.
@@ -132,12 +134,20 @@ fn sample_needs() -> Vec<Need> {
         since: Some(since.to_string()),
         page,
         page_name,
+        program: None,
     };
     vec![
         need(
             "cam-dedupe needs an operator.",
             "Its module was never stored (module_missing), so no machine can run it.",
             "13:58:40",
+            Route::Programs {},
+            "Programs",
+        ),
+        need(
+            "orders-fold no longer gets data from /stream/orders.",
+            "Nothing came for 7 minutes 48 seconds. It is expected at least every 2 minutes.",
+            "13:57:12",
             Route::Programs {},
             "Programs",
         ),
@@ -165,6 +175,12 @@ fn found_needs(workloads: &Read<Vec<Workload>>, machines: &Read<Vec<Host>>) -> N
         .into_iter()
         .flatten()
         .filter(|w| w.needs_operator());
+    // Their programs run, and wait for what does not come.
+    let silent = workloads.value().into_iter().flatten();
+    let silent = silent.flat_map(|w| {
+        let late = w.inputs.iter();
+        late.filter_map(move |i| Some((w, i.alert(&w.name)?, i.expected.as_ref()?.last.clone())))
+    });
     let lost = machines.value().into_iter().flatten().filter(|m| m.lost);
     Needs {
         items: stuck
@@ -174,13 +190,23 @@ fn found_needs(workloads: &Read<Vec<Workload>>, machines: &Read<Vec<Host>>) -> N
                 since: None,
                 page: Route::Programs {},
                 page_name: "Programs",
+                program: Some(w.name.clone()),
             })
+            .chain(silent.map(|(w, (what, detail), since)| Need {
+                what,
+                detail,
+                since,
+                page: Route::Programs {},
+                page_name: "Programs",
+                program: Some(w.name.clone()),
+            }))
             .chain(lost.map(|m| Need {
                 what: format!("{} stopped reporting.", m.id),
                 detail: "What it held moves to another machine when its leases end.".to_string(),
                 since: None,
                 page: Route::Node { id: m.id.clone() },
                 page_name: "Machine",
+                program: None,
             }))
             .collect(),
         // One that could not be read may need someone too.
@@ -196,6 +222,7 @@ fn found_needs(workloads: &Read<Vec<Workload>>, machines: &Read<Vec<Host>>) -> N
 
 #[component]
 pub(crate) fn Overview() -> Element {
+    let mut moment = use_context::<Moment>();
     let feed = use_context::<Feed>();
     let whole = feed.whole;
     let Needs { items: needs, sure } = needs(&feed);
@@ -375,7 +402,15 @@ pub(crate) fn Overview() -> Element {
                                         td { class: "mono", {n.since.unwrap_or_else(|| "–".to_string())} }
                                     }
                                     td {
-                                        Link { to: n.page, {n.page_name} }
+                                        Link {
+                                            to: n.page,
+                                            onclick: move |_| {
+                                                if let Some(name) = n.program.clone() {
+                                                    moment.workload.set(Some(name));
+                                                }
+                                            },
+                                            {n.page_name}
+                                        }
                                     }
                                 }
                             }
@@ -526,12 +561,15 @@ mod tests {
             what,
             [
                 "cam-dedupe needs an operator.",
+                "orders-fold no longer gets data from /stream/orders.",
                 "worker-2 stopped reporting."
             ]
         );
         // Each leads to where it is shown, and a lost machine to its own page.
         let pages: Vec<_> = n.items.iter().map(|n| n.page.to_string()).collect();
-        assert_eq!(pages, ["/programs", "/machines/worker-2"]);
+        assert_eq!(pages, ["/programs", "/programs", "/machines/worker-2"]);
+        let programs: Vec<_> = n.items.iter().map(|n| n.program.as_deref()).collect();
+        assert_eq!(programs, [Some("cam-dedupe"), Some("orders-fold"), None]);
         assert!(n.sure);
     }
 

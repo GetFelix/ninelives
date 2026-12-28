@@ -15,6 +15,7 @@ use crate::audit::{Entry, Outcome, Source};
 use crate::connect::Form;
 use crate::data::{Lag, Stand, Workload, thousands};
 use crate::feed::{Feed, Host, Millis, Problem, Read, Report, Says};
+use crate::inputs::read::inputs;
 use crate::names::read;
 use crate::{networks, vms, volumes};
 
@@ -64,7 +65,7 @@ fn tell(feed: Feed, seen: &mut Seen, news: News, at: Millis) {
                 .map(|nodes| seen.hosts(nodes, &workloads, at))
                 .map_err(|e| problem(e, "cache.read on nodes and drains"));
             again(feed.machines, hosts, at);
-            again(feed.workloads, Ok(rows(workloads)), at);
+            again(feed.workloads, Ok(rows(workloads, at)), at);
         }
         News::Cluster(Err(error)) => {
             again(
@@ -162,7 +163,7 @@ fn unnamed(why: Unnamed) -> Problem {
     }
 }
 
-fn said(error: &ReadError) -> String {
+pub(crate) fn said(error: &ReadError) -> String {
     match error {
         ReadError::Refused(why) | ReadError::NotReady(why) | ReadError::Failed(why) => clean(why),
         ReadError::NoStream => "Felix does not serve it.".to_string(),
@@ -204,16 +205,16 @@ pub(crate) fn cut(text: &str, most: usize) -> String {
 
 /// The workloads as the pages list them: those that need someone first,
 /// felixd's own last.
-fn rows(found: Vec<Found>) -> Vec<Workload> {
-    let mut rows: Vec<Workload> = found.into_iter().map(row).collect();
+fn rows(found: Vec<Found>, now: Millis) -> Vec<Workload> {
+    let mut rows: Vec<Workload> = found.into_iter().map(|w| row(w, now)).collect();
     rows.sort_by(|a, b| {
-        let key = |w: &Workload| (!w.needs_operator(), w.system);
+        let key = |w: &Workload| (!w.needs_operator(), !w.misses_data(), w.system);
         key(a).cmp(&key(b)).then_with(|| a.name.cmp(&b.name))
     });
     rows
 }
 
-fn row(found: Found) -> Workload {
+fn row(found: Found, now: Millis) -> Workload {
     let (stand, state, behind, last, written) = match &found.found {
         Ok(at) => {
             let (stand, state) = match &at.state {
@@ -253,6 +254,8 @@ fn row(found: Found) -> Workload {
         .found
         .as_ref()
         .map_or_else(|_| Vec::new(), |at| crate::spec::facts(&found.id, &at.spec));
+    let at = found.found.as_ref();
+    let inputs = at.map_or_else(|_| Vec::new(), |at| inputs(at, now));
     let known = stand != Stand::Unknown;
     let (holder, epoch) = match &found.holder {
         Ok(Some(lease)) => (clean(&lease.owner), lease.epoch.to_string()),
@@ -274,6 +277,7 @@ fn row(found: Found) -> Workload {
         },
         written,
         spec,
+        inputs,
         system: found.system,
     }
 }

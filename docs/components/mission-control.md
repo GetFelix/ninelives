@@ -163,7 +163,7 @@ is cut keeps what needs attention.
   machines, Volumes, Networks and a page for each of those, Names,
   Requests, Why, Audit (one of its sources), the resource tree and the request
   strip, starts entries from the Library, runs a module of the person's own from
-  Run and stops a program from Programs; every other page says "not available
+  Run, stops a program from Programs and says there how often its data should come; every other page says "not available
   yet" and what it waits for. The web
   build, and the sample opened from the first screen, show a fixed sample
   cluster and say so.
@@ -179,8 +179,8 @@ is cut keeps what needs attention.
   page.
 - It does not write anything fx cannot: `fx run`'s spec through intake, a
   stop request for one workload, and the machine operations in 0014. In this
-  build the start of a library entry, the run of a module of one's own and the
-  stop of one program are wired up.
+  build the start of a library entry, the run of a module of one's own, the
+  stop of one program and what is expected of its inputs are wired up.
 - It does not invent a look. Colours, type, spacing and radii are the shared
   tokens; the specimen sets the component shapes.
 - It has no users, groups, roles, passwords, second factors or sessions of
@@ -342,6 +342,25 @@ Why. Only the program's owner or an operator may stop it. One stop waits for an
 answer at a time, the answer is kept when the person goes to another page, and a
 request whose answer was lost is never sent again by itself. The request is
 `ninelives-start`'s, the one `fx stop` sends.
+
+**Input data.** Below the picked program is what it reads, and for each input how often
+data should come, whether it does and when it last came. Set or Change opens a form:
+a number and a unit, how long nothing may come before it warns, and what the input kept
+to lately, which one press takes over. Save sends one request as the person, the one
+`fx expect` sends, and the page shows that command ([fx.md](fx.md#fx-expect), which has
+the rules). When data stops, Overview's "Needs you" says which program, which input, for
+how long and since when, the count in the top bar goes up on every page, the program is
+listed first on Programs with "no data comes in", and the tree says "no data". All of it
+goes away at the first look after a record came, about two seconds later.
+
+An input without a time says "not watched" and never warns, which is right for one that
+is irregular by nature. One that can be quiet for a while, such as a shop at night, takes
+the longest time that is still normal. No time is filled in by itself: an entry of the
+library knows its program and not the stream it was given, and its own rule
+(`last-input < 5m` on nearly all) only says whether an update went well. A rate that
+drops and does not end is not noticed. A person who may not read an input sees "not
+known". The time can't be given in the forms that start a program yet, only once it is
+there.
 
 **A workload's spec on a cluster.** The page lists what the spec says a person
 would ask: what it reads, its module and upgrades, its owner, labels, limits and
@@ -831,6 +850,12 @@ T120). In short:
   `src/run.rs` cover the form, one request at a time and the wording of each
   outcome. The page check opens each state of the form by address
   (`/run?state=run-refused`).
+- Input data: tests in `tools/reader/src/expect.rs` hold when data counts as stopped
+  and what a clock that is off does, those in `cluster/tests.rs` there what counts as
+  data, and those in `tools/start/src/expect` what a change sends and refuses. Tests in
+  `src/follow/tests.rs`, `src/inputs.rs` and `src/pages/overview.rs` hold what the pages
+  say. `scripts/mission_control_live.py` has data expected on a cluster, sends none, and
+  waits for it to be said and, after a record, to be gone.
 - I2: the buttons are rendered with `disabled`. `mission-control.yml` lists
   the web build's crates and fails if the reader or a network client is among
   them. In the desktop build a unit test reads the app's source: only

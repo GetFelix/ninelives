@@ -5,6 +5,7 @@
 //! every page. `follow.rs` fills the same types from a cluster.
 
 use crate::feed::{Host, Report, Says};
+use crate::inputs::{self, Input};
 use crate::teams::NOW_MS;
 
 /// Seconds of history the timeline covers, from 13:40:00.
@@ -491,6 +492,8 @@ pub(crate) struct Workload {
     pub(crate) written: Option<String>,
     /// What its spec says, named, in the order to show it.
     pub(crate) spec: Vec<(&'static str, String)>,
+    /// The streams it reads, as far as they are known.
+    pub(crate) inputs: Vec<Input>,
     pub(crate) system: bool,
 }
 
@@ -514,6 +517,11 @@ pub(crate) enum Stand {
 impl Workload {
     pub(crate) fn needs_operator(&self) -> bool {
         self.stand == Stand::NeedsYou
+    }
+
+    /// Data should have come on one of its inputs, and did not.
+    pub(crate) fn misses_data(&self) -> bool {
+        self.inputs.iter().any(Input::late)
     }
 
     /// It runs and does not keep up with its input.
@@ -561,6 +569,7 @@ fn w(name: &str, holder: &str, epoch: u64, state: &str, lag: &str, last: &str) -
         } else {
             Vec::new()
         },
+        inputs: inputs::sample(name),
         system: false,
     }
 }

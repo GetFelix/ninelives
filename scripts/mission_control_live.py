@@ -293,7 +293,7 @@ def send_through(stack, fx, env, readings, want):
     alerts_are(fx, env, "oven-alert", want)
     # Each stage took out what it is there for, or the alert would hold anyway.
     for id, count in (("clean-dedupe", readings[-1][0]), ("moves-changes", len(want) + 1)):
-        seen = run(fx, "cat", f"/proc/{id}", "--json", env=env)
+        seen = run(fx, "cat", f"/proc/{id}", "--last", "100", "--json", env=env)
         got = len(re.findall(r'value\W+\d+', seen))
         if got != count:
             raise SystemExit(f"FAILED: {id} wrote {got} records, not {count}: {seen}")
@@ -334,7 +334,7 @@ def alerts(stack, fx, env, workload):
 def alerts_are(fx, env, workload, want):
     until = time.time() + 60
     while True:
-        seen = run(fx, "cat", f"/proc/{workload}", "--json", env=env)
+        seen = run(fx, "cat", f"/proc/{workload}", "--last", "100", "--json", env=env)
         said = re.findall(r'state\W+(alert|ok)\b', seen)
         if said == want:
             print(f"ok: {workload} said {said}", flush=True)

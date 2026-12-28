@@ -175,6 +175,31 @@ class Firmware(unittest.TestCase):
                 self.found("11.2.0", "x86_64", "edk2-x86_64-code.fd")
 
 
+class CommandLine(unittest.TestCase):
+    def test_what_follows_fx_and_shop_goes_on_as_it_is(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, {"NINELIVES_DEV": folder}), \
+                mock.patch.object(dc, "accelerator", return_value="tcg"), \
+                mock.patch.object(dc.Cluster, "shop", return_value=0) as shop, \
+                mock.patch.object(dc.Cluster, "fx_command", return_value=0) as fx:
+            dc.main(["shop", "--order", "1450"])
+            dc.main(["fx", "why", "/proc/order-check@2", "--help"])
+            dc.main(["shop"])
+        self.assertEqual([c.args[0] for c in shop.call_args_list], [["--order", "1450"], []])
+        fx.assert_called_once_with(["why", "/proc/order-check@2", "--help"])
+
+
+class Accelerator(unittest.TestCase):
+    def test_a_kvm_that_is_not_ours_to_use_is_said_and_not_worked_around(self):
+        for there, ours, what in ((True, True, "kvm"), (False, False, "tcg"), (True, False, None)):
+            with mock.patch.object(dc, "MAC", False), mock.patch.object(dc.os, "access", return_value=ours), \
+                    mock.patch.object(dc.os.path, "exists", return_value=there):
+                if what:
+                    self.assertEqual(dc.accelerator(), what)
+                else:
+                    with self.assertRaisesRegex(dc.Stop, "usermod -aG kvm"):
+                        dc.accelerator()
+
+
 class Kits(unittest.TestCase):
     def test_a_file_that_changed_is_refused(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -191,6 +216,12 @@ class Kits(unittest.TestCase):
                 kit.check()
             (kit.root / "bin/fx").write_text("bin/fx")
             kit.check()
+            # A kit from before the sample shop is whole; a shop in it is checked.
+            self.assertEqual((kit.missing(), kit.shop()), ([], None))
+            (kit.root / dc.Kit.SHOP).write_text("a shop that no list has")
+            with self.assertRaises(dc.Stop):
+                kit.check()
+            (kit.root / dc.Kit.SHOP).unlink()
             (kit.root / dc.Kit.LIBRARY).mkdir()
             (kit.root / dc.Kit.LIBRARY / "unlisted.wasm").write_text("x")
             with self.assertRaises(dc.Stop):

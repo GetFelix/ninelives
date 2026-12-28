@@ -17,6 +17,7 @@ mod feed;
 mod follow;
 mod inputs;
 mod library;
+mod links;
 #[cfg(all(feature = "desktop", unix))]
 mod live;
 mod names;
@@ -25,6 +26,9 @@ mod networks;
 mod nodeops;
 mod page;
 mod pages;
+mod peek;
+#[cfg(all(feature = "desktop", unix))]
+mod peeking;
 mod plan;
 mod plugins;
 mod rows;
@@ -53,8 +57,8 @@ use dioxus::prelude::*;
 
 use library::find::Find;
 use pages::{
-    Access, Activity, Audit, Capacity, Cluster, Create, Entry, Library, Machines, Names, Node,
-    Overview, Programs, Resource, Resources, Run, Start, Stats, Why,
+    Access, Activity, Audit, Capacity, Cluster, Connections, Create, Entry, Library, Machines,
+    Names, Node, Overview, Programs, Resource, Resources, Run, Start, Stats, Why,
 };
 use shell::Shell;
 use view::View;
@@ -82,13 +86,18 @@ pub(crate) enum Route {
         #[redirect("/workloads", || Route::Programs {})]
         #[route("/programs")]
         Programs {},
+        // The program whose output to send on, if a person asked for that.
+        #[route("/connections?:from")]
+        Connections { from: String },
         // The search and category, so what was found is a link (I11).
         #[route("/library?:find")]
         Library { find: Find },
         #[route("/library/:publisher/:name")]
         Entry { publisher: String, name: String },
-        #[route("/library/:publisher/:name/start")]
-        Start { publisher: String, name: String },
+        // Another program's output to read, as `--in` takes it, and the program
+        // whose settings to start with.
+        #[route("/library/:publisher/:name/start?:from&:like")]
+        Start { publisher: String, name: String, from: String, like: String },
         // The record to follow, as `fx why` takes it.
         #[route("/why?:from")]
         Why { from: String },

@@ -47,9 +47,17 @@ pub(crate) fn page(entry: &Entry) -> Route {
 
 /// The address of the form that starts an entry.
 pub(crate) fn start(entry: &Entry) -> Route {
+    start_with(entry, "", "")
+}
+
+/// The same, filled in to read `from` and with the settings of the program
+/// `like`.
+pub(crate) fn start_with(entry: &Entry, from: &str, like: &str) -> Route {
     Route::Start {
         publisher: entry.id.publisher.clone(),
         name: entry.id.name.clone(),
+        from: from.to_string(),
+        like: like.to_string(),
     }
 }
 

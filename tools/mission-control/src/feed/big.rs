@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use super::{Host, Report, Says};
 use crate::data::{Lag, Stand, Trouble, Workload, thousands};
+use crate::links::{Read, Ties};
 use crate::teams::NOW_MS;
 
 const MACHINES: usize = 500;
@@ -49,6 +50,19 @@ fn name(i: usize) -> String {
     }
 }
 
+/// Of ten programs in a row, the second reads the first and so on for four of
+/// them. The rest read a sensor each.
+fn ties(i: usize) -> Ties {
+    let read = match i % 10 {
+        1..=3 => Read::of(&format!("wl.{}.out", name(i.saturating_sub(1))), None),
+        _ => Read::of(&format!("plant.sensor-{}", i / 10), None),
+    };
+    Ties {
+        reads: vec![read],
+        ..Ties::default()
+    }
+}
+
 fn program(i: usize) -> Workload {
     let name = name(i);
     let n = u64::try_from(i).unwrap_or(0);
@@ -85,6 +99,7 @@ fn program(i: usize) -> Workload {
         written: (!stuck).then(|| format!("/proc/{name}@{offset}")),
         spec: Vec::new(),
         inputs: Vec::new(),
+        ties: ties(i),
         system: matches!(i, 100 | 2_600 | 4_100),
         trouble: stuck.then(|| Trouble {
             why: "Every machine passes over it: Module missing.".to_string(),

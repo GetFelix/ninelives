@@ -201,6 +201,7 @@ mod tests {
                 last_micros: None,
                 behind: None,
                 expected: Vec::new(),
+                reads_output: BTreeMap::new(),
             }),
         }
     }

@@ -6,6 +6,7 @@
 
 use crate::feed::{Host, Report, Says};
 use crate::inputs::{self, Input};
+use crate::links::{Read, Ties};
 use crate::teams::NOW_MS;
 
 /// Seconds of history the timeline covers, from 13:40:00.
@@ -494,6 +495,8 @@ pub(crate) struct Workload {
     pub(crate) spec: Vec<(&'static str, String)>,
     /// The streams it reads, as far as they are known.
     pub(crate) inputs: Vec<Input>,
+    /// What feeds it, from its spec.
+    pub(crate) ties: Ties,
     pub(crate) system: bool,
     /// Why it doesn't run, when that is known and nobody stopped it.
     pub(crate) trouble: Option<Trouble>,
@@ -580,8 +583,41 @@ fn w(name: &str, holder: &str, epoch: u64, state: &str, lag: &str, last: &str) -
             Vec::new()
         },
         inputs: inputs::sample(name),
+        ties: ties(name),
         system: false,
         trouble: None,
+    }
+}
+
+/// What feeds each program of the sample, and what it was started from.
+fn ties(name: &str) -> Ties {
+    let (stream, output, entry, settings): (_, _, _, &[(&str, &str)]) = match name {
+        "temp-stats" => ("sensors.temp", None, None, &[]),
+        "temp-alerts" => ("wl.temp-stats.out", None, None, &[]),
+        "cam-dedupe" | "line-4-vision" => ("cameras.line-4", None, None, &[]),
+        "ingest-sensors" => ("plant.gateways", None, None, &[]),
+        "orders-fold" => (
+            "shop.orders",
+            None,
+            Some("getfelix/rolling-summary"),
+            &[("value", "/total"), ("key", "/shop"), ("every", "5m")],
+        ),
+        "billing-fold" => (
+            "wl.orders-fold.out",
+            Some("summary"),
+            Some("getfelix/latest-value"),
+            &[("key", "/key")],
+        ),
+        "counter" => ("shop.clicks", None, None, &[]),
+        _ => return Ties::default(),
+    };
+    let settings = settings.iter();
+    Ties {
+        reads: vec![Read::of(stream, output)],
+        entry: entry.map(str::to_string),
+        settings: settings
+            .map(|(id, value)| ((*id).to_string(), (*value).to_string()))
+            .collect(),
     }
 }
 

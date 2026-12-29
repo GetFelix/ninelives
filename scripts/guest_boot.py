@@ -209,7 +209,10 @@ def driver_args(lines: list[str], accel: str) -> tuple[list[str], bool]:
     changes = [(r"tap,id=nic0,fd=\d+", "user,id=nic0"),
                (r"driver=raw,node-name=disk0,(.*)", r"driver=qcow2,node-name=disk0,\1")]
     if accel == "tcg":
-        changes += [(r"q35,accel=kvm,kernel-irqchip=split,(.*)", r"q35,accel=tcg,\1"), (r"host", "max")]
+        # The machine, whichever of the two (command.rs, Board).
+        arm = any(line.startswith("virt,") for line in lines)
+        changes += [(r"virt,accel=kvm,gic-version=host,(.*)", r"virt,accel=tcg,gic-version=3,\1") if arm
+                    else (r"q35,accel=kvm,kernel-irqchip=split,(.*)", r"q35,accel=tcg,\1"), (r"host", "max")]
     out = list(lines)
     for pattern, to in changes:
         found = [i for i, line in enumerate(out) if re.fullmatch(pattern, line)]

@@ -53,6 +53,8 @@ pub enum SpecError {
     /// An image disk that is not read-only, an image id that is not 64
     /// lower-case hex digits, or a CD drive with a volume in it.
     Image,
+    /// BIOS or a SATA disk, on an Arm machine.
+    NeedsPc,
 }
 
 impl fmt::Display for SpecError {
@@ -79,6 +81,7 @@ impl fmt::Display for SpecError {
                 "the app description is not 1 byte to 64 KiB without a NUL, or the spec has both app and cloud_init"
             }
             Self::Image => "an image disk is not read-only, its id is not 64 lower-case hex digits, or its namespace is not an id; or a CD drive holds a volume",
+            Self::NeedsPc => "an Arm machine starts VMs with UEFI alone and has no SATA disks",
         })
     }
 }
@@ -192,8 +195,9 @@ pub enum Bus {
     Scsi,
     /// The SATA controller that every `q35` machine has.
     Sata,
-    /// A CD drive on that controller, which takes one of its ports: an ISO
-    /// image, read-only, that an installer boots from (vm-images.md).
+    /// A CD drive on that controller, which takes one of its ports, or on an
+    /// Arm machine on the `virtio-scsi` one: an ISO image, read-only, that an
+    /// installer boots from (vm-images.md).
     Cd,
 }
 
@@ -237,7 +241,7 @@ impl Nic {
 /// What starts the guest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Firmware {
-    /// OVMF. The compute kernel has no `KVM_SMM`, which its Secure Boot
+    /// OVMF, or AAVMF on an Arm machine. The compute kernel has no `KVM_SMM`, which its Secure Boot
     /// build needs, so Secure Boot waits for that option to be weighed (#347).
     Uefi {
         /// The storage-local volume that holds the variable store, which the
@@ -315,6 +319,12 @@ fn image_id(s: &str) -> bool {
 }
 
 impl VmSpec {
+    /// Whether it asks for what only a PC has: BIOS, or a disk on SATA.
+    #[must_use]
+    pub fn needs_pc(&self) -> bool {
+        self.firmware == Firmware::Bios || self.disks.iter().any(|d| d.bus == Bus::Sata)
+    }
+
     /// Checks everything a command line will carry.
     pub fn check(&self) -> Result<(), SpecError> {
         if self.vcpus == 0 || self.vcpus > MAX_VCPUS {

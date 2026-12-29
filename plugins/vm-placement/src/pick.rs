@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use nl_vm_qemu::Board;
 use serde::{Deserialize, Serialize};
 
 use crate::body::Need;
@@ -25,6 +26,10 @@ pub struct Machine {
     pub labels: BTreeSet<String>,
     /// The plugins whose host part it runs.
     pub plugins: BTreeSet<String>,
+    /// Whether it is an Arm machine: its VMs are, and have a longer variable
+    /// store.
+    #[serde(default)]
+    pub arm: bool,
     /// Until when it counts as about to stop, in milliseconds: it was asked to,
     /// and hasn't been back since. 0 if it wasn't asked.
     pub stops_ms: u64,
@@ -129,6 +134,8 @@ pub enum Reason {
     Pool { left: u64, asked: u64 },
     /// It has as many volumes as one machine may have.
     Files,
+    /// It is an Arm machine, and the VM is to have BIOS or a disk on SATA.
+    NoPc,
     /// It runs another VM of the owner's with this `spread`.
     Spread(String),
 }
@@ -146,6 +153,7 @@ impl std::fmt::Display for Reason {
                 write!(f, "{left} bytes of disk left, {asked} asked")
             }
             Self::Files => write!(f, "has {MAX_FILES} volumes, the most for a machine"),
+            Self::NoPc => f.write_str("is an Arm machine, which has UEFI alone and no SATA disks"),
             Self::Spread(s) => write!(f, "runs another VM of spread {s}"),
         }
     }
@@ -197,14 +205,30 @@ pub fn passed(
     None
 }
 
-/// The machine for `need`, and every other machine with why it was passed
+/// What a VM takes of `machine` beside its [`VmAsk::base`]: an Arm machine's
+/// longer variable store.
+///
+/// [`VmAsk::base`]: crate::VmAsk::base
+pub fn more_on(arm: bool) -> Need {
+    let more = if arm {
+        Board::Virt.vars_bytes().saturating_sub(crate::VARS_BYTES)
+    } else {
+        0
+    };
+    Need {
+        pool_bytes: more,
+        ..Need::default()
+    }
+}
+
+/// The machine for `need`, which may differ by machine, and every other machine with why it was passed
 /// over; `None` with every machine's reason when none fits. A machine that
 /// fits but was not the best is not listed: it was not passed over for a
 /// fault of its own.
 pub fn choose(
     machines: &BTreeMap<String, Machine>,
     promised: &BTreeMap<String, Promised>,
-    need: Need,
+    need: impl Fn(&Machine) -> Need,
     labels: &BTreeSet<String>,
     clocks: &Clocks,
 ) -> (Option<String>, Vec<(String, Reason)>) {
@@ -212,6 +236,7 @@ pub fn choose(
     let mut passed_over = Vec::new();
     for (name, machine) in machines {
         let p = promised.get(name).copied().unwrap_or_default();
+        let need = need(machine);
         let closed = machine.closed(clocks);
         match closed.or_else(|| passed(machine, p.need, need, labels)) {
             Some(reason) => passed_over.push((name.clone(), reason)),

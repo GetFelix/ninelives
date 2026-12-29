@@ -1,6 +1,11 @@
 use super::*;
 use crate::spec::{App, Disk, MAX_DISKS, MAX_NICS, Mac, Nic, Source, VmId};
 
+/// A PC's, whatever these tests run on.
+fn args(spec: &VmSpec) -> Result<Vec<String>, SpecError> {
+    args_on(Board::Q35, spec)
+}
+
 fn spec(disks: usize, nics: usize) -> VmSpec {
     VmSpec {
         id: VmId::new("vm-7f3c").unwrap(),
@@ -528,4 +533,85 @@ fn an_iso_is_a_cd_drive_on_the_sata_ports() {
         blocks.contains(&"driver=raw,node-name=disk2,file=disk2-file,read-only=on,discard=unmap")
     );
     assert!(!a.iter().any(|x| x.contains(&"cd".repeat(32))));
+}
+
+/// An Arm machine's command line differs from a PC's in the machine, its
+/// firmware, its screen with what a person types and points on, and nothing
+/// else.
+#[test]
+fn an_arm_vm_is_a_virt_machine() {
+    let s = seeded(2, 1);
+    let (pc, arm) = (args(&s).unwrap(), args_on(Board::Virt, &s).unwrap());
+    assert_eq!(
+        after(&arm, "-machine"),
+        [
+            "virt,accel=kvm,gic-version=host,usb=off,dump-guest-core=off,mem-merge=off,pflash0=fw-code,pflash1=fw-vars"
+        ]
+    );
+    assert!(after(&arm, "-global").is_empty());
+    let differs = |a: &[String], b: &[String], flag| -> Vec<String> {
+        let b = after(b, flag);
+        let only = after(a, flag).into_iter().filter(|x| !b.contains(x));
+        only.map(str::to_owned).collect()
+    };
+    assert_eq!(
+        differs(&arm, &pc, "-blockdev"),
+        [
+            "driver=file,node-name=fw-code-file,filename=/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd,read-only=on"
+        ]
+    );
+    assert_eq!(
+        differs(&arm, &pc, "-device"),
+        ["ramfb", "virtio-keyboard-pci", "virtio-tablet-pci"]
+    );
+    assert_eq!(differs(&pc, &arm, "-device"), ["bochs-display"]);
+    for flag in ["-add-fd", "-chardev", "-netdev", "-sandbox", "-cpu", "-m"] {
+        assert_eq!(after(&arm, flag), after(&pc, flag), "{flag}");
+    }
+}
+
+/// `virt` has no SATA controller: a CD is on the SCSI one, with or without a
+/// disk there, and a SATA disk or BIOS is refused.
+#[test]
+fn an_arm_vm_has_its_cd_on_scsi() {
+    let mut s = spec(2, 0);
+    s.disks[1] = Disk {
+        bus: Bus::Cd,
+        source: Source::Image {
+            id: "a".repeat(64),
+            namespace: "public".to_owned(),
+        },
+        serial: "cd0".to_owned(),
+        read_only: true,
+        boot: false,
+    };
+    let devices = |s: &VmSpec| -> Vec<String> {
+        let a = args_on(Board::Virt, s).unwrap();
+        let scsi = after(&a, "-device").into_iter();
+        let scsi = scsi.filter(|d| d.contains("scsi") || d.contains("ide"));
+        scsi.map(str::to_owned).collect()
+    };
+    let cd = "scsi-cd,bus=scsi.0,scsi-id=1,drive=disk1,serial=cd0";
+    assert_eq!(devices(&s), ["virtio-scsi-pci,id=scsi", cd]);
+    s.disks[0].bus = Bus::Scsi;
+    let disk = "scsi-hd,bus=scsi.0,scsi-id=0,drive=disk0,serial=d0,bootindex=0";
+    assert_eq!(devices(&s), ["virtio-scsi-pci,id=scsi", disk, cd]);
+    s.disks[0].bus = Bus::Sata;
+    assert_eq!(args_on(Board::Virt, &s), Err(SpecError::NeedsPc));
+    let mut bios = spec(1, 0);
+    bios.firmware = Firmware::Bios;
+    assert_eq!(args_on(Board::Virt, &bios), Err(SpecError::NeedsPc));
+    // The largest VM there still fits the pool.
+    let mut most = with_app(MAX_DISKS - 1, MAX_NICS);
+    most.disks[1].bus = Bus::Scsi;
+    assert!(args_on(Board::Virt, &most).unwrap().len() <= MAX_ARGS);
+}
+
+#[test]
+fn a_processor_names_its_board() {
+    for board in [Board::Q35, Board::Virt] {
+        assert_eq!(Board::of(board.processor()), Some(board));
+        assert!(VmId::new(board.processor()).is_ok(), "it is a label");
+    }
+    assert_eq!(Board::of("riscv64"), None);
 }

@@ -69,6 +69,7 @@ fn machine(memory_mib: u64, pool_gib: u64) -> Machine {
         labels: BTreeSet::new(),
         plugins: PLUGINS.iter().map(|p| (*p).to_owned()).collect(),
         heard: BTreeMap::new(),
+        arm: false,
         stops_ms: 0,
     }
 }

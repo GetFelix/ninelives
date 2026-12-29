@@ -25,6 +25,7 @@ pub(super) fn machine(memory_mib: u64) -> Machine {
         labels: BTreeSet::new(),
         plugins: PLUGINS.iter().map(|p| (*p).to_owned()).collect(),
         heard: BTreeMap::new(),
+        arm: false,
         stops_ms: 0,
     }
 }
@@ -2602,4 +2603,65 @@ fn a_labels_body_names_one_to_64_labels() {
         assert!(read(bad.clone()).is_err(), "{bad}");
     }
     assert_eq!(Of::kind(LABELS), Of::Machine);
+}
+
+/// An Arm machine's VMs have AAVMF's variable store, which is longer than a
+/// PC's, and counts for what it is; and a VM that asks for BIOS or a SATA
+/// disk goes to a PC or nowhere.
+#[test]
+fn an_arm_machine_has_a_longer_variable_store_and_no_sata() {
+    let long = nl_vm_qemu::Board::Virt.vars_bytes();
+    let mut p = Placement::default();
+    let arm = |pool: u64| Machine {
+        arm: true,
+        pool_bytes: pool,
+        ..machine(32768)
+    };
+    let is = |host: &str, facts: Machine| Input::Machine {
+        host: host.to_owned(),
+        facts: Some(facts),
+    };
+    let ask = |offset, name: &str, more: serde_json::Value| {
+        let mut body =
+            json!({"vcpus": 1, "memory_mib": 1024, "disks": [{"size_gib": 1, "boot": true}]});
+        for (k, v) in more.as_object().unwrap() {
+            body[k] = v.clone();
+        }
+        decision(offset, name, "ninelives:vm/create@1", body)
+    };
+    // A pool with room for the disk and a PC's store is too small here.
+    let gib = 1u64 << 30;
+    p.step(is("mac", arm(gib + crate::VARS_BYTES)));
+    let out = p.step(ask(1, "a", json!({})));
+    assert!(matches!(
+        &answers(&out)[0].outcome,
+        Outcome::Refused(Refusal::NoRoom)
+    ));
+    p.step(is("mac", arm(gib + long)));
+    let out = p.step(ask(2, "a", json!({})));
+    let entry = desired(&out)
+        .into_iter()
+        .find(|(k, _)| *k == "storage-local.volume.v2-vars");
+    assert_eq!(entry.unwrap().1.unwrap()["length"], long);
+    assert_eq!(p.promised["mac"].need.pool_bytes, gib + long);
+    // The store counts as there at that length and no other.
+    p.step(volume("mac", "v2-d0", Some(gib), "a"));
+    assert!(
+        p.step(volume("mac", "v2-vars", Some(crate::VARS_BYTES), "a"))
+            .is_empty()
+    );
+    assert!(!p.step(volume("mac", "v2-vars", Some(long), "a")).is_empty());
+
+    let sata = json!({"disks": [{"size_gib": 1, "boot": true, "bus": "sata"}]});
+    let bios = json!({"firmware": "bios"});
+    p.step(is("mac", arm(500 << 30)));
+    for (offset, more) in [(3, &sata), (4, &bios)] {
+        let out = p.step(ask(offset, "b", more.clone()));
+        let answer = &answers(&out)[0];
+        assert!(matches!(answer.outcome, Outcome::Refused(Refusal::NoRoom)));
+        assert_eq!(answer.passed, [("mac".to_owned(), Reason::NoPc)]);
+    }
+    p.step(is("pc", machine(8192)));
+    let out = p.step(ask(5, "b", sata));
+    assert!(matches!(&answers(&out)[0].outcome, Outcome::Placed { host } if host == "pc"));
 }

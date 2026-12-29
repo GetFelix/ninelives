@@ -42,7 +42,8 @@ A disk in the VM's desired entry names the volume behind it:
 `volume` is the volume's id in `ninelives:volume/provider@1`, which on this
 provider is storage-local's `VolumeId` (1 to 64 of `a-z`, `0-9`, `-`). `vars`
 names the VM's **variable-store volume**, of OVMF's variable store's size
-(540672 bytes for `OVMF_VARS_4M.fd`), made with the VM. It is named, not
+(540672 bytes for `OVMF_VARS_4M.fd`; 64 MiB for AAVMF's on an Arm machine, nearly
+all of it a hole), made with the VM. It is named, not
 derived from the VM's id, which may itself be 64 long. A VM's UEFI variables
 then live with its other volumes, are backed up with them (#336), and survive
 a restart on another machine.

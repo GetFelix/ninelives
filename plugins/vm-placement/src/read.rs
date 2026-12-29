@@ -15,6 +15,7 @@
 
 use std::collections::BTreeSet;
 
+use nl_vm_qemu::Board;
 use serde::{Deserialize, Serialize};
 
 use crate::body::vm_name_ok;
@@ -224,6 +225,20 @@ pub struct Facts {
     pub labels: BTreeSet<String>,
     #[serde(default)]
     pub pool_bytes: u64,
+    /// `x86-64` or `aarch64`. A driver from before Arm machines says none, and
+    /// is on the first.
+    #[serde(default)]
+    pub processor: Option<String>,
+}
+
+impl Facts {
+    /// What VMs there run on. None for a processor that this build doesn't
+    /// know.
+    pub fn board(&self) -> Option<Board> {
+        self.processor
+            .as_deref()
+            .map_or(Some(Board::Q35), Board::of)
+    }
 }
 
 /// What `plugin`'s driver says of its machine, if the event is that.
@@ -235,6 +250,7 @@ pub fn host(plugin: &str, e: &Event) -> Option<Result<Host, &'static str>> {
     let incarnation = e.status.get("incarnation").and_then(|i| i.as_str());
     let facts = Facts::deserialize(&e.status)
         .ok()
+        .filter(|f| f.board().is_some())
         .filter(|f| f.labels.len() <= MAX_LABELS && f.labels.iter().all(|l| vm_name_ok(l)));
     let said = incarnation.zip(facts).map(|(incarnation, facts)| Host {
         incarnation: incarnation.to_owned(),

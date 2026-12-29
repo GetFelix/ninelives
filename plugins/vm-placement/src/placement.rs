@@ -7,7 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 use std::net::Ipv4Addr;
 
-use nl_vm_qemu::{Addressing, Bus, CloudInit, Disk, Firmware, Mac, Nic, Source, VmId, VmSpec};
+use nl_vm_qemu::{
+    Addressing, Board, Bus, CloudInit, Disk, Firmware, Mac, Nic, Source, VmId, VmSpec,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -1149,6 +1151,9 @@ struct RareVm {
     /// How many restarts were asked for. Its entry says so once it is written
     /// with every disk there, so a restart after an attach takes the new disk.
     restarts: u64,
+    /// Its machine is an Arm one.
+    #[serde(default)]
+    arm: bool,
 }
 
 impl Few for RareVm {
@@ -1160,6 +1165,7 @@ impl Few for RareVm {
         says: None,
         cds: Vec::new(),
         restarts: 0,
+        arm: false,
     };
 }
 
@@ -1177,13 +1183,26 @@ impl Vm {
 
     /// What it takes of its machine beside its volumes.
     fn need(&self) -> Need {
-        let need = self.ask.base();
+        let need = self.base();
         match self.of_try() {
             Some(_) => Need {
                 pool_bytes: 0,
                 ..need
             },
             None => need,
+        }
+    }
+
+    /// [`VmAsk::base`] on the machine it is on.
+    fn base(&self) -> Need {
+        self.ask.base().plus(pick::more_on(self.rare.arm))
+    }
+
+    /// The length of its variable store.
+    fn vars_bytes(&self) -> u64 {
+        match self.rare.arm {
+            true => Board::Virt.vars_bytes(),
+            false => crate::VARS_BYTES,
         }
     }
 
@@ -2080,8 +2099,14 @@ impl Placement {
     ) -> Result<(String, Vec<(String, Reason)>), (Refusal, Vec<(String, Reason)>)> {
         let none = |r: Refusal| (r, Vec::new());
         let allowed = self.with_copies(disks).map_err(none)?;
-        let boxed = self.any_boxed(disks);
-        let reaches = |h: &str| if boxed { self.runs_boxes(h) } else { Ok(()) };
+        let (boxed, pc) = (self.any_boxed(disks), ask.needs_pc());
+        let reaches = |h: &str| {
+            if pc && self.is_arm(h) {
+                return Err(Reason::NoPc);
+            }
+            if boxed { self.runs_boxes(h) } else { Ok(()) }
+        };
+        let need = |m: &Machine| need.plus(pick::more_on(m.arm));
         let spread = self.spread_on(owner, ask.spread.as_deref(), None);
         let spread_reason = || Reason::Spread(ask.spread.clone().unwrap_or_default());
         let named = match (fixed, &ask.machine) {
@@ -2102,7 +2127,8 @@ impl Placement {
                 return Err(none(Refusal::NotWithCopies(self.lacking(disks, &host))));
             }
             let fits = reaches(&host).map_err(|why| Refusal::NoRoomOn(host.clone(), why));
-            let fits = fits.and_then(|()| self.fits_on(&host, Need::default(), need, &ask.on));
+            let here = self.machines.get(&host).map(need).unwrap_or_default();
+            let fits = fits.and_then(|()| self.fits_on(&host, Need::default(), here, &ask.on));
             let fits = fits.and_then(|()| match spread.contains(&host) {
                 true => Err(Refusal::NoRoomOn(host.clone(), spread_reason())),
                 false => Ok(()),
@@ -2116,7 +2142,7 @@ impl Placement {
             };
         }
         let may = |h: &String| allowed.as_ref().is_none_or(|a| a.contains(h));
-        let (host, mut passed) = if spread.is_empty() && allowed.is_none() && !boxed {
+        let (host, mut passed) = if spread.is_empty() && allowed.is_none() && !boxed && !pc {
             self.choose(&self.machines, need, &ask.on)
         } else {
             let others: BTreeMap<String, Machine> = (self.machines.iter())
@@ -2139,6 +2165,11 @@ impl Placement {
             Some(host) => Ok((host, passed)),
             None => Err((Refusal::NoRoom, passed)),
         }
+    }
+
+    /// Whether `host` is an Arm machine.
+    fn is_arm(&self, host: &str) -> bool {
+        self.machines.get(host).is_some_and(|m| m.arm)
     }
 
     /// The machines that run a VM of `owner`'s with this `spread`, besides
@@ -2167,7 +2198,7 @@ impl Placement {
     fn choose(
         &self,
         machines: &BTreeMap<String, Machine>,
-        need: Need,
+        need: impl Fn(&Machine) -> Need,
         labels: &BTreeSet<String>,
     ) -> (Option<String>, Vec<(String, pick::Reason)>) {
         if machines.keys().any(|h| self.labels.contains_key(h)) {
@@ -2301,6 +2332,7 @@ impl Placement {
             leases: BTreeMap::new(),
             rare: RareVm {
                 cds,
+                arm: self.is_arm(&host),
                 ..RareVm::default()
             }
             .into(),
@@ -2476,6 +2508,9 @@ impl Placement {
         if self.any_boxed(&disks) {
             self.runs_boxes(&vm.host).map_err(Refusal::NoRoomHere)?;
         }
+        if vm.rare.arm && ask.needs_pc() {
+            return Err(Refusal::NoRoomHere(Reason::NoPc));
+        }
         let need = base.need().plus(self.added(&disks));
         // Its own share counted once: what it has now comes off.
         if let Err(r) = self.fits_on(&vm.host, vm.need(), need, &ask.on) {
@@ -2593,7 +2628,7 @@ impl Placement {
                     .filter(|(h, _)| on.machine.as_ref().is_none_or(|m| m == *h))
                     .map(|(h, m)| (h.clone(), m.clone()))
                     .collect();
-                match self.choose(&machines, need, &on.labels) {
+                match self.choose(&machines, |_| need, &on.labels) {
                     (Some(host), passed) => (Some(host), passed),
                     (None, passed) => {
                         return refused(cause, Of::Volume, name, Refusal::NoRoom, passed);
@@ -2771,6 +2806,7 @@ impl Placement {
             return;
         }
         self.starts = self.starts.max(number);
+        let arm = self.is_arm(&machine);
         let Some(vm) = self.vm_mut(step, name) else {
             return;
         };
@@ -2779,6 +2815,7 @@ impl Placement {
             // is made on this one, and the VM is told to start once it is
             // there.
             vm.host = machine;
+            vm.rare.arm = arm;
             vm.vars_written = false;
             vm.vars_file = File::default();
             vm.written = None;
@@ -3270,7 +3307,7 @@ impl Placement {
                 }
             })
         };
-        vm.vars_file.ready(crate::VARS_BYTES, name) && vm.disks.iter().all(there)
+        vm.vars_file.ready(vm.vars_bytes(), name) && vm.disks.iter().all(there)
     }
 
     /// A live VM's entry, once its volumes are ready; until then only its
@@ -3281,7 +3318,7 @@ impl Placement {
         };
         if !vm.vars_written {
             vm.vars_written = true;
-            let mut value = volume_entry(&vm.host, Some(name), crate::VARS_BYTES, vm.of_try());
+            let mut value = volume_entry(&vm.host, Some(name), vm.vars_bytes(), vm.of_try());
             // vm-ha may have started it here, or may start it back on a
             // machine it was on: the file was elsewhere, and a new one does.
             let two = |d: &String| self.vols.get(d).is_some_and(|v| v.rare.two.is_some());

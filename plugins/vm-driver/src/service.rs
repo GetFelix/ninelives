@@ -140,7 +140,10 @@ impl Args {
             children: path("--children", None)?,
             storage: path("--storage", Some(crate::volumes::SOCKET))?,
             taps: path("--taps", Some(crate::taps::SOCKET))?,
-            vars_template: path("--vars-template", Some(crate::volumes::VARS_TEMPLATE))?,
+            vars_template: path(
+                "--vars-template",
+                Some(nl_vm_qemu::Board::HERE.firmware_vars()),
+            )?,
             console_proxy: uid("--console-proxy")?,
             app_peer: uid("--app-peer")?,
             keep: Keep {

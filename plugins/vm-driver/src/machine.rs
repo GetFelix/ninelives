@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use nl_driver_host::Has;
-use nl_vm_qemu::VmId;
+use nl_vm_qemu::{Board, VmId};
 
 /// The most labels that the controller reads of a machine.
 pub const MAX_LABELS: usize = 64;
@@ -72,6 +72,7 @@ impl Machine {
         let mut has = Has::new();
         has.insert("vcpus".to_owned(), self.vcpus.into());
         has.insert("memory_mib".to_owned(), self.memory_mib.into());
+        has.insert("processor".to_owned(), Board::HERE.processor().into());
         has.insert("labels".to_owned(), self.labels.iter().cloned().collect());
         has
     }

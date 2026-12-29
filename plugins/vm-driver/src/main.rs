@@ -292,14 +292,11 @@ fn what_vms_have(args: &Args) -> Result<Machine, String> {
     let read = |p: &Path| std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()));
     let processors = service::online(&read(Path::new("/sys/devices/system/cpu/online"))?)?;
     let meminfo = read(Path::new("/proc/meminfo"))?;
+    // A VM can ask for a processor as it does for any other label.
+    let mut labels = args.labels.clone();
+    labels.insert(nl_vm_qemu::Board::HERE.processor().to_owned());
     let ceiling = service::memory_max(&read(&args.children.join("memory.max"))?)?;
-    Machine::new(
-        processors,
-        &meminfo,
-        ceiling,
-        args.keep,
-        args.labels.clone(),
-    )
+    Machine::new(processors, &meminfo, ceiling, args.keep, labels)
 }
 
 /// This run's own id: the kernel's random UUID, new each time it starts.

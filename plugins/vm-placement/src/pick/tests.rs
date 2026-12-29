@@ -10,6 +10,7 @@ fn machine(vcpus: u32, memory_mib: u64, labels: &[&str]) -> Machine {
         labels: labels.iter().map(|l| (*l).to_owned()).collect(),
         plugins: PLUGINS.iter().map(|p| (*p).to_owned()).collect(),
         heard: BTreeMap::new(),
+        arm: false,
         stops_ms: 0,
     }
 }
@@ -50,7 +51,7 @@ fn the_machine_with_most_memory_left_and_why_others_were_passed_over() {
     let (best, passed) = choose(
         &machines,
         &BTreeMap::new(),
-        need(2, 4096),
+        |_| need(2, 4096),
         &labels,
         &Clocks::default(),
     );
@@ -74,7 +75,7 @@ fn the_machine_with_most_memory_left_and_why_others_were_passed_over() {
     let (best, passed) = choose(
         &machines,
         &promised,
-        need(2, 8192),
+        |_| need(2, 8192),
         &labels,
         &Clocks::default(),
     );
@@ -93,7 +94,7 @@ fn the_machine_with_most_memory_left_and_why_others_were_passed_over() {
     let (best, passed) = choose(
         &machines,
         &promised,
-        need(16, 1024),
+        |_| need(16, 1024),
         &BTreeSet::new(),
         &Clocks::default(),
     );
@@ -113,7 +114,7 @@ fn ties_go_to_fewer_vms_then_the_first_name() {
     let (best, _) = choose(
         &machines,
         &BTreeMap::new(),
-        need(1, 1024),
+        |_| need(1, 1024),
         &BTreeSet::new(),
         &Clocks::default(),
     );
@@ -129,7 +130,7 @@ fn ties_go_to_fewer_vms_then_the_first_name() {
     let (best, _) = choose(
         &machines,
         &promised,
-        need(1, 1024),
+        |_| need(1, 1024),
         &BTreeSet::new(),
         &Clocks::default(),
     );

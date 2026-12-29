@@ -127,7 +127,7 @@ fn ask_of(filled: &Filled, fit: &Fit) -> Result<Ask, String> {
     let id = filled.name.clone();
     let mut ask = Ask::new(id, inputs, fit.settings.clone(), fit.reads, WAIT);
     ask.limits = limits(filled);
-    let (Some(snapshot), Some(copies)) = (filled.snapshot(), filled.copies()) else {
+    let (Some(snapshot), Ok(copies)) = (filled.snapshot(), filled.copies()) else {
         return Err("a number in the form is not one".to_string());
     };
     ask.snapshot_every = snapshot;
@@ -207,8 +207,12 @@ async fn once(conn: &Conn, kept: &Kept, filled: Filled) -> Look {
     };
     match run::look(&reader, &ask, &fit.module, &CALLER).await {
         Ok(cluster) => {
+            let room = ninelives_start::copies(&reader, None).await;
+            found.room = room.unchecked.is_none().then_some(room.copies);
             kept.felix.replace(Some(reader));
             ask.expects = cluster.expects;
+            // What is shown is what would be sent.
+            ask.copies = Some(cluster.copies);
             found.request = Some(run::shown(&ask, &fit.module));
             found.missing = cluster.reasons.iter().map(|r| sentence(r)).collect();
             found.unchecked = cluster.unchecked.iter().map(|u| sentence(u)).collect();

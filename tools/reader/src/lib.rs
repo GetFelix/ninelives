@@ -46,6 +46,7 @@ pub mod by_call;
 pub mod check;
 pub mod cluster;
 pub mod conn;
+pub mod copies;
 pub mod credentials;
 pub mod error;
 pub mod expect;
@@ -69,6 +70,7 @@ pub mod storage;
 pub mod testing;
 pub mod vms;
 pub mod volumes;
+pub mod waits;
 pub mod walk;
 pub mod walk_back;
 
@@ -77,6 +79,6 @@ pub mod status {
     pub use felixd_core::class::{ErrorClass, Failure};
     pub use felixd_core::lease::Lease;
     pub use felixd_core::node::NodeInfo;
-    pub use felixd_core::spec::WorkloadSpec;
+    pub use felixd_core::spec::{WorkloadSpec, WorkloadState};
     pub use felixd_core::status::{Degraded, Parked, State};
 }

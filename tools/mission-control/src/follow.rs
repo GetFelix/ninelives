@@ -8,7 +8,7 @@ use ninelives_reader::cluster::{Look, Node, Unread, Workload as Found};
 use ninelives_reader::follow::{News, follow};
 use ninelives_reader::names::Unread as Unnamed;
 use ninelives_reader::requests::{Answer, Asked, Change};
-use ninelives_reader::status::{NodeInfo, State};
+use ninelives_reader::status::{NodeInfo, State, WorkloadState};
 use ninelives_reader::walk::ReadError;
 
 use crate::audit::{Entry, Outcome, Source};
@@ -17,7 +17,7 @@ use crate::data::{Lag, Stand, Workload, thousands};
 use crate::feed::{Feed, Host, Millis, Problem, Read, Report, Says};
 use crate::inputs::read::inputs;
 use crate::names::read;
-use crate::{networks, vms, volumes};
+use crate::{networks, trouble, vms, volumes};
 
 /// How long a machine that stopped reporting stays listed. After that it is
 /// taken to be gone for good.
@@ -61,11 +61,12 @@ fn tell(feed: Feed, seen: &mut Seen, news: News, at: Millis) {
     };
     match news {
         News::Cluster(Ok(Look { workloads, nodes })) => {
+            let listed = rows(&workloads, nodes.as_ref().ok(), at);
             let hosts = nodes
                 .map(|nodes| seen.hosts(nodes, &workloads, at))
                 .map_err(|e| problem(e, "cache.read on nodes and drains"));
             again(feed.machines, hosts, at);
-            again(feed.workloads, Ok(rows(workloads, at)), at);
+            again(feed.workloads, Ok(listed), at);
         }
         News::Cluster(Err(error)) => {
             again(
@@ -205,8 +206,8 @@ pub(crate) fn cut(text: &str, most: usize) -> String {
 
 /// The workloads as the pages list them: those that need someone first,
 /// felixd's own last.
-fn rows(found: Vec<Found>, now: Millis) -> Vec<Workload> {
-    let mut rows: Vec<Workload> = found.into_iter().map(|w| row(w, now)).collect();
+fn rows(found: &[Found], nodes: Option<&BTreeMap<String, Node>>, now: Millis) -> Vec<Workload> {
+    let mut rows: Vec<Workload> = found.iter().map(|w| row(w, nodes, now)).collect();
     rows.sort_by(|a, b| {
         let key = |w: &Workload| (!w.needs_operator(), !w.misses_data(), w.system);
         key(a).cmp(&key(b)).then_with(|| a.name.cmp(&b.name))
@@ -214,7 +215,7 @@ fn rows(found: Vec<Found>, now: Millis) -> Vec<Workload> {
     rows
 }
 
-fn row(found: Found, now: Millis) -> Workload {
+fn row(found: &Found, nodes: Option<&BTreeMap<String, Node>>, now: Millis) -> Workload {
     let (stand, state, behind, last, written) = match &found.found {
         Ok(at) => {
             let (stand, state) = match &at.state {
@@ -236,24 +237,36 @@ fn row(found: Found, now: Millis) -> Workload {
             });
             (stand, state, behind, last, written)
         }
+        // Nothing of it was ever written, so the rest is known too.
+        Err(Unread::Short(held)) => {
+            let short = held.short;
+            let (stand, state) = if held.spec.state == WorkloadState::Stopped {
+                (Stand::Stopped, "stopped, never started".to_string())
+            } else {
+                let machines = if short.up == 1 { "machine" } else { "machines" };
+                let state = format!(
+                    "can't start: {} copies, {} storage {machines}",
+                    short.copies, short.up
+                );
+                (Stand::NeedsYou, state)
+            };
+            (stand, state, None, None, None)
+        }
         Err(why) => {
             let why = match why {
                 Unread::Records(why) => clean(why),
+                Unread::Read(ReadError::NotReady(_)) => {
+                    "its records can't be read right now".to_string()
+                }
                 Unread::Read(error) => said(error),
+                Unread::Short(_) => String::new(),
             };
-            (
-                Stand::Unknown,
-                format!("not known: {why}"),
-                None,
-                None,
-                None,
-            )
+            let state = format!("not known: {why}");
+            (Stand::Unknown, state, None, None, None)
         }
     };
-    let spec = found
-        .found
-        .as_ref()
-        .map_or_else(|_| Vec::new(), |at| crate::spec::facts(&found.id, &at.spec));
+    let spec =
+        trouble::spec(found).map_or_else(Vec::new, |spec| crate::spec::facts(&found.id, spec));
     let at = found.found.as_ref();
     let inputs = at.map_or_else(|_| Vec::new(), |at| inputs(at, now));
     let known = stand != Stand::Unknown;
@@ -279,6 +292,10 @@ fn row(found: Found, now: Millis) -> Workload {
         spec,
         inputs,
         system: found.system,
+        trouble: match stand {
+            Stand::Stopped => None,
+            _ => trouble::of(found, nodes),
+        },
     }
 }
 

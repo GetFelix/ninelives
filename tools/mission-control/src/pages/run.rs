@@ -304,10 +304,10 @@ fn Own() -> Element {
                     Input {
                         place: run::COPIES_AT,
                         label: "Copies",
-                        hint: "How many machines keep what it writes. With 3, one can fail and nothing is lost.",
+                        hint: words::copies_hint(look.read().room()),
                         value: filled.copies.clone(),
                         fault: now.said(run::COPIES_AT),
-                        needed: true,
+                        needed: false,
                         onchange: move |text: String| form.write().filled.copies = text,
                         onleave: move |(): ()| see(form, run::COPIES_AT),
                     }

@@ -1,11 +1,14 @@
 //! A connection for one question: connect, read for so long at most, let go.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::time::Duration;
 
 use tokio::time::{Instant, timeout_at};
 
+use crate::cluster::Caches;
 use crate::conn::{self, Conn};
+use crate::copies::Machines;
 use crate::felix::Felix;
 use crate::path::StreamRef;
 use crate::walk::{Log, Page, ReadError};
@@ -51,6 +54,20 @@ impl<L: Log> Log for Until<L> {
         micros: u64,
     ) -> Result<Option<u64>, ReadError> {
         self.read(self.log.offset_for_time(stream, micros)).await
+    }
+}
+
+impl<L: Caches> Caches for Until<L> {
+    async fn entries(&self, cache: &str) -> Result<BTreeMap<String, Vec<u8>>, ReadError> {
+        self.read(self.log.entries(cache)).await
+    }
+
+    async fn version(&self, cache: &str, key: &str) -> Result<Option<u64>, ReadError> {
+        self.read(self.log.version(cache, key)).await
+    }
+
+    async fn storage_machines(&self) -> Result<Option<Machines>, ReadError> {
+        self.read(self.log.storage_machines()).await
     }
 }
 

@@ -644,6 +644,7 @@ fn run(command: Command) -> ExitCode {
             path,
             inputs,
             settings,
+            copies,
             wait,
             json,
             conn,
@@ -680,7 +681,8 @@ fn run(command: Command) -> ExitCode {
                     Ok(connected) => connected,
                     Err(error) => return fail(&format!("{error:#}")),
                 };
-                let ask = run::Ask::new(id, streams, settings, reads, wait);
+                let mut ask = run::Ask::new(id, streams, settings, reads, wait);
+                ask.copies = copies;
                 match run::run(&felix, &intake, &ask, &file).await {
                     Ok(submitted) => {
                         let text = if json {

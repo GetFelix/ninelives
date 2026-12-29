@@ -71,7 +71,8 @@ pub(crate) enum Ask {
         /// `publisher/name`.
         id: String,
         form: Form,
-        copies: u32,
+        /// `--copies`, if given.
+        copies: Option<u32>,
     },
     /// `ninelives:app/update@1` of `app`.
     Update { app: String, to: To },
@@ -189,7 +190,10 @@ pub(crate) fn parse(
     };
     let wait = number("--wait-secs", 3600, WAIT_SECS)?;
     let follow = number("--follow-secs", 86_400, FOLLOW_SECS)?;
-    let copies = number("--copies", 99, u64::from(REPLICATION_FACTOR))?;
+    let copies = match once.contains_key("--copies") {
+        true => Some(number("--copies", 99, 1)?),
+        false => None,
+    };
     if form.built_in && once.contains_key("--entry") {
         return Err("give --entry or --built-in, not both".to_owned());
     }
@@ -208,7 +212,10 @@ pub(crate) fn parse(
             app: app_name(app)?,
             id: entry_id(id)?,
             form: form.clone(),
-            copies: u32::try_from(copies).map_err(|e| e.to_string())?,
+            copies: copies
+                .map(u32::try_from)
+                .transpose()
+                .map_err(|e| e.to_string())?,
         },
         ["update", app] => match &file {
             Some(file) => Ask::Update {
@@ -372,7 +379,7 @@ pub(crate) struct Prepared {
 /// Reads what `ask` needs in `control`, the namespace admission, the library
 /// and `apps` run in, and makes its request. `early` is the entry a start
 /// read from a file or this fx.
-pub(crate) async fn prepare<L: Log>(
+pub(crate) async fn prepare<L: Log + Caches>(
     control: &L,
     ask: &Ask,
     early: Option<Kept>,
@@ -391,7 +398,12 @@ pub(crate) async fn prepare<L: Log>(
                     .map_err(|why| NotSent::Form(vec![why]))?,
             };
             let modules = modules(control, kept.entry()).await?;
-            let made = made(app, &kept, form, None, &modules, *copies)?;
+            let room = ninelives_start::copies(control, *copies).await;
+            let mut made = made(app, &kept, form, None, &modules, room.copies)?;
+            if let Some(reason) = room.reason {
+                return Err(NotSent::NotReady(vec![reason.to_string()]));
+            }
+            made.unchecked.extend(room.unchecked);
             Ok(Prepared {
                 command: ask.command(),
                 request: request(apps::START, app, made.body),

@@ -52,7 +52,7 @@ pub(crate) async fn history(form: &Form, workload: &str) -> Result<History, Stri
     read_recent(&conn, workload, LAST, WITHIN)
         .await
         .map(|r| listed(&r))
-        .map_err(|why| format!("Reading its records failed: {}.", clean(&why)))
+        .map_err(|why| format!("Its records can't be read: {}.", clean(&why)))
 }
 
 fn listed(recent: &Recent) -> History {

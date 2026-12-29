@@ -12,6 +12,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use crate::cluster::Caches;
+use crate::copies::Machines;
 use crate::path::StreamRef;
 use crate::walk::{Log, Page, ReadError, Rec};
 
@@ -110,6 +111,10 @@ pub struct MemLog {
     pub commits: HashMap<String, u64>,
     /// How many more times Felix says no broker was given the stream.
     pub unserved: RefCell<HashMap<String, u32>>,
+    /// Streams Felix keeps closed, as ones with too many copies.
+    pub closed: Vec<String>,
+    /// The storage machines there are.
+    pub machines: Option<Machines>,
     /// What `offset_for_time` answers, in place of the first such offset.
     pub time_answer: Option<Option<u64>>,
 }
@@ -141,6 +146,10 @@ impl MemLog {
         {
             *left -= 1;
             return Err(ReadError::Unassigned);
+        }
+        if self.closed.contains(&stream.name) {
+            let why = "read refused: this broker is still opening the shard";
+            return Err(ReadError::NotReady(why.to_owned()));
         }
         // As Felix 0.8.1 answers for a stream that does not exist.
         let records = self.streams.get(&stream.name);
@@ -246,6 +255,35 @@ impl Caches for MemLog {
         let at = (cache.to_owned(), key.to_owned());
         Ok(self.versions.get(&at).copied())
     }
+
+    async fn storage_machines(&self) -> Result<Option<Machines>, ReadError> {
+        Ok(self.machines)
+    }
+}
+
+/// A cluster of `up` storage machines on which admission accepted workload
+/// `id` with `copies`, and Felix keeps its streams closed.
+pub fn held_closed(id: &str, copies: u32, up: u32) -> MemLog {
+    let mut log = MemLog {
+        machines: Some(Machines { up, named: up }),
+        ..MemLog::default()
+    };
+    let spec = format!(
+        r#""spec":{{"module":"{}","input":"wl.{id}.in","output":"wl.{id}.out","state":"running","record":2}}"#,
+        module('a')
+    );
+    let decision = format!(
+        r#"{{"format":1,"request":4,"id":"{id}","outcome":"accepted",{spec},"module_bytes":9,"replication_factor":{copies}}}"#
+    );
+    let record = format!(r#"{{"format":1,"id":"{id}",{spec},"admitted":5}}"#);
+    log.put("wl.admission.out", 5, output(1, 4, decision.as_bytes()));
+    log.put("sys.specs", 2, record.into_bytes());
+    let spec = spec.trim_start_matches(r#""spec":"#);
+    log.cache.insert(id.to_owned(), spec.as_bytes().to_vec());
+    for of in ["in", "out", "snap"] {
+        log.closed.push(format!("wl.{id}.{of}"));
+    }
+    log
 }
 
 /// Runs `f` on a clock that jumps over every wait.

@@ -137,10 +137,10 @@ fn Fill(entry: Entry) -> Element {
                     Input {
                         place: COPIES,
                         label: "Copies",
-                        hint: "How many machines keep each of its streams. With 3, one can fail and nothing is lost.",
+                        hint: form::copies_hint(look.read().room()),
                         value: filled.copies.clone(),
                         fault: filled.said(&problems, COPIES).map(str::to_string),
-                        needed: true,
+                        needed: false,
                         onchange: move |text: String| form.write().copies = text,
                         onleave: move |(): ()| see(form, COPIES),
                     }
@@ -200,7 +200,9 @@ fn Looked(look: Look) -> Element {
                 "{why} Trying again."
             }
         },
-        Look::Found { missing, unchecked } => rsx! {
+        Look::Found {
+            missing, unchecked, ..
+        } => rsx! {
             if missing.is_empty() {
                 p {
                     span { class: "chip ok", "ready" }
@@ -331,7 +333,7 @@ fn Accepted(entry: Entry, last: Last, onagain: EventHandler<()>) -> Element {
         if waits {
             Panel { title: "Next: send it records",
                 p {
-                    "It has nothing to read until records arrive on its stream. Whatever sends them needs the grant "
+                    "It has nothing to read until records arrive on its stream, and nothing on the cluster sends any there by itself. What they measure is up to you: it goes by the settings you gave, not by its name. Whatever sends them needs the grant "
                     span { class: "mono", "stream.publish" }
                     " on that stream, which someone who manages access gives."
                 }
@@ -447,7 +449,7 @@ fn StreamField(
                 span {
                     "A new stream"
                     span { class: "hint",
-                        "Made with it, and empty until something sends records to "
+                        "Made with it, and empty until something of yours sends records to "
                         span { class: "mono", {new} }
                         "."
                     }

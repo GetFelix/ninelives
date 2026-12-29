@@ -372,6 +372,22 @@ pub(crate) fn Programs() -> Element {
                     dd { "{w.last}" }
                 }
             }
+            if let Some(trouble) = w.trouble.clone() {
+                div {
+                    class: "callout",
+                    style: "margin-top:var(--space-4)",
+                    role: "group",
+                    "aria-label": "Why {w.name} doesn't run",
+                    p { style: "margin:0",
+                        span { class: "strong", "Why it doesn't run. " }
+                        "{trouble.why}"
+                    }
+                    p { style: "margin:var(--space-2) 0 0",
+                        span { class: "strong", "What to do. " }
+                        "{trouble.next}"
+                    }
+                }
+            }
             if can_stop && confirming {
                 div {
                     class: "callout",

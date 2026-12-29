@@ -133,15 +133,24 @@ fn the_command_starts_the_same() {
 fn copies_are_a_whole_number_above_zero() {
     let alert = entry("threshold-alert");
     let mut form = filled(&alert, &[("above", "80")]);
-    assert_eq!(form.copies(), Some(3));
+    assert_eq!(form.copies(), Ok(None));
     assert!(!form.command(&alert).contains("--copies"));
+    assert_eq!(form.problems(&alert), BTreeMap::new());
     form.copies = " 1 ".to_string();
     assert_eq!(form.problems(&alert), BTreeMap::new());
     assert!(form.command(&alert).contains("  --copies 1 "));
-    for wrong in ["", "0", "-1", "two", "1.5", "100"] {
+    assert_eq!(form.copies(), Ok(Some(1)));
+    for wrong in ["0", "-1", "two", "1.5", "100"] {
         form.copies = wrong.to_string();
         assert!(form.problems(&alert).contains_key(COPIES), "{wrong:?}");
     }
+}
+
+#[test]
+fn the_field_for_the_copies_says_what_this_cluster_gives() {
+    assert!(copies_hint(Some(1)).contains("empty it is 1, as this cluster has one"));
+    assert!(copies_hint(Some(2)).contains("empty it is 2, by"));
+    assert!(copies_hint(None).contains("up to 3"));
 }
 
 #[test]

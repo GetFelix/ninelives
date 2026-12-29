@@ -495,6 +495,16 @@ pub(crate) struct Workload {
     /// The streams it reads, as far as they are known.
     pub(crate) inputs: Vec<Input>,
     pub(crate) system: bool,
+    /// Why it doesn't run, when that is known and nobody stopped it.
+    pub(crate) trouble: Option<Trouble>,
+}
+
+/// Why a program doesn't run, as two pieces of text for a person.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct Trouble {
+    pub(crate) why: String,
+    /// What to do about it, or what it waits for.
+    pub(crate) next: String,
 }
 
 /// How a workload stands, for counting and colour.
@@ -571,6 +581,7 @@ fn w(name: &str, holder: &str, epoch: u64, state: &str, lag: &str, last: &str) -
         },
         inputs: inputs::sample(name),
         system: false,
+        trouble: None,
     }
 }
 

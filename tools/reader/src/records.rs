@@ -4,7 +4,9 @@ use std::time::Duration;
 
 use felixd_core::names::{EPOCHS, WORKLOADS};
 
+use crate::cluster::Caches;
 use crate::conn::Conn;
+use crate::copies;
 use crate::once;
 use crate::path::{At, StreamRef, output_stream};
 use crate::walk::{
@@ -61,9 +63,19 @@ pub struct Recent {
 }
 
 /// What `workload` wrote at the last `count` offsets of its output stream.
-pub async fn recent<L: Log>(log: &L, workload: &str, count: u64) -> Result<Recent, ReadError> {
+pub async fn recent<L: Log + Caches>(
+    log: &L,
+    workload: &str,
+    count: u64,
+) -> Result<Recent, ReadError> {
     let stream = StreamRef::named(&output_stream(workload));
-    let tail = match known_tail(log, &stream).await? {
+    let tail = match known_tail(log, &stream).await {
+        Err(ReadError::NotReady(why)) => {
+            return Err(ReadError::NotReady(unserved(log, workload, why).await));
+        }
+        tail => tail?,
+    };
+    let tail = match tail {
         Some(tail) => tail,
         None if log.cache_get(WORKLOADS, workload).await?.is_none() => {
             return Err(ReadError::Unassigned);
@@ -128,6 +140,15 @@ pub async fn recent<L: Log>(log: &L, workload: &str, count: u64) -> Result<Recen
     })
 }
 
+/// Why no broker serves `workload`'s streams, for people. `felix` is what
+/// Felix said of it.
+pub async fn unserved<L: Log + Caches>(log: &L, workload: &str, felix: String) -> String {
+    match copies::short_of(log, workload).await {
+        Some(short) => format!("{workload} never started: {short}"),
+        None => format!("no storage machine serves its records right now ({felix})"),
+    }
+}
+
 /// Connects and reads them once, for `within` at most.
 pub async fn read_recent(
     conn: &Conn,
@@ -136,9 +157,10 @@ pub async fn read_recent(
     within: Duration,
 ) -> Result<Recent, String> {
     let log = once::connect(conn, within).await?;
-    recent(&log, workload, count)
-        .await
-        .map_err(|e| read_stop(e).to_string())
+    recent(&log, workload, count).await.map_err(|e| match e {
+        ReadError::NotReady(why) => why,
+        e => read_stop(e).to_string(),
+    })
 }
 
 #[cfg(test)]
@@ -146,7 +168,7 @@ mod tests {
     use felixd_core::lease::encode_epoch;
 
     use super::*;
-    use crate::testing::{MemLog, pipeline, run};
+    use crate::testing::{MemLog, held_closed, pipeline, run};
     use crate::walk::StepResult;
 
     fn offsets(recent: &Recent) -> Vec<u64> {
@@ -168,6 +190,25 @@ mod tests {
         assert_eq!(all.end, all.tail);
         let last = run(recent(&pipeline(), "stats", 1)).unwrap();
         assert_eq!(offsets(&last), [all.tail - 1]);
+    }
+
+    #[test]
+    fn a_workload_with_too_many_copies_is_said_not_to_have_started() {
+        let Err(ReadError::NotReady(why)) = run(recent(&held_closed("load", 3, 1), "load", 9))
+        else {
+            panic!("it was read");
+        };
+        assert!(
+            why.starts_with("load never started: it asks for 3 copies"),
+            "{why}"
+        );
+        assert!(!why.contains("opening the shard"), "{why}");
+        // Felix's own words stay where they are all there is.
+        let Err(ReadError::NotReady(why)) = run(recent(&held_closed("load", 3, 3), "load", 9))
+        else {
+            panic!("it was read");
+        };
+        assert!(why.contains("opening the shard"), "{why}");
     }
 
     #[test]

@@ -124,6 +124,7 @@ pub(crate) async fn read<L: Log + Caches>(log: &L, id: &str) -> Result<Vec<Input
     let found = found.ok_or_else(|| format!("there is no workload {id}"))?;
     let at = found.found.map_err(|why| match why {
         Unread::Records(why) => why,
+        Unread::Short(held) => held.short.to_string(),
         Unread::Read(error) => said(error),
     })?;
     let now = SystemTime::now().duration_since(UNIX_EPOCH);

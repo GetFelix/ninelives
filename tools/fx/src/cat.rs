@@ -13,9 +13,11 @@ use serde_json::{Value, json};
 
 use crate::ls::{self, Viewer};
 use crate::render::{TEXT_BYTES, appended, bytes_json, escape, escaped, preview, time};
+use ninelives_reader::cluster::Caches;
 use ninelives_reader::error::said;
 use ninelives_reader::names::{self as tree, Bound, Names};
 use ninelives_reader::path::{Space, StreamRef};
+use ninelives_reader::records::unserved;
 use ninelives_reader::walk::{self, Bytes, Log, Meta, ReadError};
 use nl_names::Target;
 
@@ -169,7 +171,7 @@ fn stream_target(stream: &StreamRef) -> Target {
 /// Resolves `path` as `viewer` and shows what it names: the last `last`
 /// records of a stream or a workload's output stream, or a cache entry's
 /// value.
-pub(crate) async fn cat<L: Log>(
+pub(crate) async fn cat<L: Log + Caches>(
     log: &L,
     viewer: Viewer,
     path: &str,
@@ -213,7 +215,7 @@ pub(crate) async fn cat<L: Log>(
 }
 
 /// The last `last` records of `stream`, or those Felix still holds of them.
-async fn records<L: Log>(
+async fn records<L: Log + Caches>(
     log: &L,
     stream: StreamRef,
     workload: Option<String>,
@@ -226,6 +228,18 @@ async fn records<L: Log>(
                 "Felix knows no stream {}: the name points at a stream that does not exist, or no \
                  broker serves it yet",
                 escape(stream.name.as_bytes())
+            ));
+        }
+        Err(ReadError::NotReady(why)) => {
+            let why = match &workload {
+                // One that never started has no records to serve.
+                Some(workload) => unserved(log, workload, why).await,
+                None => format!("no storage machine serves it right now: {why}"),
+            };
+            return Err(format!(
+                "read {}: {}",
+                escape(stream.name.as_bytes()),
+                escape(why.as_bytes())
             ));
         }
         Err(error) => {

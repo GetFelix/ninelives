@@ -23,15 +23,14 @@ pub(crate) struct Form {
     /// these, and of all once a start was tried.
     pub(crate) seen: BTreeSet<String>,
     pub(crate) tried: bool,
-    /// How many machines keep each stream.
+    /// How many machines keep each stream. Empty for as many as the cluster
+    /// has room for, which is what `fx` takes when none is given.
     pub(crate) copies: String,
 }
 
 /// The places of the name and of the copies.
 pub(crate) const APP: &str = "app";
 pub(crate) const COPIES: &str = "copies";
-/// As `fx` takes when none is given.
-const USUAL_COPIES: &str = "3";
 const MOST_COPIES: u32 = 99;
 
 /// The place of what is wrong with a program's settings together.
@@ -64,7 +63,6 @@ impl Form {
         let app = first.chain(numbered).find(free).unwrap_or_default();
         Form {
             app,
-            copies: USUAL_COPIES.to_string(),
             ..Form::default()
         }
     }
@@ -104,13 +102,11 @@ impl Form {
         let given = self.given(entry, &all.collect());
         let none = "0".repeat(64);
         let copies = self.copies();
-        let found = start::body(entry, &none, &self.app, &given, copies.unwrap_or(1));
+        let any = copies.clone().ok().flatten().unwrap_or(1);
+        let found = start::body(entry, &none, &self.app, &given, any);
         let mut by_field = BTreeMap::new();
-        if copies.is_none() {
-            by_field.insert(
-                COPIES.to_string(),
-                format!("is not a whole number from 1 to {MOST_COPIES}"),
-            );
+        if let Err(why) = copies {
+            by_field.insert(COPIES.to_string(), why);
         }
         for problem in found.err().unwrap_or_default() {
             // What is wrong with a program's id is the name's to put right.
@@ -127,10 +123,9 @@ impl Form {
         by_field
     }
 
-    /// How many machines keep each stream, if that is a number `fx` takes.
-    pub(crate) fn copies(&self) -> Option<u32> {
-        let copies = self.copies.trim().parse().ok()?;
-        (1..=MOST_COPIES).contains(&copies).then_some(copies)
+    /// How many machines keep each stream, if that was given.
+    pub(crate) fn copies(&self) -> Result<Option<u32>, String> {
+        copies(&self.copies)
     }
 
     /// The problem to show beside the field at `place`, if it is time to.
@@ -147,7 +142,7 @@ impl Form {
     pub(crate) fn command(&self, entry: &Entry) -> String {
         let mut words = vec![format!("fx library start {}", entry.id)];
         words.push(format!("--as {}", quoted(&self.app)));
-        if self.copies.trim() != USUAL_COPIES {
+        if !self.copies.trim().is_empty() {
             words.push(format!("--copies {}", quoted(self.copies.trim())));
         }
         for (_, given) in self.given(entry, &BTreeMap::new()) {
@@ -162,6 +157,33 @@ impl Form {
         }
         words.join(" \\\n  ")
     }
+}
+
+/// The copies typed in `text`, `None` when it is empty, or what is wrong.
+pub(crate) fn copies(text: &str) -> Result<Option<u32>, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let copies = text.parse().ok().filter(|n| (1..=MOST_COPIES).contains(n));
+    copies
+        .map(Some)
+        .ok_or_else(|| format!("is not a whole number from 1 to {MOST_COPIES}"))
+}
+
+/// What the field for the copies says under it. `room` is how many a program
+/// gets on this cluster when the field is empty.
+pub(crate) fn copies_hint(room: Option<u32>) -> String {
+    let room = match room {
+        Some(1) => " Left empty it is 1, as this cluster has one storage machine: if its disk is \
+                    lost, so is what the program wrote."
+            .to_string(),
+        Some(n) => format!(" Left empty it is {n}, by the storage machines this cluster has."),
+        None => " Left empty it is what the cluster has room for, up to 3.".to_string(),
+    };
+    format!(
+        "How many storage machines keep each of its streams.{room} With 3, one can fail and nothing is lost."
+    )
 }
 
 /// The ids of the workloads `entry` becomes as `app`.

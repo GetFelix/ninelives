@@ -1,9 +1,9 @@
 //! The log, read from Felix as the person running fx.
 //!
 //! This is the only code in the crate that talks to Felix, and it calls only
-//! `read`, `offset_for_time`, `cache_get`, `cache_get_versioned` and
-//! `watch_cache_retained` (I1). Tests fail if this file names a call that
-//! writes, or another file names the client.
+//! `read`, `offset_for_time`, `cache_get`, `cache_get_versioned`,
+//! `watch_cache_retained`, `stream_shards` and `topology` (I1). Tests fail if this
+//! file names a call that writes, or another file names the client.
 //!
 //! The client itself can write, so it stays in here. Only the `write` feature
 //! hands it out, for `ninelives-start` and `fx bind`.
@@ -21,12 +21,14 @@ use felix_client::{
     ReconnectPolicy, Seed, SubscribeCursorError, TokenFuture, TokenProvider, quic_client_config,
     quic_client_config_with_identity, root_store_from_pem_file,
 };
+use felixd_core::names;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::check;
 use crate::cluster::Caches;
 use crate::conn::{Broker, Conn, read_token};
+use crate::copies::Machines;
 use crate::path::{Space, StreamRef};
 use crate::settings::Setting;
 use crate::walk::{Live, Log, Page, ReadError, Rec, Records};
@@ -53,6 +55,8 @@ pub struct Felix {
     namespace: String,
     system: String,
     timeout: Duration,
+    /// How many brokers the settings name.
+    named: u32,
     lists: Mutex<HashMap<String, Kept>>,
 }
 
@@ -238,6 +242,7 @@ impl Felix {
             namespace: namespace.to_owned(),
             system: format!("{namespace}.sys"),
             timeout: self.timeout,
+            named: self.named,
             lists: Mutex::default(),
         }
     }
@@ -254,6 +259,7 @@ impl Felix {
             namespace: conn.namespace.clone(),
             system: format!("{}.sys", conn.namespace),
             timeout: conn.timeout,
+            named: u32::try_from(conn.brokers.len()).unwrap_or(u32::MAX),
             lists: Mutex::default(),
         }
     }
@@ -494,6 +500,36 @@ impl Caches for Felix {
             .await?;
         Ok(value.map(|v| v.version))
     }
+
+    async fn storage_machines(&self) -> Result<Option<Machines>, ReadError> {
+        let mut again = false;
+        let up = loop {
+            let broker = self.client.client().await;
+            if !broker.supports_topology() {
+                return Ok(None);
+            }
+            // Those that are up, not being drained, and say where clients
+            // reach them.
+            match self.bounded(broker.topology()).await {
+                Ok(brokers) => break brokers.len(),
+                Err(error) if again => return Err(error),
+                Err(_) => again = true,
+            }
+            // Unlike the client's other calls this one is asked of a single
+            // connection, which the broker may have closed while nothing was
+            // sent on it, as when fx compiled a module. This one goes through
+            // the same broker, and connects to another when it is gone. What
+            // it answers doesn't matter.
+            let connects = self
+                .client
+                .stream_shards(&self.tenant, &self.system, names::SPECS);
+            let _ = self.bounded(connects).await;
+        };
+        Ok((up > 0).then(|| Machines {
+            up: u32::try_from(up).unwrap_or(u32::MAX),
+            named: self.named,
+        }))
+    }
 }
 
 #[cfg(test)]
@@ -623,7 +659,11 @@ mod tests {
                 "read",
                 "offset_for_time",
                 "watch_cache_retained",
-                "cache_get_versioned"
+                "cache_get_versioned",
+                // The connection in use, which is asked for `topology`, and
+                // the call that replaces it when it is gone.
+                "client",
+                "stream_shards"
             ]
         );
     }

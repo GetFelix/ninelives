@@ -39,6 +39,8 @@ mod start;
 mod starting;
 mod teams;
 mod trail;
+#[cfg(all(feature = "desktop", unix))]
+mod trouble;
 mod ui;
 mod view;
 mod vms;

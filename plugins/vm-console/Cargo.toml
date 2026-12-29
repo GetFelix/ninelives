@@ -7,13 +7,18 @@ license = "MIT"
 description = "NineLives' VM console proxy: sessions over Felix, consoles from the VM driver (#332)"
 publish = false
 
+[[bin]]
+name = "nl-vm-console"
+path = "src/main.rs"
+required-features = ["felix"]
+
 [dependencies]
 # The driver's console socket: SOCK_SEQPACKET, SCM_RIGHTS and SO_PEERCRED,
 # without unsafe.
 rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "net"] }
 # The service's loop: the console descriptors as async sockets, its timers
 # and channels. The version vm-driver already links.
-tokio = { version = "1.54.1", default-features = false, features = ["macros", "net", "rt", "sync", "time", "io-util"] }
+tokio = { version = "1.54.1", default-features = false, features = ["macros", "net", "rt", "signal", "sync", "time", "io-util"] }
 # The Bus over Felix, at the version vm-driver links: only for the service's
 # own binary and the driver's host, so the crate's tests and the driver's
 # socket code build without it.

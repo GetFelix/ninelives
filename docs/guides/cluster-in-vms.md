@@ -311,14 +311,40 @@ sudo ip addr add 10.77.0.1/24 dev nldev0
 sudo ip link set nldev0 up
 ```
 
+## VMs on the cluster (nested virtualization)
+
+`tools/cluster.sh up --vms` (or `--compute N`, up to 8) adds compute worker
+machines (`compute-1` at `10.77.0.41`, etc.) booted from the kit's
+`images/compute.raw` with 4 vCPUs, 3 GiB of memory, a 32 GiB sparse disk and
+the system VM, volume and network controllers started by `fx cluster init
+--programs`:
+
+- **Apple silicon M3/M4 (including M4 Max) on macOS 15+:** requires QEMU 11.1
+  or later (`brew upgrade qemu`). `dev_cluster.py` checks
+  `Hypervisor.framework`'s `hv_vm_config_get_el2_supported` and boots compute
+  machines with `-machine virt,accel=hvf,gic-version=3,virtualization=on,highmem=on -cpu host`,
+  giving the guest Linux kernel hardware KVM for nested VMs.
+- **Apple silicon M1/M2:** lacks hardware EL2 virtualization; compute machines
+  boot without `virtualization=on` and nested VMs run without KVM.
+- **Linux with KVM:** enables nested KVM automatically when the host's
+  `kvm_intel`/`kvm_amd`/`kvm` module has `nested=1` (`-cpu host`).
+
+To bundle a compute image and the system controllers into a local kit:
+
+```sh
+scripts/dev_kit.sh --image production.raw --issuer issuer.raw --compute compute.raw --out my-kit
+tools/cluster.sh reset
+tools/cluster.sh up --kit my-kit --vms
+```
+
 ## What isn't there
 
-- **VMs on the cluster.** The workers here are not of the compute image, and
-  its VMs would have to run inside a VM. [Your first VM](first-vm.md) is for
-  machines with KVM.
+- **Arm64 compute image in the default CI kit.** `dev_cluster.py`, `dev_kit.sh`
+  and `dev-kit.yml` support `images/compute.raw` and Apple silicon M3/M4 nested
+  virtualization, and the Linux x86_64 CI kit includes `images/compute.raw`
+  when built; the aarch64 compute image profile is still being finalized
+  (until then, pass one with `dev_kit.sh --compute`).
 - **Namespaces other than `system`.** Nothing starts in them yet.
-- **The controllers for VMs, volumes and networks,** so those pages of mission
-  control stay empty.
 - **A cluster that runs for days.** The machines' certificates are good for a
   day and are renewed as they run
   ([#63](https://github.com/GetFelix/ninelives/issues/63)). That is tested on

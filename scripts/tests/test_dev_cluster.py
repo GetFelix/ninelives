@@ -115,8 +115,11 @@ class Machines(unittest.TestCase):
         ms = dc.every_machine()
         self.assertEqual(len({m.address for m in ms}), len(ms))
         self.assertEqual(len({m.mac for m in ms}), len(ms))
+        self.assertEqual([m.name for m in dc.machines(3, 0, 2) if m.compute], ["compute-1", "compute-2"])
         with self.assertRaises(dc.Stop):
             dc.machines(3, 9)
+        with self.assertRaises(dc.Stop):
+            dc.machines(3, 0, 9)
         with self.assertRaises(dc.Stop):
             dc.machines(2, 0)
 
@@ -128,10 +131,62 @@ class Machines(unittest.TestCase):
                                       p("log"), True)
             self.assertEqual(cmd[cmd.index("-machine") + 1], f"virt,accel={accel}")
             self.assertEqual(cmd[cmd.index("-cpu") + 1], cpu)
+            self.assertEqual(cmd[cmd.index("-smp") + 1], "2")
             self.assertIn("virtio-blk-pci,drive=voucher0,serial=ninelives-host-clock", cmd)
             # The machines' one way out is the switch: no user network, and no port of this computer's.
             nets = [a for before, a in zip(cmd, cmd[1:]) if before == "-netdev"]
             self.assertEqual(nets, ["stream,id=net0,server=off,addr.type=unix,addr.path=s,reconnect-ms=1000"])
+
+    def test_compute_machine_nested_virtualization_command(self):
+        p = pathlib.Path
+        compute = [m for m in dc.machines(3, 0, 1) if m.compute][0]
+        # Apple silicon M3/M4 (HVF + EL2 + QEMU 11.1+): enable GICv3, EL2 virtualization, highmem.
+        with mock.patch.object(dc, "arch", return_value="aarch64"):
+            cmd = dc.qemu_command("qemu", "hvf", compute, p("d.raw"), p("c"), p("v"), p("h"), p("s"), p("q"),
+                                  p("log"), True, nested=True)
+        self.assertEqual(cmd[cmd.index("-machine") + 1], "virt,accel=hvf,gic-version=3,virtualization=on,highmem=on")
+        self.assertEqual(cmd[cmd.index("-cpu") + 1], "host")
+        self.assertEqual(cmd[cmd.index("-smp") + 1], "4")
+        self.assertEqual(cmd[cmd.index("-m") + 1], "3072")
+
+        # Apple silicon M1/M2 (HVF without EL2): do NOT pass virtualization=on, which aborts HVF.
+        with mock.patch.object(dc, "arch", return_value="aarch64"):
+            cmd_no_el2 = dc.qemu_command("qemu", "hvf", compute, p("d.raw"), p("c"), p("v"), p("h"), p("s"), p("q"),
+                                         p("log"), True, nested=False)
+        self.assertEqual(cmd_no_el2[cmd_no_el2.index("-machine") + 1], "virt,accel=hvf")
+
+        # Linux x86_64 KVM: q35 with -cpu host passes VMX/SVM when nested KVM is enabled.
+        with mock.patch.object(dc, "arch", return_value="x86_64"):
+            cmd_x86 = dc.qemu_command("qemu", "kvm", compute, p("d.raw"), p("c"), p("v"), p("h"), p("s"), p("q"),
+                                      p("log"), True, nested=True)
+        self.assertEqual(cmd_x86[cmd_x86.index("-machine") + 1], "q35,accel=kvm")
+        self.assertEqual(cmd_x86[cmd_x86.index("-cpu") + 1], "host")
+        self.assertEqual(cmd_x86[cmd_x86.index("-smp") + 1], "4")
+        self.assertEqual(cmd_x86[cmd_x86.index("-m") + 1], "3072")
+
+    def test_nested_virtualization_detection_and_qemu_version_gate(self):
+        with mock.patch.object(dc, "arch", return_value="aarch64"), \
+                mock.patch.object(dc, "macos_el2_supported", return_value=True):
+            self.assertTrue(dc.nested_virtualization("hvf", (11, 1)))
+            self.assertTrue(dc.nested_virtualization("hvf", (11, 2)))
+            self.assertFalse(dc.nested_virtualization("hvf", (10, 2)))
+        with mock.patch.object(dc, "arch", return_value="aarch64"), \
+                mock.patch.object(dc, "macos_el2_supported", return_value=False):
+            self.assertFalse(dc.nested_virtualization("hvf", (11, 2)))
+        with mock.patch.object(dc, "linux_kvm_nested", return_value=True):
+            self.assertTrue(dc.nested_virtualization("kvm", (9, 2)))
+        with mock.patch.object(dc, "linux_kvm_nested", return_value=False):
+            self.assertFalse(dc.nested_virtualization("kvm", (9, 2)))
+        self.assertFalse(dc.nested_virtualization("tcg", (11, 2)))
+
+        # On M3/M4 with QEMU < 11.1, check_nested refuses with an actionable brew upgrade hint.
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(dc, "accelerator", return_value="hvf"), \
+                mock.patch.object(dc, "arch", return_value="aarch64"), \
+                mock.patch.object(dc, "macos_el2_supported", return_value=True), \
+                mock.patch.object(dc, "qemu_version", return_value=(10, 2)):
+            cluster = dc.Cluster(pathlib.Path(folder))
+            with self.assertRaisesRegex(dc.Stop, "brew upgrade qemu"):
+                cluster.check_nested("qemu-system-aarch64")
 
     def test_the_script_runs_on_the_python_that_macos_has(self):
         # 3.9: no match statement, no tomllib, and annotations left unread.
@@ -187,6 +242,14 @@ class CommandLine(unittest.TestCase):
         self.assertEqual([c.args[0] for c in shop.call_args_list], [["--order", "1450"], []])
         fx.assert_called_once_with(["why", "/proc/order-check@2", "--help"])
 
+    def test_up_vms_and_compute_flags(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, {"NINELIVES_DEV": folder}), \
+                mock.patch.object(dc, "accelerator", return_value="tcg"), \
+                mock.patch.object(dc.Cluster, "up", return_value=None) as up:
+            dc.main(["up", "--vms"])
+            dc.main(["up", "--compute", "2"])
+        self.assertEqual([c.kwargs["compute"] for c in up.call_args_list], [1, 2])
+
 
 class Accelerator(unittest.TestCase):
     def test_a_kvm_that_is_not_ours_to_use_is_said_and_not_worked_around(self):
@@ -216,14 +279,23 @@ class Kits(unittest.TestCase):
                 kit.check()
             (kit.root / "bin/fx").write_text("bin/fx")
             kit.check()
-            # A kit from before the sample shop is whole; a shop in it is checked.
-            self.assertEqual((kit.missing(), kit.shop()), ([], None))
+            # A kit from before the sample shop or compute image is whole; ones present are checked.
+            self.assertEqual((kit.missing(), kit.shop(), kit.compute()), ([], None, None))
             (kit.root / dc.Kit.SHOP).write_text("a shop that no list has")
             with self.assertRaises(dc.Stop):
                 kit.check()
             (kit.root / dc.Kit.SHOP).unlink()
+            (kit.root / dc.Kit.COMPUTE).write_text("unlisted compute image")
+            with self.assertRaises(dc.Stop):
+                kit.check()
+            (kit.root / dc.Kit.COMPUTE).unlink()
             (kit.root / dc.Kit.LIBRARY).mkdir()
             (kit.root / dc.Kit.LIBRARY / "unlisted.wasm").write_text("x")
+            with self.assertRaises(dc.Stop):
+                kit.check()
+            (kit.root / dc.Kit.LIBRARY / "unlisted.wasm").unlink()
+            (kit.root / dc.Kit.PROGRAMS).mkdir()
+            (kit.root / dc.Kit.PROGRAMS / "unlisted.wasm").write_text("x")
             with self.assertRaises(dc.Stop):
                 kit.check()
 

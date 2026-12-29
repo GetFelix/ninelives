@@ -39,6 +39,7 @@ from __future__ import annotations
 import argparse
 import base64
 import contextlib
+import ctypes
 import hashlib
 import json
 import os
@@ -64,15 +65,16 @@ NIC_MAC_PREFIX = "52:54:00:4e:4c:"
 ISSUER_NAME = "issuer.dev-cluster.internal"
 CLUSTER = "dev-cluster"
 ISSUER_PORT, PEOPLE_PORT, CLIENT_PORT, API_PORT = 7443, 7444, 5000, 8443
-MEMORY_MIB = {"issuer": 768, "core": 1536, "storage": 1536, "worker": 1024}
+MEMORY_MIB = {"issuer": 768, "core": 1536, "storage": 1536, "worker": 1024, "compute": 3072}
+VCPU = {"issuer": 2, "core": 2, "storage": 2, "worker": 2, "compute": 4}
 # The namespace whose programs run on this cluster: `system`, on the core
 # machines, since it is the one with admission until 0036 is built. `default`,
 # whose programs every machine runs, has none of its own.
 NAMESPACE = "system"
 CORES = (1, 3, 5)
 # How big each machine's disk may grow. The file is sparse, so a new one takes
-# what the image takes.
-DISK_GIB = {"issuer": 4, "core": 12, "storage": 24, "worker": 12}
+# what the image takes. Compute workers keep a volumes partition for nested VMs.
+DISK_GIB = {"issuer": 4, "core": 12, "storage": 24, "worker": 12, "compute": 32}
 PARTITION = 1 << 20
 CONFIG_PARTITION, PEOPLE_PARTITION = "ninelives-config", "ninelives-people"
 # The disk whose serial says that the RTC is this computer's own clock
@@ -88,9 +90,10 @@ MADE_TOKEN = re.compile(r"^made (core|storage|worker) token ([0-9a-f]{32}) for n
 MARKER = "FOR DEVELOPMENT ONLY"
 # The longest path a unix socket may have on macOS, with its end.
 SOCKET_PATH_MAX = 103
-# The first qemu with `-netdev stream`, and the first that connects it again by
-# itself when the switch comes back.
-QEMU_FIRST, QEMU_RECONNECTS = (7, 2), (9, 2)
+# The first qemu with `-netdev stream`, the first that connects it again by
+# itself when the switch comes back, and the first with HVF EL2 nested
+# virtualization on Apple silicon (M3/M4).
+QEMU_FIRST, QEMU_RECONNECTS, QEMU_HVF_NESTED = (7, 2), (9, 2), (11, 1)
 TOKEN_EVERY = 240
 SLEPT = 60
 APP_NAME = "NineLives mission control"
@@ -111,8 +114,12 @@ def say(text: str = "") -> None:
 # --- the machines ---------------------------------------------------------------
 
 class Machine:
-    def __init__(self, name: str, role: str, byte: int):
-        self.name, self.role, self.byte = name, role, byte
+    def __init__(self, name: str, role: str, byte: int, compute: bool = False):
+        self.name, self.role, self.byte, self.compute = name, role, byte, compute
+
+    @property
+    def kind(self) -> str:
+        return "compute" if self.compute else self.role
 
     @property
     def address(self) -> str:
@@ -123,19 +130,22 @@ class Machine:
         return f"{NIC_MAC_PREFIX}{self.byte:02x}"
 
 
-def machines(cores: int, workers: int) -> list[Machine]:
+def machines(cores: int, workers: int, compute: int = 0) -> list[Machine]:
     """The issuer first, then the rest in the order they join."""
     if cores not in CORES:
         raise Stop(f"{cores} core machines: 1, 3 or 5, so that more than half of them can agree")
     if not 0 <= workers <= 8:
         raise Stop(f"{workers} workers: 0 to 8")
+    if not 0 <= compute <= 8:
+        raise Stop(f"{compute} compute workers: 0 to 8")
     return [Machine("issuer", "issuer", 2), *(Machine(f"core-{n}", "core", 10 + n) for n in range(1, cores + 1)),
-            Machine("storage-1", "storage", 21), *(Machine(f"worker-{n}", "worker", 30 + n) for n in range(1, workers + 1))]
+            Machine("storage-1", "storage", 21), *(Machine(f"worker-{n}", "worker", 30 + n) for n in range(1, workers + 1)),
+            *(Machine(f"compute-{n}", "worker", 40 + n, compute=True) for n in range(1, compute + 1))]
 
 
 def every_machine() -> list[Machine]:
     """Each one that a cluster of any size here may have."""
-    return machines(max(CORES), 8)
+    return machines(max(CORES), 8, 8)
 
 
 def cluster_env() -> dict[str, str]:
@@ -295,8 +305,12 @@ class Kit:
     # The sample shop, which kits from before 2026-12-28 lack. A cluster is
     # whole without it, so nobody fetches a kit again for it.
     SHOP = "bin/order-shop"
+    # Optional compute image for nested VMs (`up --vms` / `up --compute N`).
+    COMPUTE = "images/compute.raw"
     # The modules of the workload library's entries (library/entries/).
     LIBRARY = "wasm/library"
+    # Optional system controller modules (admission + VM/volume/network controllers).
+    PROGRAMS = "wasm/programs"
 
     def __init__(self, root: pathlib.Path):
         self.root = root
@@ -307,6 +321,9 @@ class Kit:
     def shop(self) -> pathlib.Path | None:
         return self.root / self.SHOP if (self.root / self.SHOP).is_file() else None
 
+    def compute(self) -> pathlib.Path | None:
+        return self.root / self.COMPUTE if (self.root / self.COMPUTE).is_file() else None
+
     def missing(self) -> list[str]:
         return [f for name, f in self.FILES.items() if not (self.root / f).is_file()]
 
@@ -316,12 +333,22 @@ class Kit:
         for line in (self.root / "SHA256SUMS").read_text().splitlines():
             digest, _, name = line.partition("  ")
             listed[name] = digest
-        for f in [*self.FILES.values(), *([self.SHOP] if self.shop() else []), *(f"{self.LIBRARY}/{m.name}" for m in self.library())]:
+        files = [
+            *self.FILES.values(),
+            *([self.SHOP] if self.shop() else []),
+            *([self.COMPUTE] if self.compute() else []),
+            *(f"{self.LIBRARY}/{m.name}" for m in self.library()),
+            *(f"{self.PROGRAMS}/{m.name}" for m in self.programs()),
+        ]
+        for f in files:
             if listed.get(f) != sha256(self.root / f):
                 raise Stop(f"{f} in {self.root} is not the file its SHA256SUMS lists")
 
     def library(self) -> list[pathlib.Path]:
         return sorted((self.root / self.LIBRARY).glob("*.wasm"))
+
+    def programs(self) -> list[pathlib.Path]:
+        return sorted((self.root / self.PROGRAMS).glob("*.wasm"))
 
     def app(self) -> pathlib.Path | None:
         """Mission control's program: the kit's, or one that is installed."""
@@ -357,20 +384,65 @@ def accelerator() -> str:
     return "tcg"
 
 
+def qemu_version(qemu: str) -> tuple[int, int]:
+    """The major and minor version of qemu, or Stop if it is older than QEMU_FIRST."""
+    said = subprocess.run([qemu, "--version"], capture_output=True, text=True).stdout
+    version = re.search(r"version (\d+)\.(\d+)", said)
+    if not version or (int(version[1]), int(version[2])) < QEMU_FIRST:
+        first_line = said.splitlines()[0] if said.splitlines() else said
+        raise Stop(f"qemu {'.'.join(map(str, QEMU_FIRST))} or later is needed, and this is {first_line}")
+    return int(version[1]), int(version[2])
+
+
+def macos_el2_supported() -> bool:
+    """Whether this Mac's Hypervisor.framework exposes EL2 for nested VMs
+    (Apple silicon M3/M4 on macOS 15+). Checking Hypervisor.framework directly
+    avoids starting QEMU with virtualization=on on M1/M2 where HVF aborts."""
+    if not MAC or arch() != "aarch64":
+        return False
+    try:
+        hv = ctypes.CDLL("/System/Library/Frameworks/Hypervisor.framework/Hypervisor")
+        fn = hv.hv_vm_config_get_el2_supported
+        fn.argtypes = [ctypes.POINTER(ctypes.c_bool)]
+        fn.restype = ctypes.c_int
+        supported = ctypes.c_bool(False)
+        return fn(ctypes.byref(supported)) == 0 and bool(supported.value)
+    except (OSError, AttributeError):
+        return False
+
+
+def linux_kvm_nested() -> bool:
+    """Whether this Linux host's KVM exposes hardware virtualization to guests."""
+    if MAC:
+        return False
+    for vendor in ("kvm_intel", "kvm_amd", "kvm"):
+        path = pathlib.Path(f"/sys/module/{vendor}/parameters/nested")
+        with contextlib.suppress(OSError):
+            if path.read_text().strip().lower() in ("1", "y", "yes"):
+                return True
+    return False
+
+
+def nested_virtualization(accel: str, version: tuple[int, int]) -> bool:
+    """Whether a compute machine here can run nested hardware VMs."""
+    if accel == "hvf":
+        return arch() == "aarch64" and version >= QEMU_HVF_NESTED and macos_el2_supported()
+    if accel == "kvm":
+        return linux_kvm_nested()
+    return False
+
+
 def find_qemu() -> tuple[str, pathlib.Path, pathlib.Path, bool]:
     """qemu, its UEFI firmware, the template of its variables, and whether it
     connects again to a switch that went away."""
     qemu = shutil.which(f"qemu-system-{arch()}")
     if qemu is None:
         raise Stop("qemu isn't installed: " + get("qemu", "qemu-system-x86 ovmf" if arch() == "x86_64" else "qemu-system-arm qemu-efi-aarch64"))
-    said = subprocess.run([qemu, "--version"], capture_output=True, text=True).stdout
-    version = re.search(r"version (\d+)\.(\d+)", said)
-    if not version or (int(version[1]), int(version[2])) < QEMU_FIRST:
-        raise Stop(f"qemu {'.'.join(map(str, QEMU_FIRST))} or later is needed, and this is {said.splitlines()[0]}")
+    ver = qemu_version(qemu)
     share = pathlib.Path(qemu).resolve().parent.parent / "share" / "qemu"
     for code, variables in firmware(share):
         if code.is_file() and variables.is_file():
-            return qemu, code, variables, (int(version[1]), int(version[2])) >= QEMU_RECONNECTS
+            return qemu, code, variables, ver >= QEMU_RECONNECTS
     raise Stop(f"no UEFI firmware for {arch()} is beside qemu, in {share}, nor this system's own"
                + ("" if MAC else ": " + get("", "ovmf" if arch() == "x86_64" else "qemu-efi-aarch64")))
 
@@ -391,12 +463,17 @@ def firmware(share: pathlib.Path) -> list[tuple[pathlib.Path, pathlib.Path]]:
 
 def qemu_command(qemu: str, accel: str, m: Machine, disk: pathlib.Path, code: pathlib.Path, variables: pathlib.Path,
                  voucher: pathlib.Path, switch: pathlib.Path, qmp: pathlib.Path, console: pathlib.Path,
-                 reconnects: bool) -> list[str]:
+                 reconnects: bool, nested: bool = False) -> list[str]:
     """One machine. The guest's disk is written through to this computer's
     (cache=writeback with the guest's flushes honoured, qemu's default)."""
-    board = "virt" if arch() == "aarch64" else "q35"
-    return [qemu, "-name", f"ninelives-{m.name}", "-machine", f"{board},accel={accel}",
-            "-cpu", CPU_TCG[arch()] if accel == "tcg" else "host", "-smp", "2", "-m", str(MEMORY_MIB[m.role]),
+    if arch() == "aarch64":
+        machine = (f"virt,accel={accel},gic-version=3,virtualization=on,highmem=on"
+                   if m.compute and (nested or accel == "tcg") else f"virt,accel={accel}")
+    else:
+        machine = f"q35,accel={accel}"
+    return [qemu, "-name", f"ninelives-{m.name}", "-machine", machine,
+            "-cpu", CPU_TCG[arch()] if accel == "tcg" else "host", "-smp", str(VCPU[m.kind]),
+            "-m", str(MEMORY_MIB[m.kind]),
             "-nodefaults", "-display", "none", "-monitor", "none", "-no-reboot",
             "-qmp", f"unix:{qmp},server=on,wait=off", "-serial", f"file:{console}",
             "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={code}",
@@ -528,7 +605,7 @@ class Cluster:
     @property
     def machines(self) -> list[Machine]:
         state = self.state()
-        return machines(state.get("cores", 3), state.get("workers", 0))
+        return machines(state.get("cores", 3), state.get("workers", 0), state.get("compute", 0))
 
     def role(self, role: str) -> list[Machine]:
         return [m for m in self.machines if m.role == role]
@@ -547,7 +624,7 @@ class Cluster:
         (self.root / "README").write_text(
             f"{MARKER}: a NineLives cluster on this computer, made by tools/cluster.sh.\n"
             "The root keys are in ceremony/, in the clear. `tools/cluster.sh reset` deletes it.\n")
-        if len(str(self.run / "worker-8.qmp")) > SOCKET_PATH_MAX:
+        if len(str(self.run / "compute-8.qmp")) > SOCKET_PATH_MAX:
             raise Stop(f"{self.root} is too long a path for the machines' sockets: set NINELIVES_DEV to a shorter one")
 
     # the network
@@ -616,6 +693,7 @@ class Cluster:
         if self.on(m):
             return
         qemu, code, variables, reconnects = find_qemu()
+        nested = m.compute and nested_virtualization(self.accel, qemu_version(qemu))
         own, voucher = self.disks / f"{m.name}.vars", self.disks / "host-clock.raw"
         if not own.exists():
             shutil.copyfile(variables, own)
@@ -627,7 +705,7 @@ class Cluster:
             console.replace(console.with_suffix(".previous.log"))
         qmp.unlink(missing_ok=True)
         self.programs.start(m.name, qemu_command(qemu, self.accel, m, self.disk(m), code, own, voucher, self.switch,
-                                                 qmp, console, reconnects))
+                                                 qmp, console, reconnects, nested=nested))
         time.sleep(0.5)
         if not self.on(m):
             raise Stop(f"{m.name} didn't start:\n{self.programs.last_words(m.name)}")
@@ -700,10 +778,17 @@ class Cluster:
     def form(self) -> None:
         ms = self.machines
         issuer, cores, workers = ms[0], self.role("core"), self.role("worker")
+        compute = [m for m in workers if m.compute]
         minutes = "some minutes" if self.slow == 1 else "many times longer than it should, since this computer has no " + ("hypervisor" if MAC else "/dev/kvm")
         say(f"Forming a cluster of {len(ms)} machines. It takes {minutes}.")
         for m in ms:
-            copy_image(self.kit.path("issuer" if m is issuer else "image"), self.disk(m), DISK_GIB[m.role])
+            if m.compute:
+                image = self.kit.compute()
+                if image is None:
+                    raise Stop(f"this kit lacks {Kit.COMPUTE}: build one with scripts/dev_kit.sh --compute COMPUTE.raw")
+            else:
+                image = self.kit.path("issuer" if m is issuer else "image")
+            copy_image(image, self.disk(m), DISK_GIB[m.kind])
         say("1/7 the issuer makes its keys, and the ceremony signs them")
         self.ceremony("request", "--issuer-name", ISSUER_NAME, "--address", f"{issuer.address}:{ISSUER_PORT}",
                       "--broker-port", str(CLIENT_PORT),
@@ -758,9 +843,10 @@ class Cluster:
         # What follows needs the storage machine's broker, which registers once
         # its helper has its tokens: soon, but not at once.
         say("4/7 the cluster gets its caches, its rights and its admission")
+        programs = ["--programs", str(self.kit.root / Kit.PROGRAMS)] if compute and self.kit.programs() else []
         self.until(900, "the cluster didn't take its programs' settings", lambda: self.fx(
-            "cluster", "init", "--namespace", NAMESPACE, "--felixd", str(self.kit.path("felixd")), "--admission",
-            str(self.kit.path("admission")), "--replication-factor", "1", "--yes", timeout=600), 10)
+            "cluster", "init", "--namespace", NAMESPACE, *programs, "--felixd", str(self.kit.path("felixd")),
+            "--admission", str(self.kit.path("admission")), "--replication-factor", "1", "--yes", timeout=600), 10)
         say("5/7 the workload library's modules go in")
         self.library()
         # A core machine's felixd gets what `init` gave its role with the next
@@ -879,11 +965,36 @@ class Cluster:
 
     # the commands
 
-    def up(self, cores: int, workers: int, kit: pathlib.Path | None, release: str | None = None) -> None:
+    def check_nested(self, qemu: str) -> bool:
+        """Check whether nested hardware virtualization is ready for compute workers."""
+        ver = qemu_version(qemu)
+        if self.accel == "hvf":
+            if arch() == "aarch64" and macos_el2_supported():
+                if ver < QEMU_HVF_NESTED:
+                    raise Stop(
+                        f"this Mac supports nested virtualization (Apple silicon EL2), but QEMU "
+                        f"{'.'.join(map(str, QEMU_HVF_NESTED))} or later is needed for HVF nested VMs: "
+                        f"brew upgrade qemu"
+                    )
+                return True
+            say("  note: this Mac has no EL2 nested virtualization (Apple M3/M4 on macOS 15+ is needed); "
+                "VMs inside compute workers will run without KVM acceleration")
+            return False
+        if self.accel == "kvm":
+            if linux_kvm_nested():
+                return True
+            say("  note: host KVM nested virtualization is off; VMs inside compute workers will run without KVM")
+            return False
+        return False
+
+    def up(self, cores: int, workers: int, kit: pathlib.Path | None, release: str | None = None,
+           compute: int = 0) -> None:
         self.folders()
-        find_qemu()
+        qemu, _, _, _ = find_qemu()
         state = self.state()
         if state.get("formed"):
+            if state.get("compute", 0):
+                self.check_nested(qemu)
             self.network_up()
             for m in self.machines:
                 self.boot(m)
@@ -894,8 +1005,16 @@ class Cluster:
                 say("The last start didn't finish, so the cluster is made again.")
                 self.clear()
             self.take_kit(kit, release)
-            machines(cores, workers)
-            self.save(cores=cores, workers=workers)
+            machines(cores, workers, compute)
+            if compute > 0:
+                if self.kit.compute() is None:
+                    raise Stop(
+                        f"this kit lacks {Kit.COMPUTE}, which --vms / --compute needs. "
+                        f"Build a kit with a compute image (`scripts/dev_kit.sh --compute COMPUTE.raw ... --out DIR`) "
+                        f"and pass `--kit DIR`"
+                    )
+                self.check_nested(qemu)
+            self.save(cores=cores, workers=workers, compute=compute)
             self.network_up()
             self.form()
         self.programs.start("keeper", [sys.executable, str(SCRIPTS / "dev_cluster.py"), "keep"]) \
@@ -985,12 +1104,22 @@ class Cluster:
                 seen = self.nodes()
             except (Stop, subprocess.TimeoutExpired) as e:
                 why = str(e)
-        does = {"issuer": "signs the cluster's certificates", "storage": "keeps the log", "worker": "no programs yet"}
+        nested = False
+        if any(m.compute for m in ms):
+            with contextlib.suppress(Stop):
+                qemu, _, _, _ = find_qemu()
+                nested = nested_virtualization(self.accel, qemu_version(qemu))
+        does = {
+            "issuer": "signs the cluster's certificates",
+            "storage": "keeps the log",
+            "worker": "no programs yet",
+            "compute": "runs VMs (nested virt)" if nested else "runs VMs (emulated)",
+        }
         say(f"{'machine':<11}{'address':<14}{'power':<7}what it does")
         for m in ms:
             runs = seen.get(m.name)
             programs = re.search(r"holds (\d+)", runs or "")
-            what = does.get(m.role) or (f"runs programs: {programs[1]} now" if programs else "runs programs")
+            what = does.get(m.kind) or (f"runs programs: {programs[1]} now" if programs else "runs programs")
             say(f"{m.name:<11}{m.address:<14}{'on' if self.on(m) else 'off':<7}{what if self.on(m) else ''}".rstrip())
         if why:
             say(f"\nThe storage machine didn't answer: {why}")
@@ -1129,6 +1258,8 @@ def main(argv: list[str] | None = None) -> int:
     up = sub.add_parser("up")
     up.add_argument("--cores", type=int, default=3, help="for a new cluster: 1, 3 unless given, or 5 core machines")
     up.add_argument("--workers", type=int, default=0, help="for a new cluster: 0 unless given, to 8")
+    up.add_argument("--compute", type=int, default=0, help="for a new cluster: 0 unless given, to 8 compute workers for VMs")
+    up.add_argument("--vms", action="store_true", help="for a new cluster: add a compute worker with nested virtualization (same as --compute 1)")
     up.add_argument("--kit", type=pathlib.Path, help="a folder with the images and tools, instead of fetching them")
     up.add_argument("--release", metavar="TAG", help="the images and tools of this release, instead of this checkout's")
     for name in ("status", "app", "down", "reset", "keep"):
@@ -1147,7 +1278,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         cluster = Cluster(pathlib.Path(os.environ.get("NINELIVES_DEV") or pathlib.Path.home() / ".ninelives-dev"))
         if args.command == "up":
-            cluster.up(args.cores, args.workers, args.kit, args.release)
+            compute = max(args.compute, 1) if args.vms else args.compute
+            cluster.up(args.cores, args.workers, args.kit, args.release, compute=compute)
         elif args.command == "stop":
             m = cluster.machine(args.machine)
             cluster.power_off([m])

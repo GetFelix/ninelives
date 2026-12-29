@@ -2,31 +2,33 @@
 # The kit of the development cluster (scripts/dev_cluster.py): the machine
 # images and the tools for this computer's kind, in one folder.
 #
-#   dev_kit.sh --image PRODUCTION.raw --issuer ISSUER.raw --out DIR [--app APP]
+#   dev_kit.sh --image PRODUCTION.raw --issuer ISSUER.raw --out DIR [--compute COMPUTE.raw] [--app APP]
 #
 # The images are the image build's own, for this computer's processor. The
 # tools are built here from this commit (fx, admission and the ceremony, with
 # the feature that no image build turns on, and the sample shop), from Felix's
 # source at the version the images run (felixctl, which Felix releases only as a
 # container), or taken from felixd's releases (felixd, and the modules of the
-# workload library).
+# workload library). When --compute is given, the kit also holds images/compute.raw
+# and the system controller modules in wasm/programs/ for nested VMs.
 # Every download is checked against the SHA-256 below or in the library's
 # entries. APP is mission control's app bundle, for a Mac.
 #
 # Runs on macOS and Linux. Needs rustup, cargo, curl and a C compiler.
 set -euo pipefail
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-image="" issuer="" out="" app=""
+image="" issuer="" compute="" out="" app=""
 while [[ $# -gt 0 ]]; do
   case $1 in
     --image) image=$2; shift 2 ;;
     --issuer) issuer=$2; shift 2 ;;
+    --compute) compute=$2; shift 2 ;;
     --out) out=$2; shift 2 ;;
     --app) app=$2; shift 2 ;;
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
 done
-[[ -f $image && -f $issuer && -n $out ]] || { sed -n '2,6p' "$0" | cut -c3- >&2; exit 2; }
+[[ -f $image && -f $issuer && -n $out && ( -z $compute || -f $compute ) ]] || { sed -n '2,6p' "$0" | cut -c3- >&2; exit 2; }
 mkdir -p "$out"/{images,bin,licenses,wasm/library}
 out=$(cd "$out" && pwd)
 work=$(mktemp -d)
@@ -88,6 +90,27 @@ cargo install wasm-tools --locked --version "$wasm_tools" --root "$work/wasm-too
   cargo build --release --locked --target wasm32-unknown-unknown)
 "$work/wasm-tools/bin/wasm-tools" component new \
   "$repo/system/admission/target/wasm32-unknown-unknown/release/nl_admission.wasm" -o "$out/wasm/admission.wasm"
+
+if [[ -n $compute ]]; then
+  mkdir -p "$out/wasm/programs"
+  cp "$out/wasm/admission.wasm" "$out/wasm/programs/admission.wasm"
+  (cd "$repo/system/controllers" && rustup toolchain install && rustup target add wasm32-unknown-unknown &&
+    cargo build --release --locked --target wasm32-unknown-unknown \
+      -p nl-ipam-workload -p nl-vm-placement-workload -p nl-images-workload -p nl-tunnel-workload \
+      -p nl-volume-copies-workload -p nl-vm-ha-workload -p nl-vm-backup-workload)
+  wrap() {
+    "$work/wasm-tools/bin/wasm-tools" component new \
+      "$repo/system/controllers/target/wasm32-unknown-unknown/release/$1.wasm" -o "$out/wasm/programs/$2.wasm"
+  }
+  wrap nl_ipam_workload ipam
+  wrap nl_vm_placement_workload vm-placement
+  wrap nl_images_workload images
+  wrap nl_vm_backup_workload vm-backup
+  wrap nl_tunnel_workload tunnel
+  wrap nl_volume_copies_workload volume-copies
+  wrap nl_vm_ha_workload vm-ha
+  cp "$compute" "$out/images/compute.raw"
+fi
 
 cp "$image" "$out/images/ninelives.raw"
 cp "$issuer" "$out/images/issuer.raw"

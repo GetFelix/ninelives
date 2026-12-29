@@ -49,6 +49,8 @@ fn main() {
 fn say(news: News) -> (&'static str, String) {
     match news {
         News::Cluster(Ok(look)) => {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH);
+            let micros = now.map_or(0, |d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX));
             let workloads: Vec<String> = look
                 .workloads
                 .iter()
@@ -65,7 +67,12 @@ fn say(news: News) -> (&'static str, String) {
                         Ok(at) if at.behind.is_none() => " behind=?",
                         _ => "",
                     };
-                    format!("{}@{holder}:{state}{behind}", w.id)
+                    // An input that data is expected on and does not come.
+                    let late = match &w.found {
+                        Ok(at) if at.expected.iter().any(|e| e.stands(micros).late()) => " no-data",
+                        _ => "",
+                    };
+                    format!("{}@{holder}:{state}{behind}{late}", w.id)
                 })
                 .collect();
             let nodes = match look.nodes {

@@ -189,7 +189,7 @@ async fn once(conn: &Conn, kept: &Kept, filled: Filled) -> Look {
     if !filled.problems().is_empty() {
         return Look::Found(found);
     }
-    let ask = match ask_of(&filled, &fit) {
+    let mut ask = match ask_of(&filled, &fit) {
         Ok(ask) => ask,
         Err(why) => {
             found.missing.push(sentence(&why));
@@ -208,6 +208,8 @@ async fn once(conn: &Conn, kept: &Kept, filled: Filled) -> Look {
     match run::look(&reader, &ask, &fit.module, &CALLER).await {
         Ok(cluster) => {
             kept.felix.replace(Some(reader));
+            ask.expects = cluster.expects;
+            found.request = Some(run::shown(&ask, &fit.module));
             found.missing = cluster.reasons.iter().map(|r| sentence(r)).collect();
             found.unchecked = cluster.unchecked.iter().map(|u| sentence(u)).collect();
             found.note = cluster.there.then(|| {

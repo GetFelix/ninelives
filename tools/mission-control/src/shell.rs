@@ -255,6 +255,7 @@ fn position(whole: bool, current: bool, at: u32) -> Position {
 fn workload_state(w: &data::Workload) -> (&'static str, &'static str) {
     match w.stand {
         Stand::NeedsYou => ("bad", "needs you"),
+        Stand::Runs | Stand::Waits if w.misses_data() => ("warn", "no data"),
         Stand::Runs if w.falls_behind() => ("warn", "behind"),
         // Whether it keeps up is not known.
         Stand::Runs if w.may_be_behind() => ("ok", "runs"),

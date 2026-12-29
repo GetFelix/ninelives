@@ -8,10 +8,12 @@ pub use anyhow::Error;
 use anyhow::{Context, Result, anyhow, bail};
 use felixd_core::admission::Request;
 use felixd_core::guest_settings;
+use felixd_core::labels::Labels;
 use felixd_core::spec::{self, WorkloadSpec, WorkloadState};
 use felixd_core::{module, names};
 use ninelives_reader::cluster::Caches;
 use ninelives_reader::error::said;
+use ninelives_reader::expect;
 use ninelives_reader::path::{self, Space, StreamRef};
 use ninelives_reader::walk::{self, Log, ReadError};
 use serde_json::Value;
@@ -107,6 +109,9 @@ pub struct Ask {
     pub limits: Limits,
     /// Replicas of its output and snapshot streams.
     pub copies: u32,
+    /// What is expected of its inputs ([`ninelives_reader::expect`]). [`run`]
+    /// takes it from the workload that is there, as [`look`] gives it.
+    pub expects: Labels,
     /// How long to wait for the decision and the spec record, from the
     /// request.
     pub wait: Duration,
@@ -129,6 +134,7 @@ impl Ask {
             snapshot_every: spec::DEFAULT_SNAPSHOT_EVERY,
             limits: Limits::default(),
             copies: REPLICATION_FACTOR,
+            expects: Labels::new(),
             wait,
         }
     }
@@ -195,6 +201,7 @@ fn asked_spec(ask: &Ask, module: &str) -> WorkloadSpec {
     spec.settings = ask.settings.clone();
     spec.snapshot_every = ask.snapshot_every;
     spec.limits = ask.limits;
+    spec.labels = ask.expects.clone();
     spec.say_reads();
     spec.reads = spec.reads.max(ask.reads);
     spec
@@ -260,6 +267,25 @@ pub struct Look {
     /// The cluster has a workload of this id already, so this asks for it
     /// again.
     pub there: bool,
+    /// What is expected of that one's inputs, which the request keeps
+    /// ([`Ask::expects`]).
+    pub expects: Labels,
+}
+
+/// `ask`, with what is expected of the inputs of the workload that is there. A
+/// request replaces a spec whole, so without this a workload that was stopped
+/// and asked for again would no longer be watched.
+async fn as_watched<L: Log>(log: &L, ask: &Ask) -> Result<Ask> {
+    let entry = log.cache_get(names::WORKLOADS, &ask.id).await;
+    let entry = entry
+        .map_err(said)
+        .with_context(|| format!("read workload {}'s entry in the workloads cache", ask.id))?;
+    // One that does not read is refused below.
+    let there = entry.and_then(|value| WorkloadSpec::decode(&value).ok());
+    Ok(Ask {
+        expects: there.map(|spec| expect::kept(&spec)).unwrap_or_default(),
+        ..ask.clone()
+    })
 }
 
 /// What [`run`] would check on the cluster, without asking. An error means a
@@ -270,8 +296,12 @@ pub async fn look<L: Log + Caches>(
     module: &Module,
     caller: &Caller,
 ) -> Result<Look> {
+    let ask = &as_watched(log, ask).await?;
     let spec = asked_spec(ask, &module.hash);
-    let mut found = Look::default();
+    let mut found = Look {
+        expects: ask.expects.clone(),
+        ..Look::default()
+    };
     if let Err(invalid) = spec::validate_inputs(&ask.id, &spec.inputs) {
         found.reasons.push(invalid.to_string());
         return Ok(found);
@@ -323,6 +353,7 @@ pub async fn run<L: Log + Caches, I: Intake>(
     caller: &Caller,
     upload: &mut Upload,
 ) -> Result<Submitted, Stopped> {
+    let ask = &as_watched(log, ask).await.map_err(Stopped::Unasked)?;
     let (spec, request) = request(ask, module);
     if let Err(invalid) = spec::validate_inputs(&ask.id, &spec.inputs) {
         return Err(Stopped::Unasked(anyhow!("{invalid}")));

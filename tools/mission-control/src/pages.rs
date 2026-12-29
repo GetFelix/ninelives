@@ -7,6 +7,7 @@ mod audit;
 mod capacity;
 mod cluster;
 mod create;
+mod inputs;
 mod library;
 mod machines;
 mod names;

@@ -158,6 +158,7 @@ mod tests {
                 "bind.rs",
                 "run.rs",
                 "stop.rs",
+                "expect.rs",
                 "library.rs",
                 "image.rs",
                 "intake.rs",
@@ -170,11 +171,11 @@ mod tests {
                 assert!(!code.contains("ninelives_start"), "{file} names it");
             }
         }
-        // main.rs makes a writer for these five commands alone: fx run, fx
-        // stop, fx library start, the typed requests and fx image.
+        // main.rs makes a writer for these six commands alone: fx run, fx
+        // stop, fx expect, fx library start, the typed requests and fx image.
         let main = code(include_str!("main.rs"));
-        assert_eq!(main.matches("ninelives_start").count(), 8);
-        assert_eq!(main.matches("ninelives_start::connect(").count(), 7);
+        assert_eq!(main.matches("ninelives_start").count(), 9);
+        assert_eq!(main.matches("ninelives_start::connect(").count(), 8);
         assert_eq!(main.matches("Submitter::over").count(), 1);
         assert_eq!(main.matches("felix::client(").count(), 1);
         let part = |start: &str, end: &str| {
@@ -183,6 +184,8 @@ mod tests {
         };
         assert!(part("Command::Run{", "Command::").contains("ninelives_start::connect("));
         assert!(part("Command::Stop{", "Command::").contains("ninelives_start::connect("));
+        assert!(part("fnexpect_command(", "///").contains("ninelives_start::connect("));
+        assert_eq!(main.matches("expect_command(").count(), 2);
         let bind = part("Command::Bind{", "Command::");
         assert!(bind.contains("Submitter::over") && bind.contains("felix::client("));
         assert!(part("fnlibrary_start(", "///").contains("ninelives_start::connect("));

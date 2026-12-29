@@ -9,7 +9,7 @@ const WAIT: Duration = Duration::from_secs(5);
 
 /// A cluster that runs `asked` as `who`'s, and settles what comes after as
 /// `admission` says.
-fn running(asked: &Value, who: &str, admission: Admission) -> Cluster {
+pub(crate) fn running(asked: &Value, who: &str, admission: Admission) -> Cluster {
     let cluster = Cluster::new(admission);
     cluster.land(&serde_json::to_vec(asked).unwrap(), who, Admission::Decides);
     point(&cluster, |_| {});
@@ -18,7 +18,7 @@ fn running(asked: &Value, who: &str, admission: Admission) -> Cluster {
 
 /// Points `workloads` at the last spec record, as the projector does, once
 /// `change` was made to that record.
-fn point(cluster: &Cluster, change: impl FnOnce(&mut Value)) {
+pub(crate) fn point(cluster: &Cluster, change: impl FnOnce(&mut Value)) {
     let mut log = cluster.log.borrow_mut();
     let last = log.streams.get_mut(names::SPECS).unwrap().last_mut();
     let last = last.unwrap();
@@ -31,19 +31,19 @@ fn point(cluster: &Cluster, change: impl FnOnce(&mut Value)) {
     log.cache.insert(id, spec.to_string().into_bytes());
 }
 
-fn stats() -> Value {
+pub(crate) fn stats() -> Value {
     serde_json::from_slice(&other("stats")).unwrap()
 }
 
 /// The same with a setting, which an older felixd drops.
-fn set() -> Value {
+pub(crate) fn set() -> Value {
     let mut asked = stats();
     asked["spec"]["settings"] = json!({"above": "80"});
     asked["spec"]["reads"] = json!(12);
     asked
 }
 
-fn asked(cluster: &Cluster) -> Value {
+pub(crate) fn asked(cluster: &Cluster) -> Value {
     serde_json::from_slice(cluster.intake.borrow().last().unwrap()).unwrap()
 }
 

@@ -84,6 +84,7 @@ fn program(i: usize) -> Workload {
         },
         written: (!stuck).then(|| format!("/proc/{name}@{offset}")),
         spec: Vec::new(),
+        inputs: Vec::new(),
         system: matches!(i, 100 | 2_600 | 4_100),
         name,
     }

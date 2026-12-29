@@ -143,7 +143,8 @@ Another system workload. A rule is a request like any other, for the types
   set it.
 - **`figure`** is one of the report's, or `quiet`: seconds since the last report. A
   machine that is off sends nothing, so `alerts` sets its alarm to the moment at which
-  the next machine would count as quiet.
+  the next machine would count as quiet. A program's input that went quiet is no rule
+  here: what is expected of it is kept with the program ([fx.md](fx.md#fx-expect)).
 - **`for_s`**: it has to be over the limit in each report of that time, so one peak
   tells nobody. It is over when it has been under the limit for as long. After more than
   a minute without the figure, the time starts anew. A rule about `quiet` has none,

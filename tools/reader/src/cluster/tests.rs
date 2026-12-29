@@ -395,3 +395,98 @@ fn one_workload_is_read_without_the_others() {
     log.refused = vec!["workloads".to_owned()];
     assert!(of(&log, "stats").is_err());
 }
+
+/// `stats` with data expected on its input as `pace` says.
+fn expecting(pace: &str) -> MemLog {
+    let mut log = cluster();
+    let spec = String::from_utf8(spec("stats", &["sensors.temp"])).unwrap();
+    let more =
+        format!(r#","record":3,"labels":{{"team":"heat","expect.1":"{pace}","expect.2":"1s"}}}}"#);
+    let spec = spec.strip_suffix('}').unwrap().to_owned() + &more;
+    log.cache.insert("stats".into(), spec.into_bytes());
+    log
+}
+
+#[allow(clippy::arithmetic_side_effects)]
+fn at(offset: u64) -> Last {
+    Last::At {
+        offset,
+        micros: 1_700_000_000_000_000 + offset,
+    }
+}
+
+#[test]
+fn the_last_data_on_an_input_is_read_where_it_is_expected() {
+    let found = standing_of(&expecting("30s"), "stats").expected;
+    let [input] = found.as_slice() else {
+        panic!("{found:?}");
+    };
+    assert_eq!((input.input, input.stream.as_str()), (1, "sensors.temp"));
+    assert_eq!(input.pace.as_ref().unwrap().to_string(), "30s");
+    assert_eq!((&input.last, input.seen_ago), (&at(8), None));
+    assert!(standing_of(&cluster(), "stats").expected.is_empty());
+    // A label written past this crate is said, and not passed over.
+    let bad = standing_of(&expecting("soon"), "stats").expected;
+    assert!(bad[0].pace.is_err());
+    // Nobody waits for the data of a workload that somebody stopped.
+    let mut log = expecting("30s");
+    let spec = String::from_utf8(log.cache["stats"].clone()).unwrap();
+    let stopped = spec.replace("running", "stopped").into_bytes();
+    log.cache.insert("stats".into(), stopped);
+    assert!(standing_of(&log, "stats").expected.is_empty());
+}
+
+#[test]
+fn a_look_says_how_long_ago_it_saw_new_data() {
+    let mut log = expecting("30s");
+    run(async {
+        let memory = Memory::default();
+        let seen = async |log: &MemLog| {
+            let found = one(log, &memory, "stats").await.unwrap().unwrap();
+            let input = found.found.unwrap().expected.remove(0);
+            (input.last, input.seen_ago)
+        };
+        assert_eq!(seen(&log).await, (at(8), None));
+        log.put("sensors.temp", 9, b"21.7".to_vec());
+        assert_eq!(seen(&log).await, (at(9), Some(0)));
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert_eq!(seen(&log).await, (at(9), Some(4_000)));
+    });
+}
+
+#[test]
+fn a_claim_on_the_stream_a_workload_reads_is_no_data() {
+    let mut log = expecting("30s");
+    let spec = String::from_utf8(log.cache["stats"].clone()).unwrap();
+    let chained = spec.replace("sensors.temp", "wl.first.out").into_bytes();
+    log.cache.insert("stats".into(), chained);
+    log.put("sys.specs", 3, b"{}".to_vec());
+    let last = |log: &MemLog| standing_of(log, "stats").expected[0].last.clone();
+    // As old as the spec that asked for it, while there is nothing.
+    let never = Last::Never {
+        since: Some(1_700_000_000_000_003),
+    };
+    assert_eq!(last(&log), never);
+    log.put("wl.first.out", 0, claim(1, None, "node-a"));
+    assert_eq!(last(&log), never);
+    log.put("wl.first.out", 1, output(1, 0, b"x"));
+    for n in 2..18 {
+        assert_eq!(last(&log), at(1));
+        log.put("wl.first.out", n, claim(n, None, "node-b"));
+    }
+    assert_eq!(last(&log), Last::Hidden);
+}
+
+#[test]
+fn an_input_that_cannot_be_read_does_not_hide_the_row() {
+    let mut log = expecting("30s");
+    log.floors.insert("sensors.temp".into(), 9);
+    let found = standing_of(&log, "stats");
+    assert_eq!(found.expected[0].last, Last::LetGo);
+    log.floors.clear();
+    // Counted, and not served yet.
+    log.commits.insert("sensors.temp".into(), 8);
+    let found = standing_of(&log, "stats");
+    assert!(matches!(found.expected[0].last, Last::Unread(_)));
+    assert_eq!(found.state, State::Running);
+}

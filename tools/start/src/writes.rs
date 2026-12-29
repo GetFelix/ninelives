@@ -289,6 +289,7 @@ mod tests {
                 "ask.rs",
                 "contract.rs",
                 "credential.rs",
+                "expect.rs",
                 "lib.rs",
                 "library.rs",
                 "ready.rs",

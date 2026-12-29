@@ -7,7 +7,8 @@ what it shows and promises is [docs/components/mission-control.md](../../docs/co
 
 The desktop app shows a real cluster on Overview, Programs, Machines, Virtual machines, Volumes, Networks, Names,
 Requests, Why, Audit (requests only), the resource tree and the request strip.
-It starts entries of the workload library there and stops a program on Programs.
+It starts entries of the workload library there, and on Programs stops a program and
+says how often its data should come, which Overview warns about when it stops.
 Machines and each machine's page only read: draining and the other operations
 come later. Virtual machines, Volumes, Networks and the page of each one only read
 too. They show what the cluster's records hold, which is not yet the CPU, memory and

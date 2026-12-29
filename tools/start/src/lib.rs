@@ -5,6 +5,7 @@
 //! - [`reads()`]: the part of it that is about the age of the cluster's felixd,
 //!   for a workload that is no entry.
 //! - [`stop()`](stop::stop): stops a workload.
+//! - [`expect`]: says how often data should reach a workload's inputs.
 //! - [`run`](mod@run): runs a module of one's own, as `fx run`.
 //! - [`contract`]: what such a module says of itself, read without compiling it.
 //! - [`library`]: the entries of the cluster's own library.
@@ -30,6 +31,7 @@
 mod ask;
 pub mod contract;
 pub mod credential;
+pub mod expect;
 pub mod library;
 mod ready;
 pub mod run;

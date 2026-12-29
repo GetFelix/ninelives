@@ -633,6 +633,7 @@ mod tests {
     #[test]
     fn every_entry_that_reads_a_stream_can_be_sent_one() {
         let entries = library::sample();
-        assert_eq!(take_input(&entries).len(), entries.len());
+        let stream_entries = entries.iter().filter(|e| !e.is_container_only()).count();
+        assert_eq!(take_input(&entries).len(), stream_entries);
     }
 }

@@ -124,6 +124,7 @@ pub(crate) fn NotYet(title: String, why: String) -> Element {
 fn PageHead(
     title: String,
     lede: String,
+    #[props(default = VNode::empty())] icon: Element,
     #[props(default = VNode::empty())] actions: Element,
 ) -> Element {
     let is_overview = title == "Mission control";
@@ -153,8 +154,13 @@ fn PageHead(
                         }
                     }
                 }
-                h1 { class: "page-title", {title.clone()} }
-                p { class: "page-lede", {lede} }
+                div { class: "page-title-row",
+                    {icon}
+                    div {
+                        h1 { class: "page-title", {title.clone()} }
+                        p { class: "page-lede", {lede} }
+                    }
+                }
             }
             div { class: "actions", {actions} }
         }

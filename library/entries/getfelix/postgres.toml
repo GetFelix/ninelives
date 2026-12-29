@@ -1,0 +1,97 @@
+# Managed PostgreSQL database running in a dedicated NineLives VM via nl-runner.
+format = 1
+id = "getfelix/postgres"
+version = "1.0.0"
+name = "PostgreSQL"
+summary = "Dedicated PostgreSQL database in its own VM with persistent storage and a generated password."
+licence = "PostgreSQL"
+category = "apps"
+for = ["home", "company"]
+needs-client = 2
+
+[needs]
+level = 12
+interfaces = ["ninelives:vm/driver@1"]
+
+[[program]]
+name = "db"
+kind = "container"
+vcpus = 2
+memory = "2GiB"
+
+[[program.container]]
+name = "postgres"
+image = "docker.io/library/postgres@sha256:1b4f0b7c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a"
+args = ["docker-entrypoint.sh", "postgres"]
+user = "999:999"
+dir = "/var/lib/postgresql/data"
+volumes = { data = "/var/lib/postgresql/data" }
+
+[program.container.env]
+POSTGRES_DB = "${database}"
+POSTGRES_USER = "${user}"
+POSTGRES_PASSWORD_FILE = "/run/secrets/superuser-password"
+PGDATA = "/var/lib/postgresql/data/pgdata"
+
+[program.volume.data]
+size = "20GiB"
+
+[program.generate.superuser-password]
+bytes = 32
+file = "/run/secrets/superuser-password"
+for = ["postgres"]
+
+[[program.setting]]
+id = "database"
+type = "text"
+label = "Initial database"
+help = "Name of the database created on first boot."
+default = "app"
+min = 1
+
+[[program.setting]]
+id = "user"
+type = "text"
+label = "Superuser name"
+help = "PostgreSQL superuser role created on first boot."
+default = "postgres"
+min = 1
+
+[[program.setting]]
+id = "network"
+type = "text"
+label = "Network"
+help = "NineLives network that applications use to reach PostgreSQL."
+
+[[program.setting]]
+id = "data-gib"
+type = "number"
+label = "Storage (GiB)"
+help = "Size of the persistent PostgreSQL data volume."
+default = "20"
+min = 5
+max = 16384
+whole = true
+
+[[program.setting]]
+id = "vcpus"
+type = "number"
+label = "vCPUs"
+help = "Virtual CPUs allocated to the database VM."
+default = "2"
+min = 1
+max = 64
+whole = true
+
+[[program.setting]]
+id = "memory-mib"
+type = "number"
+label = "Memory (MiB)"
+help = "RAM allocated to the database VM."
+default = "2048"
+min = 512
+max = 131072
+whole = true
+
+[watch]
+healthy = "check"

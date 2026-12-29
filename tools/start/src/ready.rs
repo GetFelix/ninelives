@@ -285,6 +285,9 @@ pub(crate) fn never(entry: &Entry, module: Option<&Module>) -> Vec<Reason> {
         reasons.push(Reason::Programs(entry.programs.len()));
     }
     for program in &entry.programs {
+        if program.is_container() {
+            continue;
+        }
         if program.module.bytes().all(|b| b == b'0') {
             reasons.push(Reason::NotPublished {
                 program: program.name.clone(),

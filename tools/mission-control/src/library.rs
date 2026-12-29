@@ -13,6 +13,7 @@ use crate::data::thousands;
 
 pub(crate) mod find;
 pub(crate) mod form;
+pub(crate) mod icons;
 
 /// The entries kept in the repository, which come with the app. No cluster
 /// serves any yet.
@@ -72,14 +73,23 @@ pub(crate) fn audience(entry: &Entry) -> String {
 }
 
 /// The module's hash. An entry kept before its module is built has zeros.
+/// Container-in-VM programs have no Wasm module.
 pub(crate) fn module(program: &Program) -> Option<&str> {
+    if program.is_container() {
+        return None;
+    }
     let built = program.module.bytes().any(|b| b != b'0');
     built.then_some(program.module.as_str())
 }
 
+/// Whether `program` can be started (a published Wasm module or a container-in-VM program).
+pub(crate) fn published(program: &Program) -> bool {
+    program.is_container() || module(program).is_some()
+}
+
 /// Why it can't be started on any cluster, if it can't.
 pub(crate) fn start_off(entry: &Entry) -> Option<&'static str> {
-    let unpublished = entry.programs.iter().any(|p| module(p).is_none());
+    let unpublished = entry.programs.iter().any(|p| !published(p));
     unpublished.then_some(
         "It can't be started yet, because its program is not published. You can fill in the form to see what it asks for.",
     )

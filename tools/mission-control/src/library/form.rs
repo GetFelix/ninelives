@@ -172,11 +172,16 @@ impl Form {
 
     /// The command that starts the same, a flag a line.
     pub(crate) fn command(&self, entry: &Entry) -> String {
-        let mut words = vec![format!("fx library start {}", entry.id)];
-        words.push(format!("--as {}", quoted(&self.app)));
-        if !self.copies.trim().is_empty() {
-            words.push(format!("--copies {}", quoted(self.copies.trim())));
-        }
+        let mut words = if entry.is_container_only() {
+            vec![format!("fx app start {} {}", quoted(&self.app), entry.id)]
+        } else {
+            let mut w = vec![format!("fx library start {}", entry.id)];
+            w.push(format!("--as {}", quoted(&self.app)));
+            if !self.copies.trim().is_empty() {
+                w.push(format!("--copies {}", quoted(self.copies.trim())));
+            }
+            w
+        };
         for (program, given) in self.given(entry, &BTreeMap::new()) {
             let id = start::id(&self.app, &program);
             for (name, from) in given.streams {

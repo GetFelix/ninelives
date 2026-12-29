@@ -636,3 +636,82 @@ fn never_two_machines_at_once() {
     }
     assert!(moved > 50 && ran > 20, "{moved} moves, {ran} at the end");
 }
+
+/// A VM whose disk lives on a storage box emits `box-volume/<id>` listing all
+/// machines running `nl-storage-box`, and fails over immediately when `vm-ha`
+/// sends `Input::Moved` — bumping the volume's fencing epoch strictly above
+/// any previous start without waiting for the lost machine to close it.
+#[test]
+fn a_boxed_vm_fails_over_on_ha_move_with_bumped_epoch() {
+    let mut p = cluster();
+    p.step(nas(1));
+    let disks = json!([{"size_gib": 10, "boot": true, "storage": {"name": "nas"}}]);
+    let out = p.step(vm(2, "web", CREATE, disks));
+    assert_eq!(
+        answers(&out)[0].outcome,
+        Outcome::Placed {
+            host: "a".to_owned()
+        }
+    );
+    // `box-volume/v2-d0` lists the two storage-box machines (`a` and `b`), not `c`.
+    let box_vol = out.iter().find_map(|o| match o {
+        Output::BoxVolume { id, hosts } if id == "v2-d0" => Some(hosts.clone()),
+        _ => None,
+    });
+    assert_eq!(
+        box_vol,
+        Some(Some(["a", "b"].into_iter().map(str::to_owned).collect()))
+    );
+    let e = entry(&out, "storage-box.volume.v2-d0").unwrap();
+    let old_box_start = e["start"].as_u64().unwrap();
+    local(&mut p, &out);
+    let out = p.step(said("a", "v2-d0", old_box_start, true, Some(10 * GIB)));
+    assert!(entry(&out, "vm-qemu.vm.web").is_some());
+
+    // Machine `a` crashes while the disk is still open there. `vm-ha` moves
+    // `web` to `b` at a higher VM start.
+    let vm_start = p.vms["web"].start;
+    let out = p.step(Input::Moved {
+        vm: "web".to_owned(),
+        number: vm_start + 1,
+        machine: "b".to_owned(),
+    });
+    // Storage-box volume is immediately reassigned to `b` with a strictly
+    // higher fencing epoch (> old_box_start), without waiting for `a` to close.
+    let e = entry(&out, "storage-box.volume.v2-d0").unwrap();
+    let new_box_start = e["start"].as_u64().unwrap();
+    assert_eq!((&e["host"], &e["vm"]), (&json!("b"), &json!("web")));
+    assert!(
+        new_box_start > old_box_start,
+        "new fencing epoch {new_box_start} must exceed old {old_box_start}"
+    );
+    assert_eq!(
+        entry(&out, "storage-box.host.a"),
+        Some(json!({"format": 1, "volumes": []}))
+    );
+    assert_eq!(
+        entry(&out, "storage-box.host.b"),
+        Some(json!({"format": 1, "volumes": ["v2-d0"]}))
+    );
+
+    // Once `b`'s storage-local creates vars and `b`'s storage-box confirms the
+    // volume under `new_box_start`, `web` starts on `b` with that epoch!
+    local(&mut p, &out);
+    let out = p.step(said("b", "v2-d0", new_box_start, false, Some(10 * GIB)));
+    let vm_entry = entry(&out, "vm-qemu.vm.web").unwrap();
+    assert_eq!(p.vms["web"].host, "b");
+    assert_eq!(
+        entry(&out, "vm-qemu.host.b"),
+        Some(json!({"format": 1, "vms": ["web"]}))
+    );
+    assert_eq!(vm_entry["spec"]["disks"][0]["start"], new_box_start);
+
+    // Moving to `c` (which does NOT run `storage-box`) is refused/ignored.
+    let bad = p.step(Input::Moved {
+        vm: "web".to_owned(),
+        number: vm_start + 10,
+        machine: "c".to_owned(),
+    });
+    assert!(bad.is_empty());
+    assert_eq!(p.vms["web"].host, "b");
+}

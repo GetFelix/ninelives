@@ -264,3 +264,190 @@ fn garbled_answers() {
     });
     assert!(Share::open_at(liar, liar, "/vms", User::default()).is_err());
 }
+
+/// An in-memory multi-file NFSv3 server supporting LOOKUP/CREATE/READ/WRITE/COMMIT/REMOVE/RENAME
+/// to verify monotonic `.epoch` sidecar fencing end-to-end.
+#[test]
+fn nfs_epoch_fencing_blocks_stale_writer() {
+    use std::collections::BTreeMap;
+
+    struct Nas {
+        next_handle: u32,
+        /// filename -> handle bytes
+        names: BTreeMap<String, Vec<u8>>,
+        /// handle bytes -> file contents
+        files: BTreeMap<Vec<u8>, Vec<u8>>,
+    }
+
+    let mut nas = Nas {
+        next_handle: 1,
+        names: BTreeMap::new(),
+        files: BTreeMap::new(),
+    };
+    nas.names.insert("vol.raw".to_owned(), b"h0".to_vec());
+    nas.files.insert(b"h0".to_vec(), vec![0u8; 4096]);
+    let state = Arc::new(Mutex::new(nas));
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = listener.local_addr().unwrap();
+    let srv_state = state.clone();
+    std::thread::spawn(move || {
+        while let Ok((mut stream, _)) = listener.accept() {
+            let st = srv_state.clone();
+            std::thread::spawn(move || {
+                while let Some((xid, program, procedure, args)) = one_call(&mut stream) {
+                    let mut n = st.lock().unwrap();
+                    let out = Out::default().u32(0);
+                    let result = if program == MOUNT.0 {
+                        out.opaque(b"root").u32(1).u32(1).0
+                    } else {
+                        let mut r = In(&args);
+                        let handle = r.opaque(64).unwrap().to_vec();
+                        match procedure {
+                            FSINFO => {
+                                out.u32(0)
+                                    .u32(65_536)
+                                    .u32(65_536)
+                                    .u32(1)
+                                    .u32(32_768)
+                                    .bytes(&[0; 28])
+                                    .0
+                            }
+                            LOOKUP => {
+                                let name = std::str::from_utf8(r.opaque(256).unwrap())
+                                    .unwrap()
+                                    .to_owned();
+                                if let Some(h) = n.names.get(&name).cloned() {
+                                    let len = n.files.get(&h).map_or(0, Vec::len);
+                                    out.opaque(&h).bytes(&attrs(len).0).u32(0).0
+                                } else {
+                                    Out::default().u32(NO_ENTRY).u32(0).0
+                                }
+                            }
+                            CREATE => {
+                                let name = std::str::from_utf8(r.opaque(256).unwrap())
+                                    .unwrap()
+                                    .to_owned();
+                                if n.names.contains_key(&name) {
+                                    Out::default().u32(EXISTS).u32(0).u32(0).0
+                                } else {
+                                    n.next_handle += 1;
+                                    let h = format!("h{}", n.next_handle).into_bytes();
+                                    n.names.insert(name, h.clone());
+                                    n.files.insert(h, Vec::new());
+                                    out.u32(0).u32(0).u32(0).u32(0).0
+                                }
+                            }
+                            REMOVE => {
+                                let name = std::str::from_utf8(r.opaque(256).unwrap())
+                                    .unwrap()
+                                    .to_owned();
+                                if n.names.remove(&name).is_some() {
+                                    out.u32(0).u32(0).0
+                                } else {
+                                    Out::default().u32(NO_ENTRY).u32(0).u32(0).0
+                                }
+                            }
+                            RENAME => {
+                                let from = std::str::from_utf8(r.opaque(256).unwrap())
+                                    .unwrap()
+                                    .to_owned();
+                                let _to_dir = r.opaque(64).unwrap();
+                                let to = std::str::from_utf8(r.opaque(256).unwrap())
+                                    .unwrap()
+                                    .to_owned();
+                                if let Some(h) = n.names.remove(&from) {
+                                    n.names.insert(to, h);
+                                    out.u32(0).u32(0).u32(0).u32(0).0
+                                } else {
+                                    Out::default().u32(NO_ENTRY).u32(0).u32(0).0
+                                }
+                            }
+                            READ => {
+                                let off = usize::try_from(r.u64().unwrap()).unwrap();
+                                let len = usize::try_from(r.u32().unwrap()).unwrap();
+                                let data = n.files.get(&handle).unwrap();
+                                let slice = &data[off..off + len.min(data.len() - off)];
+                                out.bytes(&attrs(data.len()).0)
+                                    .u32(slice.len() as u32)
+                                    .u32(1)
+                                    .opaque(slice)
+                                    .0
+                            }
+                            WRITE => {
+                                let off = usize::try_from(r.u64().unwrap()).unwrap();
+                                let asked = usize::try_from(r.u32().unwrap()).unwrap();
+                                let stable = r.u32().unwrap();
+                                let data = r.opaque(1 << 20).unwrap();
+                                assert_eq!(data.len(), asked);
+                                let f = n.files.get_mut(&handle).unwrap();
+                                if f.len() < off + data.len() {
+                                    f.resize(off + data.len(), 0);
+                                }
+                                f[off..off + data.len()].copy_from_slice(data);
+                                out.u32(0)
+                                    .u32(0)
+                                    .u32(data.len() as u32)
+                                    .u32(stable)
+                                    .u64(1)
+                                    .0
+                            }
+                            COMMIT => out.u32(0).u32(0).u64(1).0,
+                            other => panic!("unexpected NFS procedure {other}"),
+                        }
+                    };
+                    let body = Out::default()
+                        .u32(xid)
+                        .u32(1)
+                        .u32(0)
+                        .u32(0)
+                        .u32(0)
+                        .u32(0)
+                        .bytes(&result)
+                        .0;
+                    let framed = Out::default()
+                        .u32((body.len() as u32) | (1 << 31))
+                        .bytes(&body)
+                        .0;
+                    if stream.write_all(&framed).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+
+    // Host A opens volume at epoch 1 and writes.
+    let mut host_a = Share::open_at(at, at, "/vms", User::default())
+        .unwrap()
+        .open_fenced("vol.raw", 4096, 1)
+        .unwrap();
+    host_a.write(0, b"host-a-v1").unwrap();
+    host_a.flush().unwrap();
+
+    // Host B takes over at epoch 2.
+    let mut host_b = Share::open_at(at, at, "/vms", User::default())
+        .unwrap()
+        .open_fenced("vol.raw", 4096, 2)
+        .unwrap();
+    host_b.write(0, b"host-b-v2").unwrap();
+    host_b.flush().unwrap();
+
+    // Host A's next flush is immediately fenced!
+    assert!(matches!(host_a.flush(), Err(Fail::Fenced(_))));
+
+    // Host A trying to reconnect at stale epoch 1 is also refused with Fail::Fenced!
+    let stale = Share::open_at(at, at, "/vms", User::default())
+        .unwrap()
+        .open_fenced("vol.raw", 4096, 1);
+    assert!(matches!(stale, Err(Fail::Fenced(_))));
+
+    // Host B reconnecting at its own epoch 2 succeeds cleanly.
+    let mut host_b_again = Share::open_at(at, at, "/vms", User::default())
+        .unwrap()
+        .open_fenced("vol.raw", 4096, 2)
+        .unwrap();
+    let mut buf = [0u8; 9];
+    host_b_again.read(0, &mut buf).unwrap();
+    assert_eq!(&buf, b"host-b-v2");
+}

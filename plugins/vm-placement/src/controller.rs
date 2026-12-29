@@ -654,6 +654,10 @@ fn written(output: Output) -> Written {
             (To::Out, format!("start/{id}"), Some(bytes(&value)))
         }
         Output::Storage { name, shown } => (To::Out, format!("storage/{name}"), record(shown)),
+        Output::BoxVolume { id, hosts } => {
+            let value = hosts.map(|hosts| bytes(&json!({"format": 1, "hosts": hosts})));
+            (To::Out, format!("box-volume/{id}"), value)
+        }
         Output::Ha { vm, ha } => (To::Out, format!("ha/{vm}"), ha.map(|h| h.write())),
         Output::Labels { host, labels } => {
             let value = labels.map(|l| l.write());

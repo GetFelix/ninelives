@@ -36,6 +36,9 @@ pub enum Fail {
     SignIn(String),
     /// It says no, and asking again won't help.
     Refused(String),
+    /// Another machine took the volume at a higher epoch; nothing more may be
+    /// written by this one.
+    Fenced(String),
 }
 
 impl fmt::Display for Fail {
@@ -46,6 +49,7 @@ impl fmt::Display for Fail {
             Self::Full => f.write_str("the box is full"),
             Self::SignIn(why) => write!(f, "signing in to the box: {why}"),
             Self::Refused(why) => write!(f, "the box refuses it: {why}"),
+            Self::Fenced(why) => write!(f, "another machine took the volume: {why}"),
         }
     }
 }

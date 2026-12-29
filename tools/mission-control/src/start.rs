@@ -143,14 +143,7 @@ pub(crate) fn use_starter(on: Signal<Option<connect::Form>>) -> Starter {
     Starter { last, send, shown }
 }
 
-/// Whether the user asked to stop a running program or start a stopped one again.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Action {
-    Stop,
-    Start,
-}
-
-/// What became of a stop or a start again.
+/// What became of a stop, start-again, or remove.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum Halted {
     Asking,
@@ -173,6 +166,14 @@ pub(crate) enum Halted {
     Unsettled(String),
 }
 
+/// Whether the person asked to stop, start again, or remove a program.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Action {
+    Stop,
+    Start,
+    Remove,
+}
+
 impl Halted {
     /// What to tell of program `id` for `action`: whether all is well, a title
     /// and the rest. `None` while it waits.
@@ -191,6 +192,13 @@ impl Halted {
                 "running",
                 "Admission accepted it, and a machine will take it up in a moment.",
                 "It was not started.",
+            ),
+            Action::Remove => (
+                "remove",
+                "being removed",
+                "removed",
+                "Admission accepted it, and it will leave Programs in a moment. Its past streams and history stay in the log.",
+                "It was not removed.",
             ),
         };
         Some(match self {
@@ -236,7 +244,7 @@ impl Halted {
     }
 }
 
-/// The last stop or start-again this window asked for, and what became of it.
+/// The last stop, start-again, or remove this window asked for, and what became of it.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct LastStop {
     pub(crate) place: Place,
@@ -253,8 +261,8 @@ impl LastStop {
     }
 }
 
-/// Sends one stop or start-again at a time, and never one by itself. The app
-/// holds it, as it does the [`Starter`].
+/// Sends one stop, start-again, or remove at a time, and never one by itself.
+/// The app holds it, as it does the [`Starter`].
 #[derive(Clone, Copy)]
 pub(crate) struct Stopper {
     pub(crate) last: Signal<Option<LastStop>>,
@@ -494,6 +502,7 @@ mod tests {
         let said = |action: Action, halted: Halted| halted.said(action, "kiln-alert").unwrap();
         assert_eq!(Halted::Asking.said(Action::Stop, "kiln-alert"), None);
         assert_eq!(Halted::Asking.said(Action::Start, "kiln-alert"), None);
+        assert_eq!(Halted::Asking.said(Action::Remove, "kiln-alert"), None);
 
         let accepted = Halted::Accepted {
             decision: decision.clone(),
@@ -503,10 +512,14 @@ mod tests {
         assert!(fine);
         assert_eq!(title, "kiln-alert is stopping.");
         assert!(rest.contains("in a moment"));
-        let (fine, title, rest) = said(Action::Start, accepted);
+        let (fine, title, rest) = said(Action::Start, accepted.clone());
         assert!(fine);
         assert_eq!(title, "kiln-alert is starting.");
         assert!(rest.contains("in a moment"));
+        let (fine, title, rest) = said(Action::Remove, accepted);
+        assert!(fine);
+        assert_eq!(title, "kiln-alert is being removed.");
+        assert!(rest.contains("leave Programs"));
 
         let (fine, title, _) = said(Action::Stop, Halted::Already);
         assert!(fine);
@@ -514,6 +527,9 @@ mod tests {
         let (fine, title, _) = said(Action::Start, Halted::Already);
         assert!(fine);
         assert_eq!(title, "kiln-alert is running already.");
+        let (fine, title, _) = said(Action::Remove, Halted::Already);
+        assert!(fine);
+        assert_eq!(title, "kiln-alert is removed already.");
 
         assert_eq!(refused("quota").decision(), Some(decision.as_str()));
         let (fine, title, rest) = said(Action::Stop, refused("quota"));
@@ -526,6 +542,11 @@ mod tests {
         assert!(!fine);
         assert!(title.ends_with("only its owner or an operator may start it."));
         assert_eq!(rest, "No. It was not started.");
+        let (fine, title, rest) = said(Action::Remove, refused("not_owner"));
+        assert!(!fine);
+        assert!(title.contains("refused to remove kiln-alert"));
+        assert!(title.contains("may remove it"));
+        assert_eq!(rest, "No. It was not removed.");
 
         let why = "Why.".to_string();
         let (fine, title, rest) = said(Action::Stop, Halted::Kept(why.clone()));

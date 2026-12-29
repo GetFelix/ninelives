@@ -356,6 +356,12 @@ waits for an answer at a time, the answer is kept when the person goes to
 another page, and a request whose answer was lost is never sent again by itself.
 The requests are `ninelives-start`'s, the ones `fx stop` and `fx start` send.
 
+**Removing a stopped program.** Once a non-system program is stopped on a
+cluster, Programs shows a Remove button beside it. Confirming shows the
+matching `fx rm /proc/<name>` command and asks admission to remove it from the
+cluster's `workloads` list (while keeping its past streams and spec history in
+the log).
+
 **Input data.** Below the picked program is what it reads, and for each input how often
 data should come, whether it does and when it last came. Set or Change opens a form:
 a number and a unit, how long nothing may come before it warns, and what the input kept

@@ -62,8 +62,8 @@ pub(crate) fn Programs() -> Element {
     let mut tab = use_signal(|| Tab::Records);
     let rec_sel = use_signal(|| 9412u32);
     let show_hex = use_signal(|| false);
-    // The program whose Stop was pressed. By name, as the rows can move.
-    let mut confirm = use_signal(|| None::<String>);
+    // The program and action whose button was pressed. By name, as the rows can move.
+    let mut confirm = use_signal(|| None::<(String, crate::start::Action)>);
     let mut opener = use_signal(|| None::<Rc<MountedData>>);
     let stopper = use_context::<Stopper>();
     let place = use_context::<Place>();
@@ -151,18 +151,23 @@ pub(crate) fn Programs() -> Element {
     let drawn = rows::drawn(matching.len(), asked());
     let can_stop = !place.sample() && !w.system && w.stand != Stand::Stopped;
     let can_start = !place.sample() && !w.system && w.stand == Stand::Stopped;
+    let can_remove = !place.sample() && !w.system && w.stand == Stand::Stopped;
     let last = stopper.last.read().clone();
     let last = last.filter(|l| l.is_of(&place, &w.name));
     let asking = stopper.asking();
     let waits = asking && last.is_some();
-    let confirming = confirm.read().as_deref() == Some(w.name.as_str());
+    let confirming = confirm
+        .read()
+        .as_ref()
+        .filter(|(name, _)| name == &w.name)
+        .map(|(_, action)| *action);
     // Said only while the confirmation is closed, so an old answer is not read
     // as the next one's.
-    let answer = last.filter(|_| !confirming).and_then(|l| {
+    let answer = last.filter(|_| confirming.is_none()).and_then(|l| {
         let decision = l.halted.decision().map(str::to_string);
         l.halted.said(l.action, &l.id).map(|said| (said, decision))
     });
-    // Closes the confirmation and gives Stop the focus back.
+    // Closes the confirmation and gives the opener button the focus back.
     let mut close = move || {
         confirm.set(None);
         if let Some(stop) = opener.peek().clone() {
@@ -310,7 +315,7 @@ pub(crate) fn Programs() -> Element {
         section { class: "panel",
             div { class: "panel-head",
                 h2 { class: "panel-title mono", "{w.name}" }
-                if !whole && (w.written.is_some() || can_stop || can_start) {
+                if !whole && (w.written.is_some() || can_stop || can_start || can_remove) {
                     div { class: "actions",
                         if can_stop {
                             button {
@@ -323,7 +328,7 @@ pub(crate) fn Programs() -> Element {
                                     move |_| {
                                         if !waits {
                                             moment.workload.set(Some(name.clone()));
-                                            confirm.set(Some(name.clone()));
+                                            confirm.set(Some((name.clone(), Action::Stop)));
                                         }
                                     }
                                 },
@@ -341,11 +346,29 @@ pub(crate) fn Programs() -> Element {
                                     move |_| {
                                         if !waits {
                                             moment.workload.set(Some(name.clone()));
-                                            confirm.set(Some(name.clone()));
+                                            confirm.set(Some((name.clone(), Action::Start)));
                                         }
                                     }
                                 },
                                 "Start again"
+                            }
+                        }
+                        if can_remove {
+                            button {
+                                // Not `disabled`, which would drop the focus.
+                                class: if waits { "btn off" } else { "btn" },
+                                "aria-disabled": if waits { "true" } else { "false" },
+                                onmounted: move |e| opener.set(Some(e.data())),
+                                onclick: {
+                                    let name = w.name.clone();
+                                    move |_| {
+                                        if !waits {
+                                            moment.workload.set(Some(name.clone()));
+                                            confirm.set(Some((name.clone(), Action::Remove)));
+                                        }
+                                    }
+                                },
+                                "Remove"
                             }
                         }
                         if let Some(from) = w.written.clone() {
@@ -361,7 +384,7 @@ pub(crate) fn Programs() -> Element {
                             class: "btn",
                             onclick: {
                                 let name = w.name.clone();
-                                move |_| confirm.set(Some(name.clone()))
+                                move |_| confirm.set(Some((name.clone(), Action::Stop)))
                             },
                             "Stop"
                         }
@@ -407,15 +430,19 @@ pub(crate) fn Programs() -> Element {
                     }
                 }
             }
-            if (can_stop || can_start) && confirming {
+            if let Some(action) = confirming.filter(|action| match action {
+                Action::Stop => can_stop,
+                Action::Start => can_start,
+                Action::Remove => can_remove,
+            }) {
                 div {
                     class: "callout",
                     style: "margin-top:var(--space-4)",
                     role: "group",
-                    "aria-label": if can_start {
-                        format!("Start {} again", w.name)
-                    } else {
-                        format!("Stop {}", w.name)
+                    "aria-label": match action {
+                        Action::Stop => format!("Stop {}", w.name),
+                        Action::Start => format!("Start {} again", w.name),
+                        Action::Remove => format!("Remove {}", w.name),
                     },
                     tabindex: "-1",
                     onmounted: move |e| async move {
@@ -426,16 +453,30 @@ pub(crate) fn Programs() -> Element {
                             close();
                         }
                     },
-                    if can_start {
-                        div {
-                            "{w.name} starts again from where it stopped, with the streams, records and settings it had."
+                    div {
+                        match action {
+                            Action::Stop => format!(
+                                "{} stops. Its streams and records stay. Start it again from here or with fx start to go on from where it stopped.",
+                                w.name
+                            ),
+                            Action::Start => format!(
+                                "{} starts again from where it stopped, with the streams, records and settings it had.",
+                                w.name
+                            ),
+                            Action::Remove => format!(
+                                "{} is removed from the cluster's workloads list. Its past streams and spec history stay in the log.",
+                                w.name
+                            ),
                         }
-                        pre { class: "code", style: "margin:var(--space-2) 0", "fx start /proc/{w.name}" }
-                    } else {
-                        div {
-                            "{w.name} stops. Its streams and records stay. Start it again from here or with fx start to go on from where it stopped."
+                    }
+                    pre {
+                        class: "code",
+                        style: "margin:var(--space-2) 0",
+                        match action {
+                            Action::Stop => format!("fx stop /proc/{}", w.name),
+                            Action::Start => format!("fx start /proc/{}", w.name),
+                            Action::Remove => format!("fx rm /proc/{}", w.name),
                         }
-                        pre { class: "code", style: "margin:var(--space-2) 0", "fx stop /proc/{w.name}" }
                     }
                     div { class: "actions",
                         button {
@@ -443,20 +484,15 @@ pub(crate) fn Programs() -> Element {
                             disabled: asking,
                             onclick: {
                                 let name = w.name.clone();
-                                let action = if can_start {
-                                    Action::Start
-                                } else {
-                                    Action::Stop
-                                };
                                 move |_| {
                                     stopper.send.call((action, name.clone()));
                                     close();
                                 }
                             },
-                            if can_start {
-                                "Start {w.name} again"
-                            } else {
-                                "Stop {w.name}"
+                            match action {
+                                Action::Stop => format!("Stop {}", w.name),
+                                Action::Start => format!("Start {} again", w.name),
+                                Action::Remove => format!("Remove {}", w.name),
                             }
                         }
                         button { class: "btn", onclick: move |_| close(), "Cancel" }
@@ -486,7 +522,7 @@ pub(crate) fn Programs() -> Element {
                     }
                 }
             }
-            if whole && confirming {
+            if whole && confirming.is_some() {
                 div { class: "callout", style: "margin-top:var(--space-4)",
                     div { {stop_text} }
                     pre { class: "code", style: "margin:var(--space-2) 0", {stop_req} }

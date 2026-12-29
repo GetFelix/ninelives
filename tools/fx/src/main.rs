@@ -723,26 +723,43 @@ fn run(command: Command) -> ExitCode {
             wait,
             json,
             conn,
-        } => workload_state(path, wait, json, &conn, false),
+        } => workload_state(&path, wait, json, &conn, WorkloadAction::Stop),
         Command::Start {
             path,
             wait,
             json,
             conn,
-        } => workload_state(path, wait, json, &conn, true),
+        } => workload_state(&path, wait, json, &conn, WorkloadAction::Start),
+        Command::Rm {
+            path,
+            wait,
+            json,
+            conn,
+        } => workload_state(&path, wait, json, &conn, WorkloadAction::Remove),
     }
 }
 
-/// Stops a running workload or starts a stopped one again (`fx stop`, `fx start`).
+#[derive(Clone, Copy)]
+enum WorkloadAction {
+    Stop,
+    Start,
+    Remove,
+}
+
+/// Stops, restarts, or removes a workload through admission (`fx stop`, `fx start`, `fx rm`).
 fn workload_state(
-    path: String,
+    path: &str,
     wait: std::time::Duration,
     json: bool,
     conn: &conn::Conn,
-    resuming: bool,
+    action: WorkloadAction,
 ) -> ExitCode {
-    let command = if resuming { "start" } else { "stop" };
-    let id = match at::parse_workload(&path) {
+    let command = match action {
+        WorkloadAction::Stop => "stop",
+        WorkloadAction::Start => "start",
+        WorkloadAction::Remove => "rm",
+    };
+    let id = match at::parse_workload(path) {
         Ok(id) => id,
         Err(_) => return fail("give the workload as /proc/<id>, such as /proc/stats"),
     };
@@ -761,18 +778,20 @@ fn workload_state(
             Ok(connected) => connected,
             Err(error) => return fail(&format!("{error:#}")),
         };
-        let result = if resuming {
-            stop::start(&felix, &intake, &id, wait).await
-        } else {
-            stop::stop(&felix, &intake, &id, wait).await
+        let result = match action {
+            WorkloadAction::Stop => stop::stop(&felix, &intake, &id, wait).await,
+            WorkloadAction::Start => stop::start(&felix, &intake, &id, wait).await,
+            WorkloadAction::Remove => stop::remove(&felix, &intake, &id, wait).await,
         };
         match result {
             Ok(answer) => {
-                let text = match (resuming, json) {
-                    (false, true) => stop::json(&id, &answer) + "\n",
-                    (false, false) => stop::text(&id, &answer),
-                    (true, true) => stop::start_json(&id, &answer) + "\n",
-                    (true, false) => stop::start_text(&id, &answer),
+                let text = match (action, json) {
+                    (WorkloadAction::Stop, true) => stop::json(&id, &answer) + "\n",
+                    (WorkloadAction::Stop, false) => stop::text(&id, &answer),
+                    (WorkloadAction::Start, true) => stop::start_json(&id, &answer) + "\n",
+                    (WorkloadAction::Start, false) => stop::start_text(&id, &answer),
+                    (WorkloadAction::Remove, true) => stop::remove_json(&id, &answer) + "\n",
+                    (WorkloadAction::Remove, false) => stop::remove_text(&id, &answer),
                 };
                 let rejected = matches!(
                     answer,

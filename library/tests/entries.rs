@@ -76,7 +76,22 @@ fn each_entry_is_where_its_id_says() {
 /// What the `library` program offers is what is kept here.
 #[test]
 fn every_entry_is_shipped() {
+    use sha2::{Digest, Sha256};
+
     let shipped = nl_library::shipped::SHIPPED;
+    let mut all = Sha256::new();
+    for (text, expected) in shipped.iter().zip(nl_library::shipped::SHIPPED_HASHES) {
+        let digest = Sha256::digest(text.as_bytes());
+        all.update(digest);
+        let actual: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(actual, expected, "SHIPPED_HASHES out of date");
+    }
+    let all_hex: String = all.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(
+        all_hex,
+        nl_library::shipped::SHIPPED_ALL,
+        "SHIPPED_ALL out of date"
+    );
     let shipped: Vec<Entry> = shipped.map(|text| read(text.as_bytes()).unwrap()).into();
     let kept: Vec<Entry> = entries().into_iter().map(|(_, entry)| entry).collect();
     assert_eq!(shipped, kept);

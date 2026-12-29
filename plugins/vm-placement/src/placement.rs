@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::body::{
-    self, BodyError, CopyAsk, Need, NicAsk, StopAsk, Storage, VmAsk, VolumeAsk, Volumes,
+    self, BodyError, CopyAsk, MigrateAsk, Need, NicAsk, StopAsk, Storage, VmAsk, VolumeAsk, Volumes,
 };
 use crate::pick::{self, Clocks, Machine, Promised, Reason};
 use crate::rare::{Few, Rare};
@@ -55,6 +55,8 @@ pub enum Action {
     Stop(StopAsk),
     /// Off by the ask's way, then on again with the newest spec.
     Restart(StopAsk),
+    /// Planned live migration to an eligible peer machine (`#337`).
+    Migrate(MigrateAsk),
     Delete(Volumes),
     VolumeCreate(VolumeAsk),
     /// Grow to this many GiB.
@@ -111,13 +113,17 @@ impl Of {
     }
 }
 
+/// Planned live migration of a VM to another machine (`#337`).
+pub const MIGRATE: &str = "ninelives:vm/migrate@1";
+
 /// The request types this controller acts on.
-pub const TYPES: [&str; 18] = [
+pub const TYPES: [&str; 19] = [
     "ninelives:vm/create@1",
     "ninelives:vm/reconfigure@1",
     "ninelives:vm/start@1",
     "ninelives:vm/stop@1",
     "ninelives:vm/restart@1",
+    MIGRATE,
     "ninelives:vm/delete@1",
     "ninelives:volume/create@1",
     "ninelives:volume/grow@1",
@@ -153,6 +159,7 @@ pub fn action(kind: &str, body: &serde_json::Value) -> Option<Result<Action, Bod
         "ninelives:vm/start@1" => body::start(body).map(|_| Action::Start),
         "ninelives:vm/stop@1" => body::stop(body).map(Action::Stop),
         "ninelives:vm/restart@1" => body::stop(body).map(Action::Restart),
+        MIGRATE => body::migrate(body).map(Action::Migrate),
         "ninelives:vm/delete@1" => body::delete(body).map(|d| Action::Delete(d.volumes)),
         "ninelives:volume/create@1" => body::volume(body).map(Action::VolumeCreate),
         "ninelives:volume/grow@1" => body::grow(body).map(|g| Action::VolumeGrow(g.size_gib)),
@@ -639,6 +646,11 @@ pub enum Outcome {
     Placed {
         host: String,
     },
+    /// Planned live migration started from `from` to `to`.
+    Migrating {
+        from: String,
+        to: String,
+    },
     /// A volume made by itself: on the machine a person chose, or on none
     /// until a VM uses it.
     Made {
@@ -686,6 +698,14 @@ pub struct Answer {
     pub outcome: Outcome,
     /// The machines passed over for a create, and why.
     pub passed: Vec<(String, Reason)>,
+}
+
+/// Summary of which VMs on a machine can be live-migrated during `fx node drain`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DrainPlan {
+    pub machine: String,
+    pub migratable: Vec<String>,
+    pub blocked: Vec<(String, String)>,
 }
 
 /// One of a VM's NICs, for the IPAM controller, which leases its address.
@@ -1756,6 +1776,7 @@ impl Placement {
                 }
                 Ok(Outcome::Changed)
             }
+            Action::Migrate(ask) => return self.vm_migrate(cause, &name, ask, step),
             Action::Delete(volumes) => {
                 let needed = self.needed(&name).filter(|_| volumes == Volumes::Delete);
                 match needed {
@@ -2828,6 +2849,205 @@ impl Placement {
             vm: name.to_owned(),
             at,
         });
+    }
+
+    /// Planned migration (`ninelives:vm/migrate@1`) of a live VM to another
+    /// eligible machine (explicit `ask.to` or automatically chosen peer).
+    ///
+    /// A VM can migrate only when every disk is shared/replicated (`storage-replicated`
+    /// or `storage-box`), it is not pinned to a machine, and it is not part of a
+    /// try-copy. Target selection enforces matching CPU architecture, required
+    /// labels, live room, disk copy / storage-box reachability, and prefers
+    /// keeping `spread` apart and choosing the peer with the most free memory.
+    fn vm_migrate(&mut self, cause: Cause, name: &str, ask: MigrateAsk, step: &mut Step) -> Answer {
+        let Some(vm) = self.vms.get(name).cloned() else {
+            return refused(
+                cause,
+                Of::Vm,
+                name.to_owned(),
+                Refusal::NoSuchVm,
+                Vec::new(),
+            );
+        };
+        if let Err(why) = self.can_migrate_vm(&vm) {
+            return refused(cause, Of::Vm, name.to_owned(), why, Vec::new());
+        }
+        let from = vm.host.clone();
+        if ask.to.as_deref() == Some(from.as_str()) {
+            return refused(
+                cause,
+                Of::Vm,
+                name.to_owned(),
+                Refusal::NotOffered("migrating a VM to the machine it already runs on"),
+                Vec::new(),
+            );
+        }
+
+        let need = vm.need();
+        let spread_hosts = self.spread_on(&vm.owner, vm.ask.spread.as_deref(), Some(name));
+        let has_boxed = vm
+            .disks
+            .iter()
+            .any(|d| self.vols.get(d).is_some_and(|v| v.rare.boxed.is_some()));
+        let two_ids: Vec<String> = vm
+            .disks
+            .iter()
+            .filter_map(|d| self.vols.get(d).filter(|v| v.rare.two.is_some()))
+            .map(|v| v.id.clone())
+            .collect();
+
+        let evaluate = |host: &str| -> Result<(bool, u64, u32), Reason> {
+            let Some(m) = self.machines.get(host) else {
+                return Err(Reason::Quiet { minutes: 0 });
+            };
+            if let Some(closed) = m.closed(&self.clocks) {
+                return Err(closed);
+            }
+            if m.arm != vm.rare.arm {
+                return Err(if vm.rare.arm {
+                    Reason::NoLabel("aarch64".to_owned())
+                } else {
+                    Reason::NoPc
+                });
+            }
+            if has_boxed {
+                self.runs_boxes(host)?;
+            }
+            for id in &two_ids {
+                let has_copy = self.copied.get(id).is_some_and(|c| c.hosts.contains(host));
+                if !has_copy {
+                    return Err(Reason::NoPlugin("storage-replicated"));
+                }
+            }
+            let promised = self.promised.get(host).map(|p| p.need).unwrap_or_default();
+            if let Some(reason) = pick::passed(&self.labelled(host, m), promised, need, &vm.ask.on)
+            {
+                return Err(reason);
+            }
+            let free_mem = m
+                .memory_mib
+                .saturating_sub(promised.memory_mib)
+                .saturating_sub(need.memory_mib);
+            let vm_count = self.promised.get(host).map_or(0, |p| p.vms);
+            let apart = !spread_hosts.contains(host);
+            Ok((apart, free_mem, vm_count))
+        };
+
+        let mut passed: Vec<(String, Reason)> = Vec::new();
+        let chosen = if let Some(target) = ask.to {
+            if !self.machines.contains_key(&target) {
+                return refused(
+                    cause,
+                    Of::Vm,
+                    name.to_owned(),
+                    Refusal::MachineDown(target),
+                    Vec::new(),
+                );
+            }
+            match evaluate(&target) {
+                Ok(_) => Some(target),
+                Err(reason) => {
+                    passed.push((target, reason));
+                    None
+                }
+            }
+        } else {
+            let mut candidates: Vec<(bool, u64, u32, String)> = Vec::new();
+            for host in self.machines.keys() {
+                if *host == from {
+                    continue;
+                }
+                match evaluate(host) {
+                    Ok((apart, free_mem, vm_count)) => {
+                        candidates.push((apart, free_mem, vm_count, host.clone()));
+                    }
+                    Err(reason) => passed.push((host.clone(), reason)),
+                }
+            }
+            // Prefer keeping spread apart, then most free memory, then fewest VMs, then name.
+            candidates.sort_by(|a, b| {
+                b.0.cmp(&a.0)
+                    .then_with(|| b.1.cmp(&a.1))
+                    .then_with(|| a.2.cmp(&b.2))
+                    .then_with(|| a.3.cmp(&b.3))
+            });
+            candidates.into_iter().next().map(|(_, _, _, h)| h)
+        };
+
+        let Some(to) = chosen else {
+            return refused(cause, Of::Vm, name.to_owned(), Refusal::NoRoom, passed);
+        };
+
+        let number = self.next_start();
+        let arm = self.is_arm(&to);
+        if let Some(vm) = self.vm_mut(step, name) {
+            vm.host = to.clone();
+            vm.rare.arm = arm;
+            vm.start = number;
+            vm.vars_written = false;
+            vm.vars_file = File::default();
+            vm.written = None;
+            vm.epoch = 0;
+            vm.rare.refused = None;
+            let at = vm.at();
+            step.out.push(Output::Where {
+                vm: name.to_owned(),
+                at,
+            });
+        }
+        // Touch any storage-box disks so `settle_boxes` begins graceful close->open handoff.
+        for disk in &vm.disks {
+            if self.vols.get(disk).is_some_and(|v| v.rare.boxed.is_some()) {
+                self.touch_vol(step, disk);
+            }
+        }
+        Answer {
+            cause,
+            of: Of::Vm,
+            name: name.to_owned(),
+            outcome: Outcome::Migrating { from, to },
+            passed,
+        }
+    }
+
+    fn can_migrate_vm(&self, vm: &Vm) -> Result<(), Refusal> {
+        if vm.rare.copy.is_some() {
+            return Err(Refusal::NotOffered("migrating an app copy VM"));
+        }
+        if vm.ask.machine.is_some() {
+            return Err(Refusal::NotOffered("migrating a VM pinned to a machine"));
+        }
+        let all_shared = vm.disks.iter().all(|d| {
+            self.vols
+                .get(d)
+                .is_some_and(|v| v.rare.two.is_some() || v.rare.boxed.is_some())
+        });
+        if !all_shared {
+            return Err(Refusal::NotOffered("migrating a VM with a local disk"));
+        }
+        Ok(())
+    }
+
+    /// Classifies every live VM currently placed on `host` for `fx node drain`:
+    /// returns VMs that can be live-migrated off `host` vs. VMs blocked by a
+    /// local disk, machine pin, or app copy.
+    pub fn drain_plan(&self, host: &str) -> DrainPlan {
+        let mut migratable = Vec::new();
+        let mut blocked = Vec::new();
+        for (name, vm) in &self.vms {
+            if vm.host != host || vm.phase != Phase::Live {
+                continue;
+            }
+            match self.can_migrate_vm(vm) {
+                Ok(()) => migratable.push(name.clone()),
+                Err(why) => blocked.push((name.clone(), why.to_string())),
+            }
+        }
+        DrainPlan {
+            machine: host.to_owned(),
+            migratable,
+            blocked,
+        }
     }
 
     fn volume_grow(&mut self, name: &str, gib: u32, step: &mut Step) -> Result<Outcome, Refusal> {

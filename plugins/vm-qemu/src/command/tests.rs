@@ -615,3 +615,14 @@ fn a_processor_names_its_board() {
     }
     assert_eq!(Board::of("riscv64"), None);
 }
+
+#[test]
+fn incoming_migration_args_append_defer_within_pool_limit() {
+    let s = spec(2, 1);
+    let plain = args(&s).unwrap();
+    let incoming = args_incoming(&s).unwrap();
+    assert_eq!(incoming.len(), plain.len() + 2);
+    assert_eq!(&incoming[..plain.len()], &plain[..]);
+    assert_eq!(&incoming[plain.len()..], ["-incoming", "defer"]);
+    assert!(incoming.len() <= MAX_ARGS);
+}

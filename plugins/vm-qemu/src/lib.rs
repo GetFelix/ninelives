@@ -21,7 +21,7 @@ mod spec;
 
 pub use command::{
     ARM_FIRMWARE_CODE, Board, FIRMWARE_BIOS, FIRMWARE_CODE, Fd, HOT_PORTS, MAX_ARG_BYTES, MAX_ARGS,
-    args, args_on, fd_order,
+    args, args_incoming, args_incoming_on, args_on, fd_order,
 };
 pub use reconcile::{
     Claim, Desired, FIRST_BACKOFF_MS, History, MAX_BACKOFF_MS, Power, Qemu, START_TIMEOUT_MS,

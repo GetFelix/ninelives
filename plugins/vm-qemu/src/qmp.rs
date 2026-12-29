@@ -54,6 +54,15 @@ pub enum Command {
     AddScreenClient,
     /// Each block device's counters, for the VM's figures (figures.md).
     QueryBlockstats,
+    /// Queries live migration progress and state (`query-migrate`).
+    QueryMigrate,
+    /// Cancels an active live migration (`migrate_cancel`).
+    MigrateCancel,
+    /// Enables `pause-before-switchover` so the storage epoch handover happens
+    /// while guest vCPUs are briefly paused before the target resumes.
+    MigratePauseBeforeSwitchover,
+    /// Resumes migration past `pre-switchover` once the storage handover is done.
+    MigrateContinuePreSwitchover,
 }
 
 /// A disk added to a running guest, at its place in the VM's spec: its node
@@ -78,6 +87,10 @@ pub const HOT_FDSETS: usize = 100;
 /// `add_client`, which takes it.
 pub const SCREEN_FD: &str = "nl-screen";
 
+/// The name a live-migration stream descriptor goes by between `getfd` and
+/// `migrate` / `migrate-incoming` (`fd:nl-migrate`).
+pub const MIGRATE_FD: &str = "nl-migrate";
+
 impl Command {
     fn name(self) -> &'static str {
         match self {
@@ -90,6 +103,10 @@ impl Command {
             Self::GetScreenFd => "getfd",
             Self::AddScreenClient => "add_client",
             Self::QueryBlockstats => "query-blockstats",
+            Self::QueryMigrate => "query-migrate",
+            Self::MigrateCancel => "migrate_cancel",
+            Self::MigratePauseBeforeSwitchover => "migrate-set-capabilities",
+            Self::MigrateContinuePreSwitchover => "migrate-continue",
         }
     }
 
@@ -108,9 +125,20 @@ impl Command {
                 args.insert("fdname".to_owned(), Value::from(SCREEN_FD));
                 args.insert("skipauth".to_owned(), Value::from(true));
             }
+            Self::MigratePauseBeforeSwitchover => {
+                args.insert(
+                    "capabilities".to_owned(),
+                    serde_json::json!([{"capability": "pause-before-switchover", "state": true}]),
+                );
+            }
+            Self::MigrateContinuePreSwitchover => {
+                args.insert("state".to_owned(), Value::from("pre-switchover"));
+            }
             Self::Capabilities
             | Self::QueryStatus
             | Self::QueryBlockstats
+            | Self::QueryMigrate
+            | Self::MigrateCancel
             | Self::SystemPowerdown
             | Self::Stop
             | Self::Cont
@@ -546,6 +574,61 @@ impl<S: Read + Write> Session<S> {
         RunState::from_status(&self.execute(Command::QueryStatus)?)
     }
 
+    /// Enables QEMU's `pause-before-switchover` capability so guest execution
+    /// pauses right before final switchover while storage epochs hand over.
+    pub fn enable_pause_before_switchover(&mut self) -> Result<(), QmpError> {
+        self.execute(Command::MigratePauseBeforeSwitchover)?;
+        Ok(())
+    }
+
+    /// Passes an already-connected migration stream `fd` to QEMU as
+    /// `fd:nl-migrate` and starts outgoing live migration (`migrate`).
+    pub fn migrate_to_fd(&mut self, fd: BorrowedFd<'_>) -> Result<(), QmpError>
+    where
+        S: AsFd,
+    {
+        self.send_with_fd("getfd", serde_json::json!({"fdname": MIGRATE_FD}), Some(fd))?;
+        self.send_with_fd(
+            "migrate",
+            serde_json::json!({"uri": format!("fd:{MIGRATE_FD}")}),
+            None,
+        )?;
+        Ok(())
+    }
+
+    /// Passes an already-connected migration stream `fd` to a `-incoming defer`
+    /// destination QEMU and starts receiving state (`migrate-incoming`).
+    pub fn migrate_incoming_fd(&mut self, fd: BorrowedFd<'_>) -> Result<(), QmpError>
+    where
+        S: AsFd,
+    {
+        self.send_with_fd("getfd", serde_json::json!({"fdname": MIGRATE_FD}), Some(fd))?;
+        self.send_with_fd(
+            "migrate-incoming",
+            serde_json::json!({"uri": format!("fd:{MIGRATE_FD}")}),
+            None,
+        )?;
+        Ok(())
+    }
+
+    /// Continues a migration paused at `pre-switchover` once storage has been
+    /// flushed on the source and opened at the new epoch on the target.
+    pub fn migrate_continue(&mut self) -> Result<(), QmpError> {
+        self.execute(Command::MigrateContinuePreSwitchover)?;
+        Ok(())
+    }
+
+    /// Cancels an active live migration so the VM keeps running on its source.
+    pub fn migrate_cancel(&mut self) -> Result<(), QmpError> {
+        self.execute(Command::MigrateCancel)?;
+        Ok(())
+    }
+
+    /// Queries the current live migration status and RAM convergence progress.
+    pub fn query_migrate(&mut self) -> Result<MigrationInfo, QmpError> {
+        MigrationInfo::from_value(&self.execute(Command::QueryMigrate)?)
+    }
+
     /// The events read so far, oldest first, and forgets them.
     pub fn take_events(&mut self) -> Vec<(String, Value)> {
         std::mem::take(&mut self.events)
@@ -561,6 +644,66 @@ impl<S: Read + Write> Session<S> {
             Message::Event { name, data } => Ok((name, data)),
             _ => Err(QmpError::Message("a reply with no command")),
         }
+    }
+}
+
+/// QEMU's live migration state, as `query-migrate` reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MigrationStatus {
+    None,
+    Setup,
+    Active,
+    PreSwitchover,
+    Device,
+    Completed,
+    Failed,
+    Cancelling,
+    Cancelled,
+    Other(String),
+}
+
+/// Live migration progress parsed from `query-migrate`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MigrationInfo {
+    pub status: MigrationStatus,
+    pub total_ram_bytes: u64,
+    pub remaining_ram_bytes: u64,
+    pub downtime_ms: Option<u64>,
+    pub error_desc: Option<String>,
+}
+
+impl MigrationInfo {
+    pub fn from_value(value: &Value) -> Result<Self, QmpError> {
+        let status = match value.get("status").and_then(Value::as_str) {
+            None | Some("none") => MigrationStatus::None,
+            Some("setup") => MigrationStatus::Setup,
+            Some("active") => MigrationStatus::Active,
+            Some("pre-switchover") => MigrationStatus::PreSwitchover,
+            Some("device") => MigrationStatus::Device,
+            Some("completed") => MigrationStatus::Completed,
+            Some("failed") => MigrationStatus::Failed,
+            Some("cancelling") => MigrationStatus::Cancelling,
+            Some("cancelled") => MigrationStatus::Cancelled,
+            Some(other) => MigrationStatus::Other(short(other)),
+        };
+        let ram = value.get("ram");
+        let total_ram_bytes = ram
+            .and_then(|r| r.get("total"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let remaining_ram_bytes = ram
+            .and_then(|r| r.get("remaining"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let downtime_ms = value.get("downtime").and_then(Value::as_u64);
+        let error_desc = value.get("error-desc").and_then(Value::as_str).map(short);
+        Ok(Self {
+            status,
+            total_ram_bytes,
+            remaining_ram_bytes,
+            downtime_ms,
+            error_desc,
+        })
     }
 }
 

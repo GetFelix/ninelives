@@ -125,5 +125,131 @@ impl<S: Read + Write, R: Record<S>> Disk for VolumeDisk<S, R> {
     }
 }
 
+/// Phase of a [`StandbyDisk`] on a live-migration target machine
+/// (`docs/components/storage-replicated.md`, "Live migration (#337)"):
+/// - `Standby`: reads come from the local copy; writes, zeroes, and flushes
+///   park until switchover promotes the disk or migration is cancelled.
+/// - `Active`: promoted to the live replicated disk after the source flushed
+///   and closed during QEMU's `pause-before-switchover`.
+/// - `Cancelled`: migration aborted before switchover; parked and later I/O
+///   return `ESHUTDOWN`.
+enum Phase<A> {
+    Standby,
+    Active(A),
+    Cancelled,
+}
+
+struct StandbyInner<A> {
+    state: Mutex<Phase<A>>,
+    changed: std::sync::Condvar,
+}
+
+/// Control handle for promoting or cancelling a [`StandbyDisk`] from another
+/// thread during QEMU's `pause-before-switchover`.
+pub struct StandbyControl<A>(Arc<StandbyInner<A>>);
+
+impl<A> Clone for StandbyControl<A> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<A> StandbyControl<A> {
+    /// Promotes the standby disk to the newly opened active holder `active`,
+    /// immediately unblocking any parked writes or flushes.
+    pub fn promote(&self, active: A) {
+        let mut guard = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
+        *guard = Phase::Active(active);
+        self.0.changed.notify_all();
+    }
+
+    /// Cancels standby mode on migration rollback, returning `ESHUTDOWN` to any
+    /// parked or subsequent operations.
+    pub fn cancel(&self) {
+        let mut guard = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
+        *guard = Phase::Cancelled;
+        self.0.changed.notify_all();
+    }
+}
+
+/// An NBD disk offered in standby on a live-migration destination: reads from
+/// the local copy `L` while waiting for switchover, and switches atomically to
+/// the active replicated disk `A` on [`StandbyControl::promote`].
+pub struct StandbyDisk<L, A> {
+    local: L,
+    inner: Arc<StandbyInner<A>>,
+}
+
+impl<L: Disk, A: Disk> StandbyDisk<L, A> {
+    pub fn new(local: L) -> (Self, StandbyControl<A>) {
+        let inner = Arc::new(StandbyInner {
+            state: Mutex::new(Phase::Standby),
+            changed: std::sync::Condvar::new(),
+        });
+        (
+            Self {
+                local,
+                inner: inner.clone(),
+            },
+            StandbyControl(inner),
+        )
+    }
+
+    fn on_active(&mut self, act: impl FnOnce(&mut A) -> Result<(), u32>) -> Result<(), u32> {
+        let mut guard = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        loop {
+            match &mut *guard {
+                Phase::Standby => {
+                    guard = self
+                        .inner
+                        .changed
+                        .wait(guard)
+                        .unwrap_or_else(PoisonError::into_inner);
+                }
+                Phase::Active(active) => return act(active),
+                Phase::Cancelled => return Err(nbd::ESHUTDOWN),
+            }
+        }
+    }
+}
+
+impl<L: Disk, A: Disk> Disk for StandbyDisk<L, A> {
+    fn length(&self) -> u64 {
+        self.local.length()
+    }
+
+    fn read(&mut self, offset: u64, data: &mut [u8]) -> Result<(), u32> {
+        let mut guard = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match &mut *guard {
+            Phase::Standby => {
+                drop(guard);
+                self.local.read(offset, data)
+            }
+            Phase::Active(active) => active.read(offset, data),
+            Phase::Cancelled => Err(nbd::ESHUTDOWN),
+        }
+    }
+
+    fn write(&mut self, offset: u64, data: &[u8]) -> Result<(), u32> {
+        self.on_active(|a| a.write(offset, data))
+    }
+
+    fn zero(&mut self, offset: u64, length: u64) -> Result<(), u32> {
+        self.on_active(|a| a.zero(offset, length))
+    }
+
+    fn flush(&mut self) -> Result<(), u32> {
+        self.on_active(Disk::flush)
+    }
+}
+
 #[cfg(test)]
 mod tests;

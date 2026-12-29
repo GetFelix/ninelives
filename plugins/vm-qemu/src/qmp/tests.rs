@@ -431,3 +431,85 @@ fn a_real_qemu_takes_a_disk_while_it_runs() {
     let bus = bus.unwrap().to_string();
     assert!(bus.contains("/machine/peripheral/hp1/"), "{bus}");
 }
+
+#[test]
+fn qmp_live_migration_pause_before_switchover_sequence() {
+    use std::io::BufRead as _;
+    use std::os::unix::net::UnixStream;
+
+    let (driver, fake_stream) = UnixStream::pair().unwrap();
+    let fake = std::thread::spawn(move || {
+        let mut out = fake_stream.try_clone().unwrap();
+        let mut reader = std::io::BufReader::new(fake_stream);
+        writeln!(
+            out,
+            r#"{{"QMP": {{"version": {{"qemu": {{"major": 9, "minor": 2, "micro": 0}}}}, "capabilities": []}}}}"#
+        )
+        .unwrap();
+        let mut line = String::new();
+        // 1. qmp_capabilities
+        reader.read_line(&mut line).unwrap();
+        assert!(line.contains("qmp_capabilities"));
+        writeln!(out, r#"{{"return": {{}}, "id": 1}}"#).unwrap();
+
+        // 2. migrate-set-capabilities (pause-before-switchover)
+        line.clear();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.contains("migrate-set-capabilities"));
+        assert!(line.contains("pause-before-switchover"));
+        writeln!(out, r#"{{"return": {{}}, "id": 2}}"#).unwrap();
+
+        // 3. getfd (nl-migrate)
+        line.clear();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.contains("getfd") && line.contains(MIGRATE_FD));
+        writeln!(out, r#"{{"return": {{}}, "id": 3}}"#).unwrap();
+
+        // 4. migrate (fd:nl-migrate)
+        line.clear();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.contains("\"execute\":\"migrate\"") && line.contains("fd:nl-migrate"));
+        writeln!(out, r#"{{"return": {{}}, "id": 4}}"#).unwrap();
+
+        // 5. query-migrate -> pre-switchover
+        line.clear();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.contains("query-migrate"));
+        writeln!(
+            out,
+            r#"{{"return": {{"status": "pre-switchover", "ram": {{"total": 1073741824, "remaining": 4096}}, "downtime": 12}}, "id": 5}}"#
+        )
+        .unwrap();
+
+        // 6. migrate-continue (pre-switchover)
+        line.clear();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.contains("migrate-continue") && line.contains("pre-switchover"));
+        writeln!(out, r#"{{"return": {{}}, "id": 6}}"#).unwrap();
+
+        // 7. query-migrate -> completed
+        line.clear();
+        reader.read_line(&mut line).unwrap();
+        writeln!(
+            out,
+            r#"{{"return": {{"status": "completed", "downtime": 18}}, "id": 7}}"#
+        )
+        .unwrap();
+    });
+
+    driver.set_read_timeout(Some(REPLY_LIMIT)).unwrap();
+    let mut session = Session::handshake(driver).unwrap();
+    session.enable_pause_before_switchover().unwrap();
+    let (_mig_peer, mig_fd) = UnixStream::pair().unwrap();
+    session.migrate_to_fd(mig_fd.as_fd()).unwrap();
+    let info = session.query_migrate().unwrap();
+    assert_eq!(info.status, MigrationStatus::PreSwitchover);
+    assert_eq!(info.total_ram_bytes, 1_073_741_824);
+    assert_eq!(info.remaining_ram_bytes, 4096);
+    assert_eq!(info.downtime_ms, Some(12));
+    session.migrate_continue().unwrap();
+    let done = session.query_migrate().unwrap();
+    assert_eq!(done.status, MigrationStatus::Completed);
+    assert_eq!(done.downtime_ms, Some(18));
+    fake.join().unwrap();
+}

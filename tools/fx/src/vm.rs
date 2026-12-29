@@ -97,6 +97,7 @@ struct Flags {
     force: bool,
     machine: Option<String>,
     spread: Option<String>,
+    to: Option<String>,
     disks: Vec<String>,
     networks: Vec<String>,
     labels: Vec<String>,
@@ -119,6 +120,7 @@ impl Flags {
             ("--force", self.force),
             ("--machine", self.machine.is_some()),
             ("--spread", self.spread.is_some()),
+            ("--to", self.to.is_some()),
             ("--disk", !self.disks.is_empty()),
             ("--network", !self.networks.is_empty()),
             ("--label", !self.labels.is_empty()),
@@ -169,6 +171,7 @@ pub(crate) fn parse(
             "--force" => flags.force = true,
             "--machine" => once(&mut flags.machine, value()?)?,
             "--spread" => once(&mut flags.spread, value()?)?,
+            "--to" => once(&mut flags.to, value()?)?,
             "--disk" => flags.disks.push(value()?),
             "--network" => flags.networks.push(value()?),
             "--label" => flags.labels.push(value()?),
@@ -189,8 +192,8 @@ pub(crate) fn parse(
             word => words.push(word),
         }
     }
-    let usage = "give fx vm create|start|stop|restart|delete|reconfigure|describe <name>, or fx vm import \
-                 <file> --dry-run";
+    let usage = "give fx vm create|start|stop|restart|migrate|delete|reconfigure|describe <name>, \
+                 or fx vm import <file> --dry-run";
     let (word, name) = match words.as_slice() {
         [word, name] => (*word, vm_name(name)?),
         _ => return Err(usage.to_owned()),
@@ -212,6 +215,7 @@ pub(crate) fn parse(
             "--spread",
         ],
         "reconfigure" => &["-f", "--vcpus", "--memory", "--if", "--machine", "--spread"],
+        "migrate" => &["--to"],
         "delete" => &["--volumes"],
         "stop" | "restart" => &["--force", "--within"],
         "start" | "describe" => &[],
@@ -246,6 +250,10 @@ pub(crate) fn parse(
         "reconfigure" => reconfigure(name, &flags)?,
         "start" => Ask::VmStart { name },
         "stop" | "restart" => stop(word, name, &flags)?,
+        "migrate" => {
+            let to = flags.to.as_deref().map(vm_name).transpose()?;
+            Ask::VmMigrate { name, to }
+        }
         _ => Ask::VmDelete {
             volumes: match flags.volumes.as_deref() {
                 Some("keep") => AfterDelete::Keep,

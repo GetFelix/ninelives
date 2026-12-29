@@ -43,7 +43,7 @@ pub(crate) const IPAM: &str = "ipam";
 
 /// The layouts of their snapshots that this build reads: the ones their
 /// modules declare (system/controllers/*/src/sys.rs).
-const VM_PLACEMENT_LAYOUT: &str = "ninelives.vm-placement/4";
+pub(crate) const VM_PLACEMENT_LAYOUT: &str = "ninelives.vm-placement/4";
 const IPAM_LAYOUT: &str = "ninelives.ipam/1";
 
 /// Admission's decisions read back, at most, looking for one.
@@ -340,7 +340,10 @@ fn layout_of(what: &What) -> &'static str {
 
 /// The controller's feed, and the place of admission's decisions among its
 /// inputs when the feed is a merge log.
-fn feed_of(id: &str, spec: &felixd_core::spec::WorkloadSpec) -> (StreamRef, Option<u16>) {
+pub(crate) fn feed_of(
+    id: &str,
+    spec: &felixd_core::spec::WorkloadSpec,
+) -> (StreamRef, Option<u16>) {
     let decisions = names::output_stream(names::ADMISSION);
     if !spec.merged() {
         let input = spec.inputs.first().map_or("", String::as_str);
@@ -558,7 +561,12 @@ async fn step_of<L: Log>(
 
 /// The controller's state after `options`' target, as its snapshot holds it,
 /// once its module says it lays it out as `layout`.
-async fn state<L: Log>(control: &L, id: &str, options: Options, layout: &str) -> Result<Vec<u8>> {
+pub(crate) async fn state<L: Log>(
+    control: &L,
+    id: &str,
+    options: Options,
+    layout: &str,
+) -> Result<Vec<u8>> {
     let (replayed, bytes) = at::held(control, id, options).await?;
     let hash = replayed
         .modules

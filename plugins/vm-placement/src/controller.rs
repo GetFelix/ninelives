@@ -703,6 +703,11 @@ fn answer(a: &Answer) -> Vec<u8> {
             on(host);
             "placed"
         }
+        Outcome::Migrating { from, to } => {
+            on(to);
+            said.insert("from".to_owned(), from.as_str().into());
+            "migrating"
+        }
         Outcome::Made { host } => {
             if let Some(host) = host {
                 on(host);

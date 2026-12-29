@@ -233,10 +233,10 @@ fn a_large_cluster_with_a_machine_gone_stays_far_below_the_limits() {
             &out(PLACEMENT, format!("ha/vm{n:04}"), Some(placed)),
         );
     }
-    // m00 says nothing more; the rest report every two minutes.
+    // m00 says nothing more; the rest report every ten seconds.
     let mut moving = 0;
     for round in 0..10 {
-        at += 120_000;
+        at += 10_000;
         for name in &names[1..] {
             for (_, key, value) in step(&mut workload, &report(name, at)) {
                 if key.starts_with("port/") && !value.is_empty() {

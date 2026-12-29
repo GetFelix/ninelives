@@ -142,10 +142,10 @@ fn ties_go_to_fewer_vms_then_the_first_name() {
 fn a_clock_moves_on_by_what_is_new() {
     let mut clocks = Clocks::default();
     let start = clocks.spoke("vm-qemu", 1_000_000);
-    for at in [1_060_000, 1_000_000, 1_060_000, 1_070_000] {
+    for at in [1_006_000, 1_000_000, 1_006_000, 1_007_000] {
         clocks.spoke("vm-qemu", at);
     }
-    assert_eq!(clocks.now("vm-qemu"), start + 70_000);
-    assert_eq!(clocks.spoke("vm-qemu", 9_000_000), start + 70_000 + MOST_MS);
+    assert_eq!(clocks.now("vm-qemu"), start + 7_000);
+    assert_eq!(clocks.spoke("vm-qemu", 9_000_000), start + 7_000 + MOST_MS);
     assert_eq!(clocks.now("storage-local"), 0);
 }

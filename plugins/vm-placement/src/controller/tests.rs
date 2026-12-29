@@ -437,7 +437,7 @@ fn nothing_new_goes_to_a_machine_that_is_quiet() {
     assert_eq!(answer(&mut run, "vm/create", "old", web())["host"], "b");
     // `a` goes on. `b`, the one with more room, has said nothing for exactly as
     // long as it may.
-    for ms in [120_000, 120_000, 60_000] {
+    for ms in [10_000, 10_000, 10_000] {
         run.at_ms += ms;
         PLUGINS.iter().for_each(|p| report(&mut run, "a", p));
     }
@@ -450,7 +450,7 @@ fn nothing_new_goes_to_a_machine_that_is_quiet() {
     assert_eq!(two["host"], "a");
     assert_eq!(
         two["passed"],
-        json!([{"host": "b", "reason": "not heard from for 5 minutes"}])
+        json!([{"host": "b", "reason": "not heard from for 30 seconds"}])
     );
     let volume = answer(&mut run, "volume/create", "more", on_b.clone());
     assert_eq!(volume["word"], "no_room");
@@ -463,9 +463,9 @@ fn nothing_new_goes_to_a_machine_that_is_quiet() {
     let stop = answer(&mut run, "vm/stop", "old", json!({"how": "clean"}));
     assert_eq!(stop["outcome"], "changed");
     // A record of a broker whose clock is behind doesn't turn the time back.
-    run.at_ms -= 200_000;
+    run.at_ms -= 20_000;
     report(&mut run, "a", "storage-local");
-    run.at_ms += 200_000;
+    run.at_ms += 20_000;
     report(&mut run, "a", "storage-local");
     let three = answer(&mut run, "vm/create", "three", web());
     assert_eq!(three["host"], "a");
@@ -490,7 +490,7 @@ fn only_a_machine_that_others_outlast_is_quiet() {
     assert_eq!((&ahead["host"], ahead.get("passed")), (&json!("b"), None));
     // An hour without any report, right before `b` would have spoken. The first
     // to speak again is `a`, twice.
-    run.at_ms = start + 119_000;
+    run.at_ms = start + 9_000;
     PLUGINS.iter().for_each(|p| report(&mut run, "a", p));
     for ms in [3_600_000, 1_000] {
         run.at_ms += ms;
@@ -500,7 +500,7 @@ fn only_a_machine_that_others_outlast_is_quiet() {
     assert_eq!((&after["host"], after.get("passed")), (&json!("b"), None));
     // One stream that is behind the other, as by a flood: each has its own time.
     for _ in 0..3 {
-        run.at_ms += 120_000;
+        run.at_ms += 10_000;
         report(&mut run, "a", "storage-local");
         report(&mut run, "b", "storage-local");
     }

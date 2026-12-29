@@ -59,7 +59,7 @@ struct Clock {
 
 /// The most that one record moves its clock on. It is more than the time between
 /// two reports of one machine, and so little that an outage makes none quiet.
-pub const MOST_MS: u64 = 150 * 1000;
+pub const MOST_MS: u64 = 15 * 1000;
 
 impl Clocks {
     /// A decision was made at `at_ms`, by the broker.
@@ -82,8 +82,8 @@ impl Clocks {
 }
 
 /// How long a machine is counted on after its last word. Its drivers say every
-/// two minutes what it has (`nl_driver_host::CHECK`), so it has missed two.
-pub const QUIET_MS: u64 = 5 * 60 * 1000;
+/// ten seconds what it has (`nl_driver_host::CHECK`), so it has missed three.
+pub const QUIET_MS: u64 = 30 * 1000;
 
 impl Machine {
     pub fn room(&self) -> Need {
@@ -103,8 +103,8 @@ impl Machine {
         }
         let silent = |(plugin, heard): (&String, &u64)| clocks.now(plugin).saturating_sub(*heard);
         let silent = self.heard.iter().map(silent).max()?;
-        let minutes = silent / 60_000;
-        (silent > QUIET_MS).then_some(Reason::Quiet { minutes })
+        let seconds = silent / 1_000;
+        (silent > QUIET_MS).then_some(Reason::Quiet { seconds })
     }
 }
 
@@ -120,8 +120,8 @@ pub const PLUGINS: [&str; 2] = ["vm-qemu", "storage-local"];
 pub enum Reason {
     /// It does not run this plugin's host part.
     NoPlugin(&'static str),
-    /// Not a word from it for this long.
-    Quiet { minutes: u64 },
+    /// Not a word from it for this long, in seconds.
+    Quiet { seconds: u64 },
     /// A person has it rebooted or powered off.
     Stops,
     /// It lacks this label.
@@ -144,7 +144,10 @@ impl std::fmt::Display for Reason {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NoPlugin(p) => write!(f, "does not run {p}"),
-            Self::Quiet { minutes } => write!(f, "not heard from for {minutes} minutes"),
+            Self::Quiet { seconds } if *seconds >= 120 => {
+                write!(f, "not heard from for {} minutes", seconds / 60)
+            }
+            Self::Quiet { seconds } => write!(f, "not heard from for {seconds} seconds"),
             Self::Stops => f.write_str("about to reboot or power off"),
             Self::NoLabel(l) => write!(f, "has no label {l}"),
             Self::Vcpus { left, asked } => write!(f, "{left} vCPUs left, {asked} asked"),

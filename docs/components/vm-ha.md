@@ -58,8 +58,9 @@ Inputs, in log order: lease changes for machines (from felixd), `vm-placement`'s
 
 | Reads | Key | Value |
 |---|---|---|
-| `wl.vm-placement.out` | `ha/<vm>` | `{"format": 1, "machine", "start", "vcpus", "memory_mib", "disks", "grace_s", "spread"?}`, `spread` the VM's group as `<owner>/<name>`; no value once the VM is deleted |
+| `wl.vm-placement.out` | `ha/<vm>` | `{"format": 1, "machine", "start", "vcpus", "memory_mib", "disks", "grace_s"?, "spread"?, "priority"?}`, `spread` the VM's group as `<owner>/<name>`, `priority` one of `critical`, `high`, `normal` (default), `low`; no value once the VM is deleted |
 | `wl.volume-copies.out` | `volume/<volume>` | `hosts`, the machines with a current copy. Such a volume is fenced; a disk with no record here is not |
+| `wl.volume-copies.out` | `open-refused/<volume>` | `{"format": 1, "machine", "start"}`: an open refused as behind (`NotCurrent`), which marks matching VMs `refused` |
 | `wl.ipam.out` | `port/<vm>` | `{"format": 1, "machine"}`: where the VM's port is now |
 | `obs.vm-qemu` | `vm-qemu.host.<host>` | `incarnation`, `vcpus`, `memory_mib`, from that machine's VM driver alone (0009) |
 
@@ -72,16 +73,18 @@ Inputs, in log order: lease changes for machines (from felixd), `vm-placement`'s
 **The lease is the driver's voice.** felixd's leases are kept in its caches,
 not on the log, so a deterministic step can't read them. A machine has its
 lease here while its VM driver is heard from, which driver-host does every
-two minutes, and loses it after three of those, six minutes of the plugin's
-own time, as felixd counts a node gone after three intervals without its
-facts. The plugin's time moves on by what each report is newer than the
-newest before it, at most 150 s a report, as vm-placement's does: so a log
-that was quiet for everyone, or a broker whose clock is far ahead for a
-while, makes no machine that goes on reporting lapse.
+ten seconds (`CHECK = 10s`), and loses it after three of those (`30s`) of
+the plugin's own time, as felixd counts a node gone after three intervals
+without its facts. The plugin's time moves on by what each report is newer
+than the newest before it, at most `15s` a report, as vm-placement's does:
+so a log that was quiet for everyone, or a broker whose clock is far ahead
+for a while, makes no machine that goes on reporting lapse.
 Moving stays safe either way: only a disk whose provider fences the old
-holder lets a VM move. The cost is time: a VM moves some seven minutes after
-its machine went quiet, plus its grace. A shorter report for the drivers
-would shorten it, measured with the kill test.
+holder lets a VM move. With the default `15s` grace period (tunable per VM
+via `--grace`), crash failover completes in ~45 seconds (or ~30 seconds
+with `--grace 0`). Within each step, VMs due to move are ordered by
+`--priority` (`critical`, `high`, `normal`, `low`) before creation order so
+critical services claim surviving host capacity first.
 
 A deleted VM's keys go with it: its port, its move, its disks' starts
 and its report; volume-copies keeps a volume's newest start in its
@@ -90,10 +93,6 @@ volume is no copy to move to. A step moves at most 100 VMs, and what each
 machine has promised is counted once a step; with 4,096 VMs on 64 machines,
 one gone and half its VMs waiting for room, the largest step takes about a
 sixth of a step's fuel.
-
-Not built yet: vm-placement writing `ha/<vm>` and taking `moved/<vm>` as
-its own, the network controller moving the port and writing `port/<vm>`, and
-a refused open reaching the step.
 
 ## Test plan
 

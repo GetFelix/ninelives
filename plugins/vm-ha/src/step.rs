@@ -5,10 +5,22 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 /// The default grace: a machine back within it keeps its VMs.
-pub const GRACE_S: i64 = 60;
+pub const GRACE_S: i64 = 15;
 /// The most VMs whose port moves in one step. The rest follow in the next
 /// steps: each record is a step, and every step looks again.
 pub const MOST_MOVES: usize = 100;
+
+/// Failover restart priority: higher-priority VMs claim surviving host room
+/// first when a machine is lost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Priority {
+    Low,
+    #[default]
+    Normal,
+    High,
+    Critical,
+}
 
 /// What a VM needs of a machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -54,6 +66,8 @@ pub enum Input {
         /// Its owner's spread group, `<owner>/<spread>`: VMs of one group
         /// start again apart where there is a choice.
         group: Option<String>,
+        /// Restart priority when its machine is lost.
+        priority: Priority,
     },
     /// The VM was deleted: it never starts again and frees its room.
     Deleted {
@@ -135,10 +149,13 @@ struct Vm {
     need: Need,
     disks: Vec<String>,
     grace_s: i64,
-    /// Placed in this order, so VMs move in the order they were made.
+    /// Placed in this order, so VMs move in the order they were made within
+    /// a priority tier.
     order: u64,
     state: Option<Report>,
     group: Option<String>,
+    #[serde(default)]
+    priority: Priority,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -215,6 +232,7 @@ impl Step {
                 disks,
                 grace_s,
                 group,
+                priority,
             } => {
                 let order = match self.vms.get(&vm) {
                     // Placement had not seen the move when it wrote this:
@@ -246,6 +264,7 @@ impl Step {
                         order,
                         state,
                         group,
+                        priority,
                     },
                 );
                 Vec::new()
@@ -276,6 +295,11 @@ impl Step {
         }
     }
 
+    /// Where `vm` currently stands and at which start number, if known.
+    pub fn vm_at(&self, vm: &str) -> Option<(&str, u64)> {
+        self.vms.get(vm).map(|v| (v.machine.as_str(), v.start))
+    }
+
     /// What is promised on each machine: every VM placed there, and every
     /// VM moving there.
     fn used(&self) -> BTreeMap<String, Need> {
@@ -300,14 +324,14 @@ impl Step {
             && used.memory_mib.saturating_add(need.memory_mib) <= m.memory_mib
     }
 
-    /// The VMs whose machine has been away past their grace, in the order
-    /// they were made, each moved, held or reported lost; at most
-    /// [`MOST_MOVES`] moved in a step.
+    /// The VMs whose machine has been away past their grace, highest
+    /// priority first and then in the order they were made, each moved, held
+    /// or reported lost; at most [`MOST_MOVES`] moved in a step.
     fn decide(&mut self, at: i64) -> Vec<Output> {
         if self.lost.is_empty() {
             return Vec::new();
         }
-        let mut due: Vec<(u64, String)> = self
+        let mut due: Vec<(std::cmp::Reverse<Priority>, u64, String)> = self
             .vms
             .iter()
             .filter(|(_, v)| {
@@ -324,7 +348,7 @@ impl Step {
                     Some(Report::Lost { .. } | Report::Refused) => false,
                 }
             })
-            .map(|(name, v)| (v.order, name.clone()))
+            .map(|(name, v)| (std::cmp::Reverse(v.priority), v.order, name.clone()))
             .collect();
         if due.is_empty() {
             return Vec::new();
@@ -333,7 +357,7 @@ impl Step {
         let mut used = self.used();
         let mut out = Vec::new();
         let mut moved = 0;
-        for (_, name) in due {
+        for (_, _, name) in due {
             if moved >= MOST_MOVES {
                 break;
             }

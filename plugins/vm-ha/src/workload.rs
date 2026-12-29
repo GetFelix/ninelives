@@ -36,7 +36,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::step::{Input, Machine, Need, Output, Report, Step};
+use crate::step::{Input, Machine, Need, Output, Priority, Report, Step};
 
 /// vm-placement's output, which says where each VM runs.
 pub const PLACEMENT: &str = "wl.vm-placement.out";
@@ -50,14 +50,14 @@ pub const OBSERVED: &str = "obs.vm-qemu";
 pub const PLUGIN: &str = "vm-qemu";
 
 /// How often a machine's driver says what its machine is.
-pub const REPORT_S: i64 = 120;
+pub const REPORT_S: i64 = 10;
 /// How long a machine goes unheard, by the plugin's time, before it counts
 /// as without its lease.
 pub const LAPSE_S: i64 = 3 * REPORT_S;
 
 /// The most the plugin's time moves on for one report: a little more than
 /// the time between two reports of one machine.
-pub const MOST_S: i64 = REPORT_S + 30;
+pub const MOST_S: i64 = REPORT_S + 5;
 
 /// The plugin's own time, in seconds, as volume-copies keeps it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -178,6 +178,8 @@ struct PlacedWire {
     grace_s: Option<i64>,
     #[serde(default)]
     spread: Option<String>,
+    #[serde(default)]
+    priority: Priority,
 }
 
 #[derive(Deserialize)]
@@ -185,6 +187,13 @@ struct VolumeWire {
     format: u32,
     #[serde(default)]
     hosts: BTreeSet<String>,
+}
+
+#[derive(Deserialize)]
+struct OpenRefusedWire {
+    format: u32,
+    machine: String,
+    start: u64,
 }
 
 #[derive(Deserialize)]
@@ -237,7 +246,7 @@ impl Workload {
         let key = std::str::from_utf8(read.key).map_err(|_| NotTaken::Unreadable("its key"))?;
         let inputs = match read.stream {
             PLACEMENT => self.placed(key, read.payload)?,
-            COPIES => copies(key, read.payload)?,
+            COPIES => self.copies(key, read.payload)?,
             NETWORK => port(key, read.payload)?,
             OBSERVED => self.observed(settings, read)?,
             stream => return Err(NotTaken::Input(stream.to_owned())),
@@ -360,7 +369,52 @@ impl Workload {
             disks: p.disks,
             grace_s: p.grace_s,
             group: p.spread,
+            priority: p.priority,
         }])
+    }
+
+    /// A volume of two copies, or a refused open for one: opened elsewhere,
+    /// it fences the old holder; a refused open (`NotCurrent`) means the old
+    /// holder dropped it first, so any VM using it at that start is reported
+    /// `refused`.
+    fn copies(&self, key: &str, payload: &[u8]) -> Result<Vec<Input>, NotTaken> {
+        if let Some(volume) = key.strip_prefix("volume/") {
+            if payload.is_empty() {
+                return Ok(vec![Input::VolumeDeleted {
+                    id: volume.to_owned(),
+                }]);
+            }
+            let hosts = serde_json::from_slice(payload)
+                .ok()
+                .filter(|v: &VolumeWire| v.format == 1)
+                .ok_or(NotTaken::Unreadable("it isn't a volume's record"))?
+                .hosts;
+            return Ok(vec![Input::Volume {
+                id: volume.to_owned(),
+                hosts,
+                fenced: true,
+            }]);
+        }
+        if let Some(volume) = key.strip_prefix("open-refused/") {
+            if payload.is_empty() {
+                return Ok(Vec::new());
+            }
+            let r: OpenRefusedWire = serde_json::from_slice(payload)
+                .ok()
+                .filter(|r: &OpenRefusedWire| r.format == 1)
+                .ok_or(NotTaken::Unreadable("it isn't a refused open"))?;
+            let inputs = self
+                .disks
+                .iter()
+                .filter(|(vm, disks)| {
+                    disks.iter().any(|d| d == volume)
+                        && self.step.vm_at(vm) == Some((r.machine.as_str(), r.start))
+                })
+                .map(|(vm, _)| Input::OpenRefused { vm: vm.clone() })
+                .collect();
+            return Ok(inputs);
+        }
+        Ok(Vec::new())
     }
 
     fn observed(&mut self, settings: &Settings, read: Read) -> Result<Vec<Input>, NotTaken> {
@@ -403,28 +457,6 @@ impl Workload {
 }
 
 const ANOTHER: &str = "it isn't from that machine's driver";
-
-/// A volume of two copies: opened elsewhere, it fences the old holder.
-fn copies(key: &str, payload: &[u8]) -> Result<Vec<Input>, NotTaken> {
-    let Some(volume) = key.strip_prefix("volume/") else {
-        return Ok(Vec::new());
-    };
-    if payload.is_empty() {
-        return Ok(vec![Input::VolumeDeleted {
-            id: volume.to_owned(),
-        }]);
-    }
-    let hosts = serde_json::from_slice(payload)
-        .ok()
-        .filter(|v: &VolumeWire| v.format == 1)
-        .ok_or(NotTaken::Unreadable("it isn't a volume's record"))?
-        .hosts;
-    Ok(vec![Input::Volume {
-        id: volume.to_owned(),
-        hosts,
-        fenced: true,
-    }])
-}
 
 fn port(key: &str, payload: &[u8]) -> Result<Vec<Input>, NotTaken> {
     let Some(vm) = key.strip_prefix("port/") else {

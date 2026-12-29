@@ -49,7 +49,7 @@ const MAX_VOLUME_NAME: usize = 64;
 const MAX_FILE: u64 = 64 << 10;
 
 /// The fields of a description, and of one of its disks.
-const FIELDS: [&str; 8] = [
+const FIELDS: [&str; 10] = [
     "vcpus",
     "memory_mib",
     "disks",
@@ -58,6 +58,8 @@ const FIELDS: [&str; 8] = [
     "on",
     "machine",
     "spread",
+    "priority",
+    "grace_s",
 ];
 /// Longest `spread`, as `vm-placement` takes it.
 const MAX_SPREAD: usize = 32;
@@ -97,6 +99,8 @@ struct Flags {
     force: bool,
     machine: Option<String>,
     spread: Option<String>,
+    priority: Option<String>,
+    grace: Option<String>,
     disks: Vec<String>,
     networks: Vec<String>,
     labels: Vec<String>,
@@ -119,6 +123,8 @@ impl Flags {
             ("--force", self.force),
             ("--machine", self.machine.is_some()),
             ("--spread", self.spread.is_some()),
+            ("--priority", self.priority.is_some()),
+            ("--grace", self.grace.is_some()),
             ("--disk", !self.disks.is_empty()),
             ("--network", !self.networks.is_empty()),
             ("--label", !self.labels.is_empty()),
@@ -169,6 +175,8 @@ pub(crate) fn parse(
             "--force" => flags.force = true,
             "--machine" => once(&mut flags.machine, value()?)?,
             "--spread" => once(&mut flags.spread, value()?)?,
+            "--priority" => once(&mut flags.priority, value()?)?,
+            "--grace" => once(&mut flags.grace, value()?)?,
             "--disk" => flags.disks.push(value()?),
             "--network" => flags.networks.push(value()?),
             "--label" => flags.labels.push(value()?),
@@ -210,8 +218,19 @@ pub(crate) fn parse(
             "--ssh-key",
             "--machine",
             "--spread",
+            "--priority",
+            "--grace",
         ],
-        "reconfigure" => &["-f", "--vcpus", "--memory", "--if", "--machine", "--spread"],
+        "reconfigure" => &[
+            "-f",
+            "--vcpus",
+            "--memory",
+            "--if",
+            "--machine",
+            "--spread",
+            "--priority",
+            "--grace",
+        ],
         "delete" => &["--volumes"],
         "stop" | "restart" => &["--force", "--within"],
         "start" | "describe" => &[],
@@ -332,11 +351,12 @@ fn reconfigure(name: String, flags: &Flags) -> Result<Ask, String> {
         })
         .transpose()?;
     let place = flags.machine.is_some() || flags.spread.is_some();
+    let ha = flags.priority.is_some() || flags.grace.is_some();
     if let Some(path) = &flags.file {
-        if flags.vcpus.is_some() || flags.memory.is_some() || place {
+        if flags.vcpus.is_some() || flags.memory.is_some() || place || ha {
             return Err(
                 "give the description whole with -f, or what changes with --vcpus, --memory, \
-                 --machine or --spread, not both"
+                 --machine, --spread, --priority or --grace, not both"
                     .to_owned(),
             );
         }
@@ -350,6 +370,22 @@ fn reconfigure(name: String, flags: &Flags) -> Result<Ask, String> {
     }
     if seen.is_some() {
         return Err("--if goes with -f".to_owned());
+    }
+    if ha {
+        if flags.vcpus.is_some() || flags.memory.is_some() || place {
+            return Err(
+                "change its size, placement, or HA settings one at a time: --vcpus/--memory, \
+                 --machine/--spread, or --priority/--grace"
+                    .to_owned(),
+            );
+        }
+        return Ok(Ask::Vm {
+            vm: name,
+            change: Change::Ha {
+                priority: flags.priority.as_deref().map(priority).transpose()?,
+                grace_s: flags.grace.as_deref().map(grace).transpose()?,
+            },
+        });
     }
     if place {
         if flags.vcpus.is_some() || flags.memory.is_some() {
@@ -382,8 +418,8 @@ fn reconfigure(name: String, flags: &Flags) -> Result<Ask, String> {
         .and_then(|m| u32::try_from(m).ok());
     if vcpus.is_none() && memory_mib.is_none() {
         return Err(
-            "say what changes: --vcpus, --memory, --machine, --spread, or the description \
-             whole with -f, as fx vm describe prints it"
+            "say what changes: --vcpus, --memory, --machine, --spread, --priority, --grace, or \
+             the description whole with -f, as fx vm describe prints it"
                 .to_owned(),
         );
     }
@@ -502,6 +538,12 @@ fn from_flags(name: &str, flags: &Flags) -> Result<Value, String> {
     }
     if let Some(s) = &flags.spread {
         body.insert("spread".to_owned(), spread(s)?.into());
+    }
+    if let Some(p) = &flags.priority {
+        body.insert("priority".to_owned(), priority(p)?.into());
+    }
+    if let Some(g) = &flags.grace {
+        body.insert("grace_s".to_owned(), grace(g)?.into());
     }
     match &flags.user {
         Some(user) => {
@@ -734,6 +776,32 @@ fn spread_ok(name: &str) -> bool {
     name.len() <= MAX_SPREAD && valid_id(name)
 }
 
+/// `--priority`: failover restart priority (`critical`, `high`, `normal`, `low`).
+fn priority(value: &str) -> Result<String, String> {
+    match value {
+        "critical" | "high" | "normal" | "low" => Ok(value.to_owned()),
+        _ => Err(format!(
+            "--priority {} is not critical, high, normal or low",
+            escape(value.as_bytes())
+        )),
+    }
+}
+
+/// `--grace`: failover grace period in seconds, 0 to 86400.
+fn grace(value: &str) -> Result<u32, String> {
+    value
+        .parse::<u32>()
+        .ok()
+        .filter(|s| *s <= nl_vm_placement::body::MAX_GRACE_S)
+        .ok_or_else(|| {
+            format!(
+                "--grace {} is not a whole number of seconds from 0 to {}",
+                escape(value.as_bytes()),
+                nl_vm_placement::body::MAX_GRACE_S
+            )
+        })
+}
+
 fn vm_name(name: &str) -> Result<String, String> {
     match valid_id(name) {
         true => Ok(name.to_owned()),
@@ -925,6 +993,29 @@ pub(crate) fn check(body: &Value) -> Result<(), String> {
         return Err(format!(
             "spread is not 1 to {MAX_SPREAD} of a-z, 0-9 and '-'"
         ));
+    }
+    if let Some(p) = fields.get("priority").filter(|p| !p.is_null())
+        && !p
+            .as_str()
+            .is_some_and(|s| matches!(s, "critical" | "high" | "normal" | "low"))
+    {
+        return Err("priority is critical, high, normal or low".to_owned());
+    }
+    if let Some(g) = fields.get("grace_s").filter(|g| !g.is_null()) {
+        let ok = g
+            .as_u64()
+            .is_some_and(|n| n <= u64::from(nl_vm_placement::body::MAX_GRACE_S));
+        if !ok {
+            return Err(format!(
+                "grace_s is a whole number of seconds from 0 to {}",
+                nl_vm_placement::body::MAX_GRACE_S
+            ));
+        }
+        if fields.get("machine").is_some_and(|m| !m.is_null()) {
+            return Err(
+                "a VM pinned to a machine does not fail over; drop grace_s or machine".to_owned(),
+            );
+        }
     }
     if let Some(c) = cloud_init {
         if !c.get("user").is_some_and(Value::is_string) {

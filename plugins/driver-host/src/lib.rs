@@ -120,11 +120,11 @@ pub const RECLAIM: Duration = Duration::from_secs(5);
 pub const WATCH_RETRY: Duration = Duration::from_secs(1);
 /// How often the host loop looks for VMs that run here with no task, once it
 /// has read its list.
-pub const LOOK: Duration = Duration::from_secs(60);
+pub const LOOK: Duration = Duration::from_secs(30);
 /// How often the host loop says what the machine has, and settles the steps of
 /// resources that are no longer here. The controller places nothing on a
-/// machine that has missed two (`nl_vm_placement::pick::QUIET_MS`).
-pub const CHECK: Duration = Duration::from_secs(120);
+/// machine that has missed three (`nl_vm_placement::pick::QUIET_MS`).
+pub const CHECK: Duration = Duration::from_secs(10);
 /// How often the action log is checkpointed, so a restart reads only from
 /// the oldest open intent.
 pub const CHECKPOINT: Duration = Duration::from_secs(600);

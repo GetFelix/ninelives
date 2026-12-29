@@ -288,3 +288,26 @@ fn asked_over_the_socket() {
     );
     assert_eq!(ask("nonsense\n"), "");
 }
+
+#[test]
+fn a_fenced_disk_stops_offering_without_flushing() {
+    let b = Bench::new("fenced", IDLE);
+    let opened = b.open(7);
+    let mut c = Client::connect(&opened);
+    assert_eq!(c.write(0, b"old-host"), 0);
+
+    // Another machine takes over at epoch 8 on the storage box.
+    b.shelf.epochs.lock().unwrap().insert(FILE.to_owned(), 8);
+
+    // Stale host's write gets ESHUTDOWN because the box fenced epoch 7.
+    assert_eq!(c.write(0, b"stale!!"), nbd::ESHUTDOWN);
+    drop(c);
+
+    // The offer exits on its own without flushing stale writes.
+    while b.disks.open_here("v1f").0 {
+        std::thread::sleep(LOOK);
+    }
+    assert_eq!(*b.shelf.flushes.lock().unwrap(), 0);
+    // Re-opening at stale epoch 7 fails immediately.
+    assert_eq!(b.open(7), refused(Reason::Failed));
+}

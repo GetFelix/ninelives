@@ -221,3 +221,35 @@ async fn what_is_left_alone() {
     }
     assert!(b.shelf.files().is_empty());
 }
+
+#[tokio::test]
+async fn a_displaced_host_drops_its_open_disk_immediately() {
+    use crate::disks::{Reply, Request};
+    let mut b = Bench::new();
+    b.round().await;
+    b.round().await;
+    let open = Request::Open {
+        volume: "v1f".to_owned(),
+        start: 7,
+        uid: 0,
+    };
+    assert!(matches!(b.plugin.disks.answer(&open), Reply::Opened { .. }));
+    assert!(b.plugin.disks.open_here("v1f").0);
+
+    // vm-placement reassigns the volume to host "b" during HA failover.
+    b.change(|e| {
+        e["host"] = json!("b");
+        e["start"] = json!(8);
+    });
+    b.round().await;
+
+    // The offer thread on "a" terminates without flushing stale writes.
+    for _ in 0..50 {
+        if !b.plugin.disks.open_here("v1f").0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!b.plugin.disks.open_here("v1f").0);
+    assert_eq!(*b.shelf.flushes.lock().unwrap(), 0);
+}

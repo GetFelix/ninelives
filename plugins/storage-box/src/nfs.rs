@@ -3,6 +3,7 @@
 //! service, then spoken to on one connection. Nothing is mounted here.
 
 use std::net::{IpAddr, SocketAddr};
+use std::time::{Duration, Instant};
 
 use crate::rpc::{Rpc, User};
 use crate::wire::{In, Out, garbled};
@@ -305,6 +306,115 @@ impl Share {
         let answer = self.rpc.call(RENAME, &args.0)?;
         done(&mut In(&answer))
     }
+}
+
+/// Sidecar file name that stores the highest fencing epoch for volume `name`.
+pub fn epoch_file(name: &str) -> String {
+    format!("{name}.epoch")
+}
+
+/// How often an open fenced NFS volume re-checks its sidecar epoch during
+/// writes (it is always re-checked on every flush and every reconnect).
+const FENCE_CHECK_EVERY: Duration = Duration::from_secs(2);
+const MAX_EPOCH_BYTES: u64 = 64;
+
+#[derive(Debug)]
+struct NfsFence {
+    epoch_name: String,
+    epoch: u64,
+    checked: Instant,
+}
+
+impl Share {
+    /// Reads the current fencing epoch from `epoch_name`, if present.
+    pub fn read_epoch(&mut self, epoch_name: &str) -> Result<Option<u64>, Fail> {
+        let Some((file, len)) = self.find(epoch_name)? else {
+            return Ok(None);
+        };
+        if len == 0 || len > MAX_EPOCH_BYTES {
+            return Err(garbled("an epoch file"));
+        }
+        let wanted = u32::try_from(len).unwrap_or(u32::MAX);
+        let args = of(&file).u64(0).u32(wanted);
+        let answer = self.rpc.call(READ, &args.0)?;
+        let mut buf = vec![0u8; usize::try_from(len).unwrap_or(0)];
+        let n = has_read(&answer, &mut buf)?;
+        let text = std::str::from_utf8(buf.get(..n).unwrap_or_default())
+            .map_err(|_| garbled("an epoch file"))?;
+        let epoch = text
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| garbled("an epoch file"))?;
+        Ok(Some(epoch))
+    }
+
+    /// Creates a small durable file `name` with `data` using `FILE_SYNC`.
+    fn write_small(&mut self, name: &str, data: &[u8]) -> Result<(), Fail> {
+        let _ = self.remove(name);
+        let args = self.named(name).u32(GUARDED);
+        let args = args.bytes(&set(Some(0o600), None).0);
+        let answer = self.rpc.call(CREATE, &args.0)?;
+        done(&mut In(&answer))?;
+        let (file, _) = self
+            .find(name)?
+            .ok_or_else(|| Fail::Away("the epoch file it made isn't there".to_owned()))?;
+        let length = u32::try_from(data.len()).unwrap_or(u32::MAX);
+        let args = of(&file).u64(0).u32(length).u32(FILE_SYNC).opaque(data);
+        let answer = self.rpc.call(WRITE, &args.0)?;
+        let (written, _, _) = has_written(&answer, data.len())?;
+        if written != data.len() {
+            return Err(Fail::Away("a short write to an epoch file".to_owned()));
+        }
+        Ok(())
+    }
+
+    /// Acquires monotonic fencing epoch `epoch` for volume `name` via atomic
+    /// sidecar rename of `<name>.epoch`. Refuses with [`Fail::Fenced`] if a
+    /// strictly higher epoch already holds the volume.
+    pub fn fence_epoch(&mut self, name: &str, epoch: u64) -> Result<(), Fail> {
+        if epoch == 0 {
+            return Err(Fail::Refused("fencing epoch must be non-zero".to_owned()));
+        }
+        let epoch_name = epoch_file(name);
+        if let Some(current) = self.read_epoch(&epoch_name)? {
+            if current > epoch {
+                return Err(Fail::Fenced(format!(
+                    "epoch {current} already holds {name} (ours is {epoch})"
+                )));
+            }
+            if current == epoch {
+                return Ok(());
+            }
+        }
+        let tmp = format!("{epoch_name}.tmp.{epoch}");
+        let payload = format!("{epoch}\n");
+        self.write_small(&tmp, payload.as_bytes())?;
+        if let Err(e) = self.rename(&tmp, &epoch_name) {
+            let _ = self.remove(&tmp);
+            return Err(e);
+        }
+        // Re-read after rename to catch a concurrent race with a higher epoch.
+        if let Some(current) = self.read_epoch(&epoch_name)?
+            && current > epoch
+        {
+            return Err(Fail::Fenced(format!(
+                "epoch {current} took {name} ahead of {epoch}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// The file `name` as a volume of `length` bytes, fenced at `epoch`.
+    pub fn open_fenced(mut self, name: &str, length: u64, epoch: u64) -> Result<File, Fail> {
+        self.fence_epoch(name, epoch)?;
+        let mut file = self.volume(name, length)?;
+        file.fence = Some(NfsFence {
+            epoch_name: epoch_file(name),
+            epoch,
+            checked: Instant::now(),
+        });
+        Ok(file)
+    }
 
     /// The file `name` as a volume of `length` bytes.
     pub fn volume(mut self, name: &str, length: u64) -> Result<File, Fail> {
@@ -320,6 +430,7 @@ impl Share {
             run: None,
             // What a run of the service before this one wrote.
             unflushed: true,
+            fence: None,
         })
     }
 
@@ -352,12 +463,35 @@ pub struct File {
     /// flushed. Another one means that it restarted, and may have lost those.
     run: Option<u64>,
     unflushed: bool,
+    fence: Option<NfsFence>,
 }
 
 impl File {
     /// The share, for the file's own name and length.
     pub fn share(&mut self) -> &mut Share {
         &mut self.share
+    }
+
+    /// Verifies that no higher epoch has taken over this volume.
+    fn check_fence(&mut self, force: bool) -> Result<(), Fail> {
+        let Some((epoch_name, epoch)) = self.fence.as_ref().and_then(|f| {
+            (force || f.checked.elapsed() >= FENCE_CHECK_EVERY)
+                .then(|| (f.epoch_name.clone(), f.epoch))
+        }) else {
+            return Ok(());
+        };
+        let current = self.share.read_epoch(&epoch_name)?;
+        if let Some(f) = self.fence.as_mut() {
+            f.checked = Instant::now();
+        }
+        if let Some(current) = current
+            && current > epoch
+        {
+            return Err(Fail::Fenced(format!(
+                "epoch {current} took over from {epoch}"
+            )));
+        }
+        Ok(())
     }
 
     /// Holds a run the box names against the one before.
@@ -457,6 +591,7 @@ impl Remote for File {
     }
 
     fn write(&mut self, offset: u64, data: &[u8]) -> Result<(), Fail> {
+        self.check_fence(false)?;
         let most = usize::try_from(self.share.write_most).unwrap_or(usize::MAX);
         let mut left: Vec<(u64, &[u8])> = Vec::new();
         let mut at = offset;
@@ -490,6 +625,7 @@ impl Remote for File {
     }
 
     fn flush(&mut self) -> Result<(), Fail> {
+        self.check_fence(true)?;
         if !self.unflushed {
             return Ok(());
         }

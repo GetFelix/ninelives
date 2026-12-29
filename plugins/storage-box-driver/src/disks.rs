@@ -227,6 +227,7 @@ impl<B: Boxes> Disks<B> {
             boxes: self.boxes.clone(),
             at: wanted.at,
             length: wanted.length,
+            epoch: start,
         };
         let held = Held::open(to, wanted.length).map_err(|e| {
             tracing::warn!(volume, error = %e, "opening the volume on its box");
@@ -271,7 +272,7 @@ impl<B: Boxes> Disks<B> {
         over: &Over,
     ) {
         let mut since = Instant::now();
-        while !over.is() {
+        while !over.is() && !disk.watch().fenced() {
             let mut conn = match socket::taken_from(door, uid) {
                 Ok(Some(c)) => c,
                 Ok(None) => continue,
@@ -296,10 +297,16 @@ impl<B: Boxes> Disks<B> {
             };
             tracing::debug!(volume, ?ended, "a connection to the disk ended");
             over.connected(None);
+            if disk.watch().fenced() {
+                tracing::warn!(volume, "the volume was fenced by another machine; dropping");
+                return;
+            }
             since = Instant::now();
         }
-        // It waits for a box that is away, unless the disk is dropped.
-        if let Err(e) = disk.flush() {
+        // It waits for a box that is away, unless the disk is dropped or fenced.
+        if !disk.watch().fenced()
+            && let Err(e) = disk.flush()
+        {
             tracing::warn!(volume, error = e, "the disk's last flush");
         }
     }

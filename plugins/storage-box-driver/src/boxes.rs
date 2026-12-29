@@ -51,8 +51,8 @@ pub trait Boxes: Send + Sync + 'static {
     fn lengthen(&self, at: &Where, length: u64) -> Result<u64, Fail>;
     /// Deletes it, if we do that on such a box.
     fn delete(&self, at: &Where) -> Result<(), Fail>;
-    /// Opens it to be read and written.
-    fn open(&self, at: &Where, length: u64) -> Result<Self::Remote, Fail>;
+    /// Opens it to be read and written, fenced at monotonic `epoch` (`0` = unfenced).
+    fn open(&self, at: &Where, length: u64, epoch: u64) -> Result<Self::Remote, Fail>;
 }
 
 /// The boxes on the network.
@@ -187,7 +187,10 @@ impl<P: Passwords> Boxes for Network<P> {
     fn delete(&self, at: &Where) -> Result<(), Fail> {
         match at {
             Where::Nfs { file, .. } => match self.reach(at, false)? {
-                Place::File(mut share, _) => share.remove(file),
+                Place::File(mut share, _) => {
+                    let _ = share.remove(&nl_storage_box::nfs::epoch_file(file));
+                    share.remove(file)
+                }
                 Place::Disk(_) => Ok(()),
             },
             // The disk is its owner's, who made it on the box.
@@ -195,11 +198,21 @@ impl<P: Passwords> Boxes for Network<P> {
         }
     }
 
-    fn open(&self, at: &Where, length: u64) -> Result<Either, Fail> {
+    fn open(&self, at: &Where, length: u64, epoch: u64) -> Result<Either, Fail> {
         match self.reach(at, true)? {
-            Place::File(share, file) => Ok(Either::Nfs(Box::new(share.volume(file, length)?))),
-            Place::Disk(disk) => {
+            Place::File(share, file) => {
+                let opened = if epoch > 0 {
+                    share.open_fenced(file, length, epoch)?
+                } else {
+                    share.volume(file, length)?
+                };
+                Ok(Either::Nfs(Box::new(opened)))
+            }
+            Place::Disk(mut disk) => {
                 long_enough(disk.length(), length)?;
+                if epoch > 0 {
+                    disk.fence(epoch)?;
+                }
                 Ok(Either::Iscsi(disk))
             }
         }
@@ -211,12 +224,13 @@ pub struct To<B> {
     pub boxes: std::sync::Arc<B>,
     pub at: Where,
     pub length: u64,
+    pub epoch: u64,
 }
 
 impl<B: Boxes> Connect for To<B> {
     type Remote = B::Remote;
     fn connect(&mut self) -> Result<B::Remote, Fail> {
-        self.boxes.open(&self.at, self.length)
+        self.boxes.open(&self.at, self.length, self.epoch)
     }
 }
 
@@ -232,12 +246,14 @@ pub(crate) mod tests {
     #[derive(Default)]
     pub(crate) struct Shelf {
         pub(crate) files: Mutex<BTreeMap<String, Vec<u8>>>,
+        /// Highest fencing epoch recorded per volume.
+        pub(crate) epochs: Mutex<BTreeMap<String, u64>>,
         /// Every call fails with this.
         pub(crate) says: Mutex<Option<Fail>>,
         pub(crate) flushes: Mutex<u32>,
     }
 
-    pub(crate) struct OnShelf(std::sync::Arc<Shelf>, String);
+    pub(crate) struct OnShelf(std::sync::Arc<Shelf>, String, u64);
 
     impl Shelf {
         pub(crate) fn files(&self) -> MutexGuard<'_, BTreeMap<String, Vec<u8>>> {
@@ -245,6 +261,18 @@ pub(crate) mod tests {
         }
         fn up(&self) -> Result<(), Fail> {
             self.says.lock().unwrap().clone().map_or(Ok(()), Err)
+        }
+        fn check_epoch(&self, name: &str, epoch: u64) -> Result<(), Fail> {
+            if epoch == 0 {
+                return Ok(());
+            }
+            let current = self.epochs.lock().unwrap().get(name).copied().unwrap_or(0);
+            if current > epoch {
+                return Err(Fail::Fenced(format!(
+                    "epoch {current} already holds {name} (ours is {epoch})"
+                )));
+            }
+            Ok(())
         }
     }
 
@@ -265,6 +293,7 @@ pub(crate) mod tests {
         }
         fn write(&mut self, offset: u64, data: &[u8]) -> Result<(), Fail> {
             self.0.up()?;
+            self.0.check_epoch(&self.1, self.2)?;
             let at = usize::try_from(offset).unwrap();
             let mut files = self.0.files();
             files.get_mut(&self.1).unwrap()[at..at + data.len()].copy_from_slice(data);
@@ -272,6 +301,7 @@ pub(crate) mod tests {
         }
         fn flush(&mut self) -> Result<(), Fail> {
             self.0.up()?;
+            self.0.check_epoch(&self.1, self.2)?;
             *self.0.flushes.lock().unwrap() += 1;
             Ok(())
         }
@@ -295,12 +325,25 @@ pub(crate) mod tests {
         }
         fn delete(&self, at: &Where) -> Result<(), Fail> {
             self.up()?;
-            self.files().remove(&name(at));
+            let n = name(at);
+            self.files().remove(&n);
+            self.epochs.lock().unwrap().remove(&n);
             Ok(())
         }
-        fn open(&self, at: &Where, _: u64) -> Result<OnShelf, Fail> {
+        fn open(&self, at: &Where, _: u64, epoch: u64) -> Result<OnShelf, Fail> {
             self.up()?;
-            Ok(OnShelf(self.clone(), name(at)))
+            let n = name(at);
+            if epoch > 0 {
+                let mut epochs = self.epochs.lock().unwrap();
+                let current = epochs.get(&n).copied().unwrap_or(0);
+                if current > epoch {
+                    return Err(Fail::Fenced(format!(
+                        "epoch {current} already holds {n} (ours is {epoch})"
+                    )));
+                }
+                epochs.insert(n.clone(), epoch);
+            }
+            Ok(OnShelf(self.clone(), n, epoch))
         }
     }
 

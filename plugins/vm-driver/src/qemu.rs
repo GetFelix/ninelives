@@ -139,6 +139,49 @@ pub trait Taps: Send + Sync {
     fn close(&self, vm: &VmId, epoch: u64) -> impl Future<Output = Result<()>> + Send;
 }
 
+/// Per-VM cgroup `io.max` ceiling on a backing block device (T91).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IoLimit {
+    pub major: u32,
+    pub minor: u32,
+    /// Read bandwidth limit in bytes per second (`0` means `max`).
+    pub rbps: u64,
+    /// Write bandwidth limit in bytes per second (`0` means `max`).
+    pub wbps: u64,
+    /// Read IOPS limit (`0` means `max`).
+    pub riops: u64,
+    /// Write IOPS limit (`0` means `max`).
+    pub wiops: u64,
+}
+
+/// Default per-VM disk bandwidth cap (256 MiB/s) when `--io-device` is given without `--io-max-bps`.
+pub const DEFAULT_IO_MAX_BPS: u64 = 256 << 20;
+/// Default per-VM disk IOPS cap (4000 IOPS) when `--io-device` is given without `--io-max-iops`.
+pub const DEFAULT_IO_MAX_IOPS: u64 = 4_000;
+
+impl IoLimit {
+    /// Formats a cgroup v2 `io.max` line: `<major>:<minor> rbps=... wbps=... riops=... wiops=...`.
+    #[must_use]
+    pub fn to_line(self) -> String {
+        let cap = |n: u64| {
+            if n == 0 {
+                "max".to_owned()
+            } else {
+                n.to_string()
+            }
+        };
+        format!(
+            "{}:{} rbps={} wbps={} riops={} wiops={}",
+            self.major,
+            self.minor,
+            cap(self.rbps),
+            cap(self.wbps),
+            cap(self.riops),
+            cap(self.wiops),
+        )
+    }
+}
+
 /// What one VM's QEMU may use, set on its slot's group before each start
 /// (0017: the slot's limit files are the service's). The pool's ceiling
 /// still holds every slot together.
@@ -150,6 +193,8 @@ pub struct Limits {
     pub cpu_quota_us: u64,
     /// `pids.max`: QEMU's threads.
     pub pids: u32,
+    /// Optional `io.max` ceiling on the volumes block device (T91).
+    pub io: Option<IoLimit>,
 }
 
 /// `cpu.max`'s period.
@@ -180,7 +225,15 @@ impl Limits {
                 .saturating_mul(1 << 20),
             cpu_quota_us: vcpus.saturating_add(1).saturating_mul(CPU_PERIOD_US),
             pids: QEMU_THREADS.saturating_add(u32::from(spec.vcpus)),
+            io: None,
         }
+    }
+
+    /// Attaches an optional per-VM cgroup `io.max` ceiling.
+    #[must_use]
+    pub fn with_io(mut self, io: Option<IoLimit>) -> Self {
+        self.io = io;
+        self
     }
 
     /// Writes them into `slot`'s group under `children`.
@@ -194,6 +247,11 @@ impl Limits {
             std::fs::write(group.join(file), text).map_err(|e| {
                 std::io::Error::new(e.kind(), format!("{}: {e}", group.join(file).display()))
             })?;
+        }
+        if let Some(io) = self.io {
+            let path = group.join("io.max");
+            std::fs::write(&path, io.to_line())
+                .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
         }
         Ok(())
     }
@@ -347,6 +405,8 @@ pub struct QemuHost<L, V, T> {
     pub taps: T,
     /// The driver's run directory: one directory per VM in it.
     pub run: PathBuf,
+    /// Optional per-VM cgroup `io.max` ceiling on the backing block device (T91).
+    pub io_limit: Option<IoLimit>,
     vms: Mutex<BTreeMap<String, Vm>>,
     /// Crashes in a row, per VM, across its starts.
     crashes: Mutex<BTreeMap<String, u32>>,
@@ -642,6 +702,7 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
             volumes,
             taps,
             run,
+            io_limit: None,
             vms: Mutex::new(BTreeMap::new()),
             crashes: Mutex::new(BTreeMap::new()),
             fenced: Mutex::new(BTreeMap::new()),
@@ -656,6 +717,13 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
             adopted: std::sync::atomic::AtomicBool::new(false),
             closing: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// Sets an optional per-VM cgroup `io.max` ceiling applied to every slot started by this host.
+    #[must_use]
+    pub fn with_io_limit(mut self, io_limit: Option<IoLimit>) -> Self {
+        self.io_limit = io_limit;
+        self
     }
 
     /// The machine is shutting down: the init's `SIGTERM` to the driver
@@ -1483,7 +1551,7 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
                 Ok(())
             })
         };
-        let limits = Limits::of(spec);
+        let limits = Limits::of(spec).with_io(self.io_limit);
         let (slot, exited) = match self.launcher.start(args, fds, limits, note, pick).await {
             Ok(started) => started,
             // Whether it started is not known: the record stays for the

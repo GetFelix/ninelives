@@ -1,7 +1,7 @@
 +++
 title = "Try it on your computer"
 description = "Start a small NineLives cluster in VMs, watch a program check a shop's orders for fraud, and turn off the machine it runs on."
-template = "page.html"
+template = "quick_start.html"
 
 [extra]
 kicker = "Quick start"

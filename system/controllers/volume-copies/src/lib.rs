@@ -64,6 +64,10 @@ impl Program for VolumeCopies {
             }
         }
     }
+
+    fn restored(workload: &mut Workload) {
+        workload.warm();
+    }
 }
 
 fn written(Written { to, key, value }: Written) -> Output {

@@ -154,11 +154,21 @@ impl Controller {
         let mut promised: BTreeMap<String, u64> = BTreeMap::new();
         for record in self.volumes.values() {
             for machine in &record.placed {
-                let total = promised.entry(machine.clone()).or_insert(0);
-                *total = total.saturating_add(record.length);
+                if let Some(total) = promised.get_mut(machine) {
+                    *total = total.saturating_add(record.length);
+                } else {
+                    promised.insert(machine.clone(), record.length);
+                }
             }
         }
         promised
+    }
+
+    /// Populates the cached [`Controller::promised`] map (e.g. after a
+    /// snapshot restore) so the first placement or rebuild step after restore
+    /// does not pay for a full volume scan.
+    pub fn warm(&mut self) {
+        self.counted();
     }
 
     /// [`Controller::promised`], as kept.

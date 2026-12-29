@@ -145,15 +145,18 @@ impl Ledger {
                 no = Some(No::Busy);
             }
         }
-        // Waiting in line is no refusal.
-        let of_day = self.of_day(day, asker);
+        // Waiting in line is no refusal, and records nothing for this day.
         match no {
             Some(No::Busy) => return Err(No::Busy),
             Some(no) => {
+                let of_day = self.of_day(day, asker);
                 of_day.refused = of_day.refused.saturating_add(1);
                 return Err(no);
             }
-            None => of_day.calls = of_day.calls.saturating_add(1),
+            None => {
+                let of_day = self.of_day(day, asker);
+                of_day.calls = of_day.calls.saturating_add(1);
+            }
         }
         let held = Held {
             asker: asker.to_owned(),

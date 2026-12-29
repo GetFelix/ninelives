@@ -217,3 +217,39 @@ fn settings_that_are_too_long_together_are_not_the_names_fault() {
     let places: Vec<&String> = problems.keys().collect();
     assert_eq!(places, [&super::program(&program)]);
 }
+
+#[test]
+fn another_programs_output_is_what_it_reads() {
+    let alert = entry("threshold-alert");
+    let mut form = filled(&alert, &[("above", "4"), ("value", "/mean")]);
+    form.app = "load".to_string();
+    let form = form.reading(&alert, "/proc/load-summary/summary");
+    assert_eq!(form.problems(&alert), BTreeMap::new());
+    assert_eq!(
+        form.command(&alert),
+        "fx library start getfelix/threshold-alert \\\n  --as load \\\n  \
+         --in in=/proc/load-summary/summary \\\n  --set above=4 \\\n  --set value=/mean"
+    );
+    // An address can say anything.
+    for other in ["", "/proc/", "plant.load", "/proc/A B/c"] {
+        let form = filled(&alert, &[]).reading(&alert, other);
+        assert_eq!(form.streams, BTreeMap::new(), "{other}");
+    }
+    // It would feed itself.
+    let form = form.reading(&alert, "/proc/load-alert/alert");
+    assert_eq!(form.problems(&alert).len(), 1);
+}
+
+#[test]
+fn a_second_one_has_the_settings_of_the_first_and_a_name_after_its() {
+    let latest = entry("latest-value");
+    let settings = [("key", "/room"), ("not-its", "x")]
+        .map(|(id, value)| (id.to_string(), value.to_string()))
+        .into();
+    let taken = |id: &str| id == "load-latest";
+    let form = Form::of(&latest, taken).like(&latest, "load-latest", &settings, taken);
+    assert_eq!(form.app, "load-2");
+    let program = latest.programs.first().unwrap();
+    let want = BTreeMap::from([(setting(program, "key"), "/room".to_string())]);
+    assert_eq!(form.settings, want);
+}

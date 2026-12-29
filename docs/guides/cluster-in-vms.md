@@ -107,6 +107,28 @@ this computer's.
    Mission control doesn't show what goes in:
    `tools/cluster.sh fx cat /stream/wl.load-alert.in` does.
 
+To feed one app from another:
+
+1. Under Library, start Only changes. Name it `load`, set What decides to
+   `/value`, A number moved by at least to `2` and Copies to `1`. It drops every
+   reading that is close to the last one it let through. In a terminal,
+   `tools/cluster.sh readings load-changes` sends it this computer's load.
+2. Open Connections. It draws `load-changes` and the stream it reads. Press the
+   + on it, pick Threshold alert and press Set up. The form has `load-changes`
+   as its source and shows its newest record.
+3. Under Number to read, press `/value`: beside it is what that is in the newest
+   record. Set Alert above to `5` and Copies to `1`, and press Start.
+4. Connections draws both, with a line from one to the other. The + on
+   `threshold-alert` adds a third.
+
+What an app reads is fixed once it has run. To feed one that runs from somewhere
+else, press Connect two apps: a second one starts beside it with the same
+settings, and the old one goes on until you stop it. Threshold alert, Rolling
+summary, Latest value, Filter and route and the order fraud check write outputs
+with names of their own. Reading one of those takes a felixd that reads record level
+21; on an older one the form says so and starts nothing
+([connecting.md](../components/connecting.md)).
+
 ## What `up` does
 
 The first `up` fetches the kit, about 250 MB, and forms the cluster. Each

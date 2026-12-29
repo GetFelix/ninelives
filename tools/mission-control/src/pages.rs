@@ -6,6 +6,7 @@ mod activity;
 mod audit;
 mod capacity;
 mod cluster;
+mod connections;
 mod create;
 mod inputs;
 mod library;
@@ -17,6 +18,7 @@ mod programs;
 mod records;
 mod resource;
 mod run;
+mod source;
 mod start;
 mod stats;
 mod usage;
@@ -27,6 +29,7 @@ pub(crate) use activity::Activity;
 pub(crate) use audit::Audit;
 pub(crate) use capacity::Capacity;
 pub(crate) use cluster::Cluster;
+pub(crate) use connections::Connections;
 pub(crate) use create::Create;
 pub(crate) use library::{Entry, Library};
 pub(crate) use machines::Machines;
@@ -53,6 +56,7 @@ pub(crate) fn waits(route: &Route) -> Option<(&'static str, &'static str)> {
     Some(match route {
         Route::Overview {}
         | Route::Programs {}
+        | Route::Connections { .. }
         | Route::Why { .. }
         | Route::Activity {}
         | Route::Run {}

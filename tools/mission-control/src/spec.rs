@@ -2,11 +2,13 @@
 
 use std::collections::BTreeMap;
 
+use ninelives_reader::cluster::Standing;
 use ninelives_reader::path::StreamRef;
 use ninelives_reader::status::WorkloadSpec;
 
 use crate::data::thousands;
 use crate::follow::clean;
+use crate::links::{Read, Ties};
 
 /// What a person asks of a spec. Its text can be anything.
 pub(crate) fn facts(id: &str, spec: &WorkloadSpec) -> Vec<(&'static str, String)> {
@@ -107,6 +109,27 @@ pub(crate) fn facts(id: &str, spec: &WorkloadSpec) -> Vec<(&'static str, String)
         facts.push(("Record", format!("/sys/specs@{record}")));
     }
     facts
+}
+
+/// What feeds it. The reader checked the streams' names, and a setting's value
+/// is shown only in a field, as it is, since a second program can start with it.
+pub(crate) fn ties(at: &Standing) -> Ties {
+    let output = |stream: &String| at.reads_output.get(stream).map(|name| clean(name));
+    let label = |name: &str| at.spec.labels.get(name).map(|value| clean(value));
+    let entry = label("library.publisher").zip(label("library.entry"));
+    let settings = at.spec.settings.iter();
+    Ties {
+        reads: at
+            .spec
+            .inputs
+            .iter()
+            .map(|stream| Read::of(stream, output(stream).as_deref()))
+            .collect(),
+        entry: entry.map(|(publisher, name)| format!("{publisher}/{name}")),
+        settings: settings
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect(),
+    }
 }
 
 /// Bytes in the largest unit that says them exactly.

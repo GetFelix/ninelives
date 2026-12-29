@@ -7,8 +7,9 @@ It builds on felixd's
 and on [0026](../decisions/0026-a-program-sees-its-names.md), and needs no new
 record.
 
-**Status:** design. A program can read another's output today, by the stream's
-name typed by hand, and only the output named `out`.
+**Status:** built in `fx library start` and Mission control. An output with a name
+other than `out` can be read once every machine runs a felixd that reads record level
+21; until then such a start is refused, and says why.
 
 ## What it does
 
@@ -20,8 +21,8 @@ and shows the lines there are.
 - **Starting a program**, the form lists the programs whose output it can read,
   shows the newest record of the one picked, and offers that record's fields for
   the settings that name a field.
-- **From a program**, *Connect an app* opens the library with that program as the
-  source, so a chain of three is that twice.
+- **From a program**, the + on it asks where its output goes and opens that form with
+  the program as the source, so a chain of three is that twice.
 - **Between two programs that run**, a second one starts beside the reader, with the
   same settings and the new input. An input can't change (below).
 - **The Connections page** draws what feeds what, from the specs.
@@ -139,8 +140,7 @@ The page draws what it finds and doesn't hang on a loop made by other means.
 | Its old records are trimmed | A new reader starts at the oldest that is kept, and the form says from when |
 
 A machine whose felixd reads a level below 21 is never given a program with
-`reads_output`. While one is up the form says which machine, and offers only outputs
-named `out`.
+`reads_output`. While no machine reads it, the form says so and Start is off.
 
 ## Invariants
 
@@ -161,7 +161,9 @@ programs that this person can see, and admission still refuses what they may not
 Naming an output is no wall: whoever may read the stream may read every name on it.
 
 A record shown in the form is another program's data. It is shown as text, cut at
-4 KiB, and its fields go into a setting only when a person picks them.
+4 KiB, and its fields go into a setting only when a person picks them. An address can
+fill in the form (`?from=/proc/<id>/<output>`), and it starts nothing: a person still
+presses Start, beside all that will be asked for.
 
 ## Test plan
 
@@ -171,7 +173,8 @@ A record shown in the form is another program's data. It is shown as text, cut a
 | The spec with an output, its level, and every wrong pick (C2, C3) | `library/tests/start.rs` |
 | Paths with an output | `tools/start`, `tools/fx` |
 | The fold: chains, one source of two, two sources of one, a source that is gone, a loop (C1) | `tools/mission-control/src/links.rs` |
-| Fields of a record: nested, lists, keys with `/` and `~`, not JSON | `tools/mission-control/src/links.rs` |
+| Fields of a record: nested, lists, keys with `/` and `~`, not JSON | `library/src/places.rs` |
+| What a setting finds in the newest record | `tools/mission-control/src/pages/source.rs` |
 | The page and the form, at three widths, with axe | `scripts/mission_control_pages.py` |
 | Three programs, each on the one before, with the middle one's machine lost | felixd's three-node test cluster |
 

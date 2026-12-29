@@ -90,7 +90,7 @@ tokens, at every width from a phone to a wall screen.
 
   | Group | Entries |
   |---|---|
-  | Programs | Programs, Library, Run |
+  | Programs | Programs, Connections, Library, Run |
   | Machines | Machines |
   | Infrastructure | Virtual machines, Volumes, Networks: each resource type an enabled plugin declares, in the group it names. Images join once they have a page |
   | Activity | Activity, Stats |
@@ -313,11 +313,13 @@ crate that checks them ([library.md](library.md)). They are the ones in
 nothing keeps a list in a cluster yet.
 
 **Starting an entry.** Start on an entry's page opens a form
-(`/library/<publisher>/<name>/start`): a name, where its records come from (a
-stream made with it, or one there is), its settings, and how many storage
-machines keep its streams. Left empty, that is as many as the cluster has, up to
-three, and the page says how many that is
-([fx.md, "Copies"](fx.md#copies)). What is wrong with a field is said under it. Beside the form the
+(`/library/<publisher>/<name>/start`): a name, where its records come from
+(another program's output, a stream made with it, or one there is), its settings,
+and how many storage machines keep its streams. Left empty, that is as many as
+the cluster has, up to three, and the page says how many that is
+([fx.md, "Copies"](fx.md#copies)). With another program picked it shows that
+one's newest record, offers its fields for the settings that name a field, and says
+what each finds there ([connecting.md](connecting.md)). What is wrong with a field is said under it. Beside the form the
 page says what the cluster still lacks, such as the entry's module, a machine
 that can run it, or a free name, and looks again when the form changes and
 every ten seconds. Under that is the `fx library start` command that sends the
@@ -341,6 +343,17 @@ failed or was parked shows its reason with the next step beside it. A program
 whose records can't be read just now is "not known", never "failed". The words
 come from `ninelives_reader::copies` and `ninelives_reader::waits`, which `fx cat`
 uses for a program that never started.
+
+**Connections.** What feeds what (`/connections`), drawn from the specs that
+Programs lists: a box for each program with how it stands, one for each stream no
+program writes, and a line for each input, with the output's name when it isn't
+`out`. At most 40 programs are drawn, those connected to another first, and a search
+finds the rest. The program picked shows below: what goes to it, how far it is, the
+newest record there and what its settings use of it, and who reads its own output.
+The + on a program and **Connect two apps** both open the choice of where the output
+goes, a new entry of the library or a second one like a program there is, and lead to
+the form above with that filled in. The page itself asks the cluster for nothing but
+the newest records of the one picked.
 
 **Stopping and starting a program again.** On a cluster, the program picked on Programs has a Stop
 button, unless it is one of the cluster's own or is stopped already; a stopped

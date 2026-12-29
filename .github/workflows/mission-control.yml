@@ -166,10 +166,22 @@ jobs:
           cd "$RUNNER_TEMP"
           curl --retry 5 --retry-all-errors -fsSLo felixd.tgz "$url"
           echo "$sha  felixd.tgz" | sha256sum -c -
-          mkdir -p release wasm felixd-src
+          mkdir -p release wasm felixd-src library
           # The module of the entry the check starts, from the release that ships it.
           curl --retry 5 --retry-all-errors -fsSLo threshold.wasm "https://github.com/GetFelix/felixd/releases/download/v$ships/threshold.wasm"
           echo "$module  threshold.wasm" | sha256sum -c -
+          # The two that go before it in a chain.
+          for entry in remove-duplicates only-changes; do
+            read -r file ships module < <(python3 -I - "$GITHUB_WORKSPACE/library/entries/getfelix/$entry.toml" <<'P'
+          import pathlib, re, sys, tomllib
+          text = pathlib.Path(sys.argv[1]).read_text()
+          file, ships = re.search(r"^# The module is (\w+\.wasm) of felixd ([0-9a-z.-]+),", text).groups()
+          print(file, ships, tomllib.loads(text)["program"][0]["module"].removeprefix("sha256:"))
+          P
+            )
+            curl --retry 5 --retry-all-errors -fsSLo "library/$entry.wasm" "https://github.com/GetFelix/felixd/releases/download/v$ships/$file"
+            echo "$module  library/$entry.wasm" | sha256sum -c -
+          done
           tar -xzf felixd.tgz -C release --strip-components=1
           git init -q felixd-src
           git -C felixd-src fetch -q --depth 1 https://github.com/GetFelix/felixd "$commit"
@@ -206,7 +218,7 @@ jobs:
           echo "app: $app"
           python3 -I scripts/mission_control_live.py --felixd-src "$RUNNER_TEMP/felixd-src" --felixd "$RUNNER_TEMP/release/felixd" \
             --wasm "$RUNNER_TEMP/wasm" --follow tools/fx/target/debug/examples/follow \
-            --fx tools/fx/target/debug/fx --module "$RUNNER_TEMP/threshold.wasm" --app "$app" --out "$RUNNER_TEMP/live"
+            --fx tools/fx/target/debug/fx --module "$RUNNER_TEMP/threshold.wasm" --library "$RUNNER_TEMP/library" --app "$app" --out "$RUNNER_TEMP/live"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:

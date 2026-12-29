@@ -23,6 +23,7 @@ pub(crate) fn path(route: &Route) -> String {
 pub(crate) enum Item {
     Overview,
     Programs,
+    Connections,
     Library,
     Run,
     Machines,
@@ -35,7 +36,10 @@ pub(crate) enum Item {
 /// parts them on screen, where the name would only repeat the first entry.
 pub(crate) const GROUPS: [(&str, &[Item]); 5] = [
     ("Overview", &[Item::Overview]),
-    ("Programs", &[Item::Programs, Item::Library, Item::Run]),
+    (
+        "Programs",
+        &[Item::Programs, Item::Connections, Item::Library, Item::Run],
+    ),
     ("Machines", &[Item::Machines]),
     ("Activity", &[Item::Activity, Item::Stats]),
     ("Access", &[Item::Access]),
@@ -46,6 +50,7 @@ impl Item {
         match self {
             Item::Overview => "Overview",
             Item::Programs => "Programs",
+            Item::Connections => "Connections",
             Item::Library => "Library",
             Item::Run => "Run",
             Item::Machines => "Machines",
@@ -60,6 +65,9 @@ impl Item {
         match self {
             Item::Overview => Route::Overview {},
             Item::Programs => Route::Programs {},
+            Item::Connections => Route::Connections {
+                from: String::new(),
+            },
             Item::Library => Route::Library {
                 find: Find::default(),
             },
@@ -84,6 +92,7 @@ impl Item {
         Some(match route {
             Route::Overview {} => Item::Overview,
             Route::Programs {} => Item::Programs,
+            Route::Connections { .. } => Item::Connections,
             Route::Library { .. } | Route::Entry { .. } | Route::Start { .. } => Item::Library,
             Route::Run {} | Route::Create { .. } => Item::Run,
             Route::Machines { .. }
@@ -294,7 +303,15 @@ mod tests {
         assert_eq!(
             names,
             [
-                "Overview", "Programs", "Library", "Run", "Machines", "Activity", "Stats", "Access"
+                "Overview",
+                "Programs",
+                "Connections",
+                "Library",
+                "Run",
+                "Machines",
+                "Activity",
+                "Stats",
+                "Access"
             ]
         );
         for (_, items) in GROUPS {

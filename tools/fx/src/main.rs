@@ -1108,8 +1108,7 @@ fn refused(wrong: &[String], code: ExitCode) -> ExitCode {
 /// with nothing settled, escaped, with exit status 1. `request` is the offset it asked
 /// at, on `sys.intake` or `sys.names.in`, if it got that far, so a script can
 /// look for the decision rather than ask twice.
-/// `fx volume` and `fx network`: one typed request, decided and answered in
-/// `system`.
+/// `fx node drain`: live-migrates eligible VMs off a machine via typed requests.
 fn node_drain(drain: &drain::Drain) -> ExitCode {
     if let Err(error) = conn::check_files(&drain.conn) {
         return fail(&error);
@@ -1134,6 +1133,8 @@ fn node_drain(drain: &drain::Drain) -> ExitCode {
     })
 }
 
+/// `fx volume` and `fx network`: one typed request, decided and answered in
+/// `system`.
 fn typed_request(given: &typed::Given) -> ExitCode {
     let command = given.ask.command();
     if let Err(error) = conn::check_files(&given.conn) {

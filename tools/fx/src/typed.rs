@@ -178,6 +178,11 @@ pub(crate) enum Ask {
         forced: bool,
         within_s: Option<u32>,
     },
+    /// `ninelives:vm/migrate@1`: planned live migration to another machine.
+    VmMigrate {
+        name: String,
+        to: Option<String>,
+    },
     VmDelete {
         name: String,
         /// Whether its volumes go too.
@@ -286,6 +291,7 @@ impl Ask {
             Ask::VmStart { .. } => "vm start",
             Ask::VmStop { .. } => "vm stop",
             Ask::VmRestart { .. } => "vm restart",
+            Ask::VmMigrate { .. } => "vm migrate",
             Ask::VmDelete { .. } => "vm delete",
             Ask::QuotaSet { .. } => "quota set",
             Ask::QuotaDelete { .. } => "quota delete",
@@ -396,6 +402,13 @@ impl Ask {
                     _ => "vm/stop",
                 };
                 request(kind, name, body)
+            }
+            Ask::VmMigrate { name, to } => {
+                let mut body = json!({});
+                if let (Some(dest), Some(map)) = (to, body.as_object_mut()) {
+                    map.insert("to".to_owned(), dest.as_str().into());
+                }
+                request("vm/migrate", name, body)
             }
             Ask::VmDelete { name, volumes } => {
                 let volumes = match volumes {
@@ -857,6 +870,13 @@ fn meaning(done: &Done, answer: &Value) -> String {
         }
         (Some("changed"), _) if kind == "ninelives:vm/start@1" => {
             ", its machine starts it".to_owned()
+        }
+        (Some("migrating"), Some(host)) => {
+            let from = answer.get("from").and_then(Value::as_str);
+            match from {
+                Some(from) => format!(", moving from {} to {}", e(from), e(host)),
+                None => format!(", moving to {}", e(host)),
+            }
         }
         (Some("changed"), _) if kind == "ninelives:vm/restart@1" => {
             ", its machine stops it and starts it again".to_owned()

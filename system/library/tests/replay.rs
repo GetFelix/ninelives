@@ -193,9 +193,15 @@ fn the_module_writes_what_the_library_gives_and_goes_on_from_any_snapshot() {
     assert_eq!(view["acme/cellar-alert"]["state"], "offered");
     assert_eq!(view["getfelix/join-streams"]["needs"]["level"], 14);
     let seen: Value = serde_json::from_str(&workload.inspect().unwrap()).unwrap();
+    let expected_entries = SHIPPED.len() + 2;
     assert_eq!(
         seen,
-        json!({"format": 1, "entries": 12, "versions": 12, "manifests": 12})
+        json!({
+            "format": 1,
+            "entries": expected_entries,
+            "versions": expected_entries,
+            "manifests": expected_entries,
+        })
     );
     let snapshot = workload.snapshot().unwrap();
     assert_eq!(snapshot, other.snapshot().unwrap());
@@ -240,5 +246,9 @@ fn a_large_library_stays_far_below_the_limits() {
     let limit = Limits::default().fuel_per_call;
     assert!(most < limit / 2, "{most} of {limit}");
     let restored = restarted(workload).inspect().unwrap();
-    assert!(restored.contains(r#""entries":310"#), "{restored}");
+    let expected_entries = 300 + SHIPPED.len();
+    assert!(
+        restored.contains(&format!(r#""entries":{expected_entries}"#)),
+        "{restored}"
+    );
 }

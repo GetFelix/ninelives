@@ -73,6 +73,7 @@ pub(crate) enum Command {
     /// `fx node replace`: a preview with no settings, or with `--yes` a run
     /// of the issuer's steps.
     Replace(Box<crate::replace::Ask>),
+    NodeDrain(Box<crate::drain::Drain>),
     /// `fx ls <path>`: a directory of the name service's tree, or what a
     /// path names.
     Ls {
@@ -170,9 +171,17 @@ pub(crate) enum Command {
         json: bool,
         conn: Box<Conn>,
     },
+    Rm {
+        /// The stopped workload to remove, `/proc/<id>`.
+        path: String,
+        /// How long to wait for admission's decision and its spec record.
+        wait: Duration,
+        json: bool,
+        conn: Box<Conn>,
+    },
 }
 
-/// How long `fx run`, `fx stop`, `fx start` and `fx library start` wait for admission, and `fx bind` and `fx unbind` for
+/// How long `fx run`, `fx stop`, `fx start`, `fx rm` and `fx library start` wait for admission, and `fx bind` and `fx unbind` for
 /// the name service, unless `--wait-secs` says otherwise.
 pub(crate) const WAIT_SECS: u64 = 60;
 
@@ -197,6 +206,7 @@ usage: fx why <path>@<offset> [--json] [settings]
              [--copies <n>] [--wait-secs <n>] [--json] [settings]
        fx stop /proc/<id> [--wait-secs <n>] [--json] [settings]
        fx start /proc/<id> [--wait-secs <n>] [--json] [settings]
+       fx rm /proc/<id> [--wait-secs <n>] [--json] [settings]
        fx expect /proc/<id> [<time>|nothing] [--input <n>] [--wait-secs <n>]
              [--json] [settings]
        fx library list [--built-in] [--json] [settings]
@@ -710,6 +720,7 @@ pub(crate) fn parse(
         Some("run") => "run",
         Some("stop") => "stop",
         Some("start") => "start",
+        Some("rm" | "remove") => "rm",
         Some("issuer") => return parse_issuer(args.as_slice(), env),
         Some("cluster") => {
             if args.as_slice().iter().any(|a| a == "-h" || a == "--help") {
@@ -752,6 +763,9 @@ pub(crate) fn parse(
             }
             if rest.first().map(String::as_str) == Some("forget") {
                 return crate::typed::parse("node", &rest, env);
+            }
+            if rest.first().map(String::as_str) == Some("drain") {
+                return crate::drain::parse(&rest, env).map(|d| Command::NodeDrain(Box::new(d)));
             }
             return crate::replace::parse(&rest, env).map(|ask| Command::Replace(Box::new(ask)));
         }
@@ -840,7 +854,7 @@ pub(crate) fn parse(
                     .filter(|n| (1..=crate::cat::MAX_LAST).contains(n))
                     .ok_or("--last is 1 to 1000")?,
             );
-        } else if matches!(command, "run" | "stop" | "start" | "bind" | "unbind")
+        } else if matches!(command, "run" | "stop" | "start" | "rm" | "bind" | "unbind")
             && arg == "--wait-secs"
         {
             let value = args.next().ok_or("--wait-secs needs a value")?;
@@ -929,6 +943,8 @@ pub(crate) fn parse(
         ("stop", _) => return Err("give one workload, such as fx stop /proc/stats".to_owned()),
         ("start", [path]) => Shape::Start(path.clone()),
         ("start", _) => return Err("give one workload, such as fx start /proc/stats".to_owned()),
+        ("rm", [path]) => Shape::Rm(path.clone()),
+        ("rm", _) => return Err("give one workload, such as fx rm /proc/stats".to_owned()),
         ("what-if", _) => {
             return Err(
                 "give fx what-if <module> /proc/<id>, such as fx what-if policy.wasm \
@@ -999,6 +1015,12 @@ pub(crate) fn parse(
             conn,
         },
         Shape::Start(path) => Command::Start {
+            path,
+            wait: Duration::from_secs(wait_secs.unwrap_or(WAIT_SECS)),
+            json,
+            conn,
+        },
+        Shape::Rm(path) => Command::Rm {
             path,
             wait: Duration::from_secs(wait_secs.unwrap_or(WAIT_SECS)),
             json,
@@ -1392,6 +1414,7 @@ enum Shape {
     Run(String, String),
     Stop(String),
     Start(String),
+    Rm(String),
 }
 
 #[cfg(test)]
@@ -2283,6 +2306,26 @@ mod tests {
         ] {
             let why = start(bad).unwrap_err();
             assert!(why.contains(said), "{bad:?}: {why}");
+        }
+        for cmd in ["rm", "remove"] {
+            let rm = |more: &[&str]| parse(&args(&[&[cmd], more, &conn].concat()), &none);
+            let given = rm(&["/proc/stats", "--wait-secs", "5", "--json"]).unwrap();
+            let Command::Rm {
+                path, wait, json, ..
+            } = given
+            else {
+                panic!()
+            };
+            assert_eq!(
+                (path.as_str(), wait.as_secs(), json),
+                ("/proc/stats", 5, true)
+            );
+            assert!(matches!(
+                rm(&["/proc/stats"]).unwrap(),
+                Command::Rm { wait, json: false, .. } if wait.as_secs() == WAIT_SECS
+            ));
+            let why = rm(&[]).unwrap_err();
+            assert!(why.contains("give one workload"), "{why}");
         }
     }
 

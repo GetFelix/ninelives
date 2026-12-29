@@ -159,16 +159,34 @@ impl State {
             all.update(hash);
         }
         let all = hex(&all.finalize());
-        if self.shipped.as_ref() == Some(&all) {
+        if self.shipped.as_deref() == Some(all.as_str()) {
             return Vec::new();
         }
-        self.shipped = Some(all);
+        let hexes: Vec<String> = hashes.iter().map(|h| hex(h)).collect();
+        let refs: Vec<&str> = hexes.iter().map(String::as_str).collect();
+        self.ship_hashed(manifests, &refs, &all, at)
+    }
+
+    /// As [`State::ship`], using precomputed SHA-256 hex digests for each
+    /// manifest (`hashes`, same order as `manifests`) and their combined digest
+    /// (`all`) so repeated steps do not re-hash static shipped manifests.
+    pub fn ship_hashed(
+        &mut self,
+        manifests: &[&str],
+        hashes: &[&str],
+        all: &str,
+        at: u64,
+    ) -> Changes {
+        if self.shipped.as_deref() == Some(all) {
+            return Vec::new();
+        }
+        self.shipped = Some(all.to_owned());
         let mut lines = Vec::new();
-        for (text, hash) in manifests.iter().zip(&hashes) {
+        for (text, hash) in manifests.iter().zip(hashes) {
             let Ok(entry) = manifest::read(text.as_bytes()) else {
                 continue;
             };
-            let hash = hex(hash);
+            let hash = (*hash).to_owned();
             let line = Line {
                 id: entry.id.clone(),
                 version: entry.version,

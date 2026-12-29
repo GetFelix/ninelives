@@ -14,7 +14,7 @@
 
 use std::sync::LazyLock;
 
-use nl_library::shipped::SHIPPED;
+use nl_library::shipped::{SHIPPED, SHIPPED_ALL, SHIPPED_HASHES};
 use nl_library::state::{Changes, Publishers, State, Verify};
 
 // The component: wit-bindgen's bindings and exports, and the snapshot layout's
@@ -60,7 +60,7 @@ impl Verify for NoKeys {
 
 /// Takes one record of `stream`, appended at `at` microseconds.
 pub fn step(state: &mut State, stream: &str, record: &[u8], at: u64) -> Result<Changes, Refused> {
-    let mut changes = state.ship(&SHIPPED, at);
+    let mut changes = state.ship_hashed(&SHIPPED, &SHIPPED_HASHES, SHIPPED_ALL, at);
     let taken = match stream {
         STREAM => state.step(record, at, publishers(), &NoKeys),
         DECISIONS => state.decided(record, at, publishers()),

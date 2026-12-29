@@ -117,8 +117,8 @@ fn each_change_is_refused_where_it_is() {
         ),
         (
             "kind = \"stream\"",
-            "kind = \"container\"",
-            "program.alert.kind: \"container\" cannot be started yet",
+            "kind = \"system\"",
+            "program.alert.kind: \"system\" cannot be started yet",
         ),
         (
             "kind = \"stream\"",

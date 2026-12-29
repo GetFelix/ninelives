@@ -293,3 +293,19 @@ fn i9_a_felixd_not_listed_fails_the_check() {
         "[[component]]\nname = \"felix\"\nversion = \"0.1.0\"\n"
     ));
 }
+
+#[test]
+fn the_output_a_spec_names_for_an_input_is_read_beside_it() {
+    let read = |text: &str| {
+        outputs_read(text.as_bytes())
+            .into_iter()
+            .collect::<Vec<_>>()
+    };
+    let summary = [("wl.load.out".to_owned(), "summary".to_owned())];
+    let spec = r#"{"reads_output":{"wl.load.out":"summary","b\u0007d":"x","wl.a.out":7}}"#;
+    assert_eq!(read(&format!(r#"{{"format":1,"value":{spec}}}"#)), summary);
+    assert_eq!(read(spec), summary);
+    for none in ["{}", "", r#"{"reads_output":[]}"#] {
+        assert_eq!(read(none), [], "{none}");
+    }
+}

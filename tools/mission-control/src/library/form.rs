@@ -57,14 +57,46 @@ impl Form {
             short.strip_suffix('-')
         });
         let name = twice.unwrap_or(&entry.id.name);
-        let first = std::iter::once(name.to_string());
-        let numbered = (2..100).map(|n| format!("{name}-{n}"));
-        let free = |app: &String| !ids(entry, app).iter().any(|id| taken(id));
-        let app = first.chain(numbered).find(free).unwrap_or_default();
         Form {
-            app,
+            app: free(entry, name, taken),
             ..Form::default()
         }
+    }
+
+    /// With what `source` writes as the first stream it asks for. What is no
+    /// program's output is left.
+    pub(crate) fn reading(mut self, entry: &Entry, source: &str) -> Form {
+        let asked = entry.programs.iter().find_map(|p| {
+            let name = p.names.iter().find(|n| n.read == Source::Asked)?;
+            Some(stream(p, &name.name))
+        });
+        if let (Stream::Output { .. }, Some(place)) = (Stream::of(source), asked) {
+            self.streams.insert(place, source.to_string());
+        }
+        self
+    }
+
+    /// With the settings of the program `id`, started from the same entry, and
+    /// a name after its own.
+    pub(crate) fn like(
+        mut self,
+        entry: &Entry,
+        id: &str,
+        settings: &BTreeMap<String, String>,
+        taken: impl Fn(&str) -> bool,
+    ) -> Form {
+        let Some(program) = entry.programs.first() else {
+            return self;
+        };
+        if let Some(app) = id.strip_suffix(&format!("-{}", program.name)) {
+            self.app = free(entry, app, taken);
+        }
+        let known = |id: &&String| program.settings.iter().any(|s| s.id == **id);
+        for id in settings.keys().filter(known) {
+            let value = settings.get(id).cloned().unwrap_or_default();
+            self.settings.insert(setting(program, id), value);
+        }
+        self
     }
 
     /// What was given to each program. `module_bytes` is by the module's hash,
@@ -82,7 +114,7 @@ impl Form {
             let asked = program.names.iter().filter(|n| n.read == Source::Asked);
             let streams = asked.map(|n| {
                 let named = self.streams.get(&stream(program, &n.name));
-                let from = named.map_or(Stream::New, |s| Stream::Named(s.trim().to_string()));
+                let from = named.map_or(Stream::New, |s| Stream::of(s.trim()));
                 (n.name.clone(), from)
             });
             let given = Given {
@@ -140,15 +172,22 @@ impl Form {
 
     /// The command that starts the same, a flag a line.
     pub(crate) fn command(&self, entry: &Entry) -> String {
-        let mut words = vec![format!("fx library start {}", entry.id)];
-        words.push(format!("--as {}", quoted(&self.app)));
-        if !self.copies.trim().is_empty() {
-            words.push(format!("--copies {}", quoted(self.copies.trim())));
-        }
-        for (_, given) in self.given(entry, &BTreeMap::new()) {
+        let mut words = if entry.is_container_only() {
+            vec![format!("fx app start {} {}", quoted(&self.app), entry.id)]
+        } else {
+            let mut w = vec![format!("fx library start {}", entry.id)];
+            w.push(format!("--as {}", quoted(&self.app)));
+            if !self.copies.trim().is_empty() {
+                w.push(format!("--copies {}", quoted(self.copies.trim())));
+            }
+            w
+        };
+        for (program, given) in self.given(entry, &BTreeMap::new()) {
+            let id = start::id(&self.app, &program);
             for (name, from) in given.streams {
-                if let Stream::Named(stream) = from {
-                    words.push(format!("--in {}", quoted(&format!("{name}={stream}"))));
+                if from != Stream::New {
+                    let from = from.shown(&id);
+                    words.push(format!("--in {}", quoted(&format!("{name}={from}"))));
                 }
             }
             for (id, value) in given.settings {
@@ -184,6 +223,14 @@ pub(crate) fn copies_hint(room: Option<u32>) -> String {
     format!(
         "How many storage machines keep each of its streams.{room} With 3, one can fail and nothing is lost."
     )
+}
+
+/// `name`, or it and a number when a workload it would start is there.
+fn free(entry: &Entry, name: &str, taken: impl Fn(&str) -> bool) -> String {
+    let first = std::iter::once(name.to_string());
+    let numbered = (2..100).map(|n| format!("{name}-{n}"));
+    let free = |app: &String| !ids(entry, app).iter().any(|id| taken(id));
+    first.chain(numbered).find(free).unwrap_or_default()
 }
 
 /// The ids of the workloads `entry` becomes as `app`.

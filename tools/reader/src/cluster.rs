@@ -22,7 +22,7 @@ use tokio::time::{Instant, timeout};
 
 use crate::copies::{self, Machines, Short};
 use crate::expect::{self, Expected, Last};
-use crate::formats::workloads_value;
+use crate::formats::{outputs_read, workloads_value};
 use crate::path::{StreamRef, valid_id};
 use crate::walk::{Log, ReadError, Rec, known_tail, read};
 
@@ -135,6 +135,8 @@ pub struct Standing {
     pub state: State,
     /// What it runs, as the `workloads` cache holds it.
     pub spec: WorkloadSpec,
+    /// The output it reads of each input that it does not read `out` of.
+    pub reads_output: BTreeMap<String, String>,
     /// The output stream's next offset.
     pub outputs: u64,
     /// Its last output, rejection or request there, if a look finds it. The
@@ -321,6 +323,7 @@ async fn standing<L: Log + Caches>(
     if !valid_id(id) {
         return Err(Unread::Records("its id is not a workload id".to_owned()));
     }
+    let reads_output = outputs_read(spec);
     let spec = workloads_value(spec).map_err(|e| Unread::Records(format!("its spec: {e}")))?;
     let made = seen(log, memory, &spec.output).await?;
     let outputs = made.unwrap_or(0);
@@ -358,6 +361,7 @@ async fn standing<L: Log + Caches>(
         behind,
         expected,
         spec,
+        reads_output,
     })
 }
 

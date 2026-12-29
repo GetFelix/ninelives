@@ -6,6 +6,7 @@ mod activity;
 mod audit;
 mod capacity;
 mod cluster;
+mod connections;
 mod create;
 mod inputs;
 mod library;
@@ -17,6 +18,7 @@ mod programs;
 mod records;
 mod resource;
 mod run;
+mod source;
 mod start;
 mod stats;
 mod usage;
@@ -27,6 +29,7 @@ pub(crate) use activity::Activity;
 pub(crate) use audit::Audit;
 pub(crate) use capacity::Capacity;
 pub(crate) use cluster::Cluster;
+pub(crate) use connections::Connections;
 pub(crate) use create::Create;
 pub(crate) use library::{Entry, Library};
 pub(crate) use machines::Machines;
@@ -53,6 +56,7 @@ pub(crate) fn waits(route: &Route) -> Option<(&'static str, &'static str)> {
     Some(match route {
         Route::Overview {}
         | Route::Programs {}
+        | Route::Connections { .. }
         | Route::Why { .. }
         | Route::Activity {}
         | Route::Run {}
@@ -120,6 +124,7 @@ pub(crate) fn NotYet(title: String, why: String) -> Element {
 fn PageHead(
     title: String,
     lede: String,
+    #[props(default = VNode::empty())] icon: Element,
     #[props(default = VNode::empty())] actions: Element,
 ) -> Element {
     let is_overview = title == "Mission control";
@@ -149,8 +154,13 @@ fn PageHead(
                         }
                     }
                 }
-                h1 { class: "page-title", {title.clone()} }
-                p { class: "page-lede", {lede} }
+                div { class: "page-title-row",
+                    {icon}
+                    div {
+                        h1 { class: "page-title", {title.clone()} }
+                        p { class: "page-lede", {lede} }
+                    }
+                }
             }
             div { class: "actions", {actions} }
         }

@@ -166,16 +166,18 @@ mod tests {
                 "typed.rs",
                 "credential.rs",
                 "app.rs",
+                "drain.rs",
             ];
             if !asks.contains(&file.as_str()) {
                 assert!(!code.contains("ninelives_start"), "{file} names it");
             }
         }
-        // main.rs makes a writer for these six commands alone: fx run, fx
-        // stop, fx expect, fx library start, the typed requests and fx image.
+        // main.rs makes a writer for these commands alone: fx run, fx stop,
+        // fx expect, fx library start, fx node drain, the typed requests and
+        // fx image.
         let main = code(include_str!("main.rs"));
-        assert_eq!(main.matches("ninelives_start").count(), 9);
-        assert_eq!(main.matches("ninelives_start::connect(").count(), 8);
+        assert_eq!(main.matches("ninelives_start").count(), 10);
+        assert_eq!(main.matches("ninelives_start::connect(").count(), 9);
         assert_eq!(main.matches("Submitter::over").count(), 1);
         assert_eq!(main.matches("felix::client(").count(), 1);
         let part = |start: &str, end: &str| {
@@ -184,14 +186,18 @@ mod tests {
         };
         assert!(part("Command::Run{", "Command::").contains("ninelives_start::connect("));
         assert!(part("fnworkload_state(", "///").contains("ninelives_start::connect("));
-        assert_eq!(main.matches("workload_state(").count(), 3);
+        assert_eq!(main.matches("workload_state(").count(), 4);
         assert!(part("Command::Stop{", "Command::").contains("workload_state("));
-        assert!(part("Command::Start{", "///").contains("workload_state("));
+        assert!(part("Command::Start{", "Command::").contains("workload_state("));
+        assert!(part("Command::Rm{", "///").contains("workload_state("));
         assert!(part("fnexpect_command(", "///").contains("ninelives_start::connect("));
         assert_eq!(main.matches("expect_command(").count(), 2);
         let bind = part("Command::Bind{", "Command::");
         assert!(bind.contains("Submitter::over") && bind.contains("felix::client("));
         assert!(part("fnlibrary_start(", "///").contains("ninelives_start::connect("));
+        // And for fx node drain, which issues typed vm/migrate requests.
+        assert!(part("fnnode_drain(", "///").contains("ninelives_start::connect("));
+        assert_eq!(main.matches("node_drain(").count(), 2);
         // And for fx volume, fx network and fx vm, whose one write is a typed request.
         assert!(part("fntyped_request(", "///").contains("ninelives_start::connect("));
         assert_eq!(main.matches("typed_request(").count(), 2);

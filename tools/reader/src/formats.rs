@@ -6,8 +6,11 @@
 //! the tests read all of them. A version or kind this release does not know
 //! is refused, never guessed.
 
+use std::collections::BTreeMap;
+
 use felixd_core::DecodeError;
 use felixd_core::spec::{SpecRecord, WorkloadSpec};
+use serde_json::Value;
 
 use crate::path::{valid_id, valid_stream};
 
@@ -70,6 +73,18 @@ pub fn workloads_value(bytes: &[u8]) -> Result<WorkloadSpec, String> {
     let spec = WorkloadSpec::decode(bytes).map_err(|e| e.to_string())?;
     checked(&spec)?;
     Ok(spec)
+}
+
+/// The output each input is read for, by the input's stream, where the spec
+/// names one (docs/components/connecting.md). An input that is not here is read
+/// for `out`. The felixd-core this is built on is older than the field.
+pub fn outputs_read(bytes: &[u8]) -> BTreeMap<String, String> {
+    let kept: Value = serde_json::from_slice(bytes).unwrap_or_default();
+    let spec = kept.get("value").unwrap_or(&kept);
+    let named = spec.get("reads_output").and_then(Value::as_object);
+    let one = |(stream, name): (&String, &Value)| Some((stream.clone(), name.as_str()?.to_owned()));
+    let all = named.into_iter().flatten().filter_map(one);
+    all.filter(|(stream, _)| valid_stream(stream)).collect()
 }
 
 /// felixd checks the names in a spec before it records one. The log may hold

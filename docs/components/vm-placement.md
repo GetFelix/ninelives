@@ -419,7 +419,15 @@ told, when, and who waits.
    request. It stays on its machine: if that has no room, it is refused with
    the machine's reason, never moved. New volumes are asked for at once, and
    the VM's entry is written again once they are there.
-5. **Delete.** The VM's entry is deleted and the VM taken off its machine's
+5. **Migrate** (`vm/migrate@1`, body `{}` or `{"to": "<machine>"}`). Planned
+   migration of a live VM whose disks are all shared (`storage-replicated` or
+   `storage-box`), not pinned to a machine, and not part of an app copy.
+   Admission asks for `vm.migrate` on the VM. When `to` is omitted,
+   `vm-placement` picks the best live peer matching CPU architecture, labels,
+   room, and current copies / `storage-box` access (preferring `spread` apart
+   and most free memory), bumps `start`, updates `ha/<vm>` and `start/<disk>`
+   (or triggers graceful `storage-box` handoff), and answers `migrating`.
+6. **Delete.** The VM's entry is deleted and the VM taken off its machine's
    list at once (`deleting`). Its volumes are deleted only once vm-qemu
    reports, after the delete, that nothing of it is left there: its variable
    store always, and with `volumes: delete` the volumes made for it. Every

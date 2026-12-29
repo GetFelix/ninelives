@@ -12,6 +12,7 @@ pub(crate) const CREATE: &str = "ninelives:vm/create@1";
 pub(crate) const START: &str = "ninelives:vm/start@1";
 pub(crate) const STOP: &str = "ninelives:vm/stop@1";
 pub(crate) const RESTART: &str = "ninelives:vm/restart@1";
+pub(crate) const MIGRATE: &str = "ninelives:vm/migrate@1";
 
 /// The grants on what a VM's description names. Without them anybody who may
 /// make a VM could read any volume and join any network by naming it, or make
@@ -86,6 +87,12 @@ pub(crate) fn restart(asked: &Asked) -> Result<Allowed, Refusal> {
     named(asked)?;
     body::stop(&asked.request.body).map_err(invalid)?;
     asked.holds("vm.start", &asked.request.key)?;
+    changed()
+}
+
+pub(crate) fn migrate(asked: &Asked) -> Result<Allowed, Refusal> {
+    named(asked)?;
+    body::migrate(&asked.request.body).map_err(invalid)?;
     changed()
 }
 

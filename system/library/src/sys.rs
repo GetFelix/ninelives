@@ -67,14 +67,24 @@ impl step::Guest for Component {
             Refused::Rejected { code, why } => StepError::Reject(ErrorCode { code, detail: why }),
             Refused::Input(stream) => StepError::Poison(format!("library doesn't read {stream}")),
         })?;
-        let written = changes.into_iter().map(|(key, value)| {
-            Output::Record(Addressed {
+        let mut written = Vec::with_capacity(changes.len());
+        let mut last: Option<(_, Vec<u8>)> = None;
+        for (key, value) in changes {
+            let payload = match &last {
+                Some((prev, bytes)) if *prev == value => bytes.clone(),
+                _ => {
+                    let bytes = value.to_string().into_bytes();
+                    last = Some((value, bytes.clone()));
+                    bytes
+                }
+            };
+            written.push(Output::Record(Addressed {
                 name: ENTRY.to_owned(),
                 key: Some(key.into_bytes()),
-                payload: value.to_string().into_bytes(),
-            })
-        });
-        Ok(written.collect())
+                payload,
+            }));
+        }
+        Ok(written)
     }
 }
 

@@ -16,6 +16,7 @@ use crate::connect::Form;
 use crate::data::{Lag, Stand, Workload, thousands};
 use crate::feed::{Feed, Host, Millis, Problem, Read, Report, Says};
 use crate::inputs::read::inputs;
+use crate::links::Ties;
 use crate::names::read;
 use crate::{networks, trouble, vms, volumes};
 
@@ -269,6 +270,7 @@ fn row(found: &Found, nodes: Option<&BTreeMap<String, Node>>, now: Millis) -> Wo
         trouble::spec(found).map_or_else(Vec::new, |spec| crate::spec::facts(&found.id, spec));
     let at = found.found.as_ref();
     let inputs = at.map_or_else(|_| Vec::new(), |at| inputs(at, now));
+    let ties = at.map_or_else(|_| Ties::default(), crate::spec::ties);
     let known = stand != Stand::Unknown;
     let (holder, epoch) = match &found.holder {
         Ok(Some(lease)) => (clean(&lease.owner), lease.epoch.to_string()),
@@ -291,6 +293,7 @@ fn row(found: &Found, nodes: Option<&BTreeMap<String, Node>>, now: Millis) -> Wo
         written,
         spec,
         inputs,
+        ties,
         system: found.system,
         trouble: match stand {
             Stand::Stopped => None,

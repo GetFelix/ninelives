@@ -17,14 +17,14 @@ use ninelives_reader::path::StreamRef;
 use ninelives_reader::walk::{self, Log};
 use serde_json::{Value, json};
 
-use crate::ask::{Accepted, Settled, Stopped, ask, decisions_stream};
+use crate::ask::{Accepted, Settled, Stopped, ask, ask_json, decisions_stream};
 use crate::start::differs;
 use crate::writes::Intake;
 
-/// What became of a stop.
+/// What became of a stop or remove.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Answer {
-    /// Its spec already says `stopped`. Nothing was asked.
+    /// Its spec is already in that state (or already absent for a remove). Nothing was asked.
     Already,
     /// Admission answered the request at this `sys.intake` offset.
     Asked { request: u64, settled: Settled },
@@ -118,6 +118,36 @@ async fn set_state<L: Log, I: Intake>(
     Ok(Answer::Asked { request, settled })
 }
 
+/// Asks admission to remove stopped workload `id`, and waits up to `wait` for
+/// its decision and the spec record. The projector removes the workload from
+/// the `workloads` cache while leaving its past streams and spec history on
+/// the log. Refuses running or system workloads before writing anything.
+pub async fn remove<L: Log, I: Intake>(
+    log: &L,
+    intake: &I,
+    id: &str,
+    wait: Duration,
+) -> Result<Answer, Stopped> {
+    let Some(request) = remove_request(log, id).await.map_err(Stopped::Unasked)? else {
+        return Ok(Answer::Already);
+    };
+    let sent = request.get("spec").cloned().unwrap_or_default();
+    let payload = serde_json::to_vec(&request).map_err(|e| Stopped::Unasked(e.into()))?;
+    let (request, settled) = ask_json(log, intake, payload, wait, |at, json, _recorded| {
+        let differs = differs(&sent, json);
+        if differs.is_empty() {
+            return Ok(());
+        }
+        bail!(
+            "admission accepted the remove at {at} with another {}, because the felixd that took \
+             it is older than the workload needs",
+            differs.join(", ")
+        )
+    })
+    .await?;
+    Ok(Answer::Asked { request, settled })
+}
+
 /// The request [`stop`] sends for workload `id`, or `None` when it is stopped
 /// already. It writes nothing.
 pub async fn request<L: Log>(log: &L, id: &str) -> Result<Option<Value>> {
@@ -142,6 +172,25 @@ async fn state_request<L: Log>(log: &L, id: &str, wanted: Wanted) -> Result<Opti
         Ok((!already).then(|| ("state", json!(wanted.json()))))
     };
     again(log, id, change).await
+}
+
+/// The request [`remove`] sends for stopped workload `id`, or `None` when no
+/// such workload is in the `workloads` cache. Refuses running and system
+/// workloads. It writes nothing.
+pub async fn remove_request<L: Log>(log: &L, id: &str) -> Result<Option<Value>> {
+    if names::is_system(id) {
+        bail!("{id} is one of the cluster's own programs, which cannot be removed");
+    }
+    if entry(log, id).await?.is_none() {
+        return Ok(None);
+    }
+    again(log, id, |now: &WorkloadSpec| {
+        if now.state == WorkloadState::Running {
+            bail!("workload {id} is still running; stop it first before removing it");
+        }
+        Ok(Some(("state", json!("removed"))))
+    })
+    .await
 }
 
 /// The request admission last accepted for workload `id`, with one field of

@@ -16,6 +16,7 @@ fn found(id: &str, holder: Option<&str>, state: State) -> Found {
                 br#"{"module":"aa","input":"in","output":"wl.x.out","state":"running"}"#,
             )
             .unwrap(),
+            reads_output: BTreeMap::new(),
             outputs: 1_235,
             last_written: Some(1_233),
             last_micros: None,

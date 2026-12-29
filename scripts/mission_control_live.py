@@ -2,7 +2,7 @@
 """Mission control on a real cluster, while it is broken (#481).
 
   mission_control_live.py --felixd-src DIR --felixd BIN --wasm DIR
-                          --follow BIN --fx BIN --module FILE
+                          --follow BIN --fx BIN --module FILE --library DIR
                           [--app BIN] --out DIR
 
 Brings up felixd's deploy/compose.yaml (three brokers, three felixd nodes)
@@ -15,6 +15,8 @@ while the cluster is broken:
     uploads its module (`--module`), and then again from the desktop app's
     form, and each says when a reading goes past its limit and when it is back;
   - data that is expected each second and does not come is said, until it comes;
+  - three entries, each reading the one before, act on what is sent to the first,
+    also after a node is lost, and the app draws them;
   - killing the node that holds a workload shows that node gone within the
     lease time and a few seconds, and then the workload on another node;
   - stopping every broker shows the cluster as lost, and starting them again
@@ -204,8 +206,10 @@ def start_entries(a, stack, env, work, admin, follow, processes):
     alerts(stack, fx, env, "kiln-alert")
     silence(stack, fx, env, follow, "kiln-alert")
     stop_entry(stack, fx, env, follow)
+    start_chain(a, fx, env, follow)
+    send_through(stack, fx, env, [(1, 70), (2, 70), (3, 91), (4, 60)], ["alert", "ok"])
     if not a.app:
-        return
+        return env
     picker = work / "bin" / "zenity"
     picker.parent.mkdir(exist_ok=True)
     picker.write_text(PICKER.format(asked=picker.parent / "asked", module=(a.wasm / "counter.wasm").resolve()))
@@ -231,16 +235,23 @@ def start_entries(a, stack, env, work, admin, follow, processes):
     shot("9d-started", page="boiler is started")
     alerts(stack, fx, env, "boiler-alert")
     shot("9e-running", "boiler-alert", "Programs")
-    # "Hide" folds the requests away from over the program, then its "Stop",
-    # which asks first. Its question has the focus, and Tab goes to its button.
+    # "Hide" folds the requests away from over the program; filtering to it
+    # keeps its panel above the fold however many programs are running. Then
+    # "Stop", which asks first: its question has the focus, and Tab goes to its
+    # button.
     shot("9f-room", (267, 717))
-    shot("9g-stop", (1210, 765))
+    run("xdotool", "mousemove", "350", "352", "click", "1", env=shot.env)
+    run("xdotool", "type", "boiler-alert", env=shot.env)
+    time.sleep(1)
+    shot("9g-stop", (1210, 580))
     since = time.time()
     run("xdotool", "key", "--delay", "200", "Tab", "Return", env=shot.env)
     follow.wait("no node has what the app stopped", r"boiler-alert@none:stopped", 30, since)
     shot("9h-stopped", page="Programs")
+    shot("9n-connections", "connections", "Connections")
     run_module(shot, follow, picker.parent / "asked")
     shot.close()
+    return env
 
 
 def run_module(shot, follow, asked):
@@ -263,6 +274,34 @@ def run_module(shot, follow, asked):
     run("xdotool", "key", "Return", env=shot.env)
     follow.wait("the module the app ran runs", r"tally@node-\d:running", 60)
     shot("9l-accepted", page="Run")
+
+
+def start_chain(a, fx, env, follow):
+    """Three entries of the library, each on the output of the one before."""
+    for name, id, module, *more in (
+        ("remove-duplicates", "clean-dedupe", a.library / "remove-duplicates.wasm"),
+        ("only-changes", "moves-changes", a.library / "only-changes.wasm",
+         "--in", "in=/proc/clean-dedupe", "--set", "value=/value"),
+        ("threshold-alert", "oven-alert", a.module,
+         "--in", "in=/proc/moves-changes", "--set", "above=80"),
+    ):
+        print(run(fx, "library", "start", f"getfelix/{name}", "--as", id.partition("-")[0],
+                  *more, "--module", module, env=env), flush=True)
+        follow.wait(f"{id} runs", rf"{id}@node-\d:running", 60)
+
+
+def send_through(stack, fx, env, readings, want):
+    """Sends readings to the first of the chain, each twice as a sender that lost
+    an answer does, and waits for all that the last has said by then."""
+    lines = "\n".join(json.dumps({"n": n, "value": value}) for n, value in readings for _ in range(2))
+    publish(stack, "p:starter", "wl.clean-dedupe.in", lines)
+    alerts_are(fx, env, "oven-alert", want)
+    # Each stage took out what it is there for, or the alert would hold anyway.
+    for id, count in (("clean-dedupe", readings[-1][0]), ("moves-changes", len(want) + 1)):
+        seen = run(fx, "cat", f"/proc/{id}", "--last", "100", "--json", env=env)
+        got = len(re.findall(r'value\W+\d+', seen))
+        if got != count:
+            raise SystemExit(f"FAILED: {id} wrote {got} records, not {count}: {seen}")
 
 
 def stop_entry(stack, fx, env, follow):
@@ -314,11 +353,15 @@ def alerts(stack, fx, env, workload):
     """Sends readings, and waits for the alert and for the one that ends it."""
     lines = "\n".join(json.dumps({"value": v}) for v in (70, 91, 95, 60))
     publish(stack, "p:starter", f"wl.{workload}.in", lines)
+    alerts_are(fx, env, workload, ["alert", "ok"])
+
+
+def alerts_are(fx, env, workload, want):
     until = time.time() + 60
     while True:
-        seen = run(fx, "cat", f"/proc/{workload}", "--json", env=env)
+        seen = run(fx, "cat", f"/proc/{workload}", "--last", "100", "--json", env=env)
         said = re.findall(r'state\W+(alert|ok)\b', seen)
-        if said == ["alert", "ok"]:
+        if said == want:
             print(f"ok: {workload} said {said}", flush=True)
             return
         if time.time() > until:
@@ -328,7 +371,7 @@ def alerts(stack, fx, env, workload):
 
 def main():
     cli = argparse.ArgumentParser()
-    for name in ("felixd-src", "felixd", "wasm", "follow", "fx", "module", "out"):
+    for name in ("felixd-src", "felixd", "wasm", "follow", "fx", "module", "library", "out"):
         cli.add_argument(f"--{name}", required=True, type=pathlib.Path)
     cli.add_argument("--app", type=pathlib.Path)
     a = cli.parse_args()
@@ -430,7 +473,7 @@ def check(a, stack, work, processes):
     shot("2g-audit", "audit", "Audit")
     save_audit(a, env, shot)
 
-    start_entries(a, stack, env, work, admin, follow, processes)
+    starter = start_entries(a, stack, env, work, admin, follow, processes)
 
     state = [line for _, line in follow.lines if line.startswith("cluster nodes")][-1]
     victim = re.search(r"counter@(node-\d)", state)[1]
@@ -442,6 +485,8 @@ def check(a, stack, work, processes):
     shot("3-node-lost", "home")
     follow.wait("another node runs the counter", rf"counter@node-{others}:running", 60, since)
     shot("4-moved")
+    send_through(stack, a.fx.resolve(), starter, [(5, 60), (6, 95), (7, 95), (8, 50)],
+                 ["alert", "ok", "alert", "ok"])
     # Its claims on both nodes, below the program.
     shot("4a-records", "counter", "Programs")
     shot("4a-records", "down")

@@ -1,0 +1,117 @@
+# Self-hosted Git forge (Forgejo) running in a dedicated NineLives VM via nl-runner.
+format = 1
+id = "getfelix/forgejo"
+version = "1.0.0"
+name = "Forgejo"
+summary = "Self-hosted Git forge with repositories, issues, pull requests, and packages in its own isolated VM."
+licence = "GPL-3.0-or-later"
+category = "apps"
+for = ["home", "company"]
+needs-client = 2
+
+[needs]
+level = 12
+interfaces = ["ninelives:vm/driver@1"]
+
+[[program]]
+name = "forgejo"
+kind = "container"
+vcpus = 2
+memory = "2GiB"
+
+[[program.container]]
+name = "forgejo"
+image = "codeberg.org/forgejo/forgejo@sha256:6b2c66d8e1a12e8f53f0c41e193a8c8b6f3d4f0c5b6e7a8d9c0b1a2f3e4d5c6b"
+args = ["/usr/bin/s6-svscan", "/etc/s6"]
+user = "1000:1000"
+dir = "/data"
+volumes = { data = "/data" }
+check = { http = 3000, path = "/api/healthz", every_s = 10 }
+
+[program.container.env]
+FORGEJO__server__DOMAIN = "${domain}"
+FORGEJO__server__ROOT_URL = "https://${domain}/"
+FORGEJO__server__HTTP_PORT = "3000"
+FORGEJO__server__SSH_PORT = "${ssh-port}"
+FORGEJO__security__INSTALL_LOCK = "true"
+FORGEJO__security__SECRET_KEY_URI = "file:/run/secrets/secret-key"
+FORGEJO__security__INTERNAL_TOKEN_URI = "file:/run/secrets/internal-token"
+FORGEJO__service__DISABLE_REGISTRATION = "${disable-registration}"
+
+[program.volume.data]
+size = "20GiB"
+
+[program.generate.secret-key]
+bytes = 32
+file = "/run/secrets/secret-key"
+for = ["forgejo"]
+
+[program.generate.internal-token]
+bytes = 32
+file = "/run/secrets/internal-token"
+for = ["forgejo"]
+
+[[program.setting]]
+id = "domain"
+type = "text"
+label = "Domain name"
+help = "Hostname where people reach this Forgejo instance, such as git.example.com."
+required = true
+min = 3
+
+[[program.setting]]
+id = "network"
+type = "text"
+label = "Network"
+help = "NineLives network to attach the VM to (leave empty for an isolated VM)."
+
+[[program.setting]]
+id = "ssh-port"
+type = "number"
+label = "Git SSH port"
+help = "TCP port advertised for git clone over SSH."
+default = "2222"
+min = 1
+max = 65535
+whole = true
+
+[[program.setting]]
+id = "disable-registration"
+type = "text"
+label = "Disable self-registration"
+help = "Set true to require an administrator to create user accounts."
+default = "true"
+choices = ["true", "false"]
+
+[[program.setting]]
+id = "data-gib"
+type = "number"
+label = "Repository storage (GiB)"
+help = "Size of the persistent volume for Git repositories, SQLite database, and packages."
+default = "20"
+min = 5
+max = 4096
+whole = true
+
+[[program.setting]]
+id = "vcpus"
+type = "number"
+label = "vCPUs"
+help = "Virtual CPUs allocated to the Forgejo VM."
+default = "2"
+min = 1
+max = 32
+whole = true
+
+[[program.setting]]
+id = "memory-mib"
+type = "number"
+label = "Memory (MiB)"
+help = "RAM allocated to the Forgejo VM."
+default = "2048"
+min = 512
+max = 65536
+whole = true
+
+[watch]
+healthy = "check"

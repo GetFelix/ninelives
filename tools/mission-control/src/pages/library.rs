@@ -111,8 +111,20 @@ pub(crate) fn Library(find: Find) -> Element {
                 ul { class: "entries",
                     for e in s.entries.iter() {
                         li { key: "{e.id}", class: "entry",
-                            h3 {
-                                Link { to: library::page(e), "{e.name}" }
+                            div { class: "entry-head",
+                                crate::library::icons::EntryIcon { entry: e.clone() }
+                                div { class: "entry-title",
+                                    h3 {
+                                        Link { to: library::page(e), "{e.name}" }
+                                    }
+                                    span { class: "xs muted",
+                                        if e.is_container_only() {
+                                            "Container VM"
+                                        } else {
+                                            "Durable Wasm"
+                                        }
+                                    }
+                                }
                             }
                             p { "{e.summary}" }
                             p { class: "xs muted entry-gives",
@@ -159,6 +171,9 @@ pub(crate) fn Entry(publisher: String, name: String) -> Element {
         PageHead {
             title: e.name.clone(),
             lede: e.summary.clone(),
+            icon: rsx! {
+                crate::library::icons::EntryIcon { entry: e.clone(), large: true }
+            },
             actions: rsx! {
                 Link { class: "btn primary", to: library::start(e), "Start" }
                 Link { class: "btn", to: Route::Library { find: Find::default() }, "See all" }
@@ -189,8 +204,20 @@ pub(crate) fn Entry(publisher: String, name: String) -> Element {
                 dt { "For" }
                 dd { "{library::audience(e)}" }
                 for p in e.programs.iter() {
-                    dt { "Module" }
-                    dd { class: "mono", {library::module(p).unwrap_or("not published yet")} }
+                    if let Some(c) = &p.container {
+                        dt { "Runtime" }
+                        dd {
+                            "Isolated VM ({c.vcpus} vCPU, {c.memory_mib} MiB RAM, "
+                            {format!("{} container{}, {} volume{})",
+                                c.containers.len(),
+                                if c.containers.len() == 1 { "" } else { "s" },
+                                c.volumes.len(),
+                                if c.volumes.len() == 1 { "" } else { "s" })}
+                        }
+                    } else {
+                        dt { "Module" }
+                        dd { class: "mono", {library::module(p).unwrap_or("not published yet")} }
+                    }
                 }
                 dt { "Needs" }
                 dd { "Record level {e.level} or above in felixd on every machine" }
@@ -206,7 +233,13 @@ pub(crate) fn Entry(publisher: String, name: String) -> Element {
         Panel { title: "What its page will show",
             dl { class: "kv",
                 dt { "Healthy" }
-                dd { {library::healthy(&e.watch.healthy)} }
+                dd {
+                    if e.is_container_only() {
+                        "Container HTTP health check passes inside the VM"
+                    } else {
+                        {library::healthy(&e.watch.healthy)}
+                    }
+                }
                 for (label , what) in figures {
                     dt { "{label}" }
                     dd { "{what}" }
@@ -248,15 +281,37 @@ fn ProgramPanels(program: Program, only: bool) -> Element {
         format!(" · {}", program.name)
     };
     rsx! {
-        Panel { title: "What it may see{of}",
-            dl { class: "kv",
-                for (name , what) in library::sees(&program) {
-                    dt { class: "mono", "{name}" }
-                    dd { "{what}" }
+        if let Some(c) = &program.container {
+            Panel { title: "Virtual machine{of}",
+                dl { class: "kv",
+                    for spec in c.containers.iter() {
+                        dt { class: "mono", "{spec.name}" }
+                        dd { class: "mono", "{spec.image}" }
+                    }
+                    for vol in c.volumes.iter() {
+                        dt { "Volume “{vol.name}”" }
+                        dd { "{vol.size_gib} GiB persistent disk" }
+                    }
+                    for secret in c.generate.iter() {
+                        dt { "Generated secret" }
+                        dd { class: "mono", "{secret.file} ({secret.bytes} bytes)" }
+                    }
+                }
+                p { class: "note",
+                    "Runs inside its own isolated VM via nl-runner with persistent volumes and no access to host credentials."
                 }
             }
-            p { class: "note",
-                "That is all. It has no network and no files, and reads nothing that is not listed here."
+        } else {
+            Panel { title: "What it may see{of}",
+                dl { class: "kv",
+                    for (name , what) in library::sees(&program) {
+                        dt { class: "mono", "{name}" }
+                        dd { "{what}" }
+                    }
+                }
+                p { class: "note",
+                    "That is all. It has no network and no files, and reads nothing that is not listed here."
+                }
             }
         }
         if !program.settings.is_empty() {

@@ -5,42 +5,53 @@ use std::collections::BTreeMap;
 
 use dioxus::prelude::*;
 use nl_library::Entry;
-use nl_library::entry::{Kind, Name, Program, Setting, Source};
-use nl_library::start::new_stream;
+use nl_library::entry::{Kind, Program, Setting, Source};
 
 use super::PageHead;
 use super::library::Unknown;
+use super::source::{Connected, StreamField, Value, sources};
 use crate::Route;
 use crate::feed::{Feed, Place};
 use crate::library;
 use crate::library::form::{self, APP, COPIES, Form};
+use crate::peek::Written;
 use crate::start::{Ask, Last, Look, Sent, Starter, use_look};
 use crate::ui::Panel;
 
 #[component]
-pub(crate) fn Start(publisher: String, name: String) -> Element {
+pub(crate) fn Start(publisher: String, name: String, from: String, like: String) -> Element {
     let mut entries = library::sample().into_iter();
     let found = entries.find(|e| e.id.publisher == publisher && e.id.name == name);
     match found {
-        Some(entry) => rsx! { Fill { key: "{entry.id}", entry: entry.clone() } },
+        Some(entry) => rsx! {
+            Fill { key: "{entry.id} {from} {like}", entry: entry.clone(), from, like }
+        },
         None => rsx! { Unknown { publisher, name } },
     }
 }
 
 #[component]
-fn Fill(entry: Entry) -> Element {
+fn Fill(entry: Entry, from: String, like: String) -> Element {
     let feed = use_context::<Feed>();
     let sample = use_context::<Place>().sample();
     let mut starter = use_context::<Starter>();
     let open = {
-        let entry = entry.clone();
+        let (entry, like) = (entry.clone(), like.clone());
         move || {
             let workloads = feed.workloads.peek();
             let listed = workloads.value().map_or(&[][..], Vec::as_slice);
-            Form::of(&entry, |id| listed.iter().any(|w| w.name == id))
+            let taken = |id: &str| listed.iter().any(|w| w.name == id);
+            let form = Form::of(&entry, taken).reading(&entry, &from);
+            match listed.iter().find(|w| w.name == like) {
+                Some(w) => form.like(&entry, &like, &w.ties.settings, taken),
+                None => form,
+            }
         }
     };
     let mut form = use_signal(open.clone());
+    // The newest record of each stream that another program writes, by the
+    // field that names the stream.
+    let newest = use_signal(BTreeMap::<String, Written>::new);
     let look = use_look(&entry, form);
 
     let place = use_context::<Place>();
@@ -105,9 +116,18 @@ fn Fill(entry: Entry) -> Element {
         PageHead {
             title: format!("Start {}", entry.name),
             lede: entry.summary.clone(),
+            icon: rsx! {
+                crate::library::icons::EntryIcon { entry: entry.clone(), large: true }
+            },
             actions: rsx! {
                 Link { class: "btn", to: library::page(&entry), "About this entry" }
             },
+        }
+        if !like.is_empty() {
+            p { class: "callout calm", style: "margin:0 0 var(--surface-gap)",
+                span { class: "strong", "{like} goes on as it is. " }
+                "What a program reads is fixed once it has run, so this starts a second one with the same settings. It reads from the oldest record that is kept. Stop {like} when you no longer need it."
+            }
         }
         form { class: "cols start", novalidate: true, onsubmit,
             div {
@@ -132,17 +152,20 @@ fn Fill(entry: Entry) -> Element {
                             id: nl_library::start::id(&filled.app, &program.name),
                             problems: problems.clone(),
                             form,
+                            newest,
                         }
                     }
-                    Input {
-                        place: COPIES,
-                        label: "Copies",
-                        hint: form::copies_hint(look.read().room()),
-                        value: filled.copies.clone(),
-                        fault: filled.said(&problems, COPIES).map(str::to_string),
-                        needed: false,
-                        onchange: move |text: String| form.write().copies = text,
-                        onleave: move |(): ()| see(form, COPIES),
+                    if !entry.is_container_only() {
+                        Input {
+                            place: COPIES,
+                            label: "Copies",
+                            hint: form::copies_hint(look.read().room()),
+                            value: filled.copies.clone(),
+                            fault: filled.said(&problems, COPIES).map(str::to_string),
+                            needed: false,
+                            onchange: move |text: String| form.write().copies = text,
+                            onleave: move |(): ()| see(form, COPIES),
+                        }
                     }
                 }
                 for program in entry.programs.iter().filter(|p| !p.settings.is_empty()) {
@@ -152,10 +175,14 @@ fn Fill(entry: Entry) -> Element {
                         only: entry.programs.len() == 1,
                         problems: problems.clone(),
                         form,
+                        newest,
                     }
                 }
             }
             div { class: "start-side",
+                for (id , sources) in sources(&entry, &filled) {
+                    Connected { key: "{id}", id, sources }
+                }
                 Panel { title: "Can it start?",
                     div { role: "status", Looked { look: look.read().clone() } }
                 }
@@ -183,7 +210,7 @@ fn Fill(entry: Entry) -> Element {
     }
 }
 
-fn see(mut form: Signal<Form>, place: &str) {
+pub(super) fn see(mut form: Signal<Form>, place: &str) {
     if !form.peek().seen.contains(place) {
         form.write().seen.insert(place.to_string());
     }
@@ -295,6 +322,7 @@ fn Accepted(entry: Entry, last: Last, onagain: EventHandler<()>) -> Element {
             lede: format!("A machine that can run {} takes it next.", entry.name),
             actions: rsx! {
                 Link { class: "btn primary", to: Route::names(&format!("/proc/{id}")), "See {id}" }
+                Link { class: "btn", to: Route::Connections { from: id.clone() }, "Send its output on" }
                 button { class: "btn", onclick: move |_| onagain.call(()), "Start another" }
             },
         }
@@ -355,6 +383,7 @@ fn Streams(
     id: String,
     problems: BTreeMap<String, String>,
     form: Signal<Form>,
+    newest: Signal<BTreeMap<String, Written>>,
 ) -> Element {
     let filled = form.read();
     rsx! {
@@ -363,11 +392,12 @@ fn Streams(
                 key: "{name.name}",
                 place: form::stream(&program, &name.name),
                 name: name.clone(),
-                new: new_stream(&id),
+                id: id.clone(),
                 fault: filled
                     .said(&problems, &form::stream(&program, &name.name))
                     .map(str::to_string),
                 form,
+                newest,
             }
         }
     }
@@ -380,6 +410,7 @@ fn Settings(
     only: bool,
     problems: BTreeMap<String, String>,
     form: Signal<Form>,
+    newest: Signal<BTreeMap<String, Written>>,
 ) -> Element {
     let title = if only {
         "Settings".to_string()
@@ -405,80 +436,7 @@ fn Settings(
                         .said(&problems, &form::setting(&program, &s.id))
                         .map(str::to_string),
                     form,
-                }
-            }
-        }
-    }
-}
-
-/// Where a program's records come from: a stream made with it, or one there is.
-#[component]
-fn StreamField(
-    place: String,
-    name: Name,
-    new: String,
-    #[props(!optional)] fault: Option<String>,
-    form: Signal<Form>,
-) -> Element {
-    let mut form = form;
-    let named = form.read().streams.get(&place).cloned();
-    let pick = {
-        let place = place.clone();
-        move |there: bool| {
-            let mut form = form.write();
-            if there {
-                form.streams.entry(place.clone()).or_default();
-            } else {
-                form.streams.remove(&place);
-            }
-        }
-    };
-    let (mut fresh, mut there) = (pick.clone(), pick);
-    let at = place.clone();
-    let left = place.clone();
-    rsx! {
-        fieldset { class: "choice",
-            legend { {name.label.clone()} }
-            label {
-                input {
-                    r#type: "radio",
-                    name: "{place}-from",
-                    checked: named.is_none(),
-                    onchange: move |_| fresh(false),
-                }
-                span {
-                    "A new stream"
-                    span { class: "hint",
-                        "Made with it, and empty until something of yours sends records to "
-                        span { class: "mono", {new} }
-                        "."
-                    }
-                }
-            }
-            label {
-                input {
-                    r#type: "radio",
-                    name: "{place}-from",
-                    checked: named.is_some(),
-                    onchange: move |_| there(true),
-                }
-                span {
-                    "A stream you have"
-                    span { class: "hint", "It reads every record there, from the oldest that is kept." }
-                }
-            }
-            if let Some(stream) = &named {
-                Input {
-                    place: place.clone(),
-                    label: "Stream",
-                    hint: "Its name, such as plant.temperature.",
-                    value: stream.clone(),
-                    fault,
-                    needed: true,
-                    onchange: move |text: String| {
-                        form.write().streams.insert(at.clone(), text);
-                    },
-                    onleave: move |(): ()| see(form, &left),
+                    newest,
                 }
             }
         }
@@ -492,8 +450,11 @@ fn SettingField(
     one_of: bool,
     #[props(!optional)] fault: Option<String>,
     form: Signal<Form>,
+    newest: Signal<BTreeMap<String, Written>>,
 ) -> Element {
     let mut form = form;
+    // A field picked from the record is put in the box by making the box anew.
+    let mut made = use_signal(|| 0_u32);
     let value = form.read().settings.get(&place).cloned();
     let (at, left) = (place.clone(), place.clone());
     let left_out = setting.default.as_ref();
@@ -510,20 +471,47 @@ fn SettingField(
         .flatten()
         .map(|part| format!("{}.", part.trim_end_matches('.')))
         .collect();
+    let picks = matches!(setting.kind, Kind::Field | Kind::Fields);
+    let (put, many) = (place.clone(), setting.kind == Kind::Fields);
+    let said = value.clone().unwrap_or_default();
     rsx! {
-        Input {
-            place,
-            label: setting.label.clone(),
-            hint: hint.join(" "),
-            value: value.unwrap_or_default(),
-            fault,
-            needed: setting.required || one_of,
-            required: setting.required,
-            lines: matches!(setting.kind, Kind::Json),
-            onchange: move |text: String| {
-                form.write().settings.insert(at.clone(), text);
-            },
-            onleave: move |(): ()| see(form, &left),
+        div { class: "setting-with",
+            for n in [made()] {
+                Input {
+                    key: "{n}",
+                    place: place.clone(),
+                    label: setting.label.clone(),
+                    hint: hint.join(" "),
+                    value: value.clone().unwrap_or_default(),
+                    fault: fault.clone(),
+                    needed: setting.required || one_of,
+                    required: setting.required,
+                    lines: matches!(setting.kind, Kind::Json),
+                    onchange: {
+                        let at = at.clone();
+                        move |text: String| {
+                            form.write().settings.insert(at.clone(), text);
+                        }
+                    },
+                    onleave: {
+                        let left = left.clone();
+                        move |(): ()| see(form, &left)
+                    },
+                }
+            }
+            if picks && !newest.read().is_empty() {
+                Value {
+                    label: setting.label.clone(),
+                    value: said,
+                    left_out: setting.default.clone(),
+                    many,
+                    newest,
+                    onpick: move |text: String| {
+                        form.write().settings.insert(put.clone(), text);
+                        *made.write() += 1;
+                    },
+                }
+            }
         }
     }
 }

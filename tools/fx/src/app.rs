@@ -567,6 +567,9 @@ async fn modules<L: Log>(control: &L, entry: &Entry) -> Result<BTreeMap<String, 
     let mut found = BTreeMap::new();
     let mut reasons = Vec::new();
     for program in &entry.programs {
+        if program.is_container() {
+            continue;
+        }
         if program.module.bytes().all(|b| b == b'0') {
             let program = program.name.clone();
             reasons.push(Reason::NotPublished { program }.to_string());

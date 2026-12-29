@@ -43,13 +43,17 @@ fn each_entry_is_where_its_id_says() {
     assert_eq!(
         ids,
         [
+            "getfelix/caddy",
             "getfelix/check-records",
             "getfelix/filter-and-route",
+            "getfelix/forgejo",
             "getfelix/join-streams",
             "getfelix/latest-value",
             "getfelix/mask-fields",
             "getfelix/only-changes",
+            "getfelix/openbao",
             "getfelix/order-check",
+            "getfelix/postgres",
             "getfelix/remove-duplicates",
             "getfelix/rolling-summary",
             "getfelix/threshold-alert"
@@ -58,6 +62,10 @@ fn each_entry_is_where_its_id_says() {
     for (id, entry) in &entries {
         assert_eq!(*id, entry.id.to_string());
         assert!(entry.category.is_some(), "{id} is in no category");
+        if entry.programs[0].is_container() {
+            assert!(entry.programs[0].container.is_some(), "{id}");
+            continue;
+        }
         let names = &entry.programs[0].names;
         assert!(names.iter().all(|name| name.read == Source::Asked));
         // Only a module that goes by names can tell two streams apart.
@@ -68,7 +76,22 @@ fn each_entry_is_where_its_id_says() {
 /// What the `library` program offers is what is kept here.
 #[test]
 fn every_entry_is_shipped() {
+    use sha2::{Digest, Sha256};
+
     let shipped = nl_library::shipped::SHIPPED;
+    let mut all = Sha256::new();
+    for (text, expected) in shipped.iter().zip(nl_library::shipped::SHIPPED_HASHES) {
+        let digest = Sha256::digest(text.as_bytes());
+        all.update(digest);
+        let actual: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(actual, expected, "SHIPPED_HASHES out of date");
+    }
+    let all_hex: String = all.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(
+        all_hex,
+        nl_library::shipped::SHIPPED_ALL,
+        "SHIPPED_ALL out of date"
+    );
     let shipped: Vec<Entry> = shipped.map(|text| read(text.as_bytes()).unwrap()).into();
     let kept: Vec<Entry> = entries().into_iter().map(|(_, entry)| entry).collect();
     assert_eq!(shipped, kept);
@@ -79,6 +102,13 @@ fn every_entry_is_shipped() {
 fn the_settings_felixd_shows_for_each_are_accepted() {
     let shown = [
         (
+            "getfelix/caddy",
+            given(&[
+                ("domain", "git.example.com"),
+                ("upstream", "10.42.0.10:3000"),
+            ]),
+        ),
+        (
             "getfelix/check-records",
             given(&[("schema", r#"{"type":"object","required":["id"]}"#)]),
         ),
@@ -88,6 +118,10 @@ fn the_settings_felixd_shows_for_each_are_accepted() {
                 ("field", "/level"),
                 ("routes", "error=errors,warn=warnings"),
             ]),
+        ),
+        (
+            "getfelix/forgejo",
+            given(&[("domain", "git.example.com"), ("network", "lan")]),
         ),
         (
             "getfelix/join-streams",
@@ -111,8 +145,16 @@ fn the_settings_felixd_shows_for_each_are_accepted() {
             given(&[("key", "/door"), ("value", "/state")]),
         ),
         (
+            "getfelix/openbao",
+            given(&[("domain", "vault.internal"), ("network", "lan")]),
+        ),
+        (
             "getfelix/order-check",
             given(&[("first-order-over", "300")]),
+        ),
+        (
+            "getfelix/postgres",
+            given(&[("database", "forgejo"), ("user", "forgejo")]),
         ),
         (
             "getfelix/remove-duplicates",

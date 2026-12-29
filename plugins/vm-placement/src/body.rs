@@ -422,6 +422,26 @@ pub fn start(value: &serde_json::Value) -> Result<Empty, BodyError> {
     parse(value)
 }
 
+/// What `vm/migrate@1` asks for: an optional destination machine.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MigrateAsk {
+    /// Destination machine; when omitted, `vm-placement` chooses the best
+    /// eligible peer with current copies / storage-box access and room.
+    #[serde(default)]
+    pub to: Option<String>,
+}
+
+pub fn migrate(value: &serde_json::Value) -> Result<MigrateAsk, BodyError> {
+    let ask: MigrateAsk = parse(value)?;
+    if ask.to.as_deref().is_some_and(|m| !name_ok(m)) {
+        return Err(BodyError::Limit(
+            "to is not a machine's name: 1 to 64 of a-z, 0-9 and '-'",
+        ));
+    }
+    Ok(ask)
+}
+
 /// A `volume/create@1` body, checked.
 pub fn volume(value: &serde_json::Value) -> Result<VolumeAsk, BodyError> {
     let ask: VolumeAsk = parse(value)?;

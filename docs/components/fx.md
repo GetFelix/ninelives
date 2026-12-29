@@ -857,6 +857,23 @@ were. A workload whose spec already says `running` is done without writing
 anything (`already_running`, exit status 0). Who may, output and exit status
 are as `fx stop`'s.
 
+### `fx rm`
+
+`fx rm /proc/<id> [--wait-secs n]` (alias `fx remove`) asks admission to remove
+a stopped workload `<id>` from the cluster's `workloads` cache.
+
+1. Refuses system workloads and workloads whose state is still `running` before
+   writing anything. If `<id>` is already absent from `workloads`, nothing is
+   asked and the exit status is 0 (`already_removed`).
+2. Repeats the last accepted decision with the state `removed` and waits for
+   admission's decision and the `sys.specs` tombstone record.
+3. The projector removes `<id>` from `workloads` so it no longer appears in
+   `fx ls /proc`, `felixd ps`, or Mission Control Programs, while its past
+   streams and spec history remain in the log.
+
+**Output.** Text, or `--json` with `outcome` as `accepted`, `rejected` or
+`already_removed`. Exit status matches `fx stop`.
+
 ### `fx expect`
 
 `fx expect /proc/<id> 30s [--input n]` says that data should reach an input of
@@ -1230,6 +1247,8 @@ fx vm create db -f db.json
 fx vm start db
 fx vm stop db [--force | --within 30]
 fx vm restart db [--force | --within 30]
+fx vm migrate db [--to node-2]
+fx node drain node-1 [--to node-2] [--dry-run] [--json]
 fx vm delete db --volumes keep|delete
 fx vm reconfigure db [--vcpus 4] [--memory 8GiB]
 fx vm reconfigure db [--machine node-2] [--spread db]
@@ -1243,6 +1262,7 @@ fx vm reconfigure db -f db.json [--if 41]
 | `vm start` | `ninelives:vm/start@1` | nothing |
 | `vm stop` | `ninelives:vm/stop@1` | `{"how": "clean"}`, with `"within_s"` from `--within`; `{"how": "forced"}` with `--force` |
 | `vm restart` | `ninelives:vm/restart@1` | as `vm stop`'s; its rule asks for `vm.start` too |
+| `vm migrate` | `ninelives:vm/migrate@1` | `{}` or `{"to": "<machine>"}` (`vm.migrate` grant) |
 | `vm delete` | `ninelives:vm/delete@1` | `{"volumes": "keep"}` or `"delete"` |
 | `vm reconfigure` | `ninelives:vm/reconfigure@1`, with `if` | the description whole |
 

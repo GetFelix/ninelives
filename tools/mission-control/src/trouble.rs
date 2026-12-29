@@ -200,6 +200,7 @@ mod tests {
                 last_written: None,
                 last_micros: None,
                 behind: None,
+                expected: Vec::new(),
             }),
         }
     }

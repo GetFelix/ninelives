@@ -331,7 +331,7 @@ fn a_program_that_misses_data_is_told_of_until_it_comes() {
         }];
         w
     };
-    let r = row(missing(75), AT);
+    let r = row(&missing(75), None, AT);
     assert!(r.misses_data() && !r.needs_operator());
     let (what, rest) = r.inputs[0].alert(&r.name).unwrap();
     assert_eq!(what, "stats no longer gets data from /stream/in.");
@@ -339,15 +339,15 @@ fn a_program_that_misses_data_is_told_of_until_it_comes() {
         rest.starts_with("Nothing came for 1 minute 15 seconds."),
         "{rest}"
     );
-    let again = row(missing(0), AT);
+    let again = row(&missing(0), None, AT);
     assert!(!again.misses_data());
     assert_eq!(again.inputs[0].expected.as_ref().unwrap().now, Now::Arrives);
     // One with nothing expected of it is listed, and not told of.
-    let silent = row(found("stats", None, State::Running), AT);
+    let silent = row(&found("stats", None, State::Running), None, AT);
     assert_eq!(silent.inputs[0].path, "/stream/in");
     assert!(silent.inputs[0].expected.is_none() && !silent.misses_data());
     // It comes before those that are well.
     let all = vec![found("a", None, State::Running), missing(75)];
-    let names: Vec<String> = rows(all, AT).into_iter().map(|w| w.name).collect();
+    let names: Vec<String> = rows(&all, None, AT).into_iter().map(|w| w.name).collect();
     assert_eq!(names, ["stats", "a"]);
 }

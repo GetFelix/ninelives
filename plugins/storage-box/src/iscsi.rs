@@ -173,6 +173,7 @@ pub struct Disk {
     block: u32,
     blocks: u64,
     at_once: u32,
+    fenced: bool,
 }
 
 /// A disk's number as SCSI writes it.
@@ -314,6 +315,7 @@ impl Disk {
             block: 512,
             blocks: 0,
             at_once: MAX_AT_ONCE,
+            fenced: false,
         };
         disk.sign_in(target, sign_in)?;
         disk.look()?;
@@ -323,6 +325,57 @@ impl Disk {
     /// The disk's length, in whole blocks.
     pub fn length(&self) -> u64 {
         self.blocks.saturating_mul(u64::from(self.block))
+    }
+
+    /// Acquires a SCSI-3 Persistent Reservation (Write Exclusive) keyed by
+    /// `epoch`, preempting any strictly older epoch and refusing with
+    /// [`Fail::Fenced`] if a strictly newer epoch already holds the LUN.
+    pub fn fence(&mut self, epoch: u64) -> Result<(), Fail> {
+        if epoch == 0 {
+            return Err(Fail::Refused("fencing epoch must be non-zero".to_owned()));
+        }
+        let our_key = epoch.to_be_bytes();
+        self.pr_out(PR_REGISTER_IGNORE, 0, [0; 8], our_key)?;
+        match self.pr_read_reservation()? {
+            Some(holder) if holder > epoch => {
+                return Err(Fail::Fenced(format!(
+                    "epoch {holder} already holds the disk (ours is {epoch})"
+                )));
+            }
+            Some(holder) if holder == epoch => {}
+            Some(holder) => {
+                self.pr_out(
+                    PR_PREEMPT,
+                    PR_TYPE_WRITE_EXCLUSIVE,
+                    our_key,
+                    holder.to_be_bytes(),
+                )?;
+            }
+            None => {
+                self.pr_out(PR_RESERVE, PR_TYPE_WRITE_EXCLUSIVE, our_key, [0; 8])?;
+            }
+        }
+        self.fenced = true;
+        Ok(())
+    }
+
+    fn pr_read_reservation(&mut self) -> Result<Option<u64>, Fail> {
+        let cdb = pr_in_cdb(PR_READ_RESERVATION, 24);
+        let mut buf = [0u8; 24];
+        self.run(&cdb, Move::In(&mut buf))?;
+        Ok(parse_pr_reservation(&buf))
+    }
+
+    fn pr_out(
+        &mut self,
+        action: u8,
+        scope_type: u8,
+        reservation_key: [u8; 8],
+        service_action_key: [u8; 8],
+    ) -> Result<(), Fail> {
+        let cdb = pr_out_cdb(action, scope_type);
+        let params = pr_out_params(reservation_key, service_action_key);
+        self.run(&cdb, Move::Out(&params))
     }
 
     // --- messages -----------------------------------------------------------
@@ -678,7 +731,11 @@ impl Disk {
                 },
                 End::Conflict => {
                     let why = "another machine holds the disk there".to_owned();
-                    return Err(Fail::Refused(why));
+                    return Err(if self.fenced {
+                        Fail::Fenced(why)
+                    } else {
+                        Fail::Refused(why)
+                    });
                 }
                 End::Other(status) => {
                     return Err(Fail::Away(format!(
@@ -862,6 +919,44 @@ impl Remote for Disk {
             done => done,
         }
     }
+}
+
+/// SCSI-3 Persistent Reserve opcodes & service actions (SPC-3 §6.11–6.12).
+const PR_IN: u8 = 0x5e;
+const PR_OUT: u8 = 0x5f;
+const PR_READ_RESERVATION: u8 = 0x01;
+const PR_RESERVE: u8 = 0x01;
+const PR_PREEMPT: u8 = 0x04;
+const PR_REGISTER_IGNORE: u8 = 0x06;
+/// LU_SCOPE (0x00) | Write Exclusive (0x01): only the reservation holder may
+/// write to the LUN; all other initiators receive RESERVATION CONFLICT (0x18).
+const PR_TYPE_WRITE_EXCLUSIVE: u8 = 0x01;
+
+fn pr_in_cdb(action: u8, alloc_len: u16) -> [u8; 10] {
+    let [hi, lo] = alloc_len.to_be_bytes();
+    [PR_IN, action & 0x1f, 0, 0, 0, 0, 0, hi, lo, 0]
+}
+
+fn pr_out_cdb(action: u8, scope_type: u8) -> [u8; 10] {
+    // Basic parameter list length is always 24 bytes.
+    [PR_OUT, action & 0x1f, scope_type, 0, 0, 0, 0, 0, 24, 0]
+}
+
+fn pr_out_params(reservation_key: [u8; 8], service_action_key: [u8; 8]) -> [u8; 24] {
+    let [r0, r1, r2, r3, r4, r5, r6, r7] = reservation_key;
+    let [s0, s1, s2, s3, s4, s5, s6, s7] = service_action_key;
+    [
+        r0, r1, r2, r3, r4, r5, r6, r7, s0, s1, s2, s3, s4, s5, s6, s7, 0, 0, 0, 0, 0, 0, 0, 0,
+    ]
+}
+
+fn parse_pr_reservation(buf: &[u8]) -> Option<u64> {
+    let add_len = u32::from_be_bytes(buf.get(4..8)?.try_into().ok()?);
+    if add_len < 16 {
+        return None;
+    }
+    let key = u64::from_be_bytes(buf.get(8..16)?.try_into().ok()?);
+    Some(key)
 }
 
 #[cfg(test)]

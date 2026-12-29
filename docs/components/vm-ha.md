@@ -15,6 +15,7 @@ A machine whose lease lapsed may be off, cut off, or frozen and about to wake. f
 | Disk kind | Fenced by its provider | What `vm-ha` does when the machine is lost |
 |---|---|---|
 | storage-replicated (0022) | Yes: the open raises the epoch on the surviving copy and the old holder's session ends | Restarts the VM on the machine that holds the current copy, on its own |
+| storage-box (NFS / iSCSI) | Yes: opening at a higher `start` epoch fences the old holder via SCSI-3 Persistent Reservation `PREEMPT` (iSCSI) or atomic `<file>.epoch` sidecar (NFS) | Restarts the VM on any healthy machine running `nl-storage-box` with room, keeping `spread` where possible |
 | storage-local (a file on one machine) | No, and no other machine has the bytes | Never moves it. It reports the VM as lost with its machine, and offers a restore from the last backup as an action a person takes, because writes since the backup are gone and the old machine may come back with them |
 | Any disk kind added later | Only if its provider says so in its capabilities | Moves only if every disk says so |
 

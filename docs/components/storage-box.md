@@ -99,22 +99,32 @@ is open, and beside it what the last step or the disk waits for.
 - **A no is an error.** Read-only, an error on the box's own disk, a file that is gone: the
   guest's QEMU stops the VM, as for a disk of two copies. No room is said as no room.
 
-### One holder
+### One holder & fencing
 
-A box can't tell an old holder from a new one, so two machines must never both write.
+Two machines must never both write to a volume on a storage box.
 
 - The service serves a volume to one start of one VM, and only while its entry names
   this machine and that start.
-- `start` is a new number for each VM that gets the volume, and when it is taken from one.
-  An entry without a `vm` lets nobody open it. The volume moves to another machine only
-  after this one has said, with that entry's `start`, that the disk isn't open. The service
-  also holds the volume's claim, and gives it up only when no disk of it is open.
-- If the machine is silent, the volume moves only once the machine is shown to be off
-  ([#333](https://github.com/GetFelix/ninelives/issues/333)).
-- A machine that is only cut off from the log goes on with what it has. Silence never
-  stops a VM.
-- **Later, for iSCSI:** a persistent reservation under the start's number, which makes the
-  box itself refuse an older holder.
+- `start` is a monotonically increasing number for each VM start, detach, and HA failover.
+  For planned moves, an entry without a `vm` lets nobody open it, and the volume moves once
+  the previous machine reports `open: false` under that `start`.
+- **Epoch fencing for HA failover:** when a volume is opened at `start > 0`, `nl-storage-box`
+  acquires a monotonic fence on the storage box itself:
+  - **iSCSI:** registers `start` as an 8-byte key via SCSI-3 `PERSISTENT RESERVE OUT`
+    (`REGISTER AND IGNORE EXISTING KEY`), reads the current reservation (`PR IN`), refuses
+    with `Fail::Fenced` if a strictly higher epoch holds the LUN, and otherwise `RESERVE`s or
+    `PREEMPT`s (`Write Exclusive`) any older epoch. Any write from a fenced initiator receives
+    `RESERVATION CONFLICT (0x18)` synchronously from the target.
+  - **NFS:** atomically publishes `start` in a `<file>.epoch` sidecar via `FILE_SYNC` write
+    plus `RENAME`, refusing any older epoch on open/reconnect and re-checking on every flush
+    and periodically during writes.
+- When `vm-ha` moves a VM whose disks live on storage boxes, `vm-placement` reassigns those
+  volumes directly to the destination machine at a strictly higher `start` without waiting
+  for the lost machine to report closed. If the old machine later wakes or reconnects, both
+  its box fence (`Fail::Fenced`) and the reassigned desired entry drop its NBD handle
+  immediately without flushing stale writes.
+- A machine that is only cut off from the log goes on with what it has until another machine
+  fences its volume on the box. Silence alone never stops a VM.
 
 ## Who it is
 

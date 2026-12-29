@@ -154,6 +154,11 @@ pub struct Workload {
     disks: BTreeMap<String, Vec<String>>,
     /// The keys each VM has in the output, so they go with it.
     keys: BTreeMap<String, BTreeSet<String>>,
+    /// Storage-box volume IDs announced on `PLACEMENT` (`box-volume/<id>`).
+    /// Unlike `volume-copies` volumes, these are reassigned by `vm-placement`
+    /// via `moved/<vm>` and do not use `start/<disk>` on `volume-copies`.
+    #[serde(default)]
+    boxed_volumes: BTreeSet<String>,
 }
 
 /// A move's report, with `"apart": false` if its spread couldn't be kept.
@@ -292,7 +297,9 @@ impl Workload {
                 let value = bytes(&json!({"format": 1, "number": start, "machine": machine}));
                 let disks = self.disks.get(&vm).cloned().unwrap_or_default();
                 for disk in disks {
-                    self.write(&vm, format!("start/{disk}"), value.clone(), written);
+                    if !self.boxed_volumes.contains(&disk) {
+                        self.write(&vm, format!("start/{disk}"), value.clone(), written);
+                    }
                 }
                 self.write(&vm, format!("moved/{vm}"), value, written);
             }
@@ -343,6 +350,27 @@ impl Workload {
     }
 
     fn placed(&mut self, key: &str, payload: &[u8]) -> Result<Vec<Input>, NotTaken> {
+        if let Some(volume) = key.strip_prefix("box-volume/") {
+            if payload.is_empty() {
+                self.boxed_volumes.remove(volume);
+                return Ok(vec![Input::VolumeDeleted {
+                    id: volume.to_owned(),
+                }]);
+            }
+            let hosts = serde_json::from_slice(payload)
+                .ok()
+                .filter(|v: &VolumeWire| v.format == 1)
+                .ok_or(NotTaken::Unreadable(
+                    "it isn't a storage-box volume's record",
+                ))?
+                .hosts;
+            self.boxed_volumes.insert(volume.to_owned());
+            return Ok(vec![Input::Volume {
+                id: volume.to_owned(),
+                hosts,
+                fenced: true,
+            }]);
+        }
         let Some(vm) = key.strip_prefix("ha/") else {
             return Ok(Vec::new());
         };

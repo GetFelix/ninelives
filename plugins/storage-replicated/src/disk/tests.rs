@@ -114,3 +114,66 @@ fn a_long_zero_goes_to_the_peer_in_steps() {
     d.read(LENGTH - 1, &mut back).unwrap();
     assert_eq!((back, d.record.drops), ([0], 0));
 }
+
+#[test]
+fn standby_disk_reads_local_and_promotes_or_cancels() {
+    struct MemDisk(Arc<Mutex<Vec<u8>>>);
+    impl Disk for MemDisk {
+        fn length(&self) -> u64 {
+            self.0.lock().unwrap().len() as u64
+        }
+        fn read(&mut self, offset: u64, data: &mut [u8]) -> Result<(), u32> {
+            let at = usize::try_from(offset).unwrap();
+            let buf = self.0.lock().unwrap();
+            data.copy_from_slice(&buf[at..at + data.len()]);
+            Ok(())
+        }
+        fn write(&mut self, offset: u64, data: &[u8]) -> Result<(), u32> {
+            let at = usize::try_from(offset).unwrap();
+            let mut buf = self.0.lock().unwrap();
+            buf[at..at + data.len()].copy_from_slice(data);
+            Ok(())
+        }
+        fn zero(&mut self, offset: u64, length: u64) -> Result<(), u32> {
+            let at = usize::try_from(offset).unwrap();
+            let len = usize::try_from(length).unwrap();
+            let mut buf = self.0.lock().unwrap();
+            buf[at..at + len].fill(0);
+            Ok(())
+        }
+        fn flush(&mut self) -> Result<(), u32> {
+            Ok(())
+        }
+    }
+
+    // 1. Standby serves reads from local copy, parks writes until promoted to active.
+    let local_bytes = Arc::new(Mutex::new(b"hello-standby!".to_vec()));
+    let active_bytes = Arc::new(Mutex::new(b"hello-active!!".to_vec()));
+    let (mut standby, control) = StandbyDisk::new(MemDisk(local_bytes));
+
+    let mut read_buf = [0u8; 14];
+    standby.read(0, &mut read_buf).unwrap();
+    assert_eq!(&read_buf, b"hello-standby!");
+
+    let active_clone = active_bytes.clone();
+    let writer = std::thread::spawn(move || {
+        standby.write(0, b"after-promote!").unwrap();
+        standby.flush().unwrap();
+        standby
+    });
+    // Briefly let writer park in standby, then promote.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    control.promote(MemDisk(active_clone));
+    let mut promoted = writer.join().unwrap();
+    assert_eq!(&*active_bytes.lock().unwrap(), b"after-promote!");
+    promoted.read(0, &mut read_buf).unwrap();
+    assert_eq!(&read_buf, b"after-promote!");
+
+    // 2. Rollback cancellation unblocks parked writes with ESHUTDOWN.
+    let (mut standby2, control2): (StandbyDisk<MemDisk, MemDisk>, _) =
+        StandbyDisk::new(MemDisk(Arc::new(Mutex::new(vec![0u8; 16]))));
+    let waiter = std::thread::spawn(move || standby2.write(0, b"aborted"));
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    control2.cancel();
+    assert_eq!(waiter.join().unwrap(), Err(nbd::ESHUTDOWN));
+}

@@ -176,6 +176,7 @@ fn every_type_needs_its_own_grant() {
         ("vm/start", "db", json!({})),
         ("vm/stop", "db", json!({"how": "clean"})),
         ("vm/restart", "db", json!({"how": "clean"})),
+        ("vm/migrate", "db", json!({"to": "core-2"})),
         ("vm/delete", "db", json!({"volumes": "keep"})),
         ("volume/create", "pgdata", json!({"size_gib": 20})),
         ("storage/add", "nas", nas()),

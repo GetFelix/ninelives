@@ -294,7 +294,9 @@ fn every_grant_is_named_as_admission_asks_for_it() {
 #[test]
 fn unknown_grants_are_refused_with_the_known_ones() {
     let no = action_named("vm.snapshot").unwrap_err();
-    assert!(no.contains("vm.create, vm.reconfigure, vm.start, vm.stop, vm.delete, vm.backup"));
+    assert!(no.contains(
+        "vm.create, vm.reconfigure, vm.start, vm.stop, vm.delete, vm.backup, vm.migrate"
+    ));
     assert!(!no.contains("volume.create"));
     let no = action_named("vm.*").unwrap_err();
     assert!(no.contains("vm.create"));

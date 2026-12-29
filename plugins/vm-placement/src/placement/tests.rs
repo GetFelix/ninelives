@@ -2665,3 +2665,113 @@ fn an_arm_machine_has_a_longer_variable_store_and_no_sata() {
     let out = p.step(ask(5, "b", sata));
     assert!(matches!(&answers(&out)[0].outcome, Outcome::Placed { host } if host == "pc"));
 }
+
+#[test]
+fn vm_migrate_moves_shared_vm_and_refuses_local_or_pinned() {
+    let mut p = Placement::new();
+    for (host, mem) in [("a", 16_384), ("b", 8192), ("c", 4096)] {
+        p.step(Input::Machine {
+            host: host.to_owned(),
+            facts: Some(machine(mem)),
+        });
+    }
+    // 1. Local-disk VM cannot migrate.
+    let local_vm =
+        json!({"vcpus": 1, "memory_mib": 1024, "disks": [{"size_gib": 1, "boot": true}]});
+    let out = p.step(decision(1, "local-vm", "ninelives:vm/create@1", local_vm));
+    assert!(matches!(&answers(&out)[0].outcome, Outcome::Placed { host } if host == "a"));
+    let out = p.step(decision(2, "local-vm", MIGRATE, json!({})));
+    assert!(matches!(
+        &answers(&out)[0].outcome,
+        Outcome::Refused(Refusal::NotOffered(why)) if why.contains("local disk")
+    ));
+
+    // 2. Replicated (2-copy) volume with current copies on `a` and `b`, attached to `ha-vm`.
+    let out = p.step(decision(
+        3,
+        "ha-disk",
+        "ninelives:volume/create@1",
+        json!({"size_gib": 1, "copies": 2}),
+    ));
+    assert_eq!(answers(&out)[0].outcome, Outcome::Made { host: None });
+    p.step(Input::Copies {
+        id: "v3".to_owned(),
+        copies: Some(Copied {
+            placed: BTreeSet::from(["a".to_owned(), "b".to_owned()]),
+            hosts: BTreeSet::from(["a".to_owned(), "b".to_owned()]),
+        }),
+    });
+    let repl_vm = json!({
+        "vcpus": 1,
+        "memory_mib": 1024,
+        "disks": [{"volume": "ha-disk", "boot": true}]
+    });
+    let out = p.step(decision(4, "ha-vm", "ninelives:vm/create@1", repl_vm));
+    assert!(matches!(&answers(&out)[0].outcome, Outcome::Placed { host } if host == "a"));
+
+    // Drain plan on `a` classifies `ha-vm` as migratable and `local-vm` as blocked.
+    let plan = p.drain_plan("a");
+    assert_eq!(plan.migratable, vec!["ha-vm".to_owned()]);
+    assert_eq!(plan.blocked.len(), 1);
+    assert_eq!(plan.blocked[0].0, "local-vm");
+
+    // Migrating to `c` (no current copy of v3) is refused with NoRoom.
+    let out = p.step(decision(5, "ha-vm", MIGRATE, json!({"to": "c"})));
+    assert!(matches!(
+        &answers(&out)[0].outcome,
+        Outcome::Refused(Refusal::NoRoom)
+    ));
+
+    // Migrating to `a` (same host) is refused cleanly.
+    let out = p.step(decision(6, "ha-vm", MIGRATE, json!({"to": "a"})));
+    assert!(matches!(
+        &answers(&out)[0].outcome,
+        Outcome::Refused(Refusal::NotOffered(_))
+    ));
+
+    // Automatic target selection picks `b` (the only peer with a current copy),
+    // bumps `vm.start`, emits `Output::Start` for `v3` on `b`, and updates `ha/ha-vm`.
+    let old_start = p.vms["ha-vm"].start;
+    let out = p.step(decision(7, "ha-vm", MIGRATE, json!({})));
+    assert_eq!(
+        answers(&out)[0].outcome,
+        Outcome::Migrating {
+            from: "a".to_owned(),
+            to: "b".to_owned(),
+        }
+    );
+    assert_eq!(p.vms["ha-vm"].host, "b");
+    assert!(p.vms["ha-vm"].start > old_start);
+    assert!(out.iter().any(|o| matches!(
+        o,
+        Output::Start { id, number, machine }
+            if id == "v3" && *number == p.vms["ha-vm"].start && machine == "b"
+    )));
+
+    // Pinned VM cannot migrate.
+    p.step(decision(
+        8,
+        "pin-disk",
+        "ninelives:volume/create@1",
+        json!({"size_gib": 1, "copies": 2}),
+    ));
+    p.step(Input::Copies {
+        id: "v8".to_owned(),
+        copies: Some(Copied {
+            placed: BTreeSet::from(["a".to_owned(), "b".to_owned()]),
+            hosts: BTreeSet::from(["a".to_owned(), "b".to_owned()]),
+        }),
+    });
+    let pinned = json!({
+        "vcpus": 1,
+        "memory_mib": 1024,
+        "machine": "b",
+        "disks": [{"volume": "pin-disk", "boot": true}]
+    });
+    p.step(decision(9, "pinned-vm", "ninelives:vm/create@1", pinned));
+    let out = p.step(decision(10, "pinned-vm", MIGRATE, json!({})));
+    assert!(matches!(
+        &answers(&out)[0].outcome,
+        Outcome::Refused(Refusal::NotOffered(why)) if why.contains("pinned")
+    ));
+}

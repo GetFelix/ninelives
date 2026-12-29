@@ -173,6 +173,21 @@ pub fn args(spec: &VmSpec) -> Result<Vec<String>, SpecError> {
     args_on(Board::HERE, spec)
 }
 
+/// QEMU's arguments for receiving a live migration (`-incoming defer`): the
+/// guest stays paused until the driver passes the migration socket over QMP
+/// (`migrate-incoming`).
+pub fn args_incoming(spec: &VmSpec) -> Result<Vec<String>, SpecError> {
+    args_incoming_on(Board::HERE, spec)
+}
+
+/// [`args_incoming`] for a machine that may be another.
+pub fn args_incoming_on(board: Board, spec: &VmSpec) -> Result<Vec<String>, SpecError> {
+    let mut a = args_on(board, spec)?;
+    a.push("-incoming".to_owned());
+    a.push("defer".to_owned());
+    Ok(a)
+}
+
 /// [`args`] for a machine that may be another.
 pub fn args_on(board: Board, spec: &VmSpec) -> Result<Vec<String>, SpecError> {
     spec.check()?;

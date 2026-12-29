@@ -581,3 +581,24 @@ fn what_nobody_would_take_is_refused_before_connecting() {
     assert!(parse(&bare, &env).is_err(), "the settings are required");
     assert!(matches!(parse(&line(&["--help"]), &env), Ok(Command::Help)));
 }
+
+#[test]
+fn migrate_parses_optional_target_and_rejects_bad_flags() {
+    assert_eq!(
+        ask(&["migrate", "db"]),
+        Ask::VmMigrate {
+            name: "db".to_owned(),
+            to: None,
+        }
+    );
+    assert_eq!(
+        ask(&["migrate", "db", "--to", "pve-2"]),
+        Ask::VmMigrate {
+            name: "db".to_owned(),
+            to: Some("pve-2".to_owned()),
+        }
+    );
+    assert!(parsed(&["migrate", "db", "--to", "BAD_HOST"]).is_err());
+    assert!(parsed(&["migrate", "db", "--force"]).is_err());
+    assert!(parsed(&["start", "db", "--to", "pve-2"]).is_err());
+}

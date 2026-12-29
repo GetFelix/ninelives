@@ -1230,6 +1230,8 @@ fx vm create db -f db.json
 fx vm start db
 fx vm stop db [--force | --within 30]
 fx vm restart db [--force | --within 30]
+fx vm migrate db [--to node-2]
+fx node drain node-1 [--to node-2] [--dry-run] [--json]
 fx vm delete db --volumes keep|delete
 fx vm reconfigure db [--vcpus 4] [--memory 8GiB]
 fx vm reconfigure db [--machine node-2] [--spread db]
@@ -1243,6 +1245,7 @@ fx vm reconfigure db -f db.json [--if 41]
 | `vm start` | `ninelives:vm/start@1` | nothing |
 | `vm stop` | `ninelives:vm/stop@1` | `{"how": "clean"}`, with `"within_s"` from `--within`; `{"how": "forced"}` with `--force` |
 | `vm restart` | `ninelives:vm/restart@1` | as `vm stop`'s; its rule asks for `vm.start` too |
+| `vm migrate` | `ninelives:vm/migrate@1` | `{}` or `{"to": "<machine>"}` (`vm.migrate` grant) |
 | `vm delete` | `ninelives:vm/delete@1` | `{"volumes": "keep"}` or `"delete"` |
 | `vm reconfigure` | `ninelives:vm/reconfigure@1`, with `if` | the description whole |
 

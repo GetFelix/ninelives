@@ -73,6 +73,7 @@ pub(crate) enum Command {
     /// `fx node replace`: a preview with no settings, or with `--yes` a run
     /// of the issuer's steps.
     Replace(Box<crate::replace::Ask>),
+    NodeDrain(Box<crate::drain::Drain>),
     /// `fx ls <path>`: a directory of the name service's tree, or what a
     /// path names.
     Ls {
@@ -752,6 +753,9 @@ pub(crate) fn parse(
             }
             if rest.first().map(String::as_str) == Some("forget") {
                 return crate::typed::parse("node", &rest, env);
+            }
+            if rest.first().map(String::as_str) == Some("drain") {
+                return crate::drain::parse(&rest, env).map(|d| Command::NodeDrain(Box::new(d)));
             }
             return crate::replace::parse(&rest, env).map(|ask| Command::Replace(Box::new(ask)));
         }

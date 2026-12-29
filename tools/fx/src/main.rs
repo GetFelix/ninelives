@@ -19,6 +19,7 @@ mod computed;
 mod config;
 mod controlplane;
 mod credential;
+mod drain;
 mod expect;
 mod grants;
 mod ha;
@@ -593,6 +594,7 @@ fn run(command: Command) -> ExitCode {
             };
             out(&text, ExitCode::SUCCESS)
         }
+        Command::NodeDrain(drain) => node_drain(&drain),
         Command::Library(ask) => match ask {
             library::Ask::List { json, conn } => {
                 let shelf = match conn {
@@ -1130,6 +1132,31 @@ fn refused(wrong: &[String], code: ExitCode) -> ExitCode {
 /// with nothing settled, escaped, with exit status 1. `request` is the offset it asked
 /// at, on `sys.intake` or `sys.names.in`, if it got that far, so a script can
 /// look for the decision rather than ask twice.
+/// `fx node drain`: live-migrates eligible VMs off a machine via typed requests.
+fn node_drain(drain: &drain::Drain) -> ExitCode {
+    if let Err(error) = conn::check_files(&drain.conn) {
+        return fail(&error);
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(&format!("drain: {error}")),
+    };
+    runtime.block_on(async {
+        let (felix, intake) = match ninelives_start::connect(&drain.conn).await {
+            Ok(connected) => connected,
+            Err(error) => return fail(&format!("{error:#}")),
+        };
+        let control = typed::control(&felix);
+        match drain::run(&control, &intake, drain).await {
+            Ok((text, code)) => out(&text, ExitCode::from(code)),
+            Err(error) => stopped("node drain", &format!("{error:#}"), drain.json),
+        }
+    })
+}
+
 /// `fx volume` and `fx network`: one typed request, decided and answered in
 /// `system`.
 fn typed_request(given: &typed::Given) -> ExitCode {

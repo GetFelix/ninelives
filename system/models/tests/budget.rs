@@ -186,6 +186,50 @@ fn what_is_set_aside_comes_back_or_counts() {
 }
 
 #[test]
+fn busy_does_not_record_an_asker_or_evict_a_day() {
+    // A new asker told to wait does not take a slot in the day's table.
+    let daily = read("100 tokens a day");
+    let mut ledger = Ledger::new();
+    assert_eq!(ledger.take(&daily, utc(), "a", "desk", 70, NOON), Ok(()));
+    assert_eq!(
+        ledger.take(&daily, utc(), "b", "mail", 40, NOON),
+        Err(No::Busy)
+    );
+    let askers: Vec<&str> = ledger.uses().map(|(_, asker, _)| asker).collect();
+    assert_eq!(askers, ["desk"]);
+
+    // With all 40 kept days full, a No::Busy call on a new day in the same
+    // month does not evict the oldest kept day.
+    let monthly = read("100 tokens a month");
+    let mut ledger = Ledger::new();
+    // 2026-11-21 through 2026-12-30 fills 40 days; day 40 is 2026-12-31.
+    let start = NOON - 34 * DAY;
+    assert_eq!(shown(utc().day(start)), "2026-11-21");
+    assert_eq!(shown(utc().day(start + 39 * DAY)), "2026-12-30");
+    assert_eq!(shown(utc().day(start + 40 * DAY)), "2026-12-31");
+    for d in 0..39u64 {
+        let id = format!("d{d}");
+        assert_eq!(
+            ledger.take(&monthly, utc(), &id, "desk", 1, start + d * DAY),
+            Ok(())
+        );
+        assert!(ledger.lost(&id));
+    }
+    assert_eq!(
+        ledger.take(&monthly, utc(), "held", "desk", 60, start + 39 * DAY),
+        Ok(())
+    );
+    assert_eq!(
+        ledger.take(&monthly, utc(), "wait", "mail", 20, start + 40 * DAY),
+        Err(No::Busy)
+    );
+    let days: Vec<i64> = ledger.uses().map(|(day, _, _)| day).collect();
+    assert_eq!(days.len(), 40);
+    assert_eq!(days[0], utc().day(start));
+    assert!(!days.contains(&utc().day(start + 40 * DAY)));
+}
+
+#[test]
 fn a_call_counts_in_the_day_it_went_out() {
     let all = read("100 tokens a day");
     let mut ledger = Ledger::new();

@@ -203,7 +203,7 @@ def start_entries(a, stack, env, work, admin, follow, processes):
     follow.wait("the entry fx started runs", r"kiln-alert@node-\d:running", 60)
     alerts(stack, fx, env, "kiln-alert")
     silence(stack, fx, env, follow, "kiln-alert")
-    stop_entry(fx, env, follow)
+    stop_entry(stack, fx, env, follow)
     if not a.app:
         return
     picker = work / "bin" / "zenity"
@@ -265,8 +265,8 @@ def run_module(shot, follow, asked):
     shot("9l-accepted", page="Run")
 
 
-def stop_entry(fx, env, follow):
-    """Stops what fx started, and is refused somebody else's."""
+def stop_entry(stack, fx, env, follow):
+    """Stops what fx started, starts it again from where it stopped, and is refused somebody else's."""
     other = subprocess.run([fx, "stop", "/proc/counter"], env=env, capture_output=True, text=True)
     if other.returncode != 1 or "not_owner" not in other.stdout:
         raise SystemExit(f"FAILED: another's program: {other.returncode}: {other.stdout}{other.stderr}")
@@ -275,6 +275,26 @@ def stop_entry(fx, env, follow):
     follow.wait("no node has the stopped entry", r"kiln-alert@none:stopped", 30, since)
     if "stopped already" not in run(fx, "stop", "/proc/kiln-alert", env=env):
         raise SystemExit("FAILED: a stopped program was asked for again")
+    since = time.time()
+    print(run(fx, "start", "/proc/kiln-alert", env=env), flush=True)
+    follow.wait("the stopped entry starts again", r"kiln-alert@node-\d:running", 60, since)
+    if "running already" not in run(fx, "start", "/proc/kiln-alert", env=env):
+        raise SystemExit("FAILED: a running program was asked to start again")
+    lines = "\n".join(json.dumps({"value": v}) for v in (91, 60))
+    publish(stack, "p:starter", "wl.kiln-alert.in", lines)
+    until = time.time() + 60
+    while True:
+        seen = run(fx, "cat", "/proc/kiln-alert", "--json", env=env)
+        said = re.findall(r'state\W+(alert|ok)\b', seen)
+        if said == ["alert", "ok", "alert", "ok"]:
+            print(f"ok: kiln-alert went on after restart: {said}", flush=True)
+            break
+        if time.time() > until:
+            raise SystemExit(f"FAILED: kiln-alert after restart said {said}: {seen}")
+        time.sleep(2)
+    since = time.time()
+    print(run(fx, "stop", "/proc/kiln-alert", env=env), flush=True)
+    follow.wait("no node has the re-stopped entry", r"kiln-alert@none:stopped", 30, since)
 
 
 def silence(stack, fx, env, follow, workload):

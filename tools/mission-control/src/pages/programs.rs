@@ -11,7 +11,7 @@ use super::records::Records;
 use crate::data::{self, EFFECTS, RAW_9407, RECORDS, Stand, Tally, Workload};
 use crate::feed::{Feed, Place};
 use crate::rows::{self, ShowMore};
-use crate::start::Stopper;
+use crate::start::{Action, Stopper};
 use crate::trail;
 use crate::ui::{Kpi, Panel, ReadNotice, Scroll};
 use crate::{Moment, Route};
@@ -150,6 +150,7 @@ pub(crate) fn Programs() -> Element {
     let matching: Vec<&Workload> = all.iter().filter(|w| keeps(w, &wanted)).collect();
     let drawn = rows::drawn(matching.len(), asked());
     let can_stop = !place.sample() && !w.system && w.stand != Stand::Stopped;
+    let can_start = !place.sample() && !w.system && w.stand == Stand::Stopped;
     let last = stopper.last.read().clone();
     let last = last.filter(|l| l.is_of(&place, &w.name));
     let asking = stopper.asking();
@@ -159,7 +160,7 @@ pub(crate) fn Programs() -> Element {
     // as the next one's.
     let answer = last.filter(|_| !confirming).and_then(|l| {
         let decision = l.halted.decision().map(str::to_string);
-        l.halted.said(&l.id).map(|said| (said, decision))
+        l.halted.said(l.action, &l.id).map(|said| (said, decision))
     });
     // Closes the confirmation and gives Stop the focus back.
     let mut close = move || {
@@ -309,7 +310,7 @@ pub(crate) fn Programs() -> Element {
         section { class: "panel",
             div { class: "panel-head",
                 h2 { class: "panel-title mono", "{w.name}" }
-                if !whole && (w.written.is_some() || can_stop) {
+                if !whole && (w.written.is_some() || can_stop || can_start) {
                     div { class: "actions",
                         if can_stop {
                             button {
@@ -327,6 +328,24 @@ pub(crate) fn Programs() -> Element {
                                     }
                                 },
                                 "Stop"
+                            }
+                        }
+                        if can_start {
+                            button {
+                                // Not `disabled`, which would drop the focus.
+                                class: if waits { "btn off" } else { "btn" },
+                                "aria-disabled": if waits { "true" } else { "false" },
+                                onmounted: move |e| opener.set(Some(e.data())),
+                                onclick: {
+                                    let name = w.name.clone();
+                                    move |_| {
+                                        if !waits {
+                                            moment.workload.set(Some(name.clone()));
+                                            confirm.set(Some(name.clone()));
+                                        }
+                                    }
+                                },
+                                "Start again"
                             }
                         }
                         if let Some(from) = w.written.clone() {
@@ -388,12 +407,16 @@ pub(crate) fn Programs() -> Element {
                     }
                 }
             }
-            if can_stop && confirming {
+            if (can_stop || can_start) && confirming {
                 div {
                     class: "callout",
                     style: "margin-top:var(--space-4)",
                     role: "group",
-                    "aria-label": "Stop {w.name}",
+                    "aria-label": if can_start {
+                        format!("Start {} again", w.name)
+                    } else {
+                        format!("Stop {}", w.name)
+                    },
                     tabindex: "-1",
                     onmounted: move |e| async move {
                         let _ = e.set_focus(true).await;
@@ -403,26 +426,42 @@ pub(crate) fn Programs() -> Element {
                             close();
                         }
                     },
-                    div {
-                        "{w.name} stops. Its streams and records stay. If it was started with fx run, the same module, inputs and settings start it again from where it stopped. One started from the Library can't be started again from there yet."
+                    if can_start {
+                        div {
+                            "{w.name} starts again from where it stopped, with the streams, records and settings it had."
+                        }
+                        pre { class: "code", style: "margin:var(--space-2) 0", "fx start /proc/{w.name}" }
+                    } else {
+                        div {
+                            "{w.name} stops. Its streams and records stay. Start it again from here or with fx start to go on from where it stopped."
+                        }
+                        pre { class: "code", style: "margin:var(--space-2) 0", "fx stop /proc/{w.name}" }
                     }
-                    pre { class: "code", style: "margin:var(--space-2) 0", "fx stop /proc/{w.name}" }
                     div { class: "actions",
                         button {
                             class: if asking { "btn off" } else { "btn primary" },
                             disabled: asking,
                             onclick: {
                                 let name = w.name.clone();
+                                let action = if can_start {
+                                    Action::Start
+                                } else {
+                                    Action::Stop
+                                };
                                 move |_| {
-                                    stopper.send.call(name.clone());
+                                    stopper.send.call((action, name.clone()));
                                     close();
                                 }
                             },
-                            "Stop {w.name}"
+                            if can_start {
+                                "Start {w.name} again"
+                            } else {
+                                "Stop {w.name}"
+                            }
                         }
                         button { class: "btn", onclick: move |_| close(), "Cancel" }
                         if asking {
-                            span { class: "xs muted", "Another stop is waiting for its answer." }
+                            span { class: "xs muted", "Another request is waiting for its answer." }
                         }
                     }
                 }

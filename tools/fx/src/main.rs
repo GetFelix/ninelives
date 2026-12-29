@@ -719,56 +719,78 @@ fn run(command: Command) -> ExitCode {
             wait,
             json,
             conn,
-        } => {
-            let id = match at::parse_workload(&path) {
-                Ok(id) => id,
-                Err(_) => return fail("give the workload as /proc/<id>, such as /proc/stats"),
-            };
-            if let Err(error) = conn::check_files(&conn) {
-                return fail(&error);
-            }
-            let runtime = match tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            {
-                Ok(runtime) => runtime,
-                Err(error) => return fail(&format!("start: {error}")),
-            };
-            runtime.block_on(async {
-                let (felix, intake) = match ninelives_start::connect(&conn).await {
-                    Ok(connected) => connected,
-                    Err(error) => return fail(&format!("{error:#}")),
-                };
-                match stop::stop(&felix, &intake, &id, wait).await {
-                    Ok(answer) => {
-                        let text = if json {
-                            stop::json(&id, &answer) + "\n"
-                        } else {
-                            stop::text(&id, &answer)
-                        };
-                        let rejected = matches!(
-                            answer,
-                            stop::Answer::Asked {
-                                settled: run::Settled::Rejected { .. },
-                                ..
-                            }
-                        );
-                        out(&text, ExitCode::from(u8::from(rejected)))
-                    }
-                    Err(stop::Stopped::Unasked(error)) => fail(&format!("fx stop: {error:#}")),
-                    Err(stop::Stopped::MayHaveAsked { asked_at, why }) => {
-                        request_stopped("stop", &format!("{why:#}"), Some(asked_at), json)
-                    }
-                    Err(stop::Stopped::Unsettled { request, why }) => request_stopped(
-                        "stop",
-                        &format!("the request at sys.intake:{request}: {why:#}"),
-                        Some(request),
-                        json,
-                    ),
-                }
-            })
-        }
+        } => workload_state(path, wait, json, &conn, false),
+        Command::Start {
+            path,
+            wait,
+            json,
+            conn,
+        } => workload_state(path, wait, json, &conn, true),
     }
+}
+
+/// Stops a running workload or starts a stopped one again (`fx stop`, `fx start`).
+fn workload_state(
+    path: String,
+    wait: std::time::Duration,
+    json: bool,
+    conn: &conn::Conn,
+    resuming: bool,
+) -> ExitCode {
+    let command = if resuming { "start" } else { "stop" };
+    let id = match at::parse_workload(&path) {
+        Ok(id) => id,
+        Err(_) => return fail("give the workload as /proc/<id>, such as /proc/stats"),
+    };
+    if let Err(error) = conn::check_files(conn) {
+        return fail(&error);
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(&format!("start: {error}")),
+    };
+    runtime.block_on(async {
+        let (felix, intake) = match ninelives_start::connect(conn).await {
+            Ok(connected) => connected,
+            Err(error) => return fail(&format!("{error:#}")),
+        };
+        let result = if resuming {
+            stop::start(&felix, &intake, &id, wait).await
+        } else {
+            stop::stop(&felix, &intake, &id, wait).await
+        };
+        match result {
+            Ok(answer) => {
+                let text = match (resuming, json) {
+                    (false, true) => stop::json(&id, &answer) + "\n",
+                    (false, false) => stop::text(&id, &answer),
+                    (true, true) => stop::start_json(&id, &answer) + "\n",
+                    (true, false) => stop::start_text(&id, &answer),
+                };
+                let rejected = matches!(
+                    answer,
+                    stop::Answer::Asked {
+                        settled: run::Settled::Rejected { .. },
+                        ..
+                    }
+                );
+                out(&text, ExitCode::from(u8::from(rejected)))
+            }
+            Err(stop::Stopped::Unasked(error)) => fail(&format!("fx {command}: {error:#}")),
+            Err(stop::Stopped::MayHaveAsked { asked_at, why }) => {
+                request_stopped(command, &format!("{why:#}"), Some(asked_at), json)
+            }
+            Err(stop::Stopped::Unsettled { request, why }) => request_stopped(
+                command,
+                &format!("the request at sys.intake:{request}: {why:#}"),
+                Some(request),
+                json,
+            ),
+        }
+    })
 }
 
 /// Runs `go` on a connection to the cluster, on a runtime of its own.

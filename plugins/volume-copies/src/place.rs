@@ -34,12 +34,23 @@ impl Machine {
     }
 }
 
+/// Label prefixes that dedicate a machine exclusively to volumes carrying the
+/// same label (#348).
+pub const EXCLUSIVE_PREFIXES: [&str; 3] = ["tenant=", "trust=", "dedicated="];
+
+/// Whether `label` is an exclusive isolation label (taint).
+#[must_use]
+pub fn is_exclusive_label(label: &str) -> bool {
+    EXCLUSIVE_PREFIXES.iter().any(|p| label.starts_with(p))
+}
+
 /// Why a machine was passed over.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Reason {
     NoPlugin,
     Label(String),
+    Dedicated(String),
     Room { left: u64 },
 }
 
@@ -61,6 +72,12 @@ fn fitting<'m>(
             passed.insert(name.clone(), Reason::NoPlugin);
         } else if let Some(missing) = labels.iter().find(|l| !machine.labels.contains(*l)) {
             passed.insert(name.clone(), Reason::Label(missing.clone()));
+        } else if let Some(taint) = machine
+            .labels
+            .iter()
+            .find(|l| is_exclusive_label(l) && !labels.contains(*l))
+        {
+            passed.insert(name.clone(), Reason::Dedicated(taint.clone()));
         } else if left < length {
             passed.insert(name.clone(), Reason::Room { left });
         } else {

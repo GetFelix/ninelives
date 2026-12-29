@@ -41,6 +41,8 @@ pub mod says;
 #[cfg(feature = "keys")]
 pub mod sealed;
 pub mod signature;
+#[cfg(feature = "keys")]
+pub mod ssh;
 pub mod target;
 
 pub use codec::Unreadable;

@@ -355,19 +355,19 @@ goes, a new entry of the library or a second one like a program there is, and le
 the form above with that filled in. The page itself asks the cluster for nothing but
 the newest records of the one picked.
 
-**Stopping a program.** On a cluster, the program picked on Programs has a Stop
-button, unless it is one of the cluster's own or is stopped already. Pressing it
-says what happens: the program stops, its streams and records stay, and one
-started with `fx run` is started again from where it stopped by the same module,
-inputs and settings. One started from the Library cannot be started again yet:
-the Library refuses a name that is taken, and `fx run` refuses to drop the label
-the Library gave it. It also shows the `fx stop` command that does the same. Confirming
-sends one request, as the person: the program's spec with the state `stopped`.
-The page then says what became of it, with a link to admission's decision in
-Why. Only the program's owner or an operator may stop it. One stop waits for an
-answer at a time, the answer is kept when the person goes to another page, and a
-request whose answer was lost is never sent again by itself. The request is
-`ninelives-start`'s, the one `fx stop` sends.
+**Stopping and starting a program again.** On a cluster, the program picked on Programs has a Stop
+button, unless it is one of the cluster's own or is stopped already; a stopped
+program has a Start again button. Pressing Stop says what happens: the program
+stops, its streams and records stay, and it can be started again from here or
+with `fx start` to go on from where it stopped. It also shows the `fx stop`
+command that does the same. Confirming sends one request, as the person: the
+program's spec with the state `stopped` (or `running` for Start again, keeping
+every label, setting and input the program had, however it was started). The
+page then says what became of it, with a link to admission's decision in Why.
+Only the program's owner or an operator may stop or start it again. One request
+waits for an answer at a time, the answer is kept when the person goes to
+another page, and a request whose answer was lost is never sent again by itself.
+The requests are `ninelives-start`'s, the ones `fx stop` and `fx start` send.
 
 **Input data.** Below the picked program is what it reads, and for each input how often
 data should come, whether it does and when it last came. Set or Change opens a form:

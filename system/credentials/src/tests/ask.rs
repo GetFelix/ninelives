@@ -288,3 +288,94 @@ fn every_reason_is_read_back() {
         assert_eq!(got, Err(NoValue::Refused(why)));
     }
 }
+
+#[test]
+fn a_vm_gets_its_ssh_ca_key() {
+    let cluster = Cluster::new();
+    let vm_ssh = asker("machine-4", Service::Ssh);
+    let (core, machine) = (cluster.core("core-1"), signer(&cluster, &vm_ssh));
+    let ca_cred = name("home/default/vm-ssh-ca");
+    let target = Target::ssh("web-1").unwrap();
+    let work = Work::Vm(name("home/default/web-1"));
+    let waiting = Waiting::new(
+        vm_ssh.clone(),
+        ca_cred.clone(),
+        Some(1),
+        target.clone(),
+        Some(work.clone()),
+        &machine,
+        NOW,
+    )
+    .unwrap();
+    let raw = waiting.ask().encode();
+    only_whole(&raw, Ask::decode, Ask::encode);
+
+    let ask = Ask::decode(&raw).unwrap();
+    assert_eq!(ask.check(&cluster.machines.root(), ISSUER, NOW), Ok(()));
+
+    let (mut book, mut said) = (Book::default(), books(&["core-1"]));
+    let rights = Rights {
+        set: true,
+        ..Rights::default()
+    };
+    let req = checked(&ca_cred, 1, set(7, std::slice::from_ref(&target)), "a11ce");
+    book.write(&req, rights, &[], &said).unwrap();
+    hear(&mut said, "core-1", &book.lines().collect::<Vec<_>>());
+
+    let uses = Use {
+        node: "machine-4".to_owned(),
+        credential: ca_cred.clone(),
+        targets: vec![target.clone()],
+        on: None,
+    };
+    let given = may_have(&ask, |_, _| Some(uses.clone()), &book, &said).unwrap();
+    assert_eq!(given.hash, [7; 32]);
+    assert_eq!(
+        given.to_json(),
+        serde_json::json!({
+            "credential": "home/default/vm-ssh-ca",
+            "version": 1,
+            "machine": "machine-4",
+            "work": "vm:home/default/web-1",
+        })
+    );
+
+    // Wrong service cannot ask for an SSH target.
+    let storage_asker = asker("machine-4", Service::Storage);
+    let wrong_svc = Waiting::new(
+        storage_asker.clone(),
+        ca_cred.clone(),
+        Some(1),
+        target.clone(),
+        Some(work),
+        &signer(&cluster, &storage_asker),
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(
+        may_have(wrong_svc.ask(), |_, _| Some(uses.clone()), &book, &said),
+        Err(Why::Service)
+    );
+
+    // C11: a VM in another namespace cannot ask for this namespace's CA credential.
+    let cross_ns = Waiting::new(
+        vm_ssh,
+        ca_cred,
+        Some(1),
+        target,
+        Some(Work::Vm(name("home/other/web-1"))),
+        &machine,
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(
+        may_have(cross_ns.ask(), |_, _| Some(uses), &book, &said),
+        Err(Why::Namespace)
+    );
+
+    // Round-trip sealed answer for the VM SSH CA key.
+    let secret = Secret::new(vec![0x42; 32]).unwrap();
+    let answer = Answer::give(&ask, &given, &secret, "core-1", &core).unwrap();
+    let got = waiting.open(&answer, &cluster.credentials.root(), |n| n == "core-1", NOW);
+    assert_eq!(got, Ok((1, secret)));
+}

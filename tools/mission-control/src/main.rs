@@ -71,64 +71,73 @@ const INTER: Asset = asset!("/assets/inter-latin.woff2");
 pub(crate) const LOGO_DARK: Asset = asset!("/assets/logo-dark.svg");
 pub(crate) const LOGO_LIGHT: Asset = asset!("/assets/logo-light.svg");
 
-/// Every page, inside the console (top bar, resource tree, request strip).
-#[derive(Routable, Clone, PartialEq, Debug)]
-#[rustfmt::skip]
-pub(crate) enum Route {
-    #[layout(Shell)]
-        #[route("/")]
-        Overview {},
-        #[route("/cluster")]
-        Cluster {},
-        #[route("/capacity")]
-        Capacity {},
-        // Links that use felixd's word open it too.
-        #[redirect("/workloads", || Route::Programs {})]
-        #[route("/programs")]
-        Programs {},
-        // The program whose output to send on, if a person asked for that.
-        #[route("/connections?:from")]
-        Connections { from: String },
-        // The search and category, so what was found is a link (I11).
-        #[route("/library?:find")]
-        Library { find: Find },
-        #[route("/library/:publisher/:name")]
-        Entry { publisher: String, name: String },
-        // Another program's output to read, as `--in` takes it, and the program
-        // whose settings to start with.
-        #[route("/library/:publisher/:name/start?:from&:like")]
-        Start { publisher: String, name: String, from: String, like: String },
-        // The record to follow, as `fx why` takes it.
-        #[route("/why?:from")]
-        Why { from: String },
-        #[route("/run")]
-        Run {},
-        // A plugin's create wizard, on Run (#334).
-        #[route("/run/:noun")]
-        Create { noun: String },
-        #[route("/activity")]
-        Activity {},
-        #[route("/stats")]
-        Stats {},
-        // The view is the table's filter, sort, columns and grouping, so a
-        // view is a link (I11).
-        #[route("/machines?:view")]
-        Machines { view: View },
-        #[route("/machines/:id")]
-        Node { id: String },
-        // A plugin's resources, by the noun it declares (#334).
-        #[route("/r/:noun")]
-        Resources { noun: String },
-        #[route("/r/:noun/:name")]
-        Resource { noun: String, name: String },
-        // A path of the tree of names, one segment a part.
-        #[route("/names/:..path")]
-        Names { path: Vec<String> },
-        #[route("/access")]
-        Access {},
-        #[route("/audit")]
-        Audit {},
+// dioxus::Routable expands an infallible error branch for multi-query `String`
+// routes (`?:from&:like`), which triggers `unreachable_code` on Rust 1.99.
+#[allow(unreachable_code)]
+mod route {
+    use super::*;
+
+    /// Every page, inside the console (top bar, resource tree, request strip).
+    #[derive(Routable, Clone, PartialEq, Debug)]
+    #[rustfmt::skip]
+    pub(crate) enum Route {
+        #[layout(Shell)]
+            #[route("/")]
+            Overview {},
+            #[route("/cluster")]
+            Cluster {},
+            #[route("/capacity")]
+            Capacity {},
+            // Links that use felixd's word open it too.
+            #[redirect("/workloads", || Route::Programs {})]
+            #[route("/programs")]
+            Programs {},
+            // The program whose output to send on, if a person asked for that.
+            #[route("/connections?:from")]
+            Connections { from: String },
+            // The search and category, so what was found is a link (I11).
+            #[route("/library?:find")]
+            Library { find: Find },
+            #[route("/library/:publisher/:name")]
+            Entry { publisher: String, name: String },
+            // Another program's output to read, as `--in` takes it, and the program
+            // whose settings to start with.
+            #[route("/library/:publisher/:name/start?:from&:like")]
+            Start { publisher: String, name: String, from: String, like: String },
+            // The record to follow, as `fx why` takes it.
+            #[route("/why?:from")]
+            Why { from: String },
+            #[route("/run")]
+            Run {},
+            // A plugin's create wizard, on Run (#334).
+            #[route("/run/:noun")]
+            Create { noun: String },
+            #[route("/activity")]
+            Activity {},
+            #[route("/stats")]
+            Stats {},
+            // The view is the table's filter, sort, columns and grouping, so a
+            // view is a link (I11).
+            #[route("/machines?:view")]
+            Machines { view: View },
+            #[route("/machines/:id")]
+            Node { id: String },
+            // A plugin's resources, by the noun it declares (#334).
+            #[route("/r/:noun")]
+            Resources { noun: String },
+            #[route("/r/:noun/:name")]
+            Resource { noun: String, name: String },
+            // A path of the tree of names, one segment a part.
+            #[route("/names/:..path")]
+            Names { path: Vec<String> },
+            #[route("/access")]
+            Access {},
+            #[route("/audit")]
+            Audit {},
+    }
 }
+
+pub(crate) use route::Route;
 
 impl Route {
     /// The page of `path`, as [`names::parts`] reads it.

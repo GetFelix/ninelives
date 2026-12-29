@@ -421,11 +421,15 @@ impl Controller {
             let Some(record) = self.volumes.get(&volume) else {
                 continue;
             };
-            let Some(keep) = record
-                .placed
-                .iter()
-                .find(|m| **m != gone && !self.lost.contains_key(*m))
-            else {
+            let Some(keep) = record.placed.iter().find(|m| {
+                **m != gone
+                    && !self.lost.contains_key(*m)
+                    && !record.replacing.values().any(|n| n == *m)
+                    && (record.epoch == 0
+                        || record
+                            .copy_on(m)
+                            .is_some_and(|c| record.current.contains(c)))
+            }) else {
                 continue;
             };
             let Some(new) = place::choose_one(

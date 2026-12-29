@@ -149,3 +149,112 @@ fn a_clock_moves_on_by_what_is_new() {
     assert_eq!(clocks.spoke("vm-qemu", 9_000_000), start + 70_000 + MOST_MS);
     assert_eq!(clocks.now("storage-local"), 0);
 }
+
+#[test]
+fn dedicated_tenant_and_trust_workers_reject_other_tenants_and_unlabelled_vms() {
+    let mut machines = BTreeMap::new();
+    // Bigger machine dedicated to untrusted tenants, smaller shared machine, and tenant=acme worker.
+    machines.insert(
+        "untrusted-1".to_owned(),
+        machine(16, 65_536, &["trust=untrusted", "ssd"]),
+    );
+    machines.insert("shared-1".to_owned(), machine(8, 16_384, &["ssd"]));
+    machines.insert(
+        "acme-1".to_owned(),
+        machine(16, 65_536, &["tenant=acme", "ssd"]),
+    );
+
+    // An unlabelled VM must NOT land on untrusted-1 or acme-1 despite their extra memory.
+    let (best, passed) = choose(
+        &machines,
+        &BTreeMap::new(),
+        |_| need(2, 4096),
+        &BTreeSet::from(["ssd".to_owned()]),
+        &Clocks::default(),
+    );
+    assert_eq!(best.as_deref(), Some("shared-1"));
+    assert_eq!(
+        passed,
+        [
+            (
+                "acme-1".to_owned(),
+                Reason::Dedicated("tenant=acme".to_owned())
+            ),
+            (
+                "untrusted-1".to_owned(),
+                Reason::Dedicated("trust=untrusted".to_owned())
+            ),
+        ]
+    );
+
+    // An untrusted-tenant VM lands ONLY on untrusted-1.
+    let (best, passed) = choose(
+        &machines,
+        &BTreeMap::new(),
+        |_| need(2, 4096),
+        &BTreeSet::from(["trust=untrusted".to_owned()]),
+        &Clocks::default(),
+    );
+    assert_eq!(best.as_deref(), Some("untrusted-1"));
+    assert_eq!(
+        passed,
+        [
+            (
+                "acme-1".to_owned(),
+                Reason::NoLabel("trust=untrusted".to_owned())
+            ),
+            (
+                "shared-1".to_owned(),
+                Reason::NoLabel("trust=untrusted".to_owned())
+            ),
+        ]
+    );
+
+    // Moving the trust=untrusted label from untrusted-1 to shared-1 moves eligibility.
+    machines
+        .get_mut("untrusted-1")
+        .unwrap()
+        .labels
+        .remove("trust=untrusted");
+    machines
+        .get_mut("shared-1")
+        .unwrap()
+        .labels
+        .insert("trust=untrusted".to_owned());
+    let (best, _) = choose(
+        &machines,
+        &BTreeMap::new(),
+        |_| need(2, 4096),
+        &BTreeSet::from(["trust=untrusted".to_owned()]),
+        &Clocks::default(),
+    );
+    assert_eq!(best.as_deref(), Some("shared-1"));
+    // And untrusted-1 is now eligible for shared workloads.
+    let (best, _) = choose(
+        &machines,
+        &BTreeMap::new(),
+        |_| need(2, 4096),
+        &BTreeSet::new(),
+        &Clocks::default(),
+    );
+    assert_eq!(best.as_deref(), Some("untrusted-1"));
+}
+
+#[test]
+fn conflicting_exclusive_labels_are_detected() {
+    assert_eq!(
+        exclusive_conflict(&BTreeSet::from([
+            "tenant=a".to_owned(),
+            "tenant=b".to_owned()
+        ])),
+        Some("tenant=")
+    );
+    assert_eq!(
+        exclusive_conflict(&BTreeSet::from([
+            "tenant=a".to_owned(),
+            "trust=untrusted".to_owned(),
+            "ssd".to_owned()
+        ])),
+        None
+    );
+}

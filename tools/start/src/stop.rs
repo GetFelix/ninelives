@@ -37,19 +37,82 @@ pub enum Answer {
 ///
 /// A change that admission accepts between the read here and the request is
 /// undone by it: the workload stops as it was before the change.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wanted {
+    Stopped,
+    Running,
+}
+
+impl Wanted {
+    fn state(self) -> WorkloadState {
+        match self {
+            Wanted::Stopped => WorkloadState::Stopped,
+            Wanted::Running => WorkloadState::Running,
+        }
+    }
+
+    fn json(self) -> &'static str {
+        match self {
+            Wanted::Stopped => "stopped",
+            Wanted::Running => "running",
+        }
+    }
+
+    fn noun(self) -> &'static str {
+        match self {
+            Wanted::Stopped => "stop",
+            Wanted::Running => "start",
+        }
+    }
+
+    fn verb(self) -> &'static str {
+        match self {
+            Wanted::Stopped => "stops",
+            Wanted::Running => "starts",
+        }
+    }
+}
+
 pub async fn stop<L: Log, I: Intake>(
     log: &L,
     intake: &I,
     id: &str,
     wait: Duration,
 ) -> Result<Answer, Stopped> {
-    let Some(request) = request(log, id).await.map_err(Stopped::Unasked)? else {
+    set_state(log, intake, id, Wanted::Stopped, wait).await
+}
+
+/// Asks admission to start a stopped workload `id` again, and waits up to
+/// `wait` for its decision and the spec record. The workload's own spec goes
+/// back unchanged except for its state (`running`), so labels, inputs,
+/// settings and expectations stay as they were, and it goes on from where it
+/// stopped (#683).
+pub async fn start<L: Log, I: Intake>(
+    log: &L,
+    intake: &I,
+    id: &str,
+    wait: Duration,
+) -> Result<Answer, Stopped> {
+    set_state(log, intake, id, Wanted::Running, wait).await
+}
+
+async fn set_state<L: Log, I: Intake>(
+    log: &L,
+    intake: &I,
+    id: &str,
+    wanted: Wanted,
+    wait: Duration,
+) -> Result<Answer, Stopped> {
+    let Some(request) = state_request(log, id, wanted)
+        .await
+        .map_err(Stopped::Unasked)?
+    else {
         return Ok(Answer::Already);
     };
     let sent = request.get("spec").cloned().unwrap_or_default();
     let payload = serde_json::to_vec(&request).map_err(|e| Stopped::Unasked(e.into()))?;
     let (request, settled) = ask(log, intake, None, payload, wait, |accepted| {
-        as_sent(id, &sent, accepted)
+        as_sent(id, wanted, &sent, accepted)
     })
     .await?;
     Ok(Answer::Asked { request, settled })
@@ -88,14 +151,27 @@ pub async fn remove<L: Log, I: Intake>(
 /// The request [`stop`] sends for workload `id`, or `None` when it is stopped
 /// already. It writes nothing.
 pub async fn request<L: Log>(log: &L, id: &str) -> Result<Option<Value>> {
+    state_request(log, id, Wanted::Stopped).await
+}
+
+/// The request [`start`] sends for workload `id`, or `None` when it is running
+/// already. It writes nothing.
+pub async fn start_request<L: Log>(log: &L, id: &str) -> Result<Option<Value>> {
+    state_request(log, id, Wanted::Running).await
+}
+
+async fn state_request<L: Log>(log: &L, id: &str, wanted: Wanted) -> Result<Option<Value>> {
     if names::is_system(id) {
-        bail!("{id} is one of the cluster's own programs, which only an operator stops");
+        bail!(
+            "{id} is one of the cluster's own programs, which only an operator {}",
+            wanted.verb()
+        );
     }
-    let stopped = |now: &WorkloadSpec| {
-        let stopped = now.state == WorkloadState::Stopped;
-        Ok((!stopped).then(|| ("state", json!("stopped"))))
+    let change = |now: &WorkloadSpec| {
+        let already = now.state == wanted.state();
+        Ok((!already).then(|| ("state", json!(wanted.json()))))
     };
-    again(log, id, stopped).await
+    again(log, id, change).await
 }
 
 /// The request [`remove`] sends for stopped workload `id`, or `None` when no
@@ -212,18 +288,20 @@ async fn one<L: Log>(log: &L, stream: &StreamRef, offset: u64) -> Result<Vec<u8>
 }
 
 /// Refuses an accepted spec that leaves out or changes anything in `sent`. The
-/// workload stops all the same, and would be started again without it.
-fn as_sent(id: &str, sent: &Value, accepted: Accepted<'_>) -> Result<()> {
+/// workload changes state all the same, and would run without it.
+fn as_sent(id: &str, wanted: Wanted, sent: &Value, accepted: Accepted<'_>) -> Result<()> {
     let differs = differs(sent, accepted.json);
     if differs.is_empty() {
         return Ok(());
     }
     bail!(
-        "admission accepted the stop at {} with another {}, because the felixd that took it is \
-         older than the workload needs. {id} stops, and what it runs is recorded without that, so \
-         start it again with all it had",
+        "admission accepted the {} at {} with another {}, because the felixd that took it \
+         is older than the workload needs. {id} {}, and what it runs is recorded without \
+         that, so start it again with all it had",
+        wanted.noun(),
         accepted.at,
-        differs.join(", ")
+        differs.join(", "),
+        wanted.verb()
     )
 }
 

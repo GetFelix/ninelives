@@ -90,6 +90,18 @@ fn what_is_asked() {
     let name = "s3".to_owned();
     assert_eq!(end, Ask::End { name, version: 2 });
     let name = "s3".to_owned();
+    let ssh = given("set vm-ca --for ssh=web-1").unwrap().ask;
+    let ssh_target = Target::ssh("web-1").unwrap();
+    assert_eq!(
+        ssh,
+        Ask::Set {
+            name: "vm-ca".to_owned(),
+            targets: Targets::new(vec![ssh_target]).unwrap(),
+            note: String::new(),
+            root: "/tmp/credentials.pem".into(),
+        }
+    );
+    assert_eq!(for_text(&json!([{"ssh": "web-1"}])), "ssh=web-1");
     assert_eq!(given("rm s3").unwrap().ask, Ask::Remove { name });
     assert_eq!(given("ls").unwrap().ask, Ask::List);
 }

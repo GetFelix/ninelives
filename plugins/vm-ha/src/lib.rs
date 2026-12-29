@@ -7,7 +7,9 @@
 
 #![deny(unsafe_code)]
 
+pub mod simulate;
 pub mod step;
 pub mod workload;
 
+pub use simulate::{ClusterReadiness, LossReport, SimulatedOutcome, VmOutcome};
 pub use step::{Input, Machine, Need, Output, Report, Step};

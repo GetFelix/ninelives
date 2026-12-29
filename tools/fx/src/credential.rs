@@ -178,7 +178,7 @@ pub(crate) fn parse(
     let targets = || {
         Targets::new(targets.clone()).ok_or_else(|| {
             "give --for, up to 8 times, each target once: iscsi=<ip>:<port>, \
-             ceph=<ip>:<port>,…, web=https://…/, bucket=https://… or, for make alone, \
+             ceph=<ip>:<port>,…, web=https://…/, bucket=https://…, ssh=<scope> or, for make alone, \
              cluster=<key>"
                 .to_owned()
         })
@@ -301,7 +301,8 @@ fn target(text: &str) -> Result<Target, String> {
             Target::cluster(at),
             "cluster=<key>, such as cluster=images-key",
         ),
-        _ => (None, "iscsi=…, ceph=…, web=…, bucket=… or cluster=…"),
+        "ssh" => (Target::ssh(at), "ssh=<scope>, such as ssh=web-1"),
+        _ => (None, "iscsi=…, ceph=…, web=…, bucket=…, ssh=… or cluster=…"),
     };
     read.ok_or_else(|| {
         format!(
@@ -683,6 +684,7 @@ fn for_text(targets: &Value) -> String {
         Target::Web(url) => format!("web={url}"),
         Target::Bucket(url) => format!("bucket={url}"),
         Target::Cluster(key) => format!("cluster={key}"),
+        Target::Ssh(scope) => format!("ssh={scope}"),
     };
     let all: Vec<_> = targets.as_slice().iter().map(one).collect();
     all.join(" and ")

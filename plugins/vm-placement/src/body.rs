@@ -420,10 +420,17 @@ pub fn volume(value: &serde_json::Value) -> Result<VolumeAsk, BodyError> {
     if let Some(on) = &ask.on
         && (on.machine.as_deref().is_some_and(|m| !name_ok(m))
             || on.labels.len() > MAX_LABELS
-            || on.labels.iter().any(|l| !name_ok(l)))
+            || on.labels.iter().any(|l| !label_ok(l)))
     {
         return Err(BodyError::Limit(
             "on.machine is not a name, or more than 16 labels or one not a name",
+        ));
+    }
+    if let Some(on) = &ask.on
+        && crate::pick::exclusive_conflict(&on.labels).is_some()
+    {
+        return Err(BodyError::Limit(
+            "conflicting tenant, trust, or dedicated labels",
         ));
     }
     if let Some(storage) = &ask.storage {
@@ -487,19 +494,31 @@ pub struct LabelsAsk {
     pub labels: BTreeMap<String, Option<bool>>,
 }
 
-/// A `machine/labels@1` body, checked: 1 to 64 labels, each a name as a VM's
-/// `on` and a machine's image name them.
+/// A `machine/labels@1` body, checked: 1 to 64 labels, each a name or
+/// `key=value` label as a VM's `on` and a machine's image name them.
 pub fn labels(value: &serde_json::Value) -> Result<LabelsAsk, BodyError> {
     let ask: LabelsAsk = parse(value)?;
     if ask.labels.is_empty() || ask.labels.len() > MAX_MACHINE_LABELS {
         return Err(BodyError::Limit("labels names 1 to 64 labels"));
     }
-    if ask.labels.keys().any(|l| !name_ok(l)) {
+    if ask.labels.keys().any(|l| !label_ok(l)) {
         return Err(BodyError::Limit(
-            "a label is not 1 to 64 of a-z, 0-9 and '-'",
+            "a label is not 1 to 64 of a-z, 0-9 and '-' (or key=value of those)",
         ));
     }
     Ok(ask)
+}
+
+/// A placement label: either a single name (`ssd`) or `key=value`
+/// (`tenant=acme`, `trust=untrusted`, `site=dc1`), at most 64 bytes total.
+pub fn label_ok(s: &str) -> bool {
+    if s.len() > 64 {
+        return false;
+    }
+    match s.split_once('=') {
+        Some((k, v)) => name_ok(k) && name_ok(v),
+        None => name_ok(s),
+    }
 }
 
 fn name_ok(s: &str) -> bool {
@@ -685,8 +704,13 @@ impl VmAsk {
                 return Err(BodyError::Limit("two NICs ask for one address"));
             }
         }
-        if self.on.len() > MAX_LABELS || self.on.iter().any(|l| !name_ok(l)) {
+        if self.on.len() > MAX_LABELS || self.on.iter().any(|l| !label_ok(l)) {
             return Err(BodyError::Limit("more than 16 labels, or one not a name"));
+        }
+        if crate::pick::exclusive_conflict(&self.on).is_some() {
+            return Err(BodyError::Limit(
+                "conflicting tenant, trust, or dedicated labels",
+            ));
         }
         if self.machine.as_deref().is_some_and(|m| !name_ok(m)) {
             return Err(BodyError::Limit("machine is not a name"));

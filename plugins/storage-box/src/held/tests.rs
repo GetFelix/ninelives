@@ -256,3 +256,71 @@ fn what_is_kept_is_bounded() {
     assert_eq!(disk.write(0, &data), Ok(()));
     assert!(to.0.lock().unwrap().disk[0] == 7 && disk.bytes == LENGTH);
 }
+
+#[test]
+fn a_fenced_disk_stops_permanently_and_never_replays_writes() {
+    struct FencedBox(Arc<Mutex<(u64, Vec<u8>)>>, u64);
+    struct FencedSession(Arc<Mutex<(u64, Vec<u8>)>>, u64);
+
+    impl Connect for FencedBox {
+        type Remote = FencedSession;
+        fn connect(&mut self) -> Result<FencedSession, Fail> {
+            let cur = self.0.lock().unwrap().0;
+            if cur > self.1 {
+                return Err(Fail::Fenced(format!("epoch {cur} > {}", self.1)));
+            }
+            Ok(FencedSession(self.0.clone(), self.1))
+        }
+    }
+
+    impl Remote for FencedSession {
+        fn read(&mut self, offset: u64, data: &mut [u8]) -> Result<(), Fail> {
+            let guard = self.0.lock().unwrap();
+            let at = usize::try_from(offset).unwrap();
+            data.copy_from_slice(&guard.1[at..at + data.len()]);
+            Ok(())
+        }
+        fn write(&mut self, offset: u64, data: &[u8]) -> Result<(), Fail> {
+            let mut guard = self.0.lock().unwrap();
+            if guard.0 > self.1 {
+                return Err(Fail::Fenced(format!("epoch {} > {}", guard.0, self.1)));
+            }
+            let at = usize::try_from(offset).unwrap();
+            guard.1[at..at + data.len()].copy_from_slice(data);
+            Ok(())
+        }
+        fn flush(&mut self) -> Result<(), Fail> {
+            let guard = self.0.lock().unwrap();
+            if guard.0 > self.1 {
+                return Err(Fail::Fenced(format!("epoch {} > {}", guard.0, self.1)));
+            }
+            Ok(())
+        }
+    }
+
+    let box_state = Arc::new(Mutex::new((1u64, vec![0u8; 4096])));
+    let mut old_disk = Held::open(FencedBox(box_state.clone(), 1), 4096).unwrap();
+    let watch = old_disk.watch();
+    assert!(!watch.fenced());
+    assert_eq!(old_disk.write(0, b"from-old"), Ok(()));
+
+    // Another machine takes over at epoch 2 and writes new data.
+    {
+        let mut g = box_state.lock().unwrap();
+        g.0 = 2;
+        g.1[..8].copy_from_slice(b"from-new");
+    }
+
+    // Old host's flush observes Fail::Fenced and permanently stops.
+    assert_eq!(old_disk.flush(), Err(nbd::ESHUTDOWN));
+    assert!(watch.fenced());
+    assert!(
+        watch
+            .waits()
+            .unwrap()
+            .contains("another machine took the volume")
+    );
+    // Subsequent writes never reach the box even if epoch were reset.
+    assert_eq!(old_disk.write(0, b"stale!!!"), Err(nbd::ESHUTDOWN));
+    assert_eq!(&box_state.lock().unwrap().1[..8], b"from-new");
+}

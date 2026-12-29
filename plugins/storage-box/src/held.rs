@@ -31,6 +31,7 @@ pub struct Watch {
     /// Why the disk waits, while it does.
     waits: Mutex<Option<String>>,
     stop: AtomicBool,
+    fenced: AtomicBool,
 }
 
 impl Watch {
@@ -42,6 +43,17 @@ impl Watch {
     /// another machine has the volume.
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Release);
+    }
+
+    /// Whether the storage box fenced this handle because a newer epoch took
+    /// over.
+    pub fn fenced(&self) -> bool {
+        self.fenced.load(Ordering::Acquire)
+    }
+
+    fn fence(&self) {
+        self.fenced.store(true, Ordering::Release);
+        self.stop();
     }
 
     fn stopped(&self) -> bool {
@@ -122,6 +134,12 @@ impl<C: Connect> Held<C> {
                 // The same connection, which first gets what may be lost.
                 Fail::Forgot => match self.write_kept() {
                     Ok(()) => continue,
+                    Err(Fail::Fenced(why)) => {
+                        self.remote = None;
+                        self.watch.fence();
+                        self.watch.say(Some(Fail::Fenced(why).to_string()));
+                        return Err(nbd::ESHUTDOWN);
+                    }
                     Err(_) => self.remote = None,
                 },
                 Fail::Away(_) | Fail::SignIn(_) => self.remote = None,
@@ -134,6 +152,12 @@ impl<C: Connect> Held<C> {
                     self.remote = None;
                     self.watch.say(Some(fail.to_string()));
                     return Err(nbd::EIO);
+                }
+                Fail::Fenced(_) => {
+                    self.remote = None;
+                    self.watch.fence();
+                    self.watch.say(Some(fail.to_string()));
+                    return Err(nbd::ESHUTDOWN);
                 }
             }
             self.watch.say(Some(fail.to_string()));

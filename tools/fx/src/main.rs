@@ -21,6 +21,7 @@ mod controlplane;
 mod credential;
 mod expect;
 mod grants;
+mod ha;
 mod image;
 mod import;
 mod instance;
@@ -629,6 +630,7 @@ fn run(command: Command) -> ExitCode {
         Command::Typed(given) => typed_request(&given),
         Command::Image(given) => image_library(&given),
         Command::VmDescribe(ask) => vm_describe(&ask),
+        Command::VmHa(ask) => vm_ha(&ask),
         Command::App(given) => app_command(&given),
         Command::Credential(given) => credential_command(&given),
         Command::RecoveryKey(given) => recovery_key(&given),
@@ -719,25 +721,42 @@ fn run(command: Command) -> ExitCode {
             wait,
             json,
             conn,
-        } => workload_action(&path, wait, json, &conn, false),
+        } => workload_state(&path, wait, json, &conn, WorkloadAction::Stop),
+        Command::Start {
+            path,
+            wait,
+            json,
+            conn,
+        } => workload_state(&path, wait, json, &conn, WorkloadAction::Start),
         Command::Rm {
             path,
             wait,
             json,
             conn,
-        } => workload_action(&path, wait, json, &conn, true),
+        } => workload_state(&path, wait, json, &conn, WorkloadAction::Remove),
     }
 }
 
-/// Runs `fx stop` or `fx rm` on a workload through admission.
-fn workload_action(
+#[derive(Clone, Copy)]
+enum WorkloadAction {
+    Stop,
+    Start,
+    Remove,
+}
+
+/// Stops, restarts, or removes a workload through admission (`fx stop`, `fx start`, `fx rm`).
+fn workload_state(
     path: &str,
     wait: std::time::Duration,
     json: bool,
     conn: &conn::Conn,
-    remove: bool,
+    action: WorkloadAction,
 ) -> ExitCode {
-    let command = if remove { "rm" } else { "stop" };
+    let command = match action {
+        WorkloadAction::Stop => "stop",
+        WorkloadAction::Start => "start",
+        WorkloadAction::Remove => "rm",
+    };
     let id = match at::parse_workload(path) {
         Ok(id) => id,
         Err(_) => return fail("give the workload as /proc/<id>, such as /proc/stats"),
@@ -757,18 +776,20 @@ fn workload_action(
             Ok(connected) => connected,
             Err(error) => return fail(&format!("{error:#}")),
         };
-        let done = if remove {
-            stop::remove(&felix, &intake, &id, wait).await
-        } else {
-            stop::stop(&felix, &intake, &id, wait).await
+        let result = match action {
+            WorkloadAction::Stop => stop::stop(&felix, &intake, &id, wait).await,
+            WorkloadAction::Start => stop::start(&felix, &intake, &id, wait).await,
+            WorkloadAction::Remove => stop::remove(&felix, &intake, &id, wait).await,
         };
-        match done {
+        match result {
             Ok(answer) => {
-                let text = match (remove, json) {
-                    (true, true) => stop::remove_json(&id, &answer) + "\n",
-                    (true, false) => stop::remove_text(&id, &answer),
-                    (false, true) => stop::json(&id, &answer) + "\n",
-                    (false, false) => stop::text(&id, &answer),
+                let text = match (action, json) {
+                    (WorkloadAction::Stop, true) => stop::json(&id, &answer) + "\n",
+                    (WorkloadAction::Stop, false) => stop::text(&id, &answer),
+                    (WorkloadAction::Start, true) => stop::start_json(&id, &answer) + "\n",
+                    (WorkloadAction::Start, false) => stop::start_text(&id, &answer),
+                    (WorkloadAction::Remove, true) => stop::remove_json(&id, &answer) + "\n",
+                    (WorkloadAction::Remove, false) => stop::remove_text(&id, &answer),
                 };
                 let rejected = matches!(
                     answer,
@@ -1439,6 +1460,37 @@ fn recovery_key(given: &credential::RecoveryKey) -> ExitCode {
 
 /// `fx vm describe`: a VM's description as a reconfigure names it, read in
 /// the namespace admission runs in.
+fn vm_ha(ask: &ha::Ask) -> ExitCode {
+    if let Err(error) = conn::check_files(&ask.conn) {
+        return fail(&error);
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(&format!("start: {error}")),
+    };
+    runtime.block_on(async {
+        let felix = match felix::Felix::connect(&ask.conn).await {
+            Ok(felix) => felix,
+            Err(error) => return fail(&format!("{error:#}")),
+        };
+        let control = typed::control(&felix);
+        match ha::run(&control, ask).await {
+            Ok(outcome) => {
+                let code = if ask.strict && !outcome.ready() {
+                    ExitCode::FAILURE
+                } else {
+                    ExitCode::SUCCESS
+                };
+                out(&ha::render(&outcome, ask.json), code)
+            }
+            Err(error) => fail(&format!("{error:#}")),
+        }
+    })
+}
+
 fn vm_describe(ask: &vm::Describe) -> ExitCode {
     if let Err(error) = conn::check_files(&ask.conn) {
         return fail(&error);

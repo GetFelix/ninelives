@@ -126,6 +126,7 @@ refused. A path names exactly one stream.
 | `fx at <offset\|time> /proc/<id> inspect` | The workload's spec, its first claim, the nearest snapshot, the modules and the inputs after the snapshot, as `felixd replay --to` does | Nothing | 2 |
 | `fx run <module> --in <path>... --as /proc/<id> [--set <name>=<value>]...` | Admission's decision on `wl.admission.out` | The module to `modules`, one request on `sys.intake` | 3 |
 | `fx stop /proc/<id>` | `workloads`, the workload's spec record on `sys.specs`, and admission's decisions on `wl.admission.out` | One request on `sys.intake` | [`fx stop`](#fx-stop) |
+| `fx start /proc/<id>` | `workloads`, the workload's spec record on `sys.specs`, and admission's decisions on `wl.admission.out` | One request on `sys.intake` | [`fx start`](#fx-start) |
 | `fx expect /proc/<id> [<time>\|nothing] [--input <n>]` | With a time or `nothing`, as `fx stop`. Without, `workloads`, the program's streams and the end of each input | With a time or `nothing`, one request on `sys.intake` | [`fx expect`](#fx-expect) |
 | `fx library list`, `fx library show <publisher>/<name>` | `views` in `system`, and `wl.library.out` there for an entry too large for the cache; with no connection, nothing | Nothing | [`fx library`](#fx-library) |
 | `fx library start <publisher>/<name> --as <app>` | The entry, as `show`; `workloads`, `modules`, `nodes`, `drains`, `leases`, the streams it is given, and admission's decision on `wl.admission.out` | One request on `sys.intake`, and with `--module` the module to `modules` if it is not there | [`fx library`](#fx-library) |
@@ -824,8 +825,8 @@ like any other, with the workload's spec and the state `stopped` (felixd's
 4. Wait for the decision and the spec record, as `fx run` does.
 
 The machine that has the workload stops it when it reads the new record.
-Nothing is deleted: its streams stay, and `fx run` with the same module, inputs
-and settings goes on from where it stopped.
+Nothing is deleted: its streams stay, and `fx start /proc/<id>` starts it again
+from where it stopped, however it was started.
 
 **Who may.** The workload's owner, or an operator the policy names. Admission
 decides that, and rejects the others as `not_owner`. fx refuses two kinds
@@ -844,6 +845,17 @@ as it was before it.
 run` prints it. `--json`: one object with `outcome` as `accepted`, `rejected` or
 `already_stopped`. Exit status: as `fx run`'s, except that admission not running
 is 2, with nothing written.
+
+### `fx start`
+
+`fx start /proc/<id> [--wait-secs n]` asks admission to start a stopped
+workload `<id>` again, from where it stopped ([#683](https://github.com/GetFelix/ninelives/issues/683)).
+It follows the same steps as `fx stop`, sending the workload's last accepted
+request again with the state `running` and nothing else changed, so labels
+(including the Library's), inputs, settings and expectations are kept as they
+were. A workload whose spec already says `running` is done without writing
+anything (`already_running`, exit status 0). Who may, output and exit status
+are as `fx stop`'s.
 
 ### `fx rm`
 

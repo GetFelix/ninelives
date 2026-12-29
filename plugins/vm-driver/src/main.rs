@@ -100,6 +100,7 @@ async fn run(args: Args, machine: Node, felix: Felix) -> ExitCode {
         Ok(h) => h,
         Err(e) => return fail("adopting what an earlier driver left", &format!("{e:#}")),
     };
+    let host = host.with_io_limit(args.io_limit);
     say(&format!("adopted {} VMs", adopted.len()));
     let plugin = Arc::new(VmPlugin::new(host, has));
     if let Some(uid) = args.console_proxy {

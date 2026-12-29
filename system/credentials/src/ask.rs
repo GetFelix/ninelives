@@ -14,12 +14,13 @@ use crate::target::{Service, Target};
 pub enum Work {
     Volume(Name),
     Workload(Name),
+    Vm(Name),
 }
 
 impl Work {
     fn name(&self) -> &Name {
         match self {
-            Work::Volume(name) | Work::Workload(name) => name,
+            Work::Volume(name) | Work::Workload(name) | Work::Vm(name) => name,
         }
     }
 }
@@ -29,6 +30,7 @@ impl std::fmt::Display for Work {
         match self {
             Work::Volume(name) => write!(f, "volume:{name}"),
             Work::Workload(name) => write!(f, "workload:{name}"),
+            Work::Vm(name) => write!(f, "vm:{name}"),
         }
     }
 }
@@ -182,6 +184,7 @@ fn message(id: &[u8; 16], fields: &Fields, key: &PublicKey, time_s: u64) -> Vec<
         }
         Some(Work::Volume(name)) => name.write(out.u8(1)),
         Some(Work::Workload(name)) => name.write(out.u8(2)),
+        Some(Work::Vm(name)) => name.write(out.u8(3)),
     }
     out.fixed(key.as_bytes()).u64(time_s).done()
 }
@@ -235,6 +238,7 @@ impl Ask {
                 0 => None,
                 1 => Some(Work::Volume(Name::read(&mut from)?)),
                 2 => Some(Work::Workload(Name::read(&mut from)?)),
+                3 => Some(Work::Vm(Name::read(&mut from)?)),
                 _ => return Err(Unreadable),
             },
             key: PublicKey::new(&from.fixed::<65>()?).ok_or(Unreadable)?,

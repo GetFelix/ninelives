@@ -11,7 +11,7 @@ use super::records::Records;
 use crate::data::{self, EFFECTS, RAW_9407, RECORDS, Stand, Tally, Workload};
 use crate::feed::{Feed, Place};
 use crate::rows::{self, ShowMore};
-use crate::start::Stopper;
+use crate::start::{Action, Stopper};
 use crate::trail;
 use crate::ui::{Kpi, Panel, ReadNotice, Scroll};
 use crate::{Moment, Route};
@@ -150,6 +150,7 @@ pub(crate) fn Programs() -> Element {
     let matching: Vec<&Workload> = all.iter().filter(|w| keeps(w, &wanted)).collect();
     let drawn = rows::drawn(matching.len(), asked());
     let can_stop = !place.sample() && !w.system && w.stand != Stand::Stopped;
+    let can_start = !place.sample() && !w.system && w.stand == Stand::Stopped;
     let can_remove = !place.sample() && !w.system && w.stand == Stand::Stopped;
     let last = stopper.last.read().clone();
     let last = last.filter(|l| l.is_of(&place, &w.name));
@@ -164,9 +165,7 @@ pub(crate) fn Programs() -> Element {
     // as the next one's.
     let answer = last.filter(|_| confirming.is_none()).and_then(|l| {
         let decision = l.halted.decision().map(str::to_string);
-        l.halted
-            .said_for(&l.id, l.action)
-            .map(|said| (said, decision))
+        l.halted.said(l.action, &l.id).map(|said| (said, decision))
     });
     // Closes the confirmation and gives the opener button the focus back.
     let mut close = move || {
@@ -316,7 +315,7 @@ pub(crate) fn Programs() -> Element {
         section { class: "panel",
             div { class: "panel-head",
                 h2 { class: "panel-title mono", "{w.name}" }
-                if !whole && (w.written.is_some() || can_stop || can_remove) {
+                if !whole && (w.written.is_some() || can_stop || can_start || can_remove) {
                     div { class: "actions",
                         if can_stop {
                             button {
@@ -329,15 +328,16 @@ pub(crate) fn Programs() -> Element {
                                     move |_| {
                                         if !waits {
                                             moment.workload.set(Some(name.clone()));
-                                            confirm.set(Some((name.clone(), crate::start::Action::Stop)));
+                                            confirm.set(Some((name.clone(), Action::Stop)));
                                         }
                                     }
                                 },
                                 "Stop"
                             }
                         }
-                        if can_remove {
+                        if can_start {
                             button {
+                                // Not `disabled`, which would drop the focus.
                                 class: if waits { "btn off" } else { "btn" },
                                 "aria-disabled": if waits { "true" } else { "false" },
                                 onmounted: move |e| opener.set(Some(e.data())),
@@ -346,7 +346,25 @@ pub(crate) fn Programs() -> Element {
                                     move |_| {
                                         if !waits {
                                             moment.workload.set(Some(name.clone()));
-                                            confirm.set(Some((name.clone(), crate::start::Action::Remove)));
+                                            confirm.set(Some((name.clone(), Action::Start)));
+                                        }
+                                    }
+                                },
+                                "Start again"
+                            }
+                        }
+                        if can_remove {
+                            button {
+                                // Not `disabled`, which would drop the focus.
+                                class: if waits { "btn off" } else { "btn" },
+                                "aria-disabled": if waits { "true" } else { "false" },
+                                onmounted: move |e| opener.set(Some(e.data())),
+                                onclick: {
+                                    let name = w.name.clone();
+                                    move |_| {
+                                        if !waits {
+                                            moment.workload.set(Some(name.clone()));
+                                            confirm.set(Some((name.clone(), Action::Remove)));
                                         }
                                     }
                                 },
@@ -366,7 +384,7 @@ pub(crate) fn Programs() -> Element {
                             class: "btn",
                             onclick: {
                                 let name = w.name.clone();
-                                move |_| confirm.set(Some((name.clone(), crate::start::Action::Stop)))
+                                move |_| confirm.set(Some((name.clone(), Action::Stop)))
                             },
                             "Stop"
                         }
@@ -413,16 +431,18 @@ pub(crate) fn Programs() -> Element {
                 }
             }
             if let Some(action) = confirming.filter(|action| match action {
-                crate::start::Action::Stop => can_stop,
-                crate::start::Action::Remove => can_remove,
+                Action::Stop => can_stop,
+                Action::Start => can_start,
+                Action::Remove => can_remove,
             }) {
                 div {
                     class: "callout",
                     style: "margin-top:var(--space-4)",
                     role: "group",
                     "aria-label": match action {
-                        crate::start::Action::Stop => format!("Stop {}", w.name),
-                        crate::start::Action::Remove => format!("Remove {}", w.name),
+                        Action::Stop => format!("Stop {}", w.name),
+                        Action::Start => format!("Start {} again", w.name),
+                        Action::Remove => format!("Remove {}", w.name),
                     },
                     tabindex: "-1",
                     onmounted: move |e| async move {
@@ -435,11 +455,15 @@ pub(crate) fn Programs() -> Element {
                     },
                     div {
                         match action {
-                            crate::start::Action::Stop => format!(
-                                "{} stops. Its streams and records stay. If it was started with fx run, the same module, inputs and settings start it again from where it stopped. One started from the Library can't be started again from there yet.",
+                            Action::Stop => format!(
+                                "{} stops. Its streams and records stay. Start it again from here or with fx start to go on from where it stopped.",
                                 w.name
                             ),
-                            crate::start::Action::Remove => format!(
+                            Action::Start => format!(
+                                "{} starts again from where it stopped, with the streams, records and settings it had.",
+                                w.name
+                            ),
+                            Action::Remove => format!(
                                 "{} is removed from the cluster's workloads list. Its past streams and spec history stay in the log.",
                                 w.name
                             ),
@@ -449,8 +473,9 @@ pub(crate) fn Programs() -> Element {
                         class: "code",
                         style: "margin:var(--space-2) 0",
                         match action {
-                            crate::start::Action::Stop => format!("fx stop /proc/{}", w.name),
-                            crate::start::Action::Remove => format!("fx rm /proc/{}", w.name),
+                            Action::Stop => format!("fx stop /proc/{}", w.name),
+                            Action::Start => format!("fx start /proc/{}", w.name),
+                            Action::Remove => format!("fx rm /proc/{}", w.name),
                         }
                     }
                     div { class: "actions",
@@ -460,13 +485,14 @@ pub(crate) fn Programs() -> Element {
                             onclick: {
                                 let name = w.name.clone();
                                 move |_| {
-                                    stopper.send.call((name.clone(), action));
+                                    stopper.send.call((action, name.clone()));
                                     close();
                                 }
                             },
                             match action {
-                                crate::start::Action::Stop => format!("Stop {}", w.name),
-                                crate::start::Action::Remove => format!("Remove {}", w.name),
+                                Action::Stop => format!("Stop {}", w.name),
+                                Action::Start => format!("Start {} again", w.name),
+                                Action::Remove => format!("Remove {}", w.name),
                             }
                         }
                         button { class: "btn", onclick: move |_| close(), "Cancel" }

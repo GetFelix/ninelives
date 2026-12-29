@@ -10,6 +10,7 @@ fn as_a_request_writes_them() {
         json!([{"web": "https://models.example/v1/"}, {"web": "https://models.example:8443/"}]),
         json!([{"bucket": "https://s3.example/backups"}]),
         json!([{"cluster": "images-key"}]),
+        json!([{"ssh": "vm-web-1"}]),
     ] {
         let targets = Targets::from_json(&json).unwrap();
         assert_eq!(targets.to_json(), json);
@@ -44,6 +45,8 @@ fn what_is_no_target() {
         json!([{"cluster": "images-key"}, {"web": "https://a.example/"}]),
         json!([{"cluster": "Images"}]),
         json!([{"cluster": "a", "web": "https://a.example/"}]),
+        json!([{"ssh": ""}]),
+        json!([{"ssh": "Web_1"}]),
         json!([{"file": "/etc/shadow"}]),
     ] {
         assert_eq!(Targets::from_json(&json), None, "{json}");

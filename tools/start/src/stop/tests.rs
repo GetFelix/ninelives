@@ -141,3 +141,74 @@ fn a_lost_answer_is_not_asked_for_twice() {
     );
     assert_eq!(cluster.intake.borrow().len(), before + 1);
 }
+
+#[test]
+fn a_stopped_workload_is_started_again_with_its_labels_and_settings() {
+    let mut before = set();
+    before["spec"]["labels"] = json!({
+        "library.publisher": "getfelix",
+        "library.entry": "threshold-alert",
+    });
+    let cluster = running(&before, ME, Admission::Decides);
+    // Already running: nothing is asked.
+    let requests = cluster.intake.borrow().len();
+    assert_eq!(
+        run(start(&cluster, &cluster, "stats", WAIT)).unwrap(),
+        Answer::Already
+    );
+    assert_eq!(cluster.intake.borrow().len(), requests);
+
+    // Stop it, record that it stopped, then start it again.
+    run(stop(&cluster, &cluster, "stats", WAIT)).unwrap();
+    point(&cluster, |_| {});
+    let shown = run(start_request(&cluster, "stats")).unwrap().unwrap();
+    let answer = run(start(&cluster, &cluster, "stats", WAIT)).unwrap();
+    let Answer::Asked { settled, .. } = answer else {
+        panic!("{answer:?}");
+    };
+    assert!(matches!(settled, Settled::Accepted { .. }), "{settled:?}");
+    let sent = asked(&cluster);
+    assert_eq!(sent, shown);
+    assert_eq!(sent["spec"]["state"], "running");
+    assert_eq!(sent["spec"].get("owner"), None);
+    for field in ["module", "output", "settings", "labels"] {
+        assert_eq!(sent["spec"].get(field), before["spec"].get(field));
+    }
+    for field in ["id", "module_bytes", "replication_factor"] {
+        assert_eq!(sent[field], before[field]);
+    }
+
+    // Recorded, it is running again and not asked for a second time.
+    point(&cluster, |_| {});
+    let requests = cluster.intake.borrow().len();
+    assert_eq!(
+        run(start(&cluster, &cluster, "stats", WAIT)).unwrap(),
+        Answer::Already
+    );
+    assert_eq!(cluster.intake.borrow().len(), requests);
+}
+
+#[test]
+fn starting_system_or_another_owners_workload_is_refused() {
+    let mut stopped = stats();
+    stopped["spec"]["state"] = json!("stopped");
+    let cluster = running(&stopped, "bob", Admission::Decides);
+    let Err(Stopped::Unasked(why)) = run(start(&cluster, &cluster, names::ADMISSION, WAIT)) else {
+        panic!("system workload was asked for");
+    };
+    assert!(
+        format!("{why:#}").contains("only an operator starts"),
+        "{why:#}"
+    );
+    let answer = run(start(&cluster, &cluster, "stats", WAIT)).unwrap();
+    assert!(
+        matches!(
+            answer,
+            Answer::Asked {
+                settled: Settled::Rejected { ref reason, .. },
+                ..
+            } if reason == "not_owner"
+        ),
+        "{answer:?}"
+    );
+}

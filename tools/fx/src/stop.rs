@@ -8,15 +8,28 @@ use serde_json::{Value, json};
 use crate::render::{escape, escaped, settled_json, settled_text};
 
 pub(crate) use ninelives_start::Stopped;
-pub(crate) use ninelives_start::stop::{Answer, stop};
+pub(crate) use ninelives_start::stop::{Answer, start, stop};
 
 pub(crate) fn text(id: &str, answer: &Answer) -> String {
+    render_text(id, answer, false)
+}
+
+pub(crate) fn start_text(id: &str, answer: &Answer) -> String {
+    render_text(id, answer, true)
+}
+
+fn render_text(id: &str, answer: &Answer, resuming: bool) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "workload {}", escape(id.as_bytes()));
+    let (already, action) = if resuming {
+        ("running already, so nothing was asked\n", "start")
+    } else {
+        ("stopped already, so nothing was asked\n", "stop")
+    };
     match answer {
-        Answer::Already => out.push_str("stopped already, so nothing was asked\n"),
+        Answer::Already => out.push_str(already),
         Answer::Asked { request, settled } => {
-            let _ = writeln!(out, "stop asked for at sys.intake:{request}");
+            let _ = writeln!(out, "{action} asked for at sys.intake:{request}");
             settled_text(&mut out, settled);
         }
     }
@@ -25,9 +38,18 @@ pub(crate) fn text(id: &str, answer: &Answer) -> String {
 
 /// [`text`] as one JSON object.
 pub(crate) fn json(id: &str, answer: &Answer) -> String {
+    render_json(id, answer, "already_stopped")
+}
+
+/// [`start_text`] as one JSON object.
+pub(crate) fn start_json(id: &str, answer: &Answer) -> String {
+    render_json(id, answer, "already_running")
+}
+
+fn render_json(id: &str, answer: &Answer, already: &str) -> String {
     let mut value = json!({ "workload": id, "complete": true });
     let more = match answer {
-        Answer::Already => json!({ "outcome": "already_stopped" }),
+        Answer::Already => json!({ "outcome": already }),
         Answer::Asked { request, settled } => {
             let mut settled = settled_json(settled);
             if let Value::Object(map) = &mut settled {
@@ -63,7 +85,14 @@ mod tests {
             "workload stats\nstop asked for at sys.intake:7\n\
              accepted by wl.admission.out:3, recorded at sys.specs:5\n"
         );
+        assert_eq!(
+            start_text("stats", &accepted),
+            "workload stats\nstart asked for at sys.intake:7\n\
+             accepted by wl.admission.out:3, recorded at sys.specs:5\n"
+        );
         let parsed = |answer| serde_json::from_str::<Value>(&json("stats", answer)).unwrap();
+        let parsed_start =
+            |answer| serde_json::from_str::<Value>(&start_json("stats", answer)).unwrap();
         assert_eq!(
             parsed(&accepted),
             json!({
@@ -71,6 +100,7 @@ mod tests {
                 "decision": 3, "record": 5, "complete": true,
             })
         );
+        assert_eq!(parsed_start(&accepted), parsed(&accepted));
         let rejected = asked(Settled::Rejected {
             decision: 3,
             reason: "not_owner".to_owned(),
@@ -81,5 +111,7 @@ mod tests {
         assert_eq!(parsed(&rejected)["outcome"], "rejected");
         assert!(text("stats", &Answer::Already).contains("nothing was asked"));
         assert_eq!(parsed(&Answer::Already)["outcome"], "already_stopped");
+        assert!(start_text("stats", &Answer::Already).contains("running already"));
+        assert_eq!(parsed_start(&Answer::Already)["outcome"], "already_running");
     }
 }

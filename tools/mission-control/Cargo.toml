@@ -18,6 +18,8 @@ dioxus = { version = "0.7.10", features = ["router"] }
 # The library's entries, read by the same code that checks them in CI and will
 # check them in a cluster (docs/components/library.md).
 nl-library = { path = "../../library" }
+# Deterministic VM failover simulation for Capacity's "If one machine is lost" panel.
+nl-vm-ha = { path = "../../plugins/vm-ha" }
 # The audit export's digest (decision 0015). Already in the tree through Dioxus.
 sha2 = "0.10.9"
 # The browser's own interfaces, for the web build (src/page.rs). All three are

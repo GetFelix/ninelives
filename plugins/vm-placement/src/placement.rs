@@ -918,6 +918,12 @@ pub enum Output {
         name: String,
         shown: Option<serde_json::Value>,
     },
+    /// A storage-box volume's reachable hosts for vm-ha, by volume id, or
+    /// `None` once it is deleted.
+    BoxVolume {
+        id: String,
+        hosts: Option<BTreeSet<String>>,
+    },
     /// A machine's labels, whenever its image's or those set change, or the
     /// machine gone for good (`None`).
     Labels {
@@ -1522,20 +1528,26 @@ impl Placement {
                 };
                 step.out.push(Output::Answer(answer));
             }
-            Input::Machine { host, facts } => match facts {
-                Some(f) => {
-                    let image = f.labels.clone();
-                    let was = self.machines.insert(host.clone(), f);
-                    if was.is_none_or(|was| was.labels != image) {
-                        let labels = Some(self.labels_of(&host, image));
-                        step.out.push(Output::Labels { host, labels });
+            Input::Machine { host, facts } => {
+                let had_box = self.box_hosts();
+                match facts {
+                    Some(f) => {
+                        let image = f.labels.clone();
+                        let was = self.machines.insert(host.clone(), f);
+                        if was.is_none_or(|was| was.labels != image) {
+                            let labels = Some(self.labels_of(&host, image));
+                            step.out.push(Output::Labels { host, labels });
+                        }
+                        self.late(&mut step);
                     }
-                    self.late(&mut step);
+                    None => {
+                        self.machines.remove(&host);
+                    }
                 }
-                None => {
-                    self.machines.remove(&host);
+                if self.box_hosts() != had_box {
+                    self.tell_box_volumes(&mut step);
                 }
-            },
+            }
             Input::Lease { vm, nic, lease } => {
                 let had = self.vms.get(&vm).map(|v| v.leases.get(&nic).copied());
                 if let Some(had) = had
@@ -1806,8 +1818,12 @@ impl Placement {
             }
             _ => {}
         }
+        let had_box = self.box_hosts();
         self.machines.remove(host);
         self.free_boxed(host, step);
+        if self.box_hosts() != had_box {
+            self.tell_box_volumes(step);
+        }
         // Another machine that takes its name starts from its image's labels.
         self.labels.remove(host);
         step.out.push(Output::Labels {
@@ -2800,18 +2816,29 @@ impl Placement {
     }
 
     /// vm-ha started `name` on `machine` under the start `number`, since its
-    /// machine was lost. Only a VM whose every disk is of two copies moves,
-    /// and only to a start newer than its own: one older is of a time before
-    /// a placement vm-ha had not seen.
+    /// machine was lost. Only a VM whose every disk is fenced (two copies or
+    /// on a storage box) moves, and only to a start newer than its own: one
+    /// older is of a time before a placement vm-ha had not seen.
     fn moved(&mut self, step: &mut Step, name: &str, number: u64, machine: String) {
         let Some(vm) = self.vms.get(name).filter(|vm| vm.phase == Phase::Live) else {
             return;
         };
-        let all_two = vm
+        let all_ha = vm.disks.iter().all(|d| {
+            self.vols
+                .get(d)
+                .is_some_and(|v| v.rare.two.is_some() || v.rare.boxed.is_some())
+        });
+        let boxed_disks: Vec<String> = vm
             .disks
             .iter()
-            .all(|d| self.vols.get(d).is_some_and(|v| v.rare.two.is_some()));
-        if number <= vm.start || !all_two || vm.rare.copy.is_some() {
+            .filter(|d| self.vols.get(*d).is_some_and(|v| v.rare.boxed.is_some()))
+            .cloned()
+            .collect();
+        if number <= vm.start
+            || !all_ha
+            || vm.rare.copy.is_some()
+            || (!boxed_disks.is_empty() && self.runs_boxes(&machine).is_err())
+        {
             return;
         }
         self.starts = self.starts.max(number);
@@ -2819,11 +2846,12 @@ impl Placement {
         let Some(vm) = self.vm_mut(step, name) else {
             return;
         };
-        if vm.host != machine {
+        let moved_host = vm.host != machine;
+        if moved_host {
             // Its firmware settings were a file on the lost machine: a new one
             // is made on this one, and the VM is told to start once it is
             // there.
-            vm.host = machine;
+            vm.host = machine.clone();
             vm.rare.arm = arm;
             vm.vars_written = false;
             vm.vars_file = File::default();
@@ -2837,6 +2865,9 @@ impl Placement {
             vm: name.to_owned(),
             at,
         });
+        if !boxed_disks.is_empty() {
+            self.move_boxed_to(step, name, &boxed_disks, &machine);
+        }
     }
 
     fn volume_grow(&mut self, name: &str, gib: u32, step: &mut Step) -> Result<Outcome, Refusal> {
@@ -3061,6 +3092,30 @@ impl Placement {
                     step.out.push(Output::Copies {
                         id,
                         make: Some((bytes, labels, name.clone())),
+                    });
+                }
+            }
+            // A volume on a storage box can be opened on any machine running
+            // `nl-storage-box` with monotonic epoch fencing.
+            let boxed_id = |v: &Option<Vol>| {
+                let v = v.as_ref().filter(|v| v.rare.deleting.is_none())?;
+                v.rare.boxed.as_ref()?;
+                Some(v.id.clone())
+            };
+            let (was_boxed, now_boxed) = (boxed_id(&was), boxed_id(&now));
+            if was_boxed != now_boxed {
+                if let Some(id) = &was_boxed
+                    && now_boxed.as_ref() != Some(id)
+                {
+                    step.out.push(Output::BoxVolume {
+                        id: id.clone(),
+                        hosts: None,
+                    });
+                }
+                if let Some(id) = now_boxed {
+                    step.out.push(Output::BoxVolume {
+                        id,
+                        hosts: Some(self.box_hosts()),
                     });
                 }
             }

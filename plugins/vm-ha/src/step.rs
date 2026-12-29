@@ -143,37 +143,37 @@ pub enum Output {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Vm {
-    machine: String,
-    start: u64,
-    need: Need,
-    disks: Vec<String>,
-    grace_s: i64,
+pub(crate) struct Vm {
+    pub(crate) machine: String,
+    pub(crate) start: u64,
+    pub(crate) need: Need,
+    pub(crate) disks: Vec<String>,
+    pub(crate) grace_s: i64,
     /// Placed in this order, so VMs move in the order they were made within
     /// a priority tier.
-    order: u64,
-    state: Option<Report>,
-    group: Option<String>,
+    pub(crate) order: u64,
+    pub(crate) state: Option<Report>,
+    pub(crate) group: Option<String>,
     #[serde(default)]
-    priority: Priority,
+    pub(crate) priority: Priority,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Volume {
-    hosts: BTreeSet<String>,
-    fenced: bool,
+pub(crate) struct Volume {
+    pub(crate) hosts: BTreeSet<String>,
+    pub(crate) fenced: bool,
 }
 
 /// The step's state, from the log alone.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Step {
-    machines: BTreeMap<String, Machine>,
-    leases: BTreeSet<String>,
+    pub(crate) machines: BTreeMap<String, Machine>,
+    pub(crate) leases: BTreeSet<String>,
     /// Machines without their lease, and since when.
-    lost: BTreeMap<String, i64>,
-    vms: BTreeMap<String, Vm>,
-    volumes: BTreeMap<String, Volume>,
-    placed: u64,
+    pub(crate) lost: BTreeMap<String, i64>,
+    pub(crate) vms: BTreeMap<String, Vm>,
+    pub(crate) volumes: BTreeMap<String, Volume>,
+    pub(crate) placed: u64,
 }
 
 impl Step {

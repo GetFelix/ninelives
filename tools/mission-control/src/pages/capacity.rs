@@ -334,37 +334,84 @@ pub(crate) fn Capacity() -> Element {
             }
 
             Panel { title: "If one machine is lost", meta: "pick a machine".to_string(),
-                div { class: "seg", style: "margin-bottom:var(--space-3);flex-wrap:wrap",
-                    for (id , _ , _) in SLOTS {
-                        button {
-                            key: "{id}",
-                            class: if id == lose_now { "btn on" } else { "btn" },
-                            onclick: move |_| lose.set(id),
-                            {id}
-                        }
-                    }
-                }
-                div { class: if fits { "callout calm" } else { "callout" },
-                    div { class: "strong", {head} }
-                    div { class: "muted", style: "margin-top:var(--space-1)", {body} }
-                }
-                div { style: "margin-top:var(--space-3)",
-                    div { style: "display:flex;justify-content:space-between;padding:var(--space-2);border-bottom:1px solid var(--line)",
-                        span { class: "label", "Machine" }
-                        span { class: "label", "Slots after" }
-                    }
-                    for (id , used , total) in after {
-                        {
-                            let changed = SLOTS.iter().any(|s| s.0 == id && s.1 != used);
-                            rsx! {
-                                div {
+                {
+                    let vm_cluster = crate::ha_sim::sample_readiness();
+                    let vm_loss = crate::ha_sim::simulate_sample_loss(lose_now);
+                    let cluster_tag = if vm_cluster.ready {
+                        format!(
+                            "Cluster N+1 ready · {} replicated VM{} protected",
+                            vm_cluster.protected_vms,
+                            if vm_cluster.protected_vms == 1 { "" } else { "s" }
+                        )
+                    } else {
+                        format!(
+                            "Cluster N+1 at risk · {} waiting, {} local-only",
+                            vm_cluster.waiting_vms, vm_cluster.lost_vms
+                        )
+                    };
+                    rsx! {
+                        div { class: "seg", style: "margin-bottom:var(--space-3);flex-wrap:wrap",
+                            for (id , _ , _) in SLOTS {
+                                button {
                                     key: "{id}",
-                                    style: "display:flex;justify-content:space-between;padding:6px var(--space-2);border-bottom:1px solid var(--line)",
-                                    span { class: "mono", {id} }
-                                    span {
-                                        class: "mono",
-                                        style: if changed { "color:var(--text)" } else { "color:var(--muted)" },
-                                        "{used} / {total}"
+                                    class: if id == lose_now { "btn on" } else { "btn" },
+                                    onclick: move |_| lose.set(id),
+                                    {id}
+                                }
+                            }
+                        }
+                        div { class: if fits && vm_loss.ready { "callout calm" } else { "callout" },
+                            div { class: "strong", {head} }
+                            div { class: "muted", style: "margin-top:var(--space-1)", {body} }
+                            div { class: "mono xs muted", style: "margin-top:var(--space-2)", {cluster_tag} }
+                        }
+                        if !vm_loss.outcomes.is_empty() {
+                            div { style: "margin-top:var(--space-3)",
+                                div { style: "display:flex;justify-content:space-between;padding:var(--space-2);border-bottom:1px solid var(--line)",
+                                    span { class: "label", "VM on {lose_now}" }
+                                    span { class: "label", "Simulated failover (vm-ha)" }
+                                }
+                                for o in vm_loss.outcomes {
+                                    {
+                                        let fate = crate::ha_sim::fate_label(&o.outcome);
+                                        let ok = matches!(
+                                            o.outcome,
+                                            nl_vm_ha::SimulatedOutcome::WillMove { .. }
+                                        );
+                                        rsx! {
+                                            div {
+                                                key: "{o.vm}",
+                                                style: "display:flex;justify-content:space-between;gap:var(--space-3);padding:6px var(--space-2);border-bottom:1px solid var(--line)",
+                                                span { class: "mono", "{o.vm} ({o.vcpus} vCPU)" }
+                                                span {
+                                                    class: if ok { "mono ok" } else { "mono warn" },
+                                                    {fate}
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        div { style: "margin-top:var(--space-3)",
+                            div { style: "display:flex;justify-content:space-between;padding:var(--space-2);border-bottom:1px solid var(--line)",
+                                span { class: "label", "Machine" }
+                                span { class: "label", "Slots after" }
+                            }
+                            for (id , used , total) in after {
+                                {
+                                    let changed = SLOTS.iter().any(|s| s.0 == id && s.1 != used);
+                                    rsx! {
+                                        div {
+                                            key: "{id}",
+                                            style: "display:flex;justify-content:space-between;padding:6px var(--space-2);border-bottom:1px solid var(--line)",
+                                            span { class: "mono", {id} }
+                                            span {
+                                                class: "mono",
+                                                style: if changed { "color:var(--text)" } else { "color:var(--muted)" },
+                                                "{used} / {total}"
+                                            }
+                                        }
                                     }
                                 }
                             }

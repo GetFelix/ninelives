@@ -88,3 +88,29 @@ fn fewer_than_two_fit_says_why_each_was_passed_over() {
     assert_eq!(passed.get("d"), Some(&Reason::Room { left: 5 * GIB }));
     assert!(!passed.contains_key("a"));
 }
+
+#[test]
+fn dedicated_tenant_and_trust_workers_never_take_other_tenants_volumes() {
+    let machines = names(&[
+        ("untrusted-1", machine(900, &["trust=untrusted"])),
+        ("acme-1", machine(800, &["tenant=acme"])),
+        ("shared-1", machine(200, &["site=a"])),
+        ("shared-2", machine(200, &["site=b"])),
+    ]);
+    // Unlabelled volume skips both larger dedicated workers and uses shared-1 + shared-2.
+    let got = choose(&machines, &BTreeMap::new(), 10 * GIB, &BTreeSet::new()).unwrap();
+    assert_eq!(got, ["shared-1".to_owned(), "shared-2".to_owned()]);
+
+    // If only one shared worker exists, the dedicated ones report Reason::Dedicated.
+    let mut few = machines.clone();
+    few.remove("shared-2");
+    let passed = choose(&few, &BTreeMap::new(), 10 * GIB, &BTreeSet::new()).unwrap_err();
+    assert_eq!(
+        passed.get("untrusted-1"),
+        Some(&Reason::Dedicated("trust=untrusted".to_owned()))
+    );
+    assert_eq!(
+        passed.get("acme-1"),
+        Some(&Reason::Dedicated("tenant=acme".to_owned()))
+    );
+}

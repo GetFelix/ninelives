@@ -143,6 +143,9 @@ pub(crate) fn parse(
     args: &[String],
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Command, String> {
+    if args.first().map(String::as_str) == Some("ha") {
+        return crate::ha::parse(args.get(1..).unwrap_or_default(), env);
+    }
     let mut args = args.iter();
     let mut words: Vec<&str> = Vec::new();
     let mut json = false;

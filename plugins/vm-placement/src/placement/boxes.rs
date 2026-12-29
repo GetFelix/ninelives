@@ -424,6 +424,67 @@ impl Placement {
         }
     }
 
+    /// Every machine that currently runs `nl-storage-box` and can reach shared
+    /// storage boxes.
+    pub(super) fn box_hosts(&self) -> std::collections::BTreeSet<String> {
+        self.machines
+            .iter()
+            .filter(|(_, m)| m.plugins.contains(PLUGIN))
+            .map(|(h, _)| h.clone())
+            .collect()
+    }
+
+    /// Re-emits `box-volume/<id>` for every non-deleting storage-box volume
+    /// when the set of machines running `nl-storage-box` changes.
+    pub(super) fn tell_box_volumes(&self, step: &mut Step) {
+        let hosts = self.box_hosts();
+        for v in self.vols.values() {
+            if v.rare.boxed.is_some() && v.rare.deleting.is_none() {
+                step.out.push(Output::BoxVolume {
+                    id: v.id.clone(),
+                    hosts: Some(hosts.clone()),
+                });
+            }
+        }
+    }
+
+    /// Reassigns `disks` (storage-box volumes belonging to `vm`) directly to
+    /// `machine` during HA failover, bumping each volume's `start` strictly
+    /// above any prior start so the new machine fences the old holder on the
+    /// storage box (NFS `.epoch` sidecar or iSCSI SCSI-3 Persistent
+    /// Reservation).
+    pub(super) fn move_boxed_to(
+        &mut self,
+        step: &mut Step,
+        vm: &str,
+        disks: &[String],
+        machine: &str,
+    ) {
+        for disk in disks {
+            let Some(cur_start) = self
+                .vols
+                .get(disk)
+                .and_then(|v| v.rare.boxed.as_ref())
+                .map(|b| b.start)
+            else {
+                continue;
+            };
+            let next_start = self.starts.max(cur_start).saturating_add(1);
+            self.starts = self.starts.max(next_start);
+            if let Some(v) = self.vol_mut(step, disk) {
+                v.host = Some(machine.to_owned());
+                v.file = File::default();
+                if let Some(b) = v.rare.boxed.as_mut() {
+                    b.vm = Some(vm.to_owned());
+                    b.start = next_start;
+                    b.said = 0;
+                    b.open = false;
+                    b.told = None;
+                }
+            }
+        }
+    }
+
     /// The providers of the VM's disks that storage-local doesn't have, by their
     /// volumes' ids, with the start that each is opened for.
     pub(super) fn boxed_of(&self, vm: &str, disks: &[String]) -> BTreeMap<String, Offered> {

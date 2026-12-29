@@ -115,6 +115,27 @@ pub const MAX_FILES: u32 = 4096;
 /// The plugins a VM needs on its machine.
 pub const PLUGINS: [&str; 2] = ["vm-qemu", "storage-local"];
 
+/// Label prefixes that dedicate a machine exclusively to workloads carrying the
+/// same label (#348). A machine with any of these rejects VMs and volumes that
+/// do not explicitly ask for it, preventing untrusted tenants from sharing hosts
+/// with other tenants or infrastructure.
+pub const EXCLUSIVE_PREFIXES: [&str; 3] = ["tenant=", "trust=", "dedicated="];
+
+/// Whether `label` is an exclusive isolation label (taint).
+#[must_use]
+pub fn is_exclusive_label(label: &str) -> bool {
+    EXCLUSIVE_PREFIXES.iter().any(|p| label.starts_with(p))
+}
+
+/// Returns the prefix if `labels` names two different values for the same
+/// exclusive isolation prefix (e.g. `tenant=a` and `tenant=b`).
+#[must_use]
+pub fn exclusive_conflict(labels: &BTreeSet<String>) -> Option<&'static str> {
+    EXCLUSIVE_PREFIXES
+        .into_iter()
+        .find(|&prefix| labels.iter().filter(|l| l.starts_with(prefix)).count() > 1)
+}
+
 /// Why a machine was passed over.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reason {
@@ -126,6 +147,8 @@ pub enum Reason {
     Stops,
     /// It lacks this label.
     NoLabel(String),
+    /// It carries an exclusive isolation label that the workload did not ask for (#348).
+    Dedicated(String),
     /// Too few vCPUs left: left, asked.
     Vcpus { left: u32, asked: u32 },
     /// Too little memory left, in MiB.
@@ -150,6 +173,7 @@ impl std::fmt::Display for Reason {
             Self::Quiet { seconds } => write!(f, "not heard from for {seconds} seconds"),
             Self::Stops => f.write_str("about to reboot or power off"),
             Self::NoLabel(l) => write!(f, "has no label {l}"),
+            Self::Dedicated(l) => write!(f, "is dedicated to {l}"),
             Self::Vcpus { left, asked } => write!(f, "{left} vCPUs left, {asked} asked"),
             Self::Memory { left, asked } => write!(f, "{left} MiB left, {asked} MiB asked"),
             Self::Pool { left, asked } => {
@@ -182,6 +206,13 @@ pub fn passed(
     }
     if let Some(l) = labels.iter().find(|l| !machine.labels.contains(*l)) {
         return Some(Reason::NoLabel(l.clone()));
+    }
+    if let Some(taint) = machine
+        .labels
+        .iter()
+        .find(|l| is_exclusive_label(l) && !labels.contains(*l))
+    {
+        return Some(Reason::Dedicated(taint.clone()));
     }
     let left = machine.room().minus(promised);
     if left.memory_mib < need.memory_mib {

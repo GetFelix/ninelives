@@ -385,3 +385,45 @@ fn fast_failover_priority_order_and_open_refused_reach_the_step() {
         "refused"
     );
 }
+
+/// A VM whose disk lives on a shared storage box (`box-volume/<id>` on
+/// `PLACEMENT`) fails over to any healthy storage-box machine, emitting
+/// `moved/<vm>` without spurious `start/<disk>` records on `volume-copies`.
+#[test]
+fn a_storage_box_vm_fails_over_without_start_keys_for_volume_copies() {
+    let mut log = cluster(false);
+    log.put(
+        T0,
+        PLACEMENT,
+        "box-volume/v1",
+        json!({"format": 1, "hosts": ["a", "b", "c"]}),
+    );
+    let out = without_a(&mut log, 10);
+    let port = json_of(find(&out, "port/web").unwrap());
+    let dest = port["to"].as_str().unwrap().to_owned();
+    assert!(dest == "b" || dest == "c", "{port}");
+
+    let out = log.put(
+        T0 + 11 * 60_000,
+        NETWORK,
+        "port/web",
+        json!({"format": 1, "machine": dest}),
+    );
+    let moved = json_of(find(&out, "moved/web").unwrap());
+    assert_eq!(moved["machine"], dest);
+    assert_eq!(moved["number"], 2);
+    // Must NOT emit start/v1 since v1 is a storage-box volume, not volume-copies.
+    assert!(find(&out, "start/v1").is_none());
+
+    // Removing the box-volume record makes the disk unfenced again.
+    let mut log = cluster(false);
+    log.put(
+        T0,
+        PLACEMENT,
+        "box-volume/v1",
+        json!({"format": 1, "hosts": ["a", "b"]}),
+    );
+    log.read(T0, PLACEMENT, "box-volume/v1", b"", None).unwrap();
+    let out = without_a(&mut log, 10);
+    assert_eq!(json_of(find(&out, "report/web").unwrap())["state"], "lost");
+}

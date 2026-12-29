@@ -176,6 +176,11 @@ impl<B: Boxes> Plugin for BoxPlugin<B> {
             _ => None,
         };
         let new = wanted != seen.known.wanted;
+        let displaced =
+            *claim != State::Held || wanted.as_ref().is_some_and(|w| w.host != self.host);
+        if displaced {
+            self.disks.drop_now(&seen.volume);
+        }
         self.book.change(&seen.volume, |known| {
             known.held = *claim == State::Held && placed;
             known.wanted = wanted;

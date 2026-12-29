@@ -239,6 +239,49 @@ fn a_mistyped_stream_is_said_and_a_new_name_is_free() {
     assert!(took < std::time::Duration::from_millis(300), "{took:?}");
 }
 
+fn spec_reading(output: &str, input: &str) -> Vec<u8> {
+    let spec = json!({
+        "module": "a".repeat(64), "input": input, "output": output, "state": "running",
+    });
+    json!({"format": 1, "value": spec}).to_string().into_bytes()
+}
+
+/// `boiler-alert` was removed, and `calm` still reads what it wrote. Started
+/// again on what `calm` leads to, it would feed itself.
+#[test]
+fn a_start_that_would_close_a_loop_is_told_the_way_around() {
+    let look = |from: &str| {
+        let cluster = Cluster::new(Admission::Decides);
+        let mut log = cluster.log.borrow_mut();
+        for (id, input) in [
+            ("calm", "wl.boiler-alert.out"),
+            ("late", "wl.calm.out"),
+            ("free", "readings"),
+        ] {
+            let stream = format!("wl.{id}.out");
+            log.cache
+                .insert(id.to_owned(), spec_reading(&stream, input));
+            log.put(&stream, 0, vec![1]);
+        }
+        drop(log);
+        let (entry, given) = (alert(), given(Stream::of(from)));
+        run(ready(&cluster, &asked(&entry, &given), None)).unwrap()
+    };
+    let found = look("/proc/late");
+    let says: Vec<String> = found.reasons.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        says,
+        [
+            "reading late as in would close a loop: boiler-alert feeds calm, calm feeds late, and \
+          late would feed boiler-alert again"
+        ]
+    );
+    assert_eq!(found.reasons[0].word(), "loop");
+    let through = look("wl.calm.out").reasons;
+    assert!(matches!(&through[..], [Reason::Loop { through, .. }] if through.len() == 2));
+    assert_eq!(look("/proc/free").reasons, []);
+}
+
 /// The broker says for a moment that there is no such stream.
 #[test]
 fn a_name_that_ran_here_is_looked_for_twice() {

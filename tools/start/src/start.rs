@@ -17,7 +17,7 @@ use felixd_core::spec::WorkloadSpec;
 use ninelives_reader::cluster::Caches;
 use ninelives_reader::walk::Log;
 use nl_library::entry::Source;
-use nl_library::start::{Given, Stream, body, id, new_stream};
+use nl_library::start::{Given, Stream, body, id};
 use nl_library::{Entry, Problem};
 use serde_json::Value;
 
@@ -195,14 +195,11 @@ pub async fn start_checked<L: Log + Caches, I: Intake>(
     .map_err(NotStarted::Stopped)?;
     let asked = program.names.iter().filter(|n| n.read == Source::Asked);
     let reads = asked.filter_map(|name| {
-        let (stream, new) = match start.given.streams.get(&name.name)? {
-            Stream::New => (new_stream(&id), true),
-            Stream::Named(stream) => (stream.clone(), false),
-        };
+        let stream = start.given.streams.get(&name.name)?;
         Some(Read {
             name: name.name.clone(),
-            stream,
-            new,
+            stream: stream.name(&id),
+            new: *stream == Stream::New,
         })
     });
     Ok(Started {

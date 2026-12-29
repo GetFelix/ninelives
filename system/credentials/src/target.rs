@@ -25,6 +25,8 @@ pub enum Target {
     Bucket(String),
     /// A key of the cluster's own, which no person ever has.
     Cluster(String),
+    /// An OpenSSH user CA scoped to a VM or VM group (OpenBao-style VM SSH access).
+    Ssh(String),
 }
 
 /// A service of ours that asks for credentials.
@@ -36,10 +38,17 @@ pub enum Service {
     Http,
     /// `nl-links`.
     Links,
+    /// `nl-vm-ssh`, issuing short-lived SSH user certificates for VMs.
+    Ssh,
 }
 
 impl Service {
-    const ALL: [Service; 3] = [Service::Storage, Service::Http, Service::Links];
+    const ALL: [Service; 4] = [
+        Service::Storage,
+        Service::Http,
+        Service::Links,
+        Service::Ssh,
+    ];
 
     /// As its principal names it (0009).
     pub fn name(self) -> &'static str {
@@ -47,6 +56,7 @@ impl Service {
             Service::Storage => "storage-box",
             Service::Http => "felixd-http",
             Service::Links => "links",
+            Service::Ssh => "vm-ssh",
         }
     }
 
@@ -81,12 +91,22 @@ impl Target {
         fits.then(|| Target::Cluster(key.to_owned()))
     }
 
+    /// A VM or VM-group scope for short-lived OpenSSH user certificates.
+    pub fn ssh(scope: &str) -> Option<Target> {
+        let fits = (1..=64).contains(&scope.len())
+            && scope
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        fits.then(|| Target::Ssh(scope.to_owned()))
+    }
+
     /// The one service that may ask for it.
     pub fn service(&self) -> Service {
         match self {
             Target::Iscsi(_) | Target::Ceph(_) => Service::Storage,
             Target::Web(_) => Service::Http,
             Target::Bucket(_) | Target::Cluster(_) => Service::Links,
+            Target::Ssh(_) => Service::Ssh,
         }
     }
 
@@ -106,10 +126,11 @@ impl Target {
                 return matches!(&target, Target::Ceph(all) if all.len() == monitors.len())
                     .then_some(target);
             }
-            (1, None) => match (text("web"), text("bucket"), text("cluster")) {
-                (Some(url), None, None) => Target::web(url)?,
-                (None, Some(url), None) => Target::bucket(url)?,
-                (None, None, Some(key)) => Target::cluster(key)?,
+            (1, None) => match (text("web"), text("bucket"), text("cluster"), text("ssh")) {
+                (Some(url), None, None, None) => Target::web(url)?,
+                (None, Some(url), None, None) => Target::bucket(url)?,
+                (None, None, Some(key), None) => Target::cluster(key)?,
+                (None, None, None, Some(scope)) => Target::ssh(scope)?,
                 _ => return None,
             },
             _ => return None,
@@ -127,6 +148,7 @@ impl Target {
             Target::Web(url) => json!({"web": url}),
             Target::Bucket(url) => json!({"bucket": url}),
             Target::Cluster(key) => json!({"cluster": key}),
+            Target::Ssh(scope) => json!({"ssh": scope}),
         }
     }
 
@@ -141,6 +163,7 @@ impl Target {
             Target::Web(url) => out.u8(3).text(url),
             Target::Bucket(url) => out.u8(4).text(url),
             Target::Cluster(key) => out.u8(5).text(key),
+            Target::Ssh(scope) => out.u8(6).text(scope),
         };
     }
 
@@ -161,6 +184,7 @@ impl Target {
             3 => Target::web(from.text()?),
             4 => Target::bucket(from.text()?),
             5 => Target::cluster(from.text()?),
+            6 => Target::ssh(from.text()?),
             _ => None,
         };
         target.ok_or(Unreadable)

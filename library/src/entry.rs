@@ -118,12 +118,88 @@ impl Audience {
     }
 }
 
-/// One program of an entry. So far each is a stream: a Wasm module in felixd.
+/// How a program runs: a deterministic Wasm stream workload in felixd, or a
+/// container-in-VM application via `nl-runner` (docs/components/app-runner.md).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProgramKind {
+    Stream,
+    Container,
+}
+
+impl ProgramKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ProgramKind::Stream => "stream",
+            ProgramKind::Container => "container",
+        }
+    }
+}
+
+/// Container-in-VM specification for a `kind = "container"` program
+/// (docs/components/app-runner.md).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContainerProgram {
+    pub vcpus: u16,
+    pub memory_mib: u32,
+    pub containers: Vec<ContainerSpec>,
+    pub volumes: Vec<VolumeSpec>,
+    pub generate: Vec<GenerateSpec>,
+    /// Default NineLives network to attach, if any.
+    pub network: Option<String>,
+}
+
+/// One container inside a `kind = "container"` VM (1 to 4 per VM).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContainerSpec {
+    pub name: String,
+    /// OCI image reference pinned by digest (`<registry>/<repo>@sha256:<64 hex>`).
+    pub image: String,
+    /// Optional flattened EROFS image digest for x86_64 (`64 hex`).
+    pub disk_x86_64: Option<String>,
+    /// Optional flattened EROFS image digest for aarch64 (`64 hex`).
+    pub disk_aarch64: Option<String>,
+    pub args: Vec<String>,
+    pub user: Option<String>,
+    pub dir: Option<String>,
+    pub env: std::collections::BTreeMap<String, String>,
+    pub volumes: std::collections::BTreeMap<String, String>,
+    pub check: Option<HealthCheck>,
+}
+
+/// HTTP readiness/liveness probe inside the guest.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HealthCheck {
+    pub http: u16,
+    pub path: String,
+    pub every_s: u32,
+}
+
+/// A persistent volume attached to a container-in-VM program.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VolumeSpec {
+    pub name: String,
+    pub size_gib: u32,
+}
+
+/// A secret generated inside the guest on first boot and kept on the first volume.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GenerateSpec {
+    pub name: String,
+    pub bytes: u32,
+    pub file: String,
+    pub for_containers: Vec<String>,
+}
+
+/// One program of an entry: either a Wasm stream workload in felixd or a
+/// container-in-VM application.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Program {
     pub name: String,
-    /// The module's sha256, 64 hex digits.
+    pub kind: ProgramKind,
+    /// The module's sha256, 64 hex digits (empty for container programs).
     pub module: String,
+    /// Container-in-VM definition when `kind == ProgramKind::Container`.
+    pub container: Option<ContainerProgram>,
     /// Whether the module goes by its own names, as one on workload contract
     /// 0.6 does. Then the spec holds the names, each with what is behind it.
     pub by_name: bool,
@@ -140,6 +216,22 @@ pub struct Program {
     pub ordered: Vec<[String; 2]>,
     /// Pairs of settings: with the first given, the second is needed.
     pub then_needs: Vec<[String; 2]>,
+}
+
+impl Program {
+    pub fn is_container(&self) -> bool {
+        self.kind == ProgramKind::Container
+    }
+}
+
+impl Entry {
+    pub fn has_containers(&self) -> bool {
+        self.programs.iter().any(Program::is_container)
+    }
+
+    pub fn is_container_only(&self) -> bool {
+        !self.programs.is_empty() && self.programs.iter().all(Program::is_container)
+    }
 }
 
 /// A name a program sees, and what is behind it. So far each is a stream the

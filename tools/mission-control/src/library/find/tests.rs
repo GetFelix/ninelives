@@ -24,6 +24,7 @@ fn every_entry_is_under_what_it_does() {
     assert_eq!(
         all,
         [
+            ("apps", vec!["caddy", "forgejo", "openbao", "postgres"]),
             ("decisions", vec!["order-check"]),
             ("alerts", vec!["threshold-alert"]),
             ("summaries", vec!["latest-value", "rolling-summary"]),
@@ -59,6 +60,7 @@ fn a_category_this_build_does_not_know_is_shown_by_its_id() {
     assert_eq!(
         titles,
         [
+            "Apps",
             "Summaries",
             "Routing",
             "Checks and privacy",
@@ -75,6 +77,7 @@ fn a_search_holds_every_word_wherever_it_is() {
     assert_eq!(find("DEDUPE"), ["remove-duplicates"], "a program's name");
     assert_eq!(find("json schema"), ["check-records"], "a setting's help");
     assert_eq!(find("personal digest"), ["mask-fields"], "the summary");
+    assert_eq!(find("git forge"), ["forgejo"]);
     assert_eq!(find("alert kubernetes"), [""; 0]);
     assert_eq!(find("  ").len(), sample().len());
 }
@@ -111,7 +114,7 @@ fn an_empty_category_keeps_its_place() {
         .iter()
         .map(|s| s.entries.len())
         .collect();
-    assert_eq!(counts, [0, 1, 0, 0, 0]);
+    assert_eq!(counts, [0, 0, 1, 0, 0, 0]);
 }
 
 /// I11: a search survives its own address.

@@ -126,9 +126,15 @@ fn same(entry: &Entry, step: &ExampleStep, found: Result<Vec<Value>, String>) {
 
 #[test]
 fn an_entrys_example_is_what_its_module_writes() {
-    let (modules, mut checked) = (modules(), 0);
+    let (modules, mut checked, mut stream_entries) = (modules(), 0, 0);
     for text in SHIPPED {
         let entry = nl_library::read(text.as_bytes()).unwrap();
+        // Container-in-VM entries run OCI images via nl-runner rather than a
+        // Wasm stream module with step-by-step record examples.
+        if entry.has_containers() {
+            continue;
+        }
+        stream_entries += 1;
         assert!(entry.example.is_some(), "{} has no example", entry.id);
         let hash = &entry.programs[0].module;
         let own = shipped::module(hash).map(<[u8]>::to_vec);
@@ -137,7 +143,7 @@ fn an_entrys_example_is_what_its_module_writes() {
             checked += 1;
         }
     }
-    let most = std::env::var_os("NL_LIBRARY_MODULES").map_or(3, |_| SHIPPED.len());
+    let most = std::env::var_os("NL_LIBRARY_MODULES").map_or(3, |_| stream_entries);
     assert_eq!(checked, most);
 }
 

@@ -372,3 +372,74 @@ fn a_program_that_goes_by_names_has_them_in_its_spec() {
     );
     assert_eq!(spec["reads"], 14);
 }
+
+#[test]
+fn forgejo_container_app_builds_vm_create_and_runner_description() {
+    let forgejo = include_str!("../entries/getfelix/forgejo.toml");
+    let entry = entry(forgejo);
+    assert!(entry.is_container_only());
+
+    let given = Given {
+        settings: [
+            ("domain".to_owned(), "git.home.arpa".to_owned()),
+            ("network".to_owned(), "lan".to_owned()),
+            ("data-gib".to_owned(), "50".to_owned()),
+            ("vcpus".to_owned(), "4".to_owned()),
+            ("memory-mib".to_owned(), "4096".to_owned()),
+        ]
+        .into(),
+        streams: Default::default(),
+        module_bytes: 0,
+    };
+    let map = [("forgejo".to_owned(), given.clone())].into();
+    let built = body(&entry, HASH, "git", &map, 1).unwrap();
+    // Admission's app/start@1 validator accepts the generated VM create item.
+    let parsed = nl_library::request::start("git", &built).unwrap();
+    assert_eq!(parsed.entry.entry.to_string(), "getfelix/forgejo");
+    assert_eq!(parsed.items.len(), 1);
+    assert_eq!(built["items"][0]["type"], "ninelives:vm/create@1");
+    assert_eq!(built["items"][0]["key"], "git-forgejo");
+    assert_eq!(built["items"][0]["body"]["vcpus"], 4);
+    assert_eq!(built["items"][0]["body"]["memory_mib"], 4096);
+    assert_eq!(
+        built["items"][0]["body"]["nics"],
+        json!([{"network": "lan"}])
+    );
+    assert_eq!(
+        built["items"][0]["body"]["disks"],
+        json!([
+            {"size_gib": 2, "image": "system/nl-runner", "serial": "runner", "boot": true},
+            {"size_gib": 50, "name": "git-forgejo-data", "serial": "v-data"}
+        ])
+    );
+
+    // Generated nl-runner description substitutes settings into container env.
+    let desc = nl_library::start::app_description(&entry.programs[0], &given.settings).unwrap();
+    assert_eq!(desc["format"], 1);
+    assert_eq!(desc["containers"][0]["name"], "forgejo");
+    assert_eq!(desc["containers"][0]["disk"], "c0");
+    assert_eq!(
+        desc["containers"][0]["env"]["FORGEJO__server__DOMAIN"],
+        "git.home.arpa"
+    );
+    assert_eq!(
+        desc["containers"][0]["env"]["FORGEJO__server__ROOT_URL"],
+        "https://git.home.arpa/"
+    );
+    assert_eq!(
+        desc["containers"][0]["env"]["FORGEJO__server__SSH_PORT"],
+        "2222"
+    );
+    assert_eq!(desc["volumes"], json!(["data"]));
+    assert_eq!(desc["generate"].as_array().unwrap().len(), 2);
+
+    // Missing required domain is refused cleanly.
+    let missing = [("forgejo".to_owned(), Given::default())].into();
+    let problems = body(&entry, HASH, "git", &missing, 1).unwrap_err();
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.at == "program.forgejo.setting.domain"),
+        "{problems:?}"
+    );
+}

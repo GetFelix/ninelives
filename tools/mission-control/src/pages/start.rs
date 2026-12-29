@@ -105,6 +105,9 @@ fn Fill(entry: Entry) -> Element {
         PageHead {
             title: format!("Start {}", entry.name),
             lede: entry.summary.clone(),
+            icon: rsx! {
+                crate::library::icons::EntryIcon { entry: entry.clone(), large: true }
+            },
             actions: rsx! {
                 Link { class: "btn", to: library::page(&entry), "About this entry" }
             },
@@ -134,15 +137,17 @@ fn Fill(entry: Entry) -> Element {
                             form,
                         }
                     }
-                    Input {
-                        place: COPIES,
-                        label: "Copies",
-                        hint: form::copies_hint(look.read().room()),
-                        value: filled.copies.clone(),
-                        fault: filled.said(&problems, COPIES).map(str::to_string),
-                        needed: false,
-                        onchange: move |text: String| form.write().copies = text,
-                        onleave: move |(): ()| see(form, COPIES),
+                    if !entry.is_container_only() {
+                        Input {
+                            place: COPIES,
+                            label: "Copies",
+                            hint: form::copies_hint(look.read().room()),
+                            value: filled.copies.clone(),
+                            fault: filled.said(&problems, COPIES).map(str::to_string),
+                            needed: false,
+                            onchange: move |text: String| form.write().copies = text,
+                            onleave: move |(): ()| see(form, COPIES),
+                        }
                     }
                 }
                 for program in entry.programs.iter().filter(|p| !p.settings.is_empty()) {

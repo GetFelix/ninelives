@@ -15,7 +15,12 @@ const OTHER: &str = "other";
 
 /// The categories this build has words for, in the order they are shown. An
 /// entry may name another, which is shown after them under its own id.
-const KNOWN: [(&str, &str, &str); 5] = [
+const KNOWN: [(&str, &str, &str); 6] = [
+    (
+        "apps",
+        "Apps",
+        "Self-hosted applications that run in their own isolated VM.",
+    ),
     (
         "decisions",
         "Decisions",

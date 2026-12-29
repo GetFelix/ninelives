@@ -221,6 +221,12 @@ struct HostWire {
 }
 
 impl Workload {
+    /// The underlying failover state machine, for read-only inspection and
+    /// what-if node-loss simulation (`crate::simulate`).
+    pub fn state(&self) -> &Step {
+        &self.step
+    }
+
     /// The state for a person: how much of each thing there is. The whole
     /// state of a large cluster would take more than a step's fuel to write.
     pub fn inspect(&self) -> Value {

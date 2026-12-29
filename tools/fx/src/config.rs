@@ -114,6 +114,8 @@ pub(crate) enum Command {
     Image(Box<crate::image::Given>),
     /// `fx vm describe <name>`: a VM's description, read.
     VmDescribe(Box<crate::vm::Describe>),
+    /// `fx vm ha`: deterministic N+1 failover readiness simulator.
+    VmHa(Box<crate::ha::Ask>),
     /// `fx credential ...`: a stored password or key set, made, ended,
     /// deleted or listed.
     Credential(Box<crate::credential::Given>),

@@ -21,6 +21,7 @@ mod controlplane;
 mod credential;
 mod expect;
 mod grants;
+mod ha;
 mod image;
 mod import;
 mod instance;
@@ -629,6 +630,7 @@ fn run(command: Command) -> ExitCode {
         Command::Typed(given) => typed_request(&given),
         Command::Image(given) => image_library(&given),
         Command::VmDescribe(ask) => vm_describe(&ask),
+        Command::VmHa(ask) => vm_ha(&ask),
         Command::App(given) => app_command(&given),
         Command::Credential(given) => credential_command(&given),
         Command::RecoveryKey(given) => recovery_key(&given),
@@ -1417,6 +1419,37 @@ fn recovery_key(given: &credential::RecoveryKey) -> ExitCode {
 
 /// `fx vm describe`: a VM's description as a reconfigure names it, read in
 /// the namespace admission runs in.
+fn vm_ha(ask: &ha::Ask) -> ExitCode {
+    if let Err(error) = conn::check_files(&ask.conn) {
+        return fail(&error);
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(&format!("start: {error}")),
+    };
+    runtime.block_on(async {
+        let felix = match felix::Felix::connect(&ask.conn).await {
+            Ok(felix) => felix,
+            Err(error) => return fail(&format!("{error:#}")),
+        };
+        let control = typed::control(&felix);
+        match ha::run(&control, ask).await {
+            Ok(outcome) => {
+                let code = if ask.strict && !outcome.ready() {
+                    ExitCode::FAILURE
+                } else {
+                    ExitCode::SUCCESS
+                };
+                out(&ha::render(&outcome, ask.json), code)
+            }
+            Err(error) => fail(&format!("{error:#}")),
+        }
+    })
+}
+
 fn vm_describe(ask: &vm::Describe) -> ExitCode {
     if let Err(error) = conn::check_files(&ask.conn) {
         return fail(&error);

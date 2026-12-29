@@ -292,14 +292,16 @@ fn App(
         button {
             class,
             "aria-pressed": on,
-            "aria-label": "{w.name}, {of}, {word}, reads {reads}",
             onclick: move |_| onpick.call(id.clone()),
             span { class: "map-name", {w.name.clone()} }
+            span { class: "sr", ", " }
             span { class: "xs muted", {of.clone()} }
+            span { class: "sr", ", " }
             span { class: "xs map-word",
                 span { class: "t-dot {dot}" }
                 {word.clone()}
             }
+            span { class: "sr", ", reads {reads}" }
         }
         Link {
             class: "map-add",

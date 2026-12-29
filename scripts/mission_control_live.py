@@ -235,10 +235,15 @@ def start_entries(a, stack, env, work, admin, follow, processes):
     shot("9d-started", page="boiler is started")
     alerts(stack, fx, env, "boiler-alert")
     shot("9e-running", "boiler-alert", "Programs")
-    # "Hide" folds the requests away from over the program, then its "Stop",
-    # which asks first. Its question has the focus, and Tab goes to its button.
+    # "Hide" folds the requests away from over the program; filtering to it
+    # keeps its panel above the fold however many programs are running. Then
+    # "Stop", which asks first: its question has the focus, and Tab goes to its
+    # button.
     shot("9f-room", (267, 717))
-    shot("9g-stop", (1210, 765))
+    run("xdotool", "mousemove", "350", "352", "click", "1", env=shot.env)
+    run("xdotool", "type", "boiler-alert", env=shot.env)
+    time.sleep(1)
+    shot("9g-stop", (1210, 580))
     since = time.time()
     run("xdotool", "key", "--delay", "200", "Tab", "Return", env=shot.env)
     follow.wait("no node has what the app stopped", r"boiler-alert@none:stopped", 30, since)

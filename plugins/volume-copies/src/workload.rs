@@ -56,14 +56,14 @@ pub const OBSERVED: &str = "obs.storage-replicated";
 pub const USE_COPY: &str = "ninelives:volume/use-copy@1";
 
 /// How often a machine's service says what its machine is.
-pub const REPORT_S: i64 = 120;
+pub const REPORT_S: i64 = 10;
 /// How long a machine goes unheard, by the plugin's time, before it counts
 /// as without its lease.
 pub const LAPSE_S: i64 = 3 * REPORT_S;
 
 /// The most the plugin's time moves on for one report: a little more than
 /// the time between two reports of one machine.
-pub const MOST_S: i64 = REPORT_S + 30;
+pub const MOST_S: i64 = REPORT_S + 5;
 
 /// The plugin's own time, in seconds.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -267,6 +267,11 @@ impl Workload {
         &self.controller
     }
 
+    /// Populates derived caches skipped by snapshots.
+    pub fn warm(&mut self) {
+        self.controller.warm();
+    }
+
     /// The state for a person: how much of each thing there is. The whole
     /// state of a large cluster would take more than a step's fuel to write.
     pub fn inspect(&self) -> Value {
@@ -403,6 +408,7 @@ impl Workload {
                 if record.replacing.is_empty() {
                     self.unnote(format!("rebuild/{volume}"), written);
                 }
+                self.unnote(format!("open-refused/{volume}"), written);
                 let value = self.volume_value(&record);
                 written.push(Written {
                     to: To::Desired,
@@ -458,7 +464,7 @@ impl Workload {
                 written,
             ),
             Output::Deleted { volume, machines } => {
-                for why in ["unplaced", "rebuild", "stale-start"] {
+                for why in ["unplaced", "rebuild", "stale-start", "open-refused"] {
                     self.unnote(format!("{why}/{volume}"), written);
                 }
                 // One that only waited had no record.
@@ -479,6 +485,15 @@ impl Workload {
             Output::Rebuild { volume, gone, new } => self.note(
                 format!("rebuild/{volume}"),
                 &json!({"format": 1, "gone": gone, "new": new}),
+                written,
+            ),
+            Output::OpenRefused {
+                volume,
+                machine,
+                start,
+            } => self.note(
+                format!("open-refused/{volume}"),
+                &json!({"format": 1, "machine": machine, "start": start}),
                 written,
             ),
         }

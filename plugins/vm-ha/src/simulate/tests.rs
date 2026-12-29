@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 
 use super::*;
-use crate::step::{Machine, Need};
+use crate::step::{Machine, Need, Priority};
 
 fn set(names: &[&str]) -> BTreeSet<String> {
     names.iter().map(|n| (*n).to_owned()).collect()
@@ -52,6 +52,7 @@ fn healthy_replicated_cluster_is_n_plus_one_ready_and_unmutated() {
         disks: vec!["vol-db".into()],
         grace_s: None,
         group: None,
+        priority: Priority::Normal,
     });
     let before = s.clone();
     let readiness = s.readiness();
@@ -101,6 +102,7 @@ fn shortage_local_disk_and_pinned_vms_are_classified_with_exact_reasons() {
         disks: vec!["vol-a".into()],
         grace_s: None,
         group: None,
+        priority: Priority::Normal,
     });
     // Second VM needs 2048 MiB, but node-3 only has 1024 MiB left -> Waiting with reason!
     s.step(Input::Placed {
@@ -114,6 +116,7 @@ fn shortage_local_disk_and_pinned_vms_are_classified_with_exact_reasons() {
         disks: vec!["vol-b".into()],
         grace_s: None,
         group: None,
+        priority: Priority::Normal,
     });
     // Third VM has an unfenced local disk -> Lost!
     s.step(Input::Placed {
@@ -127,6 +130,7 @@ fn shortage_local_disk_and_pinned_vms_are_classified_with_exact_reasons() {
         disks: vec!["vol-local".into()],
         grace_s: None,
         group: None,
+        priority: Priority::Normal,
     });
     // Fourth VM is pinned -> Pinned!
     s.step(Input::Placed {
@@ -140,6 +144,7 @@ fn shortage_local_disk_and_pinned_vms_are_classified_with_exact_reasons() {
         disks: vec!["vol-a".into()],
         grace_s: Some(100 * 365 * 86_400),
         group: None,
+        priority: Priority::Normal,
     });
 
     let report = s.simulate_loss("node-1");

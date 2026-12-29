@@ -244,12 +244,12 @@ fn a_large_cluster_with_a_machine_gone_stays_far_below_the_limits() {
             }
         }
     }
-    // m00 says nothing more; the rest report every two minutes, until
+    // m00 says nothing more; the rest report every ten seconds, until
     // nothing more is made again.
     let mut rebuilt = 0;
     let mut quiet = 0;
-    for round in 0..60 {
-        at += 120_000;
+    for round in 0..105 {
+        at += 10_000;
         let before = rebuilt;
         for name in &names[1..] {
             for (_, key, value) in step(&mut workload, &report(name, at)) {

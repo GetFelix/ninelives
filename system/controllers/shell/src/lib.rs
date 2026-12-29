@@ -46,6 +46,10 @@ pub trait Program: 'static {
         settings: &Self::Settings,
         input: Input,
     ) -> Result<Vec<Output>, StepError>;
+
+    /// Called once after a snapshot is deserialized, so skipped derived caches
+    /// can be populated under the restore fuel budget instead of on a later step.
+    fn restored(_state: &mut Self::State) {}
 }
 
 thread_local! {
@@ -125,7 +129,10 @@ impl<P: Program> state::Guest for Shell<P> {
         }
         let whole = CHUNKS.take().concat();
         match postcard::take_from_bytes(&whole) {
-            Ok((state, [])) => P::state().set(state),
+            Ok((mut state, [])) => {
+                P::restored(&mut state);
+                P::state().set(state);
+            }
             Ok(_) => trap("the snapshot has more than a state in it"),
             Err(e) => trap(&format!("the snapshot doesn't read: {e}")),
         }

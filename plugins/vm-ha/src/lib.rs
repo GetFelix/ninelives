@@ -12,4 +12,4 @@ pub mod step;
 pub mod workload;
 
 pub use simulate::{ClusterReadiness, LossReport, SimulatedOutcome, VmOutcome};
-pub use step::{Input, Machine, Need, Output, Report, Step};
+pub use step::{Input, Machine, Need, Output, Priority, Report, Step};

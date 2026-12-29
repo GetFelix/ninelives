@@ -216,9 +216,9 @@ fn a_machine_unheard_from_loses_its_lease_and_its_copy_is_made_again_elsewhere()
     log.machine(T0, "c");
     let mut at = T0;
     let mut rebuilt = None;
-    // a and c go on reporting every two minutes; b says nothing more.
+    // a and c go on reporting every ten seconds; b says nothing more.
     while at < T0 + 30 * 60_000 {
-        at += 120_000;
+        at += 10_000;
         let mut out = log.machine(at, "a");
         out.extend(log.machine(at, "c"));
         if let Some(r) = find(&out, To::Out, "rebuild/db") {
@@ -229,8 +229,8 @@ fn a_machine_unheard_from_loses_its_lease_and_its_copy_is_made_again_elsewhere()
     let (at, rebuild, out) = rebuilt.unwrap();
     assert_eq!(rebuild["gone"], "b");
     assert_eq!(rebuild["new"], "c");
-    // Lost at the last report and six minutes, made again 15 minutes after that.
-    assert!(at >= T0 + (6 + 15) * 60_000, "{at}");
+    // Lost at the last report plus 30 seconds, made again 15 minutes after that.
+    assert!(at >= T0 + (LAPSE_S as u64 + 15 * 60) * 1000, "{at}");
     let list = json_of(find(&out, To::Desired, &format!("{HOST}c")).unwrap());
     assert_eq!(list["volumes"], json!(["db"]));
     assert!(!log.w.controller().leases.contains("b"));
@@ -495,4 +495,62 @@ fn use_copy_names_the_volume_by_its_name() {
     // Deleted, the name is forgotten.
     log.placement(T0, "copies/v1f", None);
     assert_eq!(order(&mut log, "data")["word"], "unknown");
+}
+
+#[test]
+fn open_refused_is_noted_on_out_and_cleared_when_resolved() {
+    let mut log = made();
+    log.placement(
+        T0,
+        "start/db",
+        Some(json!({"format": 1, "number": 1, "machine": "a"})),
+    );
+    log.ask(
+        T0,
+        "a",
+        "db",
+        json!({"ask": "open", "start": 1, "copy": "copy-a"}),
+    );
+    let rec = &log.w.controller().volumes["db"];
+    let (epoch, generation) = (rec.epoch, rec.generation);
+    // a drops b, so b's copy is behind.
+    log.ask(
+        T0 + 1000,
+        "a",
+        "db",
+        json!({"ask": "drop", "copy": "copy-b", "epoch": epoch, "generation": generation}),
+    );
+    // vm-ha starts on b at start 2; b tries to open and is refused (NotCurrent).
+    log.read(
+        T0 + 2000,
+        HA,
+        "start/db",
+        json!({"format": 1, "number": 2, "machine": "b"})
+            .to_string()
+            .as_bytes(),
+        None,
+    )
+    .unwrap();
+    let out = log.ask(
+        T0 + 3000,
+        "b",
+        "db",
+        json!({"ask": "open", "start": 2, "copy": "copy-b"}),
+    );
+    let refused = json_of(find(&out, To::Out, "open-refused/db").unwrap());
+    assert_eq!(refused["machine"], "b");
+    assert_eq!(refused["start"], 2);
+    // Once a lapses and operator runs use-copy for b, the open-refused note is cleared.
+    let mut at = T0 + 3000;
+    for _ in 0..4 {
+        at += 10_000;
+        log.machine(at, "b");
+    }
+    let d = json!({"format": 1, "request": 42, "outcome": "granted", "type": USE_COPY,
+        "key": "db", "body": {"machine": "b", "confirmed_off": true}});
+    let out = log
+        .read(at + 1000, DECISIONS, "db", d.to_string().as_bytes(), None)
+        .unwrap();
+    let cleared = find(&out, To::Out, "open-refused/db").unwrap();
+    assert!(cleared.value.is_none());
 }

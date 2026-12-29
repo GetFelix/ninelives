@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use nl_vm_ha::{Input, Machine, Need, Step};
+use nl_vm_ha::{Input, Machine, Need, Priority, Step};
 
 use super::*;
 
@@ -74,6 +74,7 @@ fn renders_text_and_json_for_cluster_and_single_machine() {
         disks: vec!["vol-1".into()],
         grace_s: None,
         group: None,
+        priority: Priority::Normal,
     });
 
     let cluster = Outcome::Cluster(s.readiness());

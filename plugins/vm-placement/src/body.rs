@@ -200,6 +200,32 @@ pub struct CloudInitAsk {
     pub host_name: Option<String>,
 }
 
+/// Failover restart priority (`vm-ha.md`): higher-priority VMs claim surviving
+/// host capacity first when a machine is lost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Priority {
+    Low,
+    #[default]
+    Normal,
+    High,
+    Critical,
+}
+
+impl Priority {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Normal => "normal",
+            Self::High => "high",
+            Self::Critical => "critical",
+        }
+    }
+}
+
+/// Longest per-VM failover grace period a person may ask for: 24 hours.
+pub const MAX_GRACE_S: u32 = 86_400;
+
 /// The body of `vm/create@1` and `vm/reconfigure@1`, whole.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -234,6 +260,15 @@ pub struct VmAsk {
     /// VMs of one owner with the same `spread` run on different machines.
     #[serde(default)]
     pub spread: Option<String>,
+    /// Failover restart priority: `critical`, `high`, `normal` (default), or `low`.
+    // Never skipped: the controller's snapshot is postcard.
+    #[serde(default)]
+    pub priority: Priority,
+    /// Seconds after a machine loses its lease before `vm-ha` moves this VM.
+    /// `None` uses `vm-ha`'s default.
+    // Never skipped: the controller's snapshot is postcard.
+    #[serde(default)]
+    pub grace_s: Option<u32>,
 }
 
 /// The most CD drives a VM has.
@@ -742,6 +777,14 @@ impl VmAsk {
         {
             return Err(BodyError::Limit(
                 "spread is not 1 to 32 of a-z, 0-9 and '-'",
+            ));
+        }
+        if self.grace_s.is_some_and(|g| g > MAX_GRACE_S) {
+            return Err(BodyError::Limit("grace_s is more than 86400 seconds"));
+        }
+        if self.machine.is_some() && self.grace_s.is_some() {
+            return Err(BodyError::Limit(
+                "a VM pinned to a machine does not fail over; drop grace_s or machine",
             ));
         }
         if let Some(c) = &self.cloud_init

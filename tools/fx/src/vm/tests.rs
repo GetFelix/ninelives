@@ -491,6 +491,57 @@ fn reconfigure_pins_a_vm_or_spreads_it_one_change_at_a_time() {
 }
 
 #[test]
+fn priority_and_grace_flags_work_on_create_and_reconfigure() {
+    let Ask::VmCreate { body, .. } = ask(&[
+        "create",
+        "db",
+        "--vcpus",
+        "2",
+        "--memory",
+        "1GiB",
+        "--disk",
+        "new:10",
+        "--priority",
+        "critical",
+        "--grace",
+        "5",
+    ]) else {
+        panic!()
+    };
+    assert_eq!(body["priority"], "critical");
+    assert_eq!(body["grace_s"], 5);
+    assert_eq!(
+        ask(&["reconfigure", "db", "--priority", "high", "--grace", "20"]),
+        Ask::Vm {
+            vm: "db".to_owned(),
+            change: Change::Ha {
+                priority: Some("high".to_owned()),
+                grace_s: Some(20),
+            },
+        }
+    );
+    assert!(
+        given(&[
+            "create",
+            "db",
+            "--vcpus",
+            "1",
+            "--memory",
+            "512",
+            "--disk",
+            "new:8",
+            "--machine",
+            "pve-1",
+            "--grace",
+            "10",
+        ])
+        .is_err()
+    );
+    assert!(given(&["reconfigure", "db", "--priority", "urgent"]).is_err());
+    assert!(given(&["reconfigure", "db", "--grace", "999999"]).is_err());
+}
+
+#[test]
 fn describe_reads_and_sends_nothing() {
     let Command::VmDescribe(describe) = parsed(&["describe", "db", "--json"]).unwrap() else {
         panic!()

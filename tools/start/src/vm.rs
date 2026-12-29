@@ -44,6 +44,12 @@ pub enum Change {
         machine: Option<String>,
         spread: Option<String>,
     },
+    /// Failover restart priority (`critical`, `high`, `normal`, `low`) or
+    /// failover grace period in seconds, or both. What is `None` is kept.
+    Ha {
+        priority: Option<String>,
+        grace_s: Option<u32>,
+    },
 }
 
 /// `described` as a `reconfigure` names it: every disk by its volume, from
@@ -138,6 +144,30 @@ pub fn reconfigure(
                 return Err(format!("{vm} says so already"));
             }
         }
+        Change::Ha { priority, grace_s } => {
+            if grace_s.is_some()
+                && described
+                    .body
+                    .get("machine")
+                    .and_then(Value::as_str)
+                    .is_some()
+            {
+                return Err(format!(
+                    "{vm} is pinned to a machine and does not fail over; remove machine first"
+                ));
+            }
+            let now_prio = described
+                .body
+                .get("priority")
+                .and_then(Value::as_str)
+                .unwrap_or("normal");
+            let now_grace = described.body.get("grace_s").and_then(Value::as_u64);
+            let same = priority.as_deref().is_none_or(|p| now_prio == p)
+                && grace_s.is_none_or(|g| now_grace == Some(u64::from(g)));
+            if same {
+                return Err(format!("{vm} has those HA settings already"));
+            }
+        }
     }
     let mut body = by_volume(described, &disks)?;
     let Some(fields) = body.as_object_mut() else {
@@ -156,6 +186,14 @@ pub fn reconfigure(
             if let Some(value) = value {
                 fields.insert(field.to_owned(), value.as_str().into());
             }
+        }
+    }
+    if let Change::Ha { priority, grace_s } = change {
+        if let Some(priority) = priority {
+            fields.insert("priority".to_owned(), priority.as_str().into());
+        }
+        if let Some(grace_s) = grace_s {
+            fields.insert("grace_s".to_owned(), (*grace_s).into());
         }
     }
     if nics.is_empty() {

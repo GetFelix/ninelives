@@ -3,7 +3,9 @@
 
 use std::collections::BTreeSet;
 
-use nl_vm_ha::{ClusterReadiness, Input, LossReport, Machine, Need, SimulatedOutcome, Step};
+use nl_vm_ha::{
+    ClusterReadiness, Input, LossReport, Machine, Need, Priority, SimulatedOutcome, Step,
+};
 
 /// Builds an [`nl_vm_ha::Step`] for Mission Control's sample cluster so the
 /// Capacity page can show exact per-node VM failover outcomes alongside
@@ -56,6 +58,7 @@ pub(crate) fn sample_step() -> Step {
         disks: vec!["vol-build-runner".to_owned()],
         grace_s: None,
         group: None,
+        priority: Priority::Normal,
     });
     s.step(Input::Placed {
         vm: "pg-replica".to_owned(),
@@ -68,6 +71,7 @@ pub(crate) fn sample_step() -> Step {
         disks: vec!["vol-pg-replica".to_owned()],
         grace_s: None,
         group: None,
+        priority: Priority::Normal,
     });
     s.step(Input::Placed {
         vm: "ci-cache".to_owned(),
@@ -80,6 +84,7 @@ pub(crate) fn sample_step() -> Step {
         disks: vec!["vol-ci-cache".to_owned()],
         grace_s: None,
         group: None,
+        priority: Priority::Normal,
     });
     s
 }

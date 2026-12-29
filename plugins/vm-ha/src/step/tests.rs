@@ -46,6 +46,7 @@ fn three(fenced: bool) -> Step {
         disks: vec!["d1".into()],
         grace_s: None,
         group: None,
+        priority: Priority::Normal,
     });
     s
 }
@@ -180,6 +181,7 @@ fn with_no_room_or_lease_where_the_copy_is_it_waits_then_moves() {
         disks: vec![],
         grace_s: None,
         group: None,
+        priority: Priority::Normal,
     });
     s.step(Input::Lease {
         machine: "a".into(),
@@ -201,6 +203,7 @@ fn with_no_room_or_lease_where_the_copy_is_it_waits_then_moves() {
         disks: vec![],
         grace_s: None,
         group: None,
+        priority: Priority::Normal,
     });
     let out = s.step(Input::Tick { at: 400 });
     assert_eq!(
@@ -229,6 +232,7 @@ fn vms_move_in_the_order_they_were_made_and_count_each_other() {
         disks: vec!["d2".into()],
         grace_s: None,
         group: None,
+        priority: Priority::Normal,
     });
     s.step(Input::Volume {
         id: "d3".into(),
@@ -243,6 +247,7 @@ fn vms_move_in_the_order_they_were_made_and_count_each_other() {
         disks: vec!["d3".into()],
         grace_s: None,
         group: None,
+        priority: Priority::Normal,
     });
     s.step(Input::Lease {
         machine: "a".into(),
@@ -284,6 +289,7 @@ fn a_shorter_grace_and_a_refused_open() {
         disks: vec!["d1".into()],
         grace_s: Some(5),
         group: None,
+        priority: Priority::Normal,
     });
     s.step(Input::Lease {
         machine: "a".into(),
@@ -376,6 +382,7 @@ fn a_placement_older_than_the_move_is_passed_over() {
         disks: vec!["d1".into()],
         grace_s: Some(30),
         group: None,
+        priority: Priority::Normal,
     });
     let out = s.step(Input::PortMoved {
         vm: "vm1".into(),
@@ -391,6 +398,7 @@ fn a_placement_older_than_the_move_is_passed_over() {
         disks: vec!["d1".into()],
         grace_s: None,
         group: None,
+        priority: Priority::Normal,
     });
     assert!(s.step(Input::Tick { at: 1000 }).is_empty());
 }
@@ -412,6 +420,7 @@ fn a_changed_vm_keeps_its_turn() {
             disks: vec![id.into()],
             grace_s: None,
             group: None,
+            priority: Priority::Normal,
         });
     }
     // vm1 gets a longer grace; it was still made first.
@@ -423,6 +432,7 @@ fn a_changed_vm_keeps_its_turn() {
         disks: vec!["d1".into()],
         grace_s: Some(70),
         group: None,
+        priority: Priority::Normal,
     });
     s.step(Input::Lease {
         machine: "a".into(),
@@ -448,6 +458,7 @@ fn placed(s: &mut Step, vm: &str, machine: &str, memory_mib: u64, group: Option<
         disks: Vec::new(),
         grace_s: None,
         group: group.map(str::to_owned),
+        priority: Priority::Normal,
     });
 }
 

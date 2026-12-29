@@ -87,6 +87,13 @@ pub enum Output {
     /// place, or it was the new one and the old one's machine came back.
     /// Its service deletes the file.
     Dropped { volume: String, machine: String },
+    /// Opening `volume` for `start` on `machine` was refused because its copy
+    /// is behind (`Refusal::NotCurrent`): the old holder dropped it first.
+    OpenRefused {
+        volume: String,
+        machine: String,
+        start: u64,
+    },
 }
 
 /// How long a machine stays away before its copies are made again
@@ -147,11 +154,21 @@ impl Controller {
         let mut promised: BTreeMap<String, u64> = BTreeMap::new();
         for record in self.volumes.values() {
             for machine in &record.placed {
-                let total = promised.entry(machine.clone()).or_insert(0);
-                *total = total.saturating_add(record.length);
+                if let Some(total) = promised.get_mut(machine) {
+                    *total = total.saturating_add(record.length);
+                } else {
+                    promised.insert(machine.clone(), record.length);
+                }
             }
         }
         promised
+    }
+
+    /// Populates the cached [`Controller::promised`] map (e.g. after a
+    /// snapshot restore) so the first placement or rebuild step after restore
+    /// does not pay for a full volume scan.
+    pub fn warm(&mut self) {
+        self.counted();
     }
 
     /// [`Controller::promised`], as kept.
@@ -518,11 +535,22 @@ impl Controller {
                 }
                 out
             }
-            Err(refusal) => vec![Output::Answer {
-                volume,
-                from,
-                outcome: Err(refusal),
-            }],
+            Err(refusal) => {
+                let not_current = refusal == Refusal::NotCurrent;
+                let mut out = vec![Output::Answer {
+                    volume: volume.clone(),
+                    from: from.clone(),
+                    outcome: Err(refusal),
+                }];
+                if not_current && let Ask::Open { start, .. } = ask {
+                    out.push(Output::OpenRefused {
+                        volume,
+                        machine: from,
+                        start: *start,
+                    });
+                }
+                out
+            }
         }
     }
 

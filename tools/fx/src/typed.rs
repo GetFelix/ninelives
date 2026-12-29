@@ -284,7 +284,7 @@ impl Ask {
                 Change::DetachVolume(_) => "volume detach",
                 Change::AttachNetwork { .. } => "network attach",
                 Change::DetachNetwork(_) => "network detach",
-                Change::Size { .. } | Change::Place { .. } => "vm reconfigure",
+                Change::Size { .. } | Change::Place { .. } | Change::Ha { .. } => "vm reconfigure",
             },
             Ask::VmCreate { .. } => "vm create",
             Ask::VmWhole { .. } => "vm reconfigure",

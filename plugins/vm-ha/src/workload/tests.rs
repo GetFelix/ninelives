@@ -300,6 +300,92 @@ fn a_move_beside_its_group_says_so() {
     assert_eq!(json_of(find(&out, "report/web").unwrap())["apart"], false);
 }
 
+#[test]
+fn fast_failover_priority_order_and_open_refused_reach_the_step() {
+    let mut log = Log::new();
+    for m in ["a", "b"] {
+        let resource = format!("{HOST}{m}");
+        let e = json!({"format": 1, "value": {"resource": resource, "observed": {
+            "status": {"incarnation": INC, "vcpus": 2, "memory_mib": 2048},
+            "epoch": 1, "host": m}}});
+        log.read(
+            T0,
+            OBSERVED,
+            &resource,
+            e.to_string().as_bytes(),
+            Some(&driver(m)),
+        )
+        .unwrap();
+    }
+    for v in ["v-low", "v-crit"] {
+        log.put(
+            T0,
+            COPIES,
+            &format!("volume/{v}"),
+            json!({"format": 1, "hosts": ["a", "b"], "record": {}}),
+        );
+    }
+    // low was created first, critical second; b only has room for one.
+    log.put(
+        T0,
+        PLACEMENT,
+        "ha/low",
+        json!({"format": 1, "machine": "a", "start": 1, "vcpus": 2, "memory_mib": 2048,
+            "disks": ["v-low"], "priority": "low"}),
+    );
+    log.put(
+        T0,
+        PLACEMENT,
+        "ha/crit",
+        json!({"format": 1, "machine": "a", "start": 1, "vcpus": 2, "memory_mib": 2048,
+            "disks": ["v-crit"], "priority": "critical"}),
+    );
+    // b reports every 10s for 50s (30s lapse + 15s grace = 45s): critical moves, low waits.
+    let mut out = Vec::new();
+    for secs in (10..=50).step_by(10) {
+        let resource = format!("{HOST}b");
+        let e = json!({"format": 1, "value": {"resource": resource, "observed": {
+            "status": {"incarnation": INC, "vcpus": 2, "memory_mib": 2048},
+            "epoch": 1, "host": "b"}}});
+        out.extend(
+            log.read(
+                T0 + secs * 1000,
+                OBSERVED,
+                &resource,
+                e.to_string().as_bytes(),
+                Some(&driver("b")),
+            )
+            .unwrap(),
+        );
+    }
+    assert_eq!(
+        json_of(find(&out, "report/crit").unwrap())["state"],
+        "moving"
+    );
+    assert_eq!(
+        json_of(find(&out, "report/low").unwrap())["state"],
+        "waiting"
+    );
+    // Port moves to b -> start 2 on b; then volume-copies refuses the open -> report refused.
+    let out = log.put(
+        T0 + 55_000,
+        NETWORK,
+        "port/crit",
+        json!({"format": 1, "machine": "b"}),
+    );
+    assert_eq!(json_of(find(&out, "moved/crit").unwrap())["number"], 2);
+    let out = log.put(
+        T0 + 56_000,
+        COPIES,
+        "open-refused/v-crit",
+        json!({"format": 1, "machine": "b", "start": 2}),
+    );
+    assert_eq!(
+        json_of(find(&out, "report/crit").unwrap())["state"],
+        "refused"
+    );
+}
+
 /// A VM whose disk lives on a shared storage box (`box-volume/<id>` on
 /// `PLACEMENT`) fails over to any healthy storage-box machine, emitting
 /// `moved/<vm>` without spurious `start/<disk>` records on `volume-copies`.

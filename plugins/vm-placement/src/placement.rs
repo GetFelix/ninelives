@@ -310,6 +310,10 @@ pub struct HaOut {
     /// Its spread group, `<owner>/<spread>`, which vm-ha keeps apart where
     /// it has a choice.
     pub spread: Option<String>,
+    /// Failover restart priority (`critical`, `high`, `normal`, `low`).
+    pub priority: crate::body::Priority,
+    /// Optional per-VM failover grace period in seconds (ignored when `stays`).
+    pub grace_s: Option<u32>,
 }
 
 /// The grace of a VM that names its machine: a hundred years without the
@@ -324,9 +328,14 @@ impl HaOut {
         if let Some(map) = value.as_object_mut() {
             if self.stays {
                 map.insert("grace_s".to_owned(), STAYS_S.into());
+            } else if let Some(grace_s) = self.grace_s {
+                map.insert("grace_s".to_owned(), grace_s.into());
             }
             if let Some(spread) = &self.spread {
                 map.insert("spread".to_owned(), spread.as_str().into());
+            }
+            if self.priority != crate::body::Priority::Normal {
+                map.insert("priority".to_owned(), self.priority.as_str().into());
             }
         }
         value.to_string().into_bytes()
@@ -2929,7 +2938,7 @@ impl Placement {
 
         let evaluate = |host: &str| -> Result<(bool, u64, u32), Reason> {
             let Some(m) = self.machines.get(host) else {
-                return Err(Reason::Quiet { minutes: 0 });
+                return Err(Reason::Quiet { seconds: 0 });
             };
             if let Some(closed) = m.closed(&self.clocks) {
                 return Err(closed);
@@ -3427,6 +3436,8 @@ impl Placement {
                 disks: disks.map(|v| v.id.clone()).collect(),
                 stays: vm.ask.machine.is_some(),
                 spread: (vm.ask.spread.as_ref()).map(|s| format!("{}/{s}", vm.owner)),
+                priority: vm.ask.priority,
+                grace_s: vm.ask.grace_s,
             })
         };
         let (was_ha, now_ha) = (ha(was), ha(now));

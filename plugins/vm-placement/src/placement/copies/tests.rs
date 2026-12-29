@@ -441,8 +441,8 @@ fn a_copy_that_a_machine_gives_up_leaves_nothing() {
         let why = if stage == 0 {
             // Its network is never made.
             run.p.spoke("vm-qemu", 0);
-            for minute in 1..=LIMIT_MS / 60_000 + 1 {
-                run.p.spoke("vm-qemu", minute * 60_000);
+            for tick in 1..=LIMIT_MS / 10_000 + 1 {
+                run.p.spoke("vm-qemu", tick * 10_000);
             }
             run.step(Input::Machine {
                 host: "pve-2".to_owned(),

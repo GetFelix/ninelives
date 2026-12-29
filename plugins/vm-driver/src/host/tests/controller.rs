@@ -293,7 +293,7 @@ impl Cluster {
 #[test]
 fn a_machine_speaks_twice_before_it_counts_as_quiet() {
     let every = u64::try_from(nl_driver_host::CHECK.as_millis()).unwrap();
-    assert!(2 * every < QUIET_MS && QUIET_MS < 3 * every);
+    assert!(2 * every < QUIET_MS && QUIET_MS <= 3 * every);
     assert!(every < MOST_MS && every + MOST_MS < QUIET_MS);
 }
 

@@ -512,6 +512,71 @@ fn before_the_first_open_a_copy_made_again_takes_the_old_ones_place() {
     assert!(record(&c).copy_on("b").is_none());
 }
 
+#[test]
+fn rebuild_does_not_use_an_unsynced_replacement_as_keep() {
+    let mut c = Controller::default();
+    for (name, room_gib) in [("a", 100), ("b", 100), ("c", 60), ("d", 50)] {
+        c.step(Input::Machine {
+            name: name.into(),
+            facts: Machine {
+                room_bytes: room_gib * GIB,
+                ..machine()
+            },
+        });
+        lease(&mut c, name, true, 0);
+    }
+    let out = make(&mut c, "v", 10 * GIB);
+    assert_eq!(
+        out[0],
+        Output::Placed {
+            volume: "v".into(),
+            machines: ["a".into(), "b".into()],
+        }
+    );
+    asked(&mut c, "a", Ask::Made { copy: "ca".into() }).unwrap();
+    asked(&mut c, "b", Ask::Made { copy: "cb".into() }).unwrap();
+    c.step(Input::Start {
+        volume: "v".into(),
+        start: Start {
+            number: 1,
+            machine: "a".into(),
+        },
+    });
+    asked(
+        &mut c,
+        "a",
+        Ask::Open {
+            start: 1,
+            copy: "ca".into(),
+        },
+    )
+    .unwrap();
+
+    // a stays away past AWAY: its copy is rebuilt onto c.
+    lease(&mut c, "a", false, 100);
+    let out = c.step(Input::Tick { at: 100 + AWAY });
+    assert_eq!(
+        out[0],
+        Output::Rebuild {
+            volume: "v".into(),
+            gone: "a".into(),
+            new: "c".into(),
+        }
+    );
+    asked(&mut c, "c", Ask::Made { copy: "cc".into() }).unwrap();
+    assert!(!record(&c).current.contains("cc"));
+
+    // While c is still un-synced, b also stays away past AWAY: c cannot serve
+    // as keep, so no second rebuild onto d is started.
+    lease(&mut c, "b", false, 200);
+    let out = c.step(Input::Tick { at: 200 + AWAY });
+    assert!(!out.iter().any(|o| matches!(o, Output::Rebuild { .. })));
+    let r = record(&c);
+    assert_eq!(r.placed.len(), 3);
+    assert_eq!(r.replacing.len(), 1);
+    assert!(!r.placed.contains("d"));
+}
+
 fn make(c: &mut Controller, volume: &str, length: u64) -> Vec<Output> {
     c.step(Input::Make {
         volume: volume.into(),

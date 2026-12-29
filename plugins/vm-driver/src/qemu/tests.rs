@@ -1367,7 +1367,8 @@ async fn each_start_limits_its_slot_from_the_spec() {
         [Limits {
             memory: 2688 << 20,
             cpu_quota_us: 500_000,
-            pids: 260
+            pids: 260,
+            io: None,
         }]
     );
     let dir = std::env::temp_dir().join(format!("nl-vm-driver-limits-{}", std::process::id()));
@@ -1377,6 +1378,23 @@ async fn each_start_limits_its_slot_from_the_spec() {
     assert_eq!(read("memory.max"), (2688u64 << 20).to_string());
     assert_eq!(read("cpu.max"), "500000 100000");
     assert_eq!(read("pids.max"), "260");
+    assert!(!dir.join("7/io.max").exists());
+
+    // With an IoLimit configured (T91), write() writes cgroup v2 io.max too.
+    let io = IoLimit {
+        major: 259,
+        minor: 0,
+        rbps: 128 << 20,
+        wbps: 64 << 20,
+        riops: 2000,
+        wiops: 1000,
+    };
+    limits[0].with_io(Some(io)).write(&dir, 7).unwrap();
+    assert_eq!(
+        read("io.max"),
+        "259:0 rbps=134217728 wbps=67108864 riops=2000 wiops=1000"
+    );
+
     // A slot with no group: the error names the file.
     let e = limits[0].write(&dir, 8).unwrap_err();
     assert!(e.to_string().contains("8/memory.max"), "{e}");

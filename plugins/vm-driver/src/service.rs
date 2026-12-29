@@ -18,7 +18,7 @@ use std::path::PathBuf;
 
 use crate::machine::Keep;
 
-pub const USAGE: &str = "usage: nl-vm-driver --state DIR --slots N --children DIR [--run DIR] [--storage SOCKET] [--taps SOCKET] [--vars-template PATH] [--console-proxy UID] [--app-peer UID] [--keep-vcpus N] [--keep-memory-mib N] [--label L]... [--namespace NS] [--metrics ADDR]
+pub const USAGE: &str = "usage: nl-vm-driver --state DIR --slots N --children DIR [--run DIR] [--storage SOCKET] [--taps SOCKET] [--vars-template PATH] [--console-proxy UID] [--app-peer UID] [--keep-vcpus N] [--keep-memory-mib N] [--io-device MAJOR:MINOR] [--io-max-bps N] [--io-max-iops N] [--label L]... [--namespace NS] [--metrics ADDR]
 The pool socket is stdin. From the environment: FELIXD_NODE_ID, NINELIVES_INCARNATION, and FELIX_BROKERS, FELIX_SERVER_NAME, FELIX_AUTH_TENANT, FELIX_AUTH_TOKEN_FILE and FELIX_CA_FILE (FELIX_CLIENT_CERT_FILE and FELIX_CLIENT_KEY_FILE together, if given).";
 
 /// The run directory: one directory per VM, and the console and app sockets.
@@ -40,6 +40,8 @@ pub struct Args {
     pub console_proxy: Option<u32>,
     pub app_peer: Option<u32>,
     pub keep: Keep,
+    /// Optional per-VM cgroup `io.max` ceiling on a backing block device (T91).
+    pub io_limit: Option<crate::qemu::IoLimit>,
     pub labels: BTreeSet<String>,
     pub namespace: String,
     /// The metrics port's address on loopback (figures.md); none without it.
@@ -53,7 +55,7 @@ impl Args {
         let mut it = argv.iter();
         while let Some(flag) = it.next() {
             let value = it.next().ok_or(format!("{flag} needs a value"))?;
-            const ONCE: [&str; 14] = [
+            const ONCE: [&str; 17] = [
                 "--state",
                 "--run",
                 "--slots",
@@ -65,6 +67,9 @@ impl Args {
                 "--app-peer",
                 "--keep-vcpus",
                 "--keep-memory-mib",
+                "--io-device",
+                "--io-max-bps",
+                "--io-max-iops",
                 "--namespace",
                 "--label",
                 "--metrics",
@@ -122,6 +127,46 @@ impl Args {
         if namespace.is_empty() || namespace.len() > 128 || !namespace.bytes().all(ok) {
             return Err(format!("--namespace {namespace}: not a namespace"));
         }
+        let io_bps = get("--io-max-bps")
+            .map(|v| {
+                v.parse::<u64>()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or(format!("--io-max-bps {v}: a positive byte/s limit"))
+            })
+            .transpose()?;
+        let io_iops = get("--io-max-iops")
+            .map(|v| {
+                v.parse::<u64>()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or(format!("--io-max-iops {v}: a positive IOPS limit"))
+            })
+            .transpose()?;
+        let io_limit = match get("--io-device") {
+            Some(dev) => {
+                let (major, minor) = dev
+                    .split_once(':')
+                    .and_then(|(a, b)| Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?)))
+                    .ok_or(format!("--io-device {dev}: MAJOR:MINOR"))?;
+                let bps = io_bps.unwrap_or(crate::qemu::DEFAULT_IO_MAX_BPS);
+                let iops = io_iops.unwrap_or(crate::qemu::DEFAULT_IO_MAX_IOPS);
+                Some(crate::qemu::IoLimit {
+                    major,
+                    minor,
+                    rbps: bps,
+                    wbps: bps,
+                    riops: iops,
+                    wiops: iops,
+                })
+            }
+            None if io_bps.is_some() || io_iops.is_some() => {
+                return Err(
+                    "--io-max-bps and --io-max-iops need --io-device MAJOR:MINOR".to_owned(),
+                );
+            }
+            None => None,
+        };
         // Only nl-figures reads it, and from this machine (S18).
         let metrics = get("--metrics")
             .map(|v| {
@@ -150,6 +195,7 @@ impl Args {
                 vcpus: u32::try_from(number("--keep-vcpus", 0, 1024)?).unwrap_or(0),
                 memory_mib: number("--keep-memory-mib", 0, 1 << 30)?,
             },
+            io_limit,
             labels,
             namespace,
             metrics,

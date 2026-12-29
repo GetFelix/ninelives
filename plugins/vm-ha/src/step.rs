@@ -311,11 +311,18 @@ impl Step {
             .vms
             .iter()
             .filter(|(_, v)| {
-                matches!(v.state, None | Some(Report::Waiting | Report::Moved { .. }))
-                    && self
-                        .lost
-                        .get(&v.machine)
+                let lost_past_grace = |machine: &str| {
+                    self.lost
+                        .get(machine)
                         .is_some_and(|since| since.saturating_add(v.grace_s) <= at)
+                };
+                match &v.state {
+                    None | Some(Report::Waiting | Report::Moved { .. }) => {
+                        lost_past_grace(&v.machine)
+                    }
+                    Some(Report::Moving { to, .. }) => lost_past_grace(to),
+                    Some(Report::Lost { .. } | Report::Refused) => false,
+                }
             })
             .map(|(name, v)| (v.order, name.clone()))
             .collect();

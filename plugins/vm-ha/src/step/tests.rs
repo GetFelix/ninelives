@@ -539,3 +539,128 @@ fn a_group_that_moves_at_once_is_kept_apart() {
         .collect();
     assert_eq!(to, set(&["b", "c"]));
 }
+
+#[test]
+fn a_moving_vm_moves_elsewhere_if_its_destination_is_lost() {
+    // Two-copy volume (a, b): losing b before PortMoved puts vm1 in Waiting
+    // after b's grace and releases the room reserved on b.
+    let mut s = three(true);
+    s.step(Input::Lease {
+        machine: "a".into(),
+        held: false,
+        at: 100,
+    });
+    let out = s.step(Input::Tick { at: 100 + GRACE_S });
+    assert_eq!(
+        reports(&out),
+        vec![(
+            "vm1".into(),
+            Report::Moving {
+                to: "b".into(),
+                beside: false,
+            }
+        )]
+    );
+    assert_eq!(s.used().get("b").copied(), Some(NEED));
+    s.step(Input::Lease {
+        machine: "b".into(),
+        held: false,
+        at: 200,
+    });
+    assert!(
+        s.step(Input::Tick {
+            at: 200 + GRACE_S - 1
+        })
+        .is_empty()
+    );
+    let out = s.step(Input::Tick { at: 200 + GRACE_S });
+    assert_eq!(reports(&out), vec![("vm1".into(), Report::Waiting)]);
+    assert_eq!(s.used().get("b").copied(), None);
+
+    // Three-copy volume (a, b, c): losing the first destination before
+    // PortMoved retries onto c, ignores a late PortMoved for b, and starts
+    // on c once c's PortMoved arrives.
+    let mut s = three(true);
+    s.step(Input::Volume {
+        id: "d1".into(),
+        hosts: set(&["a", "b", "c"]),
+        fenced: true,
+    });
+    s.step(Input::Lease {
+        machine: "a".into(),
+        held: false,
+        at: 100,
+    });
+    let out = s.step(Input::Tick { at: 100 + GRACE_S });
+    assert_eq!(
+        out[0],
+        Output::MovePort {
+            vm: "vm1".into(),
+            from: "a".into(),
+            to: "b".into(),
+        }
+    );
+    s.step(Input::Lease {
+        machine: "b".into(),
+        held: false,
+        at: 200,
+    });
+    assert!(
+        s.step(Input::Tick {
+            at: 200 + GRACE_S - 1
+        })
+        .is_empty()
+    );
+    let out = s.step(Input::Tick { at: 200 + GRACE_S });
+    assert_eq!(
+        out[0],
+        Output::MovePort {
+            vm: "vm1".into(),
+            from: "a".into(),
+            to: "c".into(),
+        }
+    );
+    assert_eq!(
+        reports(&out),
+        vec![(
+            "vm1".into(),
+            Report::Moving {
+                to: "c".into(),
+                beside: false,
+            }
+        )]
+    );
+    assert_eq!(s.used().get("b").copied(), None);
+    assert_eq!(s.used().get("c").copied(), Some(NEED));
+    // Stale PortMoved from the lost destination is ignored.
+    assert!(
+        s.step(Input::PortMoved {
+            vm: "vm1".into(),
+            machine: "b".into(),
+        })
+        .is_empty()
+    );
+    let out = s.step(Input::PortMoved {
+        vm: "vm1".into(),
+        machine: "c".into(),
+    });
+    assert_eq!(
+        out[0],
+        Output::Start {
+            vm: "vm1".into(),
+            start: 4,
+            machine: "c".into(),
+        }
+    );
+    assert_eq!(
+        reports(&out),
+        vec![(
+            "vm1".into(),
+            Report::Moved {
+                to: "c".into(),
+                start: 4,
+                beside: false,
+            }
+        )]
+    );
+}

@@ -215,8 +215,8 @@ fn answer(answer: Result<Started, NotStarted>) -> Sent {
     }
 }
 
-/// Asks for program `id` to stop, over a connection of its own.
-pub(crate) async fn halt(on: connect::Form, id: String) -> Halted {
+/// Asks for program `id` to stop or be removed, over a connection of its own.
+pub(crate) async fn halt(on: connect::Form, id: String, action: crate::start::Action) -> Halted {
     let Ok(conn) = crate::live::conn(&on) else {
         return Halted::Kept("The connection's settings are not complete.".to_string());
     };
@@ -224,7 +224,15 @@ pub(crate) async fn halt(on: connect::Form, id: String) -> Halted {
         Ok(both) => both,
         Err(why) => return Halted::Kept(sentence(&format!("{why:#}"))),
     };
-    halted(ninelives_start::stop::stop(&reader, &intake, &id, WAIT).await)
+    let done = match action {
+        crate::start::Action::Stop => {
+            ninelives_start::stop::stop(&reader, &intake, &id, WAIT).await
+        }
+        crate::start::Action::Remove => {
+            ninelives_start::stop::remove(&reader, &intake, &id, WAIT).await
+        }
+    };
+    halted(done)
 }
 
 /// Asks for `change`, over a connection of its own.

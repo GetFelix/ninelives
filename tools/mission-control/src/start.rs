@@ -167,43 +167,72 @@ pub(crate) enum Halted {
     Unsettled(String),
 }
 
+/// Whether the person asked to stop or remove a program.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Action {
+    Stop,
+    Remove,
+}
+
 impl Halted {
-    /// What to tell of program `id`: whether all is well, a title and the
-    /// rest. `None` while it waits.
+    /// What to tell of program `id` for a stop: whether all is well, a title
+    /// and the rest. `None` while it waits.
+    #[cfg(test)]
     pub(crate) fn said(&self, id: &str) -> Option<(bool, String, String)> {
+        self.said_for(id, Action::Stop)
+    }
+
+    /// As [`Self::said`], phrased for `action`.
+    pub(crate) fn said_for(&self, id: &str, action: Action) -> Option<(bool, String, String)> {
+        let (verb, past) = match action {
+            Action::Stop => ("stop", "stopped"),
+            Action::Remove => ("remove", "removed"),
+        };
         Some(match self {
             Halted::Asking => return None,
-            Halted::Accepted { .. } => (
-                true,
-                format!("{id} is stopping."),
-                "Admission accepted it, and the machine that has it lets go of it in a moment."
-                    .to_string(),
-            ),
+            Halted::Accepted { .. } => match action {
+                Action::Stop => (
+                    true,
+                    format!("{id} is stopping."),
+                    "Admission accepted it, and the machine that has it lets go of it in a moment."
+                        .to_string(),
+                ),
+                Action::Remove => (
+                    true,
+                    format!("{id} is being removed."),
+                    "Admission accepted it, and it will leave Programs in a moment. Its past streams and history stay in the log."
+                        .to_string(),
+                ),
+            },
             Halted::Already => (
                 true,
-                format!("{id} is stopped already."),
+                format!("{id} is {past} already."),
                 "Nothing was asked.".to_string(),
             ),
             Halted::Refused { reason, detail, .. } => {
                 let reason = match reason.as_str() {
-                    "not_owner" => "only its owner or an operator may stop it",
-                    other => other,
+                    "not_owner" => format!("only its owner or an operator may {verb} it"),
+                    other => other.to_string(),
                 };
                 (
                     false,
-                    format!("Admission refused to stop {id}: {reason}."),
-                    format!("{detail} It was not stopped."),
+                    format!("Admission refused to {verb} {id}: {reason}."),
+                    format!("{detail} It was not {past}."),
                 )
             }
-            Halted::Kept(why) => (false, format!("{id} was not asked to stop."), why.clone()),
+            Halted::Kept(why) => (
+                false,
+                format!("{id} was not asked to {verb}."),
+                why.clone(),
+            ),
             Halted::Maybe(why) => (
                 false,
-                format!("{id} may have been asked to stop."),
+                format!("{id} may have been asked to {verb}."),
                 format!("{why} Look for it under Activity before you try again."),
             ),
             Halted::Unsettled(why) => (
                 false,
-                format!("{id} was asked to stop."),
+                format!("{id} was asked to {verb}."),
                 format!("{why} Look for it under Activity before you try again."),
             ),
         })
@@ -218,12 +247,13 @@ impl Halted {
     }
 }
 
-/// The last stop this window asked for, and what became of it.
+/// The last stop or remove this window asked for, and what became of it.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct LastStop {
     pub(crate) place: Place,
     /// The program's id.
     pub(crate) id: String,
+    pub(crate) action: Action,
     pub(crate) halted: Halted,
 }
 
@@ -234,13 +264,13 @@ impl LastStop {
     }
 }
 
-/// Sends one stop at a time, and never one by itself. The app holds it, as it
-/// does the [`Starter`].
+/// Sends one stop or remove at a time, and never one by itself. The app holds
+/// it, as it does the [`Starter`].
 #[derive(Clone, Copy)]
 pub(crate) struct Stopper {
     pub(crate) last: Signal<Option<LastStop>>,
-    /// Takes the program's id.
-    pub(crate) send: Callback<String>,
+    /// Takes the program's id and the action.
+    pub(crate) send: Callback<(String, Action)>,
 }
 
 impl Stopper {
@@ -257,7 +287,7 @@ fn halting(last: Option<&LastStop>) -> bool {
 /// alone.
 pub(crate) fn use_stopper(on: Signal<Option<connect::Form>>) -> Stopper {
     let mut last = use_signal(|| None::<LastStop>);
-    let send = use_callback(move |id: String| {
+    let send = use_callback(move |(id, action): (String, Action)| {
         let asking = halting(last.peek().as_ref());
         let Some(on) = on.peek().clone().filter(|_| !asking) else {
             return;
@@ -265,11 +295,12 @@ pub(crate) fn use_stopper(on: Signal<Option<connect::Form>>) -> Stopper {
         let asked = LastStop {
             place: on.place(),
             id: id.clone(),
+            action,
             halted: Halted::Asking,
         };
         last.set(Some(asked.clone()));
         spawn(async move {
-            let halted = halt(on, id).await;
+            let halted = halt(on, id, action).await;
             last.set(Some(LastStop { halted, ..asked }));
         });
     });
@@ -310,7 +341,7 @@ async fn send(_: connect::Form, _: Ask) -> Sent {
 }
 
 #[cfg(not(all(feature = "desktop", unix)))]
-async fn halt(_: connect::Form, _: String) -> Halted {
+async fn halt(_: connect::Form, _: String, _: Action) -> Halted {
     Halted::Kept("This build sends nothing.".to_string())
 }
 
@@ -431,6 +462,7 @@ mod tests {
         LastStop {
             place: Place::Sample,
             id: "kiln-alert".to_string(),
+            action: Action::Stop,
             halted,
         }
     }
@@ -477,14 +509,24 @@ mod tests {
             decision: decision.clone(),
         };
         assert_eq!(accepted.decision(), Some(decision.as_str()));
-        let (fine, title, rest) = said(accepted);
+        let (fine, title, rest) = said(accepted.clone());
         assert!(fine);
         assert_eq!(title, "kiln-alert is stopping.");
         assert!(rest.contains("in a moment"));
 
+        let (fine, title, rest) = accepted.said_for("kiln-alert", Action::Remove).unwrap();
+        assert!(fine);
+        assert_eq!(title, "kiln-alert is being removed.");
+        assert!(rest.contains("leave Programs"));
+
         let (fine, title, _) = said(Halted::Already);
         assert!(fine);
         assert_eq!(title, "kiln-alert is stopped already.");
+        let (fine, title, _) = Halted::Already
+            .said_for("kiln-alert", Action::Remove)
+            .unwrap();
+        assert!(fine);
+        assert_eq!(title, "kiln-alert is removed already.");
 
         assert_eq!(refused("quota").decision(), Some(decision.as_str()));
         let (fine, title, rest) = said(refused("quota"));
@@ -493,6 +535,13 @@ mod tests {
         assert_eq!(rest, "No. It was not stopped.");
         let (_, title, _) = said(refused("not_owner"));
         assert!(title.ends_with("only its owner or an operator may stop it."));
+        let (fine, title, rest) = refused("not_owner")
+            .said_for("kiln-alert", Action::Remove)
+            .unwrap();
+        assert!(!fine);
+        assert!(title.contains("refused to remove kiln-alert"));
+        assert!(title.contains("may remove it"));
+        assert_eq!(rest, "No. It was not removed.");
 
         let why = "Why.".to_string();
         let (fine, title, rest) = said(Halted::Kept(why.clone()));

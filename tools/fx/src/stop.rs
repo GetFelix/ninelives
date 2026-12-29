@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use crate::render::{escape, escaped, settled_json, settled_text};
 
 pub(crate) use ninelives_start::Stopped;
-pub(crate) use ninelives_start::stop::{Answer, stop};
+pub(crate) use ninelives_start::stop::{Answer, remove, stop};
 
 pub(crate) fn text(id: &str, answer: &Answer) -> String {
     let mut out = String::new();
@@ -23,11 +23,34 @@ pub(crate) fn text(id: &str, answer: &Answer) -> String {
     out
 }
 
+/// [`text`] for `fx rm`.
+pub(crate) fn remove_text(id: &str, answer: &Answer) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "workload {}", escape(id.as_bytes()));
+    match answer {
+        Answer::Already => out.push_str("removed already, so nothing was asked\n"),
+        Answer::Asked { request, settled } => {
+            let _ = writeln!(out, "remove asked for at sys.intake:{request}");
+            settled_text(&mut out, settled);
+        }
+    }
+    out
+}
+
 /// [`text`] as one JSON object.
 pub(crate) fn json(id: &str, answer: &Answer) -> String {
+    json_with(id, answer, "already_stopped")
+}
+
+/// [`remove_text`] as one JSON object.
+pub(crate) fn remove_json(id: &str, answer: &Answer) -> String {
+    json_with(id, answer, "already_removed")
+}
+
+fn json_with(id: &str, answer: &Answer, already: &str) -> String {
     let mut value = json!({ "workload": id, "complete": true });
     let more = match answer {
-        Answer::Already => json!({ "outcome": "already_stopped" }),
+        Answer::Already => json!({ "outcome": already }),
         Answer::Asked { request, settled } => {
             let mut settled = settled_json(settled);
             if let Value::Object(map) = &mut settled {
@@ -63,7 +86,14 @@ mod tests {
             "workload stats\nstop asked for at sys.intake:7\n\
              accepted by wl.admission.out:3, recorded at sys.specs:5\n"
         );
+        assert_eq!(
+            remove_text("stats", &accepted),
+            "workload stats\nremove asked for at sys.intake:7\n\
+             accepted by wl.admission.out:3, recorded at sys.specs:5\n"
+        );
         let parsed = |answer| serde_json::from_str::<Value>(&json("stats", answer)).unwrap();
+        let parsed_rm =
+            |answer| serde_json::from_str::<Value>(&remove_json("stats", answer)).unwrap();
         assert_eq!(
             parsed(&accepted),
             json!({
@@ -81,5 +111,7 @@ mod tests {
         assert_eq!(parsed(&rejected)["outcome"], "rejected");
         assert!(text("stats", &Answer::Already).contains("nothing was asked"));
         assert_eq!(parsed(&Answer::Already)["outcome"], "already_stopped");
+        assert!(remove_text("stats", &Answer::Already).contains("removed already"));
+        assert_eq!(parsed_rm(&Answer::Already)["outcome"], "already_removed");
     }
 }

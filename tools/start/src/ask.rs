@@ -155,6 +155,42 @@ pub(crate) async fn ask_noting<L: Log, I: Intake>(
     Ok((offset, settled))
 }
 
+/// As [`ask`], without decoding the decision or spec record through
+/// `felixd-core`'s typed [`WorkloadSpec`] (used for states newer than the
+/// linked `felixd-core`, such as `removed`).
+pub(crate) async fn ask_json<L: Log, I: Intake>(
+    log: &L,
+    intake: &I,
+    request: Vec<u8>,
+    wait: Duration,
+    as_asked: impl Fn(&str, &Value, bool) -> Result<()>,
+) -> Result<(u64, Settled), Stopped> {
+    let decisions = decisions_stream();
+    let specs = StreamRef::named(names::SPECS);
+    let from = Tails {
+        decisions: tail(log, &decisions).await.map_err(Stopped::Unasked)?,
+        specs: tail(log, &specs).await.map_err(Stopped::Unasked)?,
+    };
+    let offset = publish_at_tail(
+        names::INTAKE,
+        &decisions.name,
+        request,
+        async |payload, expected| intake.publish_request(payload, expected).await,
+    )
+    .await
+    .map_err(|unpublished| match unpublished {
+        Unpublished::Not(why) => Stopped::Unasked(why),
+        Unpublished::Maybe { asked_at, why } => Stopped::MayHaveAsked { asked_at, why },
+    })?;
+    let settled = settle_json(log, offset, from, wait, as_asked)
+        .await
+        .map_err(|why| Stopped::Unsettled {
+            request: offset,
+            why,
+        })?;
+    Ok((offset, settled))
+}
+
 /// Where the two streams ended before the request was published.
 struct Tails {
     decisions: u64,
@@ -339,6 +375,90 @@ async fn settle<L: Log>(
         json: &json,
         recorded: true,
     })?;
+    Ok(Settled::Accepted {
+        decision: decision_at,
+        record: record_at,
+    })
+}
+
+/// JSON counterpart of [`settle`] for decisions whose spec state is newer than
+/// the linked `felixd-core` (such as `removed`).
+async fn settle_json<L: Log>(
+    log: &L,
+    request: u64,
+    from: Tails,
+    wait: Duration,
+    as_asked: impl Fn(&str, &Value, bool) -> Result<()>,
+) -> Result<Settled> {
+    let deadline = Instant::now()
+        .checked_add(wait)
+        .context("the clock is at its end")?;
+    let decisions = decisions_stream();
+    let (decision, decision_at) = wait_for(log, &decisions, from.decisions, deadline, |payload| {
+        let Ok(output::Record::Output(_, addressed)) = output::decode(payload) else {
+            return None;
+        };
+        let value: Value = serde_json::from_slice(addressed.payload).ok()?;
+        (value.get("request").and_then(Value::as_u64) == Some(request)).then_some(value)
+    })
+    .await?
+    .with_context(|| {
+        format!(
+            "admission has not decided the request at sys.intake:{request} within {} seconds; \
+             is it running?",
+            wait.as_secs()
+        )
+    })?;
+    let at = format!("{}:{decision_at}", decisions.name);
+    match decision.get("outcome").and_then(Value::as_str) {
+        Some("rejected") => {
+            let reason = decision
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown")
+                .to_owned();
+            let detail = decision
+                .get("detail")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            return Ok(Settled::Rejected {
+                decision: decision_at,
+                reason,
+                detail,
+            });
+        }
+        Some("accepted") => {
+            let spec = decision.get("spec").unwrap_or(&Value::Null);
+            as_asked(&at, spec, false)?;
+        }
+        _ => bail!(
+            "admission's answer at {at} is not one to a request for a workload; is admission's \
+             module one of this felixd?"
+        ),
+    }
+    let specs = StreamRef::named(names::SPECS);
+    let (record, record_at) = wait_for(log, &specs, from.specs, deadline, |payload| {
+        let value: Value = serde_json::from_slice(payload).ok()?;
+        (value.get("admitted").and_then(Value::as_u64) == Some(decision_at)).then_some(value)
+    })
+    .await?
+    .with_context(|| {
+        format!(
+            "admission accepted the request at {at}, and no spec record names it within {} seconds",
+            wait.as_secs()
+        )
+    })?;
+    if record.get("skipped").and_then(Value::as_bool) == Some(true) {
+        bail!(
+            "admission accepted the request at {at}, and its projector passed over it for good at \
+             {}:{record_at}: the module in the cache did not match the request, or an operator \
+             wrote the workload's spec, so only an operator may change it",
+            names::SPECS
+        );
+    }
+    let spec = record.get("spec").unwrap_or(&Value::Null);
+    as_asked(&format!("{}:{record_at}", names::SPECS), spec, true)?;
     Ok(Settled::Accepted {
         decision: decision_at,
         record: record_at,

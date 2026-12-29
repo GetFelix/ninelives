@@ -160,9 +160,17 @@ pub(crate) enum Command {
         json: bool,
         conn: Box<Conn>,
     },
+    Rm {
+        /// The stopped workload to remove, `/proc/<id>`.
+        path: String,
+        /// How long to wait for admission's decision and its spec record.
+        wait: Duration,
+        json: bool,
+        conn: Box<Conn>,
+    },
 }
 
-/// How long `fx run`, `fx stop` and `fx library start` wait for admission, and `fx bind` and `fx unbind` for
+/// How long `fx run`, `fx stop`, `fx rm` and `fx library start` wait for admission, and `fx bind` and `fx unbind` for
 /// the name service, unless `--wait-secs` says otherwise.
 pub(crate) const WAIT_SECS: u64 = 60;
 
@@ -186,6 +194,7 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx run <module> --in <path>... --as /proc/<id> [--set <name>=<value>]...
              [--copies <n>] [--wait-secs <n>] [--json] [settings]
        fx stop /proc/<id> [--wait-secs <n>] [--json] [settings]
+       fx rm /proc/<id> [--wait-secs <n>] [--json] [settings]
        fx expect /proc/<id> [<time>|nothing] [--input <n>] [--wait-secs <n>]
              [--json] [settings]
        fx library list [--built-in] [--json] [settings]
@@ -698,6 +707,7 @@ pub(crate) fn parse(
         Some("what-if") => "what-if",
         Some("run") => "run",
         Some("stop") => "stop",
+        Some("rm" | "remove") => "rm",
         Some("issuer") => return parse_issuer(args.as_slice(), env),
         Some("cluster") => {
             if args.as_slice().iter().any(|a| a == "-h" || a == "--help") {
@@ -828,7 +838,9 @@ pub(crate) fn parse(
                     .filter(|n| (1..=crate::cat::MAX_LAST).contains(n))
                     .ok_or("--last is 1 to 1000")?,
             );
-        } else if matches!(command, "run" | "stop" | "bind" | "unbind") && arg == "--wait-secs" {
+        } else if matches!(command, "run" | "stop" | "rm" | "bind" | "unbind")
+            && arg == "--wait-secs"
+        {
             let value = args.next().ok_or("--wait-secs needs a value")?;
             if wait_secs.is_some() {
                 return Err("--wait-secs given twice".to_owned());
@@ -913,6 +925,8 @@ pub(crate) fn parse(
         }
         ("stop", [path]) => Shape::Stop(path.clone()),
         ("stop", _) => return Err("give one workload, such as fx stop /proc/stats".to_owned()),
+        ("rm", [path]) => Shape::Rm(path.clone()),
+        ("rm", _) => return Err("give one workload, such as fx rm /proc/stats".to_owned()),
         ("what-if", _) => {
             return Err(
                 "give fx what-if <module> /proc/<id>, such as fx what-if policy.wasm \
@@ -977,6 +991,12 @@ pub(crate) fn parse(
             conn,
         },
         Shape::Stop(path) => Command::Stop {
+            path,
+            wait: Duration::from_secs(wait_secs.unwrap_or(WAIT_SECS)),
+            json,
+            conn,
+        },
+        Shape::Rm(path) => Command::Rm {
             path,
             wait: Duration::from_secs(wait_secs.unwrap_or(WAIT_SECS)),
             json,
@@ -1369,6 +1389,7 @@ enum Shape {
     WhatIf(Option<String>, String),
     Run(String, String),
     Stop(String),
+    Rm(String),
 }
 
 #[cfg(test)]
@@ -2235,6 +2256,26 @@ mod tests {
         ] {
             let why = stop(bad).unwrap_err();
             assert!(why.contains(said), "{bad:?}: {why}");
+        }
+        for cmd in ["rm", "remove"] {
+            let rm = |more: &[&str]| parse(&args(&[&[cmd], more, &conn].concat()), &none);
+            let given = rm(&["/proc/stats", "--wait-secs", "5", "--json"]).unwrap();
+            let Command::Rm {
+                path, wait, json, ..
+            } = given
+            else {
+                panic!()
+            };
+            assert_eq!(
+                (path.as_str(), wait.as_secs(), json),
+                ("/proc/stats", 5, true)
+            );
+            assert!(matches!(
+                rm(&["/proc/stats"]).unwrap(),
+                Command::Rm { wait, json: false, .. } if wait.as_secs() == WAIT_SECS
+            ));
+            let why = rm(&[]).unwrap_err();
+            assert!(why.contains("give one workload"), "{why}");
         }
     }
 

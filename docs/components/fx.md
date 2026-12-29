@@ -845,6 +845,23 @@ run` prints it. `--json`: one object with `outcome` as `accepted`, `rejected` or
 `already_stopped`. Exit status: as `fx run`'s, except that admission not running
 is 2, with nothing written.
 
+### `fx rm`
+
+`fx rm /proc/<id> [--wait-secs n]` (alias `fx remove`) asks admission to remove
+a stopped workload `<id>` from the cluster's `workloads` cache.
+
+1. Refuses system workloads and workloads whose state is still `running` before
+   writing anything. If `<id>` is already absent from `workloads`, nothing is
+   asked and the exit status is 0 (`already_removed`).
+2. Repeats the last accepted decision with the state `removed` and waits for
+   admission's decision and the `sys.specs` tombstone record.
+3. The projector removes `<id>` from `workloads` so it no longer appears in
+   `fx ls /proc`, `felixd ps`, or Mission Control Programs, while its past
+   streams and spec history remain in the log.
+
+**Output.** Text, or `--json` with `outcome` as `accepted`, `rejected` or
+`already_removed`. Exit status matches `fx stop`.
+
 ### `fx expect`
 
 `fx expect /proc/<id> 30s [--input n]` says that data should reach an input of

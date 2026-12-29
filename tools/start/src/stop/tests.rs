@@ -141,3 +141,147 @@ fn a_lost_answer_is_not_asked_for_twice() {
     );
     assert_eq!(cluster.intake.borrow().len(), before + 1);
 }
+
+#[test]
+fn remove_refuses_running_and_system_and_is_idempotent_when_absent() {
+    let cluster = running(&stats(), ME, Admission::Decides);
+    let Err(Stopped::Unasked(why)) = run(remove(&cluster, &cluster, "stats", WAIT)) else {
+        panic!("running workload was asked to be removed");
+    };
+    assert!(format!("{why:#}").contains("still running"), "{why:#}");
+    assert!(cluster.nothing_written());
+
+    let Err(Stopped::Unasked(why)) = run(remove(&cluster, &cluster, names::ADMISSION, WAIT)) else {
+        panic!("system workload was asked to be removed");
+    };
+    assert!(format!("{why:#}").contains("cannot be removed"), "{why:#}");
+    assert!(cluster.nothing_written());
+
+    let answer = run(remove(&cluster, &cluster, "nobody", WAIT)).unwrap();
+    assert_eq!(answer, Answer::Already);
+    assert!(cluster.nothing_written());
+}
+
+#[test]
+fn remove_builds_removed_request_for_stopped_workload_and_settles_json() {
+    use crate::start::tests::decided_record;
+    use crate::writes::{Intake, Published, WriteError};
+    use ninelives_reader::walk::{Page, ReadError};
+
+    let cluster = running(&stats(), ME, Admission::Decides);
+    // Stop it first and project the stopped spec into `workloads`.
+    run(stop(&cluster, &cluster, "stats", WAIT)).unwrap();
+    point(&cluster, |_| {});
+
+    let shown = run(remove_request(&cluster, "stats")).unwrap().unwrap();
+    assert_eq!(shown["spec"]["state"], "removed");
+    assert_eq!(shown["spec"].get("owner"), None);
+
+    // Older admission (without WorkloadState::Removed) rejects as unreadable;
+    // remove() reports Settled::Rejected cleanly rather than failing to decode.
+    let answer = run(remove(&cluster, &cluster, "stats", WAIT)).unwrap();
+    assert!(
+        matches!(
+            answer,
+            Answer::Asked {
+                settled: Settled::Rejected { .. },
+                ..
+            }
+        ),
+        "{answer:?}"
+    );
+
+    // A cluster whose admission supports `state = "removed"` writes an accepted
+    // JSON decision and a `sys.specs` tombstone, then removes it from `workloads`.
+    struct ModernRemove<'a>(&'a Cluster);
+    impl Log for ModernRemove<'_> {
+        async fn page(&self, stream: &StreamRef, from: u64, to: u64) -> Result<Page, ReadError> {
+            self.0.page(stream, from, to).await
+        }
+        async fn cache_get(&self, cache: &str, key: &str) -> Result<Option<Vec<u8>>, ReadError> {
+            self.0.cache_get(cache, key).await
+        }
+        async fn tail(&self, stream: &StreamRef) -> Result<u64, ReadError> {
+            self.0.tail(stream).await
+        }
+        async fn offset_for_time(
+            &self,
+            stream: &StreamRef,
+            at: u64,
+        ) -> Result<Option<u64>, ReadError> {
+            self.0.offset_for_time(stream, at).await
+        }
+    }
+    impl Intake for ModernRemove<'_> {
+        async fn put_module(&self, key: &str, value: Vec<u8>) -> Result<(), WriteError> {
+            self.0.put_module(key, value).await
+        }
+        async fn publish_request(
+            &self,
+            payload: Vec<u8>,
+            expected: u64,
+        ) -> Result<Published, WriteError> {
+            let mut log = self.0.log.borrow_mut();
+            let req_offset = log.streams.get(names::INTAKE).map_or(0, |s| s.len() as u64);
+            if expected != req_offset {
+                return Ok(Published::Refused(req_offset));
+            }
+            let req: Value = serde_json::from_slice(&payload).unwrap();
+            log.put(names::INTAKE, req_offset, payload);
+            let decisions_name = names::output_stream(names::ADMISSION);
+            let dec_offset = log
+                .streams
+                .get(&decisions_name)
+                .map_or(0, |s| s.len() as u64);
+            let mut spec = req["spec"].clone();
+            spec["owner"] = json!(ME);
+            let decision = json!({
+                "format": 1,
+                "request": req_offset,
+                "id": req["id"],
+                "requester": ME,
+                "outcome": "accepted",
+                "spec": spec,
+                "module_bytes": req["module_bytes"],
+                "replication_factor": req["replication_factor"],
+            });
+            log.put(
+                &decisions_name,
+                dec_offset,
+                decided_record(req_offset, &decision),
+            );
+            let spec_offset = log.streams.get(names::SPECS).map_or(0, |s| s.len() as u64);
+            let spec_record = json!({
+                "format": 1,
+                "id": req["id"],
+                "spec": spec,
+                "admitted": dec_offset,
+            });
+            log.put(
+                names::SPECS,
+                spec_offset,
+                spec_record.to_string().into_bytes(),
+            );
+            log.cache.remove(req["id"].as_str().unwrap());
+            Ok(Published::Written(req_offset))
+        }
+    }
+
+    let modern = ModernRemove(&cluster);
+    let answer = run(remove(&modern, &modern, "stats", WAIT)).unwrap();
+    assert!(
+        matches!(
+            answer,
+            Answer::Asked {
+                settled: Settled::Accepted { .. },
+                ..
+            }
+        ),
+        "{answer:?}"
+    );
+    // Once removed from `workloads`, asking again is a no-op.
+    assert_eq!(
+        run(remove(&modern, &modern, "stats", WAIT)).unwrap(),
+        Answer::Already
+    );
+}

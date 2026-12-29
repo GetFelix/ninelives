@@ -183,7 +183,10 @@ mod tests {
             rest[..rest.find(end).unwrap_or(rest.len())].to_owned()
         };
         assert!(part("Command::Run{", "Command::").contains("ninelives_start::connect("));
-        assert!(part("Command::Stop{", "Command::").contains("ninelives_start::connect("));
+        assert!(part("fnworkload_action(", "///").contains("ninelives_start::connect("));
+        assert_eq!(main.matches("workload_action(").count(), 3);
+        assert!(part("Command::Stop{", "Command::").contains("workload_action("));
+        assert!(part("Command::Rm{", "///").contains("workload_action("));
         assert!(part("fnexpect_command(", "///").contains("ninelives_start::connect("));
         assert_eq!(main.matches("expect_command(").count(), 2);
         let bind = part("Command::Bind{", "Command::");

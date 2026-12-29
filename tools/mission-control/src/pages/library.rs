@@ -111,8 +111,20 @@ pub(crate) fn Library(find: Find) -> Element {
                 ul { class: "entries",
                     for e in s.entries.iter() {
                         li { key: "{e.id}", class: "entry",
-                            h3 {
-                                Link { to: library::page(e), "{e.name}" }
+                            div { class: "entry-head",
+                                crate::library::icons::EntryIcon { entry: e.clone() }
+                                div { class: "entry-title",
+                                    h3 {
+                                        Link { to: library::page(e), "{e.name}" }
+                                    }
+                                    span { class: "xs muted",
+                                        if e.is_container_only() {
+                                            "Container VM"
+                                        } else {
+                                            "Durable Wasm"
+                                        }
+                                    }
+                                }
                             }
                             p { "{e.summary}" }
                             p { class: "xs muted entry-gives",
@@ -159,6 +171,9 @@ pub(crate) fn Entry(publisher: String, name: String) -> Element {
         PageHead {
             title: e.name.clone(),
             lede: e.summary.clone(),
+            icon: rsx! {
+                crate::library::icons::EntryIcon { entry: e.clone(), large: true }
+            },
             actions: rsx! {
                 Link { class: "btn primary", to: library::start(e), "Start" }
                 Link { class: "btn", to: Route::Library { find: Find::default() }, "See all" }

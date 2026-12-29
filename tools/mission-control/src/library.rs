@@ -13,6 +13,7 @@ use crate::data::thousands;
 
 pub(crate) mod find;
 pub(crate) mod form;
+pub(crate) mod icons;
 
 /// The entries kept in the repository, which come with the app. No cluster
 /// serves any yet.

@@ -105,6 +105,9 @@ fn Fill(entry: Entry) -> Element {
         PageHead {
             title: format!("Start {}", entry.name),
             lede: entry.summary.clone(),
+            icon: rsx! {
+                crate::library::icons::EntryIcon { entry: entry.clone(), large: true }
+            },
             actions: rsx! {
                 Link { class: "btn", to: library::page(&entry), "About this entry" }
             },

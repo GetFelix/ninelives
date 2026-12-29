@@ -43,13 +43,17 @@ fn each_entry_is_where_its_id_says() {
     assert_eq!(
         ids,
         [
+            "getfelix/caddy",
             "getfelix/check-records",
             "getfelix/filter-and-route",
+            "getfelix/forgejo",
             "getfelix/join-streams",
             "getfelix/latest-value",
             "getfelix/mask-fields",
             "getfelix/only-changes",
+            "getfelix/openbao",
             "getfelix/order-check",
+            "getfelix/postgres",
             "getfelix/remove-duplicates",
             "getfelix/rolling-summary",
             "getfelix/threshold-alert"
@@ -58,6 +62,10 @@ fn each_entry_is_where_its_id_says() {
     for (id, entry) in &entries {
         assert_eq!(*id, entry.id.to_string());
         assert!(entry.category.is_some(), "{id} is in no category");
+        if entry.programs[0].is_container() {
+            assert!(entry.programs[0].container.is_some(), "{id}");
+            continue;
+        }
         let names = &entry.programs[0].names;
         assert!(names.iter().all(|name| name.read == Source::Asked));
         // Only a module that goes by names can tell two streams apart.
@@ -79,6 +87,13 @@ fn every_entry_is_shipped() {
 fn the_settings_felixd_shows_for_each_are_accepted() {
     let shown = [
         (
+            "getfelix/caddy",
+            given(&[
+                ("domain", "git.example.com"),
+                ("upstream", "10.42.0.10:3000"),
+            ]),
+        ),
+        (
             "getfelix/check-records",
             given(&[("schema", r#"{"type":"object","required":["id"]}"#)]),
         ),
@@ -88,6 +103,10 @@ fn the_settings_felixd_shows_for_each_are_accepted() {
                 ("field", "/level"),
                 ("routes", "error=errors,warn=warnings"),
             ]),
+        ),
+        (
+            "getfelix/forgejo",
+            given(&[("domain", "git.example.com"), ("network", "lan")]),
         ),
         (
             "getfelix/join-streams",
@@ -111,8 +130,16 @@ fn the_settings_felixd_shows_for_each_are_accepted() {
             given(&[("key", "/door"), ("value", "/state")]),
         ),
         (
+            "getfelix/openbao",
+            given(&[("domain", "vault.internal"), ("network", "lan")]),
+        ),
+        (
             "getfelix/order-check",
             given(&[("first-order-over", "300")]),
+        ),
+        (
+            "getfelix/postgres",
+            given(&[("database", "forgejo"), ("user", "forgejo")]),
         ),
         (
             "getfelix/remove-duplicates",

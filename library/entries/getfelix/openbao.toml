@@ -1,0 +1,91 @@
+# OpenBao secrets, PKI, and SSH certificate manager in a dedicated NineLives VM via nl-runner.
+format = 1
+id = "getfelix/openbao"
+version = "1.0.0"
+name = "OpenBao"
+summary = "Open-source secrets vault, dynamic credentials, and SSH/PKI certificate authority in its own VM."
+licence = "MPL-2.0"
+category = "apps"
+for = ["company"]
+needs-client = 2
+
+[needs]
+level = 12
+interfaces = ["ninelives:vm/driver@1"]
+
+[[program]]
+name = "vault"
+kind = "container"
+vcpus = 2
+memory = "1GiB"
+
+[[program.container]]
+name = "openbao"
+image = "ghcr.io/openbao/openbao@sha256:3d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e"
+args = ["bao", "server", "-config=/bao/config"]
+user = "100:1000"
+dir = "/bao/data"
+volumes = { data = "/bao/data" }
+check = { http = 8200, path = "/v1/sys/health", every_s = 10 }
+
+[program.container.env]
+BAO_API_ADDR = "https://${domain}:8200"
+BAO_UI = "${enable-ui}"
+
+[program.volume.data]
+size = "10GiB"
+
+[[program.setting]]
+id = "domain"
+type = "text"
+label = "Vault hostname"
+help = "Hostname advertised as OpenBao API address, such as vault.internal."
+required = true
+min = 3
+
+[[program.setting]]
+id = "network"
+type = "text"
+label = "Network"
+help = "NineLives network to attach the OpenBao VM to."
+
+[[program.setting]]
+id = "enable-ui"
+type = "text"
+label = "Enable web UI"
+help = "Whether to serve the built-in OpenBao web interface."
+default = "true"
+choices = ["true", "false"]
+
+[[program.setting]]
+id = "data-gib"
+type = "number"
+label = "Storage (GiB)"
+help = "Size of the persistent Raft storage volume."
+default = "10"
+min = 5
+max = 1024
+whole = true
+
+[[program.setting]]
+id = "vcpus"
+type = "number"
+label = "vCPUs"
+help = "Virtual CPUs allocated to the OpenBao VM."
+default = "2"
+min = 1
+max = 32
+whole = true
+
+[[program.setting]]
+id = "memory-mib"
+type = "number"
+label = "Memory (MiB)"
+help = "RAM allocated to the OpenBao VM."
+default = "1024"
+min = 512
+max = 32768
+whole = true
+
+[watch]
+healthy = "check"

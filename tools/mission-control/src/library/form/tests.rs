@@ -33,16 +33,26 @@ fn it_opens_under_a_name_that_is_free() {
 #[test]
 fn every_entry_in_the_library_can_be_filled_in() {
     let needed: &[(&str, &[(&str, &str)])] = &[
+        (
+            "caddy",
+            &[
+                ("domain", "git.example.com"),
+                ("upstream", "10.42.0.10:3000"),
+            ],
+        ),
         ("check-records", &[("schema", r#"{"type":"object"}"#)]),
         (
             "filter-and-route",
             &[("field", "/level"), ("routes", "a=b")],
         ),
+        ("forgejo", &[("domain", "git.example.com")]),
         ("join-streams", &[("key", "/id")]),
         ("latest-value", &[("key", "/id")]),
         ("mask-fields", &[("remove", "/email")]),
         ("only-changes", &[]),
+        ("openbao", &[("domain", "vault.internal")]),
         ("order-check", &[]),
+        ("postgres", &[]),
         ("remove-duplicates", &[]),
         ("rolling-summary", &[]),
         ("threshold-alert", &[("above", " 80 ")]),
@@ -60,6 +70,13 @@ fn every_entry_in_the_library_can_be_filled_in() {
         }
         assert_eq!(form.problems(&entry), BTreeMap::new(), "{name}");
     }
+    let forgejo = entry("forgejo");
+    let mut form = filled(&forgejo, &[("domain", "git.home.arpa"), ("network", "lan")]);
+    form.app = "my-git".to_string();
+    assert_eq!(
+        form.command(&forgejo),
+        "fx app start my-git getfelix/forgejo \\\n  --set domain=git.home.arpa \\\n  --set network=lan"
+    );
 }
 
 #[test]

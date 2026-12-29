@@ -12,7 +12,6 @@ use nl_library::Entry;
 use crate::connect;
 use crate::feed::Place;
 use crate::library::form::Form;
-use crate::library::module;
 
 /// What a look at the cluster says about starting an entry now.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -316,7 +315,7 @@ async fn halt(_: connect::Form, _: String) -> Halted {
 
 /// The first entry's module is not published, in the words of the look.
 pub(crate) fn unpublished(entry: &Entry) -> Option<String> {
-    let all = entry.programs.iter().all(|p| module(p).is_some());
+    let all = entry.programs.iter().all(crate::library::published);
     (!all).then(|| "Its program is not published yet, so there is nothing to run.".to_string())
 }
 
@@ -412,7 +411,7 @@ mod tests {
     #[test]
     fn an_entry_without_its_module_is_not_ready_on_the_sample() {
         for entry in crate::library::sample() {
-            let published = entry.programs.iter().all(|p| module(p).is_some());
+            let published = entry.programs.iter().all(crate::library::published);
             assert_eq!(sample::look(None, &entry).ready(), published);
             assert!(sample::look(Some("ready"), &entry).ready());
         }

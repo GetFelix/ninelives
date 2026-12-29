@@ -91,6 +91,13 @@ pub fn json(entry: &Entry, state: &State, since: &str) -> Value {
     };
     let audience: Vec<&str> = entry.audience.iter().map(|a| a.as_str()).collect();
     let programs: Vec<Value> = entry.programs.iter().map(program).collect();
+    let kind = if entry.is_container_only() {
+        "container"
+    } else if entry.has_containers() {
+        "mixed"
+    } else {
+        "stream"
+    };
     json!({
         "format": crate::entry::FORMAT,
         "id": entry.id.to_string(),
@@ -100,7 +107,7 @@ pub fn json(entry: &Entry, state: &State, since: &str) -> Value {
         "licence": entry.licence,
         "category": entry.category,
         "for": audience,
-        "kind": "stream",
+        "kind": kind,
         "state": word,
         "why": why,
         "replaced-by": instead,
@@ -128,6 +135,64 @@ fn example(example: &Example) -> Value {
 }
 
 fn program(program: &Program) -> Value {
+    let settings: Vec<Value> = program.settings.iter().map(setting).collect();
+    if let Some(c) = &program.container {
+        let containers: Vec<Value> = c
+            .containers
+            .iter()
+            .map(|spec| {
+                json!({
+                    "name": spec.name,
+                    "image": spec.image,
+                    "disk": {
+                        "x86_64": spec.disk_x86_64.as_ref().map(|h| format!("sha256:{h}")),
+                        "aarch64": spec.disk_aarch64.as_ref().map(|h| format!("sha256:{h}")),
+                    },
+                    "args": spec.args,
+                    "user": spec.user,
+                    "dir": spec.dir,
+                    "env": spec.env,
+                    "volumes": spec.volumes,
+                    "check": spec.check.as_ref().map(|chk| json!({
+                        "http": chk.http,
+                        "path": chk.path,
+                        "every_s": chk.every_s,
+                    })),
+                })
+            })
+            .collect();
+        let volumes: Vec<Value> = c
+            .volumes
+            .iter()
+            .map(|v| json!({"name": v.name, "size_gib": v.size_gib}))
+            .collect();
+        let generate: Vec<Value> = c
+            .generate
+            .iter()
+            .map(|g| {
+                json!({
+                    "name": g.name,
+                    "bytes": g.bytes,
+                    "file": g.file,
+                    "for": g.for_containers,
+                })
+            })
+            .collect();
+        return json!({
+            "name": program.name,
+            "kind": "container",
+            "vcpus": c.vcpus,
+            "memory_mib": c.memory_mib,
+            "network": c.network,
+            "containers": containers,
+            "volumes": volumes,
+            "generate": generate,
+            "settings": settings,
+            "one-of": program.one_of,
+            "ordered": program.ordered,
+            "then-needs": program.then_needs,
+        });
+    }
     let names: Vec<Value> = program
         .names
         .iter()
@@ -139,7 +204,6 @@ fn program(program: &Program) -> Value {
             json!({"name": name.name, "read": read, "label": name.label})
         })
         .collect();
-    let settings: Vec<Value> = program.settings.iter().map(setting).collect();
     json!({
         "name": program.name,
         "kind": "stream",

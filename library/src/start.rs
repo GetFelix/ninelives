@@ -187,7 +187,7 @@ pub fn body(
             );
         }
         let given = given.get(&program.name).unwrap_or(&nothing);
-        if given.module_bytes == 0 {
+        if !program.is_container() && given.module_bytes == 0 {
             problem(
                 format!("{at}.module"),
                 "is not in this cluster, so sync the library first".to_owned(),
@@ -199,6 +199,21 @@ pub fn body(
                 setting => format!("{at}.setting.{setting}"),
             };
             problem(place, found.what);
+        }
+        if let Some(container) = &program.container {
+            for name in given.streams.keys() {
+                problem(
+                    format!("{at}.names.{name}"),
+                    "is not a stream this program asks for".to_owned(),
+                );
+            }
+            let vm_body = vm_create_body(&id, program, container, &given.settings);
+            items.push(json!({
+                "type": "ninelives:vm/create@1",
+                "key": id,
+                "body": vm_body,
+            }));
+            continue;
         }
         let inputs = inputs(app, &id, program, given, |name, what| {
             problem(format!("{at}.names.{name}"), what);
@@ -219,6 +234,161 @@ pub fn body(
         "version": entry.version.to_string(),
         "manifest": format!("sha256:{manifest}"),
         "items": items,
+    }))
+}
+
+/// Builds the `ninelives:vm/create@1` body for a `kind = "container"` program
+/// matching `nl_vm_placement::body::VmAsk`.
+fn vm_create_body(
+    vm_id: &str,
+    program: &Program,
+    container: &crate::entry::ContainerProgram,
+    given_settings: &BTreeMap<String, String>,
+) -> Value {
+    let setting = |id: &str| -> Option<&str> {
+        given_settings
+            .get(id)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                program
+                    .settings
+                    .iter()
+                    .find(|s| s.id == id)
+                    .and_then(|s| s.default.as_deref())
+            })
+    };
+    let vcpus = setting("vcpus")
+        .and_then(|v| v.parse::<u16>().ok())
+        .filter(|&v| (1..=64).contains(&v))
+        .unwrap_or(container.vcpus);
+    let memory_mib = setting("memory-mib")
+        .and_then(|v| v.parse::<u32>().ok())
+        .filter(|&m| (128..=1_048_576).contains(&m))
+        .unwrap_or(container.memory_mib);
+
+    // Boot disk (`runner`) plus one persistent volume per `[program.volume.<name>]`.
+    let mut disks = Vec::with_capacity(container.volumes.len().saturating_add(1));
+    disks.push(json!({
+        "size_gib": 2,
+        "image": "system/nl-runner",
+        "serial": "runner",
+        "boot": true,
+    }));
+    for vol in &container.volumes {
+        let override_key = format!("{}-gib", vol.name);
+        let size_gib = setting(&override_key)
+            .and_then(|v| v.parse::<u32>().ok())
+            .filter(|&g| (1..=65_536).contains(&g))
+            .unwrap_or(vol.size_gib);
+        let mut vol_name = format!("{vm_id}-{}", vol.name);
+        if vol_name.len() > MAX_ID {
+            vol_name.truncate(MAX_ID);
+        }
+        disks.push(json!({
+            "size_gib": size_gib,
+            "name": vol_name,
+            "serial": format!("v-{}", vol.name),
+        }));
+    }
+
+    let network = setting("network").or(container.network.as_deref());
+    let nics: Vec<Value> = network
+        .filter(|n| is_id(n, 63))
+        .map(|n| vec![json!({"network": n})])
+        .unwrap_or_default();
+
+    json!({
+        "vcpus": vcpus,
+        "memory_mib": memory_mib,
+        "disks": disks,
+        "nics": nics,
+    })
+}
+
+/// Canonical `nl-runner` guest description (format 1, `docs/components/app-runner.md`)
+/// for a `kind = "container"` program, substituting `${<setting>}` placeholders in
+/// container environment values with user-supplied or default setting values.
+pub fn app_description(
+    program: &Program,
+    given_settings: &BTreeMap<String, String>,
+) -> Option<Value> {
+    let container = program.container.as_ref()?;
+    let resolved: BTreeMap<&str, &str> = program
+        .settings
+        .iter()
+        .filter_map(|s| {
+            let val = given_settings
+                .get(&s.id)
+                .map(|v| v.trim())
+                .filter(|v| !v.is_empty())
+                .or(s.default.as_deref())?;
+            Some((s.id.as_str(), val))
+        })
+        .collect();
+    let expand = |template: &str| -> String {
+        let mut out = template.to_owned();
+        for (k, v) in &resolved {
+            let needle = format!("${{{k}}}");
+            if out.contains(&needle) {
+                out = out.replace(&needle, v);
+            }
+        }
+        out
+    };
+    let containers: Vec<Value> = container
+        .containers
+        .iter()
+        .enumerate()
+        .map(|(idx, c)| {
+            let env: BTreeMap<String, String> =
+                c.env.iter().map(|(k, v)| (k.clone(), expand(v))).collect();
+            let mut obj = Map::new();
+            obj.insert("name".to_owned(), json!(c.name));
+            obj.insert("disk".to_owned(), json!(format!("c{idx}")));
+            obj.insert("args".to_owned(), json!(c.args));
+            obj.insert("env".to_owned(), json!(env));
+            if let Some(user) = &c.user {
+                obj.insert("user".to_owned(), json!(user));
+            }
+            if let Some(dir) = &c.dir {
+                obj.insert("dir".to_owned(), json!(dir));
+            }
+            if !c.volumes.is_empty() {
+                obj.insert("volumes".to_owned(), json!(c.volumes));
+            }
+            if let Some(check) = &c.check {
+                obj.insert(
+                    "check".to_owned(),
+                    json!({
+                        "http": check.http,
+                        "path": check.path,
+                        "every_s": check.every_s,
+                    }),
+                );
+            }
+            Value::Object(obj)
+        })
+        .collect();
+    let volumes: Vec<&str> = container.volumes.iter().map(|v| v.name.as_str()).collect();
+    let generate: Vec<Value> = container
+        .generate
+        .iter()
+        .map(|g| {
+            json!({
+                "name": g.name,
+                "bytes": g.bytes,
+                "file": g.file,
+                "for": g.for_containers,
+            })
+        })
+        .collect();
+    Some(json!({
+        "format": 1,
+        "containers": containers,
+        "volumes": volumes,
+        "generate": generate,
+        "answers": [],
     }))
 }
 

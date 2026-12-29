@@ -4,14 +4,15 @@
 //! build does not know is never passed over, and every problem is reported,
 //! not only the first.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use toml::{Table, Value};
 
 use crate::Problem;
 use crate::entry::{
-    Alert, Audience, CLIENT, Cell, Chart, Column, Entry, Example, ExampleStep, FORMAT, Figure, Id,
-    Kind, Line, Name, Program, Setting, Show, Source, Table as Rows, Version, Watch,
+    Alert, Audience, CLIENT, Cell, Chart, Column, ContainerProgram, ContainerSpec, Entry, Example,
+    ExampleStep, FORMAT, Figure, GenerateSpec, HealthCheck, Id, Kind, Line, Name, Program,
+    ProgramKind, Setting, Show, Source, Table as Rows, Version, VolumeSpec, Watch,
 };
 use crate::rule::{Healthy, When, limit};
 use crate::text::{is_id, line_problem, seconds};
@@ -27,6 +28,13 @@ pub const NAMES_LEVEL: u32 = 14;
 pub const MAX_READS: usize = 64;
 /// The most settings felixd gives one workload.
 pub const MAX_SETTINGS: usize = 64;
+/// Container-in-VM bounds matching `nl-runner` and `vm-qemu` (app-runner.md).
+const MAX_CONTAINERS: usize = 4;
+const MAX_VM_DISKS: usize = 8;
+const MAX_VOLUME_NAME: usize = 18;
+const MAX_DISK_GIB: i64 = 65_536;
+const MIN_MEMORY_MIB: u32 = 128;
+const MAX_MEMORY_MIB: u32 = 1_048_576;
 /// The most figures, columns and alerts a page shows of an entry's own.
 pub const MAX_FIGURES: usize = 6;
 pub const MAX_COLUMNS: usize = 8;
@@ -321,8 +329,16 @@ fn entry(table: Table, problems: &mut Vec<Problem>) -> Option<Entry> {
     let example = r
         .table("example")
         .and_then(|table| example(table, &programs, r.problems));
+    let all_containers = !programs.is_empty() && programs.iter().all(Program::is_container);
     let watch = match r.table("watch") {
-        Some(table) => watch(table, &programs, r.problems),
+        Some(table) => watch(table, &programs, all_containers, r.problems),
+        None if all_containers => Some(Watch {
+            healthy: Healthy::default(),
+            figures: Vec::new(),
+            charts: Vec::new(),
+            table: None,
+            alerts: Vec::new(),
+        }),
         None => {
             r.problem("watch", "is missing");
             None
@@ -428,35 +444,54 @@ fn program(table: Table, n: usize, problems: &mut Vec<Problem>) -> Option<Progra
     let before = problems.len();
     let mut r = Reader::new(table, &at, problems);
     let name = r.id("name", 63);
-    if let Some(kind) = r.text("kind")
-        && kind != "stream"
-    {
-        let why = match kind.as_str() {
-            "system" | "container" => "cannot be started yet; only a stream can",
-            _ => "is not stream, system or container",
-        };
-        r.problem("kind", format!("{kind:?} {why}"));
-    }
-    let module = r.text("module").and_then(|text| {
-        let hash = hash(&text);
-        if hash.is_none() {
+    let kind = match r.text("kind").as_deref() {
+        Some("stream") => Some(ProgramKind::Stream),
+        Some("container") => Some(ProgramKind::Container),
+        Some("system") => {
             r.problem(
-                "module",
-                "is not sha256: and 64 hex digits; a name or a tag can come to mean something else",
+                "kind",
+                "\"system\" cannot be started yet; only stream or container can",
             );
+            None
         }
-        hash.map(str::to_owned)
-    });
-    let by_name = match r.maybe("contract").as_deref() {
-        None | Some("0.5") => false,
-        Some("0.6") => true,
         Some(other) => {
-            r.problem("contract", format!("{other:?} is not 0.5 or 0.6"));
-            false
+            r.problem(
+                "kind",
+                format!("{other:?} is not stream, system or container"),
+            );
+            None
+        }
+        None => None,
+    };
+    let (module, container, by_name, view, names) = match kind {
+        Some(ProgramKind::Container) => {
+            let container = container_program(&mut r);
+            (Some(String::new()), container, false, None, Vec::new())
+        }
+        _ => {
+            let module = r.text("module").and_then(|text| {
+                let hash = hash(&text);
+                if hash.is_none() {
+                    r.problem(
+                        "module",
+                        "is not sha256: and 64 hex digits; a name or a tag can come to mean something else",
+                    );
+                }
+                hash.map(str::to_owned)
+            });
+            let by_name = match r.maybe("contract").as_deref() {
+                None | Some("0.5") => false,
+                Some("0.6") => true,
+                Some(other) => {
+                    r.problem("contract", format!("{other:?} is not 0.5 or 0.6"));
+                    false
+                }
+            };
+            let view = r.maybe_id("view", 64);
+            let names = names(&mut r);
+            (module, None, by_name, view, names)
         }
     };
-    let view = r.maybe_id("view", 64);
-    let names = names(&mut r);
     let settings: Vec<Setting> = r
         .tables("setting", MAX_SETTINGS)
         .into_iter()
@@ -476,9 +511,12 @@ fn program(table: Table, n: usize, problems: &mut Vec<Problem>) -> Option<Progra
     if problems.len() > before {
         return None;
     }
+    let kind = kind?;
     Some(Program {
         name: name?,
+        kind,
         module: module?,
+        container,
         by_name,
         view,
         names,
@@ -487,6 +525,330 @@ fn program(table: Table, n: usize, problems: &mut Vec<Problem>) -> Option<Progra
         ordered,
         then_needs,
     })
+}
+
+fn container_program(r: &mut Reader<'_>) -> Option<ContainerProgram> {
+    let vcpus = r.whole("vcpus", 1, 64).and_then(|v| u16::try_from(v).ok());
+    let memory_mib = r.text("memory").and_then(|text| {
+        let mib = parse_memory_mib(&text);
+        if mib.is_none() {
+            r.problem(
+                "memory",
+                format!("{text:?} is not a memory size from 128MiB to 1024GiB (such as 2GiB)"),
+            );
+        }
+        mib
+    });
+    let network = r.maybe_id("network", 63);
+    let volumes = container_volumes(r);
+    let volume_names: BTreeSet<&str> = volumes.iter().map(|v| v.name.as_str()).collect();
+    let listed = r.tables("container", MAX_CONTAINERS);
+    if listed.is_empty() {
+        r.problem(
+            "container",
+            "is missing: a container program defines 1 to 4 [[program.container]] entries",
+        );
+    }
+    let mut containers = Vec::new();
+    let mut seen_names = BTreeSet::new();
+    for (n, table) in listed.into_iter().enumerate() {
+        if let Some(spec) = container_spec(table, n, &r.at, &volume_names, r.problems) {
+            if !seen_names.insert(spec.name.clone()) {
+                r.problem("container", format!("{} is listed twice", spec.name));
+            }
+            containers.push(spec);
+        }
+    }
+    let disks = 2usize
+        .saturating_add(containers.len())
+        .saturating_add(volumes.len());
+    if disks > MAX_VM_DISKS {
+        r.problem(
+            "volume",
+            format!("runner, description, containers and volumes take {disks} disks, over {MAX_VM_DISKS}"),
+        );
+    }
+    let generate = container_generate(r, &seen_names, !volumes.is_empty());
+    Some(ContainerProgram {
+        vcpus: vcpus?,
+        memory_mib: memory_mib?,
+        containers,
+        volumes,
+        generate,
+        network,
+    })
+}
+
+fn container_volumes(r: &mut Reader<'_>) -> Vec<VolumeSpec> {
+    let Some(table) = r.table("volume") else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (name, value) in table {
+        let at = r.path(&format!("volume.{name}"));
+        if !is_id(&name, MAX_VOLUME_NAME) {
+            r.problem(
+                "volume",
+                format!("{name:?} is not 1 to {MAX_VOLUME_NAME} of a-z, 0-9 and -"),
+            );
+            continue;
+        }
+        let Value::Table(vol_table) = value else {
+            r.problem(&format!("volume.{name}"), "is not a table");
+            continue;
+        };
+        let mut vr = Reader::new(vol_table, &at, r.problems);
+        let size_gib = vr.text("size").and_then(|text| {
+            let gib = parse_size_gib(&text);
+            if gib.is_none() {
+                vr.problem(
+                    "size",
+                    format!("{text:?} is not a volume size from 1GiB to {MAX_DISK_GIB}GiB"),
+                );
+            }
+            gib
+        });
+        vr.end();
+        if let Some(size_gib) = size_gib {
+            out.push(VolumeSpec { name, size_gib });
+        }
+    }
+    out
+}
+
+fn container_spec(
+    table: Table,
+    n: usize,
+    program_at: &str,
+    volumes: &BTreeSet<&str>,
+    problems: &mut Vec<Problem>,
+) -> Option<ContainerSpec> {
+    let at = match table.get("name").and_then(Value::as_str) {
+        Some(name) if is_id(name, 63) => format!("{program_at}.container.{name}"),
+        _ => format!("{program_at}.container[{n}]"),
+    };
+    let mut r = Reader::new(table, &at, problems);
+    let name = r.id("name", 63);
+    let image = r.text("image").and_then(|text| {
+        if !is_pinned_image(&text) {
+            r.problem(
+                "image",
+                "must be an OCI image pinned by digest (<registry>/<repo>@sha256:<64 hex>)",
+            );
+            return None;
+        }
+        Some(text)
+    });
+    let (disk_x86_64, disk_aarch64) = match r.table("disk") {
+        None => (None, None),
+        Some(disk_table) => {
+            let mut dr = Reader::new(disk_table, &format!("{at}.disk"), r.problems);
+            let x86 = dr.maybe("x86_64").and_then(|s| {
+                let h = hash(&s).map(str::to_owned);
+                if h.is_none() {
+                    dr.problem("x86_64", "is not sha256: and 64 hex digits");
+                }
+                h
+            });
+            let arm = dr.maybe("aarch64").and_then(|s| {
+                let h = hash(&s).map(str::to_owned);
+                if h.is_none() {
+                    dr.problem("aarch64", "is not sha256: and 64 hex digits");
+                }
+                h
+            });
+            dr.end();
+            (x86, arm)
+        }
+    };
+    let args = r.texts("args");
+    let user = r.maybe_line("user", 64);
+    let dir = r.maybe_line("dir", 256).and_then(|d| {
+        if !d.starts_with('/') {
+            r.problem("dir", "must be an absolute path starting with /");
+            None
+        } else {
+            Some(d)
+        }
+    });
+    let mut env = BTreeMap::new();
+    if let Some(env_table) = r.table("env") {
+        for (k, v) in env_table {
+            let ok_key = !k.is_empty()
+                && k.len() <= 128
+                && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+            match v {
+                Value::String(val)
+                    if ok_key && val.len() <= 4096 && !val.chars().any(char::is_control) =>
+                {
+                    env.insert(k, val);
+                }
+                _ => r.problem("env", format!("{k:?} is not a valid environment variable")),
+            }
+        }
+    }
+    let mut mounts = BTreeMap::new();
+    if let Some(vol_table) = r.table("volumes") {
+        for (vol, mount) in vol_table {
+            if !volumes.contains(vol.as_str()) {
+                r.problem(
+                    "volumes",
+                    format!("{vol:?} is not a volume of this program"),
+                );
+                continue;
+            }
+            match mount {
+                Value::String(path) if path.starts_with('/') && path.len() <= 256 => {
+                    mounts.insert(vol, path);
+                }
+                _ => r.problem(
+                    "volumes",
+                    format!("{vol:?} must mount at an absolute path starting with /"),
+                ),
+            }
+        }
+    }
+    let check = r.table("check").and_then(|chk_table| {
+        let mut cr = Reader::new(chk_table, &format!("{at}.check"), r.problems);
+        let http = cr
+            .whole("http", 1, 65_535)
+            .and_then(|p| u16::try_from(p).ok());
+        let path = cr.line("path", 256).and_then(|p| {
+            if !p.starts_with('/') {
+                cr.problem("path", "must start with /");
+                None
+            } else {
+                Some(p)
+            }
+        });
+        let every_s = match cr.left.contains_key("every_s") {
+            true => cr
+                .whole("every_s", 1, 3600)
+                .and_then(|s| u32::try_from(s).ok()),
+            false => Some(10),
+        };
+        cr.end();
+        Some(HealthCheck {
+            http: http?,
+            path: path?,
+            every_s: every_s?,
+        })
+    });
+    r.end();
+    Some(ContainerSpec {
+        name: name?,
+        image: image?,
+        disk_x86_64,
+        disk_aarch64,
+        args,
+        user,
+        dir,
+        env,
+        volumes: mounts,
+        check,
+    })
+}
+
+fn container_generate(
+    r: &mut Reader<'_>,
+    containers: &BTreeSet<String>,
+    has_volume: bool,
+) -> Vec<GenerateSpec> {
+    let Some(table) = r.table("generate") else {
+        return Vec::new();
+    };
+    if !table.is_empty() && !has_volume {
+        r.problem(
+            "generate",
+            "requires at least one [program.volume.<name>] to persist generated secrets",
+        );
+    }
+    let mut out = Vec::new();
+    for (name, value) in table {
+        let at = r.path(&format!("generate.{name}"));
+        if !is_id(&name, 63) {
+            r.problem(
+                "generate",
+                format!("{name:?} is not 1 to 63 of a-z, 0-9 and -"),
+            );
+            continue;
+        }
+        let Value::Table(gen_table) = value else {
+            r.problem(&format!("generate.{name}"), "is not a table");
+            continue;
+        };
+        let mut gr = Reader::new(gen_table, &at, r.problems);
+        let bytes = gr
+            .whole("bytes", 16, 64)
+            .and_then(|b| u32::try_from(b).ok());
+        let file = gr.line("file", 256).and_then(|f| {
+            if !f.starts_with('/') {
+                gr.problem("file", "must be an absolute path starting with /");
+                None
+            } else {
+                Some(f)
+            }
+        });
+        let for_containers = gr.texts("for");
+        if for_containers.is_empty() {
+            gr.problem("for", "must list at least one container");
+        }
+        for c in &for_containers {
+            if !containers.contains(c) {
+                gr.problem("for", format!("{c:?} is not a container of this program"));
+            }
+        }
+        gr.end();
+        if let (Some(bytes), Some(file)) = (bytes, file) {
+            out.push(GenerateSpec {
+                name,
+                bytes,
+                file,
+                for_containers,
+            });
+        }
+    }
+    out
+}
+
+fn is_pinned_image(text: &str) -> bool {
+    let Some((repo, digest)) = text.split_once('@') else {
+        return false;
+    };
+    !repo.is_empty()
+        && repo.len() <= 255
+        && repo.contains('/')
+        && repo
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'/' | b':'))
+        && hash(digest).is_some()
+}
+
+fn parse_memory_mib(text: &str) -> Option<u32> {
+    let (digits, mult) = if let Some(n) = text.strip_suffix("GiB") {
+        (n, 1024u32)
+    } else if let Some(n) = text.strip_suffix("MiB") {
+        (n, 1u32)
+    } else if let Some(n) = text.strip_suffix('G') {
+        (n, 1024u32)
+    } else {
+        (text.strip_suffix('M')?, 1u32)
+    };
+    let n: u32 = digits.parse().ok()?;
+    let mib = n.checked_mul(mult)?;
+    (MIN_MEMORY_MIB..=MAX_MEMORY_MIB)
+        .contains(&mib)
+        .then_some(mib)
+}
+
+fn parse_size_gib(text: &str) -> Option<u32> {
+    let digits = text
+        .strip_suffix("GiB")
+        .or_else(|| text.strip_suffix('G'))?;
+    let gib: u32 = digits.parse().ok()?;
+    (1..=u32::try_from(MAX_DISK_GIB).ok()?)
+        .contains(&gib)
+        .then_some(gib)
 }
 
 fn names(r: &mut Reader<'_>) -> Vec<Name> {
@@ -826,9 +1188,17 @@ fn example(table: Table, programs: &[Program], problems: &mut Vec<Problem>) -> O
     })
 }
 
-fn watch(table: Table, programs: &[Program], problems: &mut Vec<Problem>) -> Option<Watch> {
+fn watch(
+    table: Table,
+    programs: &[Program],
+    container_only: bool,
+    problems: &mut Vec<Problem>,
+) -> Option<Watch> {
     let mut r = Reader::new(table, "watch", problems);
     let healthy = r.text("healthy").and_then(|text| {
+        if container_only && text == "check" {
+            return Some(Healthy::default());
+        }
         let healthy = Healthy::read(&text);
         if healthy.is_none() {
             r.problem(

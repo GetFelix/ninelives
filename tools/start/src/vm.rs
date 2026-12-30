@@ -453,5 +453,164 @@ pub fn create_request(spec: &CreateVm) -> Result<Request, String> {
     })
 }
 
+/// Typed request kinds for volume snapshots, VM staging clones, and backups.
+pub const VOLUME_SNAPSHOT: &str = "ninelives:volume/snapshot@1";
+pub const VOLUME_ROLLBACK: &str = "ninelives:volume/rollback@1";
+pub const VOLUME_DELETE_SNAPSHOT: &str = "ninelives:volume/delete-snapshot@1";
+pub const VM_COPY: &str = "ninelives:vm/copy@1";
+pub const BACKUP_NOW: &str = "ninelives:backup/now@1";
+pub const BACKUP_SCHEDULE: &str = "ninelives:backup/schedule@1";
+
+fn snapshot_request(kind: &str, volume: &str, snap_name: &str) -> Result<Request, String> {
+    let volume = volume.trim();
+    let snap = snap_name.trim();
+    if !ninelives_reader::path::valid_id(volume) {
+        return Err(format!("Volume name “{volume}” is not valid"));
+    }
+    if !ninelives_reader::path::valid_id(snap) {
+        return Err(format!(
+            "Snapshot name “{snap}” must be 1..=64 characters of a-z, 0-9, and -"
+        ));
+    }
+    Ok(Request {
+        kind: kind.to_owned(),
+        key: volume.to_owned(),
+        seen: None,
+        body: serde_json::json!({ "name": snap }),
+    })
+}
+
+/// Builds `ninelives:volume/snapshot@1` for one volume.
+pub fn volume_snapshot_request(volume: &str, snap_name: &str) -> Result<Request, String> {
+    snapshot_request(VOLUME_SNAPSHOT, volume, snap_name)
+}
+
+/// Builds `ninelives:volume/rollback@1` for one volume.
+pub fn volume_rollback_request(volume: &str, snap_name: &str) -> Result<Request, String> {
+    snapshot_request(VOLUME_ROLLBACK, volume, snap_name)
+}
+
+/// Builds `ninelives:volume/delete-snapshot@1` for one volume.
+pub fn volume_delete_snapshot_request(volume: &str, snap_name: &str) -> Result<Request, String> {
+    snapshot_request(VOLUME_DELETE_SNAPSHOT, volume, snap_name)
+}
+
+/// Builds `ninelives:vm/copy@1` to clone `source_vm` into an instant staging
+/// copy `new_vm_name` that expires at Unix timestamp `ends_unix_s`.
+pub fn vm_copy_request(
+    copy_name: &str,
+    source_vm: &str,
+    new_vm_name: &str,
+    ends_unix_s: u64,
+    vcpus: Option<u16>,
+    memory_mib: Option<u32>,
+) -> Result<Request, String> {
+    let copy_name = copy_name.trim();
+    let source_vm = source_vm.trim();
+    let new_vm_name = new_vm_name.trim();
+    if !ninelives_reader::path::valid_id(copy_name) {
+        return Err("Copy name must be 1..=64 characters of a-z, 0-9, and -".to_owned());
+    }
+    if !ninelives_reader::path::valid_id(source_vm) {
+        return Err(format!("Source VM “{source_vm}” is not valid"));
+    }
+    if !ninelives_reader::path::valid_id(new_vm_name) {
+        return Err("Clone VM name must be 1..=64 characters of a-z, 0-9, and -".to_owned());
+    }
+    if ends_unix_s == 0 {
+        return Err("Expiry timestamp must be in the future".to_owned());
+    }
+    let mut entry = serde_json::Map::new();
+    entry.insert("of".to_owned(), source_vm.into());
+    if let Some(v) = vcpus {
+        if v == 0 || v > 128 {
+            return Err("vCPUs must be between 1 and 128".to_owned());
+        }
+        entry.insert("vcpus".to_owned(), v.into());
+    }
+    if let Some(m) = memory_mib {
+        if !(128..=1_048_576).contains(&m) {
+            return Err("Memory must be between 128 MiB and 1 TiB".to_owned());
+        }
+        entry.insert("memory_mib".to_owned(), m.into());
+    }
+    let mut vms = serde_json::Map::new();
+    vms.insert(new_vm_name.to_owned(), Value::Object(entry));
+    Ok(Request {
+        kind: VM_COPY.to_owned(),
+        key: copy_name.to_owned(),
+        seen: None,
+        body: serde_json::json!({
+            "ends": ends_unix_s,
+            "vms": Value::Object(vms),
+        }),
+    })
+}
+
+/// Builds `ninelives:backup/now@1` for one VM.
+pub fn backup_now_request(vm: &str) -> Result<Request, String> {
+    let vm = vm.trim();
+    if !ninelives_reader::path::valid_id(vm) {
+        return Err(format!("VM name “{vm}” is not valid"));
+    }
+    Ok(Request {
+        kind: BACKUP_NOW.to_owned(),
+        key: vm.to_owned(),
+        seen: None,
+        body: serde_json::json!({}),
+    })
+}
+
+/// Builds `ninelives:backup/schedule@1` to enable a retention schedule.
+pub fn backup_schedule_request(
+    vm: &str,
+    every_s: u64,
+    keep_last: u32,
+    keep_daily: u32,
+    keep_weekly: u32,
+    keep_monthly: u32,
+) -> Result<Request, String> {
+    let vm = vm.trim();
+    if !ninelives_reader::path::valid_id(vm) {
+        return Err(format!("VM name “{vm}” is not valid"));
+    }
+    if !(3_600..=31_622_400).contains(&every_s) {
+        return Err("Backup interval must be between 1 hour and 1 year".to_owned());
+    }
+    if keep_last == 0 && keep_daily == 0 && keep_weekly == 0 && keep_monthly == 0 {
+        return Err(
+            "At least one retention count (last/daily/weekly/monthly) must be > 0".to_owned(),
+        );
+    }
+    Ok(Request {
+        kind: BACKUP_SCHEDULE.to_owned(),
+        key: vm.to_owned(),
+        seen: None,
+        body: serde_json::json!({
+            "every_s": every_s,
+            "keep": {
+                "last": keep_last,
+                "daily": keep_daily,
+                "weekly": keep_weekly,
+                "monthly": keep_monthly,
+            }
+        }),
+    })
+}
+
+/// Builds `ninelives:backup/schedule@1` (`{"off": true}`) to disable scheduled backups.
+pub fn backup_disable_request(vm: &str) -> Result<Request, String> {
+    let vm = vm.trim();
+    if !ninelives_reader::path::valid_id(vm) {
+        return Err(format!("VM name “{vm}” is not valid"));
+    }
+    Ok(Request {
+        kind: BACKUP_SCHEDULE.to_owned(),
+        key: vm.to_owned(),
+        seen: None,
+        body: serde_json::json!({ "off": true }),
+    })
+}
+
 #[cfg(test)]
 mod tests;

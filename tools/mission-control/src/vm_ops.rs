@@ -66,8 +66,48 @@ pub(crate) struct CreateVmForm {
 /// A VM request submitted through Mission Control.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum VmAsk {
-    Lifecycle { name: String, verb: VmVerb },
+    Lifecycle {
+        name: String,
+        verb: VmVerb,
+    },
     Create(CreateVmForm),
+    VolumeSnapshot {
+        vm: String,
+        volume: String,
+        name: String,
+    },
+    VolumeRollback {
+        vm: String,
+        volume: String,
+        name: String,
+    },
+    VolumeDeleteSnapshot {
+        vm: String,
+        volume: String,
+        name: String,
+    },
+    VmCopy {
+        source_vm: String,
+        copy_name: String,
+        new_vm_name: String,
+        ttl_hours: u32,
+        vcpus: Option<u16>,
+        memory_mib: Option<u32>,
+    },
+    BackupNow {
+        vm: String,
+    },
+    BackupSchedule {
+        vm: String,
+        every_s: u64,
+        keep_last: u32,
+        keep_daily: u32,
+        keep_weekly: u32,
+        keep_monthly: u32,
+    },
+    BackupDisable {
+        vm: String,
+    },
 }
 
 impl VmAsk {
@@ -75,6 +115,13 @@ impl VmAsk {
         match self {
             VmAsk::Lifecycle { name, .. } => name,
             VmAsk::Create(form) => &form.name,
+            VmAsk::VolumeSnapshot { vm, .. }
+            | VmAsk::VolumeRollback { vm, .. }
+            | VmAsk::VolumeDeleteSnapshot { vm, .. }
+            | VmAsk::BackupNow { vm }
+            | VmAsk::BackupSchedule { vm, .. }
+            | VmAsk::BackupDisable { vm } => vm,
+            VmAsk::VmCopy { source_vm, .. } => source_vm,
         }
     }
 }
@@ -309,6 +356,75 @@ pub(crate) fn start_console(
         "Interactive serial console is available in the desktop app.".to_string(),
     ));
     ConsoleTx {}
+}
+
+/// Live graphical VNC/RFB screen console state (`Which::Screen`).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum ScreenState {
+    Disconnected,
+    Connecting,
+    Open {
+        width: usize,
+        height: usize,
+        desktop: String,
+        frames: u64,
+    },
+    Closed(String),
+    Error(String),
+}
+
+/// Commands sent from the UI to an active RFB screen session.
+#[derive(Clone, Debug)]
+pub(crate) enum ScreenCmd {
+    TypeText(String),
+    CtrlAltDel,
+    Refresh,
+    Close,
+}
+
+/// Platform-safe sender for an active VM graphical screen session.
+#[derive(Clone)]
+pub(crate) struct ScreenTx {
+    #[cfg(all(feature = "desktop", unix))]
+    tx: tokio::sync::mpsc::UnboundedSender<ScreenCmd>,
+}
+
+impl ScreenTx {
+    #[cfg(all(feature = "desktop", unix))]
+    pub(crate) fn send(&self, cmd: ScreenCmd) {
+        let _ = self.tx.send(cmd);
+    }
+
+    #[cfg(not(all(feature = "desktop", unix)))]
+    pub(crate) fn send(&self, _: ScreenCmd) {}
+}
+
+/// Starts a graphical RFB/VNC console session (`Which::Screen`) in the background.
+#[cfg(all(feature = "desktop", unix))]
+pub(crate) fn start_screen(
+    on: connect::Form,
+    vm: String,
+    state: Signal<ScreenState>,
+    frame_uri: Signal<Option<String>>,
+) -> ScreenTx {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    spawn(async move {
+        crate::starting::vm_screen_run(on, vm, rx, state, frame_uri).await;
+    });
+    ScreenTx { tx }
+}
+
+#[cfg(not(all(feature = "desktop", unix)))]
+pub(crate) fn start_screen(
+    _: connect::Form,
+    _: String,
+    mut state: Signal<ScreenState>,
+    _: Signal<Option<String>>,
+) -> ScreenTx {
+    state.set(ScreenState::Error(
+        "Graphical VNC/RFB screen console is available in the desktop app.".to_string(),
+    ));
+    ScreenTx {}
 }
 
 /// Strips ANSI CSI/OSC escape sequences and non-printable control characters

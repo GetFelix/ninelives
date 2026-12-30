@@ -581,6 +581,26 @@ impl<S: Read + Write> Session<S> {
         Ok(())
     }
 
+    /// Sets live migration bandwidth and target switchover downtime parameters
+    /// (`migrate-set-parameters`).
+    pub fn set_migrate_parameters(&mut self, params: &MigrateParameters) -> Result<(), QmpError>
+    where
+        S: AsFd,
+    {
+        let mut args = serde_json::Map::new();
+        if let Some(bw) = params.max_bandwidth_bytes {
+            args.insert("max-bandwidth".to_owned(), serde_json::json!(bw));
+        }
+        if let Some(dt) = params.downtime_limit_ms {
+            args.insert("downtime-limit".to_owned(), serde_json::json!(dt));
+        }
+        if args.is_empty() {
+            return Ok(());
+        }
+        self.send_with_fd("migrate-set-parameters", Value::Object(args), None)?;
+        Ok(())
+    }
+
     /// Passes an already-connected migration stream `fd` to QEMU as
     /// `fd:nl-migrate` and starts outgoing live migration (`migrate`).
     pub fn migrate_to_fd(&mut self, fd: BorrowedFd<'_>) -> Result<(), QmpError>
@@ -645,6 +665,15 @@ impl<S: Read + Write> Session<S> {
             _ => Err(QmpError::Message("a reply with no command")),
         }
     }
+}
+
+/// Tunable live migration parameters passed to `migrate-set-parameters`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MigrateParameters {
+    /// Maximum RAM transfer rate in bytes/sec (`max-bandwidth`).
+    pub max_bandwidth_bytes: Option<u64>,
+    /// Target maximum switchover pause in milliseconds (`downtime-limit`).
+    pub downtime_limit_ms: Option<u64>,
 }
 
 /// QEMU's live migration state, as `query-migrate` reports it.

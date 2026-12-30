@@ -439,6 +439,130 @@ pub(crate) async fn vm_action(
                 }
             }
         }
+        VmAsk::VolumeSnapshot { volume, name, .. } => {
+            let label = format!("snapshot {volume}@{name}");
+            match ninelives_start::vm::volume_snapshot_request(&volume, &name) {
+                Ok(r) => (label, r),
+                Err(why) => {
+                    return VmOutcome::Refused {
+                        title: format!("Cannot {label}."),
+                        detail: sentence(&why),
+                        decision: None,
+                    };
+                }
+            }
+        }
+        VmAsk::VolumeRollback { volume, name, .. } => {
+            let label = format!("rollback {volume} to {name}");
+            match ninelives_start::vm::volume_rollback_request(&volume, &name) {
+                Ok(r) => (label, r),
+                Err(why) => {
+                    return VmOutcome::Refused {
+                        title: format!("Cannot {label}."),
+                        detail: sentence(&why),
+                        decision: None,
+                    };
+                }
+            }
+        }
+        VmAsk::VolumeDeleteSnapshot { volume, name, .. } => {
+            let label = format!("delete snapshot {volume}@{name}");
+            match ninelives_start::vm::volume_delete_snapshot_request(&volume, &name) {
+                Ok(r) => (label, r),
+                Err(why) => {
+                    return VmOutcome::Refused {
+                        title: format!("Cannot {label}."),
+                        detail: sentence(&why),
+                        decision: None,
+                    };
+                }
+            }
+        }
+        VmAsk::VmCopy {
+            source_vm,
+            copy_name,
+            new_vm_name,
+            ttl_hours,
+            vcpus,
+            memory_mib,
+        } => {
+            let label = format!("clone {source_vm} as {new_vm_name}");
+            let now_s = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let ends = now_s.saturating_add(u64::from(ttl_hours.max(1)).saturating_mul(3_600));
+            match ninelives_start::vm::vm_copy_request(
+                &copy_name,
+                &source_vm,
+                &new_vm_name,
+                ends,
+                vcpus,
+                memory_mib,
+            ) {
+                Ok(r) => (label, r),
+                Err(why) => {
+                    return VmOutcome::Refused {
+                        title: format!("Cannot {label}."),
+                        detail: sentence(&why),
+                        decision: None,
+                    };
+                }
+            }
+        }
+        VmAsk::BackupNow { vm } => {
+            let label = format!("back up {vm} now");
+            match ninelives_start::vm::backup_now_request(&vm) {
+                Ok(r) => (label, r),
+                Err(why) => {
+                    return VmOutcome::Refused {
+                        title: format!("Cannot {label}."),
+                        detail: sentence(&why),
+                        decision: None,
+                    };
+                }
+            }
+        }
+        VmAsk::BackupSchedule {
+            vm,
+            every_s,
+            keep_last,
+            keep_daily,
+            keep_weekly,
+            keep_monthly,
+        } => {
+            let label = format!("schedule backups for {vm}");
+            match ninelives_start::vm::backup_schedule_request(
+                &vm,
+                every_s,
+                keep_last,
+                keep_daily,
+                keep_weekly,
+                keep_monthly,
+            ) {
+                Ok(r) => (label, r),
+                Err(why) => {
+                    return VmOutcome::Refused {
+                        title: format!("Cannot {label}."),
+                        detail: sentence(&why),
+                        decision: None,
+                    };
+                }
+            }
+        }
+        VmAsk::BackupDisable { vm } => {
+            let label = format!("disable backup schedule for {vm}");
+            match ninelives_start::vm::backup_disable_request(&vm) {
+                Ok(r) => (label, r),
+                Err(why) => {
+                    return VmOutcome::Refused {
+                        title: format!("Cannot {label}."),
+                        detail: sentence(&why),
+                        decision: None,
+                    };
+                }
+            }
+        }
     };
     let (reader, intake) = match ninelives_start::connect(&conn).await {
         Ok(both) => both,
@@ -850,6 +974,154 @@ pub(crate) async fn vm_console_run(
             _ = keepalive.tick() => {
                 if send(&writer, &vm, &In::Alive { session }).await.is_err() {
                     state.set(ConsoleState::Closed("Console heartbeat failed.".to_string()));
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// Runs a live graphical RFB/VNC screen console session (`Which::Screen`) over
+/// `system-consoles/plg.vm.console.<vm>.{in,out}`, decoding Raw RFB rectangles
+/// into `data:image/bmp;base64,...` frames.
+pub(crate) async fn vm_screen_run(
+    on: connect::Form,
+    vm: String,
+    mut rx: tokio::sync::mpsc::UnboundedReceiver<crate::vm_ops::ScreenCmd>,
+    mut state: Signal<crate::vm_ops::ScreenState>,
+    mut frame_uri: Signal<Option<String>>,
+) {
+    use crate::rfb::RfbClient;
+    use crate::vm_ops::{ScreenCmd, ScreenState};
+    use ninelives_reader::path::StreamRef;
+    use ninelives_reader::walk::{Live, Records};
+    use ninelives_start::console::{In, Out, Which, new_session_id, out_stream, send};
+
+    state.set(ScreenState::Connecting);
+    let Ok(conn) = crate::live::conn(&on) else {
+        state.set(ScreenState::Error(
+            "Connection settings are not complete.".to_string(),
+        ));
+        return;
+    };
+    let (reader, writer) = match ninelives_start::connect(&conn).await {
+        Ok(both) => both,
+        Err(why) => {
+            state.set(ScreenState::Error(sentence(&format!("{why:#}"))));
+            return;
+        }
+    };
+    let console_reader = reader.beside(ninelives_start::console::NAMESPACE);
+    let out_ref = StreamRef::named(&out_stream(&vm));
+    let mut records = match console_reader.follow(&out_ref).await {
+        Ok(r) => r,
+        Err(why) => {
+            state.set(ScreenState::Error(sentence(&format!("{why:?}"))));
+            return;
+        }
+    };
+
+    let session = new_session_id();
+    if let Err(why) = send(
+        &writer,
+        &vm,
+        &In::Open {
+            session,
+            which: Which::Screen,
+        },
+    )
+    .await
+    {
+        state.set(ScreenState::Error(sentence(&format!("{why:?}"))));
+        return;
+    }
+
+    let mut rfb = RfbClient::new();
+    let mut keepalive = tokio::time::interval(Duration::from_secs(30));
+    keepalive.tick().await;
+
+    loop {
+        tokio::select! {
+            rec = records.next() => {
+                match rec {
+                    Ok(bytes) => {
+                        let Some(msg) = Out::decode(&bytes) else {
+                            continue;
+                        };
+                        if msg.session() != &session {
+                            continue;
+                        }
+                        match msg {
+                            Out::Opened { .. } => {
+                                state.set(ScreenState::Open {
+                                    width: 0,
+                                    height: 0,
+                                    desktop: "Handshaking RFB 3.8…".to_string(),
+                                    frames: 0,
+                                });
+                            }
+                            Out::Data { bytes, .. } => {
+                                let step = rfb.feed(&bytes);
+                                if let Some(err) = step.error {
+                                    state.set(ScreenState::Error(err));
+                                    let _ = send(&writer, &vm, &In::Close { session }).await;
+                                    break;
+                                }
+                                if !step.send.is_empty() {
+                                    let _ = send(&writer, &vm, &In::Data { session, bytes: step.send }).await;
+                                }
+                                if let Some((w, h)) = rfb.resolution() {
+                                    if let Some(uri) = rfb.take_bmp_data_uri() {
+                                        frame_uri.set(Some(uri));
+                                    }
+                                    state.set(ScreenState::Open {
+                                        width: w,
+                                        height: h,
+                                        desktop: rfb.desktop_name().to_string(),
+                                        frames: rfb.frame_count(),
+                                    });
+                                }
+                            }
+                            Out::Closed { why, .. } => {
+                                state.set(ScreenState::Closed(why.message().to_string()));
+                                break;
+                            }
+                        }
+                    }
+                    Err(why) => {
+                        state.set(ScreenState::Error(sentence(&format!("{why:?}"))));
+                        break;
+                    }
+                }
+            }
+            cmd = rx.recv() => {
+                match cmd {
+                    Some(ScreenCmd::TypeText(text)) => {
+                        let bytes = RfbClient::type_text(&text);
+                        if !bytes.is_empty() {
+                            let _ = send(&writer, &vm, &In::Data { session, bytes }).await;
+                        }
+                    }
+                    Some(ScreenCmd::CtrlAltDel) => {
+                        let bytes = RfbClient::ctrl_alt_del();
+                        let _ = send(&writer, &vm, &In::Data { session, bytes }).await;
+                    }
+                    Some(ScreenCmd::Refresh) => {
+                        if rfb.ready() {
+                            let bytes = rfb.request_update(false);
+                            let _ = send(&writer, &vm, &In::Data { session, bytes }).await;
+                        }
+                    }
+                    Some(ScreenCmd::Close) | None => {
+                        let _ = send(&writer, &vm, &In::Close { session }).await;
+                        state.set(ScreenState::Disconnected);
+                        break;
+                    }
+                }
+            }
+            _ = keepalive.tick() => {
+                if send(&writer, &vm, &In::Alive { session }).await.is_err() {
+                    state.set(ScreenState::Closed("Screen heartbeat failed.".to_string()));
                     break;
                 }
             }

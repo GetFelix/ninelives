@@ -205,3 +205,53 @@ fn by_volume_is_the_description_as_a_reconfigure_names_it() {
             "nics": [{"network": "office"}]})
     );
 }
+
+#[test]
+fn snapshot_copy_and_backup_requests_match_controller_schemas() {
+    let snap = volume_snapshot_request("demo-os", "pre-upgrade").unwrap();
+    assert_eq!(snap.kind, VOLUME_SNAPSHOT);
+    assert_eq!(snap.key, "demo-os");
+    assert_eq!(snap.body, json!({"name": "pre-upgrade"}));
+
+    let rb = volume_rollback_request("demo-os", "pre-upgrade").unwrap();
+    assert_eq!(rb.kind, VOLUME_ROLLBACK);
+    assert_eq!(rb.body, json!({"name": "pre-upgrade"}));
+
+    let del = volume_delete_snapshot_request("demo-os", "pre-upgrade").unwrap();
+    assert_eq!(del.kind, VOLUME_DELETE_SNAPSHOT);
+
+    let copy = vm_copy_request(
+        "stage-1",
+        "demo-vm",
+        "demo-staging",
+        1_800_000_000,
+        Some(2),
+        Some(1024),
+    )
+    .unwrap();
+    assert_eq!(copy.kind, VM_COPY);
+    assert_eq!(copy.key, "stage-1");
+    assert_eq!(
+        copy.body,
+        json!({
+            "ends": 1_800_000_000u64,
+            "vms": {"demo-staging": {"of": "demo-vm", "vcpus": 2, "memory_mib": 1024}}
+        })
+    );
+
+    let bnow = backup_now_request("demo-vm").unwrap();
+    assert_eq!(bnow.kind, BACKUP_NOW);
+    assert_eq!(bnow.key, "demo-vm");
+    assert_eq!(bnow.body, json!({}));
+
+    let bsched = backup_schedule_request("demo-vm", 86_400, 7, 7, 4, 0).unwrap();
+    assert_eq!(bsched.kind, BACKUP_SCHEDULE);
+    assert_eq!(
+        bsched.body,
+        json!({"every_s": 86_400, "keep": {"last": 7, "daily": 7, "weekly": 4, "monthly": 0}})
+    );
+    assert!(backup_schedule_request("demo-vm", 86_400, 0, 0, 0, 0).is_err());
+
+    let bdis = backup_disable_request("demo-vm").unwrap();
+    assert_eq!(bdis.body, json!({"off": true}));
+}

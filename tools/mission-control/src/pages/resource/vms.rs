@@ -16,8 +16,9 @@ use crate::networks::Lease;
 use crate::pages::PageHead;
 use crate::ui::{Kpi, Panel, ReadNotice, Scroll};
 use crate::vm_ops::{
-    self, AppChannelView, AppRuntimeState, ConsoleState, ConsoleTx, MetricRange, VmActor, VmAsk,
-    VmHistoryState, VmMetricsState, VmOutcome, VmVerb, fmt_rate, fmt_time_utc,
+    self, AppChannelView, AppRuntimeState, ConsoleState, ConsoleTx, MetricRange, ScreenCmd,
+    ScreenState, ScreenTx, VmActor, VmAsk, VmHistoryState, VmMetricsState, VmOutcome, VmVerb,
+    fmt_rate, fmt_time_utc,
 };
 use crate::vms::{self, Record, Stand, Vm, Wants};
 use crate::volumes::kept::Kept;
@@ -386,6 +387,7 @@ pub(super) fn Vms() -> Element {
 enum VmTab {
     Overview,
     App,
+    Snapshots,
     Metrics,
     Console,
     History,
@@ -411,7 +413,7 @@ pub(super) fn One(name: String) -> Element {
         .unwrap_or_default();
 
     rsx! {
-        PageHead { title: name.clone(), lede: "Virtual machine lifecycle, live telemetry, console, and audit history.".to_string(), actions: back }
+        PageHead { title: name.clone(), lede: "Virtual machine lifecycle, snapshots, clones, live telemetry, console, and audit history.".to_string(), actions: back }
         ActionResult { place, vm_filter: Some(name.clone()) }
         for notice in look.notices.iter() {
             ReadNotice { key: "{notice.title}", notice: Some(notice.clone()) }
@@ -441,8 +443,9 @@ pub(super) fn One(name: String) -> Element {
                     for (t, label) in [
                         (VmTab::Overview, "Summary & Hardware"),
                         (VmTab::App, "App & Containers"),
+                        (VmTab::Snapshots, "Snapshots & Clones"),
                         (VmTab::Metrics, "Metrics & Graphs"),
-                        (VmTab::Console, "Serial Console"),
+                        (VmTab::Console, "Console & Access"),
                         (VmTab::History, "History & Audit"),
                     ] {
                         a {
@@ -470,6 +473,9 @@ pub(super) fn One(name: String) -> Element {
                     },
                     VmTab::App => rsx! {
                         AppRuntimePanel { vm_name: vm.name.clone() }
+                    },
+                    VmTab::Snapshots => rsx! {
+                        SnapshotsPanel { vm: vm.clone() }
                     },
                     VmTab::Metrics => rsx! {
                         MetricsPanel { vm: vm.clone() }
@@ -867,9 +873,44 @@ fn MetricChart(
     }
 }
 
-/// Interactive VM serial console over `system-consoles/plg.vm.console.<vm>.{in,out}`.
+/// Active console / access mode on the VM Console tab.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConsoleMode {
+    Serial,
+    Screen,
+    Ssh,
+}
+
+/// Interactive VM serial console, graphical VNC/RFB screen (`Which::Screen`),
+/// and zero-static-key short-lived certificate SSH access panel.
 #[component]
 fn ConsolePanel(vm_name: String) -> Element {
+    let mut mode = use_signal(|| ConsoleMode::Serial);
+    rsx! {
+        div { class: "actions", style: "margin-bottom:var(--space-3)",
+            for (m, label) in [
+                (ConsoleMode::Serial, "Serial Console (UART)"),
+                (ConsoleMode::Screen, "Graphical Screen (VNC / RFB)"),
+                (ConsoleMode::Ssh, "Short-Lived Cert SSH"),
+            ] {
+                button {
+                    key: "{label}",
+                    class: if mode() == m { "btn primary" } else { "btn" },
+                    onclick: move |_| mode.set(m),
+                    "{label}"
+                }
+            }
+        }
+        match mode() {
+            ConsoleMode::Serial => rsx! { SerialConsoleView { vm_name } },
+            ConsoleMode::Screen => rsx! { GraphicalScreenView { vm_name } },
+            ConsoleMode::Ssh => rsx! { ShortLivedSshView { vm_name } },
+        }
+    }
+}
+
+#[component]
+fn SerialConsoleView(vm_name: String) -> Element {
     let first = use_context::<connect::First>();
     let state = use_signal(|| ConsoleState::Disconnected);
     let mut output = use_signal(String::new);
@@ -926,7 +967,7 @@ fn ConsolePanel(vm_name: String) -> Element {
     rsx! {
         Panel {
             title: "Serial console".to_string(),
-            meta: format!("plg.vm.console.{vm_name}"),
+            meta: format!("plg.vm.console.{vm_name} (Which::Serial)"),
             div { class: "actions", style: "margin-bottom:var(--space-2);justify-content:space-between;align-items:center",
                 div { class: "actions", style: "align-items:center",
                     span { class: "{badge_cls}", "{badge_label}" }
@@ -983,6 +1024,454 @@ fn ConsolePanel(vm_name: String) -> Element {
                     disabled: !matches!(cur_state, ConsoleState::Open),
                     onclick: send_line,
                     "Send"
+                }
+            }
+        }
+    }
+}
+
+/// Live graphical VNC/RFB display (`Which::Screen` over `plg.vm.console.<vm>`).
+#[component]
+fn GraphicalScreenView(vm_name: String) -> Element {
+    let first = use_context::<connect::First>();
+    let state = use_signal(|| ScreenState::Disconnected);
+    let frame_uri = use_signal(|| None::<String>);
+    let mut text_input = use_signal(String::new);
+    let mut handle = use_signal(|| None::<ScreenTx>);
+
+    let cur_state = state();
+    let connected = matches!(
+        cur_state,
+        ScreenState::Open { .. } | ScreenState::Connecting
+    );
+    let can_connect = first.cluster.read().is_some();
+
+    let (badge_label, badge_cls) = match &cur_state {
+        ScreenState::Disconnected => ("disconnected".to_string(), "chip"),
+        ScreenState::Connecting => ("connecting…".to_string(), "chip"),
+        ScreenState::Open {
+            width,
+            height,
+            frames,
+            ..
+        } if *width > 0 => (format!("{width}×{height} · {frames} frames"), "chip ok"),
+        ScreenState::Open { .. } => ("handshaking…".to_string(), "chip ok"),
+        ScreenState::Closed(_) => ("closed".to_string(), "chip"),
+        ScreenState::Error(_) => ("error".to_string(), "chip danger"),
+    };
+
+    let connect_click = {
+        let vm_name = vm_name.clone();
+        move |_| {
+            if let Some(old) = handle.write().take() {
+                old.send(ScreenCmd::Close);
+            }
+            let Some(on) = first.cluster.read().clone() else {
+                return;
+            };
+            let tx = vm_ops::start_screen(on, vm_name.clone(), state, frame_uri);
+            handle.set(Some(tx));
+        }
+    };
+
+    let disconnect_click = move |_| {
+        if let Some(old) = handle.write().take() {
+            old.send(ScreenCmd::Close);
+        }
+    };
+
+    let send_keys = move |_| {
+        if let Some(tx) = handle.read().as_ref() {
+            let mut s = text_input.read().clone();
+            s.push('\n');
+            tx.send(ScreenCmd::TypeText(s));
+            text_input.set(String::new());
+        }
+    };
+
+    rsx! {
+        Panel {
+            title: "Graphical display (VNC / RFB 3.8)".to_string(),
+            meta: format!("plg.vm.console.{vm_name} (Which::Screen · mTLS over Felix, no VNC TCP port)"),
+            div { class: "actions", style: "margin-bottom:var(--space-2);justify-content:space-between;align-items:center",
+                div { class: "actions", style: "align-items:center",
+                    span { class: "{badge_cls}", "{badge_label}" }
+                    if let ScreenState::Open { desktop, .. } = &cur_state
+                        && !desktop.is_empty()
+                    {
+                        span { class: "xs muted mono", "{desktop}" }
+                    }
+                    if let ScreenState::Closed(why) | ScreenState::Error(why) = &cur_state {
+                        span { class: "xs muted", "{why}" }
+                    }
+                }
+                div { class: "actions",
+                    if connected {
+                        button {
+                            class: "btn",
+                            onclick: move |_| {
+                                if let Some(tx) = handle.read().as_ref() {
+                                    tx.send(ScreenCmd::Refresh);
+                                }
+                            },
+                            "Refresh frame"
+                        }
+                        button {
+                            class: "btn",
+                            onclick: move |_| {
+                                if let Some(tx) = handle.read().as_ref() {
+                                    tx.send(ScreenCmd::CtrlAltDel);
+                                }
+                            },
+                            "Send Ctrl-Alt-Del"
+                        }
+                        button { class: "btn", onclick: disconnect_click, "Disconnect" }
+                    } else {
+                        button {
+                            class: if can_connect { "btn primary" } else { "btn off" },
+                            disabled: !can_connect,
+                            onclick: connect_click,
+                            "Connect graphical screen"
+                        }
+                    }
+                }
+            }
+            if let Some(uri) = frame_uri.read().as_ref() {
+                div { style: "background:#090b0f;border:1px solid var(--border);border-radius:var(--radius-sm);padding:8px;text-align:center;margin-bottom:var(--space-2)",
+                    img {
+                        src: "{uri}",
+                        alt: "Live VM framebuffer",
+                        style: "max-width:100%;height:auto;image-rendering:pixelated;display:block;margin:0 auto",
+                    }
+                }
+            } else {
+                div { class: "callout calm", style: "margin-bottom:var(--space-2)",
+                    if connected {
+                        "Connected to QEMU VNC/RFB over encrypted Felix console streams. Waiting for initial framebuffer…"
+                    } else {
+                        "Click “Connect graphical screen” to stream the VM's VGA/bochs-display framebuffer directly over mTLS Felix streams (no open VNC TCP port on the hypervisor)."
+                    }
+                }
+            }
+            div { class: "vm-console-input",
+                input {
+                    class: "input mono",
+                    placeholder: "Type keystrokes to send to the graphical display…",
+                    disabled: !matches!(cur_state, ScreenState::Open { .. }),
+                    value: "{text_input}",
+                    oninput: move |e| text_input.set(e.value()),
+                    onkeydown: move |e| {
+                        if e.key() == Key::Enter
+                            && let Some(tx) = handle.read().as_ref()
+                        {
+                            let mut s = text_input.read().clone();
+                            s.push('\n');
+                            tx.send(ScreenCmd::TypeText(s));
+                            text_input.set(String::new());
+                        }
+                    },
+                }
+                button {
+                    class: "btn primary",
+                    disabled: !matches!(cur_state, ScreenState::Open { .. }),
+                    onclick: send_keys,
+                    "Send keys"
+                }
+            }
+        }
+    }
+}
+
+/// Zero-static-key short-lived OpenSSH certificate access guide for one VM.
+#[component]
+fn ShortLivedSshView(vm_name: String) -> Element {
+    let feed = use_context::<Feed>();
+    let mut principal = use_signal(|| "debian".to_string());
+    let mut ttl_mins = use_signal(|| "60".to_string());
+    let mut ca_name = use_signal(|| format!("ssh-ca-{vm_name}"));
+
+    let vm_ip = feed
+        .networks
+        .read()
+        .value()
+        .and_then(|nets| nets.of(&vm_name).next().map(|l| l.address().to_string()))
+        .unwrap_or_else(|| format!("<{vm_name}-ip>"));
+
+    let ca = ca_name.read().clone();
+    let user = principal.read().clone();
+    let ttl = ttl_mins.read().clone();
+    let provision_cmd = format!(
+        "# 1. Create a sealed 32-byte Ed25519 SSH CA seed scoped strictly to VM `{vm_name}`:\n\
+         fx credential make {ca} --for ssh={vm_name} --bytes 32\n\n\
+         # 2. Connect with a short-lived ({ttl}m) Ed25519 user certificate (no static authorized_keys):\n\
+         ssh -o CertificateFile=~/.ssh/{vm_name}-cert.pub -i ~/.ssh/id_ed25519 {user}@{vm_ip}"
+    );
+
+    rsx! {
+        Panel {
+            title: "Short-lived certificate SSH (zero static keys)".to_string(),
+            meta: "nl-credentials · Ed25519 OpenSSH user certificates (PROTOCOL.certkeys)".to_string(),
+            p { class: "muted", style: "margin-top:0",
+                "NineLives seals an Ed25519 SSH CA seed in the core credential store scoped to "
+                span { class: "mono", "ssh={vm_name}" }
+                " so certificates expire automatically with no static SSH keys left on disk."
+            }
+            div { class: "kpis", style: "margin-bottom:var(--space-3)",
+                div { class: "kpi",
+                    span { class: "label", "Target IP" }
+                    span { class: "stat-value mono", "{vm_ip}" }
+                    span { class: "kpi-sub", "from IPAM leases" }
+                }
+                div { class: "kpi",
+                    span { class: "label", "Principal" }
+                    input {
+                        class: "input mono",
+                        value: "{principal}",
+                        oninput: move |e| principal.set(e.value()),
+                    }
+                }
+                div { class: "kpi",
+                    span { class: "label", "CA Credential" }
+                    input {
+                        class: "input mono",
+                        value: "{ca_name}",
+                        oninput: move |e| ca_name.set(e.value()),
+                    }
+                }
+                div { class: "kpi",
+                    span { class: "label", "Cert TTL (min)" }
+                    input {
+                        class: "input mono",
+                        value: "{ttl_mins}",
+                        oninput: move |e| ttl_mins.set(e.value()),
+                    }
+                }
+            }
+            pre { class: "code", "{provision_cmd}" }
+        }
+    }
+}
+
+/// Snapshots, instant rollback, copy-on-write staging clones (`vm/copy@1`),
+/// and encrypted off-node backups (`backup/now@1`, `backup/schedule@1`).
+#[component]
+fn SnapshotsPanel(vm: Vm) -> Element {
+    let feed = use_context::<Feed>();
+    let actor = use_context::<VmActor>();
+    let first = use_context::<connect::First>();
+    let can_act = first.cluster.read().is_some();
+    let asking = actor.asking();
+
+    let attached_vols: Vec<String> = {
+        let vols = feed.volumes.read();
+        disks(&vm, vols.value())
+            .into_iter()
+            .filter_map(|r| r.volume)
+            .collect()
+    };
+
+    let mut selected_vol = use_signal(|| attached_vols.first().cloned().unwrap_or_default());
+    let mut snap_name = use_signal(|| "pre-upgrade".to_string());
+    let mut copy_name = use_signal(|| format!("{}-stage", vm.name));
+    let mut clone_vm_name = use_signal(|| format!("{}-staging", vm.name));
+    let mut ttl_hours = use_signal(|| "24".to_string());
+    let mut every_hours = use_signal(|| "24".to_string());
+    let mut keep_last = use_signal(|| "7".to_string());
+    let mut keep_daily = use_signal(|| "7".to_string());
+    let mut keep_weekly = use_signal(|| "4".to_string());
+
+    let vm_for_snap = vm.name.clone();
+    let vm_for_rb = vm.name.clone();
+    let vm_for_del = vm.name.clone();
+    let vm_for_copy = vm.name.clone();
+    let vm_for_bnow = vm.name.clone();
+    let vm_for_bsched = vm.name.clone();
+    let vm_for_bdis = vm.name.clone();
+
+    rsx! {
+        Panel {
+            title: "Volume snapshots & instant rollback".to_string(),
+            meta: "ninelives:volume/{snapshot,rollback,delete-snapshot}@1".to_string(),
+            p { class: "muted", style: "margin-top:0",
+                "Takes a crash-consistent copy-on-write snapshot by briefly pausing QEMU via QMP, flushing guest disks, and resuming automatically."
+            }
+            if attached_vols.is_empty() {
+                p { class: "note", "No attached volumes found for {vm.name}." }
+            } else {
+                div { class: "actions", style: "align-items:center;flex-wrap:wrap;gap:var(--space-2)",
+                    select {
+                        class: "input mono",
+                        style: "max-width:240px",
+                        onchange: move |e| selected_vol.set(e.value()),
+                        for v in attached_vols.iter() {
+                            option { key: "{v}", value: "{v}", selected: *selected_vol.read() == *v, "{v}" }
+                        }
+                    }
+                    input {
+                        class: "input mono",
+                        style: "max-width:220px",
+                        placeholder: "snapshot name (a-z, 0-9, -)",
+                        value: "{snap_name}",
+                        oninput: move |e| snap_name.set(e.value()),
+                    }
+                    button {
+                        class: if can_act && !asking { "btn primary" } else { "btn off" },
+                        disabled: !can_act || asking,
+                        onclick: move |_| {
+                            let vol = selected_vol.read().clone();
+                            let name = snap_name.read().clone();
+                            actor.send.call(VmAsk::VolumeSnapshot {
+                                vm: vm_for_snap.clone(),
+                                volume: vol,
+                                name,
+                            });
+                        },
+                        "Take snapshot"
+                    }
+                    button {
+                        class: "btn",
+                        disabled: !can_act || asking,
+                        onclick: move |_| {
+                            let vol = selected_vol.read().clone();
+                            let name = snap_name.read().clone();
+                            actor.send.call(VmAsk::VolumeRollback {
+                                vm: vm_for_rb.clone(),
+                                volume: vol,
+                                name,
+                            });
+                        },
+                        "Rollback to snapshot"
+                    }
+                    button {
+                        class: "btn",
+                        disabled: !can_act || asking,
+                        onclick: move |_| {
+                            let vol = selected_vol.read().clone();
+                            let name = snap_name.read().clone();
+                            actor.send.call(VmAsk::VolumeDeleteSnapshot {
+                                vm: vm_for_del.clone(),
+                                volume: vol,
+                                name,
+                            });
+                        },
+                        "Delete snapshot"
+                    }
+                }
+            }
+        }
+        Panel {
+            title: "Instant staging clone (copy-on-write with auto-expiry)".to_string(),
+            meta: "ninelives:vm/copy@1".to_string(),
+            p { class: "muted", style: "margin-top:0",
+                "Clones {vm.name} and its volumes into an isolated staging copy that cleans itself up automatically after its TTL expires."
+            }
+            div { class: "actions", style: "align-items:center;flex-wrap:wrap;gap:var(--space-2)",
+                input {
+                    class: "input mono",
+                    style: "max-width:200px",
+                    placeholder: "copy id",
+                    value: "{copy_name}",
+                    oninput: move |e| copy_name.set(e.value()),
+                }
+                input {
+                    class: "input mono",
+                    style: "max-width:220px",
+                    placeholder: "new VM name",
+                    value: "{clone_vm_name}",
+                    oninput: move |e| clone_vm_name.set(e.value()),
+                }
+                input {
+                    class: "input mono",
+                    style: "max-width:110px",
+                    placeholder: "TTL hours",
+                    value: "{ttl_hours}",
+                    oninput: move |e| ttl_hours.set(e.value()),
+                }
+                button {
+                    class: if can_act && !asking { "btn primary" } else { "btn off" },
+                    disabled: !can_act || asking,
+                    onclick: move |_| {
+                        let hours = ttl_hours.read().trim().parse::<u32>().unwrap_or(24).max(1);
+                        actor.send.call(VmAsk::VmCopy {
+                            source_vm: vm_for_copy.clone(),
+                            copy_name: copy_name.read().clone(),
+                            new_vm_name: clone_vm_name.read().clone(),
+                            ttl_hours: hours,
+                            vcpus: None,
+                            memory_mib: None,
+                        });
+                    },
+                    "Create staging clone"
+                }
+            }
+        }
+        Panel {
+            title: "Encrypted off-node backups".to_string(),
+            meta: "ninelives:backup/{now,schedule}@1".to_string(),
+            p { class: "muted", style: "margin-top:0",
+                "Incremental, client-side encrypted block backups to object storage with verifiable restore points."
+            }
+            div { class: "actions", style: "align-items:center;flex-wrap:wrap;gap:var(--space-2);margin-bottom:var(--space-2)",
+                button {
+                    class: if can_act && !asking { "btn primary" } else { "btn off" },
+                    disabled: !can_act || asking,
+                    onclick: move |_| {
+                        actor.send.call(VmAsk::BackupNow { vm: vm_for_bnow.clone() });
+                    },
+                    "Back up now"
+                }
+                span { class: "xs muted", "Schedule every (hours):" }
+                input {
+                    class: "input mono",
+                    style: "max-width:80px",
+                    value: "{every_hours}",
+                    oninput: move |e| every_hours.set(e.value()),
+                }
+                span { class: "xs muted", "Keep last / daily / weekly:" }
+                input {
+                    class: "input mono",
+                    style: "max-width:64px",
+                    value: "{keep_last}",
+                    oninput: move |e| keep_last.set(e.value()),
+                }
+                input {
+                    class: "input mono",
+                    style: "max-width:64px",
+                    value: "{keep_daily}",
+                    oninput: move |e| keep_daily.set(e.value()),
+                }
+                input {
+                    class: "input mono",
+                    style: "max-width:64px",
+                    value: "{keep_weekly}",
+                    oninput: move |e| keep_weekly.set(e.value()),
+                }
+                button {
+                    class: "btn",
+                    disabled: !can_act || asking,
+                    onclick: move |_| {
+                        let hrs = every_hours.read().trim().parse::<u64>().unwrap_or(24).max(1);
+                        let last = keep_last.read().trim().parse::<u32>().unwrap_or(7);
+                        let daily = keep_daily.read().trim().parse::<u32>().unwrap_or(7);
+                        let weekly = keep_weekly.read().trim().parse::<u32>().unwrap_or(4);
+                        actor.send.call(VmAsk::BackupSchedule {
+                            vm: vm_for_bsched.clone(),
+                            every_s: hrs.saturating_mul(3_600),
+                            keep_last: last,
+                            keep_daily: daily,
+                            keep_weekly: weekly,
+                            keep_monthly: 0,
+                        });
+                    },
+                    "Save schedule"
+                }
+                button {
+                    class: "btn",
+                    disabled: !can_act || asking,
+                    onclick: move |_| {
+                        actor.send.call(VmAsk::BackupDisable { vm: vm_for_bdis.clone() });
+                    },
+                    "Disable schedule"
                 }
             }
         }

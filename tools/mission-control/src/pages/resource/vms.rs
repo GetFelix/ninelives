@@ -580,7 +580,7 @@ fn VmActionBar(vm: Vm, stand: Stand, hosts: Vec<String>) -> Element {
                 class: "btn",
                 disabled: asking,
                 onclick: move |_| confirm.set(ConfirmMode::Migrate),
-                "Migrate…"
+                "Live migrate…"
             }
             button {
                 class: "btn",
@@ -614,8 +614,8 @@ fn VmActionBar(vm: Vm, stand: Stand, hosts: Vec<String>) -> Element {
             },
             ConfirmMode::Migrate => rsx! {
                 div { class: "callout calm", role: "status", style: "margin-bottom:var(--space-3)",
-                    span { class: "strong", "Migrate {vm.name} " }
-                    "Choose a target compute machine or leave automatic for vm-placement to pick an eligible peer."
+                    span { class: "strong", "Live-migrate {vm.name} " }
+                    "Streams guest RAM to a peer compute machine over QMP with pause-before-switchover and claim-epoch fencing (zero guest reboot). Leave automatic for vm-placement to choose an eligible peer."
                     div { class: "actions", style: "margin-top:var(--space-2);align-items:center",
                         select {
                             class: "input mono",
@@ -638,7 +638,7 @@ fn VmActionBar(vm: Vm, stand: Stand, hosts: Vec<String>) -> Element {
                                     verb: VmVerb::Migrate { to },
                                 });
                             },
-                            "Start migration"
+                            "Start live migration"
                         }
                         button { class: "btn", onclick: move |_| confirm.set(ConfirmMode::None), "Cancel" }
                     }

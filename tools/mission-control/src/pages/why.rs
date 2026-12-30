@@ -195,31 +195,32 @@ fn ReplayInspector() -> Element {
             title: format!("Side-by-side output diff · {}", cmp.workload),
             meta: cmp.baseline_label.clone(),
             Scroll { label: "Speculative replay diff",
-                table { class: "table dense",
+                table { class: "table dense", style: "width:100%;table-layout:auto",
                     thead {
                         tr {
-                            th { "Offset" }
-                            th { "Input" }
-                            th { "Recorded Effect" }
-                            th { "Baseline Output" }
-                            th { "Speculative Output" }
-                            th { "Diff" }
+                            th { style: "width:64px", "Offset" }
+                            th { style: "width:25%", "Input" }
+                            th { style: "width:19%", "Recorded Effect" }
+                            th { style: "width:22%", "Baseline Output" }
+                            th { style: "width:22%", "Speculative Output" }
+                            th { style: "width:84px", "Diff" }
                         }
                     }
                     tbody {
                         for row in cmp.rows.iter() {
                             tr { key: "{row.offset}",
-                                td { class: "mono xs", "@{row.offset}" }
-                                td { class: "xs", "{row.input_summary}" }
-                                td { class: "mono xs muted",
+                                td { class: "mono xs", style: "white-space:nowrap", "@{row.offset}" }
+                                td { class: "xs", style: "white-space:normal;overflow-wrap:anywhere", "{row.input_summary}" }
+                                td { class: "mono xs muted", style: "white-space:normal;overflow-wrap:anywhere",
                                     {row.recorded_effect.as_deref().unwrap_or("–")}
                                 }
-                                td { class: "mono xs", "{row.baseline_output}" }
+                                td { class: "mono xs", style: "white-space:normal;overflow-wrap:anywhere", "{row.baseline_output}" }
                                 td {
                                     class: if row.kind == DiffKind::Changed { "mono xs strong" } else { "mono xs" },
+                                    style: "white-space:normal;overflow-wrap:anywhere",
                                     "{row.speculative_output}"
                                 }
-                                td {
+                                td { style: "white-space:nowrap",
                                     match row.kind {
                                         DiffKind::Unchanged => rsx! { span { class: "chip", "same" } },
                                         DiffKind::Changed => rsx! { span { class: "chip ok", "changed" } },

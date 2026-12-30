@@ -31,7 +31,8 @@ mod vms;
 mod volumes;
 
 use felixd_core::admission::{
-    Allowed, Asked, Change, Decision, Owners, Policy, Refusal, Request, TypeRule, step as decide,
+    Allowed, Asked, Change, Decision, Owners, Policy, Refusal, Request, TypeRule,
+    step_at as decide_at,
 };
 use nl_library::carry;
 use serde_json::Value;
@@ -432,15 +433,36 @@ pub fn step(
     payload: &[u8],
     copiers: &[String],
 ) -> Vec<Decision> {
-    let copied = publisher.is_some_and(|publisher| copiers.iter().any(|c| c == publisher));
-    decide(
-        &policy_for(payload, copied),
+    step_at(
         owners,
         offset,
         timestamp_micros,
         publisher,
         payload,
         copiers,
+        None,
+    )
+}
+
+/// As [`step`], with admission's own namespace from the `namespace` setting.
+pub fn step_at(
+    owners: &mut Owners,
+    offset: u64,
+    timestamp_micros: u64,
+    publisher: Option<&str>,
+    payload: &[u8],
+    copiers: &[String],
+    home: Option<&str>,
+) -> Vec<Decision> {
+    let copied = publisher.is_some_and(|publisher| copiers.iter().any(|c| c == publisher));
+    decide_at(
+        &policy_for(payload, copied),
+        owners,
+        offset,
+        timestamp_micros,
+        (publisher, payload),
+        copiers,
+        home,
     )
 }
 

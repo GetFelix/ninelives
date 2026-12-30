@@ -22,7 +22,7 @@ use felixd_core::guest_settings::GuestSettings;
 use felixd_core::revocations::Grant;
 use felixd_core::rules::Rules;
 use felixd_runtime::{Compiled, Emit, Input, Limits, Runtime, Stepped, Workload};
-use nl_admission::{TYPES, step};
+use nl_admission::{TYPES, step_at};
 use serde_json::{Value, json};
 
 const ANA: &str = "p:ana";
@@ -63,7 +63,10 @@ fn built() -> &'static (Runtime, Compiled) {
 
 fn load() -> Workload {
     let (runtime, compiled) = built();
-    let settings = [("copiers".to_owned(), COPIER.to_owned())];
+    let settings = [
+        ("copiers".to_owned(), COPIER.to_owned()),
+        ("namespace".to_owned(), "system".to_owned()),
+    ];
     let settings = GuestSettings::try_from(BTreeMap::from(settings)).unwrap();
     let limits = Limits {
         fuel_per_call: FUEL_PER_CALL,
@@ -109,7 +112,15 @@ fn run(module: &mut Workload, offset: u64, (who, payload): &Record) -> Vec<Decis
 
 fn native(owners: &mut Owners, offset: u64, (who, payload): &Record) -> Vec<Decision> {
     let copiers = [COPIER.to_owned()];
-    step(owners, offset, at(offset), Some(who), payload, &copiers)
+    step_at(
+        owners,
+        offset,
+        at(offset),
+        Some(who),
+        payload,
+        &copiers,
+        Some("system"),
+    )
 }
 
 fn at(offset: u64) -> u64 {

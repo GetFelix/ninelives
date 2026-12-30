@@ -347,7 +347,7 @@ class Fetching(unittest.TestCase):
                         dc.Cluster.from_release("v0.1.0-preview.1", "k.tar.gz", pathlib.Path(folder))
 
     def test_release_checkout_refreshes_a_cached_kit_from_an_older_commit(self):
-        with tempfile.TemporaryDirectory() as folder:
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(dc, "accelerator", return_value="tcg"):
             cluster = dc.Cluster(pathlib.Path(folder))
             kit = cluster.kit.root
             for rel in dc.Kit.FILES.values():

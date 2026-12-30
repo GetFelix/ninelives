@@ -1253,8 +1253,10 @@ dependencies = [
 name = "nl-vm-images"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "miniz_oxide",
  "ring",
+ "ruzstd",
  "serde",
  "serde_json",
 ]

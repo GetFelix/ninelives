@@ -278,6 +278,9 @@ pub async fn copies<L: Caches>(log: &L, given: Option<u32>) -> Copies {
     }
 }
 
+/// Interface provided by compute workers and `vm-placement` for container app VMs.
+const VM_DRIVER_INTERFACE: &str = "ninelives:vm/driver@1";
+
 /// What keeps `entry` from starting on any cluster.
 pub(crate) fn never(entry: &Entry, module: Option<&Module>) -> Vec<Reason> {
     let mut reasons = Vec::new();
@@ -301,7 +304,13 @@ pub(crate) fn never(entry: &Entry, module: Option<&Module>) -> Vec<Reason> {
             });
         }
     }
-    let interfaces = entry.interfaces.iter().cloned().map(Reason::Interface);
+    let container_only = entry.is_container_only();
+    let interfaces = entry
+        .interfaces
+        .iter()
+        .filter(|name| !(container_only && name.as_str() == VM_DRIVER_INTERFACE))
+        .cloned()
+        .map(Reason::Interface);
     reasons.extend(interfaces);
     reasons
 }
@@ -350,6 +359,21 @@ pub(crate) async fn look<L: Log + Caches>(
         return Ok((found, None));
     };
     if !found.reasons.is_empty() {
+        return Ok((found, None));
+    }
+    if program.is_container() {
+        // Container apps run inside a dedicated VM via `ninelives:app/start@1`
+        // and `vm-placement`; they have no Wasm module in `modules` cache and
+        // no `wl.<id>.out` workload stream of their own.
+        found.copies = copies::USUAL;
+        let needs = level(start.entry, start.given);
+        let runs = admission(log, needs, &mut found).await?;
+        let holder = if runs {
+            holder(log, &mut found).await
+        } else {
+            None
+        };
+        nodes(log, needs, holder, &mut found).await;
         return Ok((found, None));
     }
     let room = copies(log, start.copies).await;

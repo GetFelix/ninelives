@@ -55,7 +55,7 @@ nl-quota = { path = "../../plugins/quota" }
 nl-vm-import = { path = "../../plugins/vm-import" }
 # `fx image` (docs/components/vm-images.md): reading a qcow2, the requests and
 # records, and sending an image by signed links.
-nl-vm-images = { path = "../../plugins/vm-images", features = ["library"] }
+nl-vm-images = { path = "../../plugins/vm-images", features = ["library", "flat"] }
 nl-vm-backup = { path = "../../plugins/vm-backup", features = ["upload"] }
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 ruzstd = { version = "0.9.1", default-features = false, features = ["std", "hash"] }

@@ -483,8 +483,29 @@ fn the_command_line() {
         ("delete a --kind iso", "--kind is not for"),
         ("list more", "give fx image"),
         ("upload f --name a --name b", "given twice"),
+        ("flatten oci out.erofs --arch riscv64", "amd64 or arm64"),
+        ("flatten oci out.erofs --kind iso", "--kind is not for"),
     ] {
         let said = parsed(bad).unwrap_err();
         assert!(said.contains(why), "{bad}: {said}");
     }
+    let flat = parsed("flatten ./oci ./out.erofs --arch arm64 --json").unwrap();
+    assert!(flat.json);
+    assert_eq!(
+        flat.ask,
+        Ask::Flatten(Flatten {
+            oci_dir: PathBuf::from("./oci"),
+            output: PathBuf::from("./out.erofs"),
+            arch: nl_vm_images::flat::Arch::Aarch64,
+        })
+    );
+    let flat_x86 = parsed("flatten ./oci ./out.erofs --arch amd64").unwrap();
+    assert_eq!(
+        flat_x86.ask,
+        Ask::Flatten(Flatten {
+            oci_dir: PathBuf::from("./oci"),
+            output: PathBuf::from("./out.erofs"),
+            arch: nl_vm_images::flat::Arch::X86_64,
+        })
+    );
 }

@@ -47,7 +47,9 @@ pub use ask::{
     put_module, wait_for,
 };
 pub use ready::{Copies, Ready, Reason, Stored, copies, reads, ready, stored};
-pub use start::{NotStarted, Read, Start, Started, start, start_checked};
+pub use start::{
+    ContainerStarted, NotStarted, Read, Start, Started, start, start_checked, start_container_app,
+};
 pub use writes::connect;
 
 // The tests make certificates as the credentials' library does.

@@ -116,6 +116,14 @@ pub(crate) struct Upload {
     pub(crate) store_ca: Option<PathBuf>,
 }
 
+/// An OCI layout directory to flatten into a deterministic read-only EROFS disk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Flatten {
+    pub(crate) oci_dir: PathBuf,
+    pub(crate) output: PathBuf,
+    pub(crate) arch: nl_vm_images::flat::Arch,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Ask {
     Upload(Upload),
@@ -124,6 +132,7 @@ pub(crate) enum Ask {
         name: Name,
         store_ca: Option<PathBuf>,
     },
+    Flatten(Flatten),
 }
 
 /// `fx image`, as given.
@@ -154,7 +163,7 @@ pub(crate) fn parse(
         match arg.as_str() {
             "-h" | "--help" => return Ok(Command::Help),
             "--json" => json = true,
-            "--name" | "--kind" | "--sha256" | "--store-ca" | "--wait-secs" => {
+            "--name" | "--kind" | "--sha256" | "--store-ca" | "--wait-secs" | "--arch" => {
                 if once.iter().any(|(f, _)| f == arg) {
                     return Err(format!("{arg} given twice"));
                 }
@@ -221,9 +230,29 @@ pub(crate) fn parse(
             name: Name::parse(name)?,
             store_ca: store_ca(),
         },
+        ["flatten", oci_dir, output] => {
+            let arch = match take("--arch").as_deref() {
+                None => {
+                    if cfg!(target_arch = "aarch64") {
+                        nl_vm_images::flat::Arch::Aarch64
+                    } else {
+                        nl_vm_images::flat::Arch::X86_64
+                    }
+                }
+                Some("amd64" | "x86_64") => nl_vm_images::flat::Arch::X86_64,
+                Some("arm64" | "aarch64") => nl_vm_images::flat::Arch::Aarch64,
+                Some(_) => return Err("--arch is amd64 or arm64".to_owned()),
+            };
+            Ask::Flatten(Flatten {
+                oci_dir: PathBuf::from(oci_dir),
+                output: PathBuf::from(output),
+                arch,
+            })
+        }
         _ => {
             return Err(
-                "give fx image upload <file> --name <name>, fx image list or fx image delete <name>"
+                "give fx image upload <file> --name <name>, fx image list, fx image delete <name>, \
+                 or fx image flatten <oci-dir> <output.erofs>"
                     .to_owned(),
             );
         }
@@ -245,6 +274,7 @@ impl Ask {
             Ask::Upload(_) => "upload",
             Ask::List => "list",
             Ask::Delete { .. } => "delete",
+            Ask::Flatten(_) => "flatten",
         }
     }
 }
@@ -1042,6 +1072,99 @@ pub(crate) fn deleted(name: &Name, id: ImageId, json: bool) -> String {
         true => json!({"command": "image delete", "name": name, "id": id.to_string()}).to_string(),
         false => format!("{name} is deleted: {id}"),
     }
+}
+
+/// Flattens an OCI image layout directory on disk into one deterministic
+/// uncompressed EROFS disk image (`FORMAT = 1`, `app-runner.md` R1).
+pub(crate) fn flatten(given: &Flatten) -> Result<nl_vm_images::flat::Flat, String> {
+    let oci = nl_vm_images::flat::OciDir(given.oci_dir.clone());
+    let top = oci
+        .top()
+        .map_err(|e| format!("{}: {e}", given.oci_dir.display()))?;
+
+    let dir = std::env::temp_dir();
+    let spill_path = dir.join(format!("fx-flatten-spill-{}", std::process::id()));
+    let spill = File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&spill_path)
+        .map_err(|e| format!("temporary spill file in {}: {e}", dir.display()))?;
+    let _ = std::fs::remove_file(&spill_path);
+
+    let out_file =
+        File::create(&given.output).map_err(|e| format!("{}: {e}", given.output.display()))?;
+    let mut writer = io::BufWriter::new(out_file);
+    let done = nl_vm_images::flat::flatten(&oci, &top, given.arch, spill, &mut writer)
+        .map_err(|e| format!("flatten {}: {e}", given.oci_dir.display()))?;
+    writer
+        .flush()
+        .map_err(|e| format!("{}: {e}", given.output.display()))?;
+    Ok(done)
+}
+
+/// Formats the result of `fx image flatten` as human text or JSON.
+pub(crate) fn flattened(given: &Flatten, done: &nl_vm_images::flat::Flat, json: bool) -> String {
+    if json {
+        return json!({
+            "command": "image flatten",
+            "format": nl_vm_images::flat::FORMAT,
+            "arch": given.arch.oci(),
+            "output": given.output.display().to_string(),
+            "id": done.id.to_string(),
+            "length": done.length,
+            "manifest": done.manifest.to_string(),
+            "program": {
+                "entrypoint": done.program.entrypoint,
+                "cmd": done.program.cmd,
+                "env": done.program.env,
+                "user": done.program.user,
+                "dir": done.program.dir,
+            },
+            "capabilities_stripped": done.capabilities,
+        })
+        .to_string();
+    }
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "flattened {} -> {} ({}, {}, format {}, arch {})",
+        given.oci_dir.display(),
+        given.output.display(),
+        size(done.length),
+        done.id,
+        nl_vm_images::flat::FORMAT,
+        given.arch.oci()
+    );
+    let _ = writeln!(out, "manifest: {}", done.manifest);
+    if !done.program.entrypoint.is_empty() {
+        let _ = writeln!(out, "entrypoint: {:?}", done.program.entrypoint);
+    }
+    if !done.program.cmd.is_empty() {
+        let _ = writeln!(out, "cmd: {:?}", done.program.cmd);
+    }
+    if !done.program.user.is_empty() {
+        let _ = writeln!(out, "user: {}", done.program.user);
+    }
+    if !done.program.dir.is_empty() {
+        let _ = writeln!(out, "dir: {}", done.program.dir);
+    }
+    if !done.capabilities.is_empty() {
+        let _ = writeln!(
+            out,
+            "capabilities stripped ({}): {}",
+            done.capabilities.len(),
+            done.capabilities.join(", ")
+        );
+    }
+    let _ = write!(
+        out,
+        "upload with: fx image upload {} --name <namespace>/<name> --sha256 {}",
+        given.output.display(),
+        done.id
+    );
+    out
 }
 
 #[cfg(all(test, target_os = "linux"))]

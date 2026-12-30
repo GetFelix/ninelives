@@ -16,7 +16,7 @@ use felixd_core::names;
 use felixd_core::spec::WorkloadSpec;
 use ninelives_reader::cluster::Caches;
 use ninelives_reader::copies::USUAL;
-use ninelives_reader::walk::Log;
+use ninelives_reader::walk::{Live, Log};
 use nl_library::entry::Source;
 use nl_library::start::{Given, Stream, body, id};
 use nl_library::{Entry, Problem};
@@ -24,7 +24,11 @@ use serde_json::Value;
 
 use crate::ask::{Accepted, Module, Settled, Stopped, ask};
 use crate::ready::{Chunks, Reason, look, never};
-use crate::writes::Intake;
+use crate::typed::{self, Request as TypedRequest};
+use crate::writes::{Intake, Requests};
+
+/// Typed request kind that starts a library app (including container apps).
+const APP_START: &str = "ninelives:app/start@1";
 
 /// What to start, as a person filled it in.
 #[derive(Clone, Copy, Debug)]
@@ -73,10 +77,8 @@ impl Start<'_> {
         self.copies.unwrap_or(USUAL)
     }
 
-    /// The request, for a module of `module_bytes` bytes, whose chunks are
-    /// under keyed addresses when `keyed`, and `copies` of its streams: what
-    /// felixd's admission reads on `sys.intake`.
-    fn request(&self, module_bytes: u64, keyed: bool, copies: u32) -> Result<Value, Vec<Problem>> {
+    /// The full `ninelives:app/start@1` body for `self`.
+    fn app_body(&self, module_bytes: u64, copies: u32) -> Result<Value, Vec<Problem>> {
         // With several programs what was filled in has no one place, and
         // `never` refuses the entry.
         let given = self.entry.programs.first().map(|program| {
@@ -87,7 +89,14 @@ impl Start<'_> {
             (program.name.clone(), given)
         });
         let given = given.into_iter().collect();
-        let mut body = body(self.entry, self.manifest, self.app, &given, copies)?;
+        body(self.entry, self.manifest, self.app, &given, copies)
+    }
+
+    /// The request, for a module of `module_bytes` bytes, whose chunks are
+    /// under keyed addresses when `keyed`, and `copies` of its streams: what
+    /// felixd's admission reads on `sys.intake`.
+    fn request(&self, module_bytes: u64, keyed: bool, copies: u32) -> Result<Value, Vec<Problem>> {
+        let mut body = self.app_body(module_bytes, copies)?;
         let workload = body.pointer_mut("/items/0/workload").map(Value::take);
         let mut workload = workload.unwrap_or_default();
         // A machine below this level would take the workload and fail on its
@@ -130,6 +139,21 @@ pub struct Started {
     pub unchecked: Vec<String>,
 }
 
+/// A container app start (`ninelives:app/start@1`) that admission answered in
+/// namespace `system`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContainerStarted {
+    /// The app's name (`key` of `ninelives:app/start@1`).
+    pub app: String,
+    /// The VM id created for the container program (`<app>-<program>`).
+    pub vm_id: String,
+    /// The request's offset on `sys.intake` in `system`.
+    pub request: u64,
+    pub settled: typed::Settled,
+    /// What could not be checked before asking.
+    pub unchecked: Vec<String>,
+}
+
 /// Why nothing was started, or it is not known.
 #[derive(Debug)]
 pub enum NotStarted {
@@ -138,6 +162,51 @@ pub enum NotStarted {
     /// The cluster or the entry is not ready. Nothing was written.
     NotReady(Vec<Reason>),
     Stopped(Stopped),
+}
+
+/// Starts a container-only library entry as `start.app` by submitting a typed
+/// `ninelives:app/start@1` request to `system` (`control`).
+pub async fn start_container_app<L: Log + Caches + Live, R: Requests>(
+    control: &L,
+    intake: &R,
+    start: &Start<'_>,
+    wait: Duration,
+) -> Result<ContainerStarted, NotStarted> {
+    let unasked = |why: Error| NotStarted::Stopped(Stopped::Unasked(why));
+    let reasons = start.never(None);
+    if !reasons.is_empty() {
+        return Err(NotStarted::NotReady(reasons));
+    }
+    let Some(program) = start.entry.programs.first().filter(|p| p.is_container()) else {
+        return Err(unasked(anyhow!(
+            "entry is not a single-program container app"
+        )));
+    };
+    let body = start
+        .app_body(0, start.shown_copies())
+        .map_err(NotStarted::Form)?;
+    let (found, _) = look(control, start, None, Chunks::Last)
+        .await
+        .map_err(unasked)?;
+    if !found.reasons.is_empty() {
+        return Err(NotStarted::NotReady(found.reasons));
+    }
+    let request = TypedRequest {
+        kind: APP_START.to_owned(),
+        key: start.app.to_owned(),
+        seen: None,
+        body,
+    };
+    let sent = typed::send(control, intake, &request, wait)
+        .await
+        .map_err(NotStarted::Stopped)?;
+    Ok(ContainerStarted {
+        app: start.app.to_owned(),
+        vm_id: id(start.app, &program.name),
+        request: sent.request,
+        settled: sent.settled,
+        unchecked: found.unchecked,
+    })
 }
 
 /// Starts `start.entry` as `start.app`, and waits up to `wait` for admission's

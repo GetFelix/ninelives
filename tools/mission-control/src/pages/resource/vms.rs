@@ -1,21 +1,26 @@
-//! A cluster's virtual machines, from the records of them. It reads only.
+//! A cluster's virtual machines: fleet summary, lifecycle actions (start, stop,
+//! force-stop, restart, migrate, delete), live CPU/memory/disk/network metrics
+//! and graphs from `figures`, event/failover history, and interactive serial
+//! console.
 
 use dioxus::prelude::*;
 
 use super::link;
 use super::shared::{Led, Machines, OnMachine, WhyByFx, size};
 use crate::Route;
+use crate::chart;
+use crate::connect;
 use crate::data::thousands;
-use crate::feed::{Feed, Notice};
+use crate::feed::{Feed, Notice, Place};
 use crate::networks::Lease;
 use crate::pages::PageHead;
-use crate::ui::{Panel, ReadNotice, Scroll};
+use crate::ui::{Kpi, Panel, ReadNotice, Scroll};
+use crate::vm_ops::{
+    self, ConsoleState, ConsoleTx, MetricRange, VmActor, VmAsk, VmHistoryState, VmMetricsState,
+    VmOutcome, VmVerb, fmt_rate, fmt_time_utc,
+};
 use crate::vms::{self, Record, Stand, Vm, Wants};
 use crate::volumes::kept::Kept;
-
-/// Said once on each of these pages.
-const MISSING: &str = "Not available yet: how much of its CPU and memory a virtual machine uses, \
-    its console and its history. No record that is read here holds them.";
 
 /// The virtual machines and what is known of how they run and of the machines
 /// they are on.
@@ -40,8 +45,6 @@ fn look(feed: &Feed) -> Look {
     let late = hosts
         .notice("machines")
         .filter(|_| !all.is_empty() && !hosts.current());
-    // Each read says what it could not give. Only the first says that there is
-    // none, when both agree.
     let first = placed
         .notice("virtual machines")
         .filter(|_| all.is_empty() || !placed.current());
@@ -143,13 +146,79 @@ fn Notes(left_out: Vec<String>, machines_read: bool) -> Element {
         if !machines_read {
             p { class: "note", "Whether the machine under a virtual machine is up is not known, as the machines are not read." }
         }
-        p { class: "note", {MISSING} }
+    }
+}
+
+/// Callout for the latest VM operation result.
+#[component]
+fn ActionResult(place: Place, vm_filter: Option<String>) -> Element {
+    let actor = use_context::<VmActor>();
+    let last = actor.last.read().clone();
+    let Some(last) = last else {
+        return rsx! {};
+    };
+    if last.place != place {
+        return rsx! {};
+    }
+    if let Some(target) = &vm_filter
+        && last.vm != *target
+    {
+        return rsx! {};
+    }
+    match &last.outcome {
+        VmOutcome::Asking => rsx! {
+            div { class: "callout calm", role: "status", style: "margin-bottom:var(--space-3)",
+                span { class: "strong", "Applying change to {last.vm}…" }
+                " Waiting for admission and vm-placement."
+            }
+        },
+        VmOutcome::Done {
+            title,
+            detail,
+            decision,
+        } => rsx! {
+            div { class: "callout calm", role: "status", style: "margin-bottom:var(--space-3)",
+                span { class: "strong", "{title} " }
+                "{detail}"
+                if let Some(dec) = decision {
+                    " "
+                    Link { class: "mono", to: Route::Why { from: dec.clone() }, "{dec}" }
+                }
+            }
+        },
+        VmOutcome::Refused {
+            title,
+            detail,
+            decision,
+        } => rsx! {
+            div { class: "callout", role: "status", style: "margin-bottom:var(--space-3)",
+                span { class: "strong", "{title} " }
+                "{detail}"
+                if let Some(dec) = decision {
+                    " "
+                    Link { class: "mono", to: Route::Why { from: dec.clone() }, "{dec}" }
+                }
+            }
+        },
+        VmOutcome::Error { title, detail } => rsx! {
+            div { class: "callout", role: "status", style: "margin-bottom:var(--space-3)",
+                span { class: "strong", "{title} " }
+                "{detail}"
+            }
+        },
     }
 }
 
 #[component]
 pub(super) fn Vms() -> Element {
-    let look = look(&use_context::<Feed>());
+    let feed = use_context::<Feed>();
+    let place = use_context::<Place>();
+    let actor = use_context::<VmActor>();
+    let first = use_context::<connect::First>();
+    let can_act = first.cluster.read().is_some();
+    let asking = actor.asking();
+
+    let look = look(&feed);
     let (machines, runs, stale) = (&look.machines, look.runs, look.stale);
     let mut all = look.vms.clone().unwrap_or_default();
     sort(&mut all, runs, machines);
@@ -160,13 +229,63 @@ pub(super) fn Vms() -> Element {
     };
     let problems = all.iter().any(|v| problem(v).is_some());
     let nothing_read = look.vms.is_some() && all.is_empty() && !look.left_out.is_empty();
+
+    let running_count = all
+        .iter()
+        .filter(|v| stand(v, runs, machines).word == "running")
+        .count();
+    let attention_count = all
+        .iter()
+        .filter(|v| stand(v, runs, machines).dot == "bad" || v.refused().is_some())
+        .count();
+    let total_vcpus: u64 = all
+        .iter()
+        .filter_map(wants)
+        .map(|w| w.vcpus)
+        .fold(0u64, u64::saturating_add);
+    let total_mem_mib: u64 = all
+        .iter()
+        .filter_map(wants)
+        .map(|w| w.memory_mib)
+        .fold(0u64, u64::saturating_add);
+
     rsx! {
-        PageHead { title: "Virtual machines".to_string(), lede }
+        PageHead {
+            title: "Virtual machines".to_string(),
+            lede,
+            actions: rsx! {
+                Link { class: "btn primary", to: Route::Create { noun: "vm".to_string() }, "+ New VM" }
+            },
+        }
+        ActionResult { place: place.clone(), vm_filter: None }
         for notice in look.notices.iter() {
             ReadNotice { key: "{notice.title}", notice: Some(notice.clone()) }
         }
+        if !all.is_empty() {
+            div { class: "kpis", style: "margin-bottom:var(--space-3)",
+                Kpi { label: "Running".to_string(), value: format!("{running_count} / {}", all.len()) }
+                Kpi {
+                    label: "Attention".to_string(),
+                    value: attention_count.to_string(),
+                    if attention_count > 0 { "Needs attention" } else { "All healthy" }
+                }
+                Kpi { label: "Allocated vCPUs".to_string(), value: total_vcpus.to_string() }
+                Kpi { label: "Allocated memory".to_string(), value: memory(total_mem_mib) }
+            }
+        }
         if nothing_read {
             p { "No virtual machine was found in what was read." }
+        }
+        if all.is_empty() && !nothing_read && look.vms.is_some() {
+            Panel { title: "No virtual machines yet".to_string(),
+                p { class: "muted", style: "margin:0 0 var(--space-3) 0",
+                    "Boot a KVM guest with replicated storage and automatic failover, or launch a container app from the Library."
+                }
+                div { class: "actions",
+                    Link { class: "btn primary", to: Route::Create { noun: "vm".to_string() }, "+ New VM" }
+                    Link { class: "btn", to: Route::Library { find: Default::default() }, "Browse Library" }
+                }
+            }
         }
         if !all.is_empty() {
             section { class: "panel flush",
@@ -183,35 +302,73 @@ pub(super) fn Vms() -> Element {
                                 if problems {
                                     th { class: "rest", "Problem" }
                                 }
+                                if can_act {
+                                    th { "Actions" }
+                                }
                             }
                         }
                         tbody {
                             for v in all.iter() {
-                                tr { key: "{v.name}",
-                                    td {
-                                        State { stand: stand(v, runs, machines), stale }
-                                    }
-                                    td {
-                                        Link { class: "mono strong", to: link("vm", &v.name), "{v.name}" }
-                                    }
-                                    td {
-                                        if let Some(host) = v.host() {
-                                            OnMachine { host: Some(host.to_string()), unlisted: machines.unlisted(Some(host)) }
-                                        } else {
-                                            "–"
+                                {
+                                    let st = stand(v, runs, machines);
+                                    let is_on = wants(v).is_some_and(|w| w.on) || st.word == "running";
+                                    let vname_start = v.name.clone();
+                                    let vname_stop = v.name.clone();
+                                    rsx! {
+                                        tr { key: "{v.name}",
+                                            td {
+                                                State { stand: st, stale }
+                                            }
+                                            td {
+                                                Link { class: "mono strong", to: link("vm", &v.name), "{v.name}" }
+                                            }
+                                            td {
+                                                if let Some(host) = v.host() {
+                                                    OnMachine { host: Some(host.to_string()), unlisted: machines.unlisted(Some(host)) }
+                                                } else {
+                                                    "–"
+                                                }
+                                            }
+                                            td { class: "mono",
+                                                {wants(v).map_or_else(|| "–".to_string(), |w| w.vcpus.to_string())}
+                                            }
+                                            td { class: "mono",
+                                                {wants(v).map_or_else(|| "–".to_string(), |w| memory(w.memory_mib))}
+                                            }
+                                            td { class: "opt",
+                                                {v.record().map_or("–", |r| r.owner.as_str()).to_string()}
+                                            }
+                                            if problems {
+                                                td { class: "rest", {problem(v).unwrap_or_default()} }
+                                            }
+                                            if can_act {
+                                                td {
+                                                    div { class: "vm-row-actions",
+                                                        if is_on {
+                                                            button {
+                                                                class: "btn",
+                                                                disabled: asking,
+                                                                onclick: move |_| actor.send.call(VmAsk::Lifecycle {
+                                                                    name: vname_stop.clone(),
+                                                                    verb: VmVerb::Stop { forced: false },
+                                                                }),
+                                                                "Stop"
+                                                            }
+                                                        } else {
+                                                            button {
+                                                                class: "btn primary",
+                                                                disabled: asking,
+                                                                onclick: move |_| actor.send.call(VmAsk::Lifecycle {
+                                                                    name: vname_start.clone(),
+                                                                    verb: VmVerb::Start,
+                                                                }),
+                                                                "Start"
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
-                                    }
-                                    td { class: "mono",
-                                        {wants(v).map_or_else(|| "–".to_string(), |w| w.vcpus.to_string())}
-                                    }
-                                    td { class: "mono",
-                                        {wants(v).map_or_else(|| "–".to_string(), |w| memory(w.memory_mib))}
-                                    }
-                                    td { class: "opt",
-                                        {v.record().map_or("–", |r| r.owner.as_str()).to_string()}
-                                    }
-                                    if problems {
-                                        td { class: "rest", {problem(v).unwrap_or_default()} }
                                     }
                                 }
                             }
@@ -224,17 +381,37 @@ pub(super) fn Vms() -> Element {
     }
 }
 
+/// Active tab on the single-VM detail view.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VmTab {
+    Overview,
+    Metrics,
+    Console,
+    History,
+}
+
 #[component]
 pub(super) fn One(name: String) -> Element {
     let feed = use_context::<Feed>();
+    let place = use_context::<Place>();
     let look = look(&feed);
+    let mut tab = use_signal(|| VmTab::Overview);
+
     let back = rsx! {
         Link { class: "btn", to: Route::Resources { noun: "vm".to_string() }, "All virtual machines" }
     };
     let all = look.vms.clone().unwrap_or_default();
     let found = all.into_iter().find(|v| v.name == name);
+    let peer_hosts: Vec<String> = feed
+        .machines
+        .read()
+        .value()
+        .map(|h| h.iter().map(|m| m.id.clone()).collect())
+        .unwrap_or_default();
+
     rsx! {
-        PageHead { title: name.clone(), lede: "One virtual machine.".to_string(), actions: back }
+        PageHead { title: name.clone(), lede: "Virtual machine lifecycle, live telemetry, console, and audit history.".to_string(), actions: back }
+        ActionResult { place, vm_filter: Some(name.clone()) }
         for notice in look.notices.iter() {
             ReadNotice { key: "{notice.title}", notice: Some(notice.clone()) }
         }
@@ -254,19 +431,642 @@ pub(super) fn One(name: String) -> Element {
                 }
             },
             Some(vm) => rsx! {
-                Found {
+                VmActionBar {
                     vm: vm.clone(),
                     stand: stand(vm, look.runs, &look.machines),
-                    stale: look.stale,
-                    unlisted: look.machines.unlisted(vm.host()),
+                    hosts: peer_hosts,
                 }
-                Disks { vm: vm.clone() }
-                Cards { vm: vm.clone() }
+                nav { class: "tabbar", "aria-label": "Virtual machine views",
+                    for (t, label) in [
+                        (VmTab::Overview, "Summary & Hardware"),
+                        (VmTab::Metrics, "Metrics & Graphs"),
+                        (VmTab::Console, "Serial Console"),
+                        (VmTab::History, "History & Audit"),
+                    ] {
+                        a {
+                            key: "{label}",
+                            href: "#",
+                            class: if tab() == t { "on" } else { "" },
+                            onclick: move |e| {
+                                e.prevent_default();
+                                tab.set(t);
+                            },
+                            "{label}"
+                        }
+                    }
+                }
+                match tab() {
+                    VmTab::Overview => rsx! {
+                        Found {
+                            vm: vm.clone(),
+                            stand: stand(vm, look.runs, &look.machines),
+                            stale: look.stale,
+                            unlisted: look.machines.unlisted(vm.host()),
+                        }
+                        Disks { vm: vm.clone() }
+                        Cards { vm: vm.clone() }
+                    },
+                    VmTab::Metrics => rsx! {
+                        MetricsPanel { vm: vm.clone() }
+                    },
+                    VmTab::Console => rsx! {
+                        ConsolePanel { vm_name: vm.name.clone() }
+                    },
+                    VmTab::History => rsx! {
+                        HistoryPanel { vm_name: vm.name.clone() }
+                    },
+                }
             },
         }
         Notes {
             left_out: look.left_out.clone(),
             machines_read: look.machines.read || found.as_ref().is_none_or(|v| v.host().is_none()),
+        }
+    }
+}
+
+/// Interactive confirmation dialog mode in [`VmActionBar`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConfirmMode {
+    None,
+    ForceStop,
+    Migrate,
+    Delete,
+}
+
+/// Start / Stop / Force Stop / Restart / Migrate / Delete controls for one VM.
+#[component]
+fn VmActionBar(vm: Vm, stand: Stand, hosts: Vec<String>) -> Element {
+    let actor = use_context::<VmActor>();
+    let first = use_context::<connect::First>();
+    let can_act = first.cluster.read().is_some();
+    let asking = actor.asking();
+    let mut confirm = use_signal(|| ConfirmMode::None);
+    let mut migrate_to = use_signal(String::new);
+    let mut delete_vols = use_signal(|| false);
+
+    let is_on = wants(&vm).is_some_and(|w| w.on) || stand.word == "running";
+    let current_host = vm.host().map(str::to_string);
+    let name_start = vm.name.clone();
+    let name_stop = vm.name.clone();
+    let name_restart = vm.name.clone();
+    let name_fstop = vm.name.clone();
+    let name_mig = vm.name.clone();
+    let name_del = vm.name.clone();
+
+    if !can_act {
+        return rsx! {};
+    }
+
+    rsx! {
+        div { class: "vm-action-bar",
+            if !is_on {
+                button {
+                    class: "btn primary",
+                    disabled: asking,
+                    onclick: move |_| {
+                        confirm.set(ConfirmMode::None);
+                        actor.send.call(VmAsk::Lifecycle {
+                            name: name_start.clone(),
+                            verb: VmVerb::Start,
+                        });
+                    },
+                    "Start"
+                }
+            } else {
+                button {
+                    class: "btn",
+                    disabled: asking,
+                    onclick: move |_| {
+                        confirm.set(ConfirmMode::None);
+                        actor.send.call(VmAsk::Lifecycle {
+                            name: name_stop.clone(),
+                            verb: VmVerb::Stop { forced: false },
+                        });
+                    },
+                    "Stop"
+                }
+                button {
+                    class: "btn",
+                    disabled: asking,
+                    onclick: move |_| {
+                        confirm.set(ConfirmMode::None);
+                        actor.send.call(VmAsk::Lifecycle {
+                            name: name_restart.clone(),
+                            verb: VmVerb::Restart { forced: false },
+                        });
+                    },
+                    "Restart"
+                }
+                button {
+                    class: "btn",
+                    disabled: asking,
+                    onclick: move |_| confirm.set(ConfirmMode::ForceStop),
+                    "Force stop"
+                }
+            }
+            button {
+                class: "btn",
+                disabled: asking,
+                onclick: move |_| confirm.set(ConfirmMode::Migrate),
+                "Migrate…"
+            }
+            button {
+                class: "btn",
+                disabled: asking,
+                onclick: move |_| confirm.set(ConfirmMode::Delete),
+                "Delete…"
+            }
+        }
+        match confirm() {
+            ConfirmMode::None => rsx! {},
+            ConfirmMode::ForceStop => rsx! {
+                div { class: "callout", role: "status", style: "margin-bottom:var(--space-3)",
+                    span { class: "strong", "Force-stop {vm.name}? " }
+                    "Cuts power immediately without guest ACPI shutdown. "
+                    div { class: "actions", style: "margin-top:var(--space-2)",
+                        button {
+                            class: "btn primary",
+                            disabled: asking,
+                            onclick: move |_| {
+                                confirm.set(ConfirmMode::None);
+                                actor.send.call(VmAsk::Lifecycle {
+                                    name: name_fstop.clone(),
+                                    verb: VmVerb::Stop { forced: true },
+                                });
+                            },
+                            "Force stop now"
+                        }
+                        button { class: "btn", onclick: move |_| confirm.set(ConfirmMode::None), "Cancel" }
+                    }
+                }
+            },
+            ConfirmMode::Migrate => rsx! {
+                div { class: "callout calm", role: "status", style: "margin-bottom:var(--space-3)",
+                    span { class: "strong", "Migrate {vm.name} " }
+                    "Choose a target compute machine or leave automatic for vm-placement to pick an eligible peer."
+                    div { class: "actions", style: "margin-top:var(--space-2);align-items:center",
+                        select {
+                            class: "input mono",
+                            style: "max-width:260px",
+                            onchange: move |e| migrate_to.set(e.value()),
+                            option { value: "", selected: migrate_to.read().is_empty(), "Automatic peer selection" }
+                            for h in hosts.iter().filter(|h| current_host.as_deref() != Some(h.as_str())) {
+                                option { key: "{h}", value: "{h}", selected: *migrate_to.read() == *h, "{h}" }
+                            }
+                        }
+                        button {
+                            class: "btn primary",
+                            disabled: asking,
+                            onclick: move |_| {
+                                let to = (!migrate_to.read().trim().is_empty())
+                                    .then(|| migrate_to.read().trim().to_string());
+                                confirm.set(ConfirmMode::None);
+                                actor.send.call(VmAsk::Lifecycle {
+                                    name: name_mig.clone(),
+                                    verb: VmVerb::Migrate { to },
+                                });
+                            },
+                            "Start migration"
+                        }
+                        button { class: "btn", onclick: move |_| confirm.set(ConfirmMode::None), "Cancel" }
+                    }
+                }
+            },
+            ConfirmMode::Delete => rsx! {
+                div { class: "callout", role: "status", style: "margin-bottom:var(--space-3)",
+                    span { class: "strong", "Delete {vm.name}? " }
+                    "Removes the virtual machine from the cluster."
+                    div { class: "actions", style: "margin-top:var(--space-2);align-items:center",
+                        label { style: "display:inline-flex;align-items:center;gap:6px;margin-right:12px",
+                            input {
+                                r#type: "checkbox",
+                                checked: *delete_vols.read(),
+                                onchange: move |e| delete_vols.set(e.checked()),
+                            }
+                            "Also delete attached volumes"
+                        }
+                        button {
+                            class: "btn primary",
+                            disabled: asking,
+                            onclick: move |_| {
+                                let dv = *delete_vols.read();
+                                confirm.set(ConfirmMode::None);
+                                actor.send.call(VmAsk::Lifecycle {
+                                    name: name_del.clone(),
+                                    verb: VmVerb::Delete { delete_volumes: dv },
+                                });
+                            },
+                            "Confirm delete"
+                        }
+                        button { class: "btn", onclick: move |_| confirm.set(ConfirmMode::None), "Cancel" }
+                    }
+                }
+            },
+        }
+    }
+}
+
+/// Live VM telemetry KPIs & gap-aware SVG time-series charts from `figures`.
+#[component]
+fn MetricsPanel(vm: Vm) -> Element {
+    let first = use_context::<connect::First>();
+    let mut range = use_signal(|| MetricRange::Hour);
+    let mut tick = use_signal(|| 0u32);
+    let mut metrics = use_signal(|| VmMetricsState::Loading);
+
+    let owner = vm.record().map(|r| r.owner.clone());
+    let made = vm.record().map(|r| r.made);
+    let vm_name = vm.name.clone();
+
+    use_effect(move || {
+        let on = first.cluster.read().clone();
+        let cur_range = range();
+        let _refresh = tick();
+        let owner = owner.clone();
+        let vm_name = vm_name.clone();
+        metrics.set(VmMetricsState::Loading);
+        spawn(async move {
+            let Some(on) = on else {
+                metrics.set(VmMetricsState::Unavailable(
+                    "Connect to a live cluster to read VM figures.".to_string(),
+                ));
+                return;
+            };
+            let (Some(owner), Some(made)) = (owner, made) else {
+                metrics.set(VmMetricsState::Unavailable(
+                    "Waiting for placement record (owner & decision offset) before reading figures."
+                        .to_string(),
+                ));
+                return;
+            };
+            let state = vm_ops::vm_metrics(on, owner, vm_name, made, cur_range).await;
+            metrics.set(state);
+        });
+    });
+
+    rsx! {
+        Panel {
+            title: "Live resource telemetry".to_string(),
+            meta: "figures/out · 10s sampling".to_string(),
+            div { class: "actions", style: "margin-bottom:var(--space-3);justify-content:space-between;align-items:center",
+                div { class: "seg", role: "group", "aria-label": "Time range",
+                    for r in MetricRange::ALL {
+                        button {
+                            key: "{r.label()}",
+                            class: if range() == r { "on" } else { "" },
+                            onclick: move |_| range.set(r),
+                            "{r.label()}"
+                        }
+                    }
+                }
+                button {
+                    class: "btn",
+                    onclick: move |_| tick.set(tick().wrapping_add(1)),
+                    "Refresh"
+                }
+            }
+            match metrics() {
+                VmMetricsState::Loading => rsx! {
+                    p { class: "muted", style: "margin:0", "Reading figures from system views…" }
+                },
+                VmMetricsState::Unavailable(why) => rsx! {
+                    p { class: "note", style: "margin:0", "{why}" }
+                },
+                VmMetricsState::Ready { now, series } => rsx! {
+                    div { class: "kpis", style: "margin-bottom:var(--space-3)",
+                        Kpi {
+                            label: "CPU usage".to_string(),
+                            value: now.map_or_else(|| "–".to_string(), |n| format!("{:.1}%", n.cpu_pct)),
+                        }
+                        Kpi {
+                            label: "Memory".to_string(),
+                            value: now.map_or_else(
+                                || "–".to_string(),
+                                |n| format!("{:.1}% ({})", n.mem_pct, size(n.mem_kib.saturating_mul(1024))),
+                            ),
+                        }
+                        Kpi {
+                            label: "Disk R / W".to_string(),
+                            value: now.map_or_else(
+                                || "–".to_string(),
+                                |n| format!("{} / {}", fmt_rate(n.rd_bps), fmt_rate(n.wr_bps)),
+                            ),
+                        }
+                        Kpi {
+                            label: "Network RX / TX".to_string(),
+                            value: now.map_or_else(
+                                || "–".to_string(),
+                                |n| format!("{} / {}", fmt_rate(n.rx_bps), fmt_rate(n.tx_bps)),
+                            ),
+                        }
+                    }
+                    if !series.has_data() {
+                        p { class: "note", style: "margin:0",
+                            "No rolled-up samples for this {range().label()} window yet. Ensure the cluster's figures workload and nl-figures collector are running."
+                        }
+                    } else {
+                        div { class: "vm-chart-grid",
+                            MetricChart {
+                                title: "CPU %".to_string(),
+                                unit: "%".to_string(),
+                                values: series.cpu_pct.clone(),
+                                fixed_max: Some(100.0),
+                                stroke: "var(--accent)",
+                            }
+                            MetricChart {
+                                title: "Memory %".to_string(),
+                                unit: "%".to_string(),
+                                values: series.mem_pct.clone(),
+                                fixed_max: Some(100.0),
+                                stroke: "var(--ok)",
+                            }
+                            MetricChart {
+                                title: "Disk read (KiB/s)".to_string(),
+                                unit: "KiB/s".to_string(),
+                                values: series.rd_kibs.clone(),
+                                fixed_max: None,
+                                stroke: "var(--accent)",
+                            }
+                            MetricChart {
+                                title: "Disk write (KiB/s)".to_string(),
+                                unit: "KiB/s".to_string(),
+                                values: series.wr_kibs.clone(),
+                                fixed_max: None,
+                                stroke: "var(--warn)",
+                            }
+                            MetricChart {
+                                title: "Network RX (KiB/s)".to_string(),
+                                unit: "KiB/s".to_string(),
+                                values: series.rx_kibs.clone(),
+                                fixed_max: None,
+                                stroke: "var(--ok)",
+                            }
+                            MetricChart {
+                                title: "Network TX (KiB/s)".to_string(),
+                                unit: "KiB/s".to_string(),
+                                values: series.tx_kibs.clone(),
+                                fixed_max: None,
+                                stroke: "var(--accent)",
+                            }
+                        }
+                    }
+                },
+            }
+        }
+    }
+}
+
+#[component]
+fn MetricChart(
+    title: String,
+    unit: String,
+    values: Vec<Option<f64>>,
+    fixed_max: Option<f64>,
+    stroke: &'static str,
+) -> Element {
+    let max_seen = values.iter().flatten().copied().fold(0.0f64, f64::max);
+    let hi = fixed_max.unwrap_or(if max_seen > 0.0 {
+        max_seen * 1.15
+    } else {
+        10.0
+    });
+    let last_val = values.iter().rev().flatten().next().copied();
+    let segs = chart::segments(&values, 420.0, 120.0, 0.0, hi);
+    rsx! {
+        div { class: "vm-chart",
+            div { class: "vm-chart-head",
+                span { class: "strong", "{title}" }
+                span { class: "mono xs muted",
+                    match last_val {
+                        Some(v) => format!("{v:.1} {unit} · peak {max_seen:.1} {unit}"),
+                        None => "no samples".to_string(),
+                    }
+                }
+            }
+            svg {
+                class: "vm-chart-svg",
+                view_box: "0 0 420 120",
+                preserve_aspect_ratio: "none",
+                line { x1: "0", y1: "10", x2: "420", y2: "10", stroke: "var(--line)", stroke_width: "1", stroke_dasharray: "3 4" }
+                line { x1: "0", y1: "60", x2: "420", y2: "60", stroke: "var(--line)", stroke_width: "1", stroke_dasharray: "3 4" }
+                line { x1: "0", y1: "110", x2: "420", y2: "110", stroke: "var(--line)", stroke_width: "1" }
+                for (i, (line_d, area_d)) in segs.iter().enumerate() {
+                    g { key: "{i}",
+                        path { d: "{area_d}", fill: "{stroke}", fill_opacity: "0.14" }
+                        path { d: "{line_d}", fill: "none", stroke: "{stroke}", stroke_width: "2", stroke_linecap: "round" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Interactive VM serial console over `system-consoles/plg.vm.console.<vm>.{in,out}`.
+#[component]
+fn ConsolePanel(vm_name: String) -> Element {
+    let first = use_context::<connect::First>();
+    let state = use_signal(|| ConsoleState::Disconnected);
+    let mut output = use_signal(String::new);
+    let mut input = use_signal(String::new);
+    let mut handle = use_signal(|| None::<ConsoleTx>);
+
+    let cur_state = state();
+    let connected = matches!(cur_state, ConsoleState::Open | ConsoleState::Connecting);
+    let can_connect = first.cluster.read().is_some();
+
+    let (badge_label, badge_cls) = match &cur_state {
+        ConsoleState::Disconnected => ("disconnected", "chip"),
+        ConsoleState::Connecting => ("connecting…", "chip"),
+        ConsoleState::Open => ("connected", "chip ok"),
+        ConsoleState::Closed(_) => ("closed", "chip"),
+        ConsoleState::Error(_) => ("error", "chip danger"),
+    };
+
+    let connect_click = {
+        let vm_name = vm_name.clone();
+        move |_| {
+            if let Some(old) = handle.write().take() {
+                old.close();
+            }
+            let Some(on) = first.cluster.read().clone() else {
+                return;
+            };
+            let tx = vm_ops::start_console(on, vm_name.clone(), state, output);
+            handle.set(Some(tx));
+        }
+    };
+
+    let disconnect_click = move |_| {
+        if let Some(old) = handle.write().take() {
+            old.close();
+        }
+    };
+
+    let send_line = move |_| {
+        if let Some(tx) = handle.read().as_ref() {
+            let mut bytes = input.read().as_bytes().to_vec();
+            bytes.push(b'\n');
+            tx.send_bytes(bytes);
+            input.set(String::new());
+        }
+    };
+
+    let send_ctrl_c = move |_| {
+        if let Some(tx) = handle.read().as_ref() {
+            tx.send_bytes(vec![0x03]);
+        }
+    };
+
+    rsx! {
+        Panel {
+            title: "Serial console".to_string(),
+            meta: format!("plg.vm.console.{vm_name}"),
+            div { class: "actions", style: "margin-bottom:var(--space-2);justify-content:space-between;align-items:center",
+                div { class: "actions", style: "align-items:center",
+                    span { class: "{badge_cls}", "{badge_label}" }
+                    if let ConsoleState::Closed(why) | ConsoleState::Error(why) = &cur_state {
+                        span { class: "xs muted", "{why}" }
+                    }
+                }
+                div { class: "actions",
+                    if connected {
+                        button { class: "btn", onclick: send_ctrl_c, "Send Ctrl-C" }
+                        button { class: "btn", onclick: move |_| output.set(String::new()), "Clear" }
+                        button { class: "btn", onclick: disconnect_click, "Disconnect" }
+                    } else {
+                        button {
+                            class: if can_connect { "btn primary" } else { "btn off" },
+                            disabled: !can_connect,
+                            onclick: connect_click,
+                            "Connect serial console"
+                        }
+                    }
+                }
+            }
+            pre { class: "vm-console",
+                if output.read().is_empty() {
+                    if connected {
+                        "Connected to serial port. Press Enter or send a command below…"
+                    } else {
+                        "Serial console is disconnected. Click “Connect serial console” to attach via nl-vm-console."
+                    }
+                } else {
+                    "{output}"
+                }
+            }
+            div { class: "vm-console-input",
+                input {
+                    class: "input mono",
+                    placeholder: "Type a command and press Send…",
+                    disabled: !matches!(cur_state, ConsoleState::Open),
+                    value: "{input}",
+                    oninput: move |e| input.set(e.value()),
+                    onkeydown: move |e| {
+                        if e.key() == Key::Enter
+                            && let Some(tx) = handle.read().as_ref()
+                        {
+                            let mut bytes = input.read().as_bytes().to_vec();
+                            bytes.push(b'\n');
+                            tx.send_bytes(bytes);
+                            input.set(String::new());
+                        }
+                    },
+                }
+                button {
+                    class: "btn primary",
+                    disabled: !matches!(cur_state, ConsoleState::Open),
+                    onclick: send_line,
+                    "Send"
+                }
+            }
+        }
+    }
+}
+
+/// Chronological VM lifecycle & admission history panel.
+#[component]
+fn HistoryPanel(vm_name: String) -> Element {
+    let first = use_context::<connect::First>();
+    let mut tick = use_signal(|| 0u32);
+    let mut hist = use_signal(|| VmHistoryState::Loading);
+
+    use_effect(move || {
+        let on = first.cluster.read().clone();
+        let _refresh = tick();
+        let vm_name = vm_name.clone();
+        hist.set(VmHistoryState::Loading);
+        spawn(async move {
+            let Some(on) = on else {
+                hist.set(VmHistoryState::Unavailable(
+                    "Connect to a live cluster to read VM history.".to_string(),
+                ));
+                return;
+            };
+            let state = vm_ops::vm_history(on, vm_name).await;
+            hist.set(state);
+        });
+    });
+
+    rsx! {
+        Panel {
+            title: "Lifecycle & failover history".to_string(),
+            meta: "obs.vm-qemu + wl.admission.out".to_string(),
+            div { class: "actions", style: "margin-bottom:var(--space-2);justify-content:flex-end",
+                button {
+                    class: "btn",
+                    onclick: move |_| tick.set(tick().wrapping_add(1)),
+                    "Refresh"
+                }
+            }
+            match hist() {
+                VmHistoryState::Loading => rsx! {
+                    p { class: "muted", style: "margin:0", "Scanning obs.vm-qemu and admission records…" }
+                },
+                VmHistoryState::Unavailable(why) => rsx! {
+                    p { class: "note", style: "margin:0", "{why}" }
+                },
+                VmHistoryState::Ready(rows) if rows.is_empty() => rsx! {
+                    p { class: "note", style: "margin:0", "No recent lifecycle records were found for this VM." }
+                },
+                VmHistoryState::Ready(rows) => rsx! {
+                    Scroll { label: "VM history",
+                        table { class: "table dense",
+                            thead {
+                                tr {
+                                    th { "Time" }
+                                    th { "Event" }
+                                    th { "Details" }
+                                    th { "Record" }
+                                }
+                            }
+                            tbody {
+                                for r in rows {
+                                    tr { key: "{r.source}-{r.timestamp_micros}",
+                                        td { class: "mono xs muted", {fmt_time_utc(r.timestamp_micros)} }
+                                        td {
+                                            span { class: if r.tone.is_empty() { "chip" } else { "chip {r.tone}" }, "{r.badge}" }
+                                        }
+                                        td {
+                                            span { class: "strong", "{r.summary}" }
+                                            if !r.detail.is_empty() {
+                                                span { class: "muted", " — {r.detail}" }
+                                            }
+                                        }
+                                        td {
+                                            if r.source.starts_with('/') {
+                                                Link { class: "mono xs", to: Route::Why { from: r.source.clone() }, "{r.source}" }
+                                            } else {
+                                                span { class: "mono xs muted", "{r.source}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+            }
         }
     }
 }
@@ -420,7 +1220,6 @@ fn Disks(vm: Vm) -> Element {
     let known = read.value().is_some() || wants(&vm).is_some();
     rsx! {
         Panel { title: "Disks".to_string(),
-            // The same records say where it is, so a notice above says why.
             if notice.is_some() && read.value().is_none() {
                 p { class: "note", "The names and the sizes of its volumes are not read." }
             }
@@ -595,7 +1394,6 @@ mod tests {
         assert_eq!(db.len(), 1);
         assert_eq!(db[0].volume.as_deref(), Some("ledger"));
         assert_eq!(db[0].says, "it boots from this, serial disk0");
-        // Given to it, and its machine does not have it yet.
         let files = disks(&named("files"), Some(&kept));
         assert_eq!(files[0].volume.as_deref(), Some("photos"));
         assert_eq!(files[0].says, "being made ready");
@@ -609,7 +1407,6 @@ mod tests {
             .disks
             .clear();
         assert_eq!(disks(&two, Some(&kept))[0].says, "not handed over yet");
-        // Without the volumes there are only the files.
         let bare = disks(&named("db"), None);
         assert_eq!((bare[0].volume.clone(), bare[0].id.as_str()), (None, "ve6"));
     }

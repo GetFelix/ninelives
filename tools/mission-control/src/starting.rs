@@ -320,6 +320,411 @@ pub(crate) fn sentence(text: &str) -> String {
     format!("{}{}{end}", first.to_uppercase(), chars.as_str())
 }
 
+/// Submits a VM lifecycle or create request via `ninelives_start::typed::send`.
+pub(crate) async fn vm_action(
+    on: connect::Form,
+    ask: crate::vm_ops::VmAsk,
+) -> crate::vm_ops::VmOutcome {
+    use crate::vm_ops::{CreateDiskSpec, VmAsk, VmOutcome, VmVerb};
+
+    let Ok(conn) = crate::live::conn(&on) else {
+        return VmOutcome::Error {
+            title: "Connection incomplete.".to_string(),
+            detail: "The connection's settings are not complete.".to_string(),
+        };
+    };
+    let (label, req) = match ask {
+        VmAsk::Lifecycle { name, verb } => {
+            let label = format!("{} {name}", verb.label());
+            let r = match verb {
+                VmVerb::Start => ninelives_start::vm::start_request(&name),
+                VmVerb::Stop { forced } => ninelives_start::vm::stop_request(&name, forced, None),
+                VmVerb::Restart { forced } => {
+                    ninelives_start::vm::restart_request(&name, forced, None)
+                }
+                VmVerb::Migrate { to } => {
+                    ninelives_start::vm::migrate_request(&name, to.as_deref())
+                }
+                VmVerb::Delete { delete_volumes } => {
+                    ninelives_start::vm::delete_request(&name, delete_volumes)
+                }
+            };
+            (label, r)
+        }
+        VmAsk::Create(form) => {
+            let label = format!("create {}", form.name.trim());
+            let disk = match form.disk {
+                CreateDiskSpec::New {
+                    size_gib,
+                    image,
+                    name,
+                } => ninelives_start::vm::CreateDisk::New {
+                    size_gib,
+                    image,
+                    name,
+                },
+                CreateDiskSpec::Existing { volume } => {
+                    ninelives_start::vm::CreateDisk::Existing { volume }
+                }
+            };
+            let spec = ninelives_start::vm::CreateVm {
+                name: form.name,
+                vcpus: form.vcpus,
+                memory_mib: form.memory_mib,
+                disk,
+                network: form.network,
+                address: form.address,
+                user: form.user,
+                ssh_key: form.ssh_key,
+                machine: form.machine,
+                priority: form.priority,
+                grace_s: form.grace_s,
+                start: form.start,
+            };
+            match ninelives_start::vm::create_request(&spec) {
+                Ok(r) => (label, r),
+                Err(why) => {
+                    return VmOutcome::Refused {
+                        title: format!("Cannot {label}."),
+                        detail: sentence(&why),
+                        decision: None,
+                    };
+                }
+            }
+        }
+    };
+    let (reader, intake) = match ninelives_start::connect(&conn).await {
+        Ok(both) => both,
+        Err(why) => {
+            return VmOutcome::Error {
+                title: format!("Could not {label}."),
+                detail: sentence(&format!("{why:#}")),
+            };
+        }
+    };
+    let control = reader.beside(ninelives_start::typed::CONTROL);
+    match ninelives_start::typed::send(&control, &intake, &req, WAIT).await {
+        Ok(sent) => match sent.settled {
+            ninelives_start::typed::Settled::Granted { decision, answer } => {
+                let dec = Some(format!("/proc/admission@{decision}"));
+                match answer {
+                    Some(ans) if ans.outcome == "refused" => {
+                        let why = ans
+                            .reason
+                            .as_deref()
+                            .or(ans.word.as_deref())
+                            .unwrap_or("controller refused the request");
+                        VmOutcome::Refused {
+                            title: format!("vm-placement refused to {label}."),
+                            detail: sentence(why),
+                            decision: dec,
+                        }
+                    }
+                    Some(ans) => VmOutcome::Done {
+                        title: format!("VM request accepted ({}).", ans.outcome),
+                        detail: format!("vm-placement settled {label} at offset {}.", ans.at),
+                        decision: dec,
+                    },
+                    None => VmOutcome::Done {
+                        title: format!("Admission granted {label}."),
+                        detail: "The placement controller will apply it shortly.".to_string(),
+                        decision: dec,
+                    },
+                }
+            }
+            ninelives_start::typed::Settled::Refused {
+                decision,
+                reason,
+                detail,
+                ..
+            } => VmOutcome::Refused {
+                title: format!("Admission refused to {label}: {}.", cut(&reason, MOST)),
+                detail: sentence(&detail),
+                decision: Some(format!("/proc/admission@{decision}")),
+            },
+        },
+        Err(stopped) => {
+            let detail = match stopped {
+                Stopped::Unasked(why) => sentence(&format!("{why:#}")),
+                Stopped::MayHaveAsked { why, .. } => format!(
+                    "{} Check Activity before trying again.",
+                    sentence(&format!("{why:#}"))
+                ),
+                Stopped::Unsettled { why, .. } => format!(
+                    "{} Check Activity for the decision.",
+                    sentence(&format!("{why:#}"))
+                ),
+            };
+            VmOutcome::Error {
+                title: format!("Could not settle {label}."),
+                detail,
+            }
+        }
+    }
+}
+
+/// Reads current + time-series VM figures from the `figures` view in `system`.
+pub(crate) async fn vm_metrics(
+    on: connect::Form,
+    owner: String,
+    name: String,
+    made: u64,
+    range: crate::vm_ops::MetricRange,
+) -> crate::vm_ops::VmMetricsState {
+    use crate::vm_ops::{MetricRange, VmMetricsState, VmNow, VmSeries};
+
+    let Ok(conn) = crate::live::conn(&on) else {
+        return VmMetricsState::Unavailable("Connection settings are not complete.".to_string());
+    };
+    let reader = match Felix::connect(&conn).await {
+        Ok(r) => r,
+        Err(why) => return VmMetricsState::Unavailable(sentence(&format!("{why:#}"))),
+    };
+    let control = reader.beside(ninelives_reader::resources::SYSTEM);
+    let now = match ninelives_reader::figures::read_now(&control, &owner, &name, made).await {
+        Ok(n) => n.map(|v| VmNow {
+            at_ms: v.at_ms,
+            cpu_pct: v.cpu_permille as f64 / 10.0,
+            mem_pct: v.mem_permille as f64 / 10.0,
+            mem_kib: v.mem_kib,
+            rd_bps: v.rd_bps,
+            wr_bps: v.wr_bps,
+            rx_bps: v.rx_bps,
+            tx_bps: v.tx_bps,
+        }),
+        Err(why) => return VmMetricsState::Unavailable(sentence(&format!("{why:?}"))),
+    };
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0);
+    let r = match range {
+        MetricRange::Hour => ninelives_reader::figures::Range::Hour,
+        MetricRange::Day => ninelives_reader::figures::Range::Day,
+        MetricRange::Week => ninelives_reader::figures::Range::Week,
+    };
+    let series = match ninelives_reader::figures::read_series(
+        &control, &owner, &name, made, r, now_ms,
+    )
+    .await
+    {
+        Ok(s) => {
+            let pct = |v: &[Option<u64>]| -> Vec<Option<f64>> {
+                v.iter().map(|x| x.map(|n| n as f64 / 10.0)).collect()
+            };
+            let kibs = |v: &[Option<u64>]| -> Vec<Option<f64>> {
+                v.iter().map(|x| x.map(|n| n as f64 / 1024.0)).collect()
+            };
+            VmSeries {
+                cpu_pct: pct(&s.cpu_avg),
+                mem_pct: pct(&s.mem_avg),
+                rd_kibs: kibs(&s.rd_avg),
+                wr_kibs: kibs(&s.wr_avg),
+                rx_kibs: kibs(&s.rx_avg),
+                tx_kibs: kibs(&s.tx_avg),
+            }
+        }
+        Err(_) => VmSeries::default(),
+    };
+    VmMetricsState::Ready { now, series }
+}
+
+/// Reads recent `obs.vm-qemu` and `wl.admission.out` history for one VM.
+pub(crate) async fn vm_history(on: connect::Form, name: String) -> crate::vm_ops::VmHistoryState {
+    use crate::vm_ops::{VmHistoryRow, VmHistoryState};
+    use ninelives_reader::vm_history::EventKind;
+
+    let Ok(conn) = crate::live::conn(&on) else {
+        return VmHistoryState::Unavailable("Connection settings are not complete.".to_string());
+    };
+    let reader = match Felix::connect(&conn).await {
+        Ok(r) => r,
+        Err(why) => return VmHistoryState::Unavailable(sentence(&format!("{why:#}"))),
+    };
+    let control = reader.beside(ninelives_reader::resources::SYSTEM);
+    match ninelives_reader::vm_history::read(&control, &name).await {
+        Ok(hist) => {
+            let rows = hist
+                .events
+                .into_iter()
+                .map(|ev| match ev.kind {
+                    EventKind::Driver {
+                        state,
+                        host,
+                        version,
+                        epoch,
+                    } => {
+                        let tone = match state.as_str() {
+                            "running" => "ok",
+                            "crashed" | "fenced" => "danger",
+                            _ => "",
+                        };
+                        let mut parts = Vec::new();
+                        if let Some(h) = host {
+                            parts.push(format!("on {h}"));
+                        }
+                        if let Some(v) = version {
+                            parts.push(format!("desired v{v}"));
+                        }
+                        if let Some(e) = epoch {
+                            parts.push(format!("epoch {e}"));
+                        }
+                        VmHistoryRow {
+                            timestamp_micros: ev.timestamp_micros,
+                            source: ev.source,
+                            badge: state.clone(),
+                            tone,
+                            summary: format!("Driver observed {state}"),
+                            detail: parts.join(" · "),
+                        }
+                    }
+                    EventKind::Request {
+                        verb,
+                        granted,
+                        reason,
+                    } => VmHistoryRow {
+                        timestamp_micros: ev.timestamp_micros,
+                        source: ev.source,
+                        badge: if granted {
+                            format!("vm/{verb}")
+                        } else {
+                            "refused".to_string()
+                        },
+                        tone: if granted { "ok" } else { "danger" },
+                        summary: if granted {
+                            format!("Admission granted vm/{verb}")
+                        } else {
+                            format!("Admission refused vm/{verb}")
+                        },
+                        detail: reason.map(|r| sentence(&r)).unwrap_or_default(),
+                    },
+                })
+                .collect();
+            VmHistoryState::Ready(rows)
+        }
+        Err(why) => VmHistoryState::Unavailable(sentence(&format!("{why:?}"))),
+    }
+}
+
+/// Runs an interactive serial console session for VM `vm` over
+/// `system-consoles/plg.vm.console.<vm>.{in,out}`.
+pub(crate) async fn vm_console_run(
+    on: connect::Form,
+    vm: String,
+    mut rx: tokio::sync::mpsc::UnboundedReceiver<crate::vm_ops::ConsoleCmd>,
+    mut state: Signal<crate::vm_ops::ConsoleState>,
+    mut output: Signal<String>,
+) {
+    use crate::vm_ops::{ConsoleCmd, ConsoleState, sanitize_console_bytes};
+    use ninelives_reader::path::StreamRef;
+    use ninelives_reader::walk::{Live, Records};
+    use ninelives_start::console::{In, Out, Which, new_session_id, out_stream, send};
+
+    const MAX_BUF: usize = 32 * 1024;
+
+    state.set(ConsoleState::Connecting);
+    let Ok(conn) = crate::live::conn(&on) else {
+        state.set(ConsoleState::Error(
+            "Connection settings are not complete.".to_string(),
+        ));
+        return;
+    };
+    let (reader, writer) = match ninelives_start::connect(&conn).await {
+        Ok(both) => both,
+        Err(why) => {
+            state.set(ConsoleState::Error(sentence(&format!("{why:#}"))));
+            return;
+        }
+    };
+    let console_reader = reader.beside(ninelives_start::console::NAMESPACE);
+    let out_ref = StreamRef::named(&out_stream(&vm));
+    let mut records = match console_reader.follow(&out_ref).await {
+        Ok(r) => r,
+        Err(why) => {
+            state.set(ConsoleState::Error(sentence(&format!("{why:?}"))));
+            return;
+        }
+    };
+
+    let session = new_session_id();
+    if let Err(why) = send(
+        &writer,
+        &vm,
+        &In::Open {
+            session,
+            which: Which::Serial,
+        },
+    )
+    .await
+    {
+        state.set(ConsoleState::Error(sentence(&format!("{why:?}"))));
+        return;
+    }
+
+    let mut keepalive = tokio::time::interval(Duration::from_secs(30));
+    keepalive.tick().await;
+
+    loop {
+        tokio::select! {
+            rec = records.next() => {
+                match rec {
+                    Ok(bytes) => {
+                        let Some(msg) = Out::decode(&bytes) else {
+                            continue;
+                        };
+                        if msg.session() != &session {
+                            continue;
+                        }
+                        match msg {
+                            Out::Opened { .. } => state.set(ConsoleState::Open),
+                            Out::Data { bytes, .. } => {
+                                let clean = sanitize_console_bytes(&bytes);
+                                if !clean.is_empty() {
+                                    let mut cur = output.write();
+                                    cur.push_str(&clean);
+                                    if cur.len() > MAX_BUF {
+                                        let drop_at = cur.len().saturating_sub(MAX_BUF);
+                                        let boundary = cur.ceil_char_boundary(drop_at);
+                                        cur.drain(..boundary);
+                                    }
+                                }
+                            }
+                            Out::Closed { why, .. } => {
+                                state.set(ConsoleState::Closed(why.message().to_string()));
+                                break;
+                            }
+                        }
+                    }
+                    Err(why) => {
+                        state.set(ConsoleState::Error(sentence(&format!("{why:?}"))));
+                        break;
+                    }
+                }
+            }
+            cmd = rx.recv() => {
+                match cmd {
+                    Some(ConsoleCmd::Send(bytes)) => {
+                        if !bytes.is_empty() {
+                            let _ = send(&writer, &vm, &In::Data { session, bytes }).await;
+                        }
+                    }
+                    Some(ConsoleCmd::Close) | None => {
+                        let _ = send(&writer, &vm, &In::Close { session }).await;
+                        state.set(ConsoleState::Disconnected);
+                        break;
+                    }
+                }
+            }
+            _ = keepalive.tick() => {
+                if send(&writer, &vm, &In::Alive { session }).await.is_err() {
+                    state.set(ConsoleState::Closed("Console heartbeat failed.".to_string()));
+                    break;
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -98,6 +98,89 @@ pub(crate) fn smooth_area(values: &[f64], w: f64, h: f64, lo: f64, hi: f64) -> S
     format!("{} L{w},{h} L0,{h} Z", smooth(values, w, h, lo, hi))
 }
 
+/// Gap-aware smooth line and filled-area SVG path pairs for an optional series
+/// (F3: `None` gaps break the curve rather than drawing zero).
+pub(crate) fn segments(
+    values: &[Option<f64>],
+    w: f64,
+    h: f64,
+    lo: f64,
+    hi: f64,
+) -> Vec<(String, String)> {
+    if values.is_empty() {
+        return Vec::new();
+    }
+    let span_y = if hi > lo { hi - lo } else { 1.0 };
+    let last = values.len().saturating_sub(1).max(1) as f64;
+    let mut out = Vec::new();
+    let mut run: Vec<(f64, f64)> = Vec::new();
+
+    let flush = |pts: &[(f64, f64)], out: &mut Vec<(String, String)>| {
+        let Some(&(x0, y0)) = pts.first() else {
+            return;
+        };
+        let Some(&(xn, _)) = pts.last() else {
+            return;
+        };
+        if pts.len() == 1 {
+            let line = format!("M{x0:.1},{y0:.1} L{:.1},{y0:.1}", x0 + 0.5);
+            let area = format!("{line} L{:.1},{h} L{x0:.1},{h} Z", x0 + 0.5);
+            out.push((line, area));
+            return;
+        }
+        let slopes: Vec<f64> = pts
+            .windows(2)
+            .map(|s| match s {
+                [a, b] if b.0 > a.0 => (b.1 - a.1) / (b.0 - a.0),
+                _ => 0.0,
+            })
+            .collect();
+        let inner = slopes.windows(2).map(|s| match s {
+            [a, b] if a * b > 0.0 => 2.0 / (1.0 / a + 1.0 / b),
+            _ => 0.0,
+        });
+        let tangents: Vec<f64> = slopes
+            .first()
+            .copied()
+            .into_iter()
+            .chain(inner)
+            .chain(slopes.last().copied())
+            .collect();
+        let mut line = format!("M{x0:.1},{y0:.1}");
+        for (pair, ms) in pts.windows(2).zip(tangents.windows(2)) {
+            if let ([a, b], [ma, mb]) = (pair, ms) {
+                let third = (b.0 - a.0) / 3.0;
+                line.push_str(&format!(
+                    " C{:.1},{:.1} {:.1},{:.1} {:.1},{:.1}",
+                    a.0 + third,
+                    a.1 + ma * third,
+                    b.0 - third,
+                    b.1 - mb * third,
+                    b.0,
+                    b.1
+                ));
+            }
+        }
+        let area = format!("{line} L{xn:.1},{h} L{x0:.1},{h} Z");
+        out.push((line, area));
+    };
+
+    for (i, val) in values.iter().enumerate() {
+        if let Some(v) = val {
+            let x = i as f64 * w / last;
+            let y = (h - 10.0) - ((*v - lo) / span_y).clamp(0.0, 1.0) * (h - 20.0);
+            run.push((x, y));
+        } else if !run.is_empty() {
+            flush(&run, &mut out);
+            run.clear();
+        }
+    }
+    if !run.is_empty() {
+        flush(&run, &mut out);
+    }
+    out
+}
+
 /// Where the highest value sits on the line, and the value.
 pub(crate) fn peak(values: &[f64], w: f64, h: f64, lo: f64, hi: f64) -> Option<(f64, f64, f64)> {
     coords(values, w, h, lo, hi)

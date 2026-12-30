@@ -209,5 +209,249 @@ pub fn reconfigure(
     })
 }
 
+/// Request types for VM lifecycle actions (`plugins/vm-placement/src/body.rs`).
+pub const START: &str = "ninelives:vm/start@1";
+pub const STOP: &str = "ninelives:vm/stop@1";
+pub const RESTART: &str = "ninelives:vm/restart@1";
+pub const MIGRATE: &str = "ninelives:vm/migrate@1";
+
+/// Request to start a stopped VM (`ninelives:vm/start@1`).
+pub fn start_request(vm: &str) -> Request {
+    Request {
+        kind: START.to_owned(),
+        key: vm.to_owned(),
+        seen: None,
+        body: serde_json::json!({}),
+    }
+}
+
+/// Request to stop a running VM (`ninelives:vm/stop@1`).
+pub fn stop_request(vm: &str, forced: bool, within_s: Option<u32>) -> Request {
+    let body = if forced {
+        serde_json::json!({ "how": "forced" })
+    } else if let Some(secs) = within_s {
+        serde_json::json!({ "how": "clean", "within_s": secs.clamp(1, 3600) })
+    } else {
+        serde_json::json!({ "how": "clean" })
+    };
+    Request {
+        kind: STOP.to_owned(),
+        key: vm.to_owned(),
+        seen: None,
+        body,
+    }
+}
+
+/// Request to restart a VM (`ninelives:vm/restart@1`).
+pub fn restart_request(vm: &str, forced: bool, within_s: Option<u32>) -> Request {
+    let body = if forced {
+        serde_json::json!({ "how": "forced" })
+    } else if let Some(secs) = within_s {
+        serde_json::json!({ "how": "clean", "within_s": secs.clamp(1, 3600) })
+    } else {
+        serde_json::json!({ "how": "clean" })
+    };
+    Request {
+        kind: RESTART.to_owned(),
+        key: vm.to_owned(),
+        seen: None,
+        body,
+    }
+}
+
+/// Request to migrate a VM (`ninelives:vm/migrate@1`). `to == None` lets
+/// `vm-placement` pick an eligible target machine.
+pub fn migrate_request(vm: &str, to: Option<&str>) -> Request {
+    let body = match to.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(host) => serde_json::json!({ "to": host }),
+        None => serde_json::json!({}),
+    };
+    Request {
+        kind: MIGRATE.to_owned(),
+        key: vm.to_owned(),
+        seen: None,
+        body,
+    }
+}
+
+/// Request to delete a VM (`ninelives:vm/delete@1`), keeping or deleting its
+/// volumes.
+pub fn delete_request(vm: &str, delete_volumes: bool) -> Request {
+    let volumes = if delete_volumes { "delete" } else { "keep" };
+    Request {
+        kind: ninelives_reader::vms::DELETE.to_owned(),
+        key: vm.to_owned(),
+        seen: None,
+        body: serde_json::json!({ "volumes": volumes }),
+    }
+}
+
+/// Boot disk source when creating a new VM.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CreateDisk {
+    /// Allocate a new volume of `size_gib` GiB, optionally seeded from `image`.
+    New {
+        size_gib: u64,
+        image: Option<String>,
+        name: Option<String>,
+    },
+    /// Attach an existing volume by name.
+    Existing { volume: String },
+}
+
+/// Inputs for creating a VM (`ninelives:vm/create@1`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreateVm {
+    pub name: String,
+    pub vcpus: u16,
+    pub memory_mib: u32,
+    pub disk: CreateDisk,
+    pub network: Option<String>,
+    pub address: Option<String>,
+    pub user: Option<String>,
+    pub ssh_key: Option<String>,
+    pub machine: Option<String>,
+    pub priority: Option<String>,
+    pub grace_s: Option<u32>,
+    pub start: bool,
+}
+
+/// Validates `spec` and builds a `ninelives:vm/create@1` [`Request`].
+pub fn create_request(spec: &CreateVm) -> Result<Request, String> {
+    let name = spec.name.trim();
+    if !ninelives_reader::path::valid_id(name) {
+        return Err("VM name must be 1 to 64 lowercase letters, digits, or hyphens".to_owned());
+    }
+    if spec.vcpus == 0 || spec.vcpus > 64 {
+        return Err("vCPUs must be between 1 and 64".to_owned());
+    }
+    if spec.memory_mib < 128 || spec.memory_mib > 1_048_576 || !spec.memory_mib.is_multiple_of(2) {
+        return Err("Memory must be an even number of MiB between 128 and 1048576".to_owned());
+    }
+    let mut disk_obj = serde_json::Map::new();
+    match &spec.disk {
+        CreateDisk::New {
+            size_gib,
+            image,
+            name: vol_name,
+        } => {
+            if *size_gib == 0 || *size_gib > 16_384 {
+                return Err("Disk size must be between 1 and 16384 GiB".to_owned());
+            }
+            disk_obj.insert("size_gib".to_owned(), (*size_gib).into());
+            if let Some(img) = image.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                disk_obj.insert("image".to_owned(), img.into());
+            }
+            if let Some(vname) = vol_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if !ninelives_reader::path::valid_id(vname) {
+                    return Err(
+                        "Volume name must be 1 to 64 lowercase letters, digits, or hyphens"
+                            .to_owned(),
+                    );
+                }
+                disk_obj.insert("name".to_owned(), vname.into());
+            }
+        }
+        CreateDisk::Existing { volume } => {
+            let vol = volume.trim();
+            if !ninelives_reader::path::valid_id(vol) {
+                return Err("Select a valid existing volume name".to_owned());
+            }
+            disk_obj.insert("volume".to_owned(), vol.into());
+        }
+    }
+    disk_obj.insert("boot".to_owned(), true.into());
+
+    let mut body = serde_json::Map::new();
+    body.insert("vcpus".to_owned(), spec.vcpus.into());
+    body.insert("memory_mib".to_owned(), spec.memory_mib.into());
+    body.insert(
+        "disks".to_owned(),
+        Value::Array(vec![Value::Object(disk_obj)]),
+    );
+
+    if let Some(net) = spec
+        .network
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let mut nic = serde_json::Map::new();
+        nic.insert("network".to_owned(), net.into());
+        if let Some(addr) = spec
+            .address
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            addr.parse::<Ipv4Addr>()
+                .map_err(|_| format!("IP address “{addr}” is not a valid IPv4 address"))?;
+            nic.insert("address".to_owned(), addr.into());
+        }
+        body.insert("nics".to_owned(), Value::Array(vec![Value::Object(nic)]));
+    }
+
+    let user = spec
+        .user
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let ssh_key = spec
+        .ssh_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if user.is_some() || ssh_key.is_some() {
+        let mut ci = serde_json::Map::new();
+        ci.insert("host_name".to_owned(), name.into());
+        if let Some(u) = user {
+            ci.insert("user".to_owned(), u.into());
+        }
+        if let Some(k) = ssh_key {
+            ci.insert("ssh_keys".to_owned(), Value::Array(vec![k.into()]));
+        }
+        body.insert("cloud_init".to_owned(), Value::Object(ci));
+    }
+
+    let pinned = spec
+        .machine
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(m) = pinned {
+        body.insert("machine".to_owned(), m.into());
+    }
+    if let Some(p) = spec
+        .priority
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if !matches!(p, "critical" | "high" | "normal" | "low") {
+            return Err("Priority must be critical, high, normal, or low".to_owned());
+        }
+        body.insert("priority".to_owned(), p.into());
+    }
+    if let Some(g) = spec.grace_s {
+        if pinned.is_some() {
+            return Err(
+                "A VM pinned to a specific machine cannot set a failover grace period".to_owned(),
+            );
+        }
+        if g > 86_400 {
+            return Err("Failover grace period must be at most 86400 seconds".to_owned());
+        }
+        body.insert("grace_s".to_owned(), g.into());
+    }
+    body.insert("start".to_owned(), spec.start.into());
+
+    Ok(Request {
+        kind: ninelives_reader::vms::CREATE.to_owned(),
+        key: name.to_owned(),
+        seen: None,
+        body: Value::Object(body),
+    })
+}
+
 #[cfg(test)]
 mod tests;

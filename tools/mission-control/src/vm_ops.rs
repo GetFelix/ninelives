@@ -1,0 +1,429 @@
+//! Virtual machine operations, live metrics, history, and interactive serial
+//! console state. Platform-agnostic: the desktop build talks to the cluster
+//! through `src/starting.rs` (I2); the web build stays read-only.
+
+#![cfg_attr(not(all(feature = "desktop", unix)), allow(dead_code))]
+
+use dioxus::prelude::*;
+
+use crate::connect;
+use crate::feed::Place;
+
+/// Lifecycle action on an existing VM.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum VmVerb {
+    Start,
+    Stop { forced: bool },
+    Restart { forced: bool },
+    Migrate { to: Option<String> },
+    Delete { delete_volumes: bool },
+}
+
+impl VmVerb {
+    pub(crate) fn label(&self) -> &'static str {
+        match self {
+            VmVerb::Start => "start",
+            VmVerb::Stop { forced: false } => "stop",
+            VmVerb::Stop { forced: true } => "force-stop",
+            VmVerb::Restart { forced: false } => "restart",
+            VmVerb::Restart { forced: true } => "force-restart",
+            VmVerb::Migrate { .. } => "migrate",
+            VmVerb::Delete { .. } => "delete",
+        }
+    }
+}
+
+/// Boot disk choice when creating a VM from Mission Control.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum CreateDiskSpec {
+    New {
+        size_gib: u64,
+        image: Option<String>,
+        name: Option<String>,
+    },
+    Existing {
+        volume: String,
+    },
+}
+
+/// Form values for creating a VM (`ninelives:vm/create@1`).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct CreateVmForm {
+    pub(crate) name: String,
+    pub(crate) vcpus: u16,
+    pub(crate) memory_mib: u32,
+    pub(crate) disk: CreateDiskSpec,
+    pub(crate) network: Option<String>,
+    pub(crate) address: Option<String>,
+    pub(crate) user: Option<String>,
+    pub(crate) ssh_key: Option<String>,
+    pub(crate) machine: Option<String>,
+    pub(crate) priority: Option<String>,
+    pub(crate) grace_s: Option<u32>,
+    pub(crate) start: bool,
+}
+
+/// A VM request submitted through Mission Control.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum VmAsk {
+    Lifecycle { name: String, verb: VmVerb },
+    Create(CreateVmForm),
+}
+
+impl VmAsk {
+    pub(crate) fn vm_name(&self) -> &str {
+        match self {
+            VmAsk::Lifecycle { name, .. } => name,
+            VmAsk::Create(form) => &form.name,
+        }
+    }
+}
+
+/// Result of a VM request.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum VmOutcome {
+    Asking,
+    Done {
+        title: String,
+        detail: String,
+        decision: Option<String>,
+    },
+    Refused {
+        title: String,
+        detail: String,
+        decision: Option<String>,
+    },
+    Error {
+        title: String,
+        detail: String,
+    },
+}
+
+/// The most recent VM operation in this window.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct LastVmAction {
+    pub(crate) place: Place,
+    pub(crate) vm: String,
+    pub(crate) outcome: VmOutcome,
+}
+
+impl LastVmAction {
+    pub(crate) fn is_of(&self, place: &Place, vm: &str) -> bool {
+        self.place == *place && self.vm == vm
+    }
+}
+
+/// App-level handle for submitting VM lifecycle & creation requests.
+#[derive(Clone, Copy)]
+pub(crate) struct VmActor {
+    pub(crate) last: Signal<Option<LastVmAction>>,
+    pub(crate) send: Callback<VmAsk>,
+}
+
+impl VmActor {
+    pub(crate) fn asking(&self) -> bool {
+        self.last
+            .read()
+            .as_ref()
+            .is_some_and(|l| l.outcome == VmOutcome::Asking)
+    }
+}
+
+/// Installs the app-level VM actor context provider.
+pub(crate) fn use_vm_actor(on: Signal<Option<connect::Form>>) -> VmActor {
+    let mut last = use_signal(|| None::<LastVmAction>);
+    let send = use_callback(move |ask: VmAsk| {
+        let busy = last
+            .peek()
+            .as_ref()
+            .is_some_and(|l| l.outcome == VmOutcome::Asking);
+        let Some(on) = on.peek().clone().filter(|_| !busy) else {
+            return;
+        };
+        let entry = LastVmAction {
+            place: on.place(),
+            vm: ask.vm_name().trim().to_string(),
+            outcome: VmOutcome::Asking,
+        };
+        last.set(Some(entry.clone()));
+        spawn(async move {
+            let outcome = vm_action(on, ask).await;
+            last.set(Some(LastVmAction { outcome, ..entry }));
+        });
+    });
+    VmActor { last, send }
+}
+
+/// Range selector for VM telemetry graphs.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum MetricRange {
+    Hour,
+    Day,
+    Week,
+}
+
+impl MetricRange {
+    pub(crate) const ALL: [MetricRange; 3] =
+        [MetricRange::Hour, MetricRange::Day, MetricRange::Week];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            MetricRange::Hour => "1h",
+            MetricRange::Day => "24h",
+            MetricRange::Week => "7d",
+        }
+    }
+}
+
+/// Current snapshot metrics for a VM.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct VmNow {
+    pub(crate) at_ms: u64,
+    pub(crate) cpu_pct: f64,
+    pub(crate) mem_pct: f64,
+    pub(crate) mem_kib: u64,
+    pub(crate) rd_bps: u64,
+    pub(crate) wr_bps: u64,
+    pub(crate) rx_bps: u64,
+    pub(crate) tx_bps: u64,
+}
+
+/// Time-series chart values for a VM (`None` = gap, never zero).
+#[derive(Clone, Default, PartialEq, Debug)]
+pub(crate) struct VmSeries {
+    pub(crate) cpu_pct: Vec<Option<f64>>,
+    pub(crate) mem_pct: Vec<Option<f64>>,
+    pub(crate) rd_kibs: Vec<Option<f64>>,
+    pub(crate) wr_kibs: Vec<Option<f64>>,
+    pub(crate) rx_kibs: Vec<Option<f64>>,
+    pub(crate) tx_kibs: Vec<Option<f64>>,
+}
+
+impl VmSeries {
+    pub(crate) fn has_data(&self) -> bool {
+        self.cpu_pct.iter().any(Option::is_some)
+            || self.mem_pct.iter().any(Option::is_some)
+            || self.rd_kibs.iter().any(Option::is_some)
+            || self.wr_kibs.iter().any(Option::is_some)
+            || self.rx_kibs.iter().any(Option::is_some)
+            || self.tx_kibs.iter().any(Option::is_some)
+    }
+}
+
+/// Loaded metrics state for one VM.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) enum VmMetricsState {
+    Loading,
+    Ready {
+        now: Option<VmNow>,
+        series: VmSeries,
+    },
+    Unavailable(String),
+}
+
+/// One row in a VM's history panel.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct VmHistoryRow {
+    pub(crate) timestamp_micros: u64,
+    pub(crate) source: String,
+    pub(crate) badge: String,
+    pub(crate) tone: &'static str,
+    pub(crate) summary: String,
+    pub(crate) detail: String,
+}
+
+/// Loaded history state for one VM.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum VmHistoryState {
+    Loading,
+    Ready(Vec<VmHistoryRow>),
+    Unavailable(String),
+}
+
+/// Live serial console connection state.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum ConsoleState {
+    Disconnected,
+    Connecting,
+    Open,
+    Closed(String),
+    Error(String),
+}
+
+/// Commands sent from the UI to an active console session task.
+#[derive(Clone, Debug)]
+pub(crate) enum ConsoleCmd {
+    Send(Vec<u8>),
+    Close,
+}
+
+/// Platform-safe sender for an active VM serial console session.
+#[derive(Clone)]
+pub(crate) struct ConsoleTx {
+    #[cfg(all(feature = "desktop", unix))]
+    tx: tokio::sync::mpsc::UnboundedSender<ConsoleCmd>,
+}
+
+impl ConsoleTx {
+    #[cfg(all(feature = "desktop", unix))]
+    pub(crate) fn send_bytes(&self, bytes: Vec<u8>) {
+        let _ = self.tx.send(ConsoleCmd::Send(bytes));
+    }
+
+    #[cfg(not(all(feature = "desktop", unix)))]
+    pub(crate) fn send_bytes(&self, _: Vec<u8>) {}
+
+    #[cfg(all(feature = "desktop", unix))]
+    pub(crate) fn close(&self) {
+        let _ = self.tx.send(ConsoleCmd::Close);
+    }
+
+    #[cfg(not(all(feature = "desktop", unix)))]
+    pub(crate) fn close(&self) {}
+}
+
+/// Starts a VM serial console session in the background and returns a handle
+/// for sending keystrokes or closing the session.
+#[cfg(all(feature = "desktop", unix))]
+pub(crate) fn start_console(
+    on: connect::Form,
+    vm: String,
+    state: Signal<ConsoleState>,
+    output: Signal<String>,
+) -> ConsoleTx {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    spawn(async move {
+        crate::starting::vm_console_run(on, vm, rx, state, output).await;
+    });
+    ConsoleTx { tx }
+}
+
+#[cfg(not(all(feature = "desktop", unix)))]
+pub(crate) fn start_console(
+    _: connect::Form,
+    _: String,
+    mut state: Signal<ConsoleState>,
+    _: Signal<String>,
+) -> ConsoleTx {
+    state.set(ConsoleState::Error(
+        "Interactive serial console is available in the desktop app.".to_string(),
+    ));
+    ConsoleTx {}
+}
+
+/// Strips ANSI CSI/OSC escape sequences and non-printable control characters
+/// from serial console bytes so terminal output stays clean and safe.
+pub(crate) fn sanitize_console_bytes(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for ch in chars.by_ref() {
+                        if ('@'..='~').contains(&ch) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    let _ = chars.next();
+                    for ch in chars.by_ref() {
+                        if ch == '\x07' || ch == '\\' {
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
+        if c == '\r' {
+            continue;
+        }
+        if c == '\n' || c == '\t' || !c.is_control() {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Formats bytes/sec concisely for VM metric cards.
+pub(crate) fn fmt_rate(bps: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    let v = bps as f64;
+    if v >= MIB {
+        format!("{:.1} MiB/s", v / MIB)
+    } else if v >= KIB {
+        format!("{:.1} KiB/s", v / KIB)
+    } else {
+        format!("{bps} B/s")
+    }
+}
+
+/// Formats a Unix-microsecond timestamp as `HH:MM:SS UTC`.
+pub(crate) fn fmt_time_utc(micros: u64) -> String {
+    if micros == 0 {
+        return "–".to_string();
+    }
+    let secs = micros / 1_000_000;
+    let h = (secs / 3_600) % 24;
+    let m = (secs / 60) % 60;
+    let s = secs % 60;
+    format!("{h:02}:{m:02}:{s:02} UTC")
+}
+
+#[cfg(all(feature = "desktop", unix))]
+pub(crate) use crate::starting::{vm_action, vm_history, vm_metrics};
+
+#[cfg(not(all(feature = "desktop", unix)))]
+pub(crate) async fn vm_action(_: connect::Form, _: VmAsk) -> VmOutcome {
+    VmOutcome::Error {
+        title: "Read-only web build.".to_string(),
+        detail: "Use the desktop Mission Control app to manage cluster VMs.".to_string(),
+    }
+}
+
+#[cfg(not(all(feature = "desktop", unix)))]
+pub(crate) async fn vm_metrics(
+    _: connect::Form,
+    _: String,
+    _: String,
+    _: u64,
+    _: MetricRange,
+) -> VmMetricsState {
+    VmMetricsState::Unavailable(
+        "Live cluster metrics are available in the desktop app.".to_string(),
+    )
+}
+
+#[cfg(not(all(feature = "desktop", unix)))]
+pub(crate) async fn vm_history(_: connect::Form, _: String) -> VmHistoryState {
+    VmHistoryState::Unavailable("Live VM history is available in the desktop app.".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitizes_ansi_escape_sequences_cleanly() {
+        let raw = b"\x1b[32mdemo-vm\x1b[0m login: \r\n\x1b]0;title\x07ready\n";
+        assert_eq!(sanitize_console_bytes(raw), "demo-vm login: \nready\n");
+    }
+
+    #[test]
+    fn formats_rates_and_times() {
+        assert_eq!(fmt_rate(512), "512 B/s");
+        assert_eq!(fmt_rate(2048), "2.0 KiB/s");
+        assert_eq!(fmt_rate(3 * 1024 * 1024), "3.0 MiB/s");
+        assert_eq!(fmt_time_utc(0), "–");
+        assert_eq!(fmt_time_utc(3_661_000_000), "01:01:01 UTC");
+    }
+}

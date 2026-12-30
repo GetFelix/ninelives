@@ -10,12 +10,16 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use felix_client::{Client, ConditionalWrite};
+use felix_client::{AckMode, Client, ConditionalWrite};
 use felixd_core::names;
 use ninelives_reader::conn::Conn;
 use ninelives_reader::credentials::CACHE;
 use ninelives_reader::felix::{self, Felix, read_error};
+use ninelives_reader::path::valid_id;
 use ninelives_reader::walk::ReadError;
+
+/// Namespace where `nl-vm-console` reads console session input frames.
+pub const CONSOLE_NAMESPACE: &str = "system-consoles";
 
 /// What a conditional publish did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,6 +69,14 @@ pub trait Values {
     /// of the namespace the controllers run in, for a day. A core machine that
     /// takes the request puts it there for good.
     async fn put_sealed(&self, key: &str, value: Vec<u8>) -> Result<(), WriteError>;
+}
+
+/// What a VM serial console session writes, and nothing else.
+#[allow(async_fn_in_trait)] // As the reader's `Log`.
+pub trait Console {
+    /// Publishes one session input frame on `plg.vm.console.<vm>.in` in
+    /// [`CONSOLE_NAMESPACE`] (`system-consoles`).
+    async fn publish_console(&self, vm: &str, payload: Vec<u8>) -> Result<(), WriteError>;
 }
 
 /// How long a sealed value waits for its request.
@@ -157,6 +169,25 @@ impl Values for Submitter {
     }
 }
 
+impl Console for Submitter {
+    async fn publish_console(&self, vm: &str, payload: Vec<u8>) -> Result<(), WriteError> {
+        if !valid_id(vm) {
+            return Err(WriteError::NotWritten(ReadError::Refused(
+                "not a valid VM name".to_owned(),
+            )));
+        }
+        let stream = format!("plg.vm.console.{vm}.in");
+        let pub_call = self.client.publish(
+            &self.tenant,
+            CONSOLE_NAMESPACE,
+            &stream,
+            payload,
+            AckMode::PerMessage,
+        );
+        within(self.timeout, pub_call).await.map(|_| ())
+    }
+}
+
 impl From<ConditionalWrite> for Published {
     fn from(write: ConditionalWrite) -> Self {
         match write {
@@ -199,9 +230,9 @@ mod tests {
     }
 
     #[test]
-    fn i13_it_writes_only_modules_sealed_values_and_two_intake_requests() {
+    fn i13_it_writes_only_modules_sealed_values_intake_requests_and_vm_console() {
         let code = code(include_str!("writes.rs"));
-        // The only calls on the client are these four, each to its one place.
+        // The only calls on the client are these five, each to its one place.
         let calls: Vec<&str> = code
             .match_indices("self.client.")
             .map(|(i, _)| {
@@ -211,7 +242,13 @@ mod tests {
             .collect();
         assert_eq!(
             calls,
-            ["cache_put", "publish_if", "publish_if", "cache_put"]
+            [
+                "cache_put",
+                "publish_if",
+                "publish_if",
+                "cache_put",
+                "publish"
+            ]
         );
         // Nor does it go round `self.client`: `connect` makes the client and
         // hands it on without calling it.
@@ -223,19 +260,19 @@ mod tests {
         assert!(code.contains("&self.control,names::INTAKE,None,vec![payload],expected,"));
         assert!(code.contains("control:format!(\"{}.sys\",crate::typed::CONTROL),"));
         assert!(code.contains("&self.tenant,crate::typed::CONTROL,CACHE,key,"));
-        assert_eq!(
-            (crate::typed::CONTROL, super::CACHE),
-            ("system", "credentials")
+        assert!(code.contains("letstream=format!(\"plg.vm.console.{vm}.in\");"));
+        assert!(
+            code.contains("&self.tenant,CONSOLE_NAMESPACE,&stream,payload,AckMode::PerMessage,")
         );
-        // A conditional publish of one record, never an append.
-        for other in [
-            "publish(",
-            "publish_batch",
-            "commit",
-            "cache_delete",
-            "trim",
-            "lease",
-        ] {
+        assert_eq!(
+            (
+                crate::typed::CONTROL,
+                super::CACHE,
+                super::CONSOLE_NAMESPACE
+            ),
+            ("system", "credentials", "system-consoles")
+        );
+        for other in ["publish_batch", "commit", "cache_delete", "trim", "lease"] {
             assert!(!code.contains(other), "writes.rs names {other}");
         }
     }
@@ -261,8 +298,9 @@ mod tests {
             for name in ["felix_client", "felix::", "Submitter"] {
                 assert!(!code.contains(name), "{file} names {name}");
             }
-            // One file asks for a workload, one sends a typed request and one
-            // puts a sealed value, and the check before a start can do none.
+            // One file asks for a workload, one sends a typed request, one
+            // puts a sealed value, and one writes console input frames; the
+            // check before a start can do none.
             for write in [".put_module(", ".publish_request("] {
                 assert!(
                     file == "ask.rs" || !code.contains(write),
@@ -272,6 +310,7 @@ mod tests {
             for (write, by) in [
                 (".publish_typed(", "typed.rs"),
                 (".put_sealed(", "credential.rs"),
+                (".publish_console(", "console.rs"),
             ] {
                 assert!(file == by || !code.contains(write), "{file} calls {write}");
             }
@@ -287,6 +326,7 @@ mod tests {
             seen,
             [
                 "ask.rs",
+                "console.rs",
                 "contract.rs",
                 "credential.rs",
                 "expect.rs",

@@ -60,7 +60,7 @@ impl Instance {
         if alarm::passes_over(self.alarm.as_ref(), response) {
             return Ok(Stepped::Outputs(Vec::new()));
         }
-        let stepped = self.workload.step(input.as_input())?;
+        let stepped = self.workload.step(input.as_input(at))?;
         self.alarm = alarm::after(self.alarm, at, response, &stepped);
         Ok(stepped)
     }

@@ -99,6 +99,8 @@ fn check(entry: &Entry, module: &[u8]) {
             payload: step.record.as_bytes(),
             publisher: Some("p:shop"),
             response: None,
+            asker: None,
+            step_offset: n,
         };
         let found = taken(workload.step(input).unwrap());
         same(entry, step, found);

@@ -80,6 +80,8 @@ fn input<'a>(offset: u64, publisher: Option<&'a str>, payload: &'a [u8]) -> Inpu
         payload,
         publisher,
         response: None,
+        asker: None,
+        step_offset: offset,
     }
 }
 

@@ -114,6 +114,8 @@ pub(crate) fn step(workload: &mut Workload, offset: u64, record: &Record) -> Res
         payload: record.payload.as_bytes(),
         publisher: record.publisher.as_deref(),
         response: None,
+        asker: None,
+        step_offset: offset,
     };
     let text = |bytes| String::from_utf8(bytes).unwrap();
     match workload.step(input).map_err(|e| e.to_string())? {

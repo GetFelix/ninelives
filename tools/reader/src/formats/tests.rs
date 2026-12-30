@@ -277,7 +277,7 @@ fn i9_the_pinned_felixd_is_one_whose_records_are_read() {
         releases()
     );
     assert_eq!(FELIXD.last(), Some(&NEWEST));
-    assert!(releases().ends_with(" and 0.2.0-preview.6"));
+    assert!(releases().ends_with(" and 0.2.0-preview.7"));
 }
 
 #[test]

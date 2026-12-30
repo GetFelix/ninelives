@@ -83,6 +83,8 @@ fn taken(workload: &mut Workload, at: u64, (stream, payload): &Record) -> Taken 
         payload,
         publisher: Some("p:ann"),
         response: None,
+        asker: None,
+        step_offset: at,
     };
     match workload.step(input).unwrap() {
         Stepped::Rejected { code, detail } => Err((code, detail)),
@@ -221,6 +223,8 @@ fn another_stream_stops_it() {
         payload: b"{}",
         publisher: None,
         response: None,
+        asker: None,
+        step_offset: 0,
     };
     let stopped = workload.step(input).unwrap_err().to_string();
     assert!(

@@ -195,6 +195,8 @@ impl World {
             payload: &payload,
             publisher: None,
             response: response.as_ref(),
+            asker: None,
+            step_offset: offset,
         });
         self.fuel = self.fuel.max(self.runs.step_fuel());
         let Stepped::Outputs(all) = stepped.unwrap() else {
@@ -375,6 +377,8 @@ fn what_it_does_not_take() {
             payload,
             publisher: None,
             response,
+            asker: None,
+            step_offset: 1_000,
         };
         world.runs.step(input).map_err(|e| e.to_string())
     };

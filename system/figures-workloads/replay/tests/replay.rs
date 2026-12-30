@@ -263,6 +263,8 @@ fn run(name: &str, records: &[Record], restart: Option<usize>) -> (Vec<Out>, Vec
                 payload: b"",
                 publisher: None,
                 response: Some(&response),
+                asker: None,
+                step_offset: offset,
             };
             let step = outputs(workload.step(input).unwrap());
             most(&workload);
@@ -279,6 +281,8 @@ fn run(name: &str, records: &[Record], restart: Option<usize>) -> (Vec<Out>, Vec
             payload: &record.payload,
             publisher: record.publisher.as_deref(),
             response: None,
+            asker: None,
+            step_offset: offset,
         };
         let step = outputs(workload.step(input).unwrap());
         most(&workload);
@@ -439,6 +443,8 @@ fn without_an_alarm_it_stops() {
         payload: b"",
         publisher: None,
         response: Some(&response),
+        asker: None,
+        step_offset: 0,
     };
     let no = workload.step(input).unwrap_err();
     assert!(no.to_string().contains("no alarm"), "{no}");

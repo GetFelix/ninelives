@@ -38,8 +38,13 @@ KEY_PARENTS = ("images/keys/",)
 KEY_DIRS = ("kernel/keys/",)
 # Files a pin's own bump regenerates or adjusts (kernel/README.md, "Bumping
 # the version"). kernel/keys/ is a pin of its own; fetch_kernel.py refuses
-# it together with kernel/VERSION.
-COMPANIONS = {"kernel/VERSION": ("kernel/",)}
+# it together with kernel/VERSION. scripts/dev_kit.sh holds the dev kit's
+# felixd/felix release hashes, which test_dev_cluster.py holds equal to
+# images/components.toml.
+COMPANIONS = {
+    "kernel/VERSION": ("kernel/",),
+    "images/components.toml": ("scripts/dev_kit.sh",),
+}
 # Fields that name an entry in an array of tables, in this order.
 IDENTITY = ("archive", "name", "architecture")
 

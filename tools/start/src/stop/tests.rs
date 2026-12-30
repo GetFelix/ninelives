@@ -177,22 +177,20 @@ fn remove_builds_removed_request_for_stopped_workload_and_settles_json() {
     assert_eq!(shown["spec"]["state"], "removed");
     assert_eq!(shown["spec"].get("owner"), None);
 
-    // Older admission (without WorkloadState::Removed) rejects as unreadable;
-    // remove() reports Settled::Rejected cleanly rather than failing to decode.
+    // Admission with felixd-core >= 0.2.0-preview.7 accepts `state = "removed"` natively.
     let answer = run(remove(&cluster, &cluster, "stats", WAIT)).unwrap();
     assert!(
         matches!(
             answer,
             Answer::Asked {
-                settled: Settled::Rejected { .. },
+                settled: Settled::Accepted { .. },
                 ..
             }
         ),
         "{answer:?}"
     );
 
-    // A cluster whose admission supports `state = "removed"` writes an accepted
-    // JSON decision and a `sys.specs` tombstone, then removes it from `workloads`.
+    // A cluster whose projector deletes removed specs from `workloads` makes a repeat remove a no-op.
     struct ModernRemove<'a>(&'a Cluster);
     impl Log for ModernRemove<'_> {
         async fn page(&self, stream: &StreamRef, from: u64, to: u64) -> Result<Page, ReadError> {

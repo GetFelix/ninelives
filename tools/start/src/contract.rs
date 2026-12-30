@@ -20,7 +20,9 @@ const FEATURES: WasmFeatures = WasmFeatures::FLOATS
 
 /// Every contract version felixd runs, the newest first, and whether one takes
 /// settings.
-const VERSIONS: [(&str, bool); 5] = [
+const VERSIONS: [(&str, bool); 7] = [
+    ("0.8.0", true),
+    ("0.7.0", true),
     ("0.6.0", true),
     ("0.5.0", true),
     ("0.4.0", false),
@@ -150,7 +152,7 @@ fn rule(imports: &[String], exports: &[String]) -> Result<&'static str, String> 
     Err(if !newer.is_empty() {
         format!(
             "the component is built against a workload contract this build does not know ({}); \
-             upgrade felixd, which runs 0.6, 0.5, 0.4, 0.3 and 0.2",
+             upgrade felixd, which runs 0.8, 0.7, 0.6, 0.5, 0.4, 0.3 and 0.2",
             listed(newer)
         )
     } else if CONTRACT_01.iter().all(|name| has(name)) {
@@ -158,7 +160,7 @@ fn rule(imports: &[String], exports: &[String]) -> Result<&'static str, String> 
     } else {
         format!(
             "the component does not export the step and state interfaces of \
-             felixd:workload@0.6.0, 0.5.0, 0.4.0, 0.3.0 or 0.2.0; it exports {}",
+             felixd:workload@0.8.0, 0.7.0, 0.6.0, 0.5.0, 0.4.0, 0.3.0 or 0.2.0; it exports {}",
             listed(exports)
         )
     })

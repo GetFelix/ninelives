@@ -86,6 +86,8 @@ fn run(module: &mut Workload, offset: u64, (who, payload): &Record) -> Vec<Decis
         payload,
         publisher: Some(who),
         response: None,
+        asker: None,
+        step_offset: offset,
     });
     let Stepped::Outputs(outputs) = stepped.unwrap() else {
         panic!("admission rejects no input");

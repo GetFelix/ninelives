@@ -364,11 +364,6 @@ tools/cluster.sh up --kit my-kit --vms
 
 ## What isn't there
 
-- **Arm64 compute image in the default CI kit.** `dev_cluster.py`, `dev_kit.sh`
-  and `dev-kit.yml` support `images/compute.raw` and Apple silicon M3/M4 nested
-  virtualization, and the Linux x86_64 CI kit includes `images/compute.raw`
-  when built; the aarch64 compute image profile is still being finalized
-  (until then, pass one with `dev_kit.sh --compute`).
 - **Namespaces other than `system`.** Nothing starts in them yet.
 - **A cluster that runs for days.** The machines' certificates are good for a
   day and are renewed as they run

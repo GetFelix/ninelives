@@ -255,9 +255,9 @@ class Checks(unittest.TestCase):
             for profile in ic.all_profiles():
                 if arch not in profile["arch"]:
                     continue
-                removals = ic.variant_removals("production", ic.load_removals(ic.ROOT / "rootfs" / "removals.toml"),
-                                               profile=profile)
-                keep = {p["name"] for p in ic.variant_packages("production", profile=profile)}
+                removals = ic.variant_removals("production", ic.load_removals(ic.ROOT / "rootfs" / "removals.toml", arch=arch),
+                                               profile=profile, arch=arch)
+                keep = {p["name"] for p in ic.variant_packages("production", profile=profile, arch=arch)}
                 self.assertFalse(keep & set(removals), (arch, profile["profile"]))
                 covered |= keep | set(removals)
             self.assertEqual(ic.package_set_errors(lock, covered, {}), [], arch)

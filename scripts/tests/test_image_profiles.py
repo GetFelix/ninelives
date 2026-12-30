@@ -70,11 +70,12 @@ class Profiles(unittest.TestCase):
     def test_the_compute_profile(self):
         p = ic.load_profile("compute")
         self.assertEqual(p, {"profile": "compute", "kernel": "compute", "volumes": True, "seal": False,
-                             "arch": ["x86_64"],
+                             "arch": ["x86_64", "aarch64"],
                              "programs": ["nl-net-bridge", "nl-guest-dhcp", "nl-vm-driver", "nl-storage-local",
                                           "nl-storage-replicated", "nl-disk-relay", "nl-storage-box",
                                           "nl-backup", "nl-tunnel"]})
-        self.assertTrue(ic.kernel_resolved("x86_64", p).exists())
+        for arch in ("x86_64", "aarch64"):
+            self.assertTrue(ic.kernel_resolved(arch, p).exists(), arch)
         self.assertEqual(ic.kernel_resolved("x86_64", ic.BASE_PROFILE).name, "qemu-x86_64.config")
 
     def test_seal_is_for_a_profile_with_volumes(self):
@@ -158,10 +159,9 @@ class Profiles(unittest.TestCase):
         self.assertEqual(ic.budget_for("x86_64", ic.load_profile("compute"), budget), {"uki": 3, "raw": 2})
         with self.assertRaises(ValueError):
             ic.budget_for("x86_64", ic.load_profile("compute"), {"x86_64": {"uki": 1, "compute": {"disk": 3}}})
-        real = ic.budget_for("x86_64", ic.load_profile("compute"))
-        self.assertGreater(real["uki"], ic.budget_for("x86_64", ic.BASE_PROFILE)["uki"])
-        self.assertEqual(ic.budget_for("aarch64", ic.load_profile("compute")),
-                         ic.budget_for("aarch64", ic.BASE_PROFILE))
+        for arch in ("x86_64", "aarch64"):
+            real = ic.budget_for(arch, ic.load_profile("compute"))
+            self.assertGreater(real["uki"], ic.budget_for(arch, ic.BASE_PROFILE)["uki"], arch)
 
     def test_os_release_names_a_profile_but_base_stays_as_it_was(self):
         base = asm.os_release("production", "a" * 40, ic.BASE_PROFILE)
@@ -364,17 +364,35 @@ class ProfileLists(unittest.TestCase):
         arm = {p["name"] for p in ic.every_root_package("aarch64")}
         self.assertIn("qemu-system-x86", x86)
         self.assertNotIn("qemu-system-x86", arm)
+        self.assertIn("qemu-system-arm", arm)
+        self.assertIn("qemu-efi-aarch64", arm)
+        self.assertNotIn("qemu-system-arm", x86)
+        self.assertNotIn("ovmf", arm)
+
+    def test_aarch64_compute_init_config_names_aavmf_and_qemu_aarch64(self):
+        for arch, qemu, fw in (("x86_64", "/usr/bin/qemu-system-x86_64", "/usr/share/OVMF"),
+                               ("aarch64", "/usr/bin/qemu-system-aarch64", "/usr/share/AAVMF")):
+            config = ic.tomllib.loads(ic.variant_init_config("production", profile=self.compute, arch=arch).decode())
+            vm_qemu = next(s for s in config["service"] if s["name"] == "vm-qemu")
+            self.assertEqual(vm_qemu["children"]["exec"], qemu, arch)
+            self.assertIn(fw, vm_qemu["landlock"]["read"], arch)
 
     def test_a_profile_is_refused_on_an_arch_it_is_not_built_for(self):
         saved = {k: os.environ.get(k) for k in ("NL_PROFILE", "NL_ARCH")}
+        profiles = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, profiles)
+        (profiles / "x86only.toml").write_text('profile = "x86only"\narch = ["x86_64"]\n')
+        orig_dir = ic.PROFILES_DIR
         try:
-            os.environ["NL_PROFILE"] = "compute"
+            ic.PROFILES_DIR = profiles
+            os.environ["NL_PROFILE"] = "x86only"
             os.environ["NL_ARCH"] = "aarch64"
             with self.assertRaises(SystemExit):
                 ic.target_profile()
             os.environ["NL_ARCH"] = "x86_64"
-            self.assertEqual(ic.target_profile()["profile"], "compute")
+            self.assertEqual(ic.target_profile()["profile"], "x86only")
         finally:
+            ic.PROFILES_DIR = orig_dir
             for k, v in saved.items():
                 os.environ.pop(k, None)
                 if v is not None:

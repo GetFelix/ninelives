@@ -35,6 +35,8 @@ thread_local! {
     /// The principals whose copies of the tenant's rules and revocations on
     /// `sys.intake` admission takes, from the `copiers` setting.
     static COPIERS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// Admission's own namespace, from the `namespace` setting.
+    static HOME: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 /// Stops the workload. A trap is how a component refuses what the host hands
@@ -57,15 +59,18 @@ impl step::Guest for Component {
         // The publisher is what the broker authenticated. Nothing inside the
         // payload says who asked.
         let decisions = COPIERS.with_borrow(|copiers| {
-            OWNERS.with_borrow_mut(|owners| {
-                crate::step(
-                    owners,
-                    input.offset,
-                    input.timestamp_micros,
-                    record.publisher.as_deref(),
-                    &record.payload,
-                    copiers,
-                )
+            HOME.with_borrow(|home| {
+                OWNERS.with_borrow_mut(|owners| {
+                    crate::step_at(
+                        owners,
+                        input.offset,
+                        input.timestamp_micros,
+                        record.publisher.as_deref(),
+                        &record.payload,
+                        copiers,
+                        home.as_deref(),
+                    )
+                })
             })
         });
         let written = decisions.into_iter().map(|decision| {
@@ -83,16 +88,24 @@ impl settings::Guest for Component {
     /// `copiers`: the principals, separated by commas, whose copies of the
     /// tenant's rules and revocations admission takes. Without it, none:
     /// every typed request is refused as holding no grant.
+    /// `namespace`: admission's own, which `felixd init` sets, so that a
+    /// request naming it is known as one for here before any copy of the
+    /// tenant's rules arrives.
     fn configure(settings: Vec<Setting>) -> Result<(), String> {
         let mut copiers = Vec::new();
+        let mut home = None;
         for setting in settings {
-            if setting.name != "copiers" {
-                return Err(format!("admission takes no setting {:?}", setting.name));
+            match setting.name.as_str() {
+                "copiers" => {
+                    let named = setting.value.split(',').map(str::trim);
+                    copiers = named.filter(|p| !p.is_empty()).map(str::to_owned).collect();
+                }
+                "namespace" => home = Some(setting.value.trim().to_owned()),
+                other => return Err(format!("admission takes no setting {other:?}")),
             }
-            let named = setting.value.split(',').map(str::trim);
-            copiers = named.filter(|p| !p.is_empty()).map(str::to_owned).collect();
         }
         COPIERS.set(copiers);
+        HOME.set(home.filter(|h| !h.is_empty()));
         Ok(())
     }
 }

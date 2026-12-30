@@ -80,7 +80,10 @@ CONFIG_PARTITION, PEOPLE_PARTITION = "ninelives-config", "ninelives-people"
 # The disk whose serial says that the RTC is this computer's own clock
 # (init/src/ptp.rs): macOS's hypervisor has no clock for the machine to read.
 VOUCHER_SERIAL = "ninelives-host-clock"
-CPU_TCG = {"aarch64": "max,pauth-impdef=on", "x86_64": "max"}
+# Use a clean Armv8.2-A + VHE EL2 CPU under aarch64 TCG (`neoverse-n1`) so
+# nested KVM guests running inner QEMU (`-cpu host`) don't hit
+# KVM_GET_ONE_REG EINVAL / SIGSEGV on QEMU 11.x `max` (Armv9) system regs.
+CPU_TCG = {"aarch64": "neoverse-n1", "x86_64": "max"}
 # The join's exit for a refusal that no retry changes.
 PERMANENT = 78
 ISSUER_ROOT = 5
@@ -434,9 +437,15 @@ def linux_kvm_nested() -> bool:
 
 
 def nested_virtualization(accel: str, version: tuple[int, int]) -> bool:
-    """Whether a compute machine here can run nested hardware VMs."""
+    """Whether a compute machine here can run hardware-accelerated nested VMs.
+
+    On Apple silicon, QEMU 11.x + EDK2 UEFI currently hangs at EL2 under
+    `-accel hvf` with `virtualization=on`, so HVF EL2 is opt-in via
+    `NINELIVES_HVF_NESTED=1` and macOS compute workers default to TCG EL2
+    (keeping issuer, core, and storage machines on native HVF)."""
     if accel == "hvf":
-        return arch() == "aarch64" and version >= QEMU_HVF_NESTED and macos_el2_supported()
+        return (os.environ.get("NINELIVES_HVF_NESTED") == "1"
+                and arch() == "aarch64" and version >= QEMU_HVF_NESTED and macos_el2_supported())
     if accel == "kvm":
         return linux_kvm_nested()
     return False
@@ -476,13 +485,17 @@ def qemu_command(qemu: str, accel: str, m: Machine, disk: pathlib.Path, code: pa
                  reconnects: bool, nested: bool = False) -> list[str]:
     """One machine. The guest's disk is written through to this computer's
     (cache=writeback with the guest's flushes honoured, qemu's default)."""
+    # Compute workers need EL2 (/dev/kvm) to launch VMs; on Apple silicon when
+    # HVF EL2 is not enabled, run only compute workers under TCG EL2 so UEFI
+    # boots cleanly while issuer/core/storage stay on native HVF.
+    effective = "tcg" if (m.compute and arch() == "aarch64" and accel == "hvf" and not nested) else accel
     if arch() == "aarch64":
-        machine = (f"virt,accel={accel},gic-version=3,virtualization=on,highmem=on"
-                   if m.compute and (nested or accel == "tcg") else f"virt,accel={accel}")
+        machine = (f"virt,accel={effective},gic-version=3,virtualization=on,highmem=on"
+                   if m.compute and (nested or effective == "tcg") else f"virt,accel={effective}")
     else:
-        machine = f"q35,accel={accel}"
+        machine = f"q35,accel={effective}"
     return [qemu, "-name", f"ninelives-{m.name}", "-machine", machine,
-            "-cpu", CPU_TCG[arch()] if accel == "tcg" else "host", "-smp", str(VCPU[m.kind]),
+            "-cpu", CPU_TCG[arch()] if effective == "tcg" else "host", "-smp", str(VCPU[m.kind]),
             "-m", str(MEMORY_MIB[m.kind]),
             "-nodefaults", "-display", "none", "-monitor", "none", "-no-reboot",
             "-qmp", f"unix:{qmp},server=on,wait=off", "-serial", f"file:{console}",
@@ -844,19 +857,27 @@ class Cluster:
         for m in cores:
             self.wait_for(m, "it didn't form the cluster", 600, lambda r: last_exit(r, "form") == 0)
 
-        say("3/7 the storage machine joins" + (", and the workers" if workers else ""))
+        say("3/7 the storage machine joins")
         self.admit(self.role("storage")[0])
-        for m in workers:
-            self.admit(m, wait=False)
-        for m in workers:
-            self.joined(m)
         # What follows needs the storage machine's broker, which registers once
         # its helper has its tokens: soon, but not at once.
         say("4/7 the cluster gets its caches, its rights and its admission")
-        programs = ["--programs", str(self.kit.root / Kit.PROGRAMS)] if compute and self.kit.programs() else []
-        self.until(900, "the cluster didn't take its programs' settings", lambda: self.fx(
-            "cluster", "init", "--namespace", NAMESPACE, *programs, "--felixd", str(self.kit.path("felixd")),
+        # `default` is felixd's and the worker drivers' namespace; `fx issuer
+        # make-token worker` clones each driver's action log from `obs.*` there.
+        self.until(900, "the cluster didn't take felixd's settings", lambda: self.fx(
+            "cluster", "init", "--namespace", "default", "--felixd", str(self.kit.path("felixd")),
             "--admission", str(self.kit.path("admission")), "--replication-factor", "1", "--yes", timeout=600), 10)
+        programs = ["--programs", str(self.kit.root / Kit.PROGRAMS)] if compute and self.kit.programs() else []
+        self.until(1500 if programs else 900, "the cluster didn't take its programs' settings", lambda: self.fx(
+            "cluster", "init", "--namespace", NAMESPACE, *programs, "--felixd", str(self.kit.path("felixd")),
+            "--admission", str(self.kit.path("admission")), "--replication-factor", "1", "--yes",
+            timeout=1200 if programs else 600), 10)
+        if workers:
+            say("    the workers join")
+            for m in workers:
+                self.admit(m, wait=False)
+            for m in workers:
+                self.joined(m)
         say("5/7 the workload library's modules go in")
         self.library()
         # A core machine's felixd gets what `init` gave its role with the next
@@ -979,6 +1000,10 @@ class Cluster:
         """Check whether nested hardware virtualization is ready for compute workers."""
         ver = qemu_version(qemu)
         if self.accel == "hvf":
+            if arch() == "aarch64" and os.environ.get("NINELIVES_HVF_NESTED") != "1":
+                say("  note: compute workers run with TCG EL2 on Apple silicon (QEMU 11.x HVF hangs in UEFI at EL2; "
+                    "issuer/core/storage stay on native HVF; set NINELIVES_HVF_NESTED=1 to opt in)")
+                return False
             if arch() == "aarch64" and macos_el2_supported():
                 if ver < QEMU_HVF_NESTED:
                     raise Stop(
@@ -988,7 +1013,7 @@ class Cluster:
                     )
                 return True
             say("  note: this Mac has no EL2 nested virtualization (Apple M3/M4 on macOS 15+ is needed); "
-                "VMs inside compute workers will run without KVM acceleration")
+                "compute workers will run with TCG EL2")
             return False
         if self.accel == "kvm":
             if linux_kvm_nested():

@@ -125,7 +125,7 @@ class Machines(unittest.TestCase):
 
     def test_qemu_s_command(self):
         p = pathlib.Path
-        for accel, cpu in (("hvf", "host"), ("tcg", "max,pauth-impdef=on")):
+        for accel, cpu in (("hvf", "host"), ("tcg", "neoverse-n1")):
             with mock.patch.object(dc, "arch", return_value="aarch64"):
                 cmd = dc.qemu_command("qemu", accel, dc.machines(3, 0)[1], p("d.raw"), p("c"), p("v"), p("h"), p("s"), p("q"),
                                       p("log"), True)
@@ -149,11 +149,12 @@ class Machines(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("-smp") + 1], "4")
         self.assertEqual(cmd[cmd.index("-m") + 1], "3072")
 
-        # Apple silicon M1/M2 (HVF without EL2): do NOT pass virtualization=on, which aborts HVF.
+        # Apple silicon without HVF EL2 opt-in: compute worker runs under TCG EL2 so UEFI boots with /dev/kvm.
         with mock.patch.object(dc, "arch", return_value="aarch64"):
             cmd_no_el2 = dc.qemu_command("qemu", "hvf", compute, p("d.raw"), p("c"), p("v"), p("h"), p("s"), p("q"),
                                          p("log"), True, nested=False)
-        self.assertEqual(cmd_no_el2[cmd_no_el2.index("-machine") + 1], "virt,accel=hvf")
+        self.assertEqual(cmd_no_el2[cmd_no_el2.index("-machine") + 1], "virt,accel=tcg,gic-version=3,virtualization=on,highmem=on")
+        self.assertEqual(cmd_no_el2[cmd_no_el2.index("-cpu") + 1], "neoverse-n1")
 
         # Linux x86_64 KVM: q35 with -cpu host passes VMX/SVM when nested KVM is enabled.
         with mock.patch.object(dc, "arch", return_value="x86_64"):
@@ -167,11 +168,17 @@ class Machines(unittest.TestCase):
     def test_nested_virtualization_detection_and_qemu_version_gate(self):
         with mock.patch.object(dc, "arch", return_value="aarch64"), \
                 mock.patch.object(dc, "macos_el2_supported", return_value=True):
-            self.assertTrue(dc.nested_virtualization("hvf", (11, 1)))
-            self.assertTrue(dc.nested_virtualization("hvf", (11, 2)))
-            self.assertFalse(dc.nested_virtualization("hvf", (10, 2)))
+            # Default on macOS aarch64: HVF EL2 is off unless NINELIVES_HVF_NESTED=1.
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("NINELIVES_HVF_NESTED", None)
+                self.assertFalse(dc.nested_virtualization("hvf", (11, 2)))
+            with mock.patch.dict(os.environ, {"NINELIVES_HVF_NESTED": "1"}):
+                self.assertTrue(dc.nested_virtualization("hvf", (11, 1)))
+                self.assertTrue(dc.nested_virtualization("hvf", (11, 2)))
+                self.assertFalse(dc.nested_virtualization("hvf", (10, 2)))
         with mock.patch.object(dc, "arch", return_value="aarch64"), \
-                mock.patch.object(dc, "macos_el2_supported", return_value=False):
+                mock.patch.object(dc, "macos_el2_supported", return_value=False), \
+                mock.patch.dict(os.environ, {"NINELIVES_HVF_NESTED": "1"}):
             self.assertFalse(dc.nested_virtualization("hvf", (11, 2)))
         with mock.patch.object(dc, "linux_kvm_nested", return_value=True):
             self.assertTrue(dc.nested_virtualization("kvm", (9, 2)))
@@ -179,11 +186,12 @@ class Machines(unittest.TestCase):
             self.assertFalse(dc.nested_virtualization("kvm", (9, 2)))
         self.assertFalse(dc.nested_virtualization("tcg", (11, 2)))
 
-        # On M3/M4 with QEMU < 11.1, check_nested refuses with an actionable brew upgrade hint.
+        # When NINELIVES_HVF_NESTED=1 on M3/M4 with QEMU < 11.1, check_nested refuses with brew upgrade hint.
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(dc, "accelerator", return_value="hvf"), \
                 mock.patch.object(dc, "arch", return_value="aarch64"), \
                 mock.patch.object(dc, "macos_el2_supported", return_value=True), \
-                mock.patch.object(dc, "qemu_version", return_value=(10, 2)):
+                mock.patch.object(dc, "qemu_version", return_value=(10, 2)), \
+                mock.patch.dict(os.environ, {"NINELIVES_HVF_NESTED": "1"}):
             cluster = dc.Cluster(pathlib.Path(folder))
             with self.assertRaisesRegex(dc.Stop, "brew upgrade qemu"):
                 cluster.check_nested("qemu-system-aarch64")
@@ -370,6 +378,67 @@ class Fetching(unittest.TestCase):
                  mock.patch.object(cluster.kit, "check"):
                 cluster.take_kit(None, None)
                 self.assertEqual(fetched, [])
+
+
+class FormationOrder(unittest.TestCase):
+    def test_default_and_system_init_run_before_worker_admission(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(dc, "accelerator", return_value="tcg"):
+            cluster = dc.Cluster(pathlib.Path(folder))
+            cluster.folders()
+            cluster.save(cores=1, workers=0, compute=2)
+            for rel in (*dc.Kit.FILES.values(), dc.Kit.COMPUTE, f"{dc.Kit.PROGRAMS}/vm-placement.wasm"):
+                p = cluster.kit.root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(rel)
+            cluster.ceremony_dir.mkdir(parents=True, exist_ok=True)
+            for name in ("request", "people-request", "answer", "people-answer"):
+                (cluster.ceremony_dir / name).write_bytes(b"blob")
+            events: list[str] = []
+
+            def fake_ceremony(*argv):
+                if argv[0] == "make-token":
+                    out = pathlib.Path(argv[argv.index("--out") + 1])
+                    out.write_bytes(b"cfg")
+                    node = argv[argv.index("--node") + 1]
+                    return f"made core token {'a' * 32} for node {node};"
+                return ""
+
+            def fake_fx(*argv, **_):
+                if argv[:2] == ("cluster", "init"):
+                    ns = argv[argv.index("--namespace") + 1]
+                    has_programs = "--programs" in argv
+                    events.append(f"init:{ns}:programs={has_programs}")
+                return "ok"
+
+            with mock.patch.object(dc, "copy_image"), \
+                 mock.patch.object(dc, "write_partition"), \
+                 mock.patch.object(cluster, "ceremony", side_effect=fake_ceremony), \
+                 mock.patch.object(cluster, "boot"), \
+                 mock.patch.object(cluster, "power_off"), \
+                 mock.patch.object(cluster, "wait_for", return_value="0123456789abcdef"), \
+                 mock.patch.object(cluster, "operator_files"), \
+                 mock.patch.object(cluster, "give"), \
+                 mock.patch.object(cluster, "admit", side_effect=lambda m, wait=True: events.append(f"admit:{m.name}")), \
+                 mock.patch.object(cluster, "joined", side_effect=lambda m: events.append(f"joined:{m.name}")), \
+                 mock.patch.object(cluster, "fx", side_effect=fake_fx), \
+                 mock.patch.object(cluster, "library"), \
+                 mock.patch.object(cluster, "admitting"), \
+                 mock.patch.object(cluster, "open_shop"):
+                cluster.form()
+
+            self.assertEqual(
+                events,
+                [
+                    "joined:core-1",
+                    "admit:storage-1",
+                    "init:default:programs=False",
+                    "init:system:programs=True",
+                    "admit:compute-1",
+                    "admit:compute-2",
+                    "joined:compute-1",
+                    "joined:compute-2",
+                ],
+            )
 
 
 if __name__ == "__main__":

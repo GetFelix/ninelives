@@ -1,0 +1,58 @@
+[package]
+name = "nl-vm-guest"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+description = "NineLives' host-side app channel daemon (nl-guest, app-runner.md)"
+publish = false
+
+[[bin]]
+name = "nl-guest"
+path = "src/main.rs"
+required-features = ["felix"]
+
+[dependencies]
+nl-runner = { path = "../vm-runner" }
+nl-vm-console = { path = "../vm-console" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+anyhow = { version = "1.0.104", optional = true }
+felix-client = { version = "0.8.1", optional = true }
+felix-wire = { version = "0.8.1", optional = true }
+nl-driver-host = { path = "../driver-host", optional = true }
+tokio = { version = "1.54.1", default-features = false, features = ["rt", "sync", "time"], optional = true }
+
+[features]
+felix = ["dep:anyhow", "dep:felix-client", "dep:felix-wire", "dep:nl-driver-host", "dep:tokio"]
+
+[lints]
+workspace = true
+
+[workspace]
+members = ["."]
+resolver = "3"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unreachable_pub = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+exit = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+mod_module_files = "deny"
+
+[profile.release]
+overflow-checks = true

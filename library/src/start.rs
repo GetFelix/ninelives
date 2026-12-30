@@ -267,14 +267,28 @@ fn vm_create_body(
         .filter(|&m| (128..=1_048_576).contains(&m))
         .unwrap_or(container.memory_mib);
 
-    // Boot disk (`runner`) plus one persistent volume per `[program.volume.<name>]`.
-    let mut disks = Vec::with_capacity(container.volumes.len().saturating_add(1));
+    // Read-only shared runner boot disk (`runner`), read-only flattened container
+    // EROFS disks (`c0`..`c3`), plus one persistent volume per `[program.volume.<name>]`.
+    let mut disks = Vec::with_capacity(
+        container
+            .volumes
+            .len()
+            .saturating_add(container.containers.len())
+            .saturating_add(1),
+    );
     disks.push(json!({
-        "size_gib": 2,
         "image": "system/nl-runner",
         "serial": "runner",
         "boot": true,
+        "read_only": true,
     }));
+    for (idx, c) in container.containers.iter().enumerate() {
+        disks.push(json!({
+            "image": format!("system/app-{}", c.name),
+            "serial": format!("c{idx}"),
+            "read_only": true,
+        }));
+    }
     for vol in &container.volumes {
         let override_key = format!("{}-gib", vol.name);
         let size_gib = setting(&override_key)
@@ -298,17 +312,24 @@ fn vm_create_body(
         .map(|n| vec![json!({"network": n})])
         .unwrap_or_default();
 
-    json!({
+    let mut body = json!({
         "vcpus": vcpus,
         "memory_mib": memory_mib,
         "disks": disks,
         "nics": nics,
-    })
+    });
+    if let (Some(app), Some(map)) = (
+        app_description(program, given_settings),
+        body.as_object_mut(),
+    ) {
+        map.insert("app".to_owned(), app);
+    }
+    body
 }
 
 /// Canonical `nl-runner` guest description (format 1, `docs/components/app-runner.md`)
 /// for a `kind = "container"` program, substituting `${<setting>}` placeholders in
-/// container environment values with user-supplied or default setting values.
+/// container arguments and environment values with user-supplied or default settings.
 pub fn app_description(
     program: &Program,
     given_settings: &BTreeMap<String, String>,
@@ -341,12 +362,13 @@ pub fn app_description(
         .iter()
         .enumerate()
         .map(|(idx, c)| {
+            let args: Vec<String> = c.args.iter().map(|a| expand(a)).collect();
             let env: BTreeMap<String, String> =
                 c.env.iter().map(|(k, v)| (k.clone(), expand(v))).collect();
             let mut obj = Map::new();
             obj.insert("name".to_owned(), json!(c.name));
             obj.insert("disk".to_owned(), json!(format!("c{idx}")));
-            obj.insert("args".to_owned(), json!(c.args));
+            obj.insert("args".to_owned(), json!(args));
             obj.insert("env".to_owned(), json!(env));
             if let Some(user) = &c.user {
                 obj.insert("user".to_owned(), json!(user));

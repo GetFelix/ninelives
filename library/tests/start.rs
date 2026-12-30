@@ -408,13 +408,16 @@ fn forgejo_container_app_builds_vm_create_and_runner_description() {
     assert_eq!(
         built["items"][0]["body"]["disks"],
         json!([
-            {"size_gib": 2, "image": "system/nl-runner", "serial": "runner", "boot": true},
+            {"image": "system/nl-runner", "serial": "runner", "boot": true, "read_only": true},
+            {"image": "system/app-forgejo", "serial": "c0", "read_only": true},
             {"size_gib": 50, "name": "git-forgejo-data", "serial": "v-data"}
         ])
     );
 
-    // Generated nl-runner description substitutes settings into container env.
+    // Generated nl-runner description is embedded directly in body["app"] and
+    // substitutes settings into container env.
     let desc = nl_library::start::app_description(&entry.programs[0], &given.settings).unwrap();
+    assert_eq!(built["items"][0]["body"]["app"], desc);
     assert_eq!(desc["format"], 1);
     assert_eq!(desc["containers"][0]["name"], "forgejo");
     assert_eq!(desc["containers"][0]["disk"], "c0");
@@ -441,5 +444,32 @@ fn forgejo_container_app_builds_vm_create_and_runner_description() {
             .iter()
             .any(|p| p.at == "program.forgejo.setting.domain"),
         "{problems:?}"
+    );
+}
+
+#[test]
+fn caddy_container_app_expands_settings_in_args() {
+    let caddy = include_str!("../entries/getfelix/caddy.toml");
+    let entry = entry(caddy);
+    let given = Given {
+        settings: [
+            ("domain".to_owned(), "vault.internal".to_owned()),
+            ("upstream".to_owned(), "10.20.0.10:8200".to_owned()),
+        ]
+        .into(),
+        streams: Default::default(),
+        module_bytes: 0,
+    };
+    let desc = nl_library::start::app_description(&entry.programs[0], &given.settings).unwrap();
+    assert_eq!(
+        desc["containers"][0]["args"],
+        json!([
+            "caddy",
+            "reverse-proxy",
+            "--from",
+            "vault.internal",
+            "--to",
+            "10.20.0.10:8200"
+        ])
     );
 }

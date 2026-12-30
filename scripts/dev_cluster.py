@@ -844,19 +844,27 @@ class Cluster:
         for m in cores:
             self.wait_for(m, "it didn't form the cluster", 600, lambda r: last_exit(r, "form") == 0)
 
-        say("3/7 the storage machine joins" + (", and the workers" if workers else ""))
+        say("3/7 the storage machine joins")
         self.admit(self.role("storage")[0])
-        for m in workers:
-            self.admit(m, wait=False)
-        for m in workers:
-            self.joined(m)
         # What follows needs the storage machine's broker, which registers once
         # its helper has its tokens: soon, but not at once.
         say("4/7 the cluster gets its caches, its rights and its admission")
-        programs = ["--programs", str(self.kit.root / Kit.PROGRAMS)] if compute and self.kit.programs() else []
-        self.until(900, "the cluster didn't take its programs' settings", lambda: self.fx(
-            "cluster", "init", "--namespace", NAMESPACE, *programs, "--felixd", str(self.kit.path("felixd")),
+        # `default` is felixd's and the worker drivers' namespace; `fx issuer
+        # make-token worker` clones each driver's action log from `obs.*` there.
+        self.until(900, "the cluster didn't take felixd's settings", lambda: self.fx(
+            "cluster", "init", "--namespace", "default", "--felixd", str(self.kit.path("felixd")),
             "--admission", str(self.kit.path("admission")), "--replication-factor", "1", "--yes", timeout=600), 10)
+        programs = ["--programs", str(self.kit.root / Kit.PROGRAMS)] if compute and self.kit.programs() else []
+        self.until(1500 if programs else 900, "the cluster didn't take its programs' settings", lambda: self.fx(
+            "cluster", "init", "--namespace", NAMESPACE, *programs, "--felixd", str(self.kit.path("felixd")),
+            "--admission", str(self.kit.path("admission")), "--replication-factor", "1", "--yes",
+            timeout=1200 if programs else 600), 10)
+        if workers:
+            say("    the workers join")
+            for m in workers:
+                self.admit(m, wait=False)
+            for m in workers:
+                self.joined(m)
         say("5/7 the workload library's modules go in")
         self.library()
         # A core machine's felixd gets what `init` gave its role with the next

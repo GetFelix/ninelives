@@ -372,5 +372,66 @@ class Fetching(unittest.TestCase):
                 self.assertEqual(fetched, [])
 
 
+class FormationOrder(unittest.TestCase):
+    def test_default_and_system_init_run_before_worker_admission(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(dc, "accelerator", return_value="tcg"):
+            cluster = dc.Cluster(pathlib.Path(folder))
+            cluster.folders()
+            cluster.save(cores=1, workers=0, compute=2)
+            for rel in (*dc.Kit.FILES.values(), dc.Kit.COMPUTE, f"{dc.Kit.PROGRAMS}/vm-placement.wasm"):
+                p = cluster.kit.root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(rel)
+            cluster.ceremony_dir.mkdir(parents=True, exist_ok=True)
+            for name in ("request", "people-request", "answer", "people-answer"):
+                (cluster.ceremony_dir / name).write_bytes(b"blob")
+            events: list[str] = []
+
+            def fake_ceremony(*argv):
+                if argv[0] == "make-token":
+                    out = pathlib.Path(argv[argv.index("--out") + 1])
+                    out.write_bytes(b"cfg")
+                    node = argv[argv.index("--node") + 1]
+                    return f"made core token {'a' * 32} for node {node};"
+                return ""
+
+            def fake_fx(*argv, **_):
+                if argv[:2] == ("cluster", "init"):
+                    ns = argv[argv.index("--namespace") + 1]
+                    has_programs = "--programs" in argv
+                    events.append(f"init:{ns}:programs={has_programs}")
+                return "ok"
+
+            with mock.patch.object(dc, "copy_image"), \
+                 mock.patch.object(dc, "write_partition"), \
+                 mock.patch.object(cluster, "ceremony", side_effect=fake_ceremony), \
+                 mock.patch.object(cluster, "boot"), \
+                 mock.patch.object(cluster, "power_off"), \
+                 mock.patch.object(cluster, "wait_for", return_value="0123456789abcdef"), \
+                 mock.patch.object(cluster, "operator_files"), \
+                 mock.patch.object(cluster, "give"), \
+                 mock.patch.object(cluster, "admit", side_effect=lambda m, wait=True: events.append(f"admit:{m.name}")), \
+                 mock.patch.object(cluster, "joined", side_effect=lambda m: events.append(f"joined:{m.name}")), \
+                 mock.patch.object(cluster, "fx", side_effect=fake_fx), \
+                 mock.patch.object(cluster, "library"), \
+                 mock.patch.object(cluster, "admitting"), \
+                 mock.patch.object(cluster, "open_shop"):
+                cluster.form()
+
+            self.assertEqual(
+                events,
+                [
+                    "joined:core-1",
+                    "admit:storage-1",
+                    "init:default:programs=False",
+                    "init:system:programs=True",
+                    "admit:compute-1",
+                    "admit:compute-2",
+                    "joined:compute-1",
+                    "joined:compute-2",
+                ],
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -106,7 +106,55 @@ input 2 output 0, decision A-412982306: changed
   ...
 ```
 
-## 7. Clean up
+## 7. Boot a replicated Debian 13 VM (optional)
+
+To run KVM virtual machines alongside durable WebAssembly programs, start the cluster with two compute workers (`compute-1` and `compute-2`):
+
+```sh
+tools/cluster.sh up --compute 2
+```
+
+First, create a private VLAN network and a 2-copy replicated volume across both compute nodes:
+
+```sh
+tools/cluster.sh fx network create demo-net \
+  --subnet 10.20.0.0/24 --pool 10.20.0.10-10.20.0.50 \
+  --gateway 10.20.0.1 --vlan 120
+
+# If your cluster has an image library with Debian 13 uploaded (`fx image upload ... --name debian-13`),
+# pass `--image default/debian-13` here to populate the volume automatically:
+tools/cluster.sh fx volume create demo-os --size 4 --copies 2 --image default/debian-13
+```
+
+*(Without an object store, omit `--image default/debian-13` to allocate a blank 4 GiB replicated volume, stop the compute nodes briefly, and write the raw Debian 13 cloud image from [cloud.debian.org](https://cloud.debian.org/images/cloud/trixie/latest/) into both replicas' volume files before starting the VM.)*
+
+Next, create and start a high-availability VM attached to that replicated disk and VLAN network:
+
+```sh
+tools/cluster.sh fx vm create demo-vm \
+  --vcpus 2 --memory 1024 \
+  --disk demo-os,boot \
+  --network demo-net \
+  --user ops --ssh-key ~/.ssh/id_ed25519.pub \
+  --priority critical --grace 20
+
+tools/cluster.sh fx ls /vol
+tools/cluster.sh fx ls /vm --namespace default
+```
+
+Open **Virtual machines** in Mission Control: `demo-vm` shows **running** on one compute host while `demo-os` stays synchronously replicated on both. Now turn off the compute host running `demo-vm` (for example `compute-2`):
+
+```sh
+tools/cluster.sh stop compute-2
+```
+
+Mission Control flags the lost host and marks `demo-vm` **machine down**; after the 20-second grace period, `vm-ha` fences the dead host, promotes the up-to-date disk copy on `compute-1`, and starts `demo-vm` automatically on the surviving machine with the same IP address and disk contents. Trace the placement decision back to the Felix log at any time:
+
+```sh
+tools/cluster.sh fx why /vm/demo-vm
+```
+
+## 8. Clean up
 
 ```sh
 tools/cluster.sh down     # turn it all off; `up` brings it back as it was

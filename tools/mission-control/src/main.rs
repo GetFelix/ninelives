@@ -32,6 +32,7 @@ mod peek;
 mod peeking;
 mod plan;
 mod plugins;
+mod rfb;
 mod rows;
 mod run;
 #[cfg(all(feature = "desktop", unix))]

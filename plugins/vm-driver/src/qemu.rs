@@ -50,7 +50,12 @@ use crate::plugin::{Hypervisor, Seen};
 use crate::pool::{Exit, Note, Pick, PoolError, Reason};
 
 mod copying;
+mod migrate;
 mod pause;
+pub use migrate::{
+    DEFAULT_MIGRATE_BANDWIDTH_BYTES, DEFAULT_MIGRATE_DOWNTIME_MS, DEFAULT_MIGRATE_POLL,
+    DEFAULT_MIGRATE_TIMEOUT, LiveMigrationOptions, MigrationOutcome, drive_outgoing,
+};
 pub use pause::{LONGEST_PAUSE, Pause, Paused, Refused, TEND};
 
 /// How long a VM runs before a crash counts as the first again.

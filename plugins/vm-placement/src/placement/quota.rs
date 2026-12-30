@@ -44,7 +44,7 @@ pub(super) fn volume(bytes: u64) -> Used {
 pub(super) fn made(disks: &[Resolved]) -> Used {
     let new = disks.iter().filter_map(|d| match d {
         Resolved::New { bytes, .. } => Some(volume(*bytes)),
-        Resolved::Existing(_) => None,
+        Resolved::Existing(_) | Resolved::Image { .. } => None,
     });
     new.fold(Used::default(), |all, one| all.plus(&one))
 }

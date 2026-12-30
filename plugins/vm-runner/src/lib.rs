@@ -13,7 +13,10 @@
 #![deny(unsafe_code)]
 
 pub mod blank;
+pub mod channel;
 pub mod description;
+pub mod dhcp;
+pub mod http;
 pub mod passwd;
 pub mod plan;
 pub mod restart;

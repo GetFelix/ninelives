@@ -226,6 +226,196 @@ impl Priority {
 /// Longest per-VM failover grace period a person may ask for: 24 hours.
 pub const MAX_GRACE_S: u32 = 86_400;
 
+/// App runner container-in-VM description (`docs/components/app-runner.md`),
+/// held in place of `cloud_init` and written to the read-only `serial=app` disk.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppAsk {
+    pub format: u32,
+    pub containers: Vec<AppContainerAsk>,
+    #[serde(default)]
+    pub volumes: Vec<String>,
+    #[serde(default)]
+    pub generate: Vec<AppGenerateAsk>,
+    #[serde(default)]
+    pub answers: Vec<AppAnswerAsk>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppContainerAsk {
+    pub name: String,
+    pub disk: String,
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub user: String,
+    #[serde(default = "app_root")]
+    pub dir: String,
+    #[serde(default)]
+    pub volumes: BTreeMap<String, String>,
+    #[serde(default)]
+    pub check: Option<AppCheckAsk>,
+}
+
+fn app_root() -> String {
+    "/".to_owned()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppCheckAsk {
+    pub http: u16,
+    pub path: String,
+    pub every_s: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppGenerateAsk {
+    pub name: String,
+    pub bytes: u32,
+    pub file: String,
+    #[serde(rename = "for")]
+    pub for_: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppAnswerAsk {
+    pub what: String,
+    pub container: String,
+    pub method: String,
+    pub port: u16,
+    pub path: String,
+    pub within_ms: u32,
+}
+
+impl AppAsk {
+    fn check(&self) -> Result<(), BodyError> {
+        if self.format != 1 {
+            return Err(BodyError::Limit("app.format is not 1"));
+        }
+        if self.containers.is_empty() || self.containers.len() > 4 {
+            return Err(BodyError::Limit("app.containers is not 1 to 4"));
+        }
+        let mut vols = BTreeSet::new();
+        for v in &self.volumes {
+            if !name_ok(v) || v.len() > 18 || !vols.insert(v.as_str()) {
+                return Err(BodyError::Limit(
+                    "app.volumes has a duplicate or name not 1 to 18 of a-z, 0-9, '-'",
+                ));
+            }
+        }
+        let mut names = BTreeSet::new();
+        let mut disks = BTreeSet::new();
+        for c in &self.containers {
+            if !name_ok(&c.name) || !names.insert(c.name.as_str()) {
+                return Err(BodyError::Limit(
+                    "app.containers has a duplicate or invalid name",
+                ));
+            }
+            if !matches!(c.disk.as_str(), "c0" | "c1" | "c2" | "c3")
+                || !disks.insert(c.disk.as_str())
+            {
+                return Err(BodyError::Limit(
+                    "app container disk is not a unique c0..c3",
+                ));
+            }
+            if c.args.is_empty()
+                || c.args.len() > 256
+                || c.args.iter().any(|a| a.len() > 4096 || a.contains('\0'))
+            {
+                return Err(BodyError::Limit(
+                    "app container args is not 1 to 256 strings without NUL",
+                ));
+            }
+            if c.env.len() > 256
+                || c.env.iter().any(|(k, v)| {
+                    k.is_empty()
+                        || k.len() > 256
+                        || !k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                        || v.len() > 32 * 1024
+                        || v.contains('\0')
+                })
+            {
+                return Err(BodyError::Limit("app container env is invalid"));
+            }
+            if !c.dir.starts_with('/') || c.dir.contains('\0') || c.dir.contains("..") {
+                return Err(BodyError::Limit(
+                    "app container dir is not an absolute path",
+                ));
+            }
+            for (v, target) in &c.volumes {
+                if !vols.contains(v.as_str())
+                    || !target.starts_with('/')
+                    || target == "/"
+                    || target.contains('\0')
+                    || target.contains("..")
+                {
+                    return Err(BodyError::Limit("app container volume mount is invalid"));
+                }
+            }
+            if let Some(ch) = &c.check
+                && (ch.http == 0
+                    || !ch.path.starts_with('/')
+                    || ch.path.contains('?')
+                    || ch.path.contains('\0')
+                    || !(1..=3600).contains(&ch.every_s))
+            {
+                return Err(BodyError::Limit("app container check is invalid"));
+            }
+        }
+        if !self.generate.is_empty() && self.volumes.is_empty() {
+            return Err(BodyError::Limit(
+                "app.generate requires at least one volume",
+            ));
+        }
+        let mut gen_names = BTreeSet::new();
+        for g in &self.generate {
+            if !name_ok(&g.name)
+                || !gen_names.insert(g.name.as_str())
+                || !(16..=4096).contains(&g.bytes)
+                || !g.file.starts_with('/')
+                || g.file == "/"
+                || g.file.contains('\0')
+                || g.file.contains("..")
+                || g.for_.is_empty()
+                || !g.for_.iter().all(|c| names.contains(c.as_str()))
+            {
+                return Err(BodyError::Limit("app.generate entry is invalid"));
+            }
+        }
+        if self.answers.len() > 32 {
+            return Err(BodyError::Limit("app.answers has more than 32 entries"));
+        }
+        let mut whats = BTreeSet::new();
+        for a in &self.answers {
+            if a.what.is_empty()
+                || !whats.insert(a.what.as_str())
+                || !names.contains(a.container.as_str())
+                || !matches!(
+                    a.method.as_str(),
+                    "GET" | "POST" | "PUT" | "PATCH" | "DELETE"
+                )
+                || a.port == 0
+                || !a.path.starts_with('/')
+                || a.path.contains('\0')
+                || !(1..=600_000).contains(&a.within_ms)
+            {
+                return Err(BodyError::Limit("app.answers entry is invalid"));
+            }
+        }
+        let bytes = serde_json::to_vec(self)
+            .map_err(|_| BodyError::Limit("app description could not be serialized"))?;
+        if bytes.len() > nl_vm_qemu::MAX_DESCRIPTION {
+            return Err(BodyError::Limit("app description exceeds 64 KiB"));
+        }
+        Ok(())
+    }
+}
+
 /// The body of `vm/create@1` and `vm/reconfigure@1`, whole.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -269,6 +459,11 @@ pub struct VmAsk {
     // Never skipped: the controller's snapshot is postcard.
     #[serde(default)]
     pub grace_s: Option<u32>,
+    /// App runner description (`docs/components/app-runner.md`), in place of
+    /// `cloud_init`.
+    // Never skipped: the controller's snapshot is postcard.
+    #[serde(default)]
+    pub app: Option<Box<AppAsk>>,
 }
 
 /// The most CD drives a VM has.
@@ -685,11 +880,16 @@ impl VmAsk {
                 "memory_mib is not 128 to 1048576, a multiple of 2",
             ));
         }
-        let seed = usize::from(self.cloud_init.is_some());
+        if self.cloud_init.is_some() && self.app.is_some() {
+            return Err(BodyError::Limit(
+                "a VM has either cloud_init or app, not both",
+            ));
+        }
+        let seed = usize::from(self.cloud_init.is_some() || self.app.is_some());
         let all = self.disks.len().saturating_add(self.cds.len());
         if self.disks.is_empty() || all.saturating_add(seed) > nl_vm_qemu::MAX_DISKS {
             return Err(BodyError::Limit(
-                "not 1 to 8 disks, counting the CDs and the cloud-init seed",
+                "not 1 to 8 disks, counting the CDs and the cloud-init seed or app description",
             ));
         }
         if self.cds.len() > MAX_CDS {
@@ -723,8 +923,17 @@ impl VmAsk {
                         ));
                     }
                 }
+                (None, None) if d.image.is_some() && d.read_only => {
+                    if d.name.is_some() || d.storage.is_some() {
+                        return Err(BodyError::Limit(
+                            "a read-only shared image disk has no volume name or storage",
+                        ));
+                    }
+                }
                 _ => {
-                    return Err(BodyError::Limit("a disk is not one of size_gib or volume"));
+                    return Err(BodyError::Limit(
+                        "a disk is not one of size_gib, volume, or a read-only image",
+                    ));
                 }
             }
             if let Some(n) = d.volume.as_ref().or(d.name.as_ref()) {
@@ -744,6 +953,11 @@ impl VmAsk {
             if d.serial.as_deref().is_some_and(|s| !serial_ok(s)) {
                 return Err(BodyError::Limit(
                     "a disk's serial is not 1 to 20 of A-Z, a-z, 0-9 and '-'",
+                ));
+            }
+            if self.app.is_some() && d.serial.as_deref() == Some("app") {
+                return Err(BodyError::Limit(
+                    "serial 'app' is reserved for the app description disk",
                 ));
             }
         }
@@ -791,6 +1005,9 @@ impl VmAsk {
             && c.host_name.as_deref().is_some_and(|h| !name_ok(h))
         {
             return Err(BodyError::Limit("cloud_init.host_name is not a name"));
+        }
+        if let Some(app) = &self.app {
+            app.check()?;
         }
         Ok(())
     }

@@ -8,7 +8,7 @@ use std::mem;
 use std::net::Ipv4Addr;
 
 use nl_vm_qemu::{
-    Addressing, Board, Bus, CloudInit, Disk, Firmware, Mac, Nic, Source, VmId, VmSpec,
+    Addressing, App, Board, Bus, CloudInit, Disk, Firmware, Mac, Nic, Source, VmId, VmSpec,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -1189,6 +1189,11 @@ struct RareVm {
     /// Its machine is an Arm one.
     #[serde(default)]
     arm: bool,
+    /// Read-only shared image disks (app-runner.md), keyed by their position in
+    /// `ask.disks`: `(image_id, namespace)`. Kept out of `vm.disks` so volume
+    /// lifecycle operations only touch real volumes.
+    #[serde(default)]
+    image_disks: BTreeMap<u8, (String, String)>,
 }
 
 impl Few for RareVm {
@@ -1201,6 +1206,7 @@ impl Few for RareVm {
         cds: Vec::new(),
         restarts: 0,
         arm: false,
+        image_disks: BTreeMap::new(),
     };
 }
 
@@ -1248,7 +1254,7 @@ impl Vm {
     }
 }
 
-/// A disk of a request, resolved against the volumes there are.
+/// A disk of a request, resolved against the volumes and images there are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Resolved {
     New {
@@ -1259,14 +1265,40 @@ enum Resolved {
         boxed: Option<Boxed>,
     },
     Existing(String),
+    /// Read-only shared image disk (`Source::Image`), creating no volume.
+    Image {
+        id: String,
+        namespace: String,
+    },
 }
 
 impl Resolved {
-    fn name(&self) -> &str {
+    fn volume_name(&self) -> Option<&str> {
         match self {
-            Self::New { name, .. } | Self::Existing(name) => name,
+            Self::New { name, .. } | Self::Existing(name) => Some(name.as_str()),
+            Self::Image { .. } => None,
         }
     }
+}
+
+fn volume_names(disks: &[Resolved]) -> Vec<String> {
+    disks
+        .iter()
+        .filter_map(|d| d.volume_name().map(str::to_owned))
+        .collect()
+}
+
+fn image_disks_map(disks: &[Resolved]) -> BTreeMap<u8, (String, String)> {
+    disks
+        .iter()
+        .enumerate()
+        .filter_map(|(i, d)| match d {
+            Resolved::Image { id, namespace } => {
+                Some((u8::try_from(i).ok()?, (id.clone(), namespace.clone())))
+            }
+            Resolved::New { .. } | Resolved::Existing(_) => None,
+        })
+        .collect()
 }
 
 /// What a step causes, and the VMs and volumes it touches, each as it was
@@ -2022,6 +2054,24 @@ impl Placement {
                 disks.push(Resolved::Existing(v.clone()));
                 continue;
             }
+            if d.size_gib.is_none()
+                && d.read_only
+                && let Some(img_name) = &d.image
+            {
+                let img = self.image_named(img_name)?;
+                if !img.ready {
+                    return Err(Refusal::ImageNotReady(img_name.clone()));
+                }
+                if !img.disk {
+                    return Err(Refusal::ImageNotDisk(img_name.clone()));
+                }
+                let ns = img_name.split_once('/').map_or("", |(ns, _)| ns);
+                disks.push(Resolved::Image {
+                    id: img.id.clone(),
+                    namespace: ns.to_owned(),
+                });
+                continue;
+            }
             let name = match &d.name {
                 Some(n) if self.vols.contains_key(n) => {
                     return Err(Refusal::VolumeExists(n.clone()));
@@ -2116,6 +2166,7 @@ impl Placement {
                     let volume = volume.filter(|v| v.unplaced() && v.rare.boxed.is_none())?;
                     Some(volume.bytes)
                 }
+                Resolved::Image { .. } => None,
             })
             .map(Need::volume)
             .fold(Need::default(), Need::plus)
@@ -2369,7 +2420,7 @@ impl Placement {
             on: ask.start,
             epoch: 0,
             vars_file: File::default(),
-            disks: disks.iter().map(|d| d.name().to_owned()).collect(),
+            disks: volume_names(&disks),
             vars: format!("v{:x}-vars", cause.offset),
             vars_written: false,
             nics: Vec::new(),
@@ -2379,6 +2430,7 @@ impl Placement {
             rare: RareVm {
                 cds,
                 arm: self.is_arm(&host),
+                image_disks: image_disks_map(&disks),
                 ..RareVm::default()
             }
             .into(),
@@ -2464,6 +2516,7 @@ impl Placement {
                         v.owner = Some(vm.to_owned());
                     }
                 }
+                Resolved::Image { .. } => {}
             }
         }
     }
@@ -2569,7 +2622,8 @@ impl Placement {
         let had: BTreeSet<String> = vm.disks.iter().cloned().collect();
         next.ask = ask;
         next.rare.cds = cds;
-        next.disks = disks.iter().map(|d| d.name().to_owned()).collect();
+        next.rare.image_disks = image_disks_map(&disks);
+        next.disks = volume_names(&disks);
         let detached: Vec<String> = vm
             .disks
             .iter()
@@ -2812,7 +2866,7 @@ impl Placement {
     fn lacking(&self, disks: &[Resolved], host: &str) -> String {
         let names = disks.iter().filter_map(|d| match d {
             Resolved::Existing(n) => Some(n),
-            Resolved::New { .. } => None,
+            Resolved::New { .. } | Resolved::Image { .. } => None,
         });
         let lacks = |name: &&String| {
             let id = self.vols.get(*name).map(|v| v.id.as_str());
@@ -3707,13 +3761,10 @@ impl Placement {
     fn spec_with(&self, name: &str, vm: &Vm, disks: &[Resolved]) -> Result<VmSpec, String> {
         let ids: Vec<(String, String)> = disks
             .iter()
-            .map(|d| match d {
-                Resolved::New { name, id, .. } => (name.clone(), id.clone()),
-                Resolved::Existing(n) => self
-                    .ids(std::iter::once(n.as_str()))
-                    .into_iter()
-                    .next()
-                    .unwrap_or_default(),
+            .filter_map(|d| match d {
+                Resolved::New { name, id, .. } => Some((name.clone(), id.clone())),
+                Resolved::Existing(n) => self.ids(std::iter::once(n.as_str())).into_iter().next(),
+                Resolved::Image { .. } => None,
             })
             .collect();
         spec(name, vm, &ids, &[])
@@ -3916,38 +3967,67 @@ fn spec(
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
+    let mut vol_disks = disks.iter();
+    let mut built_disks = Vec::with_capacity(vm.ask.disks.len().saturating_add(vm.rare.cds.len()));
+    for (i, d) in vm.ask.disks.iter().enumerate() {
+        let bus = match d.bus {
+            body::BusAsk::Virtio => Bus::Virtio,
+            body::BusAsk::Scsi => Bus::Scsi,
+            body::BusAsk::Sata => Bus::Sata,
+        };
+        let idx = u8::try_from(i).unwrap_or(u8::MAX);
+        if let Some((img_id, img_ns)) = vm.rare.image_disks.get(&idx) {
+            built_disks.push(Disk {
+                bus,
+                source: Source::Image {
+                    id: img_id.clone(),
+                    namespace: img_ns.clone(),
+                },
+                serial: d
+                    .serial
+                    .clone()
+                    .unwrap_or_else(|| img_id.chars().take(20).collect()),
+                read_only: true,
+                boot: d.boot,
+            });
+        } else if let Some((volume, vid)) = vol_disks.next() {
+            built_disks.push(Disk {
+                bus,
+                source: Source::Volume(vid.clone()),
+                serial: serial(d.serial.as_deref(), volume, vid),
+                read_only: d.read_only,
+                boot: d.boot,
+            });
+        }
+    }
+    // The CDs after the disks, `cd0` and `cd1` to the guest.
+    built_disks.extend(vm.rare.cds.iter().zip(&vm.ask.cds).enumerate().map(
+        |(i, ((id, namespace), cd))| Disk {
+            bus: Bus::Cd,
+            source: Source::Image {
+                id: id.clone(),
+                namespace: namespace.clone(),
+            },
+            serial: format!("cd{i}"),
+            read_only: true,
+            boot: cd.boot,
+        },
+    ));
+    let app = vm
+        .ask
+        .app
+        .as_ref()
+        .map(|a| {
+            serde_json::to_vec(a)
+                .map(|description| App { description })
+                .map_err(|e| e.to_string())
+        })
+        .transpose()?;
     let spec = VmSpec {
         id,
         vcpus: vm.ask.vcpus,
         memory_mib: vm.ask.memory_mib,
-        disks: disks
-            .iter()
-            .zip(&vm.ask.disks)
-            .map(|((volume, id), d)| Disk {
-                bus: match d.bus {
-                    body::BusAsk::Virtio => Bus::Virtio,
-                    body::BusAsk::Scsi => Bus::Scsi,
-                    body::BusAsk::Sata => Bus::Sata,
-                },
-                source: Source::Volume(id.clone()),
-                serial: serial(d.serial.as_deref(), volume, id),
-                read_only: d.read_only,
-                boot: d.boot,
-            })
-            // The CDs after the disks, `cd0` and `cd1` to the guest.
-            .chain(vm.rare.cds.iter().zip(&vm.ask.cds).enumerate().map(
-                |(i, ((id, namespace), cd))| Disk {
-                    bus: Bus::Cd,
-                    source: Source::Image {
-                        id: id.clone(),
-                        namespace: namespace.clone(),
-                    },
-                    serial: format!("cd{i}"),
-                    read_only: true,
-                    boot: cd.boot,
-                },
-            ))
-            .collect(),
+        disks: built_disks,
         nics,
         // A VM with BIOS keeps its variable store's volume all the same, so
         // a reconfigure can turn it to UEFI and back; the entry names it
@@ -3971,9 +4051,7 @@ fn spec(
                 .map(|i| addressing.get(i).cloned().unwrap_or(Addressing::Dhcp))
                 .collect(),
         }),
-        // The create body's `app` (app-runner.md) comes with admission's
-        // checks of it (#504).
-        app: None,
+        app,
     };
     spec.check().map_err(|e| e.to_string())?;
     Ok(spec)
@@ -4063,6 +4141,10 @@ fn vm_entry(
             told.insert("instance".to_owned(), json!(instance.as_str()));
         }
         map.insert("cloud_init".to_owned(), told);
+    }
+    if let (Some(a), Some(map)) = (&vm.ask.app, spec.as_object_mut()) {
+        let val = serde_json::to_value(a).map_err(|e| e.to_string())?;
+        map.insert("app".to_owned(), val);
     }
     let mut entry = json!({"format": 1, "power": power(vm.on), "spec": spec});
     if let (true, Some(map)) = (vm.rare.restarts > 0, entry.as_object_mut()) {

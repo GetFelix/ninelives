@@ -209,7 +209,7 @@ impl Placement {
         let there = self.vols.iter().map(|(n, v)| (n, v.rare.boxed.as_ref()));
         let new = others.iter().filter_map(|d| match d {
             Resolved::New { name, boxed, .. } => Some((name, boxed.as_ref())),
-            Resolved::Existing(_) => None,
+            Resolved::Existing(_) | Resolved::Image { .. } => None,
         });
         there
             .chain(new)
@@ -223,6 +223,7 @@ impl Placement {
         disks.iter().any(|d| match d {
             Resolved::New { boxed, .. } => boxed.is_some(),
             Resolved::Existing(n) => self.vols.get(n).is_some_and(|v| v.rare.boxed.is_some()),
+            Resolved::Image { .. } => false,
         })
     }
 

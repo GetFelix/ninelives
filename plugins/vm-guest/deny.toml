@@ -1,0 +1,31 @@
+# cargo deny for nl-vm-guest, matching nl-vm-console (decision 0005).
+[graph]
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+all-features = true
+
+[advisories]
+yanked = "deny"
+
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "ISC",
+    "BSD-3-Clause",
+    "MIT-0",
+    "Zlib",
+    "Unicode-3.0",
+]
+confidence-threshold = 0.93
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+skip = [
+    { crate = "getrandom@0.2.17", reason = "ring 0.17 under felix-client, beside ahash's and rand's 0.4" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

@@ -2775,3 +2775,95 @@ fn vm_migrate_moves_shared_vm_and_refuses_local_or_pinned() {
         Outcome::Refused(Refusal::NotOffered(why)) if why.contains("pinned")
     ));
 }
+
+#[test]
+fn container_app_vm_places_shared_image_disks_and_app_description() {
+    let mut p = cluster();
+    let runner_id = "1111111111111111111111111111111111111111111111111111111111111111";
+    let bao_id = "2222222222222222222222222222222222222222222222222222222222222222";
+    p.step(Input::Image {
+        name: "system/nl-runner".to_owned(),
+        image: Some(Image {
+            id: runner_id.to_owned(),
+            length: 64 << 20,
+            ready: true,
+            disk: true,
+        }),
+    });
+    p.step(Input::Image {
+        name: "system/app-openbao".to_owned(),
+        image: Some(Image {
+            id: bao_id.to_owned(),
+            length: 128 << 20,
+            ready: true,
+            disk: true,
+        }),
+    });
+
+    let body = json!({
+        "vcpus": 2,
+        "memory_mib": 1024,
+        "disks": [
+            {"image": "system/nl-runner", "serial": "runner", "boot": true, "read_only": true},
+            {"image": "system/app-openbao", "serial": "c0", "read_only": true},
+            {"size_gib": 10, "name": "bao-data", "serial": "v-data"}
+        ],
+        "app": {
+            "format": 1,
+            "containers": [{
+                "name": "openbao",
+                "disk": "c0",
+                "args": ["bao", "server", "-config=/bao/config"],
+                "env": {"BAO_UI": "true"},
+                "user": "100:1000",
+                "dir": "/bao/data",
+                "volumes": {"data": "/bao/data"},
+                "check": {"http": 8200, "path": "/v1/sys/health", "every_s": 10}
+            }],
+            "volumes": ["data"],
+            "generate": [],
+            "answers": []
+        }
+    });
+
+    let out = p.step(decision(1, "openbao-vault", "ninelives:vm/create@1", body));
+    assert!(
+        matches!(answers(&out)[0].outcome, Outcome::Placed { .. }),
+        "{:?}",
+        answers(&out)
+    );
+    // Only the persistent volume is tracked in vm.disks; shared read-only images create no volumes.
+    assert_eq!(p.vms["openbao-vault"].disks, ["bao-data"]);
+    assert_eq!(p.vms["openbao-vault"].rare.image_disks.len(), 2);
+
+    // Mark vars & bao-data ready so vm_entry is emitted, and check Source::Image + spec.app.
+    let host = p.vms["openbao-vault"].host.clone();
+    let vars_id = p.vms["openbao-vault"].vars.clone();
+    let data_id = p.vols["bao-data"].id.clone();
+    p.step(volume(
+        &host,
+        &vars_id,
+        Some(crate::VARS_BYTES),
+        "openbao-vault",
+    ));
+    p.step(volume(
+        &host,
+        &data_id,
+        Some(body::gib(10)),
+        "openbao-vault",
+    ));
+    let entry_json: serde_json::Value =
+        serde_json::from_str(&p.vm_entry_of("openbao-vault").unwrap()).unwrap();
+    assert_eq!(entry_json["spec"]["disks"][0]["image"], runner_id);
+    assert_eq!(entry_json["spec"]["disks"][0]["namespace"], "system");
+    assert_eq!(entry_json["spec"]["disks"][0]["serial"], "runner");
+    assert_eq!(entry_json["spec"]["disks"][0]["read_only"], true);
+    assert_eq!(entry_json["spec"]["disks"][1]["image"], bao_id);
+    assert_eq!(entry_json["spec"]["disks"][1]["serial"], "c0");
+    assert_eq!(entry_json["spec"]["disks"][2]["serial"], "v-data");
+    assert_eq!(entry_json["spec"]["app"]["format"], 1);
+    assert_eq!(
+        entry_json["spec"]["app"]["containers"][0]["name"],
+        "openbao"
+    );
+}

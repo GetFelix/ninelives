@@ -123,6 +123,18 @@ impl Service {
     /// that has a request. Only the listener's failure is an error; a
     /// connection that fails is closed.
     pub fn turn(&mut self, store: &mut Store, timeout: Option<Duration>) -> io::Result<()> {
+        self.turn_with(store, timeout, &mut |_, _| {})
+    }
+
+    /// Like [`Self::turn`], notifying `on_missing_image` whenever an
+    /// `OpenImage` request misses the local cache (`Reason::NoVolume`) so the
+    /// storage driver can fetch the shared image on demand.
+    pub fn turn_with(
+        &mut self,
+        store: &mut Store,
+        timeout: Option<Duration>,
+        on_missing_image: &mut impl FnMut(&nl_vm_images::ImageId, &VolumeId),
+    ) -> io::Result<()> {
         let ts = timeout.map(|d| Timespec {
             tv_sec: i64::try_from(d.as_secs()).unwrap_or(i64::MAX),
             tv_nsec: i64::from(d.subsec_nanos()),
@@ -143,7 +155,7 @@ impl Service {
         let listener = ready.next().unwrap_or(false);
         let mut keep: Vec<bool> = Vec::with_capacity(self.conns.len());
         for (conn, ready) in self.conns.iter().zip(ready) {
-            keep.push(!ready || serve(store, conn.as_fd()));
+            keep.push(!ready || serve(store, conn.as_fd(), on_missing_image));
         }
         let mut keep = keep.into_iter();
         self.conns.retain(|_| keep.next().unwrap_or(true));
@@ -177,7 +189,11 @@ impl Service {
 
 /// Reads one request from `conn` and answers it. False when the
 /// connection is done: closed by the driver, failed, or not reading.
-fn serve(store: &mut Store, conn: BorrowedFd<'_>) -> bool {
+fn serve(
+    store: &mut Store,
+    conn: BorrowedFd<'_>,
+    on_missing_image: &mut impl FnMut(&nl_vm_images::ImageId, &VolumeId),
+) -> bool {
     let mut buf = [0u8; MAX_MESSAGE];
     // No room for ancillary data: a request never carries a descriptor, and
     // one sent anyway is closed by the kernel and marked CTRUNC.
@@ -202,7 +218,19 @@ fn serve(store: &mut Store, conn: BorrowedFd<'_>) -> bool {
         (Reply::Refused(Reason::Layout), None)
     } else {
         match buf.get(..msg.bytes).map(Request::decode) {
-            Some(Ok(request)) => answer(store, &request),
+            Some(Ok(request)) => {
+                let res = answer(store, &request);
+                if let (
+                    Request::OpenImage {
+                        image, namespace, ..
+                    },
+                    (Reply::Refused(Reason::NoVolume), None),
+                ) = (&request, &res)
+                {
+                    on_missing_image(image, namespace);
+                }
+                res
+            }
             _ => (Reply::Refused(Reason::Layout), None),
         }
     };

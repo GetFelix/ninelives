@@ -90,8 +90,12 @@ fn main() -> ExitCode {
         Err(e) => return fail("the attach socket", &e),
     };
     let attach = Service::new(listener, args.vm_driver);
+    let (missing_tx, mut missing_rx) = tokio::sync::mpsc::unbounded_channel::<(
+        nl_vm_images::ImageId,
+        nl_storage_local::VolumeId,
+    )>();
     let shared = store.clone();
-    let attached = std::thread::spawn(move || serve(attach, &shared));
+    let attached = std::thread::spawn(move || serve(attach, &shared, missing_tx));
     let shared = store.clone();
     std::thread::spawn(move || look(&shared));
     let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -147,6 +151,27 @@ fn main() -> ExitCode {
                 socket: socket.clone(),
             },
         };
+        // On-demand image fetcher for shared read-only disks (`OpenImage` misses
+        // such as `system/nl-runner` and container EROFS disks, app-runner.md).
+        let on_demand = Arc::new(Fetcher::new(
+            store.clone(),
+            Source {
+                links: Links::new(client.clone(), felix.tenant.clone(), SYSTEM.to_owned()),
+                step: BackupStep {
+                    socket: socket.clone(),
+                },
+            },
+        ));
+        tokio::spawn(async move {
+            while let Some((image, namespace)) = missing_rx.recv().await {
+                let fetcher = on_demand.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = fetcher.fetch(&image, &namespace).await {
+                        say(&format!("on-demand fetch {namespace}/{image}: {e}"));
+                    }
+                });
+            }
+        });
         let volumes = ImageVolumes {
             volumes,
             fetcher: Fetcher::new(store.clone(), source),
@@ -164,7 +189,14 @@ fn main() -> ExitCode {
 /// The attach socket: waits without the store, then takes it only to answer
 /// what is waiting, so the driver's steps never wait on an idle socket.
 /// Returns when the socket fails.
-fn serve(mut attach: Service, store: &Mutex<Store>) {
+fn serve(
+    mut attach: Service,
+    store: &Mutex<Store>,
+    missing_tx: tokio::sync::mpsc::UnboundedSender<(
+        nl_vm_images::ImageId,
+        nl_storage_local::VolumeId,
+    )>,
+) {
     loop {
         match attach.wait(None) {
             Ok(false) => continue,
@@ -175,7 +207,11 @@ fn serve(mut attach: Service, store: &Mutex<Store>) {
             }
         }
         let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Err(e) = attach.turn(&mut store, Some(Duration::ZERO)) {
+        let mut on_missing = |image: &nl_vm_images::ImageId,
+                              namespace: &nl_storage_local::VolumeId| {
+            let _ = missing_tx.send((*image, namespace.clone()));
+        };
+        if let Err(e) = attach.turn_with(&mut store, Some(Duration::ZERO), &mut on_missing) {
             say(&format!("the attach socket: {e}"));
             return;
         }

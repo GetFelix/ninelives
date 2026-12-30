@@ -159,21 +159,31 @@ impl fmt::Display for Left {
     }
 }
 
-/// A disk as a VM has it: every one by its volume's name.
+/// A disk as a VM has it: every volume by its name, and every shared read-only
+/// image disk kept as asked.
 fn disks(vm: &Vm) -> Vec<DiskAsk> {
-    vm.disks
+    let mut vols = vm.disks.iter();
+    vm.ask
+        .disks
         .iter()
-        .zip(&vm.ask.disks)
-        .map(|(volume, d)| DiskAsk {
-            size_gib: None,
-            volume: Some(volume.clone()),
-            name: None,
-            image: None,
-            storage: None,
-            serial: d.serial.clone(),
-            boot: d.boot,
-            read_only: d.read_only,
-            bus: d.bus,
+        .enumerate()
+        .map(|(i, d)| {
+            let idx = u8::try_from(i).unwrap_or(u8::MAX);
+            if vm.rare.image_disks.contains_key(&idx) {
+                d.clone()
+            } else {
+                DiskAsk {
+                    size_gib: None,
+                    volume: vols.next().cloned(),
+                    name: None,
+                    image: None,
+                    storage: None,
+                    serial: d.serial.clone(),
+                    boot: d.boot,
+                    read_only: d.read_only,
+                    bus: d.bus,
+                }
+            }
         })
         .collect()
 }

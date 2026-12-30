@@ -146,7 +146,13 @@ async fn once(conn: &Conn, felix: &RefCell<Option<Felix>>, entry: &Entry, form: 
     let given = given(entry, &form);
     let manifest = manifest(entry);
     let start = start(entry, &form, &given, &manifest);
-    match ninelives_start::ready(&reader, &start, None).await {
+    let checked = if entry.is_container_only() {
+        let control = reader.beside(ninelives_start::typed::CONTROL);
+        ninelives_start::ready(&control, &start, None).await
+    } else {
+        ninelives_start::ready(&reader, &start, None).await
+    };
+    match checked {
         Ok(ready) => {
             // What the form leaves to the cluster is asked for apart, so that
             // the field says it whatever is typed there.
@@ -174,7 +180,48 @@ pub(crate) async fn send(on: connect::Form, ask: Ask) -> Sent {
     let given = given(&ask.entry, &ask.form);
     let manifest = manifest(&ask.entry);
     let start = start(&ask.entry, &ask.form, &given, &manifest);
+    if ask.entry.is_container_only() {
+        let control = reader.beside(ninelives_start::typed::CONTROL);
+        return container_answer(
+            ninelives_start::start_container_app(&control, &intake, &start, WAIT).await,
+        );
+    }
     answer(ninelives_start::start(&reader, &intake, &start, None, WAIT).await)
+}
+
+fn container_answer(answer: Result<ninelives_start::ContainerStarted, NotStarted>) -> Sent {
+    match answer {
+        Ok(started) => match started.settled {
+            ninelives_start::typed::Settled::Granted { decision, .. } => Sent::Accepted {
+                id: started.vm_id.clone(),
+                reads: Vec::new(),
+                output: format!("/vm/{}", started.vm_id),
+                decision: format!("/proc/admission@{decision}"),
+            },
+            ninelives_start::typed::Settled::Refused {
+                reason,
+                word,
+                detail,
+                ..
+            } => Sent::Refused {
+                reason: cut(word.as_deref().unwrap_or(&reason), MOST),
+                detail: sentence(&detail),
+            },
+        },
+        Err(NotStarted::NotReady(reasons)) => Sent::NotReady(said(&reasons)),
+        Err(NotStarted::Form(problems)) => Sent::Kept(
+            problems
+                .iter()
+                .map(|p| sentence(&p.to_string()))
+                .collect::<Vec<_>>()
+                .join(" "),
+        ),
+        Err(NotStarted::Stopped(stopped)) => match stopped {
+            Stopped::Unasked(why) => Sent::Kept(sentence(&format!("{why:#}"))),
+            Stopped::MayHaveAsked { why, .. } => Sent::Maybe(sentence(&format!("{why:#}"))),
+            Stopped::Unsettled { why, .. } => Sent::Unsettled(sentence(&format!("{why:#}"))),
+        },
+    }
 }
 
 fn answer(answer: Result<Started, NotStarted>) -> Sent {
@@ -603,6 +650,91 @@ pub(crate) async fn vm_history(on: connect::Form, name: String) -> crate::vm_ops
             VmHistoryState::Ready(rows)
         }
         Err(why) => VmHistoryState::Unavailable(sentence(&format!("{why:?}"))),
+    }
+}
+
+/// Reads live `nl-runner` channel health, container states, in-guest figures,
+/// and recent logs for one app VM from `plg.vm.app.<vm>.{state,log}`.
+pub(crate) async fn vm_app_runtime(
+    on: connect::Form,
+    name: String,
+) -> crate::vm_ops::AppRuntimeState {
+    use crate::vm_ops::{
+        AppChannelView, AppContainerView, AppFiguresView, AppLogLineView, AppRuntimeSnapshot,
+        AppRuntimeState, AppVolumeUsageView,
+    };
+    use ninelives_reader::app_runtime::ChannelState;
+
+    let Ok(conn) = crate::live::conn(&on) else {
+        return AppRuntimeState::Unavailable("Connection settings are not complete.".to_string());
+    };
+    let reader = match Felix::connect(&conn).await {
+        Ok(r) => r,
+        Err(why) => return AppRuntimeState::Unavailable(sentence(&format!("{why:#}"))),
+    };
+    let control = reader.beside(ninelives_reader::resources::SYSTEM);
+    match ninelives_reader::app_runtime::read(&control, &name).await {
+        Ok(rt) => {
+            let channel = match rt.channel {
+                ChannelState::Waiting => AppChannelView::Waiting,
+                ChannelState::Up {
+                    protocol_version,
+                    runner_version,
+                    description_sha256,
+                } => AppChannelView::Up {
+                    protocol_version,
+                    runner_version,
+                    description_sha256,
+                },
+                ChannelState::Broken { reason } => AppChannelView::Broken {
+                    reason: sentence(&reason),
+                },
+            };
+            let containers = rt
+                .containers
+                .into_values()
+                .map(|c| AppContainerView {
+                    name: c.name,
+                    status: c.status,
+                    updated_micros: c.updated_micros,
+                    offset: c.offset,
+                })
+                .collect();
+            let figures = rt.figures.map(|f| AppFiguresView {
+                memory_bytes: f.memory_bytes,
+                cpu_ms: f.cpu_ms,
+                volumes: f
+                    .volumes
+                    .into_iter()
+                    .map(|v| AppVolumeUsageView {
+                        name: v.name,
+                        used_bytes: v.used_bytes,
+                        total_bytes: v.total_bytes,
+                    })
+                    .collect(),
+                updated_micros: f.updated_micros,
+            });
+            let logs = rt
+                .logs
+                .into_iter()
+                .map(|l| AppLogLineView {
+                    offset: l.offset,
+                    timestamp_micros: l.timestamp_micros,
+                    container: l.container,
+                    stream: l.stream,
+                    dropped: l.dropped,
+                    text: l.text,
+                })
+                .collect();
+            AppRuntimeState::Ready(AppRuntimeSnapshot {
+                channel,
+                containers,
+                figures,
+                logs,
+                total_dropped: rt.total_dropped,
+            })
+        }
+        Err(why) => AppRuntimeState::Unavailable(sentence(&format!("{why:?}"))),
     }
 }
 

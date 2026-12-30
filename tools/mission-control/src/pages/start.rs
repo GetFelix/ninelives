@@ -316,13 +316,31 @@ fn Accepted(entry: Entry, last: Last, onagain: EventHandler<()>) -> Element {
     };
     let waits = reads.iter().any(|r| r.new);
     let whole = use_context::<Feed>().whole;
+    let is_container = entry.is_container_only();
     rsx! {
         PageHead {
             title: format!("{} is started", last.app),
-            lede: format!("A machine that can run {} takes it next.", entry.name),
+            lede: if is_container {
+                format!("vm-placement schedules {} on a compute node with nl-runner next.", entry.name)
+            } else {
+                format!("A machine that can run {} takes it next.", entry.name)
+            },
             actions: rsx! {
-                Link { class: "btn primary", to: Route::names(&format!("/proc/{id}")), "See {id}" }
-                Link { class: "btn", to: Route::Connections { from: id.clone() }, "Send its output on" }
+                if is_container {
+                    Link {
+                        class: "btn primary",
+                        to: Route::Resource { noun: "vm".to_string(), name: id.clone() },
+                        "Open VM & Containers"
+                    }
+                    Link {
+                        class: "btn",
+                        to: Route::Resources { noun: "vm".to_string() },
+                        "All virtual machines"
+                    }
+                } else {
+                    Link { class: "btn primary", to: Route::names(&format!("/proc/{id}")), "See {id}" }
+                    Link { class: "btn", to: Route::Connections { from: id.clone() }, "Send its output on" }
+                }
                 button { class: "btn", onclick: move |_| onagain.call(()), "Start another" }
             },
         }
@@ -339,19 +357,34 @@ fn Accepted(entry: Entry, last: Last, onagain: EventHandler<()>) -> Element {
         }
         Panel { title: "What it has",
             dl { class: "kv",
-                dt { "Program" }
-                dd { class: "mono", {id.clone()} }
-                for read in reads.iter() {
-                    dt { key: "{read.stream}", "Reads" }
+                if is_container {
+                    dt { "Virtual machine" }
                     dd {
-                        span { class: "mono", {read.stream.clone()} }
-                        if read.new {
-                            span { class: "muted", ", which is new and empty" }
+                        Link {
+                            class: "mono strong",
+                            to: Route::Resource { noun: "vm".to_string(), name: id.clone() },
+                            {id.clone()}
                         }
                     }
+                    dt { "App" }
+                    dd { class: "mono", {last.app.clone()} }
+                    dt { "Runtime" }
+                    dd { "nl-runner (read-only EROFS container disks)" }
+                } else {
+                    dt { "Program" }
+                    dd { class: "mono", {id.clone()} }
+                    for read in reads.iter() {
+                        dt { key: "{read.stream}", "Reads" }
+                        dd {
+                            span { class: "mono", {read.stream.clone()} }
+                            if read.new {
+                                span { class: "muted", ", which is new and empty" }
+                            }
+                        }
+                    }
+                    dt { "Writes" }
+                    dd { class: "mono", {output} }
                 }
-                dt { "Writes" }
-                dd { class: "mono", {output} }
                 dt { "Admission's answer" }
                 dd {
                     Link { class: "mono", to: Route::Why { from: decision.clone() }, {decision.clone()} }

@@ -1294,6 +1294,21 @@ class Cluster:
             time.sleep(10)
 
 
+    def preload_runner_image(self, image_path: pathlib.Path, name: str = "system/nl-runner") -> None:
+        """Upload a deterministic nl-runner EROFS/raw disk image into the cluster's
+        image library (`system/nl-runner`) so 1-click container apps can boot."""
+        if not image_path.is_file():
+            raise Stop(f"runner image not found: {image_path}")
+        if not self.state():
+            raise Stop("no dev cluster found: run `tools/cluster.sh up --compute 1` first")
+        self.ready()
+        say(f"Uploading runner image {image_path.name} as {name}…")
+        rc = self.fx_command(["image", "upload", str(image_path), "--name", name])
+        if rc != 0:
+            raise Stop(f"fx image upload failed with exit code {rc}")
+        say(f"Preloaded {name} into the cluster image library.")
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="tools/cluster.sh", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1309,6 +1324,9 @@ def main(argv: list[str] | None = None) -> int:
         sub.add_parser(name)
     for name in ("stop", "start"):
         sub.add_parser(name).add_argument("machine")
+    preload = sub.add_parser("preload-runner", help="upload an nl-runner disk image into the cluster image library")
+    preload.add_argument("image", type=pathlib.Path, help="path to runner disk image (built by scripts/runner_image.py)")
+    preload.add_argument("--name", default="system/nl-runner", help="image library name (default: system/nl-runner)")
     readings = sub.add_parser("readings")
     readings.add_argument("program", nargs="?", default="load-alert")
     readings.add_argument("--seconds", type=float, help="stop after this long")
@@ -1323,6 +1341,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "up":
             compute = max(args.compute, 1) if args.vms else args.compute
             cluster.up(args.cores, args.workers, args.kit, args.release, compute=compute)
+        elif args.command == "preload-runner":
+            cluster.preload_runner_image(args.image, name=args.name)
         elif args.command == "stop":
             m = cluster.machine(args.machine)
             cluster.power_off([m])

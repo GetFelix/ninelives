@@ -1053,3 +1053,37 @@ fn more_than_was_sent_is_as_asked_and_less_is_not() {
     assert_eq!(changed("/settings", more), ["settings"]);
     assert_eq!(differs(&sent, &Value::Null).len(), 4);
 }
+
+#[test]
+fn container_entry_allows_vm_driver_and_skips_wasm_module_check() {
+    let raw = include_str!("../../../../library/entries/getfelix/openbao.toml");
+    let openbao = entry(raw);
+    assert!(openbao.is_container_only());
+    let cluster = Cluster::new(Admission::Decides);
+    let mut given = Given::default();
+    given
+        .settings
+        .insert("domain".to_owned(), "vault.internal".to_owned());
+    let start = Start {
+        entry: &openbao,
+        manifest: MANIFEST,
+        app: "vault-prod",
+        given: &given,
+        copies: None,
+    };
+    assert!(
+        start.never(None).is_empty(),
+        "container entry should not be blocked by vm/driver@1"
+    );
+    let problems = start.problems();
+    assert!(
+        problems.is_empty(),
+        "container entry form problems: {problems:?}"
+    );
+    let found = run(ready(&cluster, &start, None)).unwrap();
+    assert!(
+        found.reasons.is_empty(),
+        "container entry ready reasons: {:?}",
+        found.reasons
+    );
+}

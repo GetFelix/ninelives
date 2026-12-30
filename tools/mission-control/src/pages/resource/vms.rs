@@ -16,8 +16,8 @@ use crate::networks::Lease;
 use crate::pages::PageHead;
 use crate::ui::{Kpi, Panel, ReadNotice, Scroll};
 use crate::vm_ops::{
-    self, ConsoleState, ConsoleTx, MetricRange, VmActor, VmAsk, VmHistoryState, VmMetricsState,
-    VmOutcome, VmVerb, fmt_rate, fmt_time_utc,
+    self, AppChannelView, AppRuntimeState, ConsoleState, ConsoleTx, MetricRange, VmActor, VmAsk,
+    VmHistoryState, VmMetricsState, VmOutcome, VmVerb, fmt_rate, fmt_time_utc,
 };
 use crate::vms::{self, Record, Stand, Vm, Wants};
 use crate::volumes::kept::Kept;
@@ -385,6 +385,7 @@ pub(super) fn Vms() -> Element {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum VmTab {
     Overview,
+    App,
     Metrics,
     Console,
     History,
@@ -439,6 +440,7 @@ pub(super) fn One(name: String) -> Element {
                 nav { class: "tabbar", "aria-label": "Virtual machine views",
                     for (t, label) in [
                         (VmTab::Overview, "Summary & Hardware"),
+                        (VmTab::App, "App & Containers"),
                         (VmTab::Metrics, "Metrics & Graphs"),
                         (VmTab::Console, "Serial Console"),
                         (VmTab::History, "History & Audit"),
@@ -465,6 +467,9 @@ pub(super) fn One(name: String) -> Element {
                         }
                         Disks { vm: vm.clone() }
                         Cards { vm: vm.clone() }
+                    },
+                    VmTab::App => rsx! {
+                        AppRuntimePanel { vm_name: vm.name.clone() }
                     },
                     VmTab::Metrics => rsx! {
                         MetricsPanel { vm: vm.clone() }
@@ -1059,6 +1064,186 @@ fn HistoryPanel(vm_name: String) -> Element {
                                             } else {
                                                 span { class: "mono xs muted", "{r.source}" }
                                             }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+            }
+        }
+    }
+}
+
+/// Live `nl-runner` channel status, container health cards, in-guest volume
+/// usage, and container log viewer (`plg.vm.app.<vm>.{state,log}`).
+#[component]
+fn AppRuntimePanel(vm_name: String) -> Element {
+    let first = use_context::<connect::First>();
+    let mut tick = use_signal(|| 0u32);
+    let mut filter = use_signal(String::new);
+    let mut runtime = use_signal(|| AppRuntimeState::Loading);
+
+    let vm_for_effect = vm_name.clone();
+    use_effect(move || {
+        let on = first.cluster.read().clone();
+        let _refresh = tick();
+        let vm_name = vm_for_effect.clone();
+        runtime.set(AppRuntimeState::Loading);
+        spawn(async move {
+            let Some(on) = on else {
+                runtime.set(AppRuntimeState::Unavailable(
+                    "Connect to a live cluster to inspect nl-runner containers and logs."
+                        .to_string(),
+                ));
+                return;
+            };
+            let state = vm_ops::vm_app_runtime(on, vm_name).await;
+            runtime.set(state);
+        });
+    });
+
+    rsx! {
+        Panel {
+            title: "nl-runner App Runtime".to_string(),
+            meta: format!("plg.vm.app.{vm_name}.{{state,log}}"),
+            div { class: "actions", style: "margin-bottom:var(--space-3);justify-content:space-between;align-items:center",
+                span { class: "xs muted", "Read-only EROFS container disks · virtio-serial channel · rate-limited guest logs (R6/R7)" }
+                button {
+                    class: "btn",
+                    onclick: move |_| tick.set(tick().wrapping_add(1)),
+                    "Refresh"
+                }
+            }
+            match runtime.read().clone() {
+                AppRuntimeState::Loading => rsx! {
+                    p { class: "muted", "Reading plg.vm.app.{vm_name}…" }
+                },
+                AppRuntimeState::Unavailable(why) => rsx! {
+                    div { class: "callout", "{why}" }
+                },
+                AppRuntimeState::Ready(snap) => {
+                    let mut names: Vec<String> = snap.containers.iter().map(|c| c.name.clone()).collect();
+                    for line in &snap.logs {
+                        if !names.contains(&line.container) {
+                            names.push(line.container.clone());
+                        }
+                    }
+                    let active_filter = filter.read().clone();
+                    let filtered_logs: Vec<_> = snap
+                        .logs
+                        .iter()
+                        .filter(|l| active_filter.is_empty() || l.container == active_filter)
+                        .collect();
+                    rsx! {
+                        div { class: "callout calm", style: "margin-bottom:var(--space-3)",
+                            match &snap.channel {
+                                AppChannelView::Waiting => rsx! {
+                                    span { class: "chip", "waiting" }
+                                    " No nl-runner handshake on plg.vm.app.{vm_name}.state yet. Standard OS VMs do not run nl-runner."
+                                },
+                                AppChannelView::Up {
+                                    protocol_version,
+                                    runner_version,
+                                    description_sha256,
+                                } => rsx! {
+                                    span { class: "chip ok", "channel up" }
+                                    " nl-runner {runner_version} (v{protocol_version}) · description SHA-256 "
+                                    span { class: "mono xs", "{description_sha256}" }
+                                },
+                                AppChannelView::Broken { reason } => rsx! {
+                                    span { class: "chip danger", "channel broken" }
+                                    " {reason}"
+                                },
+                            }
+                        }
+                        if !snap.containers.is_empty() {
+                            div { class: "kpis", style: "margin-bottom:var(--space-3)",
+                                for c in snap.containers.iter() {
+                                    div { key: "{c.name}", class: "kpi",
+                                        span { class: "k-l mono", "{c.name}" }
+                                        span { class: "k-v",
+                                            span {
+                                                class: match c.status.as_str() {
+                                                    "well" => "chip ok",
+                                                    "ill" | "failed" | "ended" => "chip danger",
+                                                    _ => "chip",
+                                                },
+                                                "{c.status}"
+                                            }
+                                        }
+                                        span { class: "k-s mono xs muted",
+                                            "@{c.offset} · {fmt_time_utc(c.updated_micros)}"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(figs) = &snap.figures {
+                            div { class: "kpis", style: "margin-bottom:var(--space-3)",
+                                Kpi {
+                                    label: "Guest RAM",
+                                    value: size(figs.memory_bytes),
+                                    "updated {fmt_time_utc(figs.updated_micros)}"
+                                }
+                                Kpi {
+                                    label: "Guest CPU time",
+                                    value: format!("{} ms", thousands(figs.cpu_ms)),
+                                    "cumulative in-guest"
+                                }
+                                for v in figs.volumes.iter() {
+                                    Kpi {
+                                        key: "{v.name}",
+                                        label: format!("Volume · {}", v.name),
+                                        value: format!("{} / {}", size(v.used_bytes), size(v.total_bytes)),
+                                        if v.total_bytes > 0 {
+                                            {format!(
+                                                "{:.1}% used",
+                                                (v.used_bytes as f64 / v.total_bytes as f64) * 100.0
+                                            )}
+                                        } else {
+                                            "mounted"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        div { class: "actions", style: "margin-bottom:var(--space-2);align-items:center;justify-content:space-between",
+                            div { class: "actions",
+                                button {
+                                    class: if active_filter.is_empty() { "btn primary" } else { "btn" },
+                                    onclick: move |_| filter.set(String::new()),
+                                    "All logs ({snap.logs.len()})"
+                                }
+                                for cname in names.iter() {
+                                    {
+                                        let target = cname.clone();
+                                        let is_on = active_filter == *cname;
+                                        rsx! {
+                                            button {
+                                                key: "{cname}",
+                                                class: if is_on { "btn primary" } else { "btn" },
+                                                onclick: move |_| filter.set(target.clone()),
+                                                "{cname}"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if snap.total_dropped > 0 {
+                                span { class: "chip danger", "{snap.total_dropped} bytes rate-limited (R7)" }
+                            }
+                        }
+                        if filtered_logs.is_empty() {
+                            p { class: "note", "No container logs received yet." }
+                        } else {
+                            pre { class: "vm-console",
+                                for line in filtered_logs {
+                                    span { key: "{line.offset}",
+                                        "[{fmt_time_utc(line.timestamp_micros)}] [{line.container}/{line.stream}] {line.text}"
+                                        if !line.text.ends_with('\n') {
+                                            "\n"
                                         }
                                     }
                                 }

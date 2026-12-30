@@ -40,6 +40,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod app_runtime;
 pub mod apps;
 pub mod backups;
 pub mod by_call;

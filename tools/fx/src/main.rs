@@ -1216,8 +1216,18 @@ fn typed_request(given: &typed::Given) -> ExitCode {
     })
 }
 
-/// `fx image`: the library's images, read and asked for in `system`.
+/// `fx image`: the library's images, read and asked for in `system` (or
+/// flattened locally offline for `fx image flatten`).
 fn image_library(given: &image::Given) -> ExitCode {
+    if let image::Ask::Flatten(ref flat) = given.ask {
+        return match image::flatten(flat) {
+            Ok(done) => out(
+                &(image::flattened(flat, &done, given.json) + "\n"),
+                ExitCode::SUCCESS,
+            ),
+            Err(error) => stopped("image flatten", &error, given.json),
+        };
+    }
     if let Err(error) = conn::check_files(&given.conn) {
         return fail(&error);
     }
@@ -1257,6 +1267,7 @@ fn image_library(given: &image::Given) -> ExitCode {
                         .await
                         .map(|id| image::deleted(name, id, given.json))
                 }
+                image::Ask::Flatten(_) => Err("unreachable".to_owned()),
             }
         });
     match done {

@@ -379,8 +379,77 @@ pub(crate) fn fmt_time_utc(micros: u64) -> String {
     format!("{h:02}:{m:02}:{s:02} UTC")
 }
 
+/// Health of the host-to-guest `nl-runner` channel for an app VM.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum AppChannelView {
+    Waiting,
+    Up {
+        protocol_version: u32,
+        runner_version: String,
+        description_sha256: String,
+    },
+    Broken {
+        reason: String,
+    },
+}
+
+/// One container's reported status inside an app VM.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct AppContainerView {
+    pub(crate) name: String,
+    pub(crate) status: String,
+    pub(crate) updated_micros: u64,
+    pub(crate) offset: u64,
+}
+
+/// One mounted volume's in-guest usage reported by `nl-runner`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct AppVolumeUsageView {
+    pub(crate) name: String,
+    pub(crate) used_bytes: u64,
+    pub(crate) total_bytes: u64,
+}
+
+/// Latest in-guest resource figures reported by `nl-runner`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct AppFiguresView {
+    pub(crate) memory_bytes: u64,
+    pub(crate) cpu_ms: u64,
+    pub(crate) volumes: Vec<AppVolumeUsageView>,
+    pub(crate) updated_micros: u64,
+}
+
+/// One log line emitted by a container or `nl-runner`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct AppLogLineView {
+    pub(crate) offset: u64,
+    pub(crate) timestamp_micros: u64,
+    pub(crate) container: String,
+    pub(crate) stream: String,
+    pub(crate) dropped: u64,
+    pub(crate) text: String,
+}
+
+/// Snapshot of live `nl-runner` state and recent logs for one app VM.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct AppRuntimeSnapshot {
+    pub(crate) channel: AppChannelView,
+    pub(crate) containers: Vec<AppContainerView>,
+    pub(crate) figures: Option<AppFiguresView>,
+    pub(crate) logs: Vec<AppLogLineView>,
+    pub(crate) total_dropped: u64,
+}
+
+/// Loaded `nl-runner` app runtime state for one VM.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum AppRuntimeState {
+    Loading,
+    Ready(AppRuntimeSnapshot),
+    Unavailable(String),
+}
+
 #[cfg(all(feature = "desktop", unix))]
-pub(crate) use crate::starting::{vm_action, vm_history, vm_metrics};
+pub(crate) use crate::starting::{vm_action, vm_app_runtime, vm_history, vm_metrics};
 
 #[cfg(not(all(feature = "desktop", unix)))]
 pub(crate) async fn vm_action(_: connect::Form, _: VmAsk) -> VmOutcome {
@@ -406,6 +475,13 @@ pub(crate) async fn vm_metrics(
 #[cfg(not(all(feature = "desktop", unix)))]
 pub(crate) async fn vm_history(_: connect::Form, _: String) -> VmHistoryState {
     VmHistoryState::Unavailable("Live VM history is available in the desktop app.".to_string())
+}
+
+#[cfg(not(all(feature = "desktop", unix)))]
+pub(crate) async fn vm_app_runtime(_: connect::Form, _: String) -> AppRuntimeState {
+    AppRuntimeState::Unavailable(
+        "Live container runtime state and logs are available in the desktop app.".to_string(),
+    )
 }
 
 #[cfg(test)]

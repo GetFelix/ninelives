@@ -346,7 +346,7 @@ env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem
 join_env = ["FELIXD_NODE_ID", "FELIX_AUTH_TENANT", "FELIX_BROKERS", "FELIX_SERVER_NAME", "NINELIVES_INCARNATION"]
 brokers_file = "/var/lib/ninelives/credentials/vm-qemu/brokers"
 seccomp = "/usr/lib/ninelives/seccomp/vm-qemu.bpf"
-landlock = { execute = ["/usr/lib"], read = ["/etc/ld.so.cache", "/proc", "/sys/devices/system/cpu", "/sys/class/net", "/sys/devices/virtual/net", "/usr/share/OVMF", "/var/lib/ninelives/trust", "/var/lib/ninelives/credentials/vm-qemu"], write = ["/var/lib/ninelives/vm-qemu", "/run/ninelives/vm-qemu", "/sys/fs/cgroup/ninelives/system/vm-qemu/children"] }
+landlock = { execute = ["/usr/lib"], read = ["/etc/ld.so.cache", "/proc", "/sys/devices/system/cpu", "/sys/class/net", "/sys/devices/virtual/net", "{firmware_dir}", "/var/lib/ninelives/trust", "/var/lib/ninelives/credentials/vm-qemu"], write = ["/var/lib/ninelives/vm-qemu", "/run/ninelives/vm-qemu", "/sys/fs/cgroup/ninelives/system/vm-qemu/children"] }
 connect = ["udp/5000"]
 # Each VM's figures for nl-figures, on loopback only; the taps' counters are
 # read from /sys/class/net.
@@ -364,7 +364,7 @@ cgroup = { cpu_weight = 200, memory_min = "0", memory_low = "64M", memory_max = 
 [service.children]
 uids = { first = 400000, count = 64 }
 gid = 1305
-exec = "/usr/bin/qemu-system-x86_64"
+exec = "/usr/bin/qemu-system-{arch}"
 args_max = 192
 fds = ["unix", "file", "tun"]
 seccomp = "/usr/lib/ninelives/seccomp/qemu.bpf"

@@ -11,6 +11,7 @@
 [[executable]]
 path = "/usr/bin/qemu-system-x86_64"
 origin = "qemu-system-x86"
+arches = ["x86_64"]
 requirement = "S1"
 needed = [
   "libcapstone.so.5", "libgnutls.so.30", "libpixman-1.so.0", "libpng16.so.16", "libz.so.1", "libjpeg.so.62",
@@ -19,6 +20,20 @@ needed = [
   "libzstd.so.1", "libslirp.so.0", "libvdeplug.so.2", "libbpf.so.1", "libnettle.so.8", "libgmp.so.10",
   "libhogweed.so.6", "libfuse3.so.4", "libaio.so.1t64", "liburing.so.2", "libgmodule-2.0.so.0",
   "libm.so.6", "libc.so.6",
+]
+
+[[executable]]
+path = "/usr/bin/qemu-system-aarch64"
+origin = "qemu-system-arm"
+arches = ["aarch64"]
+requirement = "S1"
+needed = [
+  "libz.so.1", "libcapstone.so.5", "libgnutls.so.30", "libpixman-1.so.0", "libpng16.so.16", "libjpeg.so.62",
+  "libsasl2.so.2", "libudev.so.1", "libpmem.so.1", "libseccomp.so.2", "libfdt.so.1", "libnuma.so.1",
+  "libgio-2.0.so.0", "libgobject-2.0.so.0", "libglib-2.0.so.0", "librdmacm.so.1", "libibverbs.so.1",
+  "libzstd.so.1", "libslirp.so.0", "libvdeplug.so.2", "libbpf.so.1", "libnettle.so.8", "libgmp.so.10",
+  "libhogweed.so.6", "libfuse3.so.4", "libaio.so.1t64", "liburing.so.2", "libgmodule-2.0.so.0",
+  "libm.so.6", "libc.so.6", "{ld_so}",
 ]
 
 # Linux native AIO for disk I/O (aio=native).
@@ -246,12 +261,27 @@ arches = ["x86_64"]
 requirement = "S1, S4"
 needed = ["libgcc_s.so.1", "libc.so.6", "{ld_so}"]
 
+# As for the join's programs, the loader is a DT_NEEDED entry on x86_64 only.
+[[executable]]
+path = "/usr/lib/ninelives/nl-net-bridge"
+origin = "ninelives-net-bridge (this commit)"
+arches = ["aarch64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libc.so.6"]
+
 [[executable]]
 path = "/usr/lib/ninelives/nl-guest-dhcp"
 origin = "ninelives-guest-dhcp (this commit)"
 arches = ["x86_64"]
 requirement = "S1, S4"
 needed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6", "{ld_so}"]
+
+[[executable]]
+path = "/usr/lib/ninelives/nl-guest-dhcp"
+origin = "ninelives-guest-dhcp (this commit)"
+arches = ["aarch64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6"]
 
 [[executable]]
 path = "/usr/lib/ninelives/nl-vm-driver"
@@ -261,11 +291,25 @@ requirement = "S1, S4"
 needed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6", "{ld_so}"]
 
 [[executable]]
+path = "/usr/lib/ninelives/nl-vm-driver"
+origin = "ninelives-vm-driver (this commit)"
+arches = ["aarch64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6"]
+
+[[executable]]
 path = "/usr/lib/ninelives/nl-storage-local"
 origin = "ninelives-storage-local-driver (this commit)"
 arches = ["x86_64"]
 requirement = "S1, S4"
 needed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6", "{ld_so}"]
+
+[[executable]]
+path = "/usr/lib/ninelives/nl-storage-local"
+origin = "ninelives-storage-local-driver (this commit)"
+arches = ["aarch64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6"]
 
 [[executable]]
 path = "/usr/lib/ninelives/nl-tunnel"
@@ -275,11 +319,25 @@ requirement = "S1, S4"
 needed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6", "{ld_so}"]
 
 [[executable]]
+path = "/usr/lib/ninelives/nl-tunnel"
+origin = "ninelives-tunnel (this commit)"
+arches = ["aarch64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6"]
+
+[[executable]]
 path = "/usr/lib/ninelives/nl-storage-replicated"
 origin = "ninelives-storage-replicated-driver (this commit)"
 arches = ["x86_64"]
 requirement = "S1, S4"
 needed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6", "{ld_so}"]
+
+[[executable]]
+path = "/usr/lib/ninelives/nl-storage-replicated"
+origin = "ninelives-storage-replicated-driver (this commit)"
+arches = ["aarch64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6"]
 
 [[executable]]
 path = "/usr/lib/ninelives/nl-storage-box"
@@ -289,6 +347,13 @@ requirement = "S1, S4"
 needed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6", "{ld_so}"]
 
 [[executable]]
+path = "/usr/lib/ninelives/nl-storage-box"
+origin = "ninelives-storage-box-driver (this commit)"
+arches = ["aarch64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6"]
+
+[[executable]]
 path = "/usr/lib/ninelives/nl-disk-relay"
 origin = "ninelives-storage-replicated-driver (this commit)"
 arches = ["x86_64"]
@@ -296,8 +361,22 @@ requirement = "S1, S4"
 needed = ["libgcc_s.so.1", "libc.so.6", "{ld_so}"]
 
 [[executable]]
+path = "/usr/lib/ninelives/nl-disk-relay"
+origin = "ninelives-storage-replicated-driver (this commit)"
+arches = ["aarch64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libc.so.6"]
+
+[[executable]]
 path = "/usr/lib/ninelives/nl-backup"
 origin = "ninelives-vm-backup (this commit)"
 arches = ["x86_64"]
 requirement = "S1, S4"
 needed = ["libgcc_s.so.1", "libc.so.6", "{ld_so}"]
+
+[[executable]]
+path = "/usr/lib/ninelives/nl-backup"
+origin = "ninelives-vm-backup (this commit)"
+arches = ["aarch64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libc.so.6"]

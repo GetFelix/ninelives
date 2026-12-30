@@ -227,7 +227,7 @@ def target_profile() -> dict:
     """The profile of this build: NL_PROFILE, base if unset. A profile not
     built for NL_ARCH is refused."""
     try:
-        profile = load_profile(os.environ.get("NL_PROFILE") or "base")
+        profile = load_profile(os.environ.get("NL_PROFILE") or "base", PROFILES_DIR)
     except ValueError as e:
         raise SystemExit(f"NL_PROFILE: {e}") from None
     if target_arch() not in profile["arch"]:
@@ -303,7 +303,13 @@ def fix_issuer_role(config: bytes) -> bytes:
     return b"".join(lines)
 
 
-def variant_init_config(variant: str, images: pathlib.Path = IMAGES, profile: dict | None = None) -> bytes:
+# Per-architecture UEFI firmware directory, substituted into profile init.toml
+# Landlock paths (`{firmware_dir}`).
+FIRMWARE_DIRS = {"x86_64": "/usr/share/OVMF", "aarch64": "/usr/share/AAVMF"}
+
+
+def variant_init_config(variant: str, images: pathlib.Path = IMAGES, profile: dict | None = None,
+                        arch: str | None = None) -> bytes:
     """The init's config for a variant: images/init.toml, and for the test,
     development and issuer variants their own init.toml after it, which may
     hold only services. Then the profile's (NL_PROFILE's if None), which may
@@ -311,6 +317,7 @@ def variant_init_config(variant: str, images: pathlib.Path = IMAGES, profile: di
     variant its production/init.toml. Only the development variant may have a `console`
     service, and it must have exactly one. The issuer variant's machine
     also has the fixed role `issuer`."""
+    arch = arch or target_arch()
     extra_dir = variant_dir(variant, images)
     config = (images / "init.toml").read_bytes()
     if variant == "issuer":
@@ -328,7 +335,9 @@ def variant_init_config(variant: str, images: pathlib.Path = IMAGES, profile: di
     for f in ([] if pdir is None else [pdir / "init.toml"] + ([pdir / "production" / "init.toml"] if variant == "production" else [])):
         if not f.exists():
             continue
-        extra = f.read_bytes()
+        extra = (f.read_bytes()
+                 .replace(b"{arch}", arch.encode("ascii"))
+                 .replace(b"{firmware_dir}", FIRMWARE_DIRS[arch].encode("ascii")))
         keys = set(tomllib.loads(extra.decode("utf-8")))
         if keys - {"service", "guest"}:
             raise ValueError(f"{f.relative_to(images)} may hold only [[service]] and [guest], not {sorted(keys - {'service', 'guest'})}")
@@ -493,7 +502,7 @@ def variant_files(variant: str, arch: str | None = None, resolved: pathlib.Path 
     check_variant(variant)
     arch = arch or target_arch()
     profile = profile if profile is not None else target_profile()
-    config = tomllib.loads(variant_init_config(variant, images, profile).decode("utf-8"))
+    config = tomllib.loads(variant_init_config(variant, images, profile, arch=arch).decode("utf-8"))
     files = image_seccomp.programs_for(config, arch, images / "seccomp")
     if variant == "test":
         kernel_config = kernel_resolved(arch, profile, resolved)
@@ -540,10 +549,11 @@ def _variant_list(variant: str, name: str, table: str, images: pathlib.Path, tar
     return out
 
 
-def variant_packages(variant: str, images: pathlib.Path = IMAGES, profile: dict | None = None) -> list[dict]:
-    """The packages a variant's root keeps: images/packages.toml, the
-    development shell's, and the profile's (NL_PROFILE's if None)."""
-    return _variant_list(variant, "packages.toml", "package", images, None, profile)
+def variant_packages(variant: str, images: pathlib.Path = IMAGES, profile: dict | None = None,
+                     arch: str | None = None) -> list[dict]:
+    """The packages a variant's root keeps for arch (the build's if None):
+    images/packages.toml, the development shell's, and the profile's (NL_PROFILE's if None)."""
+    return for_arch(_variant_list(variant, "packages.toml", "package", images, None, profile), arch or target_arch())
 
 
 def all_profiles(images: pathlib.Path = IMAGES) -> list[dict]:
@@ -560,7 +570,7 @@ def every_root_package(arch: str | None = None, images: pathlib.Path = IMAGES) -
     seen: dict[str, dict] = {}
     for profile in (p for p in all_profiles(images) if arch in p["arch"]):
         for variant in VARIANTS:
-            for p in variant_packages(variant, images, profile):
+            for p in variant_packages(variant, images, profile, arch=arch):
                 seen.setdefault(p["name"], p)
     return list(seen.values())
 
@@ -571,16 +581,17 @@ def variant_executables(variant: str, target: dict, images: pathlib.Path = IMAGE
 
 
 def variant_removals(variant: str, removals: dict[str, str], images: pathlib.Path = IMAGES,
-                     profile: dict | None = None) -> dict[str, str]:
+                     profile: dict | None = None, arch: str | None = None) -> dict[str, str]:
     """rootfs/removals.toml's packages, and the profile's own removals.toml's
     (what its packages pull in and its root doesn't need), less the ones the
     variant or the profile keeps: the development image keeps dash, which
     every other image removes, and the compute image keeps libraries QEMU
     links that the base image removes."""
+    arch = arch or target_arch()
     pdir = profile_dir(profile, images)
     if pdir is not None and (pdir / "removals.toml").exists():
-        removals = {**removals, **load_removals(pdir / "removals.toml")}
-    kept = {p["name"] for p in variant_packages(variant, images, profile)}
+        removals = {**removals, **load_removals(pdir / "removals.toml", arch=arch)}
+    kept = {p["name"] for p in variant_packages(variant, images, profile, arch=arch)}
     return {n: r for n, r in removals.items() if n not in kept}
 
 
@@ -598,7 +609,7 @@ def variant_shells(variant: str, target: dict, images: pathlib.Path = IMAGES) ->
     despite the ban on shells: those marked `shell = true`, which only the
     development variant's lists may do."""
     paths = {e["path"] for e in variant_executables(variant, target, images) if e.get("shell") is True}
-    packages = {p["name"] for p in variant_packages(variant, images) if p.get("shell") is True}
+    packages = {p["name"] for p in variant_packages(variant, images, arch=target.get("architecture")) if p.get("shell") is True}
     if variant != "development" and (paths or packages):
         raise ValueError(f"only the development variant may mark a shell, not {variant}: {sorted(paths | packages)}")
     return paths, packages
@@ -1023,10 +1034,10 @@ class Elf:
         return names
 
 
-def load_removals(path: pathlib.Path) -> dict[str, str]:
-    """package -> reason, from rootfs/removals.toml."""
+def load_removals(path: pathlib.Path, arch: str | None = None) -> dict[str, str]:
+    """package -> reason, from rootfs/removals.toml, filtered for arch (the build's if None)."""
     out = {}
-    for r in load_toml(path).get("remove", []):
+    for r in for_arch(load_toml(path).get("remove", []), arch or target_arch()):
         if not r.get("reason"):
             raise ValueError("rootfs/removals.toml: an entry has no reason")
         for n in r["names"]:

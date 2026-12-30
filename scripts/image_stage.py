@@ -307,7 +307,7 @@ def main() -> int:
     arch = ic.target_arch()
     target = ic.load_toml(ic.target_path(arch))
     lock = ic.load_toml(ic.lock_path(arch))
-    keep_cfg = ic.variant_packages(args.variant)
+    keep_cfg = ic.variant_packages(args.variant, arch=arch)
     keep = {p["name"] for p in keep_cfg}
     locked = {p["name"]: p for p in lock["root"]["package"]}
     snapshot = lock["snapshot"]
@@ -317,7 +317,7 @@ def main() -> int:
     for name, version in installed.items():
         if name not in locked or locked[name]["version"] != version:
             raise SystemExit(f"installed {name} {version} is not what debian.lock pins")
-    removals = ic.variant_removals(args.variant, ic.load_removals(ic.ROOT / "rootfs" / "removals.toml"))
+    removals = ic.variant_removals(args.variant, ic.load_removals(ic.ROOT / "rootfs" / "removals.toml", arch=arch), arch=arch)
     errors = ic.package_set_errors(set(installed), keep, removals)
     if errors:
         raise SystemExit("\n".join(errors))
@@ -412,7 +412,7 @@ def main() -> int:
     # The init's config (docs/components/init.md, "The config"). The init
     # refuses to boot without it. The test variant's services follow the
     # image's own (images/test/).
-    config = ic.variant_init_config(args.variant)
+    config = ic.variant_init_config(args.variant, arch=arch)
     write_file(root, "/usr/lib/ninelives/init.toml", config)
     origins["/usr/lib/ninelives/init.toml"] = {"type": "file", "mode": 0o444, "sha256": hashlib.sha256(config).hexdigest(),
                                               "origin": "generated", "package": "ninelives-image"}

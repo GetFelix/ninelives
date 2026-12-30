@@ -77,13 +77,13 @@ class Image(NamedTuple):
         return f"{self.variant}-{self.arch}"
 
 
-# There is no compute image for aarch64 (images/profiles/compute.toml, `arch`).
 IMAGES = (
     Image("production", "x86_64", "image-qemu-x86_64", "production-x86_64"),
     Image("production", "aarch64", "image-qemu-aarch64", "production-aarch64"),
     Image("issuer", "x86_64", "image-issuer-qemu-x86_64", "issuer-x86_64"),
     Image("issuer", "aarch64", "image-issuer-qemu-aarch64", "issuer-aarch64"),
     Image("compute", "x86_64", "image-qemu-compute-x86_64", "compute-production-x86_64"),
+    Image("compute", "aarch64", "image-qemu-compute-aarch64", "compute-production-aarch64"),
 )
 # fx, felixd and NineLives' programs for `system`, which the formation test
 # started a cluster with.
@@ -109,8 +109,8 @@ RECORDS = ("inventory.json", "files.json", "origins.json", "roothash")
 # The CI jobs that make those artifacts and what goes into them, whose runner
 # images release.json names: a hosted runner can't be pinned (S21).
 BUILDERS = re.compile(
-    r"kernel( \(.*\))?|kernel-compute|init-binary(-aarch64)?|programs-compute|image(-issuer)?(-aarch64)?|"
-    r"image-compute|formation-tools|image-sources")
+    r"kernel( \(.*\))?|kernel-compute(-aarch64)?|init-binary(-aarch64)?|programs-compute(-aarch64)?|image(-issuer)?(-aarch64)?|"
+    r"image-compute(-aarch64)?|formation-tools|image-sources")
 
 
 def fail(msg: str) -> "None":

@@ -60,3 +60,13 @@ root_erofs = 215636055
 uki = 13994253
 esp_files = 13994253
 raw = 863863777
+
+# The compute profile on aarch64: uncompressed arm64 compute kernel (KVM,
+# bridges, XFS), qemu-system-aarch64 (35 MB) and its libraries, AAVMF's 64 MiB
+# code and 64 MiB variable store (128 MiB uncompressed in EROFS, twice in raw),
+# the volumes templates, and the nine compute plugin programs.
+[aarch64.compute]
+uki = 20000000
+esp_files = 20000000
+root_erofs = 640000000
+raw = 1800000000

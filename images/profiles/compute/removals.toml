@@ -20,5 +20,6 @@ reason = "SASL's plugin list, read at run time for VNC's SASL sign-in, which no 
 names = ["libsasl2-modules-db"]
 
 [[remove]]
+arches = ["x86_64"]
 reason = "iPXE's network boot ROMs: vm-qemu gives each NIC an empty romfile, and a VM boots from its disk."
 names = ["ipxe-qemu"]

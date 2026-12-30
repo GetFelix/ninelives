@@ -208,6 +208,42 @@ architecture = "arm64"
 source = "acl"
 
 [[root.package]]
+name = "libaio1t64"
+version = "0.3.113-8+b1"
+sha256 = "733b961bd2b6f1b644f14681ee57ce353e2854e21e49e445e3ae250e585c7301"
+archive = "debian"
+filename = "pool/main/liba/libaio/libaio1t64_0.3.113-8+b1_arm64.deb"
+architecture = "arm64"
+source = "libaio"
+
+[[root.package]]
+name = "libasound2-data"
+version = "1.2.14-1+deb13u1"
+sha256 = "04688afdff3769c0f685541daed7b2f6f0cb946799ddf1d5847ddf11fe245559"
+archive = "debian"
+filename = "pool/main/a/alsa-lib/libasound2-data_1.2.14-1+deb13u1_all.deb"
+architecture = "all"
+source = "alsa-lib"
+
+[[root.package]]
+name = "libasound2t64"
+version = "1.2.14-1+deb13u1"
+sha256 = "9c808d819ccddc37c793dd3186c2ecd858b2feb2474cebb883f70386e7890d39"
+archive = "debian"
+filename = "pool/main/a/alsa-lib/libasound2t64_1.2.14-1+deb13u1_arm64.deb"
+architecture = "arm64"
+source = "alsa-lib"
+
+[[root.package]]
+name = "libatomic1"
+version = "14.2.0-19"
+sha256 = "7ccff90234484bf21ae5ecb79d25b6a84b2f4038f65dd139085b2e3a937cd8dc"
+archive = "debian"
+filename = "pool/main/g/gcc-14/libatomic1_14.2.0-19_arm64.deb"
+architecture = "arm64"
+source = "gcc-14"
+
+[[root.package]]
 name = "libattr1"
 version = "1:2.5.2-3"
 sha256 = "25057d7bfba969a76cdf18ae88ce7ff6e664520726ddf02cdde97c03d5e9a43c"
@@ -253,6 +289,15 @@ architecture = "arm64"
 source = "libbpf"
 
 [[root.package]]
+name = "libbrlapi0.8"
+version = "6.7-3.1+deb13u5"
+sha256 = "d658adf1a2ae83cdec32ea1a053752d9c413534c9c683cb18178a8bb9a57e3c2"
+archive = "debian"
+filename = "pool/main/b/brltty/libbrlapi0.8_6.7-3.1+deb13u5_arm64.deb"
+architecture = "arm64"
+source = "brltty"
+
+[[root.package]]
 name = "libbsd0"
 version = "0.12.2-2"
 sha256 = "6827c1b3ad8dcbf3478803f9150359433e3376a3bde01c4503888a22eb3924e3"
@@ -289,6 +334,15 @@ architecture = "arm64"
 source = "glibc"
 
 [[root.package]]
+name = "libcacard0"
+version = "1:2.8.0-3+b2"
+sha256 = "54f87ddff1f4ea2dd0b9d14faf7283ce9af1ae02e3a7567af17842251c5266b8"
+archive = "debian"
+filename = "pool/main/libc/libcacard/libcacard0_2.8.0-3+b2_arm64.deb"
+architecture = "arm64"
+source = "libcacard"
+
+[[root.package]]
 name = "libcap-ng0"
 version = "0.8.5-4+b1"
 sha256 = "eb6da83296e4710a8600c1426692ed9b9eadcab7ebd36dbabc2a562b5c1ab691"
@@ -316,6 +370,15 @@ architecture = "arm64"
 source = "libcap2"
 
 [[root.package]]
+name = "libcapstone5"
+version = "5.0.7-1~deb13u1"
+sha256 = "de12f48b02fdbfe33793fd5c47cf97f413e934fe0b303fa162c388958a3c6f36"
+archive = "debian"
+filename = "pool/main/c/capstone/libcapstone5_5.0.7-1~deb13u1_arm64.deb"
+architecture = "arm64"
+source = "capstone"
+
+[[root.package]]
 name = "libcom-err2"
 version = "1.47.2-3+b12"
 sha256 = "1acba7e14a17a3f4b8008454e1a75840a5cdff4259d3c1d369092d82089ea0d8"
@@ -332,6 +395,15 @@ archive = "debian"
 filename = "pool/main/libx/libxcrypt/libcrypt1_4.4.38-1_arm64.deb"
 architecture = "arm64"
 source = "libxcrypt"
+
+[[root.package]]
+name = "libdaxctl1"
+version = "81-1"
+sha256 = "9973ae7ade146965a32d131646894d7cdd0eec36449bd18c01b4deb4f2d46afc"
+archive = "debian"
+filename = "pool/main/n/ndctl/libdaxctl1_81-1_arm64.deb"
+architecture = "arm64"
+source = "ndctl"
 
 [[root.package]]
 name = "libdb5.3t64"
@@ -370,6 +442,24 @@ architecture = "arm64"
 source = "elfutils"
 
 [[root.package]]
+name = "libexecs1"
+version = "1.4-2+b2"
+sha256 = "749229c6aa58a6595db3352c4d3ac3bfbba6991e94a6196bec7d21624d33d88d"
+archive = "debian"
+filename = "pool/main/libe/libexecs/libexecs1_1.4-2+b2_arm64.deb"
+architecture = "arm64"
+source = "libexecs"
+
+[[root.package]]
+name = "libfdt1"
+version = "1.7.2-2+b1"
+sha256 = "43b3435ff8d67a3cbd91f88bdeffcb147f7f5da61fba50cf004505f03025ae1e"
+archive = "debian"
+filename = "pool/main/d/device-tree-compiler/libfdt1_1.7.2-2+b1_arm64.deb"
+architecture = "arm64"
+source = "device-tree-compiler"
+
+[[root.package]]
 name = "libffi8"
 version = "3.4.8-2"
 sha256 = "d84a783b818f2386627604e64b793eb4ac5bb9ea1ba321a194a1c9c82fe09a01"
@@ -379,6 +469,15 @@ architecture = "arm64"
 source = "libffi"
 
 [[root.package]]
+name = "libfuse3-4"
+version = "3.17.2-3"
+sha256 = "66793b6b9a559e95a5ff853cbbff337076ef900c4b0d927f57fd986b3b1bea09"
+archive = "debian"
+filename = "pool/main/f/fuse3/libfuse3-4_3.17.2-3_arm64.deb"
+architecture = "arm64"
+source = "fuse3"
+
+[[root.package]]
 name = "libgcc-s1"
 version = "14.2.0-19"
 sha256 = "1108bc87879833d6d9a145f22a4a15cddb34e065b4b5f4b97bee586adbac2851"
@@ -386,6 +485,15 @@ archive = "debian"
 filename = "pool/main/g/gcc-14/libgcc-s1_14.2.0-19_arm64.deb"
 architecture = "arm64"
 source = "gcc-14"
+
+[[root.package]]
+name = "libglib2.0-0t64"
+version = "2.84.4-3~deb13u5"
+sha256 = "d446f0ea85fb9dc411219ce861e59e5eabe1981c796918771a7d2aa97cc72481"
+archive = "debian"
+filename = "pool/main/g/glib2.0/libglib2.0-0t64_2.84.4-3~deb13u5_arm64.deb"
+architecture = "arm64"
+source = "glib2.0"
 
 [[root.package]]
 name = "libgmp10"
@@ -424,6 +532,15 @@ architecture = "arm64"
 source = "nettle"
 
 [[root.package]]
+name = "libibverbs1"
+version = "56.1-1"
+sha256 = "c3c57dcc2d4bf2ac2d73a4c93da3d0939198ad6f1de80f10b60b9042d33cbe54"
+archive = "debian"
+filename = "pool/main/r/rdma-core/libibverbs1_56.1-1_arm64.deb"
+architecture = "arm64"
+source = "rdma-core"
+
+[[root.package]]
 name = "libidn2-0"
 version = "2.3.8-2"
 sha256 = "d2e5cef812f15db1eeb35f0a193158ee102a9e94284036c0e293521f2761d2d7"
@@ -431,6 +548,15 @@ archive = "debian"
 filename = "pool/main/libi/libidn2/libidn2-0_2.3.8-2_arm64.deb"
 architecture = "arm64"
 source = "libidn2"
+
+[[root.package]]
+name = "libjpeg62-turbo"
+version = "1:2.1.5-4"
+sha256 = "e4989073bb0bac8a6ec043c7adb80e1dfe601d8552233da48bb24ab45d1a1d4a"
+archive = "debian"
+filename = "pool/main/libj/libjpeg-turbo/libjpeg62-turbo_2.1.5-4_arm64.deb"
+architecture = "arm64"
+source = "libjpeg-turbo"
 
 [[root.package]]
 name = "libk5crypto3"
@@ -449,6 +575,15 @@ archive = "debian"
 filename = "pool/main/k/keyutils/libkeyutils1_1.6.3-6_arm64.deb"
 architecture = "arm64"
 source = "keyutils"
+
+[[root.package]]
+name = "libkmod2"
+version = "34.2-2"
+sha256 = "01d2bf4ead7f6da5aca7f1ecc108cbe858a349ca55368742ead758fa7383e10a"
+archive = "debian"
+filename = "pool/main/k/kmod/libkmod2_34.2-2_arm64.deb"
+architecture = "arm64"
+source = "kmod"
 
 [[root.package]]
 name = "libkrb5-3"
@@ -523,6 +658,15 @@ architecture = "arm64"
 source = "ncurses"
 
 [[root.package]]
+name = "libndctl6"
+version = "81-1"
+sha256 = "6a265b5b9a440ae5094d147acd1c47387736e24d16492d95b9d727727503c137"
+archive = "debian"
+filename = "pool/main/n/ndctl/libndctl6_81-1_arm64.deb"
+architecture = "arm64"
+source = "ndctl"
+
+[[root.package]]
 name = "libnettle8t64"
 version = "3.10.1-1"
 sha256 = "16107ce5a7b522da021fa8aba42d42af9c5e90ddabfcda3710aff6ea95808ee0"
@@ -530,6 +674,51 @@ archive = "debian"
 filename = "pool/main/n/nettle/libnettle8t64_3.10.1-1_arm64.deb"
 architecture = "arm64"
 source = "nettle"
+
+[[root.package]]
+name = "libnl-3-200"
+version = "3.7.0-2"
+sha256 = "0489548a052d64b1acf7f61b0f08fd2da954b6fd6b9c729a4e740d7d39652d00"
+archive = "debian"
+filename = "pool/main/libn/libnl3/libnl-3-200_3.7.0-2_arm64.deb"
+architecture = "arm64"
+source = "libnl3"
+
+[[root.package]]
+name = "libnl-route-3-200"
+version = "3.7.0-2"
+sha256 = "86cd5b58c83cd70a834625f112a6c30da249bb842c4ac4daa44fd4c08298b7be"
+archive = "debian"
+filename = "pool/main/libn/libnl3/libnl-route-3-200_3.7.0-2_arm64.deb"
+architecture = "arm64"
+source = "libnl3"
+
+[[root.package]]
+name = "libnspr4"
+version = "2:4.36-1"
+sha256 = "b8cd0221e4c35a77ec6e3b89959ca96deb75919a3c55b6735ca0288a1b61bdbb"
+archive = "debian"
+filename = "pool/main/n/nspr/libnspr4_4.36-1_arm64.deb"
+architecture = "arm64"
+source = "nspr"
+
+[[root.package]]
+name = "libnss3"
+version = "2:3.110-1+deb13u5"
+sha256 = "71ec50f97b4e5df10609e521559cfccf96f29d73681284e9a48edd4400d5a0a5"
+archive = "debian"
+filename = "pool/main/n/nss/libnss3_3.110-1+deb13u5_arm64.deb"
+architecture = "arm64"
+source = "nss"
+
+[[root.package]]
+name = "libnuma1"
+version = "2.0.19-1"
+sha256 = "23bd0d4ecdc8cb44438791c10aab969bc9eb11a4b635aae573376c4e23994ff5"
+archive = "debian"
+filename = "pool/main/n/numactl/libnuma1_2.0.19-1_arm64.deb"
+architecture = "arm64"
+source = "numactl"
 
 [[root.package]]
 name = "libp11-kit0"
@@ -586,6 +775,42 @@ architecture = "arm64"
 source = "pcre2"
 
 [[root.package]]
+name = "libpcsclite1"
+version = "2.3.3-1"
+sha256 = "e406cfd8f918cbe868c14a9d0dfbc0967f98861e679bcb0f30df6a49d80936f1"
+archive = "debian"
+filename = "pool/main/p/pcsc-lite/libpcsclite1_2.3.3-1_arm64.deb"
+architecture = "arm64"
+source = "pcsc-lite"
+
+[[root.package]]
+name = "libpixman-1-0"
+version = "0.44.0-3"
+sha256 = "b502cd8b1ece222f42b44c42c33a300d84152c20089660167b9422ad2ebb6132"
+archive = "debian"
+filename = "pool/main/p/pixman/libpixman-1-0_0.44.0-3_arm64.deb"
+architecture = "arm64"
+source = "pixman"
+
+[[root.package]]
+name = "libpmem1"
+version = "1.13.1-1.1+b1"
+sha256 = "6fb4d7569f301d279211f0bc53cda7c21324aec7f2b7e4c8ed30928bbeb88384"
+archive = "debian"
+filename = "pool/main/p/pmdk/libpmem1_1.13.1-1.1+b1_arm64.deb"
+architecture = "arm64"
+source = "pmdk"
+
+[[root.package]]
+name = "libpng16-16t64"
+version = "1.6.48-1+deb13u6"
+sha256 = "57177299a638e30032a7191cc32a1b25fe4de7565164d770685d6d7f56771317"
+archive = "debian"
+filename = "pool/main/libp/libpng1.6/libpng16-16t64_1.6.48-1+deb13u6_arm64.deb"
+architecture = "arm64"
+source = "libpng1.6"
+
+[[root.package]]
 name = "libproc2-0"
 version = "2:4.0.4-9"
 sha256 = "e81069b58fe82223c71fcd74c760cb0fd3b0e61792fbaf2e5675fd948dc16dba"
@@ -593,6 +818,33 @@ archive = "debian"
 filename = "pool/main/p/procps/libproc2-0_4.0.4-9_arm64.deb"
 architecture = "arm64"
 source = "procps"
+
+[[root.package]]
+name = "librdmacm1t64"
+version = "56.1-1"
+sha256 = "5e60c3b1ae5f0ac3e68afcf1af6531bd8da6b255f6703de42af5a53f5c3153ad"
+archive = "debian"
+filename = "pool/main/r/rdma-core/librdmacm1t64_56.1-1_arm64.deb"
+architecture = "arm64"
+source = "rdma-core"
+
+[[root.package]]
+name = "libsasl2-2"
+version = "2.1.28+dfsg1-9"
+sha256 = "6431628c62524c8397255c1c4a7c7ef63661b801f3be9a59ad41e7a2e46e6210"
+archive = "debian"
+filename = "pool/main/c/cyrus-sasl2/libsasl2-2_2.1.28+dfsg1-9_arm64.deb"
+architecture = "arm64"
+source = "cyrus-sasl2"
+
+[[root.package]]
+name = "libsasl2-modules-db"
+version = "2.1.28+dfsg1-9"
+sha256 = "ed6eb05f8ded71ab16a0369845805b373fc8a71c0e7d33f73fa2fb11e83a1977"
+archive = "debian"
+filename = "pool/main/c/cyrus-sasl2/libsasl2-modules-db_2.1.28+dfsg1-9_arm64.deb"
+architecture = "arm64"
+source = "cyrus-sasl2"
 
 [[root.package]]
 name = "libseccomp2"
@@ -638,6 +890,15 @@ archive = "debian"
 filename = "pool/main/libs/libsepol/libsepol2_3.8.1-1_arm64.deb"
 architecture = "arm64"
 source = "libsepol"
+
+[[root.package]]
+name = "libslirp0"
+version = "4.8.0-1+deb13u1"
+sha256 = "e02a43a6d199ff9163da97e5037c132701514144130ca0ac1aaa19254ab1ce3d"
+archive = "debian"
+filename = "pool/main/libs/libslirp/libslirp0_4.8.0-1+deb13u1_arm64.deb"
+architecture = "arm64"
+source = "libslirp"
 
 [[root.package]]
 name = "libsmartcols1"
@@ -748,6 +1009,33 @@ architecture = "arm64"
 source = "libunistring"
 
 [[root.package]]
+name = "liburing2"
+version = "2.9-1"
+sha256 = "523dfbe829acf3aeae6df81528426a75995944923fd6bd35f6ccd0332034c713"
+archive = "debian"
+filename = "pool/main/libu/liburing/liburing2_2.9-1_arm64.deb"
+architecture = "arm64"
+source = "liburing"
+
+[[root.package]]
+name = "libusb-1.0-0"
+version = "2:1.0.28-1"
+sha256 = "1eed4dc72f3e6fe22dc8c20aba32f0c0c596a51d3e1c1e4c401937005e78ef11"
+archive = "debian"
+filename = "pool/main/libu/libusb-1.0/libusb-1.0-0_1.0.28-1_arm64.deb"
+architecture = "arm64"
+source = "libusb-1.0"
+
+[[root.package]]
+name = "libusbredirparser1t64"
+version = "0.15.0-1"
+sha256 = "72a2674abb3dcf56519e93a8fa1e7f6907114ce772a7876ed67e5878dad12d7a"
+archive = "debian"
+filename = "pool/main/u/usbredir/libusbredirparser1t64_0.15.0-1_arm64.deb"
+architecture = "arm64"
+source = "usbredir"
+
+[[root.package]]
 name = "libuuid1"
 version = "2.41.5-0+deb13u1"
 sha256 = "448ad6b190184dbff24508ef2eda88bd737a5ffc0f9750eb779fcf9885292bea"
@@ -755,6 +1043,15 @@ archive = "debian"
 filename = "pool/main/u/util-linux/libuuid1_2.41.5-0+deb13u1_arm64.deb"
 architecture = "arm64"
 source = "util-linux"
+
+[[root.package]]
+name = "libvdeplug2t64"
+version = "4.0.1-5.1+b1"
+sha256 = "6651077e2156305d3151d57756b6072086a8ee3dbce405b11063ea9f78cf8768"
+archive = "debian"
+filename = "pool/main/v/vdeplug4/libvdeplug2t64_4.0.1-5.1+b1_arm64.deb"
+architecture = "arm64"
+source = "vdeplug4"
 
 [[root.package]]
 name = "libxtables12"
@@ -847,6 +1144,42 @@ architecture = "arm64"
 source = "procps"
 
 [[root.package]]
+name = "qemu-efi-aarch64"
+version = "2025.02-8+deb13u1"
+sha256 = "a00b2411a79c8aeafd95a7c868ac3cd1aab592f1af9fff965f02d81a625276ed"
+archive = "debian"
+filename = "pool/main/e/edk2/qemu-efi-aarch64_2025.02-8+deb13u1_all.deb"
+architecture = "all"
+source = "edk2"
+
+[[root.package]]
+name = "qemu-system-arm"
+version = "1:10.0.13+ds-0+deb13u1"
+sha256 = "1e067d6d225d54516678472cd21c98aae9fecfb67ce68b797bba24ade405a664"
+archive = "debian"
+filename = "pool/main/q/qemu/qemu-system-arm_10.0.13+ds-0+deb13u1_arm64.deb"
+architecture = "arm64"
+source = "qemu"
+
+[[root.package]]
+name = "qemu-system-common"
+version = "1:10.0.13+ds-0+deb13u1"
+sha256 = "3fcd2284d2ac18760f0c76988243e950b6747369db14b4eb89b5eff6d63666c9"
+archive = "debian"
+filename = "pool/main/q/qemu/qemu-system-common_10.0.13+ds-0+deb13u1_arm64.deb"
+architecture = "arm64"
+source = "qemu"
+
+[[root.package]]
+name = "qemu-system-data"
+version = "1:10.0.13+ds-0+deb13u1"
+sha256 = "a0e03c526cc09d4c2ab20aa19a8c12e916cdc49a170acb16a6563c28f70eafd3"
+archive = "debian"
+filename = "pool/main/q/qemu/qemu-system-data_10.0.13+ds-0+deb13u1_all.deb"
+architecture = "all"
+source = "qemu"
+
+[[root.package]]
 name = "sed"
 version = "4.9-2+deb13u1"
 sha256 = "c654fa045de8cc722855b8db59990b703cb7299c897c6e187bf949d42df82b62"
@@ -933,6 +1266,13 @@ directory = "pool/main/a/adduser"
 dsc_sha256 = "5ad23648a879d006e7a57d351720d4cbbbe3fb5e274ea52beb4f619896b9d520"
 
 [[root.source]]
+name = "alsa-lib"
+version = "1.2.14-1+deb13u1"
+archive = "debian"
+directory = "pool/main/a/alsa-lib"
+dsc_sha256 = "45f15d45b0329394de2e59c85052d0ac084e4e0ac215346ac5299a09432f515e"
+
+[[root.source]]
 name = "attr"
 version = "1:2.5.2-3"
 archive = "debian"
@@ -968,11 +1308,25 @@ directory = "pool/main/b/bash"
 dsc_sha256 = "7e5f6d5a26093e812f8841d5cf3245054102e86986017d8edd859417b03707f9"
 
 [[root.source]]
+name = "brltty"
+version = "6.7-3.1+deb13u5"
+archive = "debian"
+directory = "pool/main/b/brltty"
+dsc_sha256 = "092b7c78086dea00fd7819f792c1a95109571b81ca3fe4be433c1b7f463b34dc"
+
+[[root.source]]
 name = "bzip2"
 version = "1.0.8-6"
 archive = "debian"
 directory = "pool/main/b/bzip2"
 dsc_sha256 = "cd3bfd77254a6b5ef1be144bdc90a0dd374bc8206afd98ba4abf828741b79820"
+
+[[root.source]]
+name = "capstone"
+version = "5.0.7-1~deb13u1"
+archive = "debian"
+directory = "pool/main/c/capstone"
+dsc_sha256 = "22844f8817501adb232ebe3f28e09758b34e5a94214b8f8f3a92127f89e0084c"
 
 [[root.source]]
 name = "cdebconf"
@@ -994,6 +1348,13 @@ version = "9.7-3"
 archive = "debian"
 directory = "pool/main/c/coreutils"
 dsc_sha256 = "c3a207e3aaad165765c7a6fab89045f5fd20035fea6830b9f9ebbb92ebfbff89"
+
+[[root.source]]
+name = "cyrus-sasl2"
+version = "2.1.28+dfsg1-9"
+archive = "debian"
+directory = "pool/main/c/cyrus-sasl2"
+dsc_sha256 = "179cda376ee9f9a54098f902174299dd183ae78c703f72b86bd4c3297db4c153"
 
 [[root.source]]
 name = "dash"
@@ -1024,6 +1385,13 @@ directory = "pool/main/d/debianutils"
 dsc_sha256 = "471b65deec232bb033f3e3e06d5bf64dac0ced474c6fd61d41538f3f3de876f8"
 
 [[root.source]]
+name = "device-tree-compiler"
+version = "1.7.2-2"
+archive = "debian"
+directory = "pool/main/d/device-tree-compiler"
+dsc_sha256 = "26dcbc20ba9c1dff04eb613528c100d469b3d0854a6eebe4e627426187f71c97"
+
+[[root.source]]
 name = "diffutils"
 version = "1:3.10-4"
 archive = "debian"
@@ -1045,6 +1413,13 @@ directory = "pool/main/e/e2fsprogs"
 dsc_sha256 = "860abb653ecbe01a11bb7e41c9e09a45e83847bffa585f7a3d3c0f9401c9d4bb"
 
 [[root.source]]
+name = "edk2"
+version = "2025.02-8+deb13u1"
+archive = "debian"
+directory = "pool/main/e/edk2"
+dsc_sha256 = "9e2115e7d75a3930b082216ef3378cca040fde049c86f4547e8ed6da1515ffee"
+
+[[root.source]]
 name = "elfutils"
 version = "0.192-4"
 archive = "debian"
@@ -1059,11 +1434,25 @@ directory = "pool/main/f/findutils"
 dsc_sha256 = "fa6b67056d9e5b4d8edbfc8ab95ac15ac769b140284426973f6a1ef07a4594ec"
 
 [[root.source]]
+name = "fuse3"
+version = "3.17.2-3"
+archive = "debian"
+directory = "pool/main/f/fuse3"
+dsc_sha256 = "1339847e7e6512f31d61cf1fe4598341c4b8aa43ea6dc546914b21f96f29deb3"
+
+[[root.source]]
 name = "gcc-14"
 version = "14.2.0-19"
 archive = "debian"
 directory = "pool/main/g/gcc-14"
 dsc_sha256 = "7db1e202cce66617e9134a662c877a3a773de5b612fd52179815877e0ecfb847"
+
+[[root.source]]
+name = "glib2.0"
+version = "2.84.4-3~deb13u5"
+archive = "debian"
+directory = "pool/main/g/glib2.0"
+dsc_sha256 = "2587beb2f5b90511d0c88a7595c1d3b3ea7a5b7e6582713ecae3713864012858"
 
 [[root.source]]
 name = "glibc"
@@ -1136,11 +1525,25 @@ directory = "pool/main/k/keyutils"
 dsc_sha256 = "e63869474c390d5d5bdee8492f7b2f4d6034ff10d8190da18593620c0f35fbf8"
 
 [[root.source]]
+name = "kmod"
+version = "34.2-2"
+archive = "debian"
+directory = "pool/main/k/kmod"
+dsc_sha256 = "a36884eceaccc3647b5181233282578548d1f1fc39bfb5c1d4459982fb52505a"
+
+[[root.source]]
 name = "krb5"
 version = "1.21.3-5+deb13u2"
 archive = "debian-security"
 directory = "pool/updates/main/k/krb5"
 dsc_sha256 = "72f1fd2681f4688b64a762599480fbd7612d0f5f2cb9f4ce1b21a9eaeee4791d"
+
+[[root.source]]
+name = "libaio"
+version = "0.3.113-8"
+archive = "debian"
+directory = "pool/main/liba/libaio"
+dsc_sha256 = "b88a7d63a7268b6baeb4bf3ccab9075883f8fd5b7db8971c76e14fe71b69f1ee"
 
 [[root.source]]
 name = "libbpf"
@@ -1155,6 +1558,13 @@ version = "0.12.2-2"
 archive = "debian"
 directory = "pool/main/libb/libbsd"
 dsc_sha256 = "01eb1d0c896096f9038213f5f00376ecfd1c0d1def21b7042f28ae070e4837e3"
+
+[[root.source]]
+name = "libcacard"
+version = "1:2.8.0-3"
+archive = "debian"
+directory = "pool/main/libc/libcacard"
+dsc_sha256 = "aefc3421bf42d6774f4e4a78ddcb25707f1a458afdff165fa99092e06bddb519"
 
 [[root.source]]
 name = "libcap-ng"
@@ -1178,6 +1588,13 @@ directory = "pool/main/libe/libedit"
 dsc_sha256 = "1faea2073588dc3310133fb2dca5b9b6d3e759ae8653c2afefa1c802085cf544"
 
 [[root.source]]
+name = "libexecs"
+version = "1.4-2"
+archive = "debian"
+directory = "pool/main/libe/libexecs"
+dsc_sha256 = "a7c978aa0d45476f3aed83aa50db6eb7c2f1fd958601c7f28f757cf45c12e7e4"
+
+[[root.source]]
 name = "libffi"
 version = "3.4.8-2"
 archive = "debian"
@@ -1192,6 +1609,13 @@ directory = "pool/main/libi/libidn2"
 dsc_sha256 = "af3327227dbbf12fff281f71b7feb90371d2dbe597f3129e38b93c3faadcea61"
 
 [[root.source]]
+name = "libjpeg-turbo"
+version = "1:2.1.5-4"
+archive = "debian"
+directory = "pool/main/libj/libjpeg-turbo"
+dsc_sha256 = "26cbf22aa3b3e327df072513f14a5ddfb4a7b9a3d78c46a5dccfd711c13ac743"
+
+[[root.source]]
 name = "libmd"
 version = "1.1.0-2"
 archive = "debian"
@@ -1204,6 +1628,20 @@ version = "1.0.5-3"
 archive = "debian"
 directory = "pool/main/libm/libmnl"
 dsc_sha256 = "a9449e856f44552d40dc91957416f1f21d4996de0736182655b2111fcd0b05b3"
+
+[[root.source]]
+name = "libnl3"
+version = "3.7.0-2"
+archive = "debian"
+directory = "pool/main/libn/libnl3"
+dsc_sha256 = "5287128322f6236a8bcd272ab4f532cf0ad06fb9c99c9420e670977053e6d3cf"
+
+[[root.source]]
+name = "libpng1.6"
+version = "1.6.48-1+deb13u6"
+archive = "debian"
+directory = "pool/main/libp/libpng1.6"
+dsc_sha256 = "6eb8e2cb5d3fdaf0b2381058906d0003c1667295eb4b965c9c653336e61872ae"
 
 [[root.source]]
 name = "libseccomp"
@@ -1232,6 +1670,13 @@ version = "3.8.1-1"
 archive = "debian"
 directory = "pool/main/libs/libsepol"
 dsc_sha256 = "0351ffc8c3f66918c9e4ecae9244ae2af27857d8795e424e384ddda794718c34"
+
+[[root.source]]
+name = "libslirp"
+version = "4.8.0-1+deb13u1"
+archive = "debian"
+directory = "pool/main/libs/libslirp"
+dsc_sha256 = "a4f7a61fe8f0a85e1340ee8e55a115d7cc5c3b9f5b6f6b5219e1e9aa2c0fc549"
 
 [[root.source]]
 name = "libtasn1-6"
@@ -1269,6 +1714,20 @@ directory = "pool/main/libu/libunistring"
 dsc_sha256 = "0c09938cace7fbbf36c73af8bc2243fd2f70d3fe336539e8d4c10d0e61742571"
 
 [[root.source]]
+name = "liburing"
+version = "2.9-1"
+archive = "debian"
+directory = "pool/main/libu/liburing"
+dsc_sha256 = "fba5e3711b9aa0b39fe144ded788617acac76648438b2b51586354efcc30f680"
+
+[[root.source]]
+name = "libusb-1.0"
+version = "2:1.0.28-1"
+archive = "debian"
+directory = "pool/main/libu/libusb-1.0"
+dsc_sha256 = "be92b66ffc1784d592a78bf4ae1c5f5776fd3cd96ebbc677341cc71956d3611b"
+
+[[root.source]]
 name = "libxcrypt"
 version = "1:4.4.38-1"
 archive = "debian"
@@ -1297,11 +1756,39 @@ directory = "pool/main/n/ncurses"
 dsc_sha256 = "00539cc2bc6bb84be1b8a8a5decf606682e14b6f39b76b9aa090e65d2c2d4580"
 
 [[root.source]]
+name = "ndctl"
+version = "81-1"
+archive = "debian"
+directory = "pool/main/n/ndctl"
+dsc_sha256 = "82656ed99e20a1636fd0d4797e1aebdc1f345be5b2aaee8c6bf14cdce418ba1c"
+
+[[root.source]]
 name = "nettle"
 version = "3.10.1-1"
 archive = "debian"
 directory = "pool/main/n/nettle"
 dsc_sha256 = "7b440850ce04b341363f3f5e23dfb9f96ebf7d52e0ef7ba2d07120c90ca61b3c"
+
+[[root.source]]
+name = "nspr"
+version = "2:4.36-1"
+archive = "debian"
+directory = "pool/main/n/nspr"
+dsc_sha256 = "0654be27e3cbe2ccc704b293effc12d05c6bbcb2c3da90de5c5ebf53734e6064"
+
+[[root.source]]
+name = "nss"
+version = "2:3.110-1+deb13u5"
+archive = "debian"
+directory = "pool/main/n/nss"
+dsc_sha256 = "8697f210395a33ee009fc58e5461bde5e9b5dc0f901e75ae347b9ca4dc0126bd"
+
+[[root.source]]
+name = "numactl"
+version = "2.0.19-1"
+archive = "debian"
+directory = "pool/main/n/numactl"
+dsc_sha256 = "b56e7893fc7da5374946f3767518e8d7b3707e0487a4d92fb76d672a988921e2"
 
 [[root.source]]
 name = "openssl"
@@ -1332,6 +1819,13 @@ directory = "pool/main/p/pcre2"
 dsc_sha256 = "5f317534eff1e33f0a5690a866ba2f2c9399c60ce9b74c89039d4de372420c5c"
 
 [[root.source]]
+name = "pcsc-lite"
+version = "2.3.3-1"
+archive = "debian"
+directory = "pool/main/p/pcsc-lite"
+dsc_sha256 = "196b3a5967bb805c4382d8428a39f9c7df01846c4e42c906131baedef5bfa5ee"
+
+[[root.source]]
 name = "perl"
 version = "5.40.1-6+deb13u1"
 archive = "debian"
@@ -1339,11 +1833,39 @@ directory = "pool/main/p/perl"
 dsc_sha256 = "92d1cfb32167d77fada7284f1c291de72f93eb896f5cfd58247d020182b403a8"
 
 [[root.source]]
+name = "pixman"
+version = "0.44.0-3"
+archive = "debian"
+directory = "pool/main/p/pixman"
+dsc_sha256 = "b05388a6cb71550a2ed425e9689b09b1dc458fa06d842f87328ede5e0eb7345f"
+
+[[root.source]]
+name = "pmdk"
+version = "1.13.1-1.1"
+archive = "debian"
+directory = "pool/main/p/pmdk"
+dsc_sha256 = "ebc6d7c033ae0e26903881d854f34b02a60a868fc32abab4bbdf222dfd3a4e36"
+
+[[root.source]]
 name = "procps"
 version = "2:4.0.4-9"
 archive = "debian"
 directory = "pool/main/p/procps"
 dsc_sha256 = "0ea43605b8d5d7ac4306af0dcd2d01e237cbaba6603b0cf248dd7cfd4364ac7a"
+
+[[root.source]]
+name = "qemu"
+version = "1:10.0.13+ds-0+deb13u1"
+archive = "debian"
+directory = "pool/main/q/qemu"
+dsc_sha256 = "a426c892e5369058c3423816c8625bc8010bb5a58ece57261f62b64ee4d765ad"
+
+[[root.source]]
+name = "rdma-core"
+version = "56.1-1"
+archive = "debian"
+directory = "pool/main/r/rdma-core"
+dsc_sha256 = "329fc59028fe6ccc4404bfbfacc8bd2f7fb061eb4dde0dd912bd82a2cc053f7c"
 
 [[root.source]]
 name = "sed"
@@ -1409,11 +1931,25 @@ directory = "pool/main/u/ucf"
 dsc_sha256 = "9117f54533d23ad74371e91c3038e13b1aa0fabd51a382f47a5af81e9b5ee591"
 
 [[root.source]]
+name = "usbredir"
+version = "0.15.0-1"
+archive = "debian"
+directory = "pool/main/u/usbredir"
+dsc_sha256 = "dc03f67381d723646bdc9af28b0896ee9c2feea16586c3f47286b5313bbdf50e"
+
+[[root.source]]
 name = "util-linux"
 version = "2.41.5-0+deb13u1"
 archive = "debian"
 directory = "pool/main/u/util-linux"
 dsc_sha256 = "43e9b2cbebd10fdc598c4ad10217c8202c28de53af6eafc892c8e9b5cbf3a3a5"
+
+[[root.source]]
+name = "vdeplug4"
+version = "4.0.1-5.1"
+archive = "debian"
+directory = "pool/main/v/vdeplug4"
+dsc_sha256 = "b85e26b15538987c6aca0cccc7c96893111d2923e8f94f9ffb76d3e65d2528a9"
 
 [[root.source]]
 name = "xz-utils"

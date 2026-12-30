@@ -7,23 +7,36 @@
 
 [[package]]
 name = "qemu-system-x86"
+arches = ["x86_64"]
 reason = "qemu-system-x86_64, the one program a VM runs in"
 
 [[package]]
+name = "qemu-system-arm"
+arches = ["aarch64"]
+reason = "qemu-system-aarch64, the one program an aarch64 VM runs in"
+
+[[package]]
 name = "qemu-system-common"
-reason = "qemu-system-x86 depends on it: QEMU's shared data, its trace events"
+reason = "QEMU depends on it: QEMU's shared data, its trace events"
 
 [[package]]
 name = "qemu-system-data"
-reason = "the ROMs, keymaps and vgabios QEMU loads for a q35 machine"
+reason = "the ROMs, keymaps and firmware data QEMU loads"
 
 [[package]]
 name = "seabios"
+arches = ["x86_64"]
 reason = "bios-256k.bin, a legacy BIOS VM's firmware (vm-qemu FIRMWARE_BIOS)"
 
 [[package]]
 name = "ovmf"
+arches = ["x86_64"]
 reason = "OVMF_CODE_4M.fd and OVMF_VARS_4M.fd, the UEFI firmware a VM boots with (vm-qemu FIRMWARE_CODE)"
+
+[[package]]
+name = "qemu-efi-aarch64"
+arches = ["aarch64"]
+reason = "AAVMF_CODE.no-secboot.fd and AAVMF_VARS.fd, the UEFI firmware an aarch64 VM boots with (vm-qemu ARM_FIRMWARE_CODE)"
 
 [[package]]
 name = "libaio1t64"

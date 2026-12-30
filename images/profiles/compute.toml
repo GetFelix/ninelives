@@ -3,8 +3,8 @@
 # The image without a profile is `base` and has no file here.
 profile = "compute"
 
-# Built for x86_64 first, the architecture its kernel and QEMU are tried on.
-arch = ["x86_64"]
+# Built for x86_64 and aarch64 (KVM guests match the host architecture).
+arch = ["x86_64", "aarch64"]
 
 # The kernel is built from kernel/resolved/qemu-compute-<arch>.config, which
 # kernel/profiles/compute.toml changes from the base policy: KVM, taps,

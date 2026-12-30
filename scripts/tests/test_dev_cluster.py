@@ -149,11 +149,12 @@ class Machines(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("-smp") + 1], "4")
         self.assertEqual(cmd[cmd.index("-m") + 1], "3072")
 
-        # Apple silicon M1/M2 (HVF without EL2): do NOT pass virtualization=on, which aborts HVF.
+        # Apple silicon without HVF EL2 opt-in: compute worker runs under TCG EL2 so UEFI boots with /dev/kvm.
         with mock.patch.object(dc, "arch", return_value="aarch64"):
             cmd_no_el2 = dc.qemu_command("qemu", "hvf", compute, p("d.raw"), p("c"), p("v"), p("h"), p("s"), p("q"),
                                          p("log"), True, nested=False)
-        self.assertEqual(cmd_no_el2[cmd_no_el2.index("-machine") + 1], "virt,accel=hvf")
+        self.assertEqual(cmd_no_el2[cmd_no_el2.index("-machine") + 1], "virt,accel=tcg,gic-version=3,virtualization=on,highmem=on")
+        self.assertEqual(cmd_no_el2[cmd_no_el2.index("-cpu") + 1], "max,pauth-impdef=on")
 
         # Linux x86_64 KVM: q35 with -cpu host passes VMX/SVM when nested KVM is enabled.
         with mock.patch.object(dc, "arch", return_value="x86_64"):
@@ -167,11 +168,17 @@ class Machines(unittest.TestCase):
     def test_nested_virtualization_detection_and_qemu_version_gate(self):
         with mock.patch.object(dc, "arch", return_value="aarch64"), \
                 mock.patch.object(dc, "macos_el2_supported", return_value=True):
-            self.assertTrue(dc.nested_virtualization("hvf", (11, 1)))
-            self.assertTrue(dc.nested_virtualization("hvf", (11, 2)))
-            self.assertFalse(dc.nested_virtualization("hvf", (10, 2)))
+            # Default on macOS aarch64: HVF EL2 is off unless NINELIVES_HVF_NESTED=1.
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("NINELIVES_HVF_NESTED", None)
+                self.assertFalse(dc.nested_virtualization("hvf", (11, 2)))
+            with mock.patch.dict(os.environ, {"NINELIVES_HVF_NESTED": "1"}):
+                self.assertTrue(dc.nested_virtualization("hvf", (11, 1)))
+                self.assertTrue(dc.nested_virtualization("hvf", (11, 2)))
+                self.assertFalse(dc.nested_virtualization("hvf", (10, 2)))
         with mock.patch.object(dc, "arch", return_value="aarch64"), \
-                mock.patch.object(dc, "macos_el2_supported", return_value=False):
+                mock.patch.object(dc, "macos_el2_supported", return_value=False), \
+                mock.patch.dict(os.environ, {"NINELIVES_HVF_NESTED": "1"}):
             self.assertFalse(dc.nested_virtualization("hvf", (11, 2)))
         with mock.patch.object(dc, "linux_kvm_nested", return_value=True):
             self.assertTrue(dc.nested_virtualization("kvm", (9, 2)))
@@ -179,11 +186,12 @@ class Machines(unittest.TestCase):
             self.assertFalse(dc.nested_virtualization("kvm", (9, 2)))
         self.assertFalse(dc.nested_virtualization("tcg", (11, 2)))
 
-        # On M3/M4 with QEMU < 11.1, check_nested refuses with an actionable brew upgrade hint.
+        # When NINELIVES_HVF_NESTED=1 on M3/M4 with QEMU < 11.1, check_nested refuses with brew upgrade hint.
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(dc, "accelerator", return_value="hvf"), \
                 mock.patch.object(dc, "arch", return_value="aarch64"), \
                 mock.patch.object(dc, "macos_el2_supported", return_value=True), \
-                mock.patch.object(dc, "qemu_version", return_value=(10, 2)):
+                mock.patch.object(dc, "qemu_version", return_value=(10, 2)), \
+                mock.patch.dict(os.environ, {"NINELIVES_HVF_NESTED": "1"}):
             cluster = dc.Cluster(pathlib.Path(folder))
             with self.assertRaisesRegex(dc.Stop, "brew upgrade qemu"):
                 cluster.check_nested("qemu-system-aarch64")

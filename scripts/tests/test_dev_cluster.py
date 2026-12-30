@@ -125,7 +125,7 @@ class Machines(unittest.TestCase):
 
     def test_qemu_s_command(self):
         p = pathlib.Path
-        for accel, cpu in (("hvf", "host"), ("tcg", "max,pauth-impdef=on")):
+        for accel, cpu in (("hvf", "host"), ("tcg", "max,pauth-impdef=on,sve=off,sme=off")):
             with mock.patch.object(dc, "arch", return_value="aarch64"):
                 cmd = dc.qemu_command("qemu", accel, dc.machines(3, 0)[1], p("d.raw"), p("c"), p("v"), p("h"), p("s"), p("q"),
                                       p("log"), True)
@@ -154,7 +154,7 @@ class Machines(unittest.TestCase):
             cmd_no_el2 = dc.qemu_command("qemu", "hvf", compute, p("d.raw"), p("c"), p("v"), p("h"), p("s"), p("q"),
                                          p("log"), True, nested=False)
         self.assertEqual(cmd_no_el2[cmd_no_el2.index("-machine") + 1], "virt,accel=tcg,gic-version=3,virtualization=on,highmem=on")
-        self.assertEqual(cmd_no_el2[cmd_no_el2.index("-cpu") + 1], "max,pauth-impdef=on")
+        self.assertEqual(cmd_no_el2[cmd_no_el2.index("-cpu") + 1], "max,pauth-impdef=on,sve=off,sme=off")
 
         # Linux x86_64 KVM: q35 with -cpu host passes VMX/SVM when nested KVM is enabled.
         with mock.patch.object(dc, "arch", return_value="x86_64"):

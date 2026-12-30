@@ -29,5 +29,5 @@ repo = "https://github.com/GetFelix/ninelives"
 # https://youtu.be/... Empty leaves the film off the page.
 film = "https://www.youtube.com/watch?v=BtNVmb-_cxs"
 # Walkthrough video on /quick-start/. Empty leaves it off the page.
-quick_start_film = "https://youtu.be/2m7HbYt5Gh8"
-quick_start_film_length = "3:54"
+quick_start_film = "https://youtu.be/jEv09uP-XGA"
+quick_start_film_length = "5:45"

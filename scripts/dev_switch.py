@@ -40,7 +40,7 @@ import dhcp_server as dhcp  # noqa: E402
 
 HEAD = struct.Struct("!I")
 ETHERNET = struct.Struct("!6s6sH")
-IPV4, ARP = 0x0800, 0x0806
+IPV4, ARP, VLAN = 0x0800, 0x0806, 0x8100
 UDP = 17
 # The longest frame a NIC with qemu's default MTU sends, with room for a tag.
 FRAME_MAX = 65536
@@ -144,7 +144,8 @@ class Fabric:
         if source[0] & 1:
             return []  # no frame comes from a group
         machine = source in self.leases
-        if not machine and kind not in (IPV4, ARP):
+        inner = struct.unpack_from("!H", frame, 16)[0] if kind == VLAN and len(frame) >= 18 else kind
+        if not machine and inner not in (IPV4, ARP):
             return []
         held = self.behind.get(source)
         if machine and held is not None and held is not port:

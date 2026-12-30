@@ -55,6 +55,15 @@ class Forwarding(unittest.TestCase):
         self.assertEqual(self.fabric.forward(self.host, frame(A, HOST, 0x86DD)), [])
         self.assertEqual(self.fabric.forward(self.host, frame(A, b"\x01" + HOST[1:])), [])
 
+    def test_vlan_tagged_arp_and_ipv4_from_guests_pass(self):
+        guest = dhcp.mac_bytes("02:aa:bb:cc:dd:ee")
+        def vlan_frame(inner_kind: int) -> bytes:
+            tag = struct.pack("!HH", 120, inner_kind)
+            return sw.ETHERNET.pack(A, guest, sw.VLAN) + tag + bytes(46)
+        self.assertTrue(self.fabric.forward(self.a, vlan_frame(sw.ARP)))
+        self.assertTrue(self.fabric.forward(self.a, vlan_frame(sw.IPV4)))
+        self.assertEqual(self.fabric.forward(self.a, vlan_frame(0x86DD)), [])
+
     def test_dhcp_is_answered_here_and_goes_nowhere_else(self):
         (port, answer), = self.fabric.forward(self.a, discover(A))
         self.assertIs(port, self.a)

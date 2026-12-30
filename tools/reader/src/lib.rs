@@ -51,6 +51,7 @@ pub mod credentials;
 pub mod error;
 pub mod expect;
 pub mod felix;
+pub mod figures;
 pub mod follow;
 pub mod formats;
 pub mod labels;
@@ -68,6 +69,7 @@ pub mod settings;
 pub mod storage;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod vm_history;
 pub mod vms;
 pub mod volumes;
 pub mod waits;

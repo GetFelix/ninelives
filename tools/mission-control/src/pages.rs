@@ -72,6 +72,9 @@ pub(crate) fn waits(route: &Route) -> Option<(&'static str, &'static str)> {
         Route::Resources { noun } | Route::Resource { noun, .. } if resource::live(noun) => {
             return None;
         }
+        Route::Create { noun } if noun == "vm" => {
+            return None;
+        }
         Route::Cluster {} => (
             "Cluster",
             "It replays what each machine held, and nothing reads a cluster's lease history yet.",
@@ -86,7 +89,7 @@ pub(crate) fn waits(route: &Route) -> Option<(&'static str, &'static str)> {
         ),
         Route::Create { .. } => (
             "Resources",
-            "Virtual machines, volumes and networks cannot be made from here yet.",
+            "Volumes and networks cannot be made from here yet.",
         ),
         Route::Resources { .. } | Route::Resource { .. } => (
             "Resources",

@@ -48,6 +48,7 @@ mod trail;
 mod trouble;
 mod ui;
 mod view;
+mod vm_ops;
 mod vms;
 mod volumes;
 #[cfg(all(feature = "desktop", unix))]
@@ -252,6 +253,8 @@ fn App() -> Element {
     use_context_provider(|| changer);
     let runner = run::use_runner(cluster);
     use_context_provider(|| runner);
+    let vm_actor = vm_ops::use_vm_actor(cluster);
+    use_context_provider(|| vm_actor);
     let font = format!(
         "@font-face{{font-family:'Inter';font-style:normal;font-weight:100 900;font-display:swap;src:url('{INTER}') format('woff2')}}"
     );

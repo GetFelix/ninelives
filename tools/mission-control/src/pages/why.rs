@@ -6,8 +6,9 @@ use super::PageHead;
 use crate::connect::First;
 use crate::data;
 use crate::feed::Feed;
+use crate::replay::{self, DiffKind, SpeculativeRules};
 use crate::trail::{self, Held, Hop, Trail};
-use crate::ui::Panel;
+use crate::ui::{Kpi, Panel, Scroll};
 use crate::{Moment, Route};
 
 /// The tree glyph for hop `i`: the start, a branch, or the last branch.
@@ -30,15 +31,209 @@ fn indent(depth: u8) -> String {
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WhyTab {
+    Provenance,
+    Replay,
+}
+
 #[component]
 pub(crate) fn Why(from: String) -> Element {
-    if use_context::<Feed>().whole {
-        rsx! {
-            Sample { from }
+    let mut tab = use_signal(|| WhyTab::Provenance);
+    let whole = use_context::<Feed>().whole;
+    rsx! {
+        nav { class: "tabbar", "aria-label": "Why and replay views",
+            a {
+                href: "#",
+                class: if tab() == WhyTab::Provenance { "on" } else { "" },
+                onclick: move |e| {
+                    e.prevent_default();
+                    tab.set(WhyTab::Provenance);
+                },
+                "Provenance Trail (fx why)"
+            }
+            a {
+                href: "#",
+                class: if tab() == WhyTab::Replay { "on" } else { "" },
+                onclick: move |e| {
+                    e.prevent_default();
+                    tab.set(WhyTab::Replay);
+                },
+                "Speculative Replay & Diff (fx what-if)"
+            }
         }
-    } else {
-        rsx! {
-            OnCluster { from }
+        match tab() {
+            WhyTab::Provenance if whole => rsx! { Sample { from } },
+            WhyTab::Provenance => rsx! { OnCluster { from } },
+            WhyTab::Replay => rsx! { ReplayInspector {} },
+        }
+    }
+}
+
+/// Interactive Speculative Replay & Side-by-Side Diff Inspector (`fx what-if`)
+/// across Wasm workloads and hybrid `nl-door` + `nl-runner` VMs.
+#[component]
+fn ReplayInspector() -> Element {
+    let all = use_hook(replay::scenarios);
+    let mut selected = use_signal(|| 0usize);
+    let initial = all
+        .first()
+        .map(|s| s.baseline_rules.clone())
+        .unwrap_or(SpeculativeRules {
+            threshold: 1000,
+            repeat_on_unknown: false,
+            candidate_label: "baseline".to_string(),
+        });
+    let mut threshold_text = use_signal(|| initial.threshold.to_string());
+    let mut repeat_on = use_signal(|| initial.repeat_on_unknown);
+
+    let Some(scenario) = all.get(selected()).cloned() else {
+        return rsx! {};
+    };
+    let rules = SpeculativeRules {
+        threshold: threshold_text
+            .read()
+            .trim()
+            .parse::<u64>()
+            .unwrap_or(scenario.baseline_rules.threshold),
+        repeat_on_unknown: repeat_on(),
+        candidate_label: format!(
+            "candidate (threshold={}, repeat={})",
+            threshold_text.read().trim(),
+            repeat_on()
+        ),
+    };
+    let cmp = scenario.compare(&rules);
+    let cli = scenario.cli_command(&rules);
+
+    rsx! {
+        PageHead {
+            title: "Speculative Replay & Diff",
+            lede: "Fork a recorded execution log under new rules or door retry policies, replay offline with zero side effects and zero VMs running, and inspect every diverged output side by side.",
+            actions: rsx! {
+                button {
+                    class: "btn",
+                    onclick: {
+                        let base = scenario.baseline_rules.clone();
+                        move |_| {
+                            threshold_text.set(base.threshold.to_string());
+                            repeat_on.set(base.repeat_on_unknown);
+                        }
+                    },
+                    "Reset to baseline"
+                }
+            },
+        }
+        Panel {
+            title: "Recorded execution trail".to_string(),
+            meta: cmp.provenance_digest.clone(),
+            div { class: "actions", style: "margin-bottom:var(--space-3);flex-wrap:wrap",
+                for (idx, sc) in all.iter().enumerate() {
+                    {
+                        let base = sc.baseline_rules.clone();
+                        let title = sc.title.clone();
+                        rsx! {
+                            button {
+                                key: "{sc.id}",
+                                class: if selected() == idx { "btn primary" } else { "btn" },
+                                onclick: move |_| {
+                                    selected.set(idx);
+                                    threshold_text.set(base.threshold.to_string());
+                                    repeat_on.set(base.repeat_on_unknown);
+                                },
+                                "{title}"
+                            }
+                        }
+                    }
+                }
+            }
+            div { class: "actions", style: "align-items:center;flex-wrap:wrap;gap:var(--space-3)",
+                label { style: "display:inline-flex;align-items:center;gap:8px",
+                    span { class: "strong", "{scenario.threshold_label} ({scenario.threshold_unit}):" }
+                    input {
+                        class: "input mono",
+                        style: "max-width:130px",
+                        value: "{threshold_text}",
+                        oninput: move |e| threshold_text.set(e.value()),
+                    }
+                }
+                if scenario.is_door {
+                    label { style: "display:inline-flex;align-items:center;gap:6px",
+                        input {
+                            r#type: "checkbox",
+                            checked: repeat_on(),
+                            onchange: move |e| repeat_on.set(e.checked()),
+                        }
+                        "Retry lost in-flight VM calls while deadline allows (R5 repeat)"
+                    }
+                }
+            }
+        }
+        div { class: "kpis", style: "margin-bottom:var(--space-3)",
+            Kpi {
+                label: "Records replayed",
+                value: cmp.rows.len().to_string(),
+                "deterministic offline replay"
+            }
+            Kpi {
+                label: "Diverged outputs",
+                value: cmp.changed_count.to_string(),
+                if cmp.changed_count > 0 { "behavior changed under new rules" } else { "identical to recorded log" }
+            }
+            Kpi {
+                label: "Unchanged outputs",
+                value: cmp.unchanged_count.to_string(),
+                "matched baseline verbatim"
+            }
+            Kpi {
+                label: "Effects replayed",
+                value: cmp.replayed_effects.to_string(),
+                "from log (0 VMs / 0 side effects)"
+            }
+        }
+        Panel {
+            title: format!("Side-by-side output diff · {}", cmp.workload),
+            meta: cmp.baseline_label.clone(),
+            Scroll { label: "Speculative replay diff",
+                table { class: "table dense",
+                    thead {
+                        tr {
+                            th { "Offset" }
+                            th { "Input" }
+                            th { "Recorded Effect" }
+                            th { "Baseline Output" }
+                            th { "Speculative Output" }
+                            th { "Diff" }
+                        }
+                    }
+                    tbody {
+                        for row in cmp.rows.iter() {
+                            tr { key: "{row.offset}",
+                                td { class: "mono xs", "@{row.offset}" }
+                                td { class: "xs", "{row.input_summary}" }
+                                td { class: "mono xs muted",
+                                    {row.recorded_effect.as_deref().unwrap_or("–")}
+                                }
+                                td { class: "mono xs", "{row.baseline_output}" }
+                                td {
+                                    class: if row.kind == DiffKind::Changed { "mono xs strong" } else { "mono xs" },
+                                    "{row.speculative_output}"
+                                }
+                                td {
+                                    match row.kind {
+                                        DiffKind::Unchanged => rsx! { span { class: "chip", "same" } },
+                                        DiffKind::Changed => rsx! { span { class: "chip ok", "changed" } },
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Panel {
+            title: "Run identically from CLI".to_string(),
+            pre { class: "code", "{cli}" }
         }
     }
 }

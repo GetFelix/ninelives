@@ -32,6 +32,7 @@ mod peek;
 mod peeking;
 mod plan;
 mod plugins;
+mod replay;
 mod rfb;
 mod rows;
 mod run;

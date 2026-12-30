@@ -62,6 +62,20 @@ pub fn serve_channel<S: Read + Write>(
     stream: &mut S,
     sink: &dyn Sink,
 ) -> Result<(), ChannelFault> {
+    serve_channel_with_router(vm, connection, stream, sink, None, &mut |_, _| {})
+}
+
+/// As [`serve_channel`], also routing guest `Answer`, `Bytes`, and `Not`
+/// frames through `router` and notifying `on_outcome` as each question settles
+/// (including settling all in-flight questions as `Unknown` on disconnect).
+pub fn serve_channel_with_router<S: Read + Write>(
+    vm: &str,
+    connection: u64,
+    stream: &mut S,
+    sink: &dyn Sink,
+    mut router: Option<&mut crate::router::GuestRouter>,
+    on_outcome: &mut dyn FnMut(String, crate::router::QuestionOutcome),
+) -> Result<(), ChannelFault> {
     if !vm_ok(vm) {
         return Err(ChannelFault::Broken("invalid vm id".to_owned()));
     }
@@ -78,13 +92,35 @@ pub fn serve_channel<S: Read + Write>(
 
     loop {
         match FromGuest::read_from(stream) {
-            Ok(None) => return Ok(()),
+            Ok(None) => {
+                let now_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+                if let Some(r) = router.as_deref_mut() {
+                    for (key, outcome) in r.on_disconnect(now_ms) {
+                        on_outcome(key, outcome);
+                    }
+                }
+                return Ok(());
+            }
             Ok(Some(frame)) => {
                 let now_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-                handle_frame(vm, now_ms, frame, &mut budget, sink)
-                    .map_err(|e| ChannelFault::Closed(e.to_string()))?;
+                handle_frame(
+                    vm,
+                    now_ms,
+                    frame,
+                    &mut budget,
+                    sink,
+                    router.as_deref_mut(),
+                    on_outcome,
+                )
+                .map_err(|e| ChannelFault::Closed(e.to_string()))?;
             }
             Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                let now_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+                if let Some(r) = router.as_deref_mut() {
+                    for (key, outcome) in r.on_disconnect(now_ms) {
+                        on_outcome(key, outcome);
+                    }
+                }
                 let msg = e.to_string();
                 let broken = json!({
                     "format": 1,
@@ -95,7 +131,15 @@ pub fn serve_channel<S: Read + Write>(
                 let _ = sink.publish_state(vm, broken.to_string().into_bytes());
                 return Err(ChannelFault::Broken(msg));
             }
-            Err(e) => return Err(ChannelFault::Closed(e.to_string())),
+            Err(e) => {
+                let now_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+                if let Some(r) = router.as_deref_mut() {
+                    for (key, outcome) in r.on_disconnect(now_ms) {
+                        on_outcome(key, outcome);
+                    }
+                }
+                return Err(ChannelFault::Closed(e.to_string()));
+            }
         }
     }
 }
@@ -106,6 +150,8 @@ fn handle_frame(
     frame: FromGuest,
     budget: &mut LogBudget,
     sink: &dyn Sink,
+    router: Option<&mut crate::router::GuestRouter>,
+    on_outcome: &mut dyn FnMut(String, crate::router::QuestionOutcome),
 ) -> io::Result<()> {
     match frame {
         FromGuest::Hello {
@@ -168,8 +214,12 @@ fn handle_frame(
                 sink.publish_log(vm, rec.to_string().into_bytes())
             }
         },
-        FromGuest::Answer { .. } | FromGuest::Bytes { .. } | FromGuest::Not { .. } => {
-            // Question responses are routed when the door executor is active.
+        frame @ (FromGuest::Answer { .. } | FromGuest::Bytes { .. } | FromGuest::Not { .. }) => {
+            if let Some(r) = router
+                && let Some((key, outcome)) = r.on_guest_frame(frame, now_ms)
+            {
+                on_outcome(key, outcome);
+            }
             Ok(())
         }
     }

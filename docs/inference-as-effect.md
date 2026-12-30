@@ -21,7 +21,7 @@ It builds on felixd's [Effects](https://github.com/GetFelix/felixd/blob/main/doc
 [Determinism](https://github.com/GetFelix/felixd/blob/main/docs/design.md#determinism)
 and [Replay](https://github.com/GetFelix/felixd/blob/main/docs/design.md#replay),
 and on the workload contract in
-[`wit/workload.wit`](https://github.com/GetFelix/felixd/blob/main/wit/workload.wit).
+[`wit/0.8/workload.wit`](https://github.com/GetFelix/felixd/blob/main/wit/0.8/workload.wit).
 
 ## Why inference needs care
 

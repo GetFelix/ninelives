@@ -346,6 +346,31 @@ class Fetching(unittest.TestCase):
                     with self.assertRaisesRegex(dc.Stop, "not the file"):
                         dc.Cluster.from_release("v0.1.0-preview.1", "k.tar.gz", pathlib.Path(folder))
 
+    def test_release_checkout_refreshes_a_cached_kit_from_an_older_commit(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(dc, "accelerator", return_value="tcg"):
+            cluster = dc.Cluster(pathlib.Path(folder))
+            kit = cluster.kit.root
+            for rel in dc.Kit.FILES.values():
+                p = kit / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(rel)
+            (kit / "COMMIT").write_text("old-commit\n")
+            fetched = []
+            with mock.patch.object(dc, "release_here", return_value="v0.1.0-preview.1"), \
+                 mock.patch.object(dc, "commit_here", return_value="new-commit"), \
+                 mock.patch.object(cluster, "fetch_kit", side_effect=lambda r=None: fetched.append(r)), \
+                 mock.patch.object(cluster.kit, "check"):
+                cluster.take_kit(None, None)
+                self.assertEqual(fetched, ["v0.1.0-preview.1"])
+            fetched.clear()
+            (kit / "COMMIT").write_text("new-commit\n")
+            with mock.patch.object(dc, "release_here", return_value="v0.1.0-preview.1"), \
+                 mock.patch.object(dc, "commit_here", return_value="new-commit"), \
+                 mock.patch.object(cluster, "fetch_kit", side_effect=lambda r=None: fetched.append(r)), \
+                 mock.patch.object(cluster.kit, "check"):
+                cluster.take_kit(None, None)
+                self.assertEqual(fetched, [])
+
 
 if __name__ == "__main__":
     unittest.main()

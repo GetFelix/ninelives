@@ -296,6 +296,12 @@ def release_here() -> str | None:
     return done.stdout.strip() or None
 
 
+def commit_here() -> str | None:
+    """The commit hash of this checkout, if git knows it."""
+    done = subprocess.run(["git", "-C", str(SCRIPTS), "rev-parse", "HEAD"], capture_output=True, text=True)
+    return done.stdout.strip() or None
+
+
 class Kit:
     """The images and tools the cluster is made of."""
 
@@ -317,6 +323,10 @@ class Kit:
 
     def path(self, name: str) -> pathlib.Path:
         return self.root / self.FILES[name]
+
+    def commit(self) -> str | None:
+        path = self.root / "COMMIT"
+        return path.read_text().strip() or None if path.is_file() else None
 
     def shop(self) -> pathlib.Path | None:
         return self.root / self.SHOP if (self.root / self.SHOP).is_file() else None
@@ -993,6 +1003,10 @@ class Cluster:
         qemu, _, _, _ = find_qemu()
         state = self.state()
         if state.get("formed"):
+            wanted = release or release_here()
+            if wanted and (release or (commit_here() and self.kit.commit() != commit_here())):
+                say(f"note: this cluster was formed with an older kit (not {wanted}); "
+                    f"run `tools/cluster.sh reset && tools/cluster.sh up --release {wanted}` to rebuild with it.")
             if state.get("compute", 0):
                 self.check_nested(qemu)
             self.network_up()
@@ -1032,8 +1046,12 @@ class Cluster:
             elif self.kit.root.exists():
                 shutil.rmtree(self.kit.root)
             self.kit.root.symlink_to(given)
-        elif release or self.kit.missing():
-            self.fetch_kit(release)
+        else:
+            here_release = None if release else release_here()
+            here_commit = commit_here() if here_release else None
+            stale = bool(here_release and here_commit and self.kit.commit() != here_commit)
+            if release or self.kit.missing() or stale:
+                self.fetch_kit(release or here_release)
         self.kit.check()
 
     def fetch_kit(self, release: str | None = None) -> None:

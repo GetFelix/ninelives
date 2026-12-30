@@ -6,8 +6,8 @@ operator forms a cluster, on a network that only your computer is on. Mission
 control connects to it, and starts programs that you can watch as they run.
 
 ```sh
-xcode-select --install; brew install qemu gh; gh auth login
-git clone https://github.com/GetFelix/ninelives && cd ninelives
+xcode-select --install; brew install qemu
+git clone -b v0.1.0-preview.1 https://github.com/GetFelix/ninelives && cd ninelives
 tools/cluster.sh up
 tools/cluster.sh app
 ```
@@ -18,9 +18,13 @@ tools/cluster.sh app
 > offline ([issuer.md](../components/issuer.md)). Its keys are good for this
 > cluster alone, and only this Mac reaches it.
 
-> **Not in a release yet.** The images and tools come from CI's last good run
-> on main, which GitHub gives only to someone who is signed in, and keeps for
-> 90 days ([#620](https://github.com/GetFelix/ninelives/issues/620)).
+The short version, for someone who has never seen NineLives, is the
+[quick start](https://ninelives.getfelix.dev/quick-start/).
+
+A checkout at a release's tag takes the images and tools of that release, and
+`up --release TAG` those of another. A checkout of main takes them from CI's last
+good run there. GitHub gives those only to someone who is signed in, so that
+needs `gh` and `gh auth login`.
 
 - [What you need](#what-you-need)
 - [A program, start to finish](#a-program-start-to-finish)
@@ -48,8 +52,7 @@ are the same once those two sections are done.
 | macOS | 26 or later needs no password. Before that, macOS asks for yours once at each `up`, for [one small program](#the-network) |
 | Disk | 10 GB free |
 | Command Line Tools | `xcode-select --install`: git, clang and Python 3 |
-| Homebrew packages | `brew install qemu gh` |
-| GitHub | An account, and `gh auth login` |
+| Homebrew packages | `brew install qemu`, and `gh` for a checkout of main |
 
 ## A program, start to finish
 
@@ -131,7 +134,7 @@ with names of their own. Reading one of those takes a felixd that reads record l
 
 ## What `up` does
 
-The first `up` fetches the kit, about 250 MB, and forms the cluster. Each
+The first `up` fetches the kit, about 180 MB, and forms the cluster. Each
 step is one an operator takes for a real cluster, with the same tools, and
 nothing is put on a machine's disk but what those tools write there:
 
@@ -316,8 +319,8 @@ gh auth login
 git clone https://github.com/GetFelix/ninelives && cd ninelives
 ```
 
-Mission control is a package of its own there. Until there is a release to take
-it from, CI has it:
+Mission control is a package of its own there. A release has it, as
+`mission-control-<version>-amd64.deb`. For a checkout of main, CI does:
 
 ```sh
 run=$(gh run list -w mission-control-packages.yml -b main -e push -s success -L 1 --json databaseId --jq '.[0].databaseId')

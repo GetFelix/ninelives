@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}{{ page.title }} | NineLives{% endblock title %}
+{% block ogtitle %}{{ page.title }}{% endblock ogtitle %}
+{% block head %}
+{%- if config.extra.quick_start_film %}
+<link rel="stylesheet" href="{{ get_url(path='css/film.css') }}?h={{ get_hash(path='css/film.css', sha_type=256, base64=false) | truncate(length=12, end='') }}">
+<script defer src="{{ get_url(path='js/film.js') }}?h={{ get_hash(path='js/film.js', sha_type=256, base64=false) | truncate(length=12, end='') }}"></script>
+{%- endif %}
+{% endblock head %}
+{% block main %}
+<div class="article">
+<header class="page-head">
+  <div class="wrap">
+    <p class="eyebrow rise">{{ page.extra.kicker }}</p>
+    <h1 class="rise" style="--d:1">{{ page.title }}</h1>
+    {% if page.description %}<p class="lede rise" style="--d:2">{{ page.description }}</p>{% endif %}
+  </div>
+</header>
+{% if config.extra.quick_start_film %}
+<div class="wrap"><div class="film">
+  <a class="film-link" href="{{ config.extra.quick_start_film }}" data-title="NineLives v0.1.0-preview.1 walkthrough">
+    <img src="/img/quick-start/walkthrough.webp" width="1920" height="1080" alt="NineLives v0.1.0-preview.1 walkthrough: terminal and Mission Control showing live order-check failover from core-2 to core-3 at epoch 2." decoding="async">
+    <span class="film-play"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 3.2v17.6L21 12Z"/></svg><span>Watch the walkthrough <small>{{ config.extra.quick_start_film_length | default(value="3:54") }} on YouTube</small></span></span>
+  </a>
+</div></div>
+{% endif %}
+<div class="page-body"><div class="wrap"><div class="prose">{{ page.content | safe }}</div></div></div>
+</div>
+{% endblock main %}

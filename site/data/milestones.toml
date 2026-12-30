@@ -6,8 +6,8 @@
 
 [project]
 stage = "Early build"
-summary = "Machines that boot our images join and form a cluster, and a VM made with fx runs on it and keeps its files over a restart. CI checks this in qemu. Nothing runs on real hardware yet, and there is no release."
-updated = "2026-12-26"
+summary = "Machines that boot our images join and form a cluster, and a VM made with fx runs on it and keeps its files over a restart. CI checks this in qemu. The first preview starts such a cluster in VMs on your own computer. Nothing runs on real hardware yet."
+updated = "2026-12-28"
 
 [[milestones]]
 id = "M0"

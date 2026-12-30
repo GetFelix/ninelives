@@ -1047,7 +1047,7 @@ class Cluster:
         shutil.rmtree(fresh, ignore_errors=True)
         fresh.mkdir()
         if release:
-            say(f"Fetching the machine images and tools of {release}, about 250 MB, once.")
+            say(f"Fetching the machine images and tools of {release}, about 180 MB, once.")
             self.from_release(release, f"{kit}.tar.gz", fresh)
         else:
             self.from_ci(kit, fresh)
@@ -1088,7 +1088,7 @@ class Cluster:
                    "success", "--limit", "100", "--json", "databaseId,event", "--jq", NEWEST_KIT)
         if not found:
             raise Stop(f"no kit is kept at {REPOSITORY} now: they go after 90 days")
-        say("Fetching the machine images and tools of main, about 250 MB, once.")
+        say("Fetching the machine images and tools of main, about 180 MB, once.")
         gh("run", "download", found, "--repo", REPOSITORY, "--name", kit, "--dir", str(folder))
 
     def status(self) -> None:

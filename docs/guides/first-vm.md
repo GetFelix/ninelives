@@ -21,9 +21,9 @@ lines are the same. The output shown is from the test's run of 26 December
 2026, with the names changed; the test checks what fx prints with `--json`,
 not this text, so yours may read a little differently.
 
-> **Not in a release yet.** NineLives has no release: no tag, no published
-> machine image ([#620](https://github.com/GetFelix/ninelives/issues/620)),
-> no fx binary. Everything here is built from source. The pinned Felix
+> **From source.** A preview of NineLives has machine images and fx, but not yet
+> everything these steps need, so all of it is built from source here. The
+> pinned Felix
 > (0.8.1) and felixd (0.2.0-preview.6) are released
 > ([`images/components.toml`](../../images/components.toml)). Each section
 > says what isn't built yet.

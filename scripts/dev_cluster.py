@@ -80,9 +80,10 @@ CONFIG_PARTITION, PEOPLE_PARTITION = "ninelives-config", "ninelives-people"
 # The disk whose serial says that the RTC is this computer's own clock
 # (init/src/ptp.rs): macOS's hypervisor has no clock for the machine to read.
 VOUCHER_SERIAL = "ninelives-host-clock"
-# Disable SVE/SME under aarch64 TCG so nested KVM guests running inner QEMU
-# (`-cpu host`) don't hit KVM_GET_ONE_REG EINVAL on Armv9 vector/matrix regs.
-CPU_TCG = {"aarch64": "max,pauth-impdef=on,sve=off,sme=off", "x86_64": "max"}
+# Use a clean Armv8.2-A + VHE EL2 CPU under aarch64 TCG (`neoverse-n1`) so
+# nested KVM guests running inner QEMU (`-cpu host`) don't hit
+# KVM_GET_ONE_REG EINVAL / SIGSEGV on QEMU 11.x `max` (Armv9) system regs.
+CPU_TCG = {"aarch64": "neoverse-n1", "x86_64": "max"}
 # The join's exit for a refusal that no retry changes.
 PERMANENT = 78
 ISSUER_ROOT = 5

@@ -224,6 +224,7 @@ fn row(found: &Found, nodes: Option<&BTreeMap<String, Node>>, now: Millis) -> Wo
                 State::Claiming => (Stand::Waits, "starting".to_string()),
                 State::Waiting => (Stand::Waits, "waiting for a machine".to_string()),
                 State::Stopped => (Stand::Stopped, "stopped".to_string()),
+                State::Removed => (Stand::Stopped, "removed".to_string()),
                 state @ State::Degraded(_) => (Stand::Waits, clean(&state.to_string())),
                 state @ (State::Failed(_) | State::NeedsOperator(_)) => {
                     (Stand::NeedsYou, clean(&state.to_string()))
@@ -241,15 +242,17 @@ fn row(found: &Found, nodes: Option<&BTreeMap<String, Node>>, now: Millis) -> Wo
         // Nothing of it was ever written, so the rest is known too.
         Err(Unread::Short(held)) => {
             let short = held.short;
-            let (stand, state) = if held.spec.state == WorkloadState::Stopped {
-                (Stand::Stopped, "stopped, never started".to_string())
-            } else {
-                let machines = if short.up == 1 { "machine" } else { "machines" };
-                let state = format!(
-                    "can't start: {} copies, {} storage {machines}",
-                    short.copies, short.up
-                );
-                (Stand::NeedsYou, state)
+            let (stand, state) = match held.spec.state {
+                WorkloadState::Stopped => (Stand::Stopped, "stopped, never started".to_string()),
+                WorkloadState::Removed => (Stand::Stopped, "removed".to_string()),
+                WorkloadState::Running | WorkloadState::Failed => {
+                    let machines = if short.up == 1 { "machine" } else { "machines" };
+                    let state = format!(
+                        "can't start: {} copies, {} storage {machines}",
+                        short.copies, short.up
+                    );
+                    (Stand::NeedsYou, state)
+                }
             };
             (stand, state, None, None, None)
         }

@@ -392,7 +392,7 @@ impl<'a> Changes<'a> {
         start: &Start,
     ) -> Result<Changes<'a>> {
         let taken = start.snapshot().map(|h| h.input_offset);
-        let changed = spec.upgrades_after(taken).iter().rev();
+        let changed = spec.upgrades_after(taken).into_iter().rev();
         let pending = changed
             .filter(|u| u.settings.is_some() || u.names.is_some())
             .map(|u| Ok((u.at, candidate.given_at(spec, u.at)?)))

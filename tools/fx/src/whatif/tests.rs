@@ -115,6 +115,8 @@ fn recorded_log(
             payload,
             publisher: Some("in-writer"),
             response: None,
+            asker: None,
+            step_offset: at as u64,
         };
         offset = record_step(&mut log, &mut workload, at as u64, input, offset);
     }
@@ -596,6 +598,8 @@ fn effects_are_record_only() {
                 payload: inputs[n as usize],
                 publisher: Some("in-writer"),
                 response: None,
+                asker: None,
+                step_offset: step,
             },
             Given::Answer => Input {
                 stream: &responses,
@@ -606,6 +610,8 @@ fn effects_are_record_only() {
                 payload: &[],
                 publisher: None,
                 response: Some(&answer),
+                asker: None,
+                step_offset: step,
             },
         };
         offset = record_step(&mut log, &mut workload, step, input, offset);
@@ -726,6 +732,8 @@ fn alarm_log() -> (MemLog, Workload) {
         payload,
         publisher: Some("in-writer"),
         response,
+        asker: None,
+        step_offset: at,
     };
     let mut written = 0;
     for (at, payload) in (0..).zip(&inputs) {
@@ -811,6 +819,8 @@ fn a_restored_snapshot_carries_its_outstanding_requests() {
         payload: &inputs[n],
         publisher: Some("in-writer"),
         response: None,
+        asker: None,
+        step_offset: n as u64,
     };
     let next = record_step(&mut log, &mut owner, 0, input(0), 0);
     // A snapshot of input 0 taken with one request outstanding.

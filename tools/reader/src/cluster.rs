@@ -350,7 +350,7 @@ async fn standing<L: Log + Caches>(
         spec_version,
     });
     let expected = match state {
-        State::Stopped => Vec::new(),
+        State::Stopped | State::Removed => Vec::new(),
         _ => expected(log, memory, &spec).await,
     };
     Ok(Standing {

@@ -139,6 +139,13 @@ class Check(unittest.TestCase):
         head = {"images/tools.toml": TOOLS.replace('"aa"', '"ab"')}
         self.assertNotEqual(run(["images/tools.toml", "kernel/resolved/qemu-x86_64.config"], base, head), [])
 
+    def test_a_component_bump_may_bring_dev_kit(self):
+        comp = '[[component]]\nname = "felixd"\nversion = "0.2.0-preview.6"\n'
+        base = {"images/components.toml": comp}
+        head = {"images/components.toml": comp.replace("preview.6", "preview.7")}
+        self.assertEqual(run(["images/components.toml", "scripts/dev_kit.sh"], base, head), [])
+        self.assertNotEqual(run(["images/components.toml", "scripts/dev_kit.sh", "scripts/dev_cluster.py"], base, head), [])
+
     def test_a_key_change_in_an_existing_directory_is_a_move(self):
         files = ["images/keys/debian/trixie-stable.asc", "scripts/image_lock.py"]
         errors = run(files, {}, {})

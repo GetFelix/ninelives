@@ -72,6 +72,10 @@ pub(crate) fn spec(module: &[u8], inputs: &[&str]) -> WorkloadSpec {
         failure: None,
         record: None,
         view: None,
+        change: None,
+        reads_output: BTreeMap::new(),
+        answers: None,
+        start_from: None,
     }
 }
 
@@ -178,6 +182,8 @@ pub(crate) fn input_of<'a>(
         payload,
         publisher: Some(publisher),
         response: None,
+        asker: None,
+        step_offset: offset,
     }
 }
 
@@ -1014,8 +1020,8 @@ fn a_response_is_given_to_the_step_as_an_answer_and_claims_are_not() {
     assert!(read(0).unwrap().is_none());
     assert!(read(1).unwrap().is_none());
     let answered = read(2).unwrap().unwrap();
-    assert!(answered.as_input().response.is_some());
-    assert!(answered.as_input().payload.is_empty());
+    assert!(answered.as_input(2).response.is_some());
+    assert!(answered.as_input(2).payload.is_empty());
 }
 
 #[test]
@@ -1315,9 +1321,9 @@ fn may_ship(pinned: &str) -> bool {
 #[test]
 fn i9_the_images_are_at_most_one_felixd_behind_fx() {
     assert!(may_ship(LINKED));
-    assert!(may_ship("0.2.0-preview.5"));
-    assert!(!may_ship("0.2.0-preview.4"));
-    assert!(!may_ship("0.2.0-preview.7"));
+    assert!(may_ship("0.2.0-preview.6"));
+    assert!(!may_ship("0.2.0-preview.5"));
+    assert!(!may_ship("0.2.0-preview.8"));
 }
 
 #[test]

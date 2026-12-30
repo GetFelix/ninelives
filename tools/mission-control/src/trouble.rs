@@ -48,7 +48,7 @@ pub(crate) fn of(found: &Found, nodes: Option<&BTreeMap<String, Node>>) -> Optio
 
 fn standing(id: &str, at: &Standing, nodes: Option<&BTreeMap<String, Node>>) -> Option<Trouble> {
     match &at.state {
-        State::Running | State::Claiming | State::Stopped => None,
+        State::Running | State::Claiming | State::Stopped | State::Removed => None,
         State::Waiting => waiting(&waits_for(id, &at.spec, nodes?)),
         State::Failed(failure) => Some(failed(failure)),
         State::NeedsOperator(parked) => Some(needs_you(parked)),

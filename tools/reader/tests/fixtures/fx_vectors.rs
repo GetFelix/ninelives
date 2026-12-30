@@ -1,5 +1,5 @@
 //! Prints the records the reader is tested against, as written by this
-//! felixd-core. Run from a checkout of felixd at v0.2.0-preview.6:
+//! felixd-core. Run from a checkout of felixd at v0.2.0-preview.7:
 //! `cargo run --locked -p felixd-core --example fx_vectors`.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -50,6 +50,10 @@ fn spec(inputs: &[&str], output: &str, upgrades: Vec<Upgrade>) -> WorkloadSpec {
         owner: None,
         failure: None,
         record: Some(7),
+        change: None,
+        reads_output: BTreeMap::new(),
+        answers: None,
+        start_from: None,
     }
 }
 
@@ -284,8 +288,9 @@ fn main() {
         format: 1,
         request: 31,
         id: "vm/web-1".to_owned(),
+        namespace: None,
         requester: Some("user:sam".to_owned()),
-        reads: Some(felixd_core::node::READS),
+        reads: Some(16),
         owned_inputs: Vec::new(),
         outcome,
     };
@@ -311,7 +316,7 @@ fn main() {
     v.push(("spec-record-several-inputs", several.encode()));
     v.push(("spec-record-effects", effects.encode()));
     v.push(("workloads-value", spec(&["sensors.temp"], "wl.stats.out", vec![]).encode()));
-    println!("# Records written by felixd-core v0.2.0-preview.6, for the reader's tests.");
+    println!("# Records written by felixd-core v0.2.0-preview.7, for the reader's tests.");
     println!("# Regenerate with tools/reader/tests/fixtures/fx_vectors.rs (see the README there).");
     for (name, bytes) in v {
         println!("{name} {}", hex(&bytes));

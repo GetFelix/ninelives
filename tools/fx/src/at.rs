@@ -994,7 +994,7 @@ impl StepInput {
         }
     }
 
-    pub(crate) fn as_input(&self) -> Input<'_> {
+    pub(crate) fn as_input(&self, step_offset: u64) -> Input<'_> {
         Input {
             stream: &self.stream,
             // Specs do not record incarnations yet, so felixd gives 0.
@@ -1005,6 +1005,8 @@ impl StepInput {
             payload: &self.payload,
             publisher: self.publisher.as_deref(),
             response: self.response.as_ref(),
+            asker: None,
+            step_offset,
         }
     }
 }

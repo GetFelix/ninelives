@@ -80,6 +80,8 @@ fn step(workload: &mut Workload, n: u64, payload: &[u8]) -> Taken {
         payload,
         publisher: Some("p:shop"),
         response: None,
+        asker: None,
+        step_offset: n,
     };
     match workload.step(input).unwrap() {
         Stepped::Outputs(outputs) => Ok(outputs

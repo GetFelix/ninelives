@@ -263,6 +263,7 @@ mod tests {
             format: 1,
             request,
             id: String::new(),
+            namespace: None,
             requester: None,
             reads: None,
             owned_inputs: Vec::new(),

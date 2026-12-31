@@ -32,6 +32,7 @@ use ring::rand::SecureRandom;
 use zeroize::Zeroizing;
 
 use crate::entry::{Entry, OperatorChange};
+use crate::join::CoreWorkloads;
 use crate::people;
 use crate::provision::{
     ANSWER_MAGIC, Answer, Block, MAX_REQUEST, Made, ProvisionError, REQUEST_MAGIC, Request, frame,
@@ -102,6 +103,9 @@ pub struct Config {
     pub assertion_keys: Vec<[u8; 16]>,
     /// A development issuer's leaf lifetime, as its request asked.
     pub leaf_lifetime: Option<u32>,
+    /// Whether core machines run user workloads (0018, #72): `deny` by
+    /// default (including on an issuer provisioned before this setting).
+    pub core_workloads: CoreWorkloads,
 }
 
 mod config_tag {
@@ -112,6 +116,7 @@ mod config_tag {
     pub(super) const ADDRESS: u16 = 5;
     pub(super) const ASSERTION_KEY: u16 = 6;
     pub(super) const LEAF_LIFETIME: u16 = 7;
+    pub(super) const CORE_WORKLOADS: u16 = 8;
 }
 
 impl Config {
@@ -138,6 +143,9 @@ impl Config {
         if let Some(seconds) = self.leaf_lifetime {
             records::push(&mut out, t::LEAF_LIFETIME, &seconds.to_be_bytes())?;
         }
+        if self.core_workloads == CoreWorkloads::Allow {
+            records::push(&mut out, t::CORE_WORKLOADS, &[self.core_workloads.wire()])?;
+        }
         Ok(out)
     }
 
@@ -151,7 +159,7 @@ impl Config {
         let bad = || InstallError::Config;
         let recs = records::split(
             bytes,
-            t::LEAF_LIFETIME,
+            t::CORE_WORKLOADS,
             &[t::ENV, t::ADDRESS, t::ASSERTION_KEY],
         )
         .map_err(|_| bad())?;
@@ -200,6 +208,13 @@ impl Config {
                 Some(s)
             }
         };
+        let core_workloads = match recs.iter().filter(|r| r.tag == t::CORE_WORKLOADS).count() {
+            0 => CoreWorkloads::Deny,
+            _ => {
+                let [byte]: [u8; 1] = one(t::CORE_WORKLOADS)?.try_into().map_err(|_| bad())?;
+                CoreWorkloads::from_wire(byte).ok_or_else(bad)?
+            }
+        };
         Ok(Config {
             broker_port: u16::from_be_bytes(port),
             development,
@@ -207,6 +222,7 @@ impl Config {
             addresses,
             assertion_keys,
             leaf_lifetime,
+            core_workloads,
         })
     }
 }
@@ -394,6 +410,7 @@ pub fn step<D: Disk>(
         addresses: request.addresses.clone(),
         assertion_keys: vec![kid],
         leaf_lifetime: request.leaf_lifetime,
+        core_workloads: request.core_workloads,
     };
     data.write(CONFIG, &config.encode()?, FILE_MODE)?;
     data.sync()?;

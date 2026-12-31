@@ -371,8 +371,28 @@ fn the_config_reads_back_and_refuses_what_it_did_not_write() {
         addresses: vec!["10.0.0.2:7443".parse().unwrap()],
         assertion_keys: vec![[3; 16], [4; 16]],
         leaf_lifetime: None,
+        core_workloads: CoreWorkloads::Deny,
     };
-    assert_eq!(Config::decode(&config.encode().unwrap()).unwrap(), config);
+    let encoded_deny = config.encode().unwrap();
+    assert_eq!(Config::decode(&encoded_deny).unwrap(), config);
+    // An explicit 0 byte for core_workloads decodes as Deny; Allow round-trips;
+    // any other value is refused.
+    let mut explicit_deny = encoded_deny.clone();
+    records::push(&mut explicit_deny, config_tag::CORE_WORKLOADS, &[0]).unwrap();
+    assert_eq!(Config::decode(&explicit_deny).unwrap(), config);
+    let allow = Config {
+        core_workloads: CoreWorkloads::Allow,
+        ..config.clone()
+    };
+    assert_eq!(Config::decode(&allow.encode().unwrap()).unwrap(), allow);
+    for bad_bytes in [&[2u8][..], &[], &[1, 0]] {
+        let mut bad = encoded_deny.clone();
+        records::push(&mut bad, config_tag::CORE_WORKLOADS, bad_bytes).unwrap();
+        assert!(
+            matches!(Config::decode(&bad), Err(InstallError::Config)),
+            "{bad_bytes:?}"
+        );
+    }
     // A development issuer's shorter leaves read back; out of range, or on a
     // production issuer, the file is refused.
     let short = Config {
@@ -481,7 +501,24 @@ fn the_boot_test_s_request_is_one_this_issuer_waits_on() {
     partition.resize(PARTITION, 0);
     let request = Request::read(&partition).unwrap();
     assert_eq!(request.issuer, "issuer.boot.test");
+    assert_eq!(request.core_workloads, CoreWorkloads::Deny);
     let issuer = Issuer::with(partition);
     let block = issuer.block();
     assert_eq!(block.code, request.code);
+}
+
+#[test]
+fn provisioning_persists_core_workloads_into_config() {
+    for choice in [CoreWorkloads::Deny, CoreWorkloads::Allow] {
+        let mut c = Ceremony::new();
+        c.request.core_workloads = choice;
+        let issuer = Issuer::with(c.request.write().unwrap());
+        let block = issuer.block();
+        issuer.device.put(c.answer(&block).write().unwrap());
+        assert!(matches!(issuer.step().unwrap(), Step::Provisioned));
+        let (registry, _) = Registry::open(issuer.disk.clone(), NOW * 1000).unwrap();
+        let keys = crate::rotation::DataKeys(issuer.data.clone());
+        let loaded = load(&issuer.data, &keys, registry.state()).unwrap();
+        assert_eq!(loaded.config.core_workloads, choice);
+    }
 }

@@ -32,6 +32,7 @@ use zeroize::Zeroizing;
 
 use crate::cert::{CaError, CaKey};
 use crate::entry::{Hash, Roots, Start, valid_dns_name};
+use crate::join::CoreWorkloads;
 use crate::operators::{self, List, ListError};
 
 /// The request's magic.
@@ -91,6 +92,9 @@ pub struct Request {
     /// of renewal: [`crate::cert::MIN_TEST_LIFETIME`] to
     /// [`crate::cert::LIFETIME`]. A production request has none.
     pub leaf_lifetime: Option<u32>,
+    /// Whether core machines run user workloads (0018, #72): `deny` by
+    /// default, or `allow` when explicitly chosen at cluster creation.
+    pub core_workloads: CoreWorkloads,
 }
 
 /// Why a request or an answer was refused.
@@ -154,8 +158,10 @@ mod tag {
     pub(super) const STORAGE_ROOT: u16 = 13;
     pub(super) const PEOPLE_ROOT: u16 = 14;
     pub(super) const CREDENTIALS_ROOT: u16 = 15;
-    /// Optional and last: a development issuer's leaf lifetime.
+    /// Optional: a development issuer's leaf lifetime.
     pub(super) const LEAF_LIFETIME: u16 = 16;
+    /// Optional and last: whether core machines run user workloads (0018).
+    pub(super) const CORE_WORKLOADS: u16 = 17;
 }
 
 /// Answer tags.
@@ -299,6 +305,16 @@ fn leaf_lifetime(f: &Fields<'_>, development: bool) -> Result<Option<u32>, Provi
     Ok(Some(seconds))
 }
 
+/// The request's core workloads policy: absent or `0` is `deny`, `1` is
+/// `allow`, anything else is refused (0018).
+fn core_workloads(f: &Fields<'_>) -> Result<CoreWorkloads, ProvisionError> {
+    if f.many(tag::CORE_WORKLOADS).next().is_none() {
+        return Ok(CoreWorkloads::Deny);
+    }
+    let [byte] = exact::<1>(tag::CORE_WORKLOADS, f.one(tag::CORE_WORKLOADS)?)?;
+    CoreWorkloads::from_wire(byte).ok_or(ProvisionError::Field(tag::CORE_WORKLOADS))
+}
+
 impl Request {
     /// Reads a request from the config partition.
     ///
@@ -307,7 +323,7 @@ impl Request {
     /// See [`ProvisionError`].
     pub fn read(partition: &[u8]) -> Result<Request, ProvisionError> {
         let body = unframe(REQUEST_MAGIC, partition, MAX_REQUEST)?;
-        let f = Fields::read(body, tag::LEAF_LIFETIME, &[tag::ENV, tag::ADDRESS])?;
+        let f = Fields::read(body, tag::CORE_WORKLOADS, &[tag::ENV, tag::ADDRESS])?;
         let [development] = exact::<1>(tag::DEVELOPMENT, f.one(tag::DEVELOPMENT)?)?;
         let development = match development {
             0 => false,
@@ -360,6 +376,7 @@ impl Request {
             addresses,
             people_root: exact(tag::PEOPLE_ROOT, f.one(tag::PEOPLE_ROOT)?)?,
             leaf_lifetime: leaf_lifetime(&f, development)?,
+            core_workloads: core_workloads(&f)?,
         };
         // The join's policy holds the env values to its rules.
         crate::join::Policy::new(!development, broker_port, request.env.clone())
@@ -395,6 +412,13 @@ impl Request {
         records::push(&mut body, tag::CREDENTIALS_ROOT, &self.roots.credentials)?;
         if let Some(seconds) = self.leaf_lifetime {
             records::push(&mut body, tag::LEAF_LIFETIME, &seconds.to_be_bytes())?;
+        }
+        if self.core_workloads == CoreWorkloads::Allow {
+            records::push(
+                &mut body,
+                tag::CORE_WORKLOADS,
+                &[self.core_workloads.wire()],
+            )?;
         }
         let partition = frame(REQUEST_MAGIC, &body, MAX_REQUEST)?;
         if Request::read(&partition)? != *self {

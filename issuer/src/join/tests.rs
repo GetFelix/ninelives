@@ -23,6 +23,7 @@ const MINUTE: u64 = 60_000;
 const EXPORTER: [u8; 32] = [5; 32];
 const PORT: u16 = 7000;
 const JOIN_ENV: &[&str] = &[
+    "FELIXD_CLAIMS",
     "FELIXD_NODE_ID",
     "FELIX_AUTH_TENANT",
     "FELIX_BROKERS",
@@ -745,6 +746,7 @@ fn the_policy_keeps_the_names_the_issuer_sets_itself() {
         Err(PolicyError::Order)
     );
     for bad in [
+        "FELIXD_CLAIMS",
         "FELIXD_NODE_ID",
         "FELIX_BROKERS",
         "FELIX_NODE_ID",
@@ -789,11 +791,72 @@ fn the_policy_keeps_the_names_the_issuer_sets_itself() {
             "{bad:?}"
         );
     }
-    // Room is left for the eight values the issuer adds.
-    let many: Vec<(String, String)> = (0..24).map(|n| (format!("A{n:02}"), "x".into())).collect();
+    // Room is left for the nine values the issuer adds.
+    let many: Vec<(String, String)> = (0..23).map(|n| (format!("A{n:02}"), "x".into())).collect();
     assert!(Policy::new(true, PORT, many.clone()).is_ok());
-    let more: Vec<(String, String)> = (0..25).map(|n| (format!("A{n:02}"), "x".into())).collect();
+    let more: Vec<(String, String)> = (0..24).map(|n| (format!("A{n:02}"), "x".into())).collect();
     assert_eq!(Policy::new(true, PORT, more), Err(PolicyError::Order));
+}
+
+/// 0018 (#72): core machines get `FELIXD_CLAIMS=system` by default (`deny`)
+/// and `FELIXD_CLAIMS=all` when `core_workloads = allow`, while storage and
+/// worker machines never receive `FELIXD_CLAIMS`.
+#[test]
+fn core_workloads_sets_felixd_claims_for_core_machines_only() {
+    assert_eq!(CoreWorkloads::default(), CoreWorkloads::Deny);
+    assert_eq!(CoreWorkloads::from_name("deny"), Some(CoreWorkloads::Deny));
+    assert_eq!(
+        CoreWorkloads::from_name("allow"),
+        Some(CoreWorkloads::Allow)
+    );
+    for bad in ["", "DENY", "ALLOW", "true", "system", "all"] {
+        assert_eq!(CoreWorkloads::from_name(bad), None, "{bad:?}");
+    }
+
+    // Default (`deny`): core gets FELIXD_CLAIMS=system; storage & worker get none.
+    let mut lab = Lab::new(false);
+    assert_eq!(lab.policy.core_workloads(), CoreWorkloads::Deny);
+    with_storage(&mut lab);
+    lab.token(2, Role::Core, "core-1");
+    let kc = keys(Role::Core);
+    let ic = issued(lab.redeem(2, &kc));
+    lab.check(&ic, &kc);
+    assert_eq!(env(&ic, "FELIXD_CLAIMS"), Some("system"));
+
+    lab.token(3, Role::Storage, "storage-2");
+    let ks = keys(Role::Storage);
+    let is = issued(lab.redeem(3, &ks));
+    lab.check(&is, &ks);
+    assert_eq!(env(&is, "FELIXD_CLAIMS"), None);
+
+    lab.token(4, Role::Worker, "worker-1");
+    let kw = keys(Role::Worker);
+    let iw = issued(lab.redeem(4, &kw));
+    lab.check(&iw, &kw);
+    assert_eq!(env(&iw, "FELIXD_CLAIMS"), None);
+
+    // Explicit `allow`: core gets FELIXD_CLAIMS=all; storage & worker stay unaffected.
+    let mut lab = Lab::new(false);
+    lab.policy = lab.policy.with_core_workloads(CoreWorkloads::Allow);
+    assert_eq!(lab.policy.core_workloads(), CoreWorkloads::Allow);
+    with_storage(&mut lab);
+    lab.token(2, Role::Core, "core-1");
+    let kc = keys(Role::Core);
+    let ic = issued(lab.redeem(2, &kc));
+    lab.check(&ic, &kc);
+    assert_eq!(env(&ic, "FELIXD_CLAIMS"), Some("all"));
+
+    lab.token(3, Role::Storage, "storage-2");
+    let ks = keys(Role::Storage);
+    let is = issued(lab.redeem(3, &ks));
+    lab.check(&is, &ks);
+    assert_eq!(env(&is, "FELIXD_CLAIMS"), None);
+
+    lab.token(4, Role::Worker, "worker-1");
+    let kw = keys(Role::Worker);
+    let iw = issued(lab.redeem(4, &kw));
+    lab.check(&iw, &kw);
+    assert_eq!(env(&iw, "FELIXD_CLAIMS"), None);
 }
 
 /// The bootstrap listener's choice goes to every machine as the config

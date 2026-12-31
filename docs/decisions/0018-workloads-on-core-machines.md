@@ -1,19 +1,21 @@
 # 0018: Whether core machines run user workloads is cluster policy, and production defaults to no
 
-**Status:** Accepted. It answers the threat model's open question about
+**Status:** Accepted and built. Answers the threat model's open question about
 workloads on core machines
-([#72](https://github.com/GetFelix/ninelives/issues/72)). Not built: it needs
-felixd's system-only agent
-([felixd#395](https://github.com/GetFelix/felixd/issues/395)) and the setting
-in the issuer and the join, both by M2.
+([#72](https://github.com/GetFelix/ninelives/issues/72)): felixd's
+`FELIXD_CLAIMS=system`
+([felixd#395](https://github.com/GetFelix/felixd/issues/395)), the
+`core_workloads` cluster setting (`deny` default / `allow`) in `nl-issuer`,
+validation in `nl-join`, and `FELIXD_CLAIMS` in `felixd-core`'s `join_env` in
+the production image are all enforced.
 
 ## Context
 
 A core machine runs the control plane, an internal broker and felixd. It
 holds every tenant's signing-key seeds and the Raft peer token (T24, T25), so
 a workload that escapes there reaches the whole cluster. felixd claims any
-workload it has room for, on every machine it runs on, so today a core
-machine runs workloads like any other.
+workload it has room for, on every machine it runs on, so without a policy a
+core machine runs workloads like any other.
 
 Keeping workloads off core machines costs machines. A small cluster, a lab or
 an edge site whose workloads all belong to its operator may reasonably choose
@@ -30,24 +32,25 @@ itself, except the single-machine `core-dev` role.**
 
 - **System programs are not user workloads.** Core machines may run admission
   and the scheduler under either value. Admission belongs there (T33).
-  Keeping system programs on core or control machines only is
-  [#273](https://github.com/GetFelix/ninelives/issues/273), which is not
-  built.
+  Keeping system programs on core machines only in the `system` namespace is
+  [0019](0019-system-programs-namespace.md)
+  ([#273](https://github.com/GetFelix/ninelives/issues/273)).
 - **The core machine enforces it.** With `deny`, felixd on a core machine
-  runs in the mode that claims system programs only. The agent refuses to
-  claim anything else, whatever the scheduler assigned and also when no
-  scheduler runs. Placement avoids core machines too, but it is not the
-  check.
+  runs in the mode that claims system programs only (`FELIXD_CLAIMS=system`).
+  The agent refuses to claim anything else, whatever the scheduler assigned
+  and also when no scheduler runs. Placement avoids core machines too, but it
+  is not the check.
 - **It is set for the cluster, in the issuer's config.** The issuer turns it
-  into a value for felixd in its answer to each join
-  ([join.md](../components/join.md)): system programs only for a core machine
-  under `deny`, everything for any other machine. The machine keeps the value
-  in `$DATA/join/env`, and felixd's service lists it in `join_env`. The issuer
-  sends it to every role, because one service entry covers them all.
+  into `FELIXD_CLAIMS` in its answer to each core join
+  ([join.md](../components/join.md)): `system` under `deny`, `all` under
+  `allow` (storage and worker machines do not receive it). The machine keeps
+  the value in `$DATA/join/env`, and core's `felixd-core` role variant lists
+  `FELIXD_CLAIMS` in its `join_env`.
 - **A missing or unknown value never means `allow`.** An issuer whose config
-  leaves the policy out uses `deny`. A machine whose join left felixd's value
-  out does not start felixd, as with any other missing `join_env` value, and
-  felixd refuses a value it does not know.
+  leaves the policy out uses `deny`. `nl-join` refuses a core join answer
+  without a valid `FELIXD_CLAIMS` value when `--join-env` lists it, the init
+  refuses to start `felixd-core` if `$DATA/join/env` lacks it, and felixd
+  refuses a value it does not know.
 - **It is chosen when the cluster is created.** The ceremony that provisions
   the issuer sets it, and nothing on a running issuer can change its config
   today ([issuer.md](../components/issuer.md)). Changing it later takes two

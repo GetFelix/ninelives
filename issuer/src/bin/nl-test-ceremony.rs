@@ -39,13 +39,14 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ninelives_issuer::ceremony::{self, Key, Keys};
+use ninelives_issuer::join::CoreWorkloads;
 use ninelives_issuer::people::provision::Request as PeopleRequest;
 use ninelives_issuer::provision::Request;
 use ninelives_join::state::Role;
 use ring::rand::SystemRandom;
 use zeroize::Zeroizing;
 
-const USAGE: &str = "usage: nl-test-ceremony request --state DIR --issuer-name NAME --address IP:PORT... [--development [--leaf-lifetime-s N]] [--broker-port PORT] [--env NAME=VALUE]...
+const USAGE: &str = "usage: nl-test-ceremony request --state DIR --issuer-name NAME --address IP:PORT... [--development [--leaf-lifetime-s N]] [--core-workloads deny|allow] [--broker-port PORT] [--env NAME=VALUE]...
        nl-test-ceremony answer --state DIR --block FILE
        nl-test-ceremony make-token --state DIR --role core|storage|worker --node ID [--address IP] --out FILE
        nl-test-ceremony form --state DIR --node ID...
@@ -153,7 +154,15 @@ fn run(args: Vec<String>) -> Result<String, String> {
                 "--broker-port",
                 "--env",
                 "--leaf-lifetime-s",
+                "--core-workloads",
             ])?;
+            let core_workloads = match flags.all("--core-workloads").as_slice() {
+                [] => CoreWorkloads::Deny,
+                [one] => CoreWorkloads::from_name(one).ok_or(format!(
+                    "bad --core-workloads {one}: expected deny or allow"
+                ))?,
+                _ => return Err("--core-workloads is given twice".to_owned()),
+            };
             let leaf_lifetime = match flags.all("--leaf-lifetime-s").as_slice() {
                 [] => None,
                 [one] => Some(
@@ -186,15 +195,16 @@ fn run(args: Vec<String>) -> Result<String, String> {
                         .map_err(|_| format!("bad --address {a}"))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            request(
-                Path::new(flags.one("--state")?),
-                flags.one("--issuer-name")?,
+            request(RequestOptions {
+                state: Path::new(flags.one("--state")?),
+                issuer: flags.one("--issuer-name")?,
                 addresses,
-                flags.has("--development"),
+                development: flags.has("--development"),
                 broker_port,
                 env,
                 leaf_lifetime,
-            )
+                core_workloads,
+            })
         }
         "answer" => {
             let flags = Flags::parse(rest, &[])?;
@@ -370,15 +380,28 @@ fn load_request(state: &Path) -> Result<Request, String> {
         .map_err(|e| format!("{}: {e}", state.join(REQUEST).display()))
 }
 
-fn request(
-    state: &Path,
-    issuer: &str,
+struct RequestOptions<'a> {
+    state: &'a Path,
+    issuer: &'a str,
     addresses: Vec<SocketAddr>,
     development: bool,
     broker_port: u16,
     env: Vec<(String, String)>,
     leaf_lifetime: Option<u32>,
-) -> Result<String, String> {
+    core_workloads: CoreWorkloads,
+}
+
+fn request(opts: RequestOptions<'_>) -> Result<String, String> {
+    let RequestOptions {
+        state,
+        issuer,
+        addresses,
+        development,
+        broker_port,
+        env,
+        leaf_lifetime,
+        core_workloads,
+    } = opts;
     let rng = SystemRandom::new();
     let keys = Keys::generate(&rng).map_err(|e| e.to_string())?;
     let mut request = ceremony::request_with(
@@ -393,6 +416,7 @@ fn request(
     .map_err(|e| e.to_string())?;
     // Only a development issuer takes it: write() checks, as the issuer will.
     request.leaf_lifetime = leaf_lifetime;
+    request.core_workloads = core_workloads;
     let partition = request.write().map_err(|e| e.to_string())?;
     let certificate = keys
         .operator_certificate(now()?, &rng)

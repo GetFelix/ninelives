@@ -38,7 +38,7 @@ def block_records(lines=BLOCK) -> list[str]:
     return [rec(service="nl-issuer", step="provisioning", line=n, block=text) for n, text in enumerate(lines, 1)]
 
 
-def good_env(m: ft.Machine, ms: list[ft.Machine], listener: str = "on") -> str:
+def good_env(m: ft.Machine, ms: list[ft.Machine], listener: str = "on", core_workloads: str = "deny") -> str:
     founders = [c for c in ms if c.role == "core"]
     env = {
         "FELIXD_NODE_ID": m.name, "FELIX_NODE_ID": m.name,
@@ -50,6 +50,7 @@ def good_env(m: ft.Machine, ms: list[ft.Machine], listener: str = "on") -> str:
     }
     if m.role == "core":
         env.update({
+            ft.FELIXD_CLAIMS: ft.FELIXD_CLAIMS_FOR[core_workloads],
             "FELIX_RAFT_NODE_ID": str(founders.index(m) + 1),
             "FELIX_RAFT_PEERS": ",".join(f"{n}={c.address}:9444" for n, c in enumerate(founders, 1)),
             "FELIX_RAFT_INITIAL_CLUSTER_STATE": "new",
@@ -70,7 +71,7 @@ def registered_line(m: ft.Machine) -> str:
             f"\x1b[3madvertise_addr\x1b[0m\x1b[2m=\x1b[0m{m.address}:5001 incarnation=1\n")
 
 
-def good_run(ms: list[ft.Machine], listener: str = "on"):
+def good_run(ms: list[ft.Machine], listener: str = "on", core_workloads: str = "deny"):
     consoles, approvals, data, zeroed = {}, {}, {}, {}
     made = False
     for m in ms:
@@ -92,7 +93,7 @@ def good_run(ms: list[ft.Machine], listener: str = "on"):
             formed = (ft.EXISTS if made else ft.MADE) + "\n"
             made = True
         off = "NINELIVES_BOOTSTRAP_LISTENER=off\n" if m.role == "core" and listener == "off" else None
-        data[m.name] = {"env": good_env(m, ms, listener), "formed": formed, "bootstrap_off": off,
+        data[m.name] = {"env": good_env(m, ms, listener, core_workloads), "formed": formed, "bootstrap_off": off,
                         "outputs": outputs}
         zeroed[m.name] = True
     return consoles, approvals, data, zeroed
@@ -139,6 +140,16 @@ class Machines(unittest.TestCase):
         with self.assertRaises(ValueError):
             ft.request_args(ms, "yes")
 
+    def test_the_request_asks_for_core_workloads_allow_only_when_told(self):
+        ms = ft.machines(3, 1)
+        self.assertEqual(ft.request_args(ms, "on", "deny"), ft.request_args(ms))
+        self.assertNotIn("--core-workloads", ft.request_args(ms))
+        args = ft.request_args(ms, "on", "allow")
+        idx = args.index("--core-workloads")
+        self.assertEqual(args[idx + 1], "allow")
+        with self.assertRaises(ValueError):
+            ft.request_args(ms, "on", "yes")
+
     def test_a_tokens_line_gives_its_role_id_and_node(self):
         said = "made core token 00112233445566778899aabbccddeeff for node core-1; its join config is in /w/core-1"
         self.assertEqual(ft.token_line(said), ("core", "00112233445566778899aabbccddeeff", "core-1"))
@@ -167,13 +178,29 @@ class TheImages(unittest.TestCase):
     def test_the_join_takes_every_env_name_the_issuer_sends(self):
         join = self.services["join"]["exec"]
         names = join[join.index("--join-env") + 1].split(",")
-        for name in [*ft.cluster_env(ft.machines(1, 1)), ft.BOOTSTRAP_LISTENER]:
+        for name in [*ft.cluster_env(ft.machines(1, 1)), ft.BOOTSTRAP_LISTENER, ft.FELIXD_CLAIMS]:
             self.assertIn(name, names)
+
+    def test_felixd_claims_is_for_core_tenant_felixd_only(self):
+        # 0018 (#72) & 0019 (#273): felixd-core takes FELIXD_CLAIMS on core
+        # machines; worker/storage felixd and core's felixd-system do not.
+        core = self.services["felixd-core"]
+        self.assertEqual(core["roles"], ["core"])
+        self.assertEqual(core["role_variant_of"], "felixd")
+        self.assertIn(ft.FELIXD_CLAIMS, core["join_env"])
+        non_core = self.services["felixd"]
+        self.assertEqual(non_core["roles"], ["storage", "worker"])
+        self.assertNotIn(ft.FELIXD_CLAIMS, non_core["join_env"])
+        system = self.services["felixd-system"]
+        self.assertEqual(system["roles"], ["core"])
+        self.assertEqual(system["env"]["FELIX_NAMESPACE"], "system")
+        self.assertNotIn(ft.FELIXD_CLAIMS, system["join_env"])
 
     def test_the_name_and_the_record_are_the_joins(self):
         answer = (REPO / "join" / "src" / "answer.rs").read_text()
         formation = (REPO / "join" / "src" / "formation.rs").read_text()
         self.assertIn(f'BOOTSTRAP_LISTENER_ENV: &str = "{ft.BOOTSTRAP_LISTENER}"', answer)
+        self.assertIn(f'FELIXD_CLAIMS_ENV: &str = "{ft.FELIXD_CLAIMS}"', answer)
         self.assertIn(f'BOOTSTRAP_OFF: &str = "{ft.BOOTSTRAP_OFF}"', formation)
 
     def test_form_takes_the_choice_and_its_record_is_the_control_planes_env_unless(self):
@@ -329,6 +356,24 @@ class Checks(unittest.TestCase):
         self.assertEqual(ft.verdict(ms, consoles, approvals, data, zeroed),
                          ["storage-1: join/env has NINELIVES_BOOTSTRAP_LISTENER=None, not 'on'"])
 
+    def test_core_machines_default_to_felixd_claims_system_and_non_core_has_none(self):
+        ms = ft.machines(3, 1)
+        # Default deny -> core gets FELIXD_CLAIMS=system; allow -> FELIXD_CLAIMS=all.
+        self.assertEqual(ft.verdict(ms, *good_run(ms, core_workloads="deny"), core_workloads="deny"), [])
+        self.assertEqual(ft.verdict(ms, *good_run(ms, core_workloads="allow"), core_workloads="allow"), [])
+        # Core missing FELIXD_CLAIMS or getting all under default deny fails.
+        core, storage = ms[0], ms[3]
+        missing = good_env(core, ms).replace("FELIXD_CLAIMS=system\n", "")
+        self.assertEqual(ft.env_errors(core, ms, missing),
+                         ["core-1: join/env has FELIXD_CLAIMS=None, not 'system'"])
+        wrong = good_env(core, ms, core_workloads="allow")
+        self.assertEqual(ft.env_errors(core, ms, wrong),
+                         ["core-1: join/env has FELIXD_CLAIMS='all', not 'system'"])
+        # Non-core machine carrying FELIXD_CLAIMS fails.
+        leaked = good_env(storage, ms) + "FELIXD_CLAIMS=all\n"
+        self.assertIn("storage-1: a storage machine has FELIXD_CLAIMS",
+                      ft.env_errors(storage, ms, leaked))
+
     def test_one_founder_makes_the_tenant_and_the_others_find_it(self):
         self.assertEqual(ft.form_errors({"core-1": ft.EXISTS, "core-2": ft.MADE + "\n", "core-3": ft.EXISTS}), [])
         self.assertTrue(ft.form_errors({"core-1": ft.MADE, "core-2": ft.MADE}))
@@ -442,21 +487,27 @@ class Checks(unittest.TestCase):
 
 
 class AMachineCannotGrant(unittest.TestCase):
-    def test_it_tries_a_cluster_rule_and_the_operators_role(self):
+    def test_it_tries_a_cluster_rule_the_operators_role_and_system_node_role(self):
         attempts = ft.grant_attempts("storage-1")
-        self.assertEqual([a[1] for a in attempts], ["rbac/policies", "rbac/groupings"])
+        self.assertEqual([a[1] for a in attempts], ["rbac/policies", "rbac/groupings", "rbac/groupings"])
         self.assertEqual(attempts[0][2], {"subject": "role:node-storage-1", "object": "cluster:*",
                                           "action": "rbac.policy.manage"})
         self.assertEqual(attempts[1][2], {"user": f"group:{ft.ISSUER_NAME}#node-storage-1",
                                           "role": "role:ninelives.operator"})
+        self.assertEqual(attempts[2][2], {"user": f"group:{ft.ISSUER_NAME}#felixd",
+                                          "role": ft.SYSTEM_NODE_ROLE})
 
-    def test_only_403_for_both_passes(self):
+    def test_only_403_for_all_passes(self):
         m = ft.machines(1, 1)[1]
-        self.assertEqual(ft.refusal_errors(m, {"a rule": "403", "a grouping": "403"}), [])
-        errors = ft.refusal_errors(m, {"a rule": "204", "a grouping": "401"})
-        self.assertEqual(len(errors), 2)
+        self.assertEqual(
+            ft.refusal_errors(m, {"a rule": "403", "a grouping": "403", "a system node grouping": "403"}),
+            [],
+        )
+        errors = ft.refusal_errors(m, {"a rule": "204", "a grouping": "401", "a system node grouping": "201"})
+        self.assertEqual(len(errors), 3)
         self.assertIn("a rule at the control plane got 204", errors[0])
         self.assertIn("got 401", errors[1])
+        self.assertIn("a system node grouping at the control plane got 201", errors[2])
         self.assertIn("not tried", ft.refusal_errors(m, {})[0])
         self.assertEqual(ft.refusal_errors(m, {"read": "credentials/broker/node-refresh.jwt is missing"}),
                          ["storage-1: its own token was not tried: credentials/broker/node-refresh.jwt is missing"])
@@ -489,14 +540,20 @@ class AMachineCannotGrant(unittest.TestCase):
         return got, sent
 
     def test_each_attempt_is_a_post_with_the_machines_refreshed_token(self):
-        got, sent = self.attempts([(200, b'{"felix_token": "tok", "refresh_token": "next"}'), (403, b""), (403, b"")])
-        self.assertEqual(got, {"a rule": "403", "a grouping": "403"})
+        got, sent = self.attempts([
+            (200, b'{"felix_token": "tok", "refresh_token": "next"}'),
+            (403, b""),
+            (403, b""),
+            (403, b""),
+        ])
+        self.assertEqual(got, {"a rule": "403", "a grouping": "403", "a system node grouping": "403"})
         to = ("10.77.0.11", 8443)
         tenant = "/v1/tenants/formation-test/"
         self.assertEqual(sent[0], (to, "POST", tenant + "token/refresh",
                                    {"refresh_token": "chain", "audience": "felix-controlplane"}, None))
         self.assertEqual([(s[0], s[1], s[2], s[4]) for s in sent[1:]],
                          [(to, "POST", tenant + "rbac/policies", "Bearer tok"),
+                          (to, "POST", tenant + "rbac/groupings", "Bearer tok"),
                           (to, "POST", tenant + "rbac/groupings", "Bearer tok")])
 
     def test_a_machine_that_gets_no_token_shows_nothing(self):
@@ -509,6 +566,66 @@ class AMachineCannotGrant(unittest.TestCase):
         init = (REPO / "images" / "production" / "init.toml").read_text()
         for rel in (ft.MACHINE_REFRESH, ft.MACHINE_CERT, ft.MACHINE_KEY, ft.CLUSTER_CA):
             self.assertIn(f"/var/lib/ninelives/{rel}", init)
+
+
+class SystemNamespaceIsolation(unittest.TestCase):
+    """0019 (#273): only core's felixd-system is a node of `system`, and
+    workers/storage hold no lease, epoch, node or wl.*.out writes there."""
+
+    def good_rbac(self):
+        iss = ft.ISSUER_NAME
+        policies = [
+            {"subject": "role:ninelives.vm-qemu", "object": f"stream:{ft.CLUSTER}/system/obs.vm-qemu",
+             "action": "stream.publish"},
+            {"subject": "role:ninelives.vm-qemu", "object": f"stream:{ft.CLUSTER}/system/wl.vm-placement.out",
+             "action": "stream.subscribe"},
+            {"subject": "role:felixd.system.node", "object": f"cache:{ft.CLUSTER}/system/leases",
+             "action": "cache.write"},
+            {"subject": "role:felixd.system.node", "object": f"cache:{ft.CLUSTER}/system/epochs",
+             "action": "cache.write"},
+            {"subject": "role:felixd.system.node", "object": f"stream:{ft.CLUSTER}/system/wl.*",
+             "action": "stream.publish"},
+        ]
+        groupings = [
+            {"user": f"group:{iss}#felixd", "role": "role:felixd.default.node"},
+            {"user": f"group:{iss}#felixd-core", "role": ft.SYSTEM_NODE_ROLE},
+            {"user": f"group:{iss}#felixd-system", "role": ft.SYSTEM_ADMISSION_ROLE},
+            {"user": f"group:{iss}#vm-qemu", "role": "role:ninelives.vm-qemu"},
+            {"user": f"group:{iss}#node-storage-1", "role": "role:node-storage-1"},
+        ]
+        return policies, groupings
+
+    def test_clean_seed_rbac_passes(self):
+        policies, groupings = self.good_rbac()
+        self.assertEqual(ft.system_rbac_errors(policies, groupings), [])
+
+    def test_worker_or_tenant_felixd_holding_system_node_role_fails(self):
+        policies, groupings = self.good_rbac()
+        groupings.append({"user": f"group:{ft.ISSUER_NAME}#felixd", "role": ft.SYSTEM_NODE_ROLE})
+        errors = ft.system_rbac_errors(policies, groupings)
+        self.assertTrue(any("role:felixd.system.node holders" in e for e in errors), errors)
+        self.assertTrue(any("group:" in e and "system/leases" in e for e in errors), errors)
+        self.assertTrue(any("system/epochs" in e for e in errors), errors)
+        self.assertTrue(any("wl.vm-placement.out" in e for e in errors), errors)
+
+    def test_worker_driver_with_direct_write_on_system_output_or_leases_fails(self):
+        for action, obj in (
+            ("cache.write", f"cache:{ft.CLUSTER}/system/leases"),
+            ("cache.write", f"cache:{ft.CLUSTER}/system.sys/epochs"),
+            ("stream.publish", f"stream:{ft.CLUSTER}/system/wl.*.out"),
+        ):
+            policies, groupings = self.good_rbac()
+            policies.append({"subject": "role:ninelives.vm-qemu", "object": obj, "action": action})
+            errors = ft.system_rbac_errors(policies, groupings)
+            self.assertTrue(errors, f"{action} {obj}")
+
+    def test_operator_errors_reports_system_rbac_failures(self):
+        ms = ft.machines(1, 1)
+        good = {"grants": {"storage-1": []}, "registered": {"storage-1": 200}, "init": 0,
+                "felixd": "written", "record": "read back", "system_rbac": []}
+        self.assertEqual(ft.operator_errors(ms, good), [])
+        bad = dict(good, system_rbac=["role:felixd.system.node holders are []"])
+        self.assertEqual(ft.operator_errors(ms, bad), ["role:felixd.system.node holders are []"])
 def alert(reason: str) -> ssl.SSLError:
     e = ssl.SSLError(1, reason.lower())
     e.reason = reason

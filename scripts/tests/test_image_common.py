@@ -294,7 +294,7 @@ class Variants(unittest.TestCase):
     # felixd, their renewal helpers and nl-tpm.
     PRODUCTION = ["join", "nl-tpm", "renew-controlplane", "renew-broker", "renew-felixd",
                   "renew-felixd-system", "renew-credentials", "renew-links", "renew-figures", "control-plane", "form", "broker", "broker-storage", "felixd",
-                  "felixd-system", "credentials", "links", "figures", "figures-core", "figures-storage"]
+                  "felixd-core", "felixd-system", "credentials", "links", "figures", "figures-core", "figures-storage"]
 
     def test_production_adds_the_join_and_felix(self):
         config = ic.tomllib.loads(ic.variant_init_config("production").decode())

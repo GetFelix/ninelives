@@ -7,6 +7,8 @@ use crate::testcert::{self, HOUR, NOW, Signer, Spec};
 use crate::wire::IssuedCert;
 
 const JOIN_ENV: &[&str] = &[
+    "FELIXD_CLAIMS",
+    "FELIXD_NODE_ID",
     "FELIX_AUTH_TENANT",
     "FELIX_BOOTSTRAP_TOKEN",
     "FELIX_BROKERS",
@@ -19,7 +21,6 @@ const JOIN_ENV: &[&str] = &[
     "FELIX_RAFT_NODE_ID",
     "FELIX_RAFT_PEERS",
     "FELIX_SERVER_NAME",
-    "FELIXD_NODE_ID",
     "LD_PRELOAD",
     "NINELIVES_BOOTSTRAP_LISTENER",
     "NINELIVES_ISSUERS",
@@ -68,6 +69,13 @@ struct World {
 
 impl World {
     fn new(role: Role) -> Self {
+        let mut env = vec![
+            ("FELIXD_NODE_ID".to_owned(), "node-7".to_owned()),
+            ("FELIX_BROKERS".to_owned(), "10.0.0.1:7000".to_owned()),
+        ];
+        if role == Role::Core {
+            env.insert(0, ("FELIXD_CLAIMS".to_owned(), "system".to_owned()));
+        }
         let mut w = Self {
             cluster: TestCa::new("cluster"),
             internal: TestCa::new("internal"),
@@ -88,10 +96,7 @@ impl World {
                 storage_root: Vec::new(),
                 credentials_root: Vec::new(),
                 certs: Vec::new(),
-                env: vec![
-                    ("FELIXD_NODE_ID".to_owned(), "node-7".to_owned()),
-                    ("FELIX_BROKERS".to_owned(), "10.0.0.1:7000".to_owned()),
-                ],
+                env,
                 seed: None,
                 people_root: None,
                 lease_keys: (role != Role::Worker).then(crate::testissuer::lease_keys),
@@ -824,5 +829,52 @@ fn the_lease_keys_come_exactly_to_a_role_with_a_broker() {
             None => Some(crate::testissuer::lease_keys()),
         };
         w.fails(Reason::Values);
+    }
+}
+
+#[test]
+fn felixd_claims_comes_only_to_core_and_fails_closed() {
+    for value in ["system", "all"] {
+        let mut w = World::new(Role::Core);
+        w.issued.env.retain(|(n, _)| n != FELIXD_CLAIMS_ENV);
+        w.issued
+            .env
+            .push((FELIXD_CLAIMS_ENV.to_owned(), value.to_owned()));
+        w.issued.env.sort();
+        assert_eq!(w.check(), Ok(()), "{value}");
+    }
+    // Missing on a core machine when the image's join_env expects it:
+    // fail closed (0018).
+    let mut w = World::new(Role::Core);
+    w.issued.env.retain(|(n, _)| n != FELIXD_CLAIMS_ENV);
+    w.fails(Reason::Values);
+
+    // Unknown or unexpected values are refused on core.
+    for bad in ["", "labelled", "System", "ALL", "deny", "allow", "system "] {
+        let mut w = World::new(Role::Core);
+        w.issued.env.retain(|(n, _)| n != FELIXD_CLAIMS_ENV);
+        w.issued
+            .env
+            .push((FELIXD_CLAIMS_ENV.to_owned(), bad.to_owned()));
+        w.issued.env.sort();
+        assert_eq!(w.check(), Err(Stop::Permanent(Reason::Values)), "{bad:?}");
+    }
+
+    // Storage and worker machines are unaffected and must not receive it.
+    for role in [Role::Storage, Role::Worker] {
+        let w = World::new(role);
+        assert_eq!(w.check(), Ok(()), "{role:?}");
+        for value in ["system", "all"] {
+            let mut w = World::new(role);
+            w.issued
+                .env
+                .push((FELIXD_CLAIMS_ENV.to_owned(), value.to_owned()));
+            w.issued.env.sort();
+            assert_eq!(
+                w.check(),
+                Err(Stop::Permanent(Reason::Values)),
+                "{role:?} {value}"
+            );
+        }
     }
 }

@@ -488,16 +488,26 @@ def cluster_env(ms: list[Machine]) -> dict[str, str]:
 BOOTSTRAP_LISTENER = "NINELIVES_BOOTSTRAP_LISTENER"
 BOOTSTRAP_OFF = "form/bootstrap-off"
 LISTENER_CHOICES = ("on", "off")
+# The env name for core machines' felixd claims mode (0018, #72; join/src/answer.rs).
+FELIXD_CLAIMS = "FELIXD_CLAIMS"
+CORE_WORKLOADS_CHOICES = ("deny", "allow")
+FELIXD_CLAIMS_FOR = {"deny": "system", "allow": "all"}
 
 
-def request_args(ms: list[Machine], listener: str = "on") -> list[str]:
+def request_args(ms: list[Machine], listener: str = "on", core_workloads: str = "deny") -> list[str]:
     """nl-test-ceremony request's arguments, after --state. With the
     bootstrap listener `on`, the default, the request carries no choice, so
-    each join writes its own default; with `off` it carries that."""
+    each join writes its own default; with `off` it carries that. With
+    core_workloads `deny`, the default, the request omits the flag; with
+    `allow` it asks for `--core-workloads allow`."""
     if listener not in LISTENER_CHOICES:
         raise ValueError(f"the bootstrap listener is on or off, not {listener!r}")
+    if core_workloads not in CORE_WORKLOADS_CHOICES:
+        raise ValueError(f"core_workloads is deny or allow, not {core_workloads!r}")
     out = ["--issuer-name", ISSUER_NAME, "--address", f"{addr(ISSUER_BYTE)}:{ISSUER_PORT}",
            "--broker-port", str(CLIENT_PORT)]
+    if core_workloads == "allow":
+        out += ["--core-workloads", "allow"]
     env = cluster_env(ms)
     if listener == "off":
         env[BOOTSTRAP_LISTENER] = "off"
@@ -687,11 +697,11 @@ def env_values(text: str) -> dict[str, str]:
     return out
 
 
-def env_errors(m: Machine, ms: list[Machine], text: str | None, listener: str = "on") -> list[str]:
+def env_errors(m: Machine, ms: list[Machine], text: str | None, listener: str = "on",
+               core_workloads: str = "deny") -> list[str]:
     """What the machine's join/env must say for formation (formation.md,
     "What a core machine is given" and "A broker's own address"), with the
-    cluster's bootstrap listener choice: the request's, or the join's own
-    `on` where the request has none."""
+    cluster's bootstrap listener choice and core_workloads policy (0018, #72)."""
     if text is None:
         return [f"{m.name}: no join/env"]
     env = env_values(text)
@@ -705,6 +715,7 @@ def env_errors(m: Machine, ms: list[Machine], text: str | None, listener: str = 
     founders = [c for c in ms if c.role == "core"]
     if m.role == "core":
         want.update({
+            FELIXD_CLAIMS: FELIXD_CLAIMS_FOR[core_workloads],
             "FELIX_RAFT_NODE_ID": str(founders.index(m) + 1),
             "FELIX_RAFT_PEERS": ",".join(f"{n}={c.address}:{RAFT_PORT}" for n, c in enumerate(founders, 1)),
             "FELIX_RAFT_INITIAL_CLUSTER_STATE": "new",
@@ -732,6 +743,8 @@ def env_errors(m: Machine, ms: list[Machine], text: str | None, listener: str = 
         errors.append(f"{m.name}: join/env has no bootstrap token")
     if m.role != "core" and "FELIX_BOOTSTRAP_TOKEN" in env:
         errors.append(f"{m.name}: a {m.role} machine has a bootstrap token")
+    if m.role != "core" and FELIXD_CLAIMS in env:
+        errors.append(f"{m.name}: a {m.role} machine has {FELIXD_CLAIMS}")
     if m.role != "storage" and "FELIX_CLIENT_ADVERTISE_ADDR" in env:
         errors.append(f"{m.name}: a {m.role} machine's broker advertises a client address")
     return errors
@@ -802,13 +815,14 @@ def redacted_env(text: str) -> str:
 
 def verdict(ms: list[Machine], consoles: dict[str, list[dict]], approvals: dict[str, str],
             data: dict[str, dict], zeroed: dict[str, bool], approved: bool = True,
-            listener: str = "on") -> list[str]:
+            listener: str = "on", core_workloads: str = "deny") -> list[str]:
     """Every check, on what the run gathered: each machine's console
     records, the Approve each core join got (`done` or why not), and from
     its data partition `env` (join/env), `formed` (form/formed),
     `bootstrap_off` (form/bootstrap-off) and `outputs` (its services'
     output, by service). A development issuer's core joins need no approval
-    (`approved` False); `listener` is the run's bootstrap listener choice."""
+    (`approved` False); `listener` is the run's bootstrap listener choice and
+    `core_workloads` its core workloads policy."""
     errors = []
     for m in ms:
         recs = consoles.get(m.name, [])
@@ -820,7 +834,7 @@ def verdict(ms: list[Machine], consoles: dict[str, list[dict]], approvals: dict[
                 errors.append(f"{m.name}: its join was not approved ({approvals.get(m.name, 'no fingerprint shown')})")
             errors += [f"{m.name}: {e}" for e in jt.join_errors(recs, FORM)]
         d = data.get(m.name, {})
-        errors += env_errors(m, ms, d.get("env"), listener)
+        errors += env_errors(m, ms, d.get("env"), listener, core_workloads)
         outputs = d.get("outputs", {})
         errors += registered_errors(m, outputs.get(BROKER[m.role], ""))
         errors += exchange_errors(m, outputs)
@@ -921,21 +935,88 @@ def operator_errors(ms: list[Machine], got: dict) -> list[str]:
         errors.append(f"{first.name}: felixd is not in felixd's nodes cache ({got.get('felixd', 'not asked')})")
     if got.get("record") != "read back":
         errors.append(f"a record through the storage brokers: {got.get('record', 'not tried')}")
+    if "system_rbac" in got:
+        errors += got["system_rbac"]
     return errors
 
 
-# --- a machine cannot grant -------------------------------------------------------
+# --- system namespace isolation (#273, 0019) and a machine cannot grant -----------
+
+SYSTEM_NODE_ROLE = "role:felixd.system.node"
+SYSTEM_ADMISSION_ROLE = "role:felixd.system.admission"
+NON_CORE_GROUPS = (
+    "felixd", "broker", "figures", "tunnel", "vm-qemu", "storage-local",
+    "storage-replicated", "storage-box", "guest-dhcp", "vm-console", "links",
+)
+
+
+def _broker_matches(pattern: str, value: str) -> bool:
+    """Felix's wildcard_match: `*` matches any sequence of characters."""
+    if "*" not in pattern:
+        return pattern == value
+    regex = "^" + ".*".join(re.escape(part) for part in pattern.split("*")) + "$"
+    return re.match(regex, value) is not None
+
+
+def system_rbac_errors(policies: list[dict], groupings: list[dict],
+                       tenant: str = CLUSTER, issuer: str = ISSUER_NAME) -> list[str]:
+    """0019 (#273): only core machines' `felixd-system` principal joins
+    `system` as a node (`role:felixd.system.node`) or admission
+    (`role:felixd.system.admission`), and no worker/storage principal holds
+    writes on `leases`, `epochs`, `nodes` or `wl.*.out` in `system`."""
+    errors = []
+    core_node = f"group:{issuer}#felixd-core"
+    core_admission = f"group:{issuer}#felixd-system"
+    node_holders = [g.get("user") for g in groupings if g.get("role") == SYSTEM_NODE_ROLE]
+    if node_holders != [core_node]:
+        errors.append(f"{SYSTEM_NODE_ROLE} holders are {node_holders!r}, not {[core_node]!r}")
+    admission_holders = [g.get("user") for g in groupings if g.get("role") == SYSTEM_ADMISSION_ROLE]
+    if admission_holders != [core_admission]:
+        errors.append(f"{SYSTEM_ADMISSION_ROLE} holders are {admission_holders!r}, not {[core_admission]!r}")
+
+    protected = [
+        ("cache.write", f"cache:{tenant}/system/leases"),
+        ("cache.write", f"cache:{tenant}/system/epochs"),
+        ("cache.write", f"cache:{tenant}/system/nodes"),
+        ("cache.write", f"cache:{tenant}/system.sys/leases"),
+        ("cache.write", f"cache:{tenant}/system.sys/epochs"),
+        ("cache.write", f"cache:{tenant}/system.sys/nodes"),
+        ("stream.publish", f"stream:{tenant}/system/wl.admission.out"),
+        ("stream.publish", f"stream:{tenant}/system/wl.vm-placement.out"),
+        ("stream.publish", f"stream:{tenant}/system/wl.ipam.out"),
+        ("stream.publish", f"stream:{tenant}/system/wl.tunnel.out"),
+    ]
+    non_core_principals = {f"group:{issuer}#{name}" for name in NON_CORE_GROUPS}
+    for g in groupings:
+        user = g.get("user", "")
+        prefix = f"group:{issuer}#"
+        if user.startswith(prefix):
+            suffix = user[len(prefix):]
+            if suffix.startswith("node-") or "-node-" in suffix:
+                non_core_principals.add(user)
+
+    for principal in sorted(non_core_principals):
+        roles = {g.get("role") for g in groupings if g.get("user") == principal} | {principal}
+        for action, obj in protected:
+            for rule in policies:
+                if rule.get("subject") in roles and rule.get("action") in (action, "*") \
+                        and _broker_matches(rule.get("object", ""), obj):
+                    errors.append(f"{principal} has {rule.get('action')} on {obj} via {rule.get('subject')}")
+    return errors
+
 
 def grant_attempts(node: str) -> list[tuple[str, str, dict]]:
     """What a machine tries to write, each with the right Felix wants for
-    it: its own role over the whole cluster, and the operators' role for
-    its own group (formation.md, "A storage machine joined after
-    formation")."""
+    it: its own role over the whole cluster, the operators' role for its own
+    group, and `role:felixd.system.node` for the tenant felixd group
+    (formation.md, "A storage machine joined after formation"; 0019, #273)."""
     return [
         ("a rule", "rbac/policies",
          {"subject": f"role:node-{node}", "object": "cluster:*", "action": "rbac.policy.manage"}),
         ("a grouping", "rbac/groupings",
          {"user": f"group:{ISSUER_NAME}#node-{node}", "role": "role:ninelives.operator"}),
+        ("a system node grouping", "rbac/groupings",
+         {"user": f"group:{ISSUER_NAME}#felixd", "role": SYSTEM_NODE_ROLE}),
     ]
 
 
@@ -1221,7 +1302,7 @@ class Run:
     def issuer_provisioned(self) -> None:
         iss = issuer_machine()
         short = self.args.leaf_lifetime_s
-        log(self.ceremony("request", *request_args(self.ms, self.args.bootstrap_listener),
+        log(self.ceremony("request", *request_args(self.ms, self.args.bootstrap_listener, self.args.core_workloads),
                           *(["--development", "--leaf-lifetime-s", str(short)] if short else [])))
         jt.write_config(self.disk(iss), (self.state / "request").read_bytes())
         write_partition(self.disk(iss), PEOPLE_PARTITION, (self.state / "people-request").read_bytes())
@@ -1368,6 +1449,12 @@ class Run:
     def cp_get(self, path: str) -> int | str:
         """A GET at the first founder's control plane as the operator: its
         status, or why there was none."""
+        status, _ = self.cp_get_body(path)
+        return status
+
+    def cp_get_body(self, path: str) -> tuple[int | str, bytes]:
+        """A GET at the first founder's control plane as the operator: its
+        status (or error string) and response body."""
         token = self.operator_token("controlplane").read_text().strip()
         url = urllib.parse.urlsplit(cluster_env(self.ms)["FELIX_CONTROLPLANE_URL"])
         ctx = ssl.create_default_context(ssl.Purpose.SERVER_AUTH, cafile=str(self.fx_dir / "cluster.pem"))
@@ -1375,9 +1462,10 @@ class Run:
         conn = http.client.HTTPSConnection(url.hostname, url.port, context=ctx, timeout=30)
         try:
             conn.request("GET", path, headers={"Authorization": f"Bearer {token}"})
-            return conn.getresponse().status
+            resp = conn.getresponse()
+            return resp.status, resp.read()
         except (OSError, ssl.SSLError, http.client.HTTPException) as e:
-            return f"{type(e).__name__}: {e}"
+            return f"{type(e).__name__}: {e}", b""
         finally:
             conn.close()
 
@@ -1487,6 +1575,13 @@ class Run:
             got["record"] = "read back" if code == 0 and nonce in out else \
                 f"felixctl sub: exit {code}: {out.strip()[-300:]}"
             log(f"a record through the storage brokers: {got['record']}")
+            ps, pbody = self.cp_get_body(f"/v1/tenants/{CLUSTER}/rbac/policies")
+            gs, gbody = self.cp_get_body(f"/v1/tenants/{CLUSTER}/rbac/groupings")
+            if ps == 200 and gs == 200:
+                got["system_rbac"] = system_rbac_errors(json.loads(pbody), json.loads(gbody))
+            else:
+                got["system_rbac"] = [f"system RBAC check could not read control plane (policies={ps}, groupings={gs})"]
+            log(f"system namespace RBAC isolation: {'ok' if not got['system_rbac'] else got['system_rbac']}")
         except (RuntimeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
             got["stopped"] = f"{type(e).__name__}: {e}"
 
@@ -1777,7 +1872,8 @@ class Run:
             errors = [why]
         else:
             errors = verdict(self.ms, consoles, self.approvals, data, zeros,
-                             approved=not self.args.leaf_lifetime_s, listener=self.args.bootstrap_listener)
+                             approved=not self.args.leaf_lifetime_s, listener=self.args.bootstrap_listener,
+                             core_workloads=self.args.core_workloads)
             if self.args.leaf_lifetime_s:
                 with open(REPO / "images" / "production" / "init.toml", "rb") as f:
                     errors += renewal_errors(self.ms, data, renewers(tomllib.load(f)))
@@ -1805,6 +1901,7 @@ class Run:
         result = {"ok": not errors, "seconds": round(time.monotonic() - start),
                   "founders": self.args.founders, "storage": self.args.storage,
                   "bootstrap_listener": self.args.bootstrap_listener,
+                  "core_workloads": self.args.core_workloads,
                   **({"errors": errors} if errors else {}),
                   "people": {name: got for name, (_, got) in self.people.items()},
                   "operator": self.operator, "machine_grants": self.refused, "waiting": WAITING}
@@ -1833,6 +1930,9 @@ def main() -> int:
     r.add_argument("--bootstrap-listener", default="on", choices=LISTENER_CHOICES,
                    help="the cluster's choice for the bootstrap listener after formation: on, the default, "
                         "leaves it out of the request; off asks for it (#64)")
+    r.add_argument("--core-workloads", default="deny", choices=CORE_WORKLOADS_CHOICES,
+                   help="the cluster's core_workloads policy (0018, #72): deny, the default, sends "
+                        "FELIXD_CLAIMS=system to core machines; allow sends all")
     v = sub.add_parser("vms")
     for flag in ("--work", "--out", "--ovmf-code", "--ovmf-vars"):
         v.add_argument(flag, type=pathlib.Path, required=True)

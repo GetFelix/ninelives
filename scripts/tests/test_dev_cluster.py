@@ -565,6 +565,54 @@ class DevImageStoreAndSeeding(unittest.TestCase):
                     cluster.s3_up()
             mock_end.assert_called_once_with("s3", wait=3)
 
+    def test_operator_principal_reads_felix_principal_uri_and_grants_missing_rights(self):
+        principal = "2a221179ad82f1d07f3065f8a3b1218785a26e648a7b875ca94b8e76f7acfd4b"
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(dc, "accelerator", return_value="tcg"):
+            cluster = dc.Cluster(pathlib.Path(folder))
+            cluster.folders()
+            cert = cluster.operator / "tokens" / dc.CLUSTER / "operator.pem"
+            cert.parent.mkdir(parents=True, exist_ok=True)
+            key = pathlib.Path(folder) / "op.key"
+            subprocess.run(
+                [
+                    "openssl", "req", "-x509", "-newkey", "ec",
+                    "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                    "-nodes", "-days", "1",
+                    "-subj", "/CN=op",
+                    "-addext", f"subjectAltName=URI:felix:principal:{principal}",
+                    "-keyout", str(key), "-out", str(cert),
+                ],
+                check=True,
+                capture_output=True,
+            )
+            self.assertEqual(dc.operator_principal(cert), principal)
+
+            granted: list[str] = []
+
+            def fake_fx(*argv, **_):
+                if argv[:2] == ("grant", "list"):
+                    return json.dumps({
+                        "tenant": dc.CLUSTER,
+                        "grants": [{"grant": "app.start", "pattern": ".*", "counted": True}],
+                    })
+                if argv[:1] == ("grant",):
+                    self.assertEqual(argv[1], principal)
+                    self.assertEqual(argv[3], ".*")
+                    granted.append(argv[2])
+                    return "granted"
+                raise AssertionError(f"unexpected fx call: {argv}")
+
+            with mock.patch.object(cluster, "token", return_value=pathlib.Path(folder) / "cp.jwt"), \
+                 mock.patch.object(cluster, "fx", side_effect=fake_fx):
+                cluster.grant_operator_dev_rights()
+
+            self.assertNotIn("app.start", granted)
+            self.assertIn("credential.set", granted)
+            self.assertIn("credential.cluster", granted)
+            self.assertIn("image.upload", granted)
+            self.assertIn("image.read", granted)
+            self.assertIn("vm.create", granted)
+
 
 if __name__ == "__main__":
     unittest.main()

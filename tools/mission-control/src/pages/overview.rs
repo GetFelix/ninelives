@@ -6,9 +6,12 @@ use dioxus::prelude::*;
 use super::PageHead;
 use crate::audit::Outcome;
 use crate::data::{Stand, Tally, Workload};
-use crate::feed::{Feed, Host, Read};
+use crate::feed::{Feed, Host, Read, Report};
+use crate::networks::kept::Kept as NetworksKept;
 use crate::rows::{self, ShowMore};
 use crate::ui::{AreaChart, Donut, Gauge, Kpi, Panel, Part, ReadNotice, Scroll};
+use crate::vms;
+use crate::volumes::kept::Kept as VolumesKept;
 use crate::{Moment, Route};
 
 /// Effect time p95 over the last 24 h, one value an hour, seconds.
@@ -534,6 +537,375 @@ pub(crate) fn Overview() -> Element {
                 "Sample cluster and sample data throughout. Nothing here reads or writes a real cluster yet."
             }
         }
+        } else {
+            LiveSummary {}
+        }
+    }
+}
+
+fn live_pct(used: u64, total: u64) -> u32 {
+    if total == 0 {
+        0
+    } else {
+        ((used as f64 / total as f64) * 100.0)
+            .round()
+            .clamp(0.0, 100.0) as u32
+    }
+}
+
+#[component]
+fn LiveSummary() -> Element {
+    let feed = use_context::<Feed>();
+
+    let m_read = feed.machines.read();
+    let hosts_known = m_read.value().is_some();
+    let hosts: Vec<Host> = m_read.value().cloned().unwrap_or_default();
+    drop(m_read);
+
+    let w_read = feed.workloads.read();
+    let workloads_known = w_read.value().is_some();
+    let workloads: Vec<Workload> = w_read.value().cloned().unwrap_or_default();
+    drop(w_read);
+
+    let r_read = feed.requests.read();
+    let requests_known = r_read.value().is_some();
+    let requests = r_read.value().cloned().unwrap_or_default();
+    drop(r_read);
+
+    let p_read = feed.placed.read();
+    let run_read = feed.runs.read();
+    let vms_known = p_read.value().is_some() || run_read.value().is_some();
+    let runs_known = run_read.value().is_some();
+    let vms = vms::joined(p_read.value(), run_read.value());
+    drop(p_read);
+    drop(run_read);
+
+    let v_read = feed.volumes.read();
+    let volumes: Option<VolumesKept> = v_read.value().cloned();
+    drop(v_read);
+
+    let n_read = feed.networks.read();
+    let networks: Option<NetworksKept> = n_read.value().cloned();
+    drop(n_read);
+
+    let total_hosts = hosts.len();
+    let reporting = hosts.iter().filter(|h| !h.lost).count();
+    let down: Vec<String> = hosts
+        .iter()
+        .filter(|h| h.lost)
+        .map(|h| h.id.clone())
+        .collect();
+
+    let (used_slots, total_slots, total_cores, total_mem_bytes) = hosts
+        .iter()
+        .filter(|h| !h.lost)
+        .fold((0usize, 0usize, 0u64, 0u64), |(u, s, c, m), h| {
+            let (cap, cores, mem) = match &h.report {
+                Report::Read(says) => (
+                    says.max,
+                    u64::from(says.cores.unwrap_or(0)),
+                    says.memory_bytes.unwrap_or(0),
+                ),
+                _ => (0, 0, 0),
+            };
+            (
+                u.saturating_add(h.holds),
+                s.saturating_add(cap),
+                c.saturating_add(cores),
+                m.saturating_add(mem),
+            )
+        });
+
+    let vms_total = vms.len();
+    let vms_running = vms
+        .iter()
+        .filter(|v| v.stand(runs_known, &down).word == "running")
+        .count();
+    let (vm_vcpus, vm_mem_bytes) = vms.iter().fold((0u64, 0u64), |(c, m), v| {
+        let Some(wants) = v.run.as_ref().and_then(|r| r.wants()) else {
+            return (c, m);
+        };
+        (
+            c.saturating_add(wants.vcpus),
+            m.saturating_add(wants.memory_mib.saturating_mul(1024 * 1024)),
+        )
+    });
+
+    let (vol_count, vol_replicated, vol_bytes) =
+        volumes.as_ref().map_or((0usize, 0usize, 0u64), |k| {
+            k.volumes
+                .iter()
+                .fold((0usize, 0usize, 0u64), |(n, rep, bytes), e| {
+                    let Ok(rec) = &e.record else {
+                        return (n, rep, bytes);
+                    };
+                    if rec.deleting {
+                        return (n, rep, bytes);
+                    }
+                    (
+                        n.saturating_add(1),
+                        rep.saturating_add(usize::from(rec.twice || rec.storage.is_some())),
+                        bytes.saturating_add(rec.length),
+                    )
+                })
+        });
+
+    let (net_leases, net_count) = networks.as_ref().map_or((0usize, 0usize), |k| {
+        (
+            k.leases.iter().filter(|l| l.leased.is_some()).count(),
+            k.networks.len(),
+        )
+    });
+
+    let running_w = workloads.iter().filter(|w| w.stand == Stand::Runs).count();
+    let req_total = requests.len();
+    let req_done = requests
+        .iter()
+        .filter(|e| e.outcome == Outcome::Done)
+        .count();
+    let req_refused = requests
+        .iter()
+        .filter(|e| e.outcome == Outcome::Refused)
+        .count();
+
+    let slot_pct = live_pct(
+        u64::try_from(used_slots).unwrap_or(u64::MAX),
+        u64::try_from(total_slots).unwrap_or(u64::MAX),
+    );
+    let vcpu_pct = live_pct(vm_vcpus, total_cores);
+    let mem_pct = live_pct(vm_mem_bytes, total_mem_bytes);
+    let host_pct = live_pct(
+        u64::try_from(reporting).unwrap_or(u64::MAX),
+        u64::try_from(total_hosts).unwrap_or(u64::MAX),
+    );
+
+    let live_sections = [
+        Section {
+            name: "Cluster",
+            to: Route::Cluster {},
+            q: "Which machines are up, and what runs where?",
+            kv: [
+                (
+                    "Machines",
+                    if hosts_known {
+                        format!("{reporting} of {total_hosts} reporting")
+                    } else {
+                        "not known".to_string()
+                    },
+                ),
+                (
+                    "Lease slots",
+                    if hosts_known {
+                        format!("{used_slots} of {total_slots}")
+                    } else {
+                        "not known".to_string()
+                    },
+                ),
+                (
+                    "Virtual machines",
+                    if vms_known {
+                        format!("{vms_running} running of {vms_total}")
+                    } else {
+                        "not known".to_string()
+                    },
+                ),
+            ],
+        },
+        Section {
+            name: "Capacity",
+            to: Route::Capacity {},
+            q: "How much room is left, and what if a machine stops?",
+            kv: [
+                (
+                    "VM vCPUs",
+                    if total_cores > 0 {
+                        format!("{vm_vcpus} of {total_cores} cores")
+                    } else {
+                        format!("{vm_vcpus} allocated")
+                    },
+                ),
+                (
+                    "VM memory",
+                    if total_mem_bytes > 0 {
+                        format!(
+                            "{} of {}",
+                            crate::run::size(vm_mem_bytes),
+                            crate::run::size(total_mem_bytes)
+                        )
+                    } else {
+                        crate::run::size(vm_mem_bytes)
+                    },
+                ),
+                (
+                    "Volumes",
+                    if volumes.is_some() {
+                        format!("{vol_count} ({vol_replicated} replicated)")
+                    } else {
+                        "not known".to_string()
+                    },
+                ),
+            ],
+        },
+        Section {
+            name: "Stats",
+            to: Route::Stats {},
+            q: "How are admission, programs and machines behaving?",
+            kv: [
+                (
+                    "Requests",
+                    if requests_known {
+                        req_total.to_string()
+                    } else {
+                        "not known".to_string()
+                    },
+                ),
+                (
+                    "Accepted",
+                    if requests_known {
+                        format!("{req_done} accepted · {req_refused} refused")
+                    } else {
+                        "not known".to_string()
+                    },
+                ),
+                (
+                    "Programs",
+                    if workloads_known {
+                        format!("{running_w} of {} running", workloads.len())
+                    } else {
+                        "not known".to_string()
+                    },
+                ),
+            ],
+        },
+    ];
+
+    rsx! {
+        div { class: "cols",
+            Panel {
+                title: "Virtual machines & storage",
+                meta: "Open Virtual machines".to_string(),
+                meta_link: Route::Resources { noun: "vm".to_string() },
+                dl {
+                    class: "kv",
+                    style: "grid-template-columns:minmax(0,1fr) auto",
+                    dt { "Virtual machines" }
+                    dd { class: "num",
+                        if vms_known {
+                            "{vms_running} running of {vms_total}"
+                        } else {
+                            "not known"
+                        }
+                    }
+                    dt { "VM compute allocated" }
+                    dd { class: "num",
+                        if vms_known {
+                            "{vm_vcpus} vCPU · {crate::run::size(vm_mem_bytes)}"
+                        } else {
+                            "not known"
+                        }
+                    }
+                    dt { "Volumes" }
+                    dd { class: "num",
+                        if volumes.is_some() {
+                            "{vol_count} ({crate::run::size(vol_bytes)}, {vol_replicated} replicated)"
+                        } else {
+                            "not known"
+                        }
+                    }
+                    dt { "Network leases" }
+                    dd { class: "num",
+                        if networks.is_some() {
+                            {format!("{net_leases} across {net_count} network{}", if net_count == 1 { "" } else { "s" })}
+                        } else {
+                            "not known"
+                        }
+                    }
+                }
+                div { class: "acts", style: "margin-top:var(--space-4)",
+                    Link {
+                        class: "btn primary",
+                        to: Route::Library {
+                            find: Default::default(),
+                        },
+                        "Launch an app"
+                    }
+                    Link {
+                        class: "btn",
+                        to: Route::Create { noun: "vm".to_string() },
+                        "Create VM"
+                    }
+                }
+            }
+
+            Panel {
+                title: "Capacity",
+                meta: "Open Capacity".to_string(),
+                meta_link: Route::Capacity {},
+                if hosts_known {
+                    div {
+                        class: "gauges",
+                        style: "grid-template-columns:repeat(2,minmax(0,1fr))",
+                        Gauge {
+                            label: "Lease slots",
+                            pct: slot_pct,
+                            sub: format!("{used_slots} of {total_slots}"),
+                        }
+                        Gauge {
+                            label: "VM vCPUs",
+                            pct: vcpu_pct,
+                            sub: if total_cores > 0 {
+                                format!("{vm_vcpus} of {total_cores} cores")
+                            } else {
+                                format!("{vm_vcpus} allocated")
+                            },
+                        }
+                        Gauge {
+                            label: "VM memory",
+                            pct: mem_pct,
+                            sub: if total_mem_bytes > 0 {
+                                format!(
+                                    "{} of {}",
+                                    crate::run::size(vm_mem_bytes),
+                                    crate::run::size(total_mem_bytes)
+                                )
+                            } else {
+                                format!("{} allocated", crate::run::size(vm_mem_bytes))
+                            },
+                        }
+                        Gauge {
+                            label: "Machines up",
+                            pct: host_pct,
+                            sub: format!("{reporting} of {total_hosts}"),
+                        }
+                    }
+                } else {
+                    p { class: "note", "Waiting for the cluster's machine list." }
+                }
+            }
+        }
+
+        div { class: "cols-3",
+            for s in live_sections {
+                section { key: "{s.name}", class: "panel",
+                    div { class: "panel-head",
+                        h2 { class: "panel-title",
+                            Link { to: s.to.clone(), {s.name} }
+                        }
+                    }
+                    p { class: "muted", style: "margin:0 0 var(--space-3)", {s.q} }
+                    dl {
+                        class: "kv",
+                        style: "grid-template-columns:minmax(0,1fr) auto",
+                        for (k , v) in s.kv {
+                            dt { key: "{k}", {k} }
+                            dd { class: "num", {v} }
+                        }
+                    }
+                    p { style: "margin:var(--space-3) 0 0",
+                        Link { to: s.to, "Open {s.name}" }
+                    }
+                }
+            }
         }
     }
 }

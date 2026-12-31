@@ -67,6 +67,7 @@ jobs:
           gh run download "$images" --name image-qemu-aarch64 --dir image
           gh run download "$images" --name image-issuer-qemu-aarch64 --dir issuer
           gh run download "$images" --name image-qemu-compute-aarch64 --dir compute || true
+          gh run download "$images" --name image-runner-aarch64 --dir runner || true
           gh run download "$app" --name mission-control-dmg --dir app
           (cd app && shasum -a 256 -c SHA256SUMS-dmg)
           hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/disk" app/*.dmg
@@ -79,8 +80,12 @@ jobs:
           for f in "$in"/compute/*-compute-production-aarch64.raw; do
             if [ -f "$f" ]; then compute=(--compute "$f"); fi
           done
+          runner=()
+          for f in "$in"/runner/nl-runner-aarch64.raw; do
+            if [ -f "$f" ]; then runner=(--runner-image "$f"); fi
+          done
           scripts/dev_kit.sh --image "$(ls "$in"/image/*-production-aarch64.raw)" \
-            --issuer "$(ls "$in"/issuer/*-issuer-aarch64.raw)" "${compute[@]}" \
+            --issuer "$(ls "$in"/issuer/*-issuer-aarch64.raw)" "${compute[@]}" "${runner[@]}" \
             --app "$(ls -d "$in"/*.app)" --out "$RUNNER_TEMP/kit"
           mkdir "$RUNNER_TEMP/out"
           # In a tar, since an artifact keeps no file's mode.
@@ -123,6 +128,7 @@ jobs:
           gh run download "$images" --name image-qemu-x86_64 --dir image
           gh run download "$images" --name image-issuer-qemu-x86_64 --dir issuer
           gh run download "$images" --name image-qemu-compute-x86_64 --dir compute || true
+          gh run download "$images" --name image-runner-x86_64 --dir runner || true
       - name: The kit
         run: |
           in=$RUNNER_TEMP/in
@@ -130,8 +136,12 @@ jobs:
           for f in "$in"/compute/*-compute-production-x86_64.raw; do
             if [ -f "$f" ]; then compute=(--compute "$f"); fi
           done
+          runner=()
+          for f in "$in"/runner/nl-runner-x86_64.raw; do
+            if [ -f "$f" ]; then runner=(--runner-image "$f"); fi
+          done
           scripts/dev_kit.sh --image "$(ls "$in"/image/*-production-x86_64.raw)" \
-            --issuer "$(ls "$in"/issuer/*-issuer-x86_64.raw)" "${compute[@]}" --out "$RUNNER_TEMP/kit"
+            --issuer "$(ls "$in"/issuer/*-issuer-x86_64.raw)" "${compute[@]}" "${runner[@]}" --out "$RUNNER_TEMP/kit"
           mkdir "$RUNNER_TEMP/out"
           tar -czf "$RUNNER_TEMP/out/$KIT.tar.gz" -C "$RUNNER_TEMP/kit" .
           ls -l "$RUNNER_TEMP/out"

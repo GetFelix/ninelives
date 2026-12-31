@@ -127,7 +127,7 @@ impl Service {
     }
 
     /// Like [`Self::turn`], notifying `on_missing_image` whenever an
-    /// `OpenImage` request misses the local cache (`Reason::NoVolume`) so the
+    /// `OpenImage` request misses the local cache (`Reason::NoImage`) so the
     /// storage driver can fetch the shared image on demand.
     pub fn turn_with(
         &mut self,
@@ -224,7 +224,7 @@ fn serve(
                     Request::OpenImage {
                         image, namespace, ..
                     },
-                    (Reply::Refused(Reason::NoVolume), None),
+                    (Reply::Refused(Reason::NoImage), None),
                 ) = (&request, &res)
                 {
                     on_missing_image(image, namespace);

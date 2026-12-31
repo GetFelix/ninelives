@@ -629,3 +629,34 @@ fn a_part_of_a_copy_has_one_volume_at_least_and_not_too_many() {
     }
     assert!(Request::Clone(part(crate::MAX_CLONES)).encode().len() <= super::wire::MAX_MESSAGE);
 }
+
+#[test]
+fn missing_open_image_notifies_on_missing_image() {
+    let dir = TempDir::new();
+    let mut store = store(&dir, &[]);
+    let uid = my_uid(&dir);
+    let (mut service, client) = serve(&dir, uid);
+    let image = nl_vm_images::ImageId::from_digest([0x42; 32]);
+    let namespace = id("system");
+    let req = Request::OpenImage {
+        vm: id("openbao-vault"),
+        image,
+        namespace: namespace.clone(),
+    };
+    let mut missed = Vec::new();
+    let mut record = |img: &nl_vm_images::ImageId, ns: &VolumeId| {
+        missed.push((*img, ns.clone()));
+    };
+    // Accept the client connection first, then serve the OpenImage request.
+    service
+        .turn_with(&mut store, Some(Duration::from_secs(1)), &mut record)
+        .unwrap();
+    client.send(&req.encode(), None);
+    service
+        .turn_with(&mut store, Some(Duration::from_secs(1)), &mut record)
+        .unwrap();
+    let (reply, fd) = client.recv().expect("reply");
+    assert!(fd.is_none());
+    assert_eq!(reply, Reply::Refused(Reason::NoImage));
+    assert_eq!(missed, vec![(image, namespace)]);
+}

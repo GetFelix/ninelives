@@ -423,6 +423,10 @@ class FormationOrder(unittest.TestCase):
                  mock.patch.object(cluster, "fx", side_effect=fake_fx), \
                  mock.patch.object(cluster, "library"), \
                  mock.patch.object(cluster, "admitting"), \
+                 mock.patch.object(cluster, "grant_operator_dev_rights", side_effect=lambda: events.append("grants")), \
+                 mock.patch.object(cluster, "s3_up", side_effect=lambda: events.append("s3_up")), \
+                 mock.patch.object(cluster, "setup_dev_bucket", side_effect=lambda: events.append("bucket")), \
+                 mock.patch.object(cluster, "seed_apps", side_effect=lambda: events.append("seed_apps")), \
                  mock.patch.object(cluster, "open_shop"):
                 cluster.form()
 
@@ -437,6 +441,109 @@ class FormationOrder(unittest.TestCase):
                     "admit:compute-2",
                     "joined:compute-1",
                     "joined:compute-2",
+                    "grants",
+                    "s3_up",
+                    "bucket",
+                    "seed_apps",
+                ],
+            )
+
+
+class DevImageStoreAndSeeding(unittest.TestCase):
+    def test_ensure_s3_tls_signs_ip_san_cert_verified_by_cluster_ca(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(dc, "accelerator", return_value="tcg"):
+            cluster = dc.Cluster(pathlib.Path(folder))
+            cluster.folders()
+            cluster.ceremony_dir.mkdir(parents=True, exist_ok=True)
+            ca_key_pem = pathlib.Path(folder) / "ca.key.pem"
+            ca_cert = cluster.operator / "cluster.pem"
+            subprocess.run(
+                [
+                    "openssl", "req", "-x509", "-newkey", "ec",
+                    "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                    "-nodes", "-days", "10",
+                    "-subj", "/CN=test-cluster-ca",
+                    "-keyout", str(ca_key_pem), "-out", str(ca_cert),
+                ],
+                check=True,
+                capture_output=True,
+            )
+            # Store cluster-root.key in PKCS#8 DER format, just like nl-test-ceremony does.
+            der = subprocess.run(
+                ["openssl", "pkey", "-in", str(ca_key_pem), "-outform", "DER"],
+                check=True,
+                capture_output=True,
+            ).stdout
+            (cluster.ceremony_dir / "cluster-root.key").write_bytes(der)
+
+            cert, key = cluster.ensure_s3_tls()
+            self.assertTrue(cert.is_file() and key.is_file())
+            self.assertEqual(key.stat().st_mode & 0o777, 0o600)
+            verify = subprocess.run(
+                ["openssl", "verify", "-CAfile", str(ca_cert), str(cert)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(verify.returncode, 0, verify.stderr)
+            text = subprocess.run(
+                ["openssl", "x509", "-in", str(cert), "-noout", "-text"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout
+            self.assertIn(f"IP Address:{dc.HERE}", text)
+            self.assertIn(f"DNS:dev-s3.{dc.CLUSTER}.internal", text)
+
+    def test_ensure_credentials_root_extracts_from_ceremony_answer(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(dc, "accelerator", return_value="tcg"):
+            cluster = dc.Cluster(pathlib.Path(folder))
+            cluster.folders()
+            cluster.ceremony_dir.mkdir(parents=True, exist_ok=True)
+            body = (
+                struct.pack("!HH", dc.ANSWER_CLUSTER_ROOT, 4) + b"root"
+                + struct.pack("!HH", dc.ANSWER_CREDENTIALS_ROOT, 5) + b"creds"
+            )
+            head = dc.ANSWER_MAGIC + b"\0\x01\0\0" + len(body).to_bytes(4, "big") + body
+            answer = (head + hashlib.sha256(head).digest()).ljust(dc.PARTITION, b"\0")
+            (cluster.ceremony_dir / "answer").write_bytes(answer)
+
+            out = cluster.ensure_credentials_root()
+            self.assertEqual(out, cluster.operator / "credentials.pem")
+            self.assertIn("-----BEGIN CERTIFICATE-----", out.read_text())
+
+    def test_seed_apps_uploads_runner_and_every_advertised_library_app(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(dc, "accelerator", return_value="tcg"):
+            cluster = dc.Cluster(pathlib.Path(folder))
+            cluster.folders()
+            cluster.save(cores=1, workers=0, compute=2, formed=True)
+            runner_file = cluster.kit.root / dc.Kit.RUNNER
+            runner_file.parent.mkdir(parents=True, exist_ok=True)
+            runner_file.write_bytes(b"runner-disk")
+
+            uploaded: list[str] = []
+
+            def fake_ensure_erofs(app, **_):
+                p = cluster.app_images_dir / f"app-{app.container_name}.erofs"
+                p.write_bytes(b"erofs")
+                return p
+
+            with mock.patch.object(cluster, "ready"), \
+                 mock.patch.object(cluster, "grant_operator_dev_rights"), \
+                 mock.patch.object(cluster, "s3_up"), \
+                 mock.patch.object(cluster, "setup_dev_bucket"), \
+                 mock.patch.object(cluster, "_uploaded_images", return_value=set()), \
+                 mock.patch.object(cluster, "_upload_image_file", side_effect=lambda p, name, force=False: uploaded.append(name)), \
+                 mock.patch.object(dc.dev_apps, "ensure_erofs", side_effect=fake_ensure_erofs):
+                cluster.seed_apps()
+
+            self.assertEqual(
+                uploaded,
+                [
+                    "system/nl-runner",
+                    "system/app-caddy",
+                    "system/app-forgejo",
+                    "system/app-openbao",
+                    "system/app-postgres",
                 ],
             )
 

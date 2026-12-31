@@ -126,6 +126,7 @@ unsafe extern "C" {
     fn umount2(target: *const c_char, flags: c_int) -> c_int;
     fn mknod(pathname: *const c_char, mode: u32, dev: u64) -> c_int;
     fn chmod(pathname: *const c_char, mode: u32) -> c_int;
+    fn chown(pathname: *const c_char, owner: u32, group: u32) -> c_int;
     fn fork() -> c_int;
     fn unshare(flags: c_int) -> c_int;
     fn prctl(option: c_int, arg2: c_ulong, arg3: c_ulong, arg4: c_ulong, arg5: c_ulong) -> c_int;
@@ -654,6 +655,16 @@ pub(crate) fn spawn_container(
         let dst = format!("{}{}", launch.root, bind.to);
         let src_meta = fs::metadata(&bind.from)?;
         if src_meta.is_dir() {
+            if !bind.read_only && (ids.uid != 0 || ids.gid != 0) {
+                use std::os::unix::fs::MetadataExt as _;
+                if src_meta.uid() == 0
+                    && src_meta.gid() == 0
+                    && let Ok(c_from) = cstr(&bind.from)
+                {
+                    // SAFETY: c_from is a valid NUL-terminated path to the volume data directory.
+                    let _ = unsafe { chown(c_from.as_ptr(), ids.uid, ids.gid) };
+                }
+            }
             fs::create_dir_all(&dst)?;
         } else {
             if let Some(parent) = Path::new(&dst).parent() {
@@ -804,6 +815,15 @@ fn child_setup_and_exec(
             }
         }
     }
+    let shm_dir = format!("{dev_dir}/shm");
+    let _ = fs::create_dir_all(&shm_dir);
+    let _ = mount_fs(
+        Some("tmpfs"),
+        &shm_dir,
+        Some("tmpfs"),
+        MS_NOSUID | MS_NODEV | MS_NOEXEC,
+        Some("mode=1777,size=64m"),
+    );
 
     // pivot_root into container root.
     let put_old = format!("{root_str}/.old_root");

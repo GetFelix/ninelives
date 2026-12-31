@@ -4,6 +4,7 @@
   tools/cluster.sh up [--kit DIR]         start it: form it the first time, power it on after that
   tools/cluster.sh status                 its machines, and what to do next
   tools/cluster.sh app                    open mission control on it
+  tools/cluster.sh seed-apps [APP...]     upload nl-runner and advertised Library container app images
   tools/cluster.sh fx ARG...              fx, connected to it as its operator
   tools/cluster.sh shop [--order 1450]    the sample shop's orders to its fraud check, or one of yours
   tools/cluster.sh readings [PROGRAM]     send this computer's load to a program, once a second
@@ -52,19 +53,25 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import dev_apps  # noqa: E402
 import dev_switch  # noqa: E402
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent
+REPO = SCRIPTS.parent
 MAC = sys.platform == "darwin"
 NETWORK, PREFIX = "10.77.0", 24
 HERE = f"{NETWORK}.1"
 NIC_MAC_PREFIX = "52:54:00:4e:4c:"
 ISSUER_NAME = "issuer.dev-cluster.internal"
 CLUSTER = "dev-cluster"
-ISSUER_PORT, PEOPLE_PORT, CLIENT_PORT, API_PORT = 7443, 7444, 5000, 8443
+ISSUER_PORT, PEOPLE_PORT, CLIENT_PORT, API_PORT, S3_PORT = 7443, 7444, 5000, 8443, 9443
+S3_BUCKET, S3_REGION = "ninelives", "us-east-1"
+S3_ACCESS_KEY, S3_SECRET_KEY = "ninelives-dev", "ninelives-dev-secret"
+S3_URL = f"https://{HERE}:{S3_PORT}/{S3_BUCKET}"
 MEMORY_MIB = {"issuer": 768, "core": 1536, "storage": 1536, "worker": 1024, "compute": 3072}
 VCPU = {"issuer": 2, "core": 2, "storage": 2, "worker": 2, "compute": 4}
 # The namespace whose programs run on this cluster: `system`, on the core
@@ -88,7 +95,7 @@ CPU_TCG = {"aarch64": "neoverse-n1", "x86_64": "max"}
 PERMANENT = 78
 ISSUER_ROOT = 5
 JOIN_MAGIC = b"NLJOIN01"
-ANSWER_MAGIC, ANSWER_CLUSTER_ROOT = b"NLISSA01", 5
+ANSWER_MAGIC, ANSWER_CLUSTER_ROOT, ANSWER_CREDENTIALS_ROOT = b"NLISSA01", 5, 15
 MADE_TOKEN = re.compile(r"^made (core|storage|worker) token ([0-9a-f]{32}) for node (\S+);", re.M)
 MARKER = "FOR DEVELOPMENT ONLY"
 # The longest path a unix socket may have on macOS, with its end.
@@ -316,6 +323,8 @@ class Kit:
     SHOP = "bin/order-shop"
     # Optional compute image for nested VMs (`up --vms` / `up --compute N`).
     COMPUTE = "images/compute.raw"
+    # Optional nl-runner guest boot image for 1-click container apps (`system/nl-runner`).
+    RUNNER = "images/nl-runner.raw"
     # The modules of the workload library's entries (library/entries/).
     LIBRARY = "wasm/library"
     # Optional system controller modules (admission + VM/volume/network controllers).
@@ -337,6 +346,9 @@ class Kit:
     def compute(self) -> pathlib.Path | None:
         return self.root / self.COMPUTE if (self.root / self.COMPUTE).is_file() else None
 
+    def runner(self) -> pathlib.Path | None:
+        return self.root / self.RUNNER if (self.root / self.RUNNER).is_file() else None
+
     def missing(self) -> list[str]:
         return [f for name, f in self.FILES.items() if not (self.root / f).is_file()]
 
@@ -350,6 +362,7 @@ class Kit:
             *self.FILES.values(),
             *([self.SHOP] if self.shop() else []),
             *([self.COMPUTE] if self.compute() else []),
+            *([self.RUNNER] if self.runner() else []),
             *(f"{self.LIBRARY}/{m.name}" for m in self.library()),
             *(f"{self.PROGRAMS}/{m.name}" for m in self.programs()),
         ]
@@ -603,6 +616,7 @@ class Cluster:
         self.root = root
         self.disks, self.logs, self.run = root / "disks", root / "logs", root / "run"
         self.operator, self.ceremony_dir = root / "operator", root / "ceremony"
+        self.s3_dir, self.app_images_dir = root / "s3", root / "app-images"
         self.state_file = root / "cluster.json"
         self.kit = Kit(root / "kit")
         self.programs = Programs(self.run, self.logs)
@@ -642,7 +656,7 @@ class Cluster:
     def folders(self) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
         os.chmod(self.root, 0o700)
-        for folder in (self.disks, self.logs, self.run, self.operator):
+        for folder in (self.disks, self.logs, self.run, self.operator, self.s3_dir, self.app_images_dir):
             folder.mkdir(mode=0o700, exist_ok=True)
         (self.root / "README").write_text(
             f"{MARKER}: a NineLives cluster on this computer, made by tools/cluster.sh.\n"
@@ -696,6 +710,94 @@ class Cluster:
         self.programs.start("link", command)
         if not within(15, self.linked, 0.2):
             raise Stop(f"this Mac didn't get its address on the machines' network:\n{self.programs.last_words('link')}")
+
+    def ensure_credentials_root(self) -> pathlib.Path:
+        """Ensure operator/credentials.pem exists, extracting it from ceremony/answer if needed."""
+        dest = self.operator / "credentials.pem"
+        if dest.is_file():
+            return dest
+        answer_path = self.ceremony_dir / "answer"
+        if not answer_path.is_file():
+            raise Stop(f"no {dest.name} and no {answer_path}: form the cluster first")
+        answer = framed(answer_path.read_bytes(), ANSWER_MAGIC)
+        if ANSWER_CREDENTIALS_ROOT not in answer:
+            raise Stop("this cluster's ceremony answer holds no credentials root")
+        text = pem(answer[ANSWER_CREDENTIALS_ROOT][0], "CERTIFICATE")
+        dest.unlink(missing_ok=True)
+        with os.fdopen(os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+            f.write(text)
+        return dest
+
+    def ensure_s3_tls(self) -> tuple[pathlib.Path, pathlib.Path]:
+        """Generate a TLS server cert/key for 10.77.0.1 signed by the dev cluster's own CA."""
+        cert, key = self.operator / "s3-cert.pem", self.operator / "s3-key.pem"
+        if cert.is_file() and key.is_file():
+            return cert, key
+        ca_cert = self.operator / "cluster.pem"
+        ca_key_raw = self.ceremony_dir / "cluster-root.key"
+        if not ca_cert.is_file() or not ca_key_raw.is_file():
+            raise Stop("cannot sign local S3 certificate: cluster CA files are missing")
+        raw_bytes = ca_key_raw.read_bytes()
+        ca_key_pem = raw_bytes.decode("utf-8") if b"BEGIN " in raw_bytes else pem(raw_bytes, "PRIVATE KEY")
+        with tempfile.TemporaryDirectory(prefix="nl-s3-tls-") as td:
+            tmp = pathlib.Path(td)
+            ca_key_file = tmp / "ca.key"
+            with os.fdopen(os.open(ca_key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+                f.write(ca_key_pem)
+            new_key = tmp / "s3.key"
+            csr = tmp / "s3.csr"
+            ext = tmp / "ext.cnf"
+            ext.write_text(
+                "basicConstraints=CA:FALSE\n"
+                "keyUsage=digitalSignature\n"
+                "extendedKeyUsage=serverAuth\n"
+                f"subjectAltName=IP:{HERE},DNS:dev-s3.{CLUSTER}.internal\n",
+                encoding="utf-8",
+            )
+            new_cert = tmp / "s3.crt"
+            serial = tmp / "ca.srl"
+            for cmd in (
+                ["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(new_key)],
+                ["openssl", "req", "-new", "-key", str(new_key), "-subj", f"/CN=dev-s3.{CLUSTER}.internal", "-out", str(csr)],
+                ["openssl", "x509", "-req", "-in", str(csr), "-CA", str(ca_cert), "-CAkey", str(ca_key_file),
+                 "-CAcreateserial", "-CAserial", str(serial), "-out", str(new_cert), "-days", "365",
+                 "-sha256", "-extfile", str(ext)],
+            ):
+                done = subprocess.run(cmd, capture_output=True, text=True)
+                if done.returncode != 0:
+                    raise Stop(f"openssl failed while creating local S3 cert: {done.stderr.strip()}")
+            for src, dst in ((new_key, key), (new_cert, cert)):
+                dst.unlink(missing_ok=True)
+                with os.fdopen(os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
+                    out.write(src.read_bytes())
+        return cert, key
+
+    def s3_up(self) -> None:
+        """Start the local HTTPS S3 object store on 10.77.0.1:9443 if not running."""
+        if self.programs.pid("s3") is not None:
+            return
+        self.s3_dir.mkdir(mode=0o700, exist_ok=True)
+        cert, key = self.ensure_s3_tls()
+        cmd = [
+            sys.executable, str(SCRIPTS / "dev_s3.py"),
+            "--bind", HERE, "--port", str(S3_PORT),
+            "--dir", str(self.s3_dir), "--bucket", S3_BUCKET,
+            "--cert", str(cert), "--key", str(key),
+            "--access-key", S3_ACCESS_KEY,
+        ]
+        self.programs.start("s3", cmd)
+
+        def listening() -> bool:
+            if self.programs.pid("s3") is None:
+                return True
+            try:
+                with socket.create_connection((HERE, S3_PORT), timeout=0.5):
+                    return True
+            except OSError:
+                return False
+
+        if not within(10, listening, 0.1) or self.programs.pid("s3") is None:
+            raise Stop(f"the local image store didn't start:\n{self.programs.last_words('s3')}")
 
     # machines
 
@@ -778,14 +880,16 @@ class Cluster:
                 "FX_CONTROL_PLANE": f"{NETWORK}.11:{API_PORT}", "FX_TOKEN_DIR": str(own / "tokens"),
                 "FX_TENANT": CLUSTER, "FX_NAMESPACE": NAMESPACE, "FX_BROKERS": f"{NETWORK}.21:{CLIENT_PORT}",
                 "FX_SERVER_NAME": cluster_env()["FELIX_SERVER_NAME"], "FX_CA_FILE": str(own / "cluster.pem"),
+                "FX_STORE_CA": str(own / "cluster.pem"), "FX_CREDENTIALS_ROOT": str(own / "credentials.pem"),
                 "FX_TOKEN_FILE": str(own / "tokens" / CLUSTER / "broker.jwt"),
                 "FX_CERT_FILE": str(own / "tokens" / CLUSTER / "operator.pem"),
                 "FX_KEY_FILE": str(own / "operator-key.pem")}
         return {**{k: v for k, v in os.environ.items() if not k.startswith(("FX_", "FELIX"))}, **mine}
 
-    def fx(self, *argv: str, env: dict[str, str] | None = None, timeout: float = 300) -> str:
+    def fx(self, *argv: str, env: dict[str, str] | None = None, timeout: float = 300,
+           input_text: str | None = None) -> str:
         done = subprocess.run([str(self.kit.path("fx")), *argv], env={**self.fx_env(), **(env or {})},
-                              capture_output=True, text=True, timeout=timeout * self.slow)
+                              input=input_text, capture_output=True, text=True, timeout=timeout * self.slow)
         if done.returncode != 0:
             said = f"{done.stdout.strip()}\n{done.stderr.strip()}".strip()
             raise Stop(f"fx {' '.join(argv[:3])}: {said[-900:]}")
@@ -886,13 +990,21 @@ class Cluster:
         self.admitting()
         if compute:
             self.grant_operator_dev_rights()
+            self.s3_up()
+            self.setup_dev_bucket()
         self.save(formed=True)
+        if compute and getattr(self, "_seed_apps_on_form", True):
+            say("    seeding container app images (nl-runner + advertised Library apps)")
+            try:
+                self.seed_apps()
+            except (Stop, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+                say(f"    app image seeding skipped ({e}); run `tools/cluster.sh seed-apps` when online")
         say("7/7 a sample shop sends its orders to a fraud check, one a second for a minute")
         self.open_shop()
 
     def grant_operator_dev_rights(self) -> None:
-        """Grant the local dev operator full app/VM/volume/network/image rights
-        so Mission Control 1-click Library apps and VM operations work out of the box."""
+        """Grant the local dev operator full app/VM/volume/network/image/credential
+        rights so Mission Control 1-click Library apps and VM operations work out of the box."""
         cert = self.operator / "tokens" / CLUSTER / "operator.pem"
         if not cert.is_file():
             self.token("broker")
@@ -912,6 +1024,7 @@ class Cluster:
             "volume.create", "volume.grow", "volume.delete", "volume.attach", "volume.snapshot", "volume.rollback",
             "network.create", "network.change", "network.delete", "network.attach", "network.lan", "network.vlan",
             "image.read", "image.upload", "image.delete", "workload.run",
+            "credential.set", "credential.delete", "credential.cluster", "credential.use",
         )
         env = {"FX_TOKEN_FILE": str(self.token("controlplane"))}
         for action in grants:
@@ -919,6 +1032,134 @@ class Cluster:
                 self.fx("grant", who, action, ".*", "--yes", env=env, timeout=30)
             except (Stop, subprocess.TimeoutExpired):
                 pass
+
+    def setup_dev_bucket(self) -> None:
+        """Provision nl-credentials (`images-key`, `backup-key`, `bucket`) for the local HTTPS S3 store."""
+        creds_root = self.ensure_credentials_root()
+        self.token("broker")
+        existing = ""
+        with contextlib.suppress(Stop, subprocess.TimeoutExpired):
+            existing = self.fx("credential", "ls", timeout=30)
+
+        def has_cred(name: str) -> bool:
+            return bool(re.search(rf"(?m)^\s*{re.escape(name)}\b", existing))
+
+        if not has_cred("images-key"):
+            self.until(60, "images-key credential was not created",
+                       lambda: self.fx("credential", "make", "images-key", "--for", "cluster=images-key", timeout=60) or True, 3)
+        if not has_cred("backup-key"):
+            self.until(60, "backup-key credential was not created",
+                       lambda: self.fx("credential", "make", "backup-key", "--for", "cluster=backup-key", timeout=60) or True, 3)
+        if not has_cred("bucket"):
+            secret = f"{S3_REGION}:{S3_ACCESS_KEY}:{S3_SECRET_KEY}\n"
+            self.until(
+                60,
+                "bucket credential was not stored",
+                lambda: self.fx(
+                    "credential", "set", "bucket",
+                    "--for", f"bucket={S3_URL}",
+                    "--credentials-root", str(creds_root),
+                    input_text=secret,
+                    timeout=60,
+                ) or True,
+                3,
+            )
+
+    def _uploaded_images(self) -> set[str]:
+        """Names of images currently `uploaded` in the cluster image library."""
+        self.token("broker")
+        try:
+            raw = self.fx("image", "list", "--json", timeout=30)
+            data = json.loads(raw)
+            return {
+                item["name"]
+                for item in data.get("images", [])
+                if item.get("state") == "uploaded" and isinstance(item.get("name"), str)
+            }
+        except (Stop, ValueError, KeyError, subprocess.TimeoutExpired):
+            return set()
+
+    def _upload_image_file(self, path: pathlib.Path, name: str, force: bool = False) -> None:
+        self.token("broker")
+        ca = self.operator / "cluster.pem"
+        if force:
+            with contextlib.suppress(Stop, subprocess.TimeoutExpired):
+                self.fx("image", "delete", name, "--store-ca", str(ca), timeout=60)
+        # Wait briefly if nl-links is still picking up fresh credentials.
+        self.until(
+            90,
+            f"upload of {name} did not succeed",
+            lambda: self.fx(
+                "image", "upload", str(path),
+                "--name", name, "--kind", "disk", "--store-ca", str(ca),
+                timeout=300,
+            ) or True,
+            4,
+        )
+
+    def seed_apps(
+        self,
+        names: list[str] | None = None,
+        runner_path: pathlib.Path | None = None,
+        force: bool = False,
+        tag_overrides: dict[str, str] | None = None,
+    ) -> None:
+        """Seed `system/nl-runner` and every advertised Library container app image."""
+        self.ready()
+        if not any(m.compute for m in self.machines):
+            raise Stop("this cluster has no compute machines: start one with `tools/cluster.sh up --compute 2`")
+        self.grant_operator_dev_rights()
+        self.s3_up()
+        self.setup_dev_bucket()
+
+        all_apps = dev_apps.discover_library_apps(REPO)
+        if not all_apps:
+            raise Stop(f"no container apps found under {REPO / 'library' / 'entries'}")
+        if names:
+            wanted = {n.strip().lower() for n in names if n.strip()}
+            known = {a.container_name for a in all_apps}
+            unknown = sorted(wanted - known)
+            if unknown:
+                raise Stop(f"unknown app(s): {', '.join(unknown)} (available: {', '.join(sorted(known))})")
+            selected = [a for a in all_apps if a.container_name in wanted]
+        else:
+            selected = all_apps
+
+        already = set() if force else self._uploaded_images()
+        runner_img = runner_path or self.kit.runner()
+        oci_arch = dev_apps.oci_arch_for(arch())
+        total = len(selected) + (1 if runner_img is not None else 0)
+        step = 0
+
+        if runner_img is not None:
+            step += 1
+            if "system/nl-runner" in already:
+                say(f"  [{step}/{total}] system/nl-runner (already uploaded)")
+            else:
+                say(f"  [{step}/{total}] uploading system/nl-runner from {runner_img.name}…")
+                self._upload_image_file(runner_img, "system/nl-runner", force=force)
+                say(f"  [{step}/{total}] system/nl-runner ready")
+        elif "system/nl-runner" not in already:
+            say("  note: kit has no images/nl-runner.raw yet; pass `--runner PATH` or run `tools/cluster.sh preload-runner PATH`")
+
+        for app in selected:
+            step += 1
+            if app.library_image in already:
+                say(f"  [{step}/{total}] {app.library_image} (already uploaded)")
+                continue
+            say(f"  [{step}/{total}] preparing {app.entry_name} ({app.library_image})…")
+            erofs = dev_apps.ensure_erofs(
+                app,
+                oci_arch=oci_arch,
+                cache_dir=self.app_images_dir,
+                fx_bin=self.kit.path("fx"),
+                tag_overrides=tag_overrides,
+                force=force,
+                log=say,
+            )
+            say(f"    uploading {app.library_image}…")
+            self._upload_image_file(erofs, app.library_image, force=force)
+            say(f"  [{step}/{total}] {app.library_image} ready")
 
     def until(self, seconds: float, what: str, ask, every: float):
         """What `ask` came to, once it raises nothing and isn't false."""
@@ -976,13 +1217,18 @@ class Cluster:
 
     def operator_files(self, config: bytes) -> None:
         """The operator's certificate and key for fx, the issuer's root by its
-        fingerprint, and the cluster's root (issuer.md, "A test ceremony")."""
+        fingerprint, and the cluster's roots (issuer.md, "A test ceremony")."""
         key = (self.ceremony_dir / "operator.key").read_bytes()
         answer = framed((self.ceremony_dir / "answer").read_bytes(), ANSWER_MAGIC)
         (self.operator / "tokens").mkdir(mode=0o700, exist_ok=True)
-        for name, text in (("operator-cert.pem", pem((self.ceremony_dir / "operator.der").read_bytes(), "CERTIFICATE")),
-                           ("operator-key.pem", pem(key, "PRIVATE KEY")),
-                           ("cluster.pem", pem(answer[ANSWER_CLUSTER_ROOT][0], "CERTIFICATE"))):
+        files = [
+            ("operator-cert.pem", pem((self.ceremony_dir / "operator.der").read_bytes(), "CERTIFICATE")),
+            ("operator-key.pem", pem(key, "PRIVATE KEY")),
+            ("cluster.pem", pem(answer[ANSWER_CLUSTER_ROOT][0], "CERTIFICATE")),
+        ]
+        if ANSWER_CREDENTIALS_ROOT in answer:
+            files.append(("credentials.pem", pem(answer[ANSWER_CREDENTIALS_ROOT][0], "CERTIFICATE")))
+        for name, text in files:
             path = self.operator / name
             path.unlink(missing_ok=True)
             with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
@@ -1055,7 +1301,7 @@ class Cluster:
         return False
 
     def up(self, cores: int, workers: int, kit: pathlib.Path | None, release: str | None = None,
-           compute: int = 0) -> None:
+           compute: int = 0, seed_apps: bool = True) -> None:
         self.folders()
         qemu, _, _, _ = find_qemu()
         state = self.state()
@@ -1067,6 +1313,8 @@ class Cluster:
             if state.get("compute", 0):
                 self.check_nested(qemu)
             self.network_up()
+            if state.get("compute", 0):
+                self.s3_up()
             for m in self.machines:
                 self.boot(m)
             say("The machines are booting.")
@@ -1085,6 +1333,7 @@ class Cluster:
                         f"and pass `--kit DIR`"
                     )
                 self.check_nested(qemu)
+            self._seed_apps_on_form = seed_apps
             self.save(cores=cores, workers=workers, compute=compute)
             self.network_up()
             self.form()
@@ -1196,6 +1445,10 @@ class Cluster:
             programs = re.search(r"holds (\d+)", runs or "")
             what = does.get(m.kind) or (f"runs programs: {programs[1]} now" if programs else "runs programs")
             say(f"{m.name:<11}{m.address:<14}{'on' if self.on(m) else 'off':<7}{what if self.on(m) else ''}".rstrip())
+        if any(m.compute for m in ms):
+            s3_on = self.programs.pid("s3") is not None
+            say(f"{'s3-store':<11}{f'{HERE}:{S3_PORT}':<14}{'on' if s3_on else 'off':<7}"
+                f"{f'holds VM & app images ({S3_URL})' if s3_on else ''}".rstrip())
         if why:
             say(f"\nThe storage machine didn't answer: {why}")
         slept = self.root / "slept"
@@ -1290,18 +1543,19 @@ class Cluster:
         # what it says as it goes.
         for role in ("worker", "core", "storage", "issuer"):
             self.power_off(self.role(role))
+        self.programs.end("s3")
         self.programs.end("switch")
         self.programs.end("link")
         (self.root / "slept").unlink(missing_ok=True)
         say("Every machine is off. `tools/cluster.sh up` starts the same cluster again.")
 
     def clear(self) -> None:
-        """Everything of the cluster but the kit."""
+        """Everything of the cluster but the kit and cached flattened app images."""
         for m in every_machine():
             self.programs.end(m.name, wait=3)
-        for name in ("keeper", "app", "shop", "switch", "link"):
+        for name in ("keeper", "app", "shop", "s3", "switch", "link"):
             self.programs.end(name)
-        for folder in (self.disks, self.logs, self.run, self.operator, self.ceremony_dir):
+        for folder in (self.disks, self.logs, self.run, self.operator, self.ceremony_dir, self.s3_dir):
             shutil.rmtree(folder, ignore_errors=True)
         for f in [self.state_file, self.root / "slept", *self.root.glob("join-*")]:
             f.unlink(missing_ok=True)
@@ -1325,7 +1579,6 @@ class Cluster:
                     print(f"{time.strftime('%F %T')} no fresh token: {e}", flush=True)
             time.sleep(10)
 
-
     def preload_runner_image(self, image_path: pathlib.Path, name: str = "system/nl-runner") -> None:
         """Upload a deterministic nl-runner EROFS/raw disk image into the cluster's
         image library (`system/nl-runner`) so 1-click container apps can boot."""
@@ -1334,11 +1587,22 @@ class Cluster:
         if not self.state():
             raise Stop("no dev cluster found: run `tools/cluster.sh up --compute 1` first")
         self.ready()
+        self.grant_operator_dev_rights()
+        self.s3_up()
+        self.setup_dev_bucket()
         say(f"Uploading runner image {image_path.name} as {name}…")
-        rc = self.fx_command(["image", "upload", str(image_path), "--name", name])
-        if rc != 0:
-            raise Stop(f"fx image upload failed with exit code {rc}")
+        self._upload_image_file(image_path, name)
         say(f"Preloaded {name} into the cluster image library.")
+
+
+def _parse_tag_overrides(raw: list[str] | None) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for item in raw or []:
+        if "=" not in item:
+            raise Stop(f"--tag expects NAME=TAG, got {item!r}")
+        name, tag = item.split("=", 1)
+        out[name.strip().lower()] = tag.strip()
+    return out
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1350,6 +1614,7 @@ def main(argv: list[str] | None = None) -> int:
     up.add_argument("--workers", type=int, default=0, help="for a new cluster: 0 unless given, to 8")
     up.add_argument("--compute", type=int, default=0, help="for a new cluster: 0 unless given, to 8 compute workers for VMs")
     up.add_argument("--vms", action="store_true", help="for a new cluster: add a compute worker with nested virtualization (same as --compute 1)")
+    up.add_argument("--no-apps", action="store_true", help="skip automatic seeding of advertised Library container app images")
     up.add_argument("--kit", type=pathlib.Path, help="a folder with the images and tools, instead of fetching them")
     up.add_argument("--release", metavar="TAG", help="the images and tools of this release, instead of this checkout's")
     for name in ("status", "app", "down", "reset", "keep"):
@@ -1359,6 +1624,11 @@ def main(argv: list[str] | None = None) -> int:
     preload = sub.add_parser("preload-runner", help="upload an nl-runner disk image into the cluster image library")
     preload.add_argument("image", type=pathlib.Path, help="path to runner disk image (built by scripts/runner_image.py)")
     preload.add_argument("--name", default="system/nl-runner", help="image library name (default: system/nl-runner)")
+    seed = sub.add_parser("seed-apps", help="pull, flatten, and upload nl-runner and advertised Library container app images")
+    seed.add_argument("apps", nargs="*", help="specific app names (e.g. openbao postgres forgejo caddy); omit for all advertised apps")
+    seed.add_argument("--runner", type=pathlib.Path, help="override path to nl-runner disk image")
+    seed.add_argument("--force", action="store_true", help="re-pull, re-flatten, and re-upload even if already present")
+    seed.add_argument("--tag", action="append", metavar="NAME=TAG", help="override upstream OCI tag for an app")
     readings = sub.add_parser("readings")
     readings.add_argument("program", nargs="?", default="load-alert")
     readings.add_argument("--seconds", type=float, help="stop after this long")
@@ -1372,9 +1642,16 @@ def main(argv: list[str] | None = None) -> int:
         cluster = Cluster(pathlib.Path(os.environ.get("NINELIVES_DEV") or pathlib.Path.home() / ".ninelives-dev"))
         if args.command == "up":
             compute = max(args.compute, 1) if args.vms else args.compute
-            cluster.up(args.cores, args.workers, args.kit, args.release, compute=compute)
+            cluster.up(args.cores, args.workers, args.kit, args.release, compute=compute, seed_apps=not args.no_apps)
         elif args.command == "preload-runner":
             cluster.preload_runner_image(args.image, name=args.name)
+        elif args.command == "seed-apps":
+            cluster.seed_apps(
+                names=args.apps or None,
+                runner_path=args.runner,
+                force=args.force,
+                tag_overrides=_parse_tag_overrides(args.tag),
+            )
         elif args.command == "stop":
             m = cluster.machine(args.machine)
             cluster.power_off([m])

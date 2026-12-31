@@ -93,8 +93,8 @@ ARTIFACTS = (*(i.artifact for i in IMAGES), TOOLS, SOURCE)
 # The artifacts that release-files.yml makes itself.
 PART = "release-part-"
 # What `fx cluster init --programs` takes: tools/fx/src/cluster/programs.rs,
-# and admission. A unit test holds this list to that file.
-PROGRAMS = ("admission", "images", "ipam", "tunnel", "vm-backup", "vm-ha", "vm-placement", "volume-copies")
+# admission and names. A unit test holds this list to that file.
+PROGRAMS = ("admission", "images", "ipam", "names", "tunnel", "vm-backup", "vm-ha", "vm-placement", "volume-copies")
 FX = ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin")
 # The development kit (scripts/dev_kit.sh), by the kind of computer: which
 # images it holds, and what a program on that computer begins with. Its names
@@ -102,7 +102,7 @@ FX = ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-da
 KITS = {"macos-aarch64": ("aarch64", b"\xcf\xfa\xed\xfe"), "linux-x86_64": ("x86_64", b"\x7fELF")}
 # What the start command can't do without. A kit may hold more programs.
 KIT_FILES = ("COMMIT", "SHA256SUMS", "images/ninelives.raw", "images/issuer.raw", "bin/fx", "bin/felixd", "bin/felixctl",
-             "bin/nl-test-ceremony", "wasm/admission.wasm", "licenses/felix-LICENSE", "licenses/felixd-LICENSE", "licenses/ninelives-LICENSE")
+             "bin/nl-test-ceremony", "wasm/admission.wasm", "wasm/names.wasm", "licenses/felix-LICENSE", "licenses/felixd-LICENSE", "licenses/ninelives-LICENSE")
 # What of an image's records goes in the records archive. The disk image holds
 # the root, its hash tree and the kernel image, so those aren't shipped apart.
 RECORDS = ("inventory.json", "files.json", "origins.json", "roothash")

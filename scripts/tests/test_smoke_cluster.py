@@ -57,6 +57,34 @@ class Parsing(unittest.TestCase):
         self.assertEqual(sc.records("wl.counter.out: 9 records, ok, from in, checked after the snapshot of input in\n"), 9)
         self.assertIsNone(sc.records("error: timed out\n"))
 
+    def test_holder_for_names(self):
+        ps = PS.replace(
+            "counter   running  node-2  3      1        in     184   184   0\n",
+            "counter   running  node-2  3      1        in     184   184   0\n"
+            "names     running  node-3  1      2        sys.names.in  2  2  0\n",
+        )
+        self.assertEqual(sc.holder(ps), "node-2")
+        self.assertEqual(sc.holder(ps, sc.NAMES_WORKLOAD), "node-3")
+        self.assertIsNone(sc.holder(PS, sc.NAMES_WORKLOAD))
+
+    def test_bind_request_and_names_entries(self):
+        self.assertEqual(
+            sc.bind_request("/svc/before", stream="in"),
+            '{"format":1,"op":"bind","view":"own","path":"/svc/before","target":{"stream":"in"}}',
+        )
+        self.assertEqual(
+            sc.bind_request("/svc/after", workload="counter"),
+            '{"format":1,"op":"bind","view":"own","path":"/svc/after","target":{"workload":"counter"}}',
+        )
+        rendered = (
+            "at input 1 (sys.names.in), from snapshot 3\n"
+            '{"format":1,"entries":{"u:p_3adev:/svc/before":{"target":{"stream":"in"},"bound_by":"p:dev","request":0}}}\n'
+        )
+        entries = sc.names_entries(rendered)
+        self.assertEqual(entries[f"{sc.NAMES_VIEW}:/svc/before"]["target"], {"stream": "in"})
+        self.assertIsNone(sc.names_entries("error: no snapshot yet\n"))
+        self.assertIsNone(sc.names_entries('{"format":2,"entries":{}}\n'))
+
     def test_machine_of(self):
         self.assertEqual(sc.machine_of("node-3"), 3)
         for node in (None, "node-4", "node-", "broker-1", "node-x"):

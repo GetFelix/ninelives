@@ -287,12 +287,16 @@ class Kits(unittest.TestCase):
                 kit.check()
             (kit.root / "bin/fx").write_text("bin/fx")
             kit.check()
-            # A kit from before the sample shop or compute image is whole; ones present are checked.
-            self.assertEqual((kit.missing(), kit.shop(), kit.compute()), ([], None, None))
+            # A kit from before the sample shop, name service or compute image is whole; ones present are checked.
+            self.assertEqual((kit.missing(), kit.shop(), kit.names(), kit.compute()), ([], None, None, None))
             (kit.root / dc.Kit.SHOP).write_text("a shop that no list has")
             with self.assertRaises(dc.Stop):
                 kit.check()
             (kit.root / dc.Kit.SHOP).unlink()
+            (kit.root / dc.Kit.NAMES).write_text("unlisted names module")
+            with self.assertRaises(dc.Stop):
+                kit.check()
+            (kit.root / dc.Kit.NAMES).unlink()
             (kit.root / dc.Kit.COMPUTE).write_text("unlisted compute image")
             with self.assertRaises(dc.Stop):
                 kit.check()

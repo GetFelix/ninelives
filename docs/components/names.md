@@ -1,6 +1,6 @@
 # Name service
 
-Status: design, in review ([#11](https://github.com/GetFelix/ninelives/issues/11)); three of its open questions were decided on 2026-12-23. Slice 1, the program, is built ([`system/names/`](../../system/names/)); it is not deployed yet. Slice 2, `fx ls`, which resolves and lists names read only, and slice 3, `fx bind`, `fx unbind` and `fx cat`, are built ([fx ls](fx.md#fx-ls), [fx bind and fx unbind](fx.md#fx-bind-and-fx-unbind), [fx cat](fx.md#fx-cat)). #505's computed paths `/vm`, `/vol` and `/node` are built too ([Computed paths](#computed-paths)).
+Status: implemented ([#11](https://github.com/GetFelix/ninelives/issues/11)); three of its open questions were decided on 2026-12-23. Slice 1, the program ([`system/names/`](../../system/names/)), is built, packaged in `programs.tar.gz` and the dev kit, deployed by default through `fx cluster init` (`--names` and `--programs`) and `scripts/dev_cluster.py`, and exercised with bind/failover/resolve in `scripts/smoke_cluster.py` and fuzz targets in [`system/names/fuzz/`](../../system/names/fuzz/). Slice 2, `fx ls`, which resolves and lists names read only, and slice 3, `fx bind`, `fx unbind` and `fx cat`, are built ([fx ls](fx.md#fx-ls), [fx bind and fx unbind](fx.md#fx-bind-and-fx-unbind), [fx cat](fx.md#fx-cat)). #505's computed paths `/vm`, `/vol` and `/node` are built too ([Computed paths](#computed-paths)).
 
 ## What it does
 
@@ -432,11 +432,14 @@ as a system workload of the namespace, like admission, until then.
 ### Slices
 
 1. The program (`system/names/`), its decisions and `entry` outputs, with
-   replay tests; deployed beside admission in the test image's smoke cluster,
-   with `render`. The program and its tests are built;
-   the deployment is not. In the felixd the image ships, `names` is one of the
-   system workloads, which may read its own `sys.names.in`. Mission control's
-   live check runs it that way.
+   replay tests and fuzz targets (`system/names/fuzz/`); packaged in
+   `programs.tar.gz` and the development kit (`scripts/dev_kit.sh`), deployed
+   beside admission by `fx cluster init` (`--names` in any namespace, and
+   automatically from `--programs` in `system`) and `scripts/dev_cluster.py`
+   (in both `default` and `system`), and exercised with bind/failover/resolve
+   in `scripts/smoke_cluster.py`, with `--render` and `--view entry`. In the
+   felixd the image ships, `names` is one of the system workloads, which may
+   read its own `sys.names.in`. Mission control's live check runs it that way.
 2. fx resolves any path, read only, from the rendering and the outputs after
    it, and `fx ls <dir>` lists a directory. fx's paths keep working with no
    name service running. Built as `fx ls <path>`
@@ -528,12 +531,12 @@ is [#273](https://github.com/GetFelix/ninelives/issues/273)'s.
 | What | Proves | Where |
 |---|---|---|
 | Built-in paths, the root view from a non-operator, another's `/u/` | N1 to N3, each reason | Unit, on the program's decision function |
-| Principals with `:`, `_`, upper case and non-ASCII bytes, written as a segment and read back; one too long; a segment that does not decode; keys split back into view and path | N3, the key rule | Unit and a fuzz target on the encoding |
+| Principals with `:`, `_`, upper case and non-ASCII bytes, written as a segment and read back; one too long; a segment that does not decode; keys split back into view and path | N3, the key rule | Unit, and `principal` fuzz target in [`system/names/fuzz/`](../../system/names/fuzz/) |
 | The same requests replayed from 0 and from a snapshot; the fold of `entry` outputs against the rendering | N4, N6 | Unit, under felixd-runtime |
-| One decision per request, including unreadable and oversized ones; a full tree's rendering under 4 MiB | N5, N8 | Unit and a fuzz target on request parsing |
+| One decision per request, including unreadable and oversized ones; a full tree's rendering under 4 MiB | N5, N8 | Unit, and `request` fuzz target in [`system/names/fuzz/`](../../system/names/fuzz/) |
 | Resolution order, shadowing, missing targets | N7 and the failure rows | Unit, in fx against an in-memory log |
 | A client's request bytes and its check: every request `Ask::check` refuses, the program rejects with the same reason and words, from any requester; `fx bind` and `fx unbind` against the program's own `decide` | N1 to N3 seen from a client, N5 | Unit, in the program and in fx |
-| The program beside admission in the smoke cluster, a bind, a failover, a resolve | Failover of the program and the cache | qemu, the smoke job |
+| The program beside admission in the smoke cluster, a bind, a failover, a resolve | Failover of the program and the cache | qemu, the smoke job (`scripts/smoke_cluster.py --names`) |
 
 ## Open questions
 

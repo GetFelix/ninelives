@@ -1253,6 +1253,68 @@ jobs:
           echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
       - name: cargo deny
         run: cargo deny --locked check
+      # Its tests run every seed through the same checks the fuzzers make.
+      - name: fuzz crate, rustfmt
+        working-directory: system/names/fuzz
+        run: cargo fmt --check
+      - name: fuzz crate, clippy
+        working-directory: system/names/fuzz
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: fuzz crate, test
+        working-directory: system/names/fuzz
+        run: cargo test --locked
+      - name: fuzz crate, cargo deny
+        working-directory: system/names/fuzz
+        run: cargo deny --locked check
+
+  # Principal encoding and request parsing under cargo-fuzz (names.md, #11),
+  # one target after another: a minute each on a pull request or a push, ten
+  # on the daily run or one by hand.
+  names-fuzz:
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.names == 'true'
+    permissions:
+      contents: read
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: system/names/fuzz
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        # Installs the version system/names/rust-toolchain.toml pins.
+        run: rustup toolchain install
+      - name: Install cargo-fuzz
+        # Pinned by hash so a changed release asset fails the job instead of running (S21).
+        env:
+          CARGO_FUZZ_VERSION: 0.13.2
+          CARGO_FUZZ_SHA256: b5b704018b63e0f151c17a057ac53b5111e1db545d1b9f72fee79f08a545931c
+        run: |
+          name="cargo-fuzz-${CARGO_FUZZ_VERSION}-x86_64-unknown-linux-musl"
+          curl --retry 5 --retry-all-errors -fsSLo "$RUNNER_TEMP/$name.tar.gz" "https://github.com/rust-fuzz/cargo-fuzz/releases/download/${CARGO_FUZZ_VERSION}/$name.tar.gz"
+          echo "$CARGO_FUZZ_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/cargo-fuzz"
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP/cargo-fuzz" cargo-fuzz
+          echo "$RUNNER_TEMP/cargo-fuzz" >> "$GITHUB_PATH"
+      - name: Fetch the locked crates
+        run: cargo fetch --locked
+      - name: Fuzz
+        # No sanitizer, as for the join: no unsafe code, and so no nightly.
+        env:
+          CARGO_NET_OFFLINE: "true"
+          SECONDS_TO_RUN: ${{ contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name) && '600' || '60' }}
+        run: |
+          for target in principal request; do
+            mkdir -p "corpus/$target"
+            cargo fuzz run --sanitizer none --target x86_64-unknown-linux-gnu \
+              "$target" "corpus/$target" "seeds/$target" -- \
+              -max_total_time="$SECONDS_TO_RUN" -timeout=10 -max_len=8192 -print_final_stats=1
+          done
 
   library-programs:
     needs: kernel-changes
@@ -3811,7 +3873,7 @@ jobs:
           path: ${{ runner.temp }}/smoke/image
       - name: Felix and felixd, fetched and verified as the image build does
         run: python3 -I scripts/fetch_image.py --out "$RUNNER_TEMP/smoke/store" --components
-      - name: felixd's counter workload, from the felixd source images/tools.toml pins
+      - name: felixd's counter workload and NineLives' names workload
         # As felixd's deploy/felixd.Dockerfile builds it; the toolchain is the
         # one that commit's rust-toolchain.toml names.
         run: |
@@ -3820,13 +3882,22 @@ jobs:
           git init -q "$src"
           git -C "$src" fetch -q --depth 1 https://github.com/GetFelix/felixd "$commit"
           git -C "$src" checkout -q --detach FETCH_HEAD
-          cd "$src"
-          rustup toolchain install
-          cargo install wasm-tools --locked --version "$wasm_tools" --root "$RUNNER_TEMP/smoke/wasm-tools"
-          cd workloads
-          cargo build --release --locked --target wasm32-unknown-unknown --package counter
-          "$RUNNER_TEMP/smoke/wasm-tools/bin/wasm-tools" component new \
-            target/wasm32-unknown-unknown/release/counter.wasm -o "$RUNNER_TEMP/smoke/counter.wasm"
+          (
+            cd "$src"
+            rustup toolchain install
+            cargo install wasm-tools --locked --version "$wasm_tools" --root "$RUNNER_TEMP/smoke/wasm-tools"
+            cd workloads
+            cargo build --release --locked --target wasm32-unknown-unknown --package counter
+            "$RUNNER_TEMP/smoke/wasm-tools/bin/wasm-tools" component new \
+              target/wasm32-unknown-unknown/release/counter.wasm -o "$RUNNER_TEMP/smoke/counter.wasm"
+          )
+          (
+            cd system/names
+            rustup toolchain install
+            cargo build --release --locked --target wasm32-unknown-unknown --lib
+            "$RUNNER_TEMP/smoke/wasm-tools/bin/wasm-tools" component new \
+              target/wasm32-unknown-unknown/release/nl_names.wasm -o "$RUNNER_TEMP/smoke/names.wasm"
+          )
       - name: Kill the lease holder's machine
         run: |
           set -o pipefail
@@ -3834,6 +3905,7 @@ jobs:
           sudo python3 -I scripts/smoke_cluster.py run \
             --image "$(ls "$RUNNER_TEMP"/smoke/image/*-test-x86_64.raw)" \
             --components "$RUNNER_TEMP/smoke/store/components" --counter "$RUNNER_TEMP/smoke/counter.wasm" \
+            --names "$RUNNER_TEMP/smoke/names.wasm" \
             --work "$RUNNER_TEMP/smoke/work" --out "$RUNNER_TEMP/smoke/out" 2>&1 | tee "$RUNNER_TEMP/smoke/smoke.txt"
       - name: Summary
         if: always()
@@ -3878,13 +3950,15 @@ jobs:
       - name: felixd's release, fetched and verified as the image build does
         run: python3 -I scripts/fetch_image.py --out "$RUNNER_TEMP/tools/store" --components
       - name: The programs of the namespace system
-        # NineLives' admission and controllers, as `fx cluster init` starts
-        # them, wrapped as components.
+        # NineLives' admission, name service and controllers, as `fx cluster init`
+        # starts them, wrapped as components.
         run: |
           rustup toolchain install --profile minimal "$(python3 -I -c 'import tomllib; print(tomllib.load(open("system/admission/rust-toolchain.toml", "rb"))["toolchain"]["channel"])')" --target wasm32-unknown-unknown
+          (cd system/names && rustup toolchain install)
           wasm_tools=$(python3 -I -c 'import tomllib; print(tomllib.load(open("images/tools.toml", "rb"))["smoke"]["wasm_tools"])')
           cargo install wasm-tools --locked --version "$wasm_tools" --root "$RUNNER_TEMP/tools/wasm-tools"
           (cd system/admission && cargo build --release --locked --target wasm32-unknown-unknown)
+          (cd system/names && cargo build --release --locked --target wasm32-unknown-unknown --lib)
           (cd system/controllers && cargo build --release --locked --target wasm32-unknown-unknown \
             -p nl-ipam-workload -p nl-vm-placement-workload -p nl-images-workload -p nl-tunnel-workload \
             -p nl-volume-copies-workload -p nl-vm-ha-workload -p nl-vm-backup-workload)
@@ -3894,6 +3968,7 @@ jobs:
               "system/$1/target/wasm32-unknown-unknown/release/$2.wasm" -o "$RUNNER_TEMP/tools/out/programs/$3.wasm"
           }
           wrap admission nl_admission admission
+          wrap names nl_names names
           wrap controllers nl_ipam_workload ipam
           wrap controllers nl_vm_placement_workload vm-placement
           wrap controllers nl_images_workload images
@@ -5862,6 +5937,7 @@ jobs:
       - vm-placement
       - admission
       - names
+      - names-fuzz
       - library-programs
       - library-workload
       - credentials

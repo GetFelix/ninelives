@@ -38,6 +38,12 @@ The toolchain is felixd's (1.97.1, with `wasm32-unknown-unknown`), which builds 
 cargo test
 ```
 
-The unit tests run the logic natively. `tests/replay.rs` builds the module with the `test-operators` feature (one operator, `p:operator`), wraps it as a component and runs it in felixd's runtime at the commit of felixd's tag v0.2.0-preview.6, as fx pins it: it decides as the native logic does, the same on every run, the same after a restore, and its rendering is its `entry` outputs folded by key.
+The unit tests run the logic natively. `tests/replay.rs` builds the module with the `test-operators` feature (one operator, `p:operator`), wraps it as a component and runs it in felixd's runtime at the commit of felixd's tag v0.2.0-preview.7, as fx pins it: it decides as the native logic does, the same on every run, the same after a restore, and its rendering is its `entry` outputs folded by key.
 
-**Not yet:** its spec beside admission in the test image's smoke cluster (with `render`). Its clients, `fx ls` and `fx cat` (slices 2 and 3) and `fx bind` and `fx unbind` (slice 3), are in [`tools/fx`](../../tools/fx/).
+## Fuzzing
+
+[`fuzz/`](fuzz/) holds two `cargo-fuzz` targets — `principal` (principal segment encoding, decoding, key splitting and path rules, N3) and `request` (request parsing, policy enforcement, tree folding and snapshot decoding, N1 to N8) — with seed corpora under `fuzz/seeds/`. Run `cargo test` inside `fuzz/` to replay every seed and mutated variants natively, or `cargo fuzz run` for libFuzzer runs.
+
+## Deployment
+
+`names.wasm` is packaged in `programs.tar.gz` and the development kit (`scripts/dev_kit.sh`), started beside admission by `fx cluster init` (`--names` in any namespace, or automatically from `--programs` in `system`) and `scripts/dev_cluster.py` (in both `default` and `system`), and tested across bind, failover and resolve in `scripts/smoke_cluster.py`. Its clients, `fx ls` and `fx cat` (slices 2 and 3) and `fx bind` and `fx unbind` (slice 3), are in [`tools/fx`](../../tools/fx/).

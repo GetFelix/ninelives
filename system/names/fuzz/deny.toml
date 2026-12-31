@@ -1,0 +1,26 @@
+# cargo deny for the name service's fuzz crate. Nothing here ships, but it
+# runs in CI, so its sources, advisories and licences are held to the same
+# rules. libfuzzer-sys carries LLVM's libFuzzer (NCSA).
+[graph]
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+
+[advisories]
+yanked = "deny"
+
+[licenses]
+# Unicode-3.0 for unicode-ident, Zlib for foldhash, NCSA for libfuzzer-sys.
+allow = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "Unicode-3.0", "Zlib"]
+confidence-threshold = 0.93
+exceptions = [
+    { name = "libfuzzer-sys", allow = ["NCSA"] },
+]
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+# The path dependency on nl-names has no version.
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

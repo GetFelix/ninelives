@@ -123,6 +123,30 @@ impl Program {
     }
 }
 
+/// The name service workload (names.md): a felixd system workload started
+/// beside admission in any namespace (`fx cluster init --names` or from
+/// `--programs`), reading `sys.names.in`, writing snapshot renderings
+/// (`--render`) and folding `entry` outputs into the `views` cache
+/// (`--view entry`).
+pub(crate) const NAMES_ID: &str = "names";
+
+/// `felixd run`'s arguments for the name service, after felixd itself.
+pub(crate) fn names_run_args(
+    c: &Cluster,
+    init: &Init,
+    tokens: &Tokens,
+    module: &Path,
+) -> Vec<OsString> {
+    let mut args = connected("run", c, init, tokens);
+    let mut pair = |flag: &str, value: String| args.extend([flag.into(), value.into()]);
+    pair("--id", NAMES_ID.to_owned());
+    pair("--input", nl_names::REQUESTS.to_owned());
+    pair("--view", nl_names::ENTRY.to_owned());
+    args.push("--render".into());
+    args.push(module.into());
+    args
+}
+
 /// `felixd run`'s arguments for `program`, after felixd itself.
 pub(crate) fn run_args(
     c: &Cluster,

@@ -420,8 +420,10 @@ class Lists(unittest.TestCase):
     def test_the_programs_are_the_ones_fx_starts(self):
         text = (release.ROOT / "tools/fx/src/cluster/programs.rs").read_text()
         ids = re.findall(r'^        id: "([a-z-]+)",$', text, re.M)
+        names = re.search(r'^pub\(crate\) const NAMES_ID: &str = "([a-z-]+)";$', text, re.M)
         self.assertTrue(ids)
-        self.assertEqual(sorted([*ids, "admission"]), list(release.PROGRAMS))
+        self.assertIsNotNone(names)
+        self.assertEqual(sorted([*ids, "admission", names.group(1)]), list(release.PROGRAMS))
 
     def test_the_kits_are_the_ones_the_start_command_fetches(self):
         import dev_cluster

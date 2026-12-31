@@ -518,6 +518,8 @@ class Kit:
     # The sample shop, which kits from before 2026-12-28 lack. A cluster is
     # whole without it, so nobody fetches a kit again for it.
     SHOP = "bin/order-shop"
+    # The name service (names.md), which kits from before 2026-12-31 lack.
+    NAMES = "wasm/names.wasm"
     # Optional compute image for nested VMs (`up --vms` / `up --compute N`).
     COMPUTE = "images/compute.raw"
     # Optional nl-runner guest boot image for 1-click container apps (`system/nl-runner`).
@@ -540,6 +542,9 @@ class Kit:
     def shop(self) -> pathlib.Path | None:
         return self.root / self.SHOP if (self.root / self.SHOP).is_file() else None
 
+    def names(self) -> pathlib.Path | None:
+        return self.root / self.NAMES if (self.root / self.NAMES).is_file() else None
+
     def compute(self) -> pathlib.Path | None:
         return self.root / self.COMPUTE if (self.root / self.COMPUTE).is_file() else None
 
@@ -558,6 +563,7 @@ class Kit:
         files = [
             *self.FILES.values(),
             *([self.SHOP] if self.shop() else []),
+            *([self.NAMES] if self.names() else []),
             *([self.COMPUTE] if self.compute() else []),
             *([self.RUNNER] if self.runner() else []),
             *(f"{self.LIBRARY}/{m.name}" for m in self.library()),
@@ -1173,12 +1179,16 @@ class Cluster:
         say("4/7 the cluster gets its caches, its rights and its admission")
         # `default` is felixd's and the worker drivers' namespace; `fx issuer
         # make-token worker` clones each driver's action log from `obs.*` there.
+        # Deploy `names` beside admission in both `default` and `system` when
+        # the kit carries it (names.md).
+        names = ["--names", str(self.kit.names())] if self.kit.names() else []
         self.until(900, "the cluster didn't take felixd's settings", lambda: self.fx(
-            "cluster", "init", "--namespace", "default", "--felixd", str(self.kit.path("felixd")),
+            "cluster", "init", "--namespace", "default", *names, "--felixd", str(self.kit.path("felixd")),
             "--admission", str(self.kit.path("admission")), "--replication-factor", "1", "--yes", timeout=600), 10)
         programs = ["--programs", str(self.kit.root / Kit.PROGRAMS)] if compute and self.kit.programs() else []
+        system_names = [] if (programs and (self.kit.root / Kit.PROGRAMS / "names.wasm").is_file()) else names
         self.until(1500 if programs else 900, "the cluster didn't take its programs' settings", lambda: self.fx(
-            "cluster", "init", "--namespace", NAMESPACE, *programs, "--felixd", str(self.kit.path("felixd")),
+            "cluster", "init", "--namespace", NAMESPACE, *programs, *system_names, "--felixd", str(self.kit.path("felixd")),
             "--admission", str(self.kit.path("admission")), "--replication-factor", "1", "--yes",
             timeout=1200 if programs else 600), 10)
         if workers:

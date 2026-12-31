@@ -442,7 +442,9 @@ fn LiveCreateVolume() -> Element {
 
     let submit = move |_| {
         let Ok(gib) = size_gib.read().trim().parse::<u32>() else {
-            form_err.set(Some("Size must be a whole number of GiB (1–65536).".to_string()));
+            form_err.set(Some(
+                "Size must be a whole number of GiB (1–65536).".to_string(),
+            ));
             return;
         };
         let Ok(parsed_copies) = copies.read().trim().parse::<u8>() else {
@@ -452,7 +454,9 @@ fn LiveCreateVolume() -> Element {
         let img = if *source_mode.read() == "image" {
             let v = image.read().trim().to_string();
             if v.is_empty() {
-                form_err.set(Some("Enter an image name (for example system/ubuntu).".to_string()));
+                form_err.set(Some(
+                    "Enter an image name (for example system/ubuntu).".to_string(),
+                ));
                 return;
             }
             Some(v)
@@ -462,7 +466,9 @@ fn LiveCreateVolume() -> Element {
         let snap = if *source_mode.read() == "snapshot" {
             let v = from_snap.read().trim().to_string();
             if v.is_empty() {
-                form_err.set(Some("Enter a source snapshot (volume/snapshot).".to_string()));
+                form_err.set(Some(
+                    "Enter a source snapshot (volume/snapshot).".to_string(),
+                ));
                 return;
             }
             Some(v)
@@ -663,7 +669,12 @@ fn LiveCreateNetwork() -> Element {
         if !gateway.read().trim().is_empty() {
             cmd.push_str(&format!(" --gateway {}", gateway.read().trim()));
         }
-        for d in dns.read().split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        for d in dns
+            .read()
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             cmd.push_str(&format!(" --dns {d}"));
         }
         if *kind.read() == "private" && !vlan.read().trim().is_empty() {
@@ -677,7 +688,9 @@ fn LiveCreateNetwork() -> Element {
             match vlan.read().trim().parse::<u16>() {
                 Ok(v) if (1..=4094).contains(&v) => Some(v),
                 _ => {
-                    form_err.set(Some("VLAN ID must be a whole number from 1 to 4094.".to_string()));
+                    form_err.set(Some(
+                        "VLAN ID must be a whole number from 1 to 4094.".to_string(),
+                    ));
                     return;
                 }
             }

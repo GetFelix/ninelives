@@ -177,7 +177,11 @@ fn listed_detail(detail: &Detail) -> History {
         combined.push((rec.meta.timestamp_micros, effect_row("response", rec)));
     }
     combined.sort_by_key(|a| std::cmp::Reverse(a.0));
-    h.effects = combined.into_iter().take(LISTED).map(|(_, row)| row).collect();
+    h.effects = combined
+        .into_iter()
+        .take(LISTED)
+        .map(|(_, row)| row)
+        .collect();
     h.calls_total = detail.calls_tail;
     h.responses_total = detail.responses_tail;
     h.snapshot = detail.snapshot.as_ref().map(snapshot_summary);

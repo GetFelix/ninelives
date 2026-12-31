@@ -205,7 +205,12 @@ pub struct Detail {
 /// Reads the last `count` records of an auxiliary workload stream (calls or
 /// responses), returning `(records, tail)`. Missing or unserved streams return
 /// an empty list so they never block the primary output view.
-async fn aux_recent<L: Log>(log: &L, workload: &str, stream_name: &str, count: u64) -> (Vec<Listed>, u64) {
+async fn aux_recent<L: Log>(
+    log: &L,
+    workload: &str,
+    stream_name: &str,
+    count: u64,
+) -> (Vec<Listed>, u64) {
     let stream = StreamRef::named(stream_name);
     let tail = match log.tail(&stream).await {
         Ok(tail) => tail,

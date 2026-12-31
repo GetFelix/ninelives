@@ -653,9 +653,7 @@ pub struct CreateVolume {
 pub fn volume_create_request(spec: &CreateVolume) -> Result<Request, String> {
     let name = spec.name.trim();
     if !ninelives_reader::path::valid_id(name) {
-        return Err(
-            "Volume name must be 1..=64 characters of a-z, 0-9, and -".to_owned(),
-        );
+        return Err("Volume name must be 1..=64 characters of a-z, 0-9, and -".to_owned());
     }
     if spec.size_gib == 0 || spec.size_gib > 65_536 {
         return Err("Size must be between 1 and 65536 GiB".to_owned());
@@ -681,15 +679,15 @@ pub fn volume_create_request(spec: &CreateVolume) -> Result<Request, String> {
             .split_once('/')
             .is_some_and(|(ns, item)| !ns.is_empty() && !item.is_empty() && !item.contains('/'));
         if !valid_img {
-            return Err("Image must be formatted as namespace/name (e.g. system/ubuntu)".to_owned());
+            return Err(
+                "Image must be formatted as namespace/name (e.g. system/ubuntu)".to_owned(),
+            );
         }
     }
     if let Some(snap) = from {
-        let valid_snap = snap
-            .split_once('/')
-            .is_some_and(|(v, s)| {
-                ninelives_reader::path::valid_id(v) && ninelives_reader::path::valid_id(s)
-            });
+        let valid_snap = snap.split_once('/').is_some_and(|(v, s)| {
+            ninelives_reader::path::valid_id(v) && ninelives_reader::path::valid_id(s)
+        });
         if !valid_snap {
             return Err("Source snapshot must be formatted as volume/snapshot".to_owned());
         }
@@ -907,7 +905,12 @@ pub const NODE_REBOOT: &str = "ninelives:node/reboot@1";
 pub const NODE_POWEROFF: &str = "ninelives:node/poweroff@1";
 pub const NODE_FORGET: &str = "ninelives:node/forget@1";
 
-fn node_stop_request(kind: &str, id: &str, boot: &str, deadline_unix_s: u64) -> Result<Request, String> {
+fn node_stop_request(
+    kind: &str,
+    id: &str,
+    boot: &str,
+    deadline_unix_s: u64,
+) -> Result<Request, String> {
     let id = id.trim();
     let boot = boot.trim();
     if !ninelives_reader::path::valid_id(id) {
@@ -936,7 +939,11 @@ pub fn node_reboot_request(id: &str, boot: &str, deadline_unix_s: u64) -> Result
 }
 
 /// Builds `ninelives:node/poweroff@1` for one machine.
-pub fn node_poweroff_request(id: &str, boot: &str, deadline_unix_s: u64) -> Result<Request, String> {
+pub fn node_poweroff_request(
+    id: &str,
+    boot: &str,
+    deadline_unix_s: u64,
+) -> Result<Request, String> {
     node_stop_request(NODE_POWEROFF, id, boot, deadline_unix_s)
 }
 

@@ -1138,7 +1138,13 @@ pub(crate) fn Program(name: String) -> Element {
         .unwrap_or_else(|| "last output offset".to_string());
     let effects_kpi_value = hist_opt
         .as_ref()
-        .map(|h| format!("{} / {}", data::thousands(h.calls_total), data::thousands(h.snapshots_total)))
+        .map(|h| {
+            format!(
+                "{} / {}",
+                data::thousands(h.calls_total),
+                data::thousands(h.snapshots_total)
+            )
+        })
         .unwrap_or_else(|| "—".to_string());
     let effects_kpi_sub = match hist_opt.as_ref().and_then(|h| h.snapshot.as_ref()) {
         Some(s) => format!("calls / snaps · latest {} ({})", s.size_label, s.time),

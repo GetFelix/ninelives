@@ -680,11 +680,7 @@ pub(crate) async fn vm_action(
             address,
         } => {
             let label = format!("attach network {network} to {vm}");
-            let parsed_addr = match address
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
+            let parsed_addr = match address.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 None => None,
                 Some(raw) => match raw.parse::<std::net::Ipv4Addr>() {
                     Ok(ip) => Some(ip),

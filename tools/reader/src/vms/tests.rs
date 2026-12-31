@@ -45,6 +45,7 @@ fn what_is_wanted_is_the_entry_vm_placement_writes() {
         serial: Some("boot".to_owned()),
         boot: true,
         read_only: false,
+        image: false,
     };
     assert_eq!(web.disks, [disk]);
     assert!(web.cards.is_empty());
@@ -53,7 +54,20 @@ fn what_is_wanted_is_the_entry_vm_placement_writes() {
         "disks":[{"volume":"v1","read_only":true}],"nics":[{"mac":"02:4e:00:00:00:01","vlan":3}]}}"#;
     let cards = wanted(cards).unwrap();
     assert_eq!(cards.cards, ["02:4e:00:00:00:01"]);
-    assert!(cards.disks[0].read_only && cards.disks[0].serial.is_none());
+    assert!(cards.disks[0].read_only && cards.disks[0].serial.is_none() && !cards.disks[0].image);
+    // Container app VM entries attach shared read-only image disks alongside data volumes.
+    let app_vm = br#"{"format":1,"power":"on","spec":{"vcpus":2,"memory_mib":2048,
+        "disks":[
+            {"image":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","namespace":"system","serial":"runner","read_only":true,"boot":true},
+            {"image":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","namespace":"system","serial":"c0","read_only":true,"boot":false},
+            {"volume":"v3b-d2","serial":"v-data","read_only":false,"boot":false}
+        ],"nics":[]}}"#;
+    let app_vm = wanted(app_vm).unwrap();
+    assert_eq!(app_vm.disks.len(), 3);
+    assert!(app_vm.disks[0].image && app_vm.disks[0].boot && app_vm.disks[0].read_only);
+    assert_eq!(app_vm.disks[0].serial.as_deref(), Some("runner"));
+    assert!(app_vm.disks[1].image && !app_vm.disks[1].boot);
+    assert!(!app_vm.disks[2].image && app_vm.disks[2].id == "v3b-d2");
     for (bytes, why) in [
         (&b"x"[..], "not JSON"),
         (br#"{"format":2}"#, "not format 1"),
@@ -62,6 +76,10 @@ fn what_is_wanted_is_the_entry_vm_placement_writes() {
         (
             br#"{"format":1,"power":"on","spec":{}}"#,
             "no list of disks",
+        ),
+        (
+            br#"{"format":1,"power":"on","spec":{"vcpus":1,"memory_mib":128,"disks":[{}]}}"#,
+            "a disk has neither volume nor image",
         ),
     ] {
         let error = wanted(bytes).unwrap_err();

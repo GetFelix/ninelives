@@ -11,7 +11,7 @@ use crate::Route;
 use crate::chart;
 use crate::connect;
 use crate::data::thousands;
-use crate::feed::{Feed, Notice, Place};
+use crate::feed::{Feed, Notice, Place, short_principal};
 use crate::networks::Lease;
 use crate::pages::PageHead;
 use crate::ui::{Kpi, Panel, ReadNotice, Scroll};
@@ -336,8 +336,10 @@ pub(super) fn Vms() -> Element {
                                             td { class: "mono",
                                                 {wants(v).map_or_else(|| "–".to_string(), |w| memory(w.memory_mib))}
                                             }
-                                            td { class: "opt",
-                                                {v.record().map_or("–", |r| r.owner.as_str()).to_string()}
+                                            td {
+                                                class: "opt mono xs",
+                                                title: "{v.record().map_or(\"\", |r| r.owner.as_str())}",
+                                                {v.record().map_or_else(|| "–".to_string(), |r| short_principal(&r.owner))}
                                             }
                                             if problems {
                                                 td { class: "rest", {problem(v).unwrap_or_default()} }
@@ -1802,7 +1804,7 @@ fn Found(vm: Vm, stand: Stand, stale: bool, unlisted: bool) -> Element {
                 }
                 if let Some(r) = vm.record() {
                     dt { "Owner" }
-                    dd { "{r.owner}" }
+                    dd { class: "mono xs", title: "{r.owner}", {short_principal(&r.owner)} }
                     dt { "Decision" }
                     dd { Led { from: decision(r) } }
                 }
@@ -1822,7 +1824,9 @@ fn Found(vm: Vm, stand: Stand, stale: bool, unlisted: bool) -> Element {
 struct Row {
     /// The volume's name, once its record is found.
     volume: Option<String>,
-    /// Its file's id.
+    /// True when backed by a shared read-only library image rather than a volume.
+    image: bool,
+    /// Its file's id (or image SHA-256).
     id: String,
     size: Option<u64>,
     says: String,
@@ -1849,6 +1853,7 @@ fn disks(vm: &Vm, volumes: Option<&Kept>) -> Vec<Row> {
         if r.vm.as_deref() == Some(vm.name.as_str()) {
             rows.push(Row {
                 volume: Some(e.name.clone()),
+                image: false,
                 id: r.id.clone(),
                 size: Some(r.length),
                 says: says(&r.id),
@@ -1857,6 +1862,16 @@ fn disks(vm: &Vm, volumes: Option<&Kept>) -> Vec<Row> {
     }
     for d in listed {
         if rows.iter().all(|r| r.id != d.id) {
+            if d.image {
+                rows.push(Row {
+                    volume: None,
+                    image: true,
+                    id: d.id.clone(),
+                    size: None,
+                    says: says(&d.id),
+                });
+                continue;
+            }
             let known = volumes.into_iter().flat_map(|k| &k.volumes);
             let named = known
                 .filter(|e| e.record.as_ref().is_ok_and(|r| r.id == d.id))
@@ -1865,6 +1880,7 @@ fn disks(vm: &Vm, volumes: Option<&Kept>) -> Vec<Row> {
             let detached = named.is_some();
             rows.push(Row {
                 volume: named,
+                image: false,
                 id: d.id.clone(),
                 size: None,
                 says: if detached {
@@ -1918,12 +1934,14 @@ fn Disks(vm: Vm) -> Element {
                                     td {
                                         if let Some(name) = &r.volume {
                                             Link { class: "mono strong", to: link("volume", name), "{name}" }
+                                        } else if r.image {
+                                            span { class: "chip", "shared image" }
                                         } else {
                                             span { class: "muted", "not known" }
                                         }
                                     }
                                     td { class: "mono", {r.size.map_or_else(|| "–".to_string(), size)} }
-                                    td { class: "mono", "{r.id}" }
+                                    td { class: "mono", title: "{r.id}", {short_principal(&r.id)} }
                                     td { "{r.says}" }
                                 }
                             }

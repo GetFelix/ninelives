@@ -69,13 +69,14 @@ pub(crate) struct Wants {
     pub(crate) cards: Vec<String>,
 }
 
-/// A disk, by its volume's id.
+/// A disk, by its volume's id or shared image's digest.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Disk {
     pub(crate) id: String,
     pub(crate) serial: Option<String>,
     pub(crate) boot: bool,
     pub(crate) read_only: bool,
+    pub(crate) image: bool,
 }
 
 /// What the driver on its machine says.
@@ -357,6 +358,7 @@ pub(crate) fn sample() -> (Placed, Runs) {
                         serial: Some(format!("disk{n}")),
                         boot: n == 0,
                         read_only: false,
+                        image: false,
                     })
                     .collect(),
                 cards: cards

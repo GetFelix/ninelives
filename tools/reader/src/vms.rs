@@ -94,13 +94,15 @@ pub struct Wanted {
     pub cards: Vec<String>,
 }
 
-/// A disk of [`Wanted`], by its volume's id.
+/// A disk of [`Wanted`], by its volume's id or shared image's digest.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WantedDisk {
     pub id: String,
     pub serial: Option<String>,
     pub boot: bool,
     pub read_only: bool,
+    /// True when backed by a shared read-only library image (`"image"`) rather than a volume.
+    pub image: bool,
 }
 
 /// Decodes a VM's desired entry. What is not read here, such as the
@@ -123,11 +125,17 @@ pub fn wanted(bytes: &[u8]) -> Result<Wanted, String> {
     let flag = |of: &Value, field: &str| of.get(field).and_then(Value::as_bool) == Some(true);
     let disk = |disk: &Value| {
         let text = |field: &str| disk.get(field).and_then(Value::as_str).map(str::to_owned);
+        let (id, image) = match (text("volume"), text("image")) {
+            (Some(v), _) => (v, false),
+            (None, Some(img)) => (img, true),
+            (None, None) => return Err("a disk has neither volume nor image".to_owned()),
+        };
         Ok(WantedDisk {
-            id: text("volume").ok_or("a disk has no volume")?,
+            id,
             serial: text("serial"),
             boot: flag(disk, "boot"),
             read_only: flag(disk, "read_only"),
+            image,
         })
     };
     let disks: Result<_, String> = list("disks")

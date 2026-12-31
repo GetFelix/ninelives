@@ -55,6 +55,7 @@ fn wants(found: vms::Wanted) -> Wants {
         serial: d.serial.as_deref().map(clean),
         boot: d.boot,
         read_only: d.read_only,
+        image: d.image,
     };
     Wants {
         on: found.on,

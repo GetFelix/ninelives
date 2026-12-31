@@ -348,6 +348,7 @@ mod tests {
                         serial: None,
                         boot: true,
                         read_only: false,
+                        image: false,
                     }],
                     cards: Vec::new(),
                 }),

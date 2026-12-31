@@ -15,7 +15,7 @@ You need a Mac with **Apple silicon**, **16 GB** of memory, 10 GB of free disk a
 
 ```sh
 brew install qemu
-git clone -b v0.1.0-preview.1 https://github.com/GetFelix/ninelives
+git clone -b v0.1.0-preview.2 https://github.com/GetFelix/ninelives
 cd ninelives
 ```
 
@@ -92,6 +92,8 @@ Within seconds another machine holds the program, and the orders go on. Each of 
 
 Every order is still in the log, so you can run them all again under a stricter limit and see which decisions change. Nothing in the cluster does.
 
+Open **Activity → Why → Speculative Replay & Diff (`fx what-if`)** in Mission Control to adjust rules interactively and inspect every diverged output side by side (including hybrid `nl-door` + container VM trails with zero VMs running and zero side effects), or run the same check from your terminal:
+
 ```sh
 tools/cluster.sh fx what-if /proc/order-check \
   --set first-order-over=50 --output decision
@@ -106,9 +108,9 @@ input 2 output 0, decision A-412982306: changed
   ...
 ```
 
-## 7. Boot a replicated Debian 13 VM (optional)
+## 7. Boot and manage a replicated Debian 13 VM (optional)
 
-To run KVM virtual machines alongside durable WebAssembly programs, start the cluster with two compute workers (`compute-1` and `compute-2`):
+To run KVM virtual machines alongside durable WebAssembly programs, start the cluster with two compute workers (`compute-1` and `compute-2`, prebuilt for both Apple silicon `aarch64` and Linux `x86_64`):
 
 ```sh
 tools/cluster.sh up --compute 2
@@ -142,7 +144,14 @@ tools/cluster.sh fx ls /vol
 tools/cluster.sh fx ls /vm --namespace default
 ```
 
-Open **Virtual machines** in Mission Control: `demo-vm` shows **running** on one compute host while `demo-os` stays synchronously replicated on both. Now turn off the compute host running `demo-vm` (for example `compute-2`):
+Open **Virtual machines → demo-vm** in Mission Control:
+
+- **Summary & Hardware:** Start, Stop, Restart, Force stop, **Live migrate…** (QMP RAM streaming with `pause-before-switchover` and claim-epoch fencing), and Delete directly from the UI.
+- **Metrics & Graphs:** Live CPU, memory, disk I/O, and network telemetry (`1h / 24h / 7d`).
+- **Snapshots & Clones:** Instant copy-on-write snapshots and rollback, auto-expiring staging clones (`ninelives:vm/copy@1`), and client-side encrypted off-node backups.
+- **Console & Access:** Interactive **Serial Console (UART)**, pure-Rust **Graphical Screen (VNC / RFB 3.8)** over mTLS Felix streams (zero open VNC TCP ports), and **Short-Lived Cert SSH** (`nl-credentials`).
+
+Now turn off the compute host running `demo-vm` (for example `compute-2`):
 
 ```sh
 tools/cluster.sh stop compute-2
@@ -154,7 +163,17 @@ Mission Control flags the lost host and marks `demo-vm` **machine down**; after 
 tools/cluster.sh fx why /vm/demo-vm
 ```
 
-## 8. Clean up
+## 8. Launch a 1-click container app with `nl-runner` (optional)
+
+On a compute-enabled cluster, open **Library** in Mission Control and select a container app such as **OpenBao** or **PostgreSQL**. Fill in its settings (for example `vault.internal`), click **Start**, and then click **Open VM & Containers** to watch live container status and rate-limited guest logs (`plg.vm.app.<vm>.{state,log}`) in the **App & Containers** tab.
+
+To flatten any local OCI image directory offline into a read-only EROFS disk for `nl-runner`:
+
+```sh
+tools/cluster.sh fx image flatten ./my-app-oci ./my-app.erofs --arch arm64
+```
+
+## 9. Clean up
 
 ```sh
 tools/cluster.sh down     # turn it all off; `up` brings it back as it was
@@ -179,8 +198,8 @@ Open Ubuntu and run this in place of step 1, then close the window and open it a
 ```sh
 sudo apt update && sudo apt install -y qemu-system-x86 ovmf git curl python3
 sudo usermod -aG kvm $USER
-git clone -b v0.1.0-preview.1 https://github.com/GetFelix/ninelives
-curl -LO https://github.com/GetFelix/ninelives/releases/download/v0.1.0-preview.1/mission-control-v0.1.0-preview.1-amd64.deb
+git clone -b v0.1.0-preview.2 https://github.com/GetFelix/ninelives
+curl -LO https://github.com/GetFelix/ninelives/releases/download/v0.1.0-preview.2/mission-control-v0.1.0-preview.2-amd64.deb
 sudo apt install -y ./mission-control-*.deb
 ```
 

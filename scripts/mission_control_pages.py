@@ -754,7 +754,7 @@ def use(browser: Browser, base: str, out: pathlib.Path) -> dict:
         browser.press(key, f"Key{key.upper()}")
     browser.press("Enter", "Enter")
     expect("the search box is empty after it goes to a page, and keeps the focus", browser.until(
-        "return document.title.startsWith('Programs ') && document.activeElement.id === 'jump' && document.activeElement.value === '';", seconds=5))
+        "return document.title.startsWith('counter ') && document.activeElement.id === 'jump' && document.activeElement.value === '';", seconds=5))
 
     # A new page, so the Tab key starts at its first stop.
     browser.call("POST", "/url", {"url": base + "/programs"})

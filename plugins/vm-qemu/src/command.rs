@@ -317,6 +317,17 @@ pub fn args_on(board: Board, spec: &VmSpec) -> Result<Vec<String>, SpecError> {
                     "driver=nbd,node-name=disk{i}-file,server.type=fd,server.str={fd},export={volume},read-only={ro}"
                 ),
             ]);
+        } else if matches!(disk.source, Source::Image { .. }) {
+            push(&["-add-fd", &format!("fd={fd},set={fd}")]);
+            // Shared read-only images come from storage-local's image cache
+            // without O_DIRECT so multiple VMs share the host page cache and
+            // QEMU's fdset lookup matches the O_RDONLY descriptor flags.
+            push(&[
+                "-blockdev",
+                &format!(
+                    "driver=file,node-name=disk{i}-file,filename=/dev/fdset/{fd},read-only=on"
+                ),
+            ]);
         } else {
             push(&["-add-fd", &format!("fd={fd},set={fd}")]);
             // O_DIRECT and native AIO (0021): the guest's own cache does the

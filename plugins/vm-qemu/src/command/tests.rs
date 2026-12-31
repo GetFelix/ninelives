@@ -436,7 +436,7 @@ fn the_largest_app_vm_fits_the_pool() {
 }
 
 #[test]
-fn an_image_disk_is_opened_read_only_like_a_volume() {
+fn an_image_disk_is_opened_read_only_without_o_direct() {
     let mut s = with_app(2, 0);
     s.disks[1].source = Source::Image {
         id: "ab".repeat(32),
@@ -445,8 +445,16 @@ fn an_image_disk_is_opened_read_only_like_a_volume() {
     let a = args(&s).unwrap();
     let blocks = after(&a, "-blockdev");
     assert!(
+        blocks.contains(&"driver=file,node-name=disk1-file,filename=/dev/fdset/7,read-only=on"),
+        "{blocks:?}"
+    );
+    assert!(
         blocks.contains(&"driver=raw,node-name=disk1,file=disk1-file,read-only=on,discard=unmap")
     );
+    // Regular volumes beside it still use O_DIRECT and native AIO.
+    assert!(blocks.contains(
+        &"driver=file,node-name=disk0-file,filename=/dev/fdset/6,cache.direct=on,aio=native,read-only=off,discard=unmap"
+    ));
     // Nothing of the image's id reaches the command line: it is an fd.
     assert!(!a.iter().any(|x| x.contains(&"ab".repeat(32))));
 }

@@ -197,14 +197,14 @@ pub async fn start_container_app<L: Log + Caches + Live, R: Requests>(
         seen: None,
         body,
     };
-    let sent = typed::send(control, intake, &request, wait)
+    let (request_offset, settled) = typed::decide(control, intake, &request, wait)
         .await
         .map_err(NotStarted::Stopped)?;
     Ok(ContainerStarted {
         app: start.app.to_owned(),
         vm_id: id(start.app, &program.name),
-        request: sent.request,
-        settled: sent.settled,
+        request: request_offset,
+        settled,
         unchecked: found.unchecked,
     })
 }

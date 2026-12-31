@@ -99,7 +99,7 @@ a.chip,button.chip{cursor:pointer}
 .reqs .table td{padding:0 var(--space-3)}
 /* page */
 .page{grid-area:page;overflow-y:auto;padding:0 var(--space-6) var(--space-7)}
-.page>*{max-width:var(--content-max);margin-left:auto;margin-right:auto}
+.page-inner{width:100%;max-width:var(--content-max);margin-left:auto;margin-right:auto}
 .page-head{display:flex;flex-wrap:wrap;gap:var(--space-3) var(--space-5);align-items:flex-end;justify-content:space-between;padding:var(--space-6) 0 var(--space-5)}
 /* pages that share a sidebar entry: their tabs come before the heading, which can be of any height, so they stay where they are from one page to the next */
 .page-tabs{display:flex;padding-top:var(--space-5)}.page-tabs .tabbar{margin:0}.page-tabs~.page-head{padding-top:var(--space-4)}

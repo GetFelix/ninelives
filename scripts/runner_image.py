@@ -81,23 +81,60 @@ def cpio_newc_entry(
     return bytes(out)
 
 
+def collect_shared_libs(binary: pathlib.Path) -> list[tuple[str, int, bytes]]:
+    """Collect any ELF shared libraries and dynamic linker needed by `binary` via `ldd`."""
+    done = subprocess.run(["ldd", str(binary)], capture_output=True, text=True)
+    if done.returncode != 0:
+        return []
+    files: dict[str, bytes] = {}
+    for line in done.stdout.splitlines():
+        line = line.strip()
+        if "=>" in line:
+            rhs = line.split("=>", 1)[1].strip().split()[0]
+        else:
+            rhs = line.split()[0] if line else ""
+        if not rhs.startswith("/"):
+            continue
+        src = pathlib.Path(rhs)
+        if not src.is_file():
+            continue
+        rel = rhs.lstrip("/")
+        files[rel] = src.read_bytes()
+    out: list[tuple[str, int, bytes]] = []
+    dirs: set[str] = set()
+    for rel, data in sorted(files.items()):
+        parent = pathlib.PurePosixPath(rel).parent
+        while str(parent) not in ("", "."):
+            dirs.add(str(parent))
+            parent = parent.parent
+        out.append((rel, 0o100755, data))
+    for d in sorted(dirs):
+        out.append((d, 0o040755, b""))
+    return out
+
+
 def build_initramfs(
     runner_bin: bytes,
     mke2fs_bin: bytes | None = None,
+    extra_entries: list[tuple[str, int, bytes]] | None = None,
 ) -> bytes:
     """Build a deterministic uncompressed `newc` cpio archive for `nl-runner`."""
-    entries: list[tuple[str, int, bytes, int]] = [
-        ("dev", 0o040755, b"", 2),
-        ("etc", 0o040755, b"", 2),
-        ("init", 0o100755, runner_bin, 1),
-        ("proc", 0o040755, b"", 2),
-        ("run", 0o040755, b"", 2),
-        ("sbin", 0o040755, b"", 2),
-        ("sys", 0o040755, b"", 2),
-    ]
+    by_name: dict[str, tuple[int, bytes, int]] = {
+        "dev": (0o040755, b"", 2),
+        "etc": (0o040755, b"", 2),
+        "init": (0o100755, runner_bin, 1),
+        "proc": (0o040755, b"", 2),
+        "run": (0o040755, b"", 2),
+        "sbin": (0o040755, b"", 2),
+        "sys": (0o040755, b"", 2),
+    }
     if mke2fs_bin is not None:
-        entries.append(("sbin/mke2fs", 0o100755, mke2fs_bin, 1))
-    entries.sort(key=lambda item: item[0])
+        by_name["sbin/mke2fs"] = (0o100755, mke2fs_bin, 1)
+    for name, mode, data in extra_entries or []:
+        nlink = 2 if (mode & 0o170000) == 0o040000 else 1
+        by_name.setdefault(name, (mode, data, nlink))
+
+    entries = [(name, mode, data, nlink) for name, (mode, data, nlink) in sorted(by_name.items())]
 
     archive = bytearray()
     for idx, (name, mode, data, nlink) in enumerate(entries, start=1):
@@ -151,7 +188,8 @@ def build_image(
 
     runner_bytes = runner_path.read_bytes()
     mke2fs_bytes = mke2fs_path.read_bytes() if mke2fs_path else None
-    initrd_bytes = build_initramfs(runner_bytes, mke2fs_bytes)
+    extra = collect_shared_libs(mke2fs_path) if mke2fs_path else []
+    initrd_bytes = build_initramfs(runner_bytes, mke2fs_bytes, extra_entries=extra)
 
     with tempfile.TemporaryDirectory(prefix="nl-runner-img-") as td:
         tmp = pathlib.Path(td)

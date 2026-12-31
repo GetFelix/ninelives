@@ -26,11 +26,12 @@ args = ["bao", "server", "-config=/bao/config"]
 user = "100:1000"
 dir = "/bao/data"
 volumes = { data = "/bao/data" }
-check = { http = 8200, path = "/v1/sys/health", every_s = 10 }
+check = { http = 8200, path = "/v1/sys/health?standbyok=true&sealedcode=200&uninitcode=200", every_s = 10 }
 
 [program.container.env]
-BAO_API_ADDR = "https://${domain}:8200"
+BAO_API_ADDR = "http://${domain}:8200"
 BAO_UI = "${enable-ui}"
+BAO_LOCAL_CONFIG = '{"storage":{"file":{"path":"/bao/data"}},"listener":[{"tcp":{"address":"0.0.0.0:8200","tls_disable":true}}],"api_addr":"http://${domain}:8200","ui":${enable-ui}}'
 
 [program.volume.data]
 size = "10GiB"

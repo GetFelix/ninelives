@@ -272,6 +272,9 @@ class ProfileLists(unittest.TestCase):
         self.assertEqual([s["name"] for s in config["service"] if backup["run_dir"]["gid"] in s.get("groups", [])], ["storage-local"])
         # The bucket is reached by it and not by who has the volumes.
         self.assertIn("tcp/443", backup["connect"])
+        self.assertIn("tcp/9443", backup["connect"])
+        self.assertEqual(flag(backup, "--ca"), "/var/lib/ninelives/trust/cluster.pem")
+        self.assertIn("/var/lib/ninelives/trust", backup["landlock"]["read"])
         self.assertEqual(store["connect"], ["udp/5000"])
 
     def test_what_shares_the_volumes_partition_reads_what_the_others_promised(self):

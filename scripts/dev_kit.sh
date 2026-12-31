@@ -2,7 +2,7 @@
 # The kit of the development cluster (scripts/dev_cluster.py): the machine
 # images and the tools for this computer's kind, in one folder.
 #
-#   dev_kit.sh --image PRODUCTION.raw --issuer ISSUER.raw --out DIR [--compute COMPUTE.raw] [--app APP]
+#   dev_kit.sh --image PRODUCTION.raw --issuer ISSUER.raw --out DIR [--compute COMPUTE.raw] [--runner-image RUNNER.raw] [--app APP]
 #
 # The images are the image build's own, for this computer's processor. The
 # tools are built here from this commit (fx, admission and the ceremony, with
@@ -11,24 +11,27 @@
 # container), or taken from felixd's releases (felixd, and the modules of the
 # workload library). When --compute is given, the kit also holds images/compute.raw
 # and the system controller modules in wasm/programs/ for nested VMs.
+# When --runner-image is given, the kit also holds images/nl-runner.raw for
+# 1-click Library container apps.
 # Every download is checked against the SHA-256 below or in the library's
 # entries. APP is mission control's app bundle, for a Mac.
 #
 # Runs on macOS and Linux. Needs rustup, cargo, curl and a C compiler.
 set -euo pipefail
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-image="" issuer="" compute="" out="" app=""
+image="" issuer="" compute="" runner_image="" out="" app=""
 while [[ $# -gt 0 ]]; do
   case $1 in
     --image) image=$2; shift 2 ;;
     --issuer) issuer=$2; shift 2 ;;
     --compute) compute=$2; shift 2 ;;
+    --runner-image) runner_image=$2; shift 2 ;;
     --out) out=$2; shift 2 ;;
     --app) app=$2; shift 2 ;;
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
 done
-[[ -f $image && -f $issuer && -n $out && ( -z $compute || -f $compute ) ]] || { sed -n '2,6p' "$0" | cut -c3- >&2; exit 2; }
+[[ -f $image && -f $issuer && -n $out && ( -z $compute || -f $compute ) && ( -z $runner_image || -f $runner_image ) ]] || { sed -n '2,6p' "$0" | cut -c3- >&2; exit 2; }
 mkdir -p "$out"/{images,bin,licenses,wasm/library}
 out=$(cd "$out" && pwd)
 work=$(mktemp -d)
@@ -114,6 +117,7 @@ fi
 
 cp "$image" "$out/images/ninelives.raw"
 cp "$issuer" "$out/images/issuer.raw"
+[[ -z $runner_image ]] || cp "$runner_image" "$out/images/nl-runner.raw"
 [[ -z $app ]] || cp -R "$app" "$out/"
 git -C "$repo" rev-parse HEAD > "$out/COMMIT"
 (cd "$out" && find COMMIT images bin licenses wasm -type f | LC_ALL=C sort | while read -r f; do shasum -a 256 "$f"; done > SHA256SUMS)

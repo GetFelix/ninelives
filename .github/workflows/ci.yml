@@ -3243,6 +3243,110 @@ jobs:
           path: ${{ runner.temp }}/image/out/
           if-no-files-found: ignore
 
+  # The guest kernel (kernel/profiles/guest.toml) for nl-runner container VMs (x86_64).
+  kernel-guest:
+    permissions:
+      contents: read
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.compute == 'true'
+    runs-on: ubuntu-24.04
+    container:
+      image: debian@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 # trixie-20261104-slim
+    env:
+      DEBIAN_SNAPSHOT: 20261118T000000Z
+      WORK: /__w/_temp/kernel
+    steps:
+      - name: Toolchain from the pinned snapshot
+        run: |
+          keyring=$(sed -n 's/^Signed-By: //p' /etc/apt/sources.list.d/debian.sources | head -n1)
+          test -s "$keyring"
+          rm /etc/apt/sources.list.d/debian.sources
+          cat > /etc/apt/sources.list.d/snapshot.sources <<EOF
+          Types: deb
+          URIs: http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}
+          Suites: trixie trixie-updates
+          Components: main
+          Signed-By: ${keyring}
+
+          Types: deb
+          URIs: http://snapshot.debian.org/archive/debian-security/${DEBIAN_SNAPSHOT}
+          Suites: trixie-security
+          Components: main
+          Signed-By: ${keyring}
+          EOF
+          apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
+          apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+            bc bison ca-certificates clang flex git gpgv libc6-dev libelf-dev lld llvm make python3 xz-utils
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Resolve the guest profile's config
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          scripts/kernel_build.sh resolve x86_64 "$WORK"
+          scripts/kernel_build.sh resolve x86_64 "$WORK" --profile guest
+          diff -u kernel/resolved/qemu-guest-x86_64.config "$WORK/out-guest/.config"
+      - name: Build
+        run: scripts/kernel_build.sh build x86_64 "$WORK" --profile guest
+      - name: Collect the kernel
+        run: |
+          mkdir -p "$WORK/artifact"
+          cp "$WORK/out-guest/arch/x86/boot/bzImage" "$WORK/out-guest/System.map" "$WORK/out-guest/.config" "$WORK/artifact/"
+          cd "$WORK/artifact"
+          sha256sum -- * .config
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: kernel-qemu-guest-x86_64
+          path: /__w/_temp/kernel/artifact/
+          include-hidden-files: true
+          if-no-files-found: error
+
+  # Deterministic nl-runner boot disk image (x86_64) for 1-click Library container apps.
+  image-runner:
+    permissions:
+      contents: read
+    needs: [kernel-changes, kernel-guest]
+    if: needs.kernel-changes.outputs.compute == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: kernel-qemu-guest-x86_64
+          path: ${{ runner.temp }}/runner/kernel
+      - name: Install UKI and disk image tools
+        run: |
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+            dosfstools e2fsprogs mtools systemd-boot-efi systemd-ukify
+      - name: Build static nl-runner
+        working-directory: plugins/vm-runner
+        run: |
+          rustup toolchain install
+          rustup target add x86_64-unknown-linux-musl
+          cargo build --release --locked --target x86_64-unknown-linux-musl
+      - name: Build nl-runner disk image
+        env:
+          COMMIT: ${{ github.sha }}
+          SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
+        run: |
+          python3 scripts/runner_image.py \
+            --runner plugins/vm-runner/target/x86_64-unknown-linux-musl/release/nl-runner \
+            --kernel "$RUNNER_TEMP/runner/kernel/bzImage" \
+            --mke2fs /sbin/mke2fs \
+            --arch x86_64 \
+            --commit "$COMMIT" \
+            --source-date-epoch "$SOURCE_DATE_EPOCH" \
+            --out "$RUNNER_TEMP/runner/out"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: image-runner-x86_64
+          path: ${{ runner.temp }}/runner/out/
+          if-no-files-found: error
+
   # The compute image's boots: the clean boot, two corrupted copies, the
   # power button and the splash, as the boot job does for the base image,
   # with the compute profile's command line.
@@ -5454,6 +5558,110 @@ jobs:
           path: ${{ runner.temp }}/image/out/
           if-no-files-found: ignore
 
+  # The guest kernel (kernel/profiles/guest.toml) for nl-runner container VMs (aarch64).
+  kernel-guest-aarch64:
+    permissions:
+      contents: read
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.full == 'true'
+    runs-on: ubuntu-24.04
+    container:
+      image: debian@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 # trixie-20261104-slim
+    env:
+      DEBIAN_SNAPSHOT: 20261118T000000Z
+      WORK: /__w/_temp/kernel
+    steps:
+      - name: Toolchain from the pinned snapshot
+        run: |
+          keyring=$(sed -n 's/^Signed-By: //p' /etc/apt/sources.list.d/debian.sources | head -n1)
+          test -s "$keyring"
+          rm /etc/apt/sources.list.d/debian.sources
+          cat > /etc/apt/sources.list.d/snapshot.sources <<EOF
+          Types: deb
+          URIs: http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}
+          Suites: trixie trixie-updates
+          Components: main
+          Signed-By: ${keyring}
+
+          Types: deb
+          URIs: http://snapshot.debian.org/archive/debian-security/${DEBIAN_SNAPSHOT}
+          Suites: trixie-security
+          Components: main
+          Signed-By: ${keyring}
+          EOF
+          apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
+          apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+            bc bison ca-certificates clang flex git gpgv libc6-dev libelf-dev lld llvm make python3 xz-utils
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Resolve the guest profile's config
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          scripts/kernel_build.sh resolve aarch64 "$WORK"
+          scripts/kernel_build.sh resolve aarch64 "$WORK" --profile guest
+          diff -u kernel/resolved/qemu-guest-aarch64.config "$WORK/out-guest/.config"
+      - name: Build
+        run: scripts/kernel_build.sh build aarch64 "$WORK" --profile guest
+      - name: Collect the kernel
+        run: |
+          mkdir -p "$WORK/artifact"
+          cp "$WORK/out-guest/arch/arm64/boot/Image" "$WORK/out-guest/System.map" "$WORK/out-guest/.config" "$WORK/artifact/"
+          cd "$WORK/artifact"
+          sha256sum -- * .config
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: kernel-qemu-guest-aarch64
+          path: /__w/_temp/kernel/artifact/
+          include-hidden-files: true
+          if-no-files-found: error
+
+  # Deterministic nl-runner boot disk image (aarch64) for 1-click Library container apps.
+  image-runner-aarch64:
+    permissions:
+      contents: read
+    needs: [kernel-changes, kernel-guest-aarch64]
+    if: needs.kernel-changes.outputs.full == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: kernel-qemu-guest-aarch64
+          path: ${{ runner.temp }}/runner/kernel
+      - name: Install UKI and disk image tools
+        run: |
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+            dosfstools e2fsprogs mtools systemd-boot-efi systemd-ukify
+      - name: Build static nl-runner
+        working-directory: plugins/vm-runner
+        run: |
+          rustup toolchain install
+          rustup target add aarch64-unknown-linux-musl
+          cargo build --release --locked --target aarch64-unknown-linux-musl
+      - name: Build nl-runner disk image
+        env:
+          COMMIT: ${{ github.sha }}
+          SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
+        run: |
+          python3 scripts/runner_image.py \
+            --runner plugins/vm-runner/target/aarch64-unknown-linux-musl/release/nl-runner \
+            --kernel "$RUNNER_TEMP/runner/kernel/Image" \
+            --mke2fs /sbin/mke2fs \
+            --arch aarch64 \
+            --commit "$COMMIT" \
+            --source-date-epoch "$SOURCE_DATE_EPOCH" \
+            --out "$RUNNER_TEMP/runner/out"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: image-runner-aarch64
+          path: ${{ runner.temp }}/runner/out/
+          if-no-files-found: error
+
   # The aarch64 compute image's boots: clean boot, corrupted copies and power button.
   boot-compute-aarch64:
     permissions:
@@ -5680,6 +5888,8 @@ jobs:
       - kernel-compute
       - programs-compute
       - image-compute
+      - kernel-guest
+      - image-runner
       - boot-compute
       - kernel-rebuild
       - init-rebuild
@@ -5714,6 +5924,8 @@ jobs:
       - kernel-compute-aarch64
       - programs-compute-aarch64
       - image-compute-aarch64
+      - kernel-guest-aarch64
+      - image-runner-aarch64
       - boot-compute-aarch64
     runs-on: ubuntu-26.04
     steps:

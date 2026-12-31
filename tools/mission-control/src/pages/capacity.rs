@@ -4,10 +4,16 @@
 use dioxus::prelude::*;
 
 use super::PageHead;
+use super::cluster::host_group;
+use super::machines::found as live_machine;
 use crate::Route;
 use crate::chart;
-use crate::data::{self, Machine, Role};
-use crate::ui::{Bar, Gauge, Panel, Scroll};
+use crate::data::{self, Machine, Role, Stand, Workload};
+use crate::feed::{Feed, Host, Report};
+use crate::networks::kept::Kept as NetworksKept;
+use crate::ui::{Bar, Gauge, Panel, ReadNotice, Scroll};
+use crate::vms::{self, Vm};
+use crate::volumes::kept::Kept as VolumesKept;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Metric {
@@ -156,6 +162,15 @@ pub(crate) fn redistribute(lose: &str) -> (Vec<(&'static str, u32, u32)>, u32, u
 
 #[component]
 pub(crate) fn Capacity() -> Element {
+    if use_context::<Feed>().whole {
+        rsx! { Sample {} }
+    } else {
+        rsx! { Live {} }
+    }
+}
+
+#[component]
+fn Sample() -> Element {
     let mut metric = use_signal(|| Metric::Cpu);
     let mut lose = use_signal(|| "worker-3");
     let machines = data::machines();
@@ -593,9 +608,783 @@ fn UsedRow(
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum LiveMetric {
+    Slots,
+    Vcpus,
+    Memory,
+}
+
+impl LiveMetric {
+    const ALL: [LiveMetric; 3] = [LiveMetric::Slots, LiveMetric::Vcpus, LiveMetric::Memory];
+
+    fn label(self) -> &'static str {
+        match self {
+            LiveMetric::Slots => "SLOTS",
+            LiveMetric::Vcpus => "VM vCPU",
+            LiveMetric::Memory => "VM RAM",
+        }
+    }
+}
+
+const LIVE_GROUPS: [&str; 5] = ["Core", "Storage", "Workers", "Effect executors", "Machines"];
+
+/// (host_id, before_used, after_used, total_slots)
+type LiveSlotRow = (String, usize, usize, usize);
+
+/// Simulates redistributing lease slots from `lose` across surviving reporting
+/// hosts in the same scheduling tier (Core vs non-Core).
+pub(crate) fn redistribute_live(hosts: &[Host], lose: &str) -> (Vec<LiveSlotRow>, usize, usize) {
+    let losing = hosts.iter().find(|h| h.id == lose);
+    let lose_is_core = losing.is_some_and(|h| host_group(h) == "Core");
+    let mut left = losing.map_or(0, |h| h.holds);
+    let mut after: Vec<LiveSlotRow> = hosts
+        .iter()
+        .filter(|h| h.id != lose && !h.lost)
+        .filter_map(|h| {
+            let cap = match &h.report {
+                Report::Read(says) => says.max,
+                _ => 0,
+            };
+            (cap > 0).then(|| (h.id.clone(), h.holds, h.holds, cap))
+        })
+        .collect();
+    let mut order: Vec<usize> = (0..after.len())
+        .filter(|i| {
+            after
+                .get(*i)
+                .and_then(|row| hosts.iter().find(|h| h.id == row.0))
+                .is_some_and(|h| (host_group(h) == "Core") == lose_is_core && !h.draining)
+        })
+        .collect();
+    order.sort_by(|a, b| {
+        let fill = |i: &usize| {
+            after
+                .get(*i)
+                .map_or(1.0, |s| s.2 as f64 / s.3.max(1) as f64)
+        };
+        fill(a).total_cmp(&fill(b))
+    });
+    let mut moved = true;
+    while left > 0 && moved {
+        moved = false;
+        for i in &order {
+            if let Some(s) = after.get_mut(*i)
+                && left > 0
+                && s.2 < s.3
+            {
+                s.2 = s.2.saturating_add(1);
+                left = left.saturating_sub(1);
+                moved = true;
+            }
+        }
+    }
+    let free = order
+        .iter()
+        .filter_map(|i| after.get(*i))
+        .fold(0usize, |a, s| a.saturating_add(s.3.saturating_sub(s.2)));
+    (after, left, free)
+}
+
+fn live_pct_u32(used: u64, total: u64) -> u32 {
+    if total == 0 {
+        0
+    } else {
+        ((used as f64 / total as f64) * 100.0)
+            .round()
+            .clamp(0.0, 100.0) as u32
+    }
+}
+
+fn live_cell(h: &Host, host_vms: &[&Vm], metric: LiveMetric) -> (String, String, String) {
+    if h.lost {
+        return (
+            "lost".to_string(),
+            format!(
+                "{CELL}border:1px dashed var(--line-strong);color:var(--subtle);background:repeating-linear-gradient(45deg,var(--raised) 0 2px,transparent 2px 6px)"
+            ),
+            format!("{}: stopped reporting", h.id),
+        );
+    }
+    let (slots_cap, cores, mem_bytes) = match &h.report {
+        Report::Read(says) => (says.max, says.cores, says.memory_bytes),
+        _ => (0, None, None),
+    };
+    let (vm_vcpus, vm_mem_mib) = host_vms.iter().fold((0u64, 0u64), |(c, m), v| {
+        let Some(wants) = v.run.as_ref().and_then(|r| r.wants()) else {
+            return (c, m);
+        };
+        (
+            c.saturating_add(wants.vcpus),
+            m.saturating_add(wants.memory_mib),
+        )
+    });
+    let (frac, val): (Option<f64>, String) = match metric {
+        LiveMetric::Slots => {
+            if slots_cap > 0 {
+                (
+                    Some(h.holds as f64 / slots_cap as f64),
+                    format!("{}/{slots_cap}", h.holds),
+                )
+            } else {
+                (None, "n/a".to_string())
+            }
+        }
+        LiveMetric::Vcpus => match cores.filter(|c| *c > 0) {
+            Some(c) => (
+                Some(vm_vcpus as f64 / f64::from(c)),
+                format!("{vm_vcpus}/{c}c"),
+            ),
+            None => (None, "n/a".to_string()),
+        },
+        LiveMetric::Memory => match mem_bytes.filter(|b| *b > 0) {
+            Some(b) => {
+                let total_mib = (b / (1024 * 1024)).max(1);
+                let frac = vm_mem_mib as f64 / total_mib as f64;
+                let alloc = crate::run::size(vm_mem_mib.saturating_mul(1024 * 1024));
+                (Some(frac), alloc)
+            }
+            None => (None, "n/a".to_string()),
+        },
+    };
+    let Some(frac) = frac else {
+        return (
+            val,
+            format!("{CELL}border:1px solid var(--line);color:var(--subtle)"),
+            format!("{}: not reported", h.id),
+        );
+    };
+    let k = step(frac);
+    let bg = if k == 0 {
+        "var(--inset)".to_string()
+    } else {
+        format!("var(--seq-{k})")
+    };
+    let fg = if k >= 4 {
+        "var(--on-seq-high)"
+    } else {
+        "var(--text)"
+    };
+    let outline = if frac >= 0.8 {
+        "outline:2px solid var(--danger);outline-offset:-2px"
+    } else {
+        ""
+    };
+    (
+        val.clone(),
+        format!("{CELL}background:{bg};color:{fg};{outline}"),
+        format!("{} {} {val}", h.id, metric.label()),
+    )
+}
+
+fn pool_size(kept: &NetworksKept) -> u64 {
+    kept.networks.iter().fold(0u64, |acc, entry| {
+        let Ok(net) = &entry.record else {
+            return acc;
+        };
+        let lo = u32::from(net.pool.0);
+        let hi = u32::from(net.pool.1);
+        let span = u64::from(hi.saturating_sub(lo)).saturating_add(1);
+        acc.saturating_add(span)
+    })
+}
+
+#[component]
+fn LiveUsedRow(
+    name: String,
+    #[props(default)] tag: Option<String>,
+    used: String,
+    total: String,
+    pct: f64,
+    from: String,
+) -> Element {
+    rsx! {
+        tr {
+            td {
+                "{name}"
+                if let Some(t) = tag {
+                    " "
+                    span { class: "dim", "{t}" }
+                }
+            }
+            td { class: "num", "{used}" }
+            td { class: "num", "{total}" }
+            td {
+                Bar { pct }
+            }
+            td { class: "mono xs muted", "{from}" }
+        }
+    }
+}
+
+#[component]
+fn Live() -> Element {
+    let feed = use_context::<Feed>();
+    let mut metric = use_signal(|| LiveMetric::Slots);
+    let mut picked_lose = use_signal(|| None::<String>);
+
+    let m_read = feed.machines.read();
+    let hosts_known = m_read.value().is_some();
+    let hosts_stale = m_read.stale();
+    let mut hosts: Vec<Host> = m_read.value().cloned().unwrap_or_default();
+    drop(m_read);
+    hosts.sort_by(|a, b| a.id.cmp(&b.id));
+
+    let w_read = feed.workloads.read();
+    let workloads: Vec<Workload> = w_read.value().cloned().unwrap_or_default();
+    drop(w_read);
+
+    let p_read = feed.placed.read();
+    let run_read = feed.runs.read();
+    let vms = vms::joined(p_read.value(), run_read.value());
+    drop(p_read);
+    drop(run_read);
+
+    let v_read = feed.volumes.read();
+    let volumes: Option<VolumesKept> = v_read.value().cloned();
+    drop(v_read);
+
+    let n_read = feed.networks.read();
+    let networks: Option<NetworksKept> = n_read.value().cloned();
+    drop(n_read);
+
+    let reporting_hosts: Vec<&Host> = hosts.iter().filter(|h| !h.lost).collect();
+    let total_hosts = hosts.len();
+    let reporting_n = reporting_hosts.len();
+
+    let (used_slots, total_slots, total_cores, total_mem_bytes) =
+        reporting_hosts
+            .iter()
+            .fold((0usize, 0usize, 0u64, 0u64), |(u, s, c, m), h| {
+                let (cap, cores, mem) = match &h.report {
+                    Report::Read(says) => (
+                        says.max,
+                        u64::from(says.cores.unwrap_or(0)),
+                        says.memory_bytes.unwrap_or(0),
+                    ),
+                    _ => (0, 0, 0),
+                };
+                (
+                    u.saturating_add(h.holds),
+                    s.saturating_add(cap),
+                    c.saturating_add(cores),
+                    m.saturating_add(mem),
+                )
+            });
+
+    let (vm_vcpus, vm_mem_bytes) = vms.iter().fold((0u64, 0u64), |(c, m), v| {
+        let Some(wants) = v.run.as_ref().and_then(|r| r.wants()) else {
+            return (c, m);
+        };
+        (
+            c.saturating_add(wants.vcpus),
+            m.saturating_add(wants.memory_mib.saturating_mul(1024 * 1024)),
+        )
+    });
+
+    let (vol_count, vol_replicated, vol_bytes) =
+        volumes.as_ref().map_or((0usize, 0usize, 0u64), |k| {
+            k.volumes
+                .iter()
+                .fold((0usize, 0usize, 0u64), |(n, rep, bytes), e| {
+                    let Ok(rec) = &e.record else {
+                        return (n, rep, bytes);
+                    };
+                    if rec.deleting {
+                        return (n, rep, bytes);
+                    }
+                    let r = usize::from(rec.twice || rec.storage.is_some());
+                    (
+                        n.saturating_add(1),
+                        rep.saturating_add(r),
+                        bytes.saturating_add(rec.length),
+                    )
+                })
+        });
+
+    let (net_leases, net_pool, net_count) = networks.as_ref().map_or((0usize, 0u64, 0usize), |k| {
+        let assigned = k.leases.iter().filter(|l| l.leased.is_some()).count();
+        (assigned, pool_size(k), k.networks.len())
+    });
+
+    let slot_pct = live_pct_u32(
+        u64::try_from(used_slots).unwrap_or(u64::MAX),
+        u64::try_from(total_slots).unwrap_or(u64::MAX),
+    );
+    let vcpu_pct = live_pct_u32(vm_vcpus, total_cores);
+    let mem_pct = live_pct_u32(vm_mem_bytes, total_mem_bytes);
+    let host_pct = live_pct_u32(
+        u64::try_from(reporting_n).unwrap_or(u64::MAX),
+        u64::try_from(total_hosts).unwrap_or(u64::MAX),
+    );
+    let lease_pct = live_pct_u32(u64::try_from(net_leases).unwrap_or(u64::MAX), net_pool);
+    let rep_pct = live_pct_u32(
+        u64::try_from(vol_replicated).unwrap_or(u64::MAX),
+        u64::try_from(vol_count).unwrap_or(u64::MAX),
+    );
+
+    let default_lose = reporting_hosts
+        .iter()
+        .find(|h| host_group(h) == "Workers")
+        .or_else(|| reporting_hosts.first())
+        .map(|h| h.id.clone());
+    let lose_now = picked_lose
+        .read()
+        .clone()
+        .filter(|id| reporting_hosts.iter().any(|h| h.id == *id))
+        .or(default_lose);
+
+    let metric_now = *metric.read();
+    let edge = |k: u32| (100.0 * f64::from(k) / 6.0).round();
+
+    let blocked_workloads: Vec<&Workload> = workloads
+        .iter()
+        .filter(|w| matches!(w.stand, Stand::NeedsYou | Stand::Waits))
+        .collect();
+    let refused_vms: Vec<(&str, &str)> = vms
+        .iter()
+        .filter_map(|v| v.refused().map(|why| (v.name.as_str(), why)))
+        .collect();
+
+    let notices = feed.notices();
+
+    rsx! {
+        PageHead {
+            title: "Capacity",
+            lede: "Reported cluster capacity, live VM and lease allocations, and what happens if one machine is lost.",
+        }
+
+        for n in notices {
+            ReadNotice { key: "{n.title}", notice: Some(n) }
+        }
+
+        if hosts_known && !hosts.is_empty() {
+            Panel {
+                title: "At a glance",
+                meta: format!("{reporting_n} of {total_hosts} machines reporting · red at 80% or more"),
+                div { class: "gauges",
+                    Gauge {
+                        label: "Lease slots",
+                        pct: slot_pct,
+                        sub: format!("{used_slots} of {total_slots}"),
+                    }
+                    Gauge {
+                        label: "VM vCPUs",
+                        pct: vcpu_pct,
+                        sub: if total_cores > 0 {
+                            format!("{vm_vcpus} of {total_cores} cores")
+                        } else {
+                            format!("{vm_vcpus} allocated")
+                        },
+                    }
+                    Gauge {
+                        label: "VM memory",
+                        pct: mem_pct,
+                        sub: if total_mem_bytes > 0 {
+                            format!(
+                                "{} of {}",
+                                crate::run::size(vm_mem_bytes),
+                                crate::run::size(total_mem_bytes)
+                            )
+                        } else {
+                            format!("{} allocated", crate::run::size(vm_mem_bytes))
+                        },
+                    }
+                    Gauge {
+                        label: "Machines up",
+                        pct: host_pct,
+                        sub: format!("{reporting_n} of {total_hosts} reporting"),
+                    }
+                    if net_pool > 0 {
+                        Gauge {
+                            label: "IP leases",
+                            pct: lease_pct,
+                            sub: format!("{net_leases} of {net_pool} across {net_count} net{}", if net_count == 1 { "" } else { "s" }),
+                        }
+                    }
+                    if vol_count > 0 {
+                        Gauge {
+                            label: "Replicated vols",
+                            pct: rep_pct,
+                            sub: format!("{vol_replicated} of {vol_count} · {}", crate::run::size(vol_bytes)),
+                        }
+                    }
+                }
+            }
+
+            Panel {
+                title: "Used and total",
+                meta: format!("{reporting_n} of {total_hosts} machines reporting"),
+                Scroll { label: "Used and total",
+                    table { class: "table", style: "min-width:620px",
+                        thead {
+                            tr {
+                                th { style: "width:22%", "Resource" }
+                                th { class: "num", style: "width:16%", "Used" }
+                                th { class: "num", style: "width:14%", "Total" }
+                                th { style: "width:22%" }
+                                th { style: "width:26%", "Comes from" }
+                            }
+                        }
+                        tbody {
+                            LiveUsedRow {
+                                name: "Lease slots".to_string(),
+                                tag: Some("logical".to_string()),
+                                used: used_slots.to_string(),
+                                total: total_slots.to_string(),
+                                pct: f64::from(slot_pct),
+                                from: "nodes & workloads caches".to_string(),
+                            }
+                            LiveUsedRow {
+                                name: "VM vCPUs".to_string(),
+                                tag: Some("allocated".to_string()),
+                                used: format!("{vm_vcpus} vCPU"),
+                                total: if total_cores > 0 {
+                                    format!("{total_cores} cores")
+                                } else {
+                                    "not reported".to_string()
+                                },
+                                pct: f64::from(vcpu_pct),
+                                from: "vm-placement & nodes cache".to_string(),
+                            }
+                            LiveUsedRow {
+                                name: "VM memory".to_string(),
+                                tag: Some("allocated".to_string()),
+                                used: crate::run::size(vm_mem_bytes),
+                                total: if total_mem_bytes > 0 {
+                                    crate::run::size(total_mem_bytes)
+                                } else {
+                                    "not reported".to_string()
+                                },
+                                pct: f64::from(mem_pct),
+                                from: "vm-placement & nodes cache".to_string(),
+                            }
+                            LiveUsedRow {
+                                name: "Volumes".to_string(),
+                                tag: Some(format!("{vol_replicated} replicated")),
+                                used: format!("{vol_count} ({})", crate::run::size(vol_bytes)),
+                                total: format!("{vol_count} active"),
+                                pct: f64::from(rep_pct),
+                                from: "wl.vm-placement.out".to_string(),
+                            }
+                            LiveUsedRow {
+                                name: "Network leases".to_string(),
+                                tag: Some(format!("{net_count} network{}", if net_count == 1 { "" } else { "s" })),
+                                used: net_leases.to_string(),
+                                total: if net_pool > 0 {
+                                    net_pool.to_string()
+                                } else {
+                                    "–".to_string()
+                                },
+                                pct: f64::from(lease_pct),
+                                from: "wl.ipam.out".to_string(),
+                            }
+                        }
+                    }
+                }
+            }
+
+            div { class: "cols",
+                Panel {
+                    title: "Cell map",
+                    meta: "one cell per machine · brighter = more allocated".to_string(),
+                    div {
+                        class: "seg",
+                        role: "group",
+                        "aria-label": "Metric",
+                        style: "margin-bottom:var(--space-3)",
+                        for x in LiveMetric::ALL {
+                            button {
+                                key: "{x.label()}",
+                                class: if x == metric_now { "btn on" } else { "btn" },
+                                onclick: move |_| metric.set(x),
+                                {x.label()}
+                            }
+                        }
+                    }
+                    for group in LIVE_GROUPS {
+                        {
+                            let members: Vec<&Host> = hosts
+                                .iter()
+                                .filter(|h| host_group(h) == group)
+                                .collect();
+                            if members.is_empty() {
+                                rsx! {}
+                            } else {
+                                rsx! {
+                                    div {
+                                        key: "{group}",
+                                        style: "display:grid;grid-template-columns:84px minmax(0,1fr);gap:var(--space-2);align-items:start;margin-bottom:var(--space-2)",
+                                        span { class: "label", style: "padding-top:var(--space-2)", "{group}" }
+                                        div { style: "display:flex;flex-wrap:wrap;gap:var(--space-1)",
+                                            for h in members {
+                                                {
+                                                    let host_vms: Vec<&Vm> = vms
+                                                        .iter()
+                                                        .filter(|v| v.host() == Some(h.id.as_str()))
+                                                        .collect();
+                                                    let (val, style, title) = live_cell(h, &host_vms, metric_now);
+                                                    rsx! {
+                                                        Link {
+                                                            key: "{h.id}",
+                                                            to: Route::Node { id: h.id.clone() },
+                                                            style: "{style};text-decoration:none;display:block",
+                                                            title,
+                                                            div { class: "mono xs", "{h.id}" }
+                                                            div { class: "mono", style: "font-weight:500", "{val}" }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    div { class: "legend", style: "margin-top:var(--space-3)",
+                        for k in 1..=6u32 {
+                            span { key: "{k}",
+                                span { style: "display:inline-block;width:28px;height:12px;border-radius:3px;vertical-align:middle;margin-right:var(--space-1);background:var(--seq-{k})" }
+                                "{edge(k.saturating_sub(1))} to {edge(k)}%"
+                            }
+                        }
+                        span { "Red outline: 80% or more" }
+                    }
+                }
+
+                Panel { title: "If one machine is lost", meta: "live failover simulator".to_string(),
+                    if let Some(lose_id) = lose_now {
+                        {
+                            let before = hosts
+                                .iter()
+                                .find(|h| h.id == lose_id)
+                                .map_or(0, |h| h.holds);
+                            let (after, left, free) = redistribute_live(&hosts, &lose_id);
+                            let fits = left == 0;
+                            let vm_cluster = crate::ha_sim::live_readiness(&hosts, &vms, volumes.as_ref());
+                            let vm_loss = crate::ha_sim::simulate_live_loss(
+                                &hosts,
+                                &vms,
+                                volumes.as_ref(),
+                                &lose_id,
+                            );
+                            let head = if before == 0 && vm_loss.outcomes.is_empty() {
+                                format!("{lose_id} holds no leases or running VMs. Nothing moves.")
+                            } else if fits {
+                                format!(
+                                    "{before} lease{} would move. They fit.",
+                                    if before == 1 { "" } else { "s" }
+                                )
+                            } else {
+                                format!("Not enough slots: {left} lease{} would wait.", if left == 1 { "" } else { "s" })
+                            };
+                            let is_core = hosts
+                                .iter()
+                                .find(|h| h.id == lose_id)
+                                .is_some_and(|h| host_group(h) == "Core");
+                            let body = if is_core {
+                                format!(
+                                    "System programs move to surviving core machines. {free} core slots stay free."
+                                )
+                            } else {
+                                format!(
+                                    "Leases expire after missed renewals and surviving peers claim at the next epoch. {free} slots stay free."
+                                )
+                            };
+                            let cluster_tag = if vms.is_empty() {
+                                "No running VMs placed on this cluster yet".to_string()
+                            } else if vm_cluster.ready {
+                                format!(
+                                    "Cluster N+1 ready · {} replicated VM{} protected",
+                                    vm_cluster.protected_vms,
+                                    if vm_cluster.protected_vms == 1 { "" } else { "s" }
+                                )
+                            } else {
+                                format!(
+                                    "Cluster N+1 at risk · {} waiting, {} local-only",
+                                    vm_cluster.waiting_vms, vm_cluster.lost_vms
+                                )
+                            };
+                            rsx! {
+                                div { class: "seg", style: "margin-bottom:var(--space-3);flex-wrap:wrap",
+                                    for h in &reporting_hosts {
+                                        {
+                                            let id = h.id.clone();
+                                            let on = id == lose_id;
+                                            rsx! {
+                                                button {
+                                                    key: "{id}",
+                                                    class: if on { "btn on" } else { "btn" },
+                                                    onclick: move |_| picked_lose.set(Some(id.clone())),
+                                                    "{h.id}"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                div { class: if fits && vm_loss.ready { "callout calm" } else { "callout" },
+                                    div { class: "strong", "{head}" }
+                                    div { class: "muted", style: "margin-top:var(--space-1)", "{body}" }
+                                    div { class: "mono xs muted", style: "margin-top:var(--space-2)", "{cluster_tag}" }
+                                }
+                                if !vm_loss.outcomes.is_empty() {
+                                    div { style: "margin-top:var(--space-3)",
+                                        div { style: "display:flex;justify-content:space-between;padding:var(--space-2);border-bottom:1px solid var(--line)",
+                                            span { class: "label", "VM on {lose_id}" }
+                                            span { class: "label", "Simulated failover (vm-ha)" }
+                                        }
+                                        for o in vm_loss.outcomes {
+                                            {
+                                                let fate = crate::ha_sim::fate_label(&o.outcome);
+                                                let ok = matches!(
+                                                    o.outcome,
+                                                    nl_vm_ha::SimulatedOutcome::WillMove { .. }
+                                                );
+                                                rsx! {
+                                                    div {
+                                                        key: "{o.vm}",
+                                                        style: "display:flex;justify-content:space-between;gap:var(--space-3);padding:6px var(--space-2);border-bottom:1px solid var(--line)",
+                                                        span { class: "mono", "{o.vm} ({o.vcpus} vCPU)" }
+                                                        span {
+                                                            class: if ok { "mono ok" } else { "mono warn" },
+                                                            "{fate}"
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if !after.is_empty() {
+                                    div { style: "margin-top:var(--space-3)",
+                                        div { style: "display:flex;justify-content:space-between;padding:var(--space-2);border-bottom:1px solid var(--line)",
+                                            span { class: "label", "Surviving machine" }
+                                            span { class: "label", "Slots after" }
+                                        }
+                                        for (id , prev , used , total) in after {
+                                            div {
+                                                key: "{id}",
+                                                style: "display:flex;justify-content:space-between;padding:6px var(--space-2);border-bottom:1px solid var(--line)",
+                                                span { class: "mono", "{id}" }
+                                                span {
+                                                    class: "mono",
+                                                    style: if prev != used { "color:var(--text)" } else { "color:var(--muted)" },
+                                                    "{used} / {total}"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        p { class: "muted", style: "margin:0", "No reporting machines available to simulate." }
+                    }
+                }
+            }
+
+            Panel { title: "Can't be placed", meta: "work waiting or refused".to_string(),
+                if blocked_workloads.is_empty() && refused_vms.is_empty() {
+                    p { class: "muted", style: "margin:0", "All submitted programs and virtual machines are placed." }
+                } else {
+                    dl { class: "kv",
+                        for w in blocked_workloads {
+                            dt { key: "w-dt-{w.name}", class: "mono", "{w.name}" }
+                            dd {
+                                span { class: "warn", "{w.state}" }
+                                if let Some(t) = &w.trouble {
+                                    span { class: "muted", " · {t.why}" }
+                                }
+                            }
+                        }
+                        for (name , why) in refused_vms {
+                            dt { key: "v-dt-{name}", class: "mono", "vm:{name}" }
+                            dd {
+                                span { class: "warn", "refused" }
+                                span { class: "muted", " · {why}" }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Panel { title: "Machines", meta: format!("{total_hosts} reporting or seen"),
+                Scroll { label: "Machines",
+                    table { class: "table", style: "min-width:740px",
+                        thead {
+                            tr {
+                                th { "State" }
+                                th { "Machine" }
+                                th { "Group" }
+                                th { class: "num", "Cores" }
+                                th { class: "num", "Memory" }
+                                th { class: "num", "Slots" }
+                                th { class: "num", "VMs" }
+                                th { "Last seen" }
+                            }
+                        }
+                        tbody {
+                            for h in &hosts {
+                                {
+                                    let (_, dot, word) = live_machine::state(h);
+                                    let (cores_s, mem_s, slots_s) = match &h.report {
+                                        Report::Read(says) => (
+                                            says.cores.map_or_else(|| "–".to_string(), |c| c.to_string()),
+                                            says.memory_bytes.map_or_else(|| "–".to_string(), crate::run::size),
+                                            format!("{} / {}", h.holds, says.max),
+                                        ),
+                                        _ => ("–".to_string(), "–".to_string(), h.holds.to_string()),
+                                    };
+                                    let host_vm_n = vms
+                                        .iter()
+                                        .filter(|v| v.host() == Some(h.id.as_str()))
+                                        .count();
+                                    rsx! {
+                                        tr { key: "{h.id}", class: if h.lost { "dim" } else { "" },
+                                            td {
+                                                span { class: if hosts_stale { "t-dot dim" } else { "t-dot {dot}" } }
+                                                " {word}"
+                                            }
+                                            td {
+                                                Link {
+                                                    class: "mono strong",
+                                                    to: Route::Node { id: h.id.clone() },
+                                                    "{h.id}"
+                                                }
+                                            }
+                                            td { {host_group(h)} }
+                                            td { class: "num mono", "{cores_s}" }
+                                            td { class: "num mono", "{mem_s}" }
+                                            td { class: "num mono", "{slots_s}" }
+                                            td { class: "num mono", "{host_vm_n}" }
+                                            td { class: if h.lost { "mono warn" } else { "mono muted" },
+                                                {live_machine::last_seen(h, hosts_stale)}
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if hosts_known {
+            Panel { title: "No machines yet".to_string(),
+                p { class: "muted", style: "margin:0", "No machines are reporting to this cluster yet." }
+            }
+        }
+
+        p { class: "note",
+            "Live allocations and lease slots come from this cluster's nodes cache, workloads cache, vm-placement and IPAM records. Live host CPU%, disk% and network throughput time-series require the telemetry collector."
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::feed::Says;
 
     #[test]
     fn losing_worker_3_moves_two_leases_and_they_fit() {
@@ -630,5 +1419,45 @@ mod tests {
         assert_eq!(step(0.5), 3);
         assert_eq!(step(1.0), 6);
         assert_eq!(step(3.0), 6);
+    }
+
+    #[test]
+    fn live_redistribution_respects_core_and_worker_tiers() {
+        let mk = |id: &str, holds: usize, max: usize| Host {
+            id: id.to_string(),
+            group: "Machines".to_string(),
+            lost: false,
+            word: "reporting".to_string(),
+            draining: false,
+            holds,
+            report: Report::Read(Box::new(Says {
+                version: "0.2.0".to_string(),
+                max,
+                held: holds,
+                blocked: false,
+                acked_drain: false,
+                claims: "all",
+                labels: Vec::new(),
+                serves: Vec::new(),
+                abi: None,
+                reads: 14,
+                cores: Some(4),
+                memory_bytes: Some(4 * 1_073_741_824),
+                boot: None,
+            })),
+        };
+        let hosts = vec![
+            mk("core-1", 4, 8),
+            mk("core-2", 2, 8),
+            mk("compute-1", 1, 64),
+            mk("compute-2", 0, 64),
+        ];
+        let (after, left, free) = redistribute_live(&hosts, "core-1");
+        assert_eq!(left, 0);
+        assert_eq!(free, 2);
+        let core2 = after.iter().find(|r| r.0 == "core-2").map(|r| r.2);
+        assert_eq!(core2, Some(6));
+        let comp1 = after.iter().find(|r| r.0 == "compute-1").map(|r| r.2);
+        assert_eq!(comp1, Some(1));
     }
 }

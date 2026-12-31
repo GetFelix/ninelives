@@ -410,17 +410,21 @@ mod tests {
     /// What stands in for a page is under its tab too, by the tab's name.
     #[test]
     fn a_tab_that_waits_for_something_says_so_by_its_own_name() {
-        let mut waiting = Vec::new();
         for route in [Route::Cluster {}, Route::Audit {}] {
             for tab in tabs(&route).unwrap().tabs {
                 if let Some((title, _)) = crate::pages::waits(&tab.to) {
                     assert_eq!(title, tab.name);
-                    waiting.push(title);
                 }
             }
         }
-        assert_eq!(waiting, ["Cluster", "Capacity"]);
+        assert_eq!(crate::pages::waits(&Route::Cluster {}), None);
+        assert_eq!(crate::pages::waits(&Route::Capacity {}), None);
+        assert_eq!(crate::pages::waits(&Route::Stats {}), None);
         assert_eq!(crate::pages::waits(&node()), None);
+        assert_eq!(
+            crate::pages::waits(&Route::Access {}).map(|(t, _)| t),
+            Some("Access")
+        );
     }
 
     #[test]

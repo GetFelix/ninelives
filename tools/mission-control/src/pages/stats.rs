@@ -1,12 +1,20 @@
 //! Stats: how the cluster behaved over a time range, counted from records in
 //! the log.
 
+use std::collections::BTreeMap;
+
 use dioxus::prelude::*;
 
 use super::PageHead;
+use super::cluster::host_group;
+use crate::audit::{Entry as AuditEntry, Outcome};
 use crate::chart::Lcg;
-use crate::data;
-use crate::ui::{Kpi, Panel, Scroll};
+use crate::data::{self, Stand, Workload};
+use crate::feed::{Feed, Host, Report};
+use crate::ui::{Bar, Kpi, Panel, ReadNotice, Scroll};
+use crate::vms;
+use crate::volumes::kept::Kept as VolumesKept;
+use crate::{Moment, Route};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Range {
@@ -139,6 +147,15 @@ struct Row {
 
 #[component]
 pub(crate) fn Stats() -> Element {
+    if use_context::<Feed>().whole {
+        rsx! { Sample {} }
+    } else {
+        rsx! { Live {} }
+    }
+}
+
+#[component]
+fn Sample() -> Element {
     let mut range = use_signal(|| Range::Day);
     let r = range();
     let (full, axis0, axis1, short) = r.text();
@@ -443,9 +460,443 @@ fn cell_style(n: u32, timeout: bool) -> String {
     }
 }
 
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct RequestKindStat {
+    kind: String,
+    total: usize,
+    done: usize,
+    refused: usize,
+}
+
+fn summarize_requests(entries: &[AuditEntry]) -> Vec<RequestKindStat> {
+    let mut by_kind: BTreeMap<String, (usize, usize, usize)> = BTreeMap::new();
+    for e in entries {
+        let key = if e.what.is_empty() {
+            "other".to_string()
+        } else {
+            e.what.clone()
+        };
+        let slot = by_kind.entry(key).or_insert((0, 0, 0));
+        slot.0 = slot.0.saturating_add(1);
+        match e.outcome {
+            Outcome::Done => slot.1 = slot.1.saturating_add(1),
+            Outcome::Refused => slot.2 = slot.2.saturating_add(1),
+            Outcome::Waiting | Outcome::Unknown => {}
+        }
+    }
+    let mut out: Vec<RequestKindStat> = by_kind
+        .into_iter()
+        .map(|(kind, (total, done, refused))| RequestKindStat {
+            kind,
+            total,
+            done,
+            refused,
+        })
+        .collect();
+    out.sort_by(|a, b| b.total.cmp(&a.total).then_with(|| a.kind.cmp(&b.kind)));
+    out
+}
+
+fn refusal_reasons(entries: &[AuditEntry]) -> Vec<(String, usize)> {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for e in entries.iter().filter(|e| e.outcome == Outcome::Refused) {
+        let reason = e
+            .detail
+            .split(':')
+            .next()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("refused")
+            .to_string();
+        let slot = counts.entry(reason).or_insert(0);
+        *slot = slot.saturating_add(1);
+    }
+    let mut out: Vec<(String, usize)> = counts.into_iter().collect();
+    out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    out
+}
+
+#[component]
+fn Live() -> Element {
+    let feed = use_context::<Feed>();
+    let mut moment = use_context::<Moment>();
+
+    let r_read = feed.requests.read();
+    let requests_known = r_read.value().is_some();
+    let requests: Vec<AuditEntry> = r_read.value().cloned().unwrap_or_default();
+    drop(r_read);
+
+    let w_read = feed.workloads.read();
+    let workloads_known = w_read.value().is_some();
+    let mut workloads: Vec<Workload> = w_read.value().cloned().unwrap_or_default();
+    drop(w_read);
+
+    let m_read = feed.machines.read();
+    let hosts_known = m_read.value().is_some();
+    let mut hosts: Vec<Host> = m_read.value().cloned().unwrap_or_default();
+    drop(m_read);
+    hosts.sort_by(|a, b| b.holds.cmp(&a.holds).then_with(|| a.id.cmp(&b.id)));
+
+    let p_read = feed.placed.read();
+    let run_read = feed.runs.read();
+    let vms_known = p_read.value().is_some() || run_read.value().is_some();
+    let runs_known = run_read.value().is_some();
+    let vms = vms::joined(p_read.value(), run_read.value());
+    drop(p_read);
+    drop(run_read);
+
+    let v_read = feed.volumes.read();
+    let volumes: Option<VolumesKept> = v_read.value().cloned();
+    drop(v_read);
+
+    let down: Vec<String> = hosts
+        .iter()
+        .filter(|h| h.lost)
+        .map(|h| h.id.clone())
+        .collect();
+
+    let total_reqs = requests.len();
+    let done = requests
+        .iter()
+        .filter(|e| e.outcome == Outcome::Done)
+        .count();
+    let refused = requests
+        .iter()
+        .filter(|e| e.outcome == Outcome::Refused)
+        .count();
+    let waiting = requests
+        .iter()
+        .filter(|e| e.outcome == Outcome::Waiting)
+        .count();
+    let unknown = requests
+        .iter()
+        .filter(|e| e.outcome == Outcome::Unknown)
+        .count();
+    let decided = done.saturating_add(refused);
+    let accept_pct = if decided > 0 {
+        Some(((done as f64 / decided as f64) * 100.0).round() as u32)
+    } else {
+        None
+    };
+
+    let kinds = summarize_requests(&requests);
+    let max_kind = kinds.first().map_or(1, |k| k.total.max(1));
+    let reasons = refusal_reasons(&requests);
+
+    let running_w = workloads.iter().filter(|w| w.stand == Stand::Runs).count();
+    let behind_w = workloads.iter().filter(|w| w.falls_behind()).count();
+    let need_w = workloads
+        .iter()
+        .filter(|w| w.stand == Stand::NeedsYou)
+        .count();
+
+    workloads.sort_by(|a, b| {
+        let lag_a = a.behind.map_or((0, 0), |l| (l.at_least, l.at_most));
+        let lag_b = b.behind.map_or((0, 0), |l| (l.at_least, l.at_most));
+        lag_b.cmp(&lag_a).then_with(|| a.name.cmp(&b.name))
+    });
+
+    let vms_total = vms.len();
+    let vms_running = vms
+        .iter()
+        .filter(|v| v.stand(runs_known, &down).word == "running")
+        .count();
+    let (vol_count, vol_bytes) = volumes.as_ref().map_or((0usize, 0u64), |k| {
+        k.volumes.iter().fold((0usize, 0u64), |(n, bytes), e| {
+            let Ok(rec) = &e.record else {
+                return (n, bytes);
+            };
+            if rec.deleting {
+                return (n, bytes);
+            }
+            (n.saturating_add(1), bytes.saturating_add(rec.length))
+        })
+    });
+
+    let notices = feed.notices();
+
+    rsx! {
+        PageHead {
+            title: "Stats",
+            lede: "Live cluster activity, admission outcomes, program lag and machine lease load from the log and caches.",
+        }
+
+        for n in notices {
+            ReadNotice { key: "{n.title}", notice: Some(n) }
+        }
+
+        div { class: "kpis",
+            Kpi {
+                label: "Requests observed",
+                value: if requests_known { total_reqs.to_string() } else { "–".to_string() },
+                hero: "primary",
+                if !requests_known {
+                    "not known"
+                } else {
+                    "{done} accepted · {refused} refused · {waiting} waiting"
+                }
+            }
+            Kpi {
+                label: "Acceptance rate",
+                value: accept_pct.map_or_else(|| "–".to_string(), |p| p.to_string()),
+                small: accept_pct.map(|_| "%".to_string()),
+                if decided > 0 {
+                    "{done} of {decided} decided"
+                } else {
+                    "no decisions yet"
+                }
+            }
+            Kpi {
+                label: "Programs running",
+                value: if workloads_known { running_w.to_string() } else { "–".to_string() },
+                small: if workloads_known { Some(format!("of {}", workloads.len())) } else { None },
+                if !workloads_known {
+                    "not known"
+                } else if need_w > 0 {
+                    "{need_w} need operator · {behind_w} behind"
+                } else if behind_w > 0 {
+                    "{behind_w} falling behind"
+                } else {
+                    "all keeping up"
+                }
+            }
+            Kpi {
+                label: "Virtual machines",
+                value: if vms_known { vms_running.to_string() } else { "–".to_string() },
+                small: if vms_known { Some(format!("of {vms_total}")) } else { None },
+                if vol_count > 0 {
+                    {
+                        format!(
+                            "{vol_count} volume{} · {}",
+                            if vol_count == 1 { "" } else { "s" },
+                            crate::run::size(vol_bytes)
+                        )
+                    }
+                } else {
+                    "no volumes yet"
+                }
+            }
+        }
+
+        div { class: "cols",
+            Panel {
+                title: "Requests by kind",
+                meta: if requests_known {
+                    format!("{total_reqs} observed")
+                } else {
+                    "intake & node ops".to_string()
+                },
+                if !requests_known {
+                    p { class: "muted", style: "margin:0", "Waiting for the request log." }
+                } else if kinds.is_empty() {
+                    p { class: "muted", style: "margin:0", "No cluster requests recorded yet." }
+                } else {
+                    Scroll { label: "Requests by kind",
+                        table { class: "table",
+                            thead {
+                                tr {
+                                    th { "Kind" }
+                                    th { class: "num", "Count" }
+                                    th { style: "width:32%" }
+                                    th { class: "num", "Accepted / Refused" }
+                                }
+                            }
+                            tbody {
+                                for k in kinds.iter().take(12) {
+                                    {
+                                        let pct = (k.total as f64 / max_kind as f64 * 100.0).clamp(0.0, 100.0);
+                                        rsx! {
+                                            tr { key: "{k.kind}",
+                                                td { class: "mono", "{k.kind}" }
+                                                td { class: "num mono", "{k.total}" }
+                                                td {
+                                                    Bar { pct }
+                                                }
+                                                td { class: "num mono xs",
+                                                    span { class: "ok", "{k.done}" }
+                                                    " / "
+                                                    span { class: if k.refused > 0 { "bad" } else { "muted" }, "{k.refused}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Panel {
+                title: "Admission",
+                meta: if requests_known {
+                    "observed log window".to_string()
+                } else {
+                    "not known".to_string()
+                },
+                if !requests_known {
+                    p { class: "muted", style: "margin:0", "Waiting for admission records." }
+                } else {
+                    dl {
+                        class: "kv",
+                        style: "grid-template-columns:minmax(0,1fr) auto",
+                        dt { "Requests" }
+                        dd { class: "num", "{total_reqs}" }
+                        dt { "Accepted" }
+                        dd { class: "num", "{done}" }
+                        dt { "Refused" }
+                        dd { class: "num", "{refused}" }
+                        for (reason , count) in reasons.iter().take(5) {
+                            dt {
+                                key: "r-dt-{reason}",
+                                class: "dim",
+                                style: "padding-left:var(--space-3);min-width:0;overflow-wrap:anywhere",
+                                "{reason}"
+                            }
+                            dd { class: "num muted", "{count}" }
+                        }
+                        if waiting > 0 {
+                            dt { "Waiting" }
+                            dd { class: "num", "{waiting}" }
+                        }
+                        if unknown > 0 {
+                            dt { "Not known" }
+                            dd { class: "num", "{unknown}" }
+                        }
+                    }
+                }
+                p { class: "note",
+                    "Inspect individual decisions on "
+                    Link { to: Route::Activity {}, "Requests" }
+                    " or "
+                    Link { to: Route::Audit {}, "Audit" }
+                    "."
+                }
+            }
+        }
+
+        div { class: "cols",
+            Panel {
+                title: "Input lag",
+                meta: "records behind now · worst first".to_string(),
+                if !workloads_known {
+                    p { class: "muted", style: "margin:0", "Waiting for the program list." }
+                } else if workloads.is_empty() {
+                    p { class: "muted", style: "margin:0", "No programs are running on this cluster yet." }
+                } else {
+                    Scroll { label: "Input lag",
+                        table { class: "table",
+                            thead {
+                                tr {
+                                    th { "Program" }
+                                    th { "Holder" }
+                                    th { class: "num", "Behind" }
+                                    th { "State" }
+                                }
+                            }
+                            tbody {
+                                for w in workloads.iter().take(20) {
+                                    {
+                                        let name = w.name.clone();
+                                        rsx! {
+                                            tr { key: "{w.name}",
+                                                td { class: "mono",
+                                                    Link {
+                                                        to: Route::Programs {},
+                                                        onclick: move |_| moment.workload.set(Some(name.clone())),
+                                                        "{w.name}"
+                                                    }
+                                                }
+                                                td { class: "mono muted", "{w.holder}" }
+                                                td { class: "num mono", "{w.lag}" }
+                                                td { class: if w.needs_operator() { "bad" } else { "muted" }, "{w.state}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Panel {
+                title: "Machine lease load",
+                meta: "busiest first".to_string(),
+                if !hosts_known {
+                    p { class: "muted", style: "margin:0", "Waiting for the machine list." }
+                } else if hosts.is_empty() {
+                    p { class: "muted", style: "margin:0", "No machines reporting yet." }
+                } else {
+                    Scroll { label: "Machine lease load",
+                        table { class: "table",
+                            thead {
+                                tr {
+                                    th { "Machine" }
+                                    th { "Group" }
+                                    th { class: "num", "Slots" }
+                                    th { style: "width:28%" }
+                                    th { class: "num", "VMs" }
+                                }
+                            }
+                            tbody {
+                                for h in &hosts {
+                                    {
+                                        let cap = match &h.report {
+                                            Report::Read(says) => says.max,
+                                            _ => 0,
+                                        };
+                                        let pct = if cap > 0 {
+                                            (h.holds as f64 / cap as f64 * 100.0).clamp(0.0, 100.0)
+                                        } else {
+                                            0.0
+                                        };
+                                        let host_vm_n = vms
+                                            .iter()
+                                            .filter(|v| v.host() == Some(h.id.as_str()))
+                                            .count();
+                                        rsx! {
+                                            tr { key: "{h.id}", class: if h.lost { "dim" } else { "" },
+                                                td {
+                                                    Link {
+                                                        class: "mono strong",
+                                                        to: Route::Node { id: h.id.clone() },
+                                                        "{h.id}"
+                                                    }
+                                                }
+                                                td { {host_group(h)} }
+                                                td { class: "num mono",
+                                                    if cap > 0 {
+                                                        "{h.holds} / {cap}"
+                                                    } else {
+                                                        "{h.holds}"
+                                                    }
+                                                }
+                                                td {
+                                                    Bar { pct }
+                                                }
+                                                td { class: "num mono", "{host_vm_n}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        p { class: "note",
+            "Live statistics computed from this cluster's request log, workloads cache, nodes cache and VM placement. 24-hour effect latency heatmaps and host CPU/disk time-series require the telemetry collector."
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audit::Source;
 
     #[test]
     fn heatmap_has_every_cell() {
@@ -458,5 +909,47 @@ mod tests {
         for (i, (_, t)) in cells.iter().enumerate() {
             assert_eq!(*t, i % 10 == 0, "cell {i}");
         }
+    }
+
+    #[test]
+    fn summarize_requests_groups_and_orders_live_entries() {
+        let mk = |seq: u64, what: &str, outcome: Outcome, detail: &str| AuditEntry {
+            source: Source::Intake,
+            seq,
+            at_ms: 1_000,
+            who: "op".to_string(),
+            what: what.to_string(),
+            object: "x".to_string(),
+            outcome,
+            detail: detail.to_string(),
+            why: None,
+        };
+        let entries = vec![
+            mk(1, "vm/start", Outcome::Done, ""),
+            mk(
+                2,
+                "app/start",
+                Outcome::Refused,
+                "no_grant: missing app.start",
+            ),
+            mk(3, "vm/start", Outcome::Done, ""),
+            mk(4, "app/start", Outcome::Done, ""),
+            mk(
+                5,
+                "app/start",
+                Outcome::Refused,
+                "no_grant: missing image.read",
+            ),
+        ];
+        let kinds = summarize_requests(&entries);
+        assert_eq!(kinds.len(), 2);
+        assert_eq!(kinds.first().map(|k| k.kind.as_str()), Some("app/start"));
+        assert_eq!(
+            kinds.first().map(|k| (k.total, k.done, k.refused)),
+            Some((3, 1, 2))
+        );
+        assert_eq!(kinds.get(1).map(|k| k.kind.as_str()), Some("vm/start"));
+        let reasons = refusal_reasons(&entries);
+        assert_eq!(reasons, vec![("no_grant".to_string(), 2)]);
     }
 }

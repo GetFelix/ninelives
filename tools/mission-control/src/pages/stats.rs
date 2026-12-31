@@ -591,8 +591,8 @@ fn Live() -> Element {
         .count();
 
     workloads.sort_by(|a, b| {
-        let lag_a = a.behind.map_or(0, |l| l.at_least);
-        let lag_b = b.behind.map_or(0, |l| l.at_least);
+        let lag_a = a.behind.map_or((0, 0), |l| (l.at_least, l.at_most));
+        let lag_b = b.behind.map_or((0, 0), |l| (l.at_least, l.at_most));
         lag_b.cmp(&lag_a).then_with(|| a.name.cmp(&b.name))
     });
 

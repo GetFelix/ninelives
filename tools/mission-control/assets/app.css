@@ -35,8 +35,7 @@ button,input{font:inherit;color:inherit}
 .logo{display:block;height:30px;width:auto}
 .logo-light{display:none}
 :root[data-theme='light'] .logo-dark{display:none}:root[data-theme='light'] .logo-light{display:block}
-.scope{display:flex;align-items:center;gap:var(--space-2);flex:0 1 auto;min-width:0;overflow:hidden}
-.scope .chip{max-width:220px;overflow:hidden;text-overflow:ellipsis}
+.scope{display:flex;align-items:center;gap:var(--space-2);flex:none}
 .select-chip select,.who-role{height:var(--control-sm);padding:0 var(--space-2);border-radius:var(--radius-md);border:1px solid var(--card-line);background:var(--inset);color:var(--text);font:var(--weight-medium) var(--text-xs)/1 var(--font-sans);cursor:pointer}
 .who-role{height:auto;padding:0;border:0;background:none;color:var(--muted)}
 .who{display:flex;align-items:center;gap:var(--space-2)}

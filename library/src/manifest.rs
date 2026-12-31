@@ -714,8 +714,15 @@ fn container_spec(
             .whole("http", 1, 65_535)
             .and_then(|p| u16::try_from(p).ok());
         let path = cr.line("path", 256).and_then(|p| {
-            if !p.starts_with('/') {
-                cr.problem("path", "must start with /");
+            if !p.starts_with('/')
+                || !p
+                    .bytes()
+                    .all(|b| b.is_ascii_graphic() && b != b'?' && b != b'#')
+            {
+                cr.problem(
+                    "path",
+                    "must start with / and hold printable ASCII with no space, ? or #",
+                );
                 None
             } else {
                 Some(p)

@@ -1750,3 +1750,63 @@ fn a_part_of_a_copy_is_not_asked_for() {
         assert_eq!(asked, "invalid_body", "{kind}");
     }
 }
+
+/// Every shipped `kind = "container"` Library entry must expand to a `vm/create@1`
+/// request that admission (and `nl-vm-placement`) accepts without error.
+#[test]
+fn every_shipped_container_library_entry_passes_admission() {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    let entries_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library/entries/getfelix");
+    let mut tested = 0usize;
+    let mut admission = Admission::anas();
+    for entry_file in std::fs::read_dir(&entries_dir).unwrap() {
+        let path = entry_file.unwrap().path();
+        if path.extension().and_then(|e| e.to_str()) != Some("toml") {
+            continue;
+        }
+        let raw = std::fs::read(&path).unwrap();
+        let entry = nl_library::manifest::read(&raw)
+            .unwrap_or_else(|e| panic!("{}: {e:?}", path.display()));
+        if !entry.has_containers() {
+            continue;
+        }
+        tested += 1;
+        let mut given_map: BTreeMap<String, nl_library::start::Given> = BTreeMap::new();
+        for prog in &entry.programs {
+            let mut settings = BTreeMap::new();
+            for s in &prog.settings {
+                if s.required && s.default.is_none() {
+                    let val = match s.id.as_str() {
+                        "upstream" => "10.42.0.10:3000",
+                        _ => "app.internal",
+                    };
+                    settings.insert(s.id.clone(), val.to_owned());
+                }
+            }
+            given_map.insert(
+                prog.name.clone(),
+                nl_library::start::Given {
+                    settings,
+                    ..Default::default()
+                },
+            );
+        }
+        let app_name = path.file_stem().unwrap().to_str().unwrap();
+        let manifest_hex = "a".repeat(64);
+        let body = nl_library::start::body(&entry, &manifest_hex, app_name, &given_map, 1)
+            .unwrap_or_else(|e| panic!("{app_name}: {e:?}"));
+        let decided = admission.all(ANA, "app/start", app_name, body);
+        assert_eq!(
+            word(&decided[0]),
+            "ok",
+            "{app_name} refused by admission: {:?}",
+            decided[0].outcome
+        );
+    }
+    assert!(
+        tested >= 4,
+        "expected at least 4 shipped container apps (openbao, postgres, forgejo, caddy), got {tested}"
+    );
+}

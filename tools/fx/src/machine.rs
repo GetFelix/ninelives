@@ -128,7 +128,9 @@ pub(crate) fn parse(
 }
 
 /// `<label>`, `<label>=on`, `<label>=off` and `<label>=`, read: each label
-/// once, 1 to 64 of them.
+/// once, 1 to 64 of them. A `key=value` label (such as `trust=untrusted` or
+/// `tenant=acme`) carries an explicit `=on`, `=off`, or `=` suffix so a typo
+/// like `gpu=yes` is still rejected.
 pub(crate) fn labels(words: &[&str]) -> Result<BTreeMap<String, Option<bool>>, String> {
     if words.is_empty() {
         return Err(
@@ -140,24 +142,26 @@ pub(crate) fn labels(words: &[&str]) -> Result<BTreeMap<String, Option<bool>>, S
     }
     let mut labels = BTreeMap::new();
     for word in words {
-        let (label, value) = word.split_once('=').unwrap_or((word, "on"));
-        if !valid_id(label) {
+        let (label, carries) = if let Some(l) = word.strip_suffix("=on") {
+            (l, Some(true))
+        } else if let Some(l) = word.strip_suffix("=off") {
+            (l, Some(false))
+        } else if let Some(l) = word.strip_suffix('=') {
+            (l, None)
+        } else if let Some((l, other)) = word.split_once('=') {
             return Err(format!(
-                "{} is not a label: 1 to 64 of a-z, 0-9 and '-'",
+                "{l}={}: a label is on, off, or left empty for the image's (for key=value labels use <key>=<value>=on|=off|=)",
+                escape(other.as_bytes())
+            ));
+        } else {
+            (*word, Some(true))
+        };
+        if !nl_vm_placement::body::label_ok(label) {
+            return Err(format!(
+                "{} is not a label: 1 to 64 of a-z, 0-9 and '-' (or key=value of those)",
                 escape(label.as_bytes())
             ));
         }
-        let carries = match value {
-            "on" => Some(true),
-            "off" => Some(false),
-            "" => None,
-            other => {
-                return Err(format!(
-                    "{label}={}: a label is on, off, or left empty for the image's",
-                    escape(other.as_bytes())
-                ));
-            }
-        };
         if labels.insert(label.to_owned(), carries).is_some() {
             return Err(format!("{label} given twice"));
         }

@@ -37,6 +37,8 @@ thread_local! {
     static COPIERS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     /// Admission's own namespace, from the `namespace` setting.
     static HOME: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// Static tenant trust-class rules, from the optional `trust` setting.
+    static TRUST: RefCell<crate::TrustPolicy> = RefCell::new(crate::TrustPolicy::default());
 }
 
 /// Stops the workload. A trap is how a component refuses what the host hands
@@ -60,16 +62,19 @@ impl step::Guest for Component {
         // payload says who asked.
         let decisions = COPIERS.with_borrow(|copiers| {
             HOME.with_borrow(|home| {
-                OWNERS.with_borrow_mut(|owners| {
-                    crate::step_at(
-                        owners,
-                        input.offset,
-                        input.timestamp_micros,
-                        record.publisher.as_deref(),
-                        &record.payload,
-                        copiers,
-                        home.as_deref(),
-                    )
+                TRUST.with_borrow(|trust| {
+                    OWNERS.with_borrow_mut(|owners| {
+                        crate::step_with(
+                            owners,
+                            input.offset,
+                            input.timestamp_micros,
+                            record.publisher.as_deref(),
+                            &record.payload,
+                            copiers,
+                            home.as_deref(),
+                            trust,
+                        )
+                    })
                 })
             })
         });
@@ -91,9 +96,13 @@ impl settings::Guest for Component {
     /// `namespace`: admission's own, which `felixd init` sets, so that a
     /// request naming it is known as one for here before any copy of the
     /// tenant's rules arrives.
+    /// `trust`: optional JSON object mapping each subject (`everyone`,
+    /// `ns.<namespace>`, or an exact principal) to one or more exclusive
+    /// isolation labels (`tenant=*`, `trust=*`, `dedicated=*`).
     fn configure(settings: Vec<Setting>) -> Result<(), String> {
         let mut copiers = Vec::new();
         let mut home = None;
+        let mut trust = crate::TrustPolicy::default();
         for setting in settings {
             match setting.name.as_str() {
                 "copiers" => {
@@ -101,11 +110,16 @@ impl settings::Guest for Component {
                     copiers = named.filter(|p| !p.is_empty()).map(str::to_owned).collect();
                 }
                 "namespace" => home = Some(setting.value.trim().to_owned()),
+                "trust" => {
+                    trust = crate::TrustPolicy::parse_setting(&setting.value)
+                        .map_err(|why| format!("invalid trust setting: {why}"))?;
+                }
                 other => return Err(format!("admission takes no setting {other:?}")),
             }
         }
         COPIERS.set(copiers);
         HOME.set(home.filter(|h| !h.is_empty()));
+        TRUST.set(trust);
         Ok(())
     }
 }

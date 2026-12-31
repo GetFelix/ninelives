@@ -984,12 +984,22 @@ pub(crate) fn check(body: &Value) -> Result<(), String> {
     }
     if let Some(on) = fields.get("on") {
         let on = on.as_array().ok_or("on is not a list of labels")?;
-        let ok = on.len() <= MAX_LABELS && on.iter().all(|l| l.as_str().is_some_and(valid_id));
+        let ok = on.len() <= MAX_LABELS
+            && on
+                .iter()
+                .all(|l| l.as_str().is_some_and(nl_vm_placement::body::label_ok));
         if !ok {
             return Err(format!(
                 "on is more than {MAX_LABELS} labels, or one not a name: 1 to 64 of a-z, 0-9 \
-                 and '-'"
+                 and '-' (or key=value of those)"
             ));
+        }
+        let set: BTreeSet<String> = on
+            .iter()
+            .filter_map(|l| l.as_str().map(str::to_owned))
+            .collect();
+        if let Some(prefix) = nl_vm_placement::pick::exclusive_conflict(&set) {
+            return Err(format!("on names conflicting {prefix} isolation labels"));
         }
     }
     // Null is none, as vm-placement reads it.

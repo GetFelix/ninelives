@@ -2,10 +2,12 @@
 //! order to use a copy of a volume of two copies, which `volume-copies` acts
 //! on (storage-replicated.md, `use-copy`).
 
+use std::collections::BTreeSet;
+
 use felixd_core::admission::{Allowed, Asked, Change, Refusal};
 use nl_vm_placement::body;
 
-use crate::{IMAGE_READ, invalid, known, reads, storage};
+use crate::{IMAGE_READ, invalid, known, reads, storage, trust};
 
 /// A grant to take and delete a volume's snapshots, and to make a volume from
 /// one.
@@ -21,6 +23,11 @@ pub(crate) const ALSO: &[&str] = &[IMAGE_READ, SNAPSHOT, BACKUP, storage::USE];
 pub(crate) fn create(asked: &Asked) -> Result<Allowed, Refusal> {
     named(asked)?;
     let ask = body::volume(&asked.request.body).map_err(invalid)?;
+    if ask.storage.is_none() {
+        let empty = BTreeSet::new();
+        let labels = ask.on.as_ref().map_or(&empty, |on| &on.labels);
+        trust::check_asked_labels(asked, labels)?;
+    }
     if let Some(image) = &ask.image {
         reads(asked, image)?;
     }

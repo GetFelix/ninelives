@@ -653,3 +653,44 @@ fn migrate_parses_optional_target_and_rejects_bad_flags() {
     assert!(parsed(&["migrate", "db", "--force"]).is_err());
     assert!(parsed(&["start", "db", "--to", "pve-2"]).is_err());
 }
+
+#[test]
+fn exclusive_trust_and_tenant_labels_are_accepted_and_conflicts_refused() {
+    let body = created(&[
+        "create",
+        "web",
+        "--vcpus",
+        "2",
+        "--memory",
+        "1024",
+        "--disk",
+        "new:10",
+        "--label",
+        "trust=untrusted",
+        "--label",
+        "tenant=acme",
+        "--label",
+        "ssd",
+    ]);
+    assert_eq!(body["on"], json!(["trust=untrusted", "tenant=acme", "ssd"]));
+    nl_vm_placement::body::vm(&body).unwrap();
+
+    // Conflicting trust labels are refused locally.
+    assert!(
+        parsed(&[
+            "create",
+            "web",
+            "--vcpus",
+            "2",
+            "--memory",
+            "1024",
+            "--disk",
+            "new:10",
+            "--label",
+            "trust=trusted",
+            "--label",
+            "trust=untrusted",
+        ])
+        .is_err()
+    );
+}

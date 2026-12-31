@@ -27,15 +27,19 @@ mod machines;
 mod networks;
 mod quotas;
 mod storage;
+pub mod trust;
 mod vms;
 mod volumes;
 
 use felixd_core::admission::{
-    Allowed, Asked, Change, Decision, Owners, Policy, Refusal, Request, TypeRule,
+    Allowed, Asked, Change, Decision, Outcome, Owners, Policy, Refusal, Request, TypeRule,
     step_at as decide_at,
 };
+use felixd_core::spec::WorkloadState;
 use nl_library::carry;
 use serde_json::Value;
+
+pub use trust::TrustPolicy;
 
 // The component: wit-bindgen's bindings and exports, and the snapshot layout
 // section, which need `unsafe` (decision 0005).
@@ -239,6 +243,8 @@ pub const TYPES: &[TypeRule] = &[
     ),
     rule(nl_quota::SET, quotas::SET, &[], quotas::set),
     rule(nl_quota::DELETE, quotas::SET, &[], quotas::delete),
+    rule(trust::SET, trust::SET_GRANT, &[], trust::set),
+    rule(trust::DELETE, trust::SET_GRANT, &[], trust::delete),
     rule(
         "ninelives:credential/set@1",
         credentials::SET,
@@ -454,16 +460,76 @@ pub fn step_at(
     copiers: &[String],
     home: Option<&str>,
 ) -> Vec<Decision> {
-    let copied = publisher.is_some_and(|publisher| copiers.iter().any(|c| c == publisher));
-    decide_at(
-        &policy_for(payload, copied),
+    step_with(
         owners,
         offset,
         timestamp_micros,
-        (publisher, payload),
+        publisher,
+        payload,
         copiers,
         home,
+        &TrustPolicy::default(),
     )
+}
+
+/// As [`step_at`], with a static [`TrustPolicy`] from the `trust` setting
+/// alongside any dynamic rules accepted via `ninelives:trust/set@1`.
+#[allow(clippy::too_many_arguments)]
+pub fn step_with(
+    owners: &mut Owners,
+    offset: u64,
+    timestamp_micros: u64,
+    publisher: Option<&str>,
+    payload: &[u8],
+    copiers: &[String],
+    home: Option<&str>,
+    trust_policy: &TrustPolicy,
+) -> Vec<Decision> {
+    let copied = publisher.is_some_and(|publisher| {
+        felixd_core::admission::is_copier(copiers, owners.rules.as_ref(), publisher)
+    });
+    if !copied
+        && let Some(requester) = publisher.filter(|p| !p.is_empty())
+        && let Ok(request) = Request::decode(payload)
+        && request.spec.state == WorkloadState::Running
+        && felixd_core::names::validate_id(&request.id).is_ok()
+        && felixd_core::labels::validate_all(&request.spec.on).is_ok()
+    {
+        let target_ns = request
+            .namespace
+            .as_deref()
+            .or(home)
+            .or_else(|| owners.rules.as_ref().map(|r| r.namespace.as_str()));
+        if let Err(refusal) = trust::check_workload(
+            &owners.resources,
+            trust_policy,
+            requester,
+            target_ns,
+            &request.spec.on,
+        ) {
+            return vec![Decision {
+                format: 1,
+                request: offset,
+                id: request.id,
+                requester: Some(requester.to_owned()),
+                reads: Some(felixd_core::node::READS),
+                owned_inputs: Vec::new(),
+                namespace: None,
+                outcome: Outcome::from(refusal),
+            }];
+        }
+    }
+    trust::with_policy(trust_policy, || {
+        decide_at(
+            &policy_for(payload, copied),
+            owners,
+            offset,
+            timestamp_micros,
+            (publisher, payload),
+            copiers,
+            home,
+        )
+    })
 }
 
 const fn rule(

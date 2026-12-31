@@ -847,6 +847,19 @@ fn control(felix: &felix::Felix, path: &computed::Asked) -> felix::Felix {
     felix.beside(path.control().unwrap_or(felix.namespace()))
 }
 
+/// The namespace where compute/storage drivers publish `observed` entries when
+/// `fx` is connected to `system`. Matches mission-control's `workers_ns`.
+fn driver_namespace(connected: &str, path: &computed::Asked) -> Option<&'static str> {
+    let uses_drivers = matches!(
+        path,
+        computed::Asked::Resource(computed::Path {
+            dir: computed::Dir::Kind(_),
+            ..
+        }) | computed::Asked::Vol(_)
+    );
+    (uses_drivers && connected == ninelives_reader::resources::SYSTEM).then_some("default")
+}
+
 /// The path an app's program is, which fx reads in its place, with the line
 /// that says so on stderr. `None` for a path under `/app` that names no
 /// program; an exit code when it can't be found.
@@ -890,7 +903,17 @@ fn computed_ls(asked: Result<computed::Asked, String>, json: bool, conn: &conn::
     };
     connected(conn, |felix| async move {
         let control = control(&felix, &path);
-        match computed::ls_any(&felix, &control, &path).await {
+        let result = match driver_namespace(felix.namespace(), &path) {
+            Some(ns) => {
+                let drivers = felix.beside(ns);
+                match computed::ls_any(&drivers, &control, &path).await {
+                    Ok(listing) => Ok(listing),
+                    Err(_) => computed::ls_any(&felix, &control, &path).await,
+                }
+            }
+            None => computed::ls_any(&felix, &control, &path).await,
+        };
+        match result {
             Ok(listing) => {
                 let text = if json {
                     let mut j = computed::json(&listing);
@@ -930,7 +953,17 @@ fn computed_cat(
     };
     connected(conn, |felix| async move {
         let control = control(&felix, &path);
-        match computed::cat_any(&felix, &control, &path, last).await {
+        let result = match driver_namespace(felix.namespace(), &path) {
+            Some(ns) => {
+                let drivers = felix.beside(ns);
+                match computed::cat_any(&drivers, &control, &path, last).await {
+                    Ok(catted) => Ok(catted),
+                    Err(_) => computed::cat_any(&felix, &control, &path, last).await,
+                }
+            }
+            None => computed::cat_any(&felix, &control, &path, last).await,
+        };
+        match result {
             Ok(catted) => {
                 let text = if json {
                     let mut j = cat::json(&catted);
@@ -2062,4 +2095,26 @@ fn fail(error: &str) -> ExitCode {
     let mut stderr = std::io::stderr().lock();
     let _ = writeln!(stderr, "fx: {}", render::escape(error.as_bytes()));
     ExitCode::from(2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn driver_namespace_falls_back_to_default_for_vm_and_vol_in_system() {
+        let vm = computed::asked("/vm").unwrap().unwrap();
+        let vm_state = computed::asked("/vm/web-1/state").unwrap().unwrap();
+        let vol = computed::asked("/vol").unwrap().unwrap();
+        let node = computed::asked("/node").unwrap().unwrap();
+        let app = computed::asked("/app").unwrap().unwrap();
+
+        assert_eq!(driver_namespace("system", &vm), Some("default"));
+        assert_eq!(driver_namespace("system", &vm_state), Some("default"));
+        assert_eq!(driver_namespace("system", &vol), Some("default"));
+        assert_eq!(driver_namespace("system", &node), None);
+        assert_eq!(driver_namespace("system", &app), None);
+        assert_eq!(driver_namespace("default", &vm), None);
+        assert_eq!(driver_namespace("staging", &vm), None);
+    }
 }

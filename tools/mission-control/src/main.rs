@@ -61,8 +61,8 @@ use dioxus::prelude::*;
 
 use library::find::Find;
 use pages::{
-    Access, Activity, Audit, Capacity, Cluster, Connections, Create, Entry, Library, Machines,
-    Names, Node, Overview, Programs, Resource, Resources, Run, Start, Stats, Why,
+    Access, Activity, Apps, Audit, Capacity, Cluster, Connections, Create, Entry, Library,
+    Machines, Names, Node, Overview, Programs, Resource, Resources, Run, Start, Stats, Why,
 };
 use shell::Shell;
 use view::View;
@@ -96,6 +96,8 @@ mod route {
             #[redirect("/workloads", || Route::Programs {})]
             #[route("/programs")]
             Programs {},
+            #[route("/apps")]
+            Apps {},
             // The program whose output to send on, if a person asked for that.
             #[route("/connections?:from")]
             Connections { from: String },

@@ -135,6 +135,13 @@ fn say(news: News) -> (&'static str, String) {
             };
             ("net", format!("[{line}]"))
         }
+        News::Apps(found) => {
+            let line = match found {
+                Ok(all) => all.apps.into_keys().collect::<Vec<_>>().join(" "),
+                Err(why) => format!("unread {why:?}"),
+            };
+            ("app", format!("[{line}]"))
+        }
         News::Slow => ("cluster", "slow".to_owned()),
         News::Lost(why) => ("cluster", format!("lost {why}")),
     }

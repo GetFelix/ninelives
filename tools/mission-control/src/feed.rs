@@ -52,6 +52,62 @@ impl Place {
     }
 }
 
+/// What one item of a deployed app (`/app/<name>`) points at.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum DeployedTarget {
+    Workload(String),
+    Vm(String),
+}
+
+/// One deployed app folded from admission's accepted app decisions (`/app/<name>`).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct DeployedApp {
+    pub(crate) name: String,
+    pub(crate) entry: String,
+    pub(crate) version: String,
+    pub(crate) set_at: u64,
+    pub(crate) stopped_at: Option<u64>,
+    pub(crate) items: Vec<(String, DeployedTarget)>,
+}
+
+fn sample_apps() -> Vec<DeployedApp> {
+    vec![
+        DeployedApp {
+            name: "vault".to_string(),
+            entry: "getfelix/openbao".to_string(),
+            version: "1.0.0".to_string(),
+            set_at: 214,
+            stopped_at: None,
+            items: vec![(
+                "vault".to_string(),
+                DeployedTarget::Vm("vault-openbao".to_string()),
+            )],
+        },
+        DeployedApp {
+            name: "git".to_string(),
+            entry: "getfelix/forgejo".to_string(),
+            version: "1.0.0".to_string(),
+            set_at: 238,
+            stopped_at: None,
+            items: vec![(
+                "forgejo".to_string(),
+                DeployedTarget::Vm("git-forgejo".to_string()),
+            )],
+        },
+        DeployedApp {
+            name: "alerts".to_string(),
+            entry: "getfelix/threshold-alert".to_string(),
+            version: "1.0.0".to_string(),
+            set_at: 190,
+            stopped_at: None,
+            items: vec![(
+                "alerts".to_string(),
+                DeployedTarget::Workload("boiler-alert".to_string()),
+            )],
+        },
+    ]
+}
+
 /// What the pages read, one signal each. Whoever feeds it writes the signals,
 /// and every page that read one follows.
 #[derive(Clone, Copy)]
@@ -75,6 +131,8 @@ pub(crate) struct Feed {
     pub(crate) runs: Signal<Read<Runs>>,
     pub(crate) networks: Signal<Read<networks::Kept>>,
     pub(crate) volumes: Signal<Read<Kept>>,
+    /// Deployed apps from `/app` (admission's accepted `app/start@1` decisions).
+    pub(crate) apps: Signal<Read<Vec<DeployedApp>>>,
 }
 
 impl Feed {
@@ -107,6 +165,7 @@ impl Feed {
             runs: Signal::new(s.of(runs, vms::RUNS_GRANT)),
             networks: Signal::new(s.of(networks::sample(), networks::GRANT)),
             volumes: Signal::new(s.of(kept::sample(), kept::GRANT)),
+            apps: Signal::new(s.of(sample_apps(), "stream.subscribe on wl.admission.out")),
         }
     }
 }
@@ -126,6 +185,7 @@ impl Feed {
             runs: Signal::new(Read::Loading),
             networks: Signal::new(Read::Loading),
             volumes: Signal::new(Read::Loading),
+            apps: Signal::new(Read::Loading),
         }
     }
 

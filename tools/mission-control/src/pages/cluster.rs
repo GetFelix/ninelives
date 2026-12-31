@@ -952,7 +952,11 @@ fn Live() -> Element {
                         span { class: "label", "Time" }
                         span { class: "label", "Request" }
                     }
-                    div { style: "max-height:540px;overflow-y:auto;overflow-x:hidden",
+                    div {
+                        tabindex: "0",
+                        role: "region",
+                        "aria-label": "Cluster request log",
+                        style: "max-height:540px;overflow-y:auto;overflow-x:hidden",
                         for (i , e) in tail.into_iter().enumerate() {
                             {
                                 let full_time = stamp(e.at_ms);

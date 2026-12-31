@@ -59,6 +59,7 @@ fn tell(feed: Feed, seen: &mut Seen, news: News, at: Millis) {
         again(feed.runs, failed(why), at);
         again(feed.volumes, failed(why), at);
         again(feed.networks, failed(why), at);
+        again(feed.apps, failed(why), at);
     };
     match news {
         News::Cluster(Ok(Look { workloads, nodes })) => {
@@ -121,6 +122,39 @@ fn tell(feed: Feed, seen: &mut Seen, news: News, at: Millis) {
             found
                 .map(|found| networks::read::kept(&found))
                 .map_err(|e| problem(e, networks::kept::GRANT)),
+            at,
+        ),
+        News::Apps(found) => again(
+            feed.apps,
+            found
+                .map(|all| {
+                    all.apps
+                        .into_iter()
+                        .map(|(name, app)| crate::feed::DeployedApp {
+                            name: clean(&name),
+                            entry: clean(&app.entry),
+                            version: clean(&app.version),
+                            set_at: app.set_at,
+                            stopped_at: app.stopped_at,
+                            items: app
+                                .items
+                                .into_iter()
+                                .map(|(item, target)| {
+                                    let mapped = match target {
+                                        ninelives_reader::apps::Target::Workload(id) => {
+                                            crate::feed::DeployedTarget::Workload(clean(&id))
+                                        }
+                                        ninelives_reader::apps::Target::Vm(vm) => {
+                                            crate::feed::DeployedTarget::Vm(clean(&vm))
+                                        }
+                                    };
+                                    (clean(&item), mapped)
+                                })
+                                .collect(),
+                        })
+                        .collect()
+                })
+                .map_err(|e| problem(e, "stream.subscribe on wl.admission.out")),
             at,
         ),
         News::Slow => all("The cluster is slow to answer."),

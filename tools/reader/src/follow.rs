@@ -10,6 +10,7 @@ use std::time::Duration;
 use futures_util::future::{join, select};
 use tokio::time::{Instant, sleep, timeout};
 
+use crate::apps::{self, Apps};
 use crate::cluster::{self, Caches, Look, Memory, Unread};
 use crate::conn::{self, Conn};
 use crate::felix::Felix;
@@ -56,6 +57,8 @@ pub enum News {
     /// Every network and lease, folded on in the same way from the address
     /// controller's records.
     Networks(Result<Networks, ReadError>),
+    /// Every deployed app folded from admission's accepted app decisions (`/app`).
+    Apps(Result<Apps, ReadError>),
     /// A look is still under way, and what was last found is getting old.
     Slow,
     /// Nothing can be read, and why. It connects again.
@@ -268,8 +271,10 @@ async fn watch_kinds<L: Caches, C: Log + Caches>(
     let drivers = workers_ns.map(beside);
     let volumes_control = beside(volumes::NAMESPACE);
     let networks_control = beside(networks::NAMESPACE);
+    let apps_control = beside(apps::NAMESPACE);
     let mut folded = Volumes::default();
     let mut networks = Networks::default();
+    let mut folded_apps = Apps::default();
     loop {
         let mut again = false;
         for (kind, control) in resources::KINDS.iter().zip(&kind_controls) {
@@ -297,6 +302,14 @@ async fn watch_kinds<L: Caches, C: Log + Caches>(
             Err(error) => {
                 again |= no(&error);
                 tell(News::Networks(Err(error)));
+            }
+        }
+        let more = folded_apps.more(&apps_control);
+        match patient(more, || tell(News::Apps(Err(late())))).await {
+            Ok(()) => tell(News::Apps(Ok(folded_apps.clone()))),
+            Err(error) => {
+                again |= no(&error);
+                tell(News::Apps(Err(error)));
             }
         }
         if again && renewed() {

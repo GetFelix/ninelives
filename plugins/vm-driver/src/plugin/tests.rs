@@ -49,6 +49,7 @@ fn seen(qemu: Qemu) -> Seen {
         by_guest: false,
         full: false,
         attach_refused: None,
+        last_exit: None,
         now: 1_000,
     }
 }

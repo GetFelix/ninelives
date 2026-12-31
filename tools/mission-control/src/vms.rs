@@ -90,6 +90,10 @@ pub(crate) struct Seen {
     pub(crate) paused: Option<String>,
     /// Its guest powered it off.
     pub(crate) by_guest: bool,
+    /// Last unexpected exit code/signal from the VM driver, when crashed.
+    pub(crate) exit: Option<String>,
+    /// Consecutive crash count from the VM driver, when crashed.
+    pub(crate) crashes: Option<u64>,
 }
 
 impl Hollow for Placed {
@@ -259,11 +263,24 @@ impl Run {
                 "waiting to start",
                 "It is wanted on, and its machine has not started it yet.",
             ),
-            ("crashed", true) => stand(
-                "bad",
-                "crashed",
-                "It ended without being asked to. Its machine starts it again.",
-            ),
+            ("crashed", true) => {
+                let mut detail = Vec::new();
+                if let Some(exit) = &seen.exit {
+                    detail.push(exit.clone());
+                }
+                if let Some(n) = seen.crashes.filter(|&n| n > 0) {
+                    detail.push(format!("crash #{n}"));
+                }
+                let means = if detail.is_empty() {
+                    "It ended without being asked to. Its machine starts it again.".to_string()
+                } else {
+                    format!(
+                        "It ended without being asked to ({}). Its machine starts it again.",
+                        detail.join(", ")
+                    )
+                };
+                stand("bad", "crashed", &means)
+            }
             ("crashed", false) => stand(
                 "dim",
                 "stopped",
@@ -373,6 +390,8 @@ pub(crate) fn sample() -> (Placed, Runs) {
                     runs: (state == "running").then_some(version),
                     paused: None,
                     by_guest: false,
+                    exit: None,
+                    crashes: None,
                 })
             }),
         };

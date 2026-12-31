@@ -3,6 +3,7 @@
 
 mod access;
 mod activity;
+mod apps;
 mod audit;
 mod capacity;
 pub(crate) mod cluster;
@@ -26,6 +27,7 @@ mod why;
 
 pub(crate) use access::Access;
 pub(crate) use activity::Activity;
+pub(crate) use apps::Apps;
 pub(crate) use audit::Audit;
 pub(crate) use capacity::Capacity;
 pub(crate) use cluster::Cluster;
@@ -59,6 +61,7 @@ pub(crate) fn waits(route: &Route) -> Option<(&'static str, &'static str)> {
         | Route::Capacity {}
         | Route::Stats {}
         | Route::Programs {}
+        | Route::Apps {}
         | Route::Connections { .. }
         | Route::Why { .. }
         | Route::Activity {}

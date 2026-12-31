@@ -30,7 +30,7 @@ pub(super) fn Records(workload: String, #[props(!optional)] written: Option<Stri
     };
     let newer = newest.is_some() && written.as_deref().and_then(offset) > newest;
     rsx! {
-        div { class: "actions", style: "margin:var(--space-4) 0;align-items:center",
+        div { class: "actions", style: "margin-top:var(--space-4);margin-bottom:var(--space-4)",
             button {
                 class: "btn",
                 disabled: reading(),

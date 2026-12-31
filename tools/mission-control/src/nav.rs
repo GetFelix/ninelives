@@ -23,6 +23,7 @@ pub(crate) fn path(route: &Route) -> String {
 pub(crate) enum Item {
     Overview,
     Programs,
+    Apps,
     Connections,
     Library,
     Run,
@@ -38,7 +39,13 @@ pub(crate) const GROUPS: [(&str, &[Item]); 5] = [
     ("Overview", &[Item::Overview]),
     (
         "Programs",
-        &[Item::Programs, Item::Connections, Item::Library, Item::Run],
+        &[
+            Item::Programs,
+            Item::Apps,
+            Item::Connections,
+            Item::Library,
+            Item::Run,
+        ],
     ),
     ("Machines", &[Item::Machines]),
     ("Activity", &[Item::Activity, Item::Stats]),
@@ -50,6 +57,7 @@ impl Item {
         match self {
             Item::Overview => "Overview",
             Item::Programs => "Programs",
+            Item::Apps => "Apps",
             Item::Connections => "Connections",
             Item::Library => "Library",
             Item::Run => "Run",
@@ -65,6 +73,7 @@ impl Item {
         match self {
             Item::Overview => Route::Overview {},
             Item::Programs => Route::Programs {},
+            Item::Apps => Route::Apps {},
             Item::Connections => Route::Connections {
                 from: String::new(),
             },
@@ -92,6 +101,7 @@ impl Item {
         Some(match route {
             Route::Overview {} => Item::Overview,
             Route::Programs {} => Item::Programs,
+            Route::Apps {} => Item::Apps,
             Route::Connections { .. } => Item::Connections,
             Route::Library { .. } | Route::Entry { .. } | Route::Start { .. } => Item::Library,
             Route::Run {} | Route::Create { .. } => Item::Run,
@@ -305,6 +315,7 @@ mod tests {
             [
                 "Overview",
                 "Programs",
+                "Apps",
                 "Connections",
                 "Library",
                 "Run",
@@ -473,7 +484,8 @@ mod tests {
         ] {
             assert_eq!(named(name, &sample), Some(route), "{name}");
         }
-        assert_eq!(named("apps", &sample), None);
+        assert_eq!(named("apps", &sample), Some(Route::Apps {}));
+        assert_eq!(named("unknown", &sample), None);
         // Nothing of a plugin is found where none is enabled.
         assert_eq!(named("volumes", &[]), None);
         let volumes = Route::Resources {

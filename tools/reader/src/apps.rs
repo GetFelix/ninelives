@@ -167,8 +167,7 @@ fn text(body: &Value, key: &str) -> String {
 }
 
 /// Apps by name, from accepted decisions in the order admission wrote them.
-pub fn fold(decisions: impl IntoIterator<Item = Decided>) -> BTreeMap<String, App> {
-    let mut apps: BTreeMap<String, App> = BTreeMap::new();
+fn fold_into(apps: &mut BTreeMap<String, App>, decisions: impl IntoIterator<Item = Decided>) {
     for decision in decisions {
         if !valid_id(&decision.key) {
             continue;
@@ -197,6 +196,11 @@ pub fn fold(decisions: impl IntoIterator<Item = Decided>) -> BTreeMap<String, Ap
             _ => {}
         }
     }
+}
+
+pub fn fold(decisions: impl IntoIterator<Item = Decided>) -> BTreeMap<String, App> {
+    let mut apps: BTreeMap<String, App> = BTreeMap::new();
+    fold_into(&mut apps, decisions);
     apps
 }
 
@@ -213,6 +217,71 @@ pub struct Apps {
     pub whole: bool,
 }
 
+impl Apps {
+    /// Folds the records written since the last read, as
+    /// [`crate::volumes::Volumes::more`] and [`crate::networks::Networks::more`]
+    /// do: a stream shorter than what was folded was made again and is folded
+    /// anew, and one that Felix does not serve yet is asked for once without
+    /// waiting.
+    pub async fn more<L: Log>(&mut self, log: &L) -> Result<(), ReadError> {
+        let stream = StreamRef::named(&stream());
+        let tail = match log.tail(&stream).await {
+            Ok(tail) => Some(tail),
+            Err(ReadError::NoStream | ReadError::Unassigned) => None,
+            Err(e) => return Err(e),
+        };
+        self.fold_to(log, &stream, tail).await
+    }
+
+    async fn fold_to<L: Log>(
+        &mut self,
+        log: &L,
+        stream: &StreamRef,
+        tail: Option<u64>,
+    ) -> Result<(), ReadError> {
+        let Some(tail) = tail else {
+            if self.tail == 0 {
+                self.whole = true;
+            }
+            return Ok(());
+        };
+        if tail < self.tail {
+            // Stream was recreated; fold anew.
+            self.apps.clear();
+            self.from = 0;
+            self.tail = 0;
+            self.whole = false;
+        }
+        let mut next = if self.tail == 0 {
+            self.from = tail.saturating_sub(SCAN);
+            self.whole = self.from == 0;
+            self.from
+        } else {
+            self.tail
+        };
+        let mut decisions = Vec::new();
+        while next < tail {
+            let end = next.saturating_add(PAGE).min(tail);
+            match walk::read(log, stream, next, end).await {
+                Ok(records) => decisions.extend(records.iter().filter_map(decided)),
+                Err(ReadError::Trimmed { oldest }) if oldest > next => {
+                    self.whole = false;
+                    if self.tail == 0 {
+                        self.from = oldest;
+                    }
+                    next = oldest;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            }
+            next = end;
+        }
+        fold_into(&mut self.apps, decisions);
+        self.tail = tail;
+        Ok(())
+    }
+}
+
 /// The stream admission answers on, in the namespace connected to.
 pub fn stream() -> String {
     names::output_stream(names::ADMISSION)
@@ -221,38 +290,10 @@ pub fn stream() -> String {
 /// Every app, folded from admission's last [`SCAN`] records.
 pub async fn read<L: Log>(log: &L) -> Result<Apps, ReadError> {
     let stream = StreamRef::named(&stream());
-    let Some(tail) = walk::known_tail(log, &stream).await? else {
-        // Admission has answered nothing yet.
-        return Ok(Apps {
-            whole: true,
-            ..Apps::default()
-        });
-    };
-    let mut from = tail.saturating_sub(SCAN);
-    let mut whole = from == 0;
-    let mut decisions = Vec::new();
-    let mut next = from;
-    while next < tail {
-        let end = next.saturating_add(PAGE).min(tail);
-        match walk::read(log, &stream, next, end).await {
-            Ok(records) => decisions.extend(records.iter().filter_map(decided)),
-            Err(ReadError::Trimmed { oldest }) if oldest > next => {
-                // What was before is gone, and an app started there with it.
-                whole = false;
-                from = oldest;
-                next = oldest;
-                continue;
-            }
-            Err(e) => return Err(e),
-        }
-        next = end;
-    }
-    Ok(Apps {
-        apps: fold(decisions),
-        from,
-        tail,
-        whole,
-    })
+    let tail = walk::known_tail(log, &stream).await?;
+    let mut apps = Apps::default();
+    apps.fold_to(log, &stream, tail).await?;
+    Ok(apps)
 }
 
 /// The workload id of the program that carries out updates, and the output

@@ -70,6 +70,10 @@ fn icon(which: Item) -> Element {
         Item::Programs => rsx! {
             path { d: "M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01" }
         },
+        Item::Apps => rsx! {
+            path { d: "M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z" }
+            path { d: "M12 12l8-4.5M12 12v9M12 12L4 7.5" }
+        },
         Item::Connections => rsx! {
             rect { x: "3", y: "4", width: "7", height: "6", rx: "2" }
             rect { x: "14", y: "14", width: "7", height: "6", rx: "2" }

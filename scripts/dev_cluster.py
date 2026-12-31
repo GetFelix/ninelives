@@ -796,8 +796,16 @@ class Cluster:
             except OSError:
                 return False
 
-        if not within(10, listening, 0.1) or self.programs.pid("s3") is None:
-            raise Stop(f"the local image store didn't start:\n{self.programs.last_words('s3')}")
+        if not within(15, listening, 0.1) or self.programs.pid("s3") is None:
+            words = self.programs.last_words("s3")
+            still_alive = self.programs.pid("s3") is not None
+            self.programs.end("s3", wait=3)
+            detail = words or (
+                f"still starting after 15 s (check {self.logs / 's3.log'})"
+                if still_alive
+                else f"exited before listening (check {self.logs / 's3.log'})"
+            )
+            raise Stop(f"the local image store didn't start:\n{detail}")
 
     # machines
 
@@ -988,11 +996,12 @@ class Cluster:
         # token its helper fetches, which can take some minutes.
         say("6/7 admission starts, which can take some minutes")
         self.admitting()
+        self.save(formed=True)
         if compute:
             self.grant_operator_dev_rights()
             self.s3_up()
             self.setup_dev_bucket()
-        self.save(formed=True)
+            self.save(bucket_ready=True)
         if compute and getattr(self, "_seed_apps_on_form", True):
             say("    seeding container app images (nl-runner + advertised Library apps)")
             try:
@@ -1319,6 +1328,10 @@ class Cluster:
                 self.boot(m)
             say("The machines are booting.")
             self.admitting()
+            if state.get("compute", 0) and not state.get("bucket_ready"):
+                self.grant_operator_dev_rights()
+                self.setup_dev_bucket()
+                self.save(bucket_ready=True)
         else:
             if state:
                 say("The last start didn't finish, so the cluster is made again.")

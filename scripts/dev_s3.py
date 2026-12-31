@@ -34,9 +34,12 @@ import re
 import secrets
 import shutil
 import signal
+import socket
+import socketserver
 import ssl
 import sys
 import threading
+import traceback
 import urllib.parse
 import xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape as xml_escape
@@ -282,6 +285,15 @@ class Store:
     def put_object(self, key: str, stream, length: int, if_none_match: str | None = None) -> tuple[str | None, int, str]:
         target = self.object_path(key)
         if if_none_match == "*" and target.is_file():
+            # Drain small bodies so closing the connection doesn't trigger a TCP RST
+            # before the client reads the 412 response.
+            if 0 < length <= (64 << 10):
+                left = length
+                while left > 0:
+                    chunk = stream.read(min(CHUNK_SIZE, left))
+                    if not chunk:
+                        break
+                    left -= len(chunk)
             return None, 412, "PreconditionFailed"
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp_obj = target.parent / f".{target.name}.tmp.{secrets.token_hex(6)}"
@@ -341,9 +353,44 @@ class DevS3Server(http.server.ThreadingHTTPServer):
 
     def __init__(self, addr: tuple[str, int], store: Store, ssl_context: ssl.SSLContext | None = None):
         self.store = store
+        self.ssl_context = ssl_context
         super().__init__(addr, Handler)
-        if ssl_context is not None:
-            self.socket = ssl_context.wrap_socket(self.socket, server_side=True)
+
+    def server_bind(self) -> None:
+        # Bypass http.server.HTTPServer.server_bind()'s socket.getfqdn(host),
+        # which runs a reverse-DNS PTR lookup on 10.77.0.1 and routinely blocks
+        # for 10-30s on macOS mDNSResponder before listen() is ever called.
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = str(host)
+        self.server_port = int(port)
+
+    def finish_request(self, request, client_address) -> None:
+        if self.ssl_context is None:
+            super().finish_request(request, client_address)
+            return
+        tls_sock = None
+        try:
+            request.settimeout(15.0)
+            tls_sock = self.ssl_context.wrap_socket(request, server_side=True)
+            tls_sock.settimeout(None)
+        except (ssl.SSLError, OSError):
+            # Plain TCP readiness probes or non-TLS/aborted peers disconnect cleanly
+            # inside the worker thread without ever blocking accept().
+            return
+        try:
+            super().finish_request(tls_sock, client_address)
+        except (ssl.SSLError, OSError):
+            pass
+        finally:
+            try:
+                tls_sock.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+            try:
+                tls_sock.close()
+            except OSError:
+                pass
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -685,9 +732,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--access-key", help="optional SigV4 access key to require")
     args = ap.parse_args(argv)
 
-    store = Store(args.dir, args.bucket, access_key=args.access_key)
-    ctx = make_ssl_context(args.cert, args.key)
-    server = DevS3Server((args.bind, args.port), store, ssl_context=ctx)
+    try:
+        store = Store(args.dir, args.bucket, access_key=args.access_key)
+        ctx = make_ssl_context(args.cert, args.key)
+        server = DevS3Server((args.bind, args.port), store, ssl_context=ctx)
+    except Exception:
+        traceback.print_exc(file=sys.stderr)
+        sys.stderr.flush()
+        return 1
 
     def _stop(_sig, _frame):
         threading.Thread(target=server.shutdown, daemon=True).start()

@@ -193,6 +193,36 @@ class TestDevS3(unittest.TestCase):
         st, _, _ = self._req("GET", "/ninelives/..%2Fescape", headers=good_auth)
         self.assertEqual(st, 400)
 
+    def test_server_bind_skips_reverse_dns_getfqdn(self) -> None:
+        import socket
+        from unittest import mock
+
+        ctx = dev_s3.make_ssl_context(self.cert, self.key)
+        with mock.patch.object(socket, "getfqdn", side_effect=AssertionError("must not call getfqdn")):
+            srv = dev_s3.DevS3Server(("127.0.0.1", 0), self.store, ssl_context=ctx)
+            try:
+                self.assertEqual(srv.server_name, "127.0.0.1")
+                self.assertGreater(srv.server_port, 0)
+            finally:
+                srv.server_close()
+
+    def test_plain_tcp_probe_and_non_tls_client_do_not_stall_server(self) -> None:
+        import socket
+
+        # Readiness probe: open plain TCP connection and close without TLS ClientHello.
+        with socket.create_connection(("127.0.0.1", self.port), timeout=2):
+            pass
+        # Non-TLS client sending plaintext bytes.
+        with socket.create_connection(("127.0.0.1", self.port), timeout=2) as sock:
+            sock.sendall(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        # Subsequent real HTTPS request still succeeds cleanly.
+        auth = {"Authorization": "AWS4-HMAC-SHA256 Credential=dev-key/20261231/us-east-1/s3/aws4_request"}
+        st, _, _ = self._req("PUT", "/ninelives/probe/ok", body=b"ok", headers=auth)
+        self.assertEqual(st, 200)
+        st, _, data = self._req("GET", "/ninelives/probe/ok", headers=auth)
+        self.assertEqual(st, 200)
+        self.assertEqual(data, b"ok")
+
 
 if __name__ == "__main__":
     unittest.main()

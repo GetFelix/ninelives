@@ -198,7 +198,7 @@ class Machines(unittest.TestCase):
 
     def test_the_script_runs_on_the_python_that_macos_has(self):
         # 3.9: no match statement, no tomllib, and annotations left unread.
-        for name in ("dev_cluster.py", "dev_switch.py", "dhcp_server.py"):
+        for name in ("dev_cluster.py", "dev_switch.py", "dev_s3.py", "dhcp_server.py"):
             text = (ROOT / "scripts" / name).read_text()
             compile(text, name, "exec", dont_inherit=True)
             self.assertIn("from __future__ import annotations", text)
@@ -546,6 +546,24 @@ class DevImageStoreAndSeeding(unittest.TestCase):
                     "system/app-postgres",
                 ],
             )
+
+    def test_s3_up_cleans_up_and_explains_when_store_fails_to_listen(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(dc, "accelerator", return_value="tcg"):
+            cluster = dc.Cluster(pathlib.Path(folder))
+            cluster.folders()
+            cert = cluster.operator / "s3-cert.pem"
+            key = cluster.operator / "s3-key.pem"
+            cert.write_text("cert")
+            key.write_text("key")
+
+            with mock.patch.object(cluster.programs, "pid", side_effect=[None, 12345]), \
+                 mock.patch.object(cluster.programs, "start"), \
+                 mock.patch.object(cluster.programs, "end") as mock_end, \
+                 mock.patch.object(cluster.programs, "last_words", return_value=""), \
+                 mock.patch.object(dc, "within", return_value=False):
+                with self.assertRaisesRegex(dc.Stop, r"still starting after 15 s.*s3\.log"):
+                    cluster.s3_up()
+            mock_end.assert_called_once_with("s3", wait=3)
 
 
 if __name__ == "__main__":

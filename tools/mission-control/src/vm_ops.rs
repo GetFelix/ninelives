@@ -63,7 +63,31 @@ pub(crate) struct CreateVmForm {
     pub(crate) start: bool,
 }
 
-/// A VM request submitted through Mission Control.
+/// Form values for creating a volume (`ninelives:volume/create@1`).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct CreateVolumeForm {
+    pub(crate) name: String,
+    pub(crate) size_gib: u32,
+    pub(crate) copies: u8,
+    pub(crate) image: Option<String>,
+    pub(crate) from: Option<String>,
+    pub(crate) machine: Option<String>,
+}
+
+/// Form values for creating a network (`ninelives:network/create@1`).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct CreateNetworkForm {
+    pub(crate) name: String,
+    pub(crate) kind: String,
+    pub(crate) subnet: String,
+    pub(crate) pool_first: String,
+    pub(crate) pool_last: String,
+    pub(crate) gateway: Option<String>,
+    pub(crate) dns: Vec<String>,
+    pub(crate) vlan: Option<u16>,
+}
+
+/// A VM, app, volume, or network request submitted through Mission Control.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum VmAsk {
     Lifecycle {
@@ -108,6 +132,50 @@ pub(crate) enum VmAsk {
     BackupDisable {
         vm: String,
     },
+    AppStop {
+        app: String,
+    },
+    VolumeCreate(CreateVolumeForm),
+    VolumeGrow {
+        name: String,
+        size_gib: u32,
+    },
+    VolumeDelete {
+        name: String,
+    },
+    NetworkCreate(CreateNetworkForm),
+    NetworkDelete {
+        name: String,
+    },
+    VmAttachVolume {
+        vm: String,
+        volume: String,
+        serial: Option<String>,
+    },
+    VmDetachVolume {
+        vm: String,
+        volume: String,
+    },
+    VmAttachNetwork {
+        vm: String,
+        network: String,
+        address: Option<String>,
+    },
+    VmDetachNetwork {
+        vm: String,
+        network: String,
+    },
+    NodeReboot {
+        id: String,
+        boot: String,
+    },
+    NodePoweroff {
+        id: String,
+        boot: String,
+    },
+    NodeForget {
+        id: String,
+    },
 }
 
 impl VmAsk {
@@ -120,8 +188,20 @@ impl VmAsk {
             | VmAsk::VolumeDeleteSnapshot { vm, .. }
             | VmAsk::BackupNow { vm }
             | VmAsk::BackupSchedule { vm, .. }
-            | VmAsk::BackupDisable { vm } => vm,
+            | VmAsk::BackupDisable { vm }
+            | VmAsk::VmAttachVolume { vm, .. }
+            | VmAsk::VmDetachVolume { vm, .. }
+            | VmAsk::VmAttachNetwork { vm, .. }
+            | VmAsk::VmDetachNetwork { vm, .. } => vm,
             VmAsk::VmCopy { source_vm, .. } => source_vm,
+            VmAsk::AppStop { app } => app,
+            VmAsk::VolumeCreate(form) => &form.name,
+            VmAsk::VolumeGrow { name, .. } | VmAsk::VolumeDelete { name } => name,
+            VmAsk::NetworkCreate(form) => &form.name,
+            VmAsk::NetworkDelete { name } => name,
+            VmAsk::NodeReboot { id, .. }
+            | VmAsk::NodePoweroff { id, .. }
+            | VmAsk::NodeForget { id } => id,
         }
     }
 }

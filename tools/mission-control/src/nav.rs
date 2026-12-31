@@ -100,7 +100,7 @@ impl Item {
     fn of(route: &Route) -> Option<Item> {
         Some(match route {
             Route::Overview {} => Item::Overview,
-            Route::Programs {} => Item::Programs,
+            Route::Programs {} | Route::Program { .. } => Item::Programs,
             Route::Apps {} => Item::Apps,
             Route::Connections { .. } => Item::Connections,
             Route::Library { .. } | Route::Entry { .. } | Route::Start { .. } => Item::Library,

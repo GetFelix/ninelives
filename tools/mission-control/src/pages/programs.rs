@@ -8,11 +8,12 @@ use dioxus::prelude::*;
 use super::PageHead;
 use super::inputs::Inputs;
 use super::records::Records;
+use crate::connect::First;
 use crate::data::{self, EFFECTS, RAW_9407, RECORDS, Stand, Tally, Workload};
 use crate::feed::{Feed, Place};
 use crate::rows::{self, ShowMore};
 use crate::start::{Action, Stopper};
-use crate::trail;
+use crate::trail::{self, History, offset};
 use crate::ui::{Kpi, Panel, ReadNotice, Scroll};
 use crate::{Moment, Route};
 
@@ -275,10 +276,9 @@ pub(crate) fn Programs() -> Element {
                                     }
                                 },
                                 td { class: "mono",
-                                    // For the keyboard. Its press goes up to the row's.
-                                    button {
+                                    Link {
                                         class: "row-name",
-                                        "aria-pressed": if row.name == w.name { "true" } else { "false" },
+                                        to: Route::Program { name: row.name.clone() },
                                         "{row.name}"
                                     }
                                     if row.system {
@@ -315,8 +315,13 @@ pub(crate) fn Programs() -> Element {
         section { class: "panel",
             div { class: "panel-head",
                 h2 { class: "panel-title mono", "{w.name}" }
-                if !whole && (w.written.is_some() || can_stop || can_start || can_remove) {
+                if !whole {
                     div { class: "actions",
+                        Link {
+                            class: "btn primary",
+                            to: Route::Program { name: w.name.clone() },
+                            "Open program page"
+                        }
                         if can_stop {
                             button {
                                 // Not `disabled`, which would drop the focus.
@@ -378,6 +383,7 @@ pub(crate) fn Programs() -> Element {
                 }
                 if whole {
                     div { class: "actions",
+                        Link { class: "btn primary", to: Route::Program { name: w.name.clone() }, "Open program page" }
                         Link { class: "btn", to: Route::why(), "Why" }
                         Link { class: "btn", to: Route::Run {}, "Change spec" }
                         button {
@@ -545,11 +551,6 @@ pub(crate) fn Programs() -> Element {
                     "Admission rejected this request with module_missing: the module was never stored, so no machine can run it. Send it again with the module on "
                     Link { to: Route::Run {}, "Run" }
                     "."
-                }
-            }
-            if !whole {
-                p { class: "note",
-                    "Its effect calls and its state are not available here yet."
                 }
             }
             if whole && !is_ta && !is_cam {
@@ -892,6 +893,702 @@ fn StateView(state_at: Signal<u32>) -> Element {
     }
 }
 
+/// Bins record timestamps (ms) into `bins` evenly spaced counts across their
+/// time span. Returns `(counts, peak, span_s)` or `None` when fewer than 2
+/// timestamps exist or all share the same millisecond.
+fn activity_bins(timestamps_ms: &[u64], bins: usize) -> Option<(Vec<u32>, u32, u64)> {
+    if timestamps_ms.len() < 2 || bins == 0 {
+        return None;
+    }
+    let min_ms = *timestamps_ms.iter().min()?;
+    let max_ms = *timestamps_ms.iter().max()?;
+    let span_ms = max_ms.saturating_sub(min_ms);
+    if span_ms == 0 {
+        return None;
+    }
+    let mut counts = vec![0u32; bins];
+    for &ts in timestamps_ms {
+        let rel = ts.saturating_sub(min_ms);
+        let idx = usize::try_from(
+            u128::from(rel)
+                .saturating_mul(bins as u128)
+                .checked_div(u128::from(span_ms).saturating_add(1))
+                .unwrap_or(0),
+        )
+        .unwrap_or(0)
+        .min(bins.saturating_sub(1));
+        if let Some(slot) = counts.get_mut(idx) {
+            *slot = slot.saturating_add(1);
+        }
+    }
+    let peak = counts.iter().copied().max().unwrap_or(1).max(1);
+    let span_s = (span_ms / 1000).max(1);
+    Some((counts, peak, span_s))
+}
+
+fn throughput_summary(timestamps_ms: &[u64]) -> String {
+    if timestamps_ms.len() < 2 {
+        return "recent output stream".to_string();
+    }
+    let Some((min_ms, max_ms)) = timestamps_ms
+        .iter()
+        .copied()
+        .min()
+        .zip(timestamps_ms.iter().copied().max())
+    else {
+        return "recent output stream".to_string();
+    };
+    let span_ms = max_ms.saturating_sub(min_ms);
+    if span_ms == 0 {
+        return format!("{} records in same ms", timestamps_ms.len());
+    }
+    let rate = (timestamps_ms.len() as f64) / (span_ms as f64 / 1000.0);
+    let span_s = span_ms / 1000;
+    let window = if span_s >= 3600 {
+        format!("{}h {}m", span_s / 3600, (span_s % 3600) / 60)
+    } else if span_s >= 60 {
+        format!("{}m {}s", span_s / 60, span_s % 60)
+    } else {
+        format!("{}s", span_s.max(1))
+    };
+    format!("{rate:.2} rec/s over {window}")
+}
+
+#[component]
+fn OutputActivityChart(workload: String, timestamps_ms: Vec<u64>) -> Element {
+    let Some((counts, peak, span_s)) = activity_bins(&timestamps_ms, 24) else {
+        return rsx! {};
+    };
+    let total = timestamps_ms.len();
+    let window = if span_s >= 3600 {
+        format!("{}h {}m", span_s / 3600, (span_s % 3600) / 60)
+    } else if span_s >= 60 {
+        format!("{}m {}s", span_s / 60, span_s % 60)
+    } else {
+        format!("{span_s}s")
+    };
+    let bar_w = 100.0 / (counts.len() as f64);
+    rsx! {
+        div { class: "vm-chart", style: "margin-bottom:var(--space-4)",
+            div { class: "vm-chart-head",
+                span { class: "strong", "Output activity" }
+                span { class: "xs muted mono",
+                    "{total} records across {window} · peak {peak}/bucket"
+                }
+            }
+            svg {
+                class: "vm-chart-svg",
+                view_box: "0 0 240 64",
+                preserve_aspect_ratio: "none",
+                role: "img",
+                "aria-label": "Output record cadence for {workload}: {total} records over {window}, peak {peak} per bucket",
+                for (i, count) in counts.iter().enumerate() {
+                    {
+                        let x = (i as f64) * (240.0 / counts.len() as f64) + 1.0;
+                        let w = (240.0 / counts.len() as f64 - 2.0).max(2.0);
+                        let h = if *count == 0 {
+                            2.0
+                        } else {
+                            ((*count as f64 / peak as f64) * 56.0).max(4.0)
+                        };
+                        let y = 62.0 - h;
+                        let fill = if *count == 0 {
+                            "var(--line-strong)"
+                        } else {
+                            "var(--accent)"
+                        };
+                        let _ = bar_w;
+                        rsx! {
+                            rect {
+                                key: "{i}",
+                                x: "{x:.1}",
+                                y: "{y:.1}",
+                                width: "{w:.1}",
+                                height: "{h:.1}",
+                                rx: "1.5",
+                                fill: "{fill}",
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Dedicated detail page for a single program (`/programs/:name`), with live
+/// KPIs, activity chart, output tail, lease history, effect calls & responses,
+/// spec & inputs, and state snapshot inspection.
+#[component]
+pub(crate) fn Program(name: String) -> Element {
+    let mut moment = use_context::<Moment>();
+    let feed = use_context::<Feed>();
+    let place = use_context::<Place>();
+    let stopper = use_context::<Stopper>();
+    let on = use_context::<First>().cluster;
+
+    let mut tab = use_signal(|| Tab::Records);
+    let rec_sel = use_signal(|| 9412u32);
+    let show_hex = use_signal(|| false);
+    let state_at = use_signal(|| 9412u32);
+    let mut confirm = use_signal(|| None::<Action>);
+    let mut opener = use_signal(|| None::<Rc<MountedData>>);
+
+    let name_for_effect = name.clone();
+    use_effect(use_reactive((&name_for_effect,), move |(n,)| {
+        moment.workload.set(Some(n));
+    }));
+
+    let read = feed.workloads.read();
+    let notice = read.notice("programs");
+    let all = read.value().cloned().unwrap_or_default();
+    let workloads_ready = read.value().is_some();
+    drop(read);
+
+    let w = all.iter().find(|w| w.name == name).cloned();
+    let whole = feed.whole;
+
+    let mut reading = use_signal(|| true);
+    let name_for_load = name.clone();
+    let mut found_history = use_resource(move || {
+        let (on, id) = (on(), name_for_load.clone());
+        async move {
+            let res = trail::history(on, id).await;
+            reading.set(false);
+            res
+        }
+    });
+
+    let back = rsx! {
+        Link { class: "btn", to: Route::Programs {}, "All programs" }
+    };
+
+    let Some(w) = w else {
+        return rsx! {
+            PageHead {
+                title: name.clone(),
+                lede: format!("/proc/{name}"),
+                actions: back,
+            }
+            ReadNotice { notice }
+            if workloads_ready {
+                Panel { title: "No such program".to_string(),
+                    p { style: "margin:0",
+                        "There is no program called “{name}” in this namespace."
+                    }
+                }
+            }
+        };
+    };
+
+    let is_ta = whole && w.name == "temp-alerts";
+    let state_text = if w.system {
+        format!("{} · system", w.state)
+    } else {
+        w.state.clone()
+    };
+    let can_stop = !place.sample() && !w.system && w.stand != Stand::Stopped;
+    let can_start = !place.sample() && !w.system && w.stand == Stand::Stopped;
+    let can_remove = !place.sample() && !w.system && w.stand == Stand::Stopped;
+    let last = stopper
+        .last
+        .read()
+        .clone()
+        .filter(|l| l.is_of(&place, &w.name));
+    let asking = stopper.asking();
+    let waits = asking && last.is_some();
+    let confirming = confirm();
+    let answer = last.filter(|_| confirming.is_none()).and_then(|l| {
+        let decision = l.halted.decision().map(str::to_string);
+        l.halted.said(l.action, &l.id).map(|said| (said, decision))
+    });
+    let mut close = move || {
+        confirm.set(None);
+        if let Some(btn) = opener.peek().clone() {
+            spawn(async move {
+                let _ = btn.set_focus(true).await;
+            });
+        }
+    };
+
+    let hist_guard = found_history.read();
+    let hist_opt: Option<History> = match &*hist_guard {
+        Some(Ok(h)) => Some(h.clone()),
+        _ => None,
+    };
+    let hist_err: Option<String> = match &*hist_guard {
+        Some(Err(e)) => Some(e.clone()),
+        _ => None,
+    };
+    drop(hist_guard);
+
+    let newest = hist_opt
+        .as_ref()
+        .and_then(|h| h.rows.first())
+        .and_then(|r| offset(&r.at));
+    let newer = newest.is_some() && w.written.as_deref().and_then(offset) > newest;
+
+    let output_kpi_value = hist_opt
+        .as_ref()
+        .map(|h| format!("@{}", data::thousands(h.tail)))
+        .unwrap_or_else(|| w.last.clone());
+    let output_kpi_sub = hist_opt
+        .as_ref()
+        .map(|h| throughput_summary(&h.timestamps_ms))
+        .unwrap_or_else(|| "last output offset".to_string());
+    let effects_kpi_value = hist_opt
+        .as_ref()
+        .map(|h| format!("{} / {}", data::thousands(h.calls_total), data::thousands(h.snapshots_total)))
+        .unwrap_or_else(|| "—".to_string());
+    let effects_kpi_sub = match hist_opt.as_ref().and_then(|h| h.snapshot.as_ref()) {
+        Some(s) => format!("calls / snaps · latest {} ({})", s.size_label, s.time),
+        None => "effect calls / state snapshots".to_string(),
+    };
+
+    let actions = rsx! {
+        if can_stop {
+            button {
+                class: if waits { "btn off" } else { "btn" },
+                "aria-disabled": if waits { "true" } else { "false" },
+                onmounted: move |e| opener.set(Some(e.data())),
+                onclick: move |_| {
+                    if !waits {
+                        confirm.set(Some(Action::Stop));
+                    }
+                },
+                "Stop"
+            }
+        }
+        if can_start {
+            button {
+                class: if waits { "btn off" } else { "btn" },
+                "aria-disabled": if waits { "true" } else { "false" },
+                onmounted: move |e| opener.set(Some(e.data())),
+                onclick: move |_| {
+                    if !waits {
+                        confirm.set(Some(Action::Start));
+                    }
+                },
+                "Start again"
+            }
+        }
+        if can_remove {
+            button {
+                class: if waits { "btn off" } else { "btn" },
+                "aria-disabled": if waits { "true" } else { "false" },
+                onmounted: move |e| opener.set(Some(e.data())),
+                onclick: move |_| {
+                    if !waits {
+                        confirm.set(Some(Action::Remove));
+                    }
+                },
+                "Remove"
+            }
+        }
+        if let Some(from) = w.written.clone() {
+            Link { class: "btn", to: Route::Why { from }, "Why its last output" }
+        }
+        Link { class: "btn", to: Route::Programs {}, "All programs" }
+    };
+
+    rsx! {
+        PageHead {
+            title: w.name.clone(),
+            lede: format!("/proc/{} · {} · holder {} (epoch {})", w.name, state_text, w.holder, w.epoch),
+            actions,
+        }
+        ReadNotice { notice }
+
+        if let Some(trouble) = w.trouble.clone() {
+            div {
+                class: "callout",
+                style: "margin-bottom:var(--space-4)",
+                role: "group",
+                "aria-label": "Why {w.name} doesn't run",
+                p { style: "margin:0",
+                    span { class: "strong", "Why it doesn't run. " }
+                    "{trouble.why}"
+                }
+                p { style: "margin:var(--space-2) 0 0",
+                    span { class: "strong", "What to do. " }
+                    "{trouble.next}"
+                }
+            }
+        }
+
+        if let Some(action) = confirming.filter(|action| match action {
+            Action::Stop => can_stop,
+            Action::Start => can_start,
+            Action::Remove => can_remove,
+        }) {
+            div {
+                class: "callout",
+                style: "margin-bottom:var(--space-4)",
+                role: "group",
+                "aria-label": match action {
+                    Action::Stop => format!("Stop {}", w.name),
+                    Action::Start => format!("Start {} again", w.name),
+                    Action::Remove => format!("Remove {}", w.name),
+                },
+                tabindex: "-1",
+                onmounted: move |e| async move {
+                    let _ = e.set_focus(true).await;
+                },
+                onkeydown: move |e| {
+                    if e.key() == Key::Escape {
+                        close();
+                    }
+                },
+                div {
+                    match action {
+                        Action::Stop => format!(
+                            "{} stops. Its streams and records stay. Start it again from here or with fx start.",
+                            w.name
+                        ),
+                        Action::Start => format!(
+                            "{} starts again from where it stopped, with the streams, records and settings it had.",
+                            w.name
+                        ),
+                        Action::Remove => format!(
+                            "{} is removed from the cluster's workloads list. Its past streams and spec history stay in the log.",
+                            w.name
+                        ),
+                    }
+                }
+                pre {
+                    class: "code",
+                    style: "margin:var(--space-2) 0",
+                    match action {
+                        Action::Stop => format!("fx stop /proc/{}", w.name),
+                        Action::Start => format!("fx start /proc/{}", w.name),
+                        Action::Remove => format!("fx rm /proc/{}", w.name),
+                    }
+                }
+                div { class: "actions",
+                    button {
+                        class: if asking { "btn off" } else { "btn primary" },
+                        disabled: asking,
+                        onclick: {
+                            let target = w.name.clone();
+                            move |_| {
+                                stopper.send.call((action, target.clone()));
+                                close();
+                            }
+                        },
+                        match action {
+                            Action::Stop => format!("Stop {}", w.name),
+                            Action::Start => format!("Start {} again", w.name),
+                            Action::Remove => format!("Remove {}", w.name),
+                        }
+                    }
+                    button { class: "btn", onclick: move |_| close(), "Cancel" }
+                }
+            }
+        }
+
+        if let Some(((fine, title, detail), decision)) = answer {
+            div {
+                class: if fine { "callout calm" } else { "callout" },
+                style: "margin-bottom:var(--space-4)",
+                role: "alert",
+                span { class: "strong", {title} }
+                " {detail}"
+                if let Some(from) = decision {
+                    " Admission's answer: "
+                    Link { class: "mono", to: Route::Why { from: from.clone() }, {from.clone()} }
+                }
+            }
+        }
+
+        div { class: "kpis",
+            Kpi {
+                label: "State",
+                value: w.state.clone(),
+                hero: "primary",
+                "{w.holder} · epoch {w.epoch}"
+            }
+            Kpi {
+                label: "Input lag",
+                value: w.lag.clone(),
+                if w.lag == "0" { "up to date" } else { "records behind" }
+            }
+            Kpi {
+                label: "Output tail",
+                value: output_kpi_value,
+                "{output_kpi_sub}"
+            }
+            Kpi {
+                label: "Effects / Snapshots",
+                value: effects_kpi_value,
+                "{effects_kpi_sub}"
+            }
+        }
+
+        if let Some(h) = &hist_opt {
+            OutputActivityChart {
+                workload: w.name.clone(),
+                timestamps_ms: h.timestamps_ms.clone(),
+            }
+        }
+
+        div { class: "actions", style: "margin-bottom:var(--space-3)",
+            button {
+                class: "btn",
+                disabled: reading(),
+                onclick: move |_| {
+                    reading.set(true);
+                    found_history.restart();
+                },
+                "Refresh streams"
+            }
+            span { class: "muted xs", role: "status",
+                if reading() {
+                    "Reading output, effects, and snapshot streams for {w.name}…"
+                } else if newer {
+                    "New output records have been written since the last read."
+                } else if let Some(h) = &hist_opt {
+                    "{h.read}"
+                }
+            }
+        }
+
+        nav {
+            class: "tabbar",
+            "aria-label": "Program views",
+            style: "margin-bottom:var(--space-4)",
+            for (t, label) in TABS {
+                a {
+                    key: "{label}",
+                    href: "#",
+                    class: if t == tab() { "on" } else { "" },
+                    onclick: move |e| {
+                        e.prevent_default();
+                        tab.set(t);
+                    },
+                    {label}
+                }
+            }
+        }
+
+        if is_ta {
+            match tab() {
+                Tab::Records => rsx! { RecordsView { rec_sel, show_hex } },
+                Tab::Leases => rsx! { LeasesView {} },
+                Tab::Effects => rsx! { EffectsView {} },
+                Tab::Spec => rsx! { SpecView {} },
+                Tab::State => rsx! { StateView { state_at } },
+            }
+        } else {
+            match tab() {
+                Tab::Records => rsx! {
+                    if let Some(why) = &hist_err {
+                        p { class: "callout", role: "status", "{why}" }
+                    }
+                    if let Some(h) = &hist_opt {
+                        Panel { title: "Output tail", meta: format!("the last {} · newest first", h.rows.len()),
+                            p { class: "note", style: "margin-top:0", "{h.read}" }
+                            if h.rows.is_empty() {
+                                p { style: "margin:0", "No output records written yet." }
+                            } else {
+                                Scroll { label: "Output tail",
+                                    table { class: "table",
+                                        thead {
+                                            tr {
+                                                th { "Time" }
+                                                th { "Record" }
+                                                th { "What" }
+                                                th { "Payload" }
+                                            }
+                                        }
+                                        tbody {
+                                            for r in h.rows.iter() {
+                                                tr { key: "{r.at}",
+                                                    td { class: "mono", "{r.time}" }
+                                                    td { class: "mono",
+                                                        Link { to: Route::Why { from: r.at.clone() }, "{r.at}" }
+                                                    }
+                                                    td { "{r.kind}" }
+                                                    td { class: "mono", "{r.body}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                Tab::Leases => rsx! {
+                    if let Some(h) = &hist_opt {
+                        Panel { title: "Lease history", meta: format!("{} claims in read window", h.moves.len()),
+                            p { class: "note", style: "margin-top:0",
+                                "A machine writes a claim when it takes the program, to start it or take over from another machine."
+                            }
+                            if h.moves.is_empty() {
+                                p { style: "margin:0", "There is no claim in the records read. Current holder: {w.holder}, epoch {w.epoch}." }
+                            } else {
+                                Scroll { label: "Lease history",
+                                    table { class: "table",
+                                        thead {
+                                            tr {
+                                                th { "Time" }
+                                                th { "Machine" }
+                                                th { "Published by" }
+                                                th { class: "num", "Epoch" }
+                                                th { "Record" }
+                                            }
+                                        }
+                                        tbody {
+                                            for m in h.moves.iter() {
+                                                tr { key: "{m.at}",
+                                                    td { class: "mono", "{m.time}" }
+                                                    td { class: "mono", "{m.node}" }
+                                                    td { class: "mono", "{m.publisher}" }
+                                                    td { class: "num", "{m.epoch}" }
+                                                    td { class: "mono",
+                                                        Link { to: Route::Why { from: m.at.clone() }, "{m.at}" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else if let Some(why) = &hist_err {
+                        p { class: "callout", role: "status", "{why}" }
+                    }
+                },
+                Tab::Effects => rsx! {
+                    if let Some(h) = &hist_opt {
+                        Panel {
+                            title: "Effect calls & responses",
+                            meta: format!("{} calls · {} responses", data::thousands(h.calls_total), data::thousands(h.responses_total)),
+                            if h.effects.is_empty() {
+                                p { style: "margin:0",
+                                    "No effect calls recorded on "
+                                    code { class: "mono", "wl.{w.name}.calls" }
+                                    " or "
+                                    code { class: "mono", "wl.{w.name}.resp" }
+                                    ". Pure deterministic programs produce outputs from input streams without external effect calls."
+                                }
+                            } else {
+                                Scroll { label: "Effect calls and responses",
+                                    table { class: "table",
+                                        thead {
+                                            tr {
+                                                th { "Direction" }
+                                                th { "Time" }
+                                                th { "Record" }
+                                                th { "Kind" }
+                                                th { "Details" }
+                                            }
+                                        }
+                                        tbody {
+                                            for e in h.effects.iter() {
+                                                tr { key: "{e.at}",
+                                                    td {
+                                                        span { class: "chip", "{e.direction}" }
+                                                    }
+                                                    td { class: "mono", "{e.time}" }
+                                                    td { class: "mono",
+                                                        Link { to: Route::Why { from: e.at.clone() }, "{e.at}" }
+                                                    }
+                                                    td { "{e.kind}" }
+                                                    td { class: "mono", "{e.detail}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else if let Some(why) = &hist_err {
+                        p { class: "callout", role: "status", "{why}" }
+                    }
+                },
+                Tab::Spec => rsx! {
+                    if !w.inputs.is_empty() {
+                        for id in [w.name.clone()] {
+                            Inputs {
+                                key: "{id}",
+                                id: id.clone(),
+                                inputs: w.inputs.clone(),
+                                change: !place.sample() && !w.system && w.stand != Stand::Unknown,
+                            }
+                        }
+                    }
+                    Panel { title: "Spec",
+                        if w.spec.is_empty() {
+                            p { style: "margin:0", "No spec metadata loaded for {w.name}." }
+                        } else {
+                            dl { class: "kv",
+                                for (k, v) in w.spec.iter() {
+                                    dt { "{k}" }
+                                    dd { class: "mono",
+                                        if let Some(from) = trail::place(v).filter(|_| *k == "Record") {
+                                            Link { to: Route::Why { from }, "{v}" }
+                                        } else {
+                                            "{v}"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                Tab::State => rsx! {
+                    if let Some(h) = &hist_opt {
+                        Panel {
+                            title: "Latest state snapshot",
+                            meta: format!("{} records on wl.{}.snap", data::thousands(h.snapshots_total), w.name),
+                            if let Some(snap) = &h.snapshot {
+                                dl { class: "kv", style: "margin-bottom:var(--space-3)",
+                                    dt { "Snapshot record" }
+                                    dd { class: "mono", "wl.{w.name}.snap@{snap.offset}" }
+                                    dt { "Captured" }
+                                    dd { class: "mono", "{snap.time}" }
+                                    dt { "Lease epoch" }
+                                    dd { class: "mono", "{snap.epoch}" }
+                                    dt { "Next input step" }
+                                    dd { class: "mono", "@{data::thousands(snap.input_offset)}" }
+                                    dt { "Output tail" }
+                                    dd { class: "mono", "@{data::thousands(snap.output_tail)}" }
+                                    dt { "State size" }
+                                    dd { class: "mono", "{snap.size_label}" }
+                                }
+                                p { class: "note", style: "margin:0 0 var(--space-2) 0",
+                                    if snap.is_rendering {
+                                        "Human-readable state rendering emitted by the workload:"
+                                    } else {
+                                        "Encoded snapshot state preview:"
+                                    }
+                                }
+                                pre {
+                                    class: "code",
+                                    style: "max-height:420px;overflow:auto",
+                                    tabindex: "0",
+                                    role: "region",
+                                    "aria-label": "State snapshot preview for {w.name}",
+                                    "{snap.preview}"
+                                }
+                            } else {
+                                p { style: "margin:0",
+                                    "No state snapshot recorded yet on "
+                                    code { class: "mono", "wl.{w.name}.snap" }
+                                    ". Workloads write snapshots periodically and on clean handoff."
+                                }
+                            }
+                        }
+                    } else if let Some(why) = &hist_err {
+                        p { class: "callout", role: "status", "{why}" }
+                    }
+                },
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -904,5 +1601,17 @@ mod tests {
         assert_eq!(hit("Temp worker-3"), 2);
         assert_eq!(hit("needs operator"), 1);
         assert_eq!(hit("no-such"), 0);
+    }
+
+    #[test]
+    fn activity_bins_buckets_timestamps_and_handles_sparse_inputs() {
+        assert!(activity_bins(&[], 24).is_none());
+        assert!(activity_bins(&[1000], 24).is_none());
+        assert!(activity_bins(&[1000, 1000], 24).is_none());
+        let (counts, peak, span_s) = activity_bins(&[1_000, 2_000, 2_500, 11_000], 10).unwrap();
+        assert_eq!(counts.len(), 10);
+        assert_eq!(counts.iter().sum::<u32>(), 4);
+        assert_eq!(peak, 2);
+        assert_eq!(span_s, 10);
     }
 }

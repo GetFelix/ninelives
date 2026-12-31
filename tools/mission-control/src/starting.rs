@@ -563,8 +563,215 @@ pub(crate) async fn vm_action(
                 }
             }
         }
+        VmAsk::AppStop { app } => {
+            let label = format!("stop app {app}");
+            match ninelives_start::vm::app_stop_request(&app) {
+                Ok(r) => (label, r),
+                Err(why) => {
+                    return VmOutcome::Refused {
+                        title: format!("Cannot {label}."),
+                        detail: sentence(&why),
+                        decision: None,
+                    };
+                }
+            }
+        }
+        VmAsk::VolumeCreate(form) => {
+            let label = format!("create volume {}", form.name.trim());
+            let spec = ninelives_start::vm::CreateVolume {
+                name: form.name,
+                size_gib: form.size_gib,
+                copies: form.copies,
+                image: form.image,
+                from: form.from,
+                machine: form.machine,
+            };
+            match ninelives_start::vm::volume_create_request(&spec) {
+                Ok(r) => (label, r),
+                Err(why) => {
+                    return VmOutcome::Refused {
+                        title: format!("Cannot {label}."),
+                        detail: sentence(&why),
+                        decision: None,
+                    };
+                }
+            }
+        }
+        VmAsk::VolumeGrow { name, size_gib } => {
+            let label = format!("grow volume {name} to {size_gib} GiB");
+            match ninelives_start::vm::volume_grow_request(&name, size_gib) {
+                Ok(r) => (label, r),
+                Err(why) => {
+                    return VmOutcome::Refused {
+                        title: format!("Cannot {label}."),
+                        detail: sentence(&why),
+                        decision: None,
+                    };
+                }
+            }
+        }
+        VmAsk::VolumeDelete { name } => {
+            let label = format!("delete volume {name}");
+            match ninelives_start::vm::volume_delete_request(&name) {
+                Ok(r) => (label, r),
+                Err(why) => {
+                    return VmOutcome::Refused {
+                        title: format!("Cannot {label}."),
+                        detail: sentence(&why),
+                        decision: None,
+                    };
+                }
+            }
+        }
+        VmAsk::NetworkCreate(form) => {
+            let label = format!("create network {}", form.name.trim());
+            let spec = ninelives_start::vm::CreateNetwork {
+                name: form.name,
+                kind: form.kind,
+                subnet: form.subnet,
+                pool_first: form.pool_first,
+                pool_last: form.pool_last,
+                gateway: form.gateway,
+                dns: form.dns,
+                vlan: form.vlan,
+            };
+            match ninelives_start::vm::network_create_request(&spec) {
+                Ok(r) => (label, r),
+                Err(why) => {
+                    return VmOutcome::Refused {
+                        title: format!("Cannot {label}."),
+                        detail: sentence(&why),
+                        decision: None,
+                    };
+                }
+            }
+        }
+        VmAsk::NetworkDelete { name } => {
+            let label = format!("delete network {name}");
+            match ninelives_start::vm::network_delete_request(&name) {
+                Ok(r) => (label, r),
+                Err(why) => {
+                    return VmOutcome::Refused {
+                        title: format!("Cannot {label}."),
+                        detail: sentence(&why),
+                        decision: None,
+                    };
+                }
+            }
+        }
+        VmAsk::VmAttachVolume { vm, volume, serial } => {
+            let label = format!("attach volume {volume} to {vm}");
+            let change = ninelives_start::vm::Change::AttachVolume {
+                volume,
+                serial: serial
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty()),
+            };
+            return vm_reconfigure_action(&conn, &vm, &label, change).await;
+        }
+        VmAsk::VmDetachVolume { vm, volume } => {
+            let label = format!("detach volume {volume} from {vm}");
+            let change = ninelives_start::vm::Change::DetachVolume(volume);
+            return vm_reconfigure_action(&conn, &vm, &label, change).await;
+        }
+        VmAsk::VmAttachNetwork {
+            vm,
+            network,
+            address,
+        } => {
+            let label = format!("attach network {network} to {vm}");
+            let parsed_addr = match address
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                None => None,
+                Some(raw) => match raw.parse::<std::net::Ipv4Addr>() {
+                    Ok(ip) => Some(ip),
+                    Err(_) => {
+                        return VmOutcome::Refused {
+                            title: format!("Cannot {label}."),
+                            detail: format!("“{raw}” is not a valid IPv4 address."),
+                            decision: None,
+                        };
+                    }
+                },
+            };
+            let change = ninelives_start::vm::Change::AttachNetwork {
+                network,
+                address: parsed_addr,
+            };
+            return vm_reconfigure_action(&conn, &vm, &label, change).await;
+        }
+        VmAsk::VmDetachNetwork { vm, network } => {
+            let label = format!("detach network {network} from {vm}");
+            let change = ninelives_start::vm::Change::DetachNetwork(network);
+            return vm_reconfigure_action(&conn, &vm, &label, change).await;
+        }
+        VmAsk::NodeReboot { id, boot } => {
+            let label = format!("reboot machine {id}");
+            let now_s = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let deadline = now_s.saturating_add(120);
+            match ninelives_start::vm::node_reboot_request(&id, &boot, deadline) {
+                Ok(r) => (label, r),
+                Err(why) => {
+                    return VmOutcome::Refused {
+                        title: format!("Cannot {label}."),
+                        detail: sentence(&why),
+                        decision: None,
+                    };
+                }
+            }
+        }
+        VmAsk::NodePoweroff { id, boot } => {
+            let label = format!("power off machine {id}");
+            let now_s = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let deadline = now_s.saturating_add(120);
+            match ninelives_start::vm::node_poweroff_request(&id, &boot, deadline) {
+                Ok(r) => (label, r),
+                Err(why) => {
+                    return VmOutcome::Refused {
+                        title: format!("Cannot {label}."),
+                        detail: sentence(&why),
+                        decision: None,
+                    };
+                }
+            }
+        }
+        VmAsk::NodeForget { id } => {
+            let label = format!("forget machine {id}");
+            match ninelives_start::vm::node_forget_request(&id) {
+                Ok(r) => (label, r),
+                Err(why) => {
+                    return VmOutcome::Refused {
+                        title: format!("Cannot {label}."),
+                        detail: sentence(&why),
+                        decision: None,
+                    };
+                }
+            }
+        }
     };
-    let (reader, intake) = match ninelives_start::connect(&conn).await {
+    send_typed_request(&conn, &label, &req).await
+}
+
+/// Reads the VM's latest accepted description and volume mapping, builds a
+/// `ninelives:vm/reconfigure@1` request with optimistic `if` concurrency, and
+/// submits it through admission and `vm-placement`.
+async fn vm_reconfigure_action(
+    conn: &ninelives_reader::conn::Conn,
+    vm: &str,
+    label: &str,
+    change: ninelives_start::vm::Change,
+) -> crate::vm_ops::VmOutcome {
+    use crate::vm_ops::VmOutcome;
+    let (reader, intake) = match ninelives_start::connect(conn).await {
         Ok(both) => both,
         Err(why) => {
             return VmOutcome::Error {
@@ -574,7 +781,98 @@ pub(crate) async fn vm_action(
         }
     };
     let control = reader.beside(ninelives_start::typed::CONTROL);
-    match ninelives_start::typed::send(&control, &intake, &req, WAIT).await {
+    let described = match ninelives_reader::vms::described(&control, vm).await {
+        Ok(ninelives_reader::vms::Found::There(d)) => d,
+        Ok(ninelives_reader::vms::Found::Deleted { .. }) => {
+            return VmOutcome::Refused {
+                title: format!("Cannot {label}."),
+                detail: format!("VM “{vm}” has been deleted."),
+                decision: None,
+            };
+        }
+        Ok(ninelives_reader::vms::Found::Never) => {
+            return VmOutcome::Refused {
+                title: format!("Cannot {label}."),
+                detail: format!("VM “{vm}” has no accepted description in admission yet."),
+                decision: None,
+            };
+        }
+        Ok(ninelives_reader::vms::Found::Unread { from }) => {
+            return VmOutcome::Refused {
+                title: format!("Cannot {label}."),
+                detail: format!(
+                    "The description of VM “{vm}” is older than offset {from} and was not read."
+                ),
+                decision: None,
+            };
+        }
+        Err(why) => {
+            return VmOutcome::Error {
+                title: format!("Could not read description of {vm}."),
+                detail: sentence(&format!("{:#}", ninelives_reader::error::said(why))),
+            };
+        }
+    };
+    let volumes = match ninelives_reader::volumes::Volumes::read(&control).await {
+        Ok(v) => v,
+        Err(why) => {
+            return VmOutcome::Error {
+                title: format!("Could not read volumes for {vm}."),
+                detail: sentence(&format!("{:#}", ninelives_reader::error::said(why))),
+            };
+        }
+    };
+    let disks = match ninelives_reader::vms::disks(&described, &volumes) {
+        Ok(d) => d,
+        Err(why) => {
+            return VmOutcome::Refused {
+                title: format!("Cannot {label}."),
+                detail: sentence(&why),
+                decision: None,
+            };
+        }
+    };
+    let req = match ninelives_start::vm::reconfigure(vm, &described, &disks, &change) {
+        Ok(r) => r,
+        Err(why) => {
+            return VmOutcome::Refused {
+                title: format!("Cannot {label}."),
+                detail: sentence(&why),
+                decision: None,
+            };
+        }
+    };
+    settle_typed_request(&control, &intake, label, &req).await
+}
+
+async fn send_typed_request(
+    conn: &ninelives_reader::conn::Conn,
+    label: &str,
+    req: &ninelives_start::typed::Request,
+) -> crate::vm_ops::VmOutcome {
+    use crate::vm_ops::VmOutcome;
+    let (reader, intake) = match ninelives_start::connect(conn).await {
+        Ok(both) => both,
+        Err(why) => {
+            return VmOutcome::Error {
+                title: format!("Could not {label}."),
+                detail: sentence(&format!("{why:#}")),
+            };
+        }
+    };
+    let control = reader.beside(ninelives_start::typed::CONTROL);
+    settle_typed_request(&control, &intake, label, req).await
+}
+
+async fn settle_typed_request(
+    control: &ninelives_reader::felix::Felix,
+    intake: &impl ninelives_start::writes::Requests,
+    label: &str,
+    req: &ninelives_start::typed::Request,
+) -> crate::vm_ops::VmOutcome {
+    use crate::vm_ops::VmOutcome;
+    let controller = ninelives_start::typed::controller(&req.kind).unwrap_or("admission");
+    match ninelives_start::typed::send(control, intake, req, WAIT).await {
         Ok(sent) => match sent.settled {
             ninelives_start::typed::Settled::Granted { decision, answer } => {
                 let dec = Some(format!("/proc/admission@{decision}"));
@@ -586,19 +884,19 @@ pub(crate) async fn vm_action(
                             .or(ans.word.as_deref())
                             .unwrap_or("controller refused the request");
                         VmOutcome::Refused {
-                            title: format!("vm-placement refused to {label}."),
+                            title: format!("{controller} refused to {label}."),
                             detail: sentence(why),
                             decision: dec,
                         }
                     }
                     Some(ans) => VmOutcome::Done {
-                        title: format!("VM request accepted ({}).", ans.outcome),
-                        detail: format!("vm-placement settled {label} at offset {}.", ans.at),
+                        title: format!("Request accepted ({}).", ans.outcome),
+                        detail: format!("{controller} settled {label} at offset {}.", ans.at),
                         decision: dec,
                     },
                     None => VmOutcome::Done {
                         title: format!("Admission granted {label}."),
-                        detail: "The placement controller will apply it shortly.".to_string(),
+                        detail: "The cluster will apply the decision shortly.".to_string(),
                         decision: dec,
                     },
                 }

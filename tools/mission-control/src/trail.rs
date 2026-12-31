@@ -57,7 +57,8 @@ pub(crate) async fn follow(on: Option<Form>, start: String) -> Result<Trail, Str
     }
 }
 
-/// What a workload wrote last.
+/// What a workload wrote last, plus its recent effect calls/responses and
+/// latest state snapshot.
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) struct History {
     /// Newest first.
@@ -66,6 +67,40 @@ pub(crate) struct History {
     pub(crate) moves: Vec<Move>,
     /// What was read of the stream, in a sentence or two.
     pub(crate) read: String,
+    /// Timestamps (ms since Unix epoch) of all records read on the output stream,
+    /// oldest first, for throughput/activity charting.
+    pub(crate) timestamps_ms: Vec<u64>,
+    /// Total records ever appended on the output stream (next offset).
+    pub(crate) tail: u64,
+    /// Recent effect calls (`wl.<id>.calls`) and responses (`wl.<id>.resp`),
+    /// newest first.
+    pub(crate) effects: Vec<EffectRow>,
+    pub(crate) calls_total: u64,
+    pub(crate) responses_total: u64,
+    /// Latest decoded snapshot from `wl.<id>.snap`, if any.
+    pub(crate) snapshot: Option<SnapshotSummary>,
+    pub(crate) snapshots_total: u64,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct EffectRow {
+    pub(crate) direction: &'static str,
+    pub(crate) at: String,
+    pub(crate) time: String,
+    pub(crate) kind: String,
+    pub(crate) detail: String,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct SnapshotSummary {
+    pub(crate) offset: u64,
+    pub(crate) time: String,
+    pub(crate) epoch: u64,
+    pub(crate) input_offset: u64,
+    pub(crate) output_tail: u64,
+    pub(crate) size_label: String,
+    pub(crate) is_rendering: bool,
+    pub(crate) preview: String,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -111,6 +146,11 @@ fn sample_history(workload: &str) -> Result<History, String> {
         return Err(format!("The sample has no records of {workload}."));
     }
     hops.sort_by_key(|h| std::cmp::Reverse(offset(&h.at)));
+    let tail = hops
+        .first()
+        .and_then(|h| offset(&h.at))
+        .map(|o| o.saturating_add(1))
+        .unwrap_or(0);
     Ok(History {
         moves: hops
             .iter()
@@ -124,6 +164,13 @@ fn sample_history(workload: &str) -> Result<History, String> {
             })
             .collect(),
         read: "These are the ones the sample has.".to_string(),
+        timestamps_ms: Vec::new(),
+        tail,
+        effects: Vec::new(),
+        calls_total: 0,
+        responses_total: 0,
+        snapshot: None,
+        snapshots_total: 0,
         rows: hops.into_iter().map(row).collect(),
     })
 }

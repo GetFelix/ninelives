@@ -10,10 +10,6 @@ use crate::rows::{self, ShowMore};
 use crate::ui::{ReadNotice, Scroll};
 use crate::view::View;
 
-/// Said once on each machine page.
-pub(crate) const MISSING: &str = "A cluster keeps no CPU, memory or disk use, image version, \
-    lease history or report time. Drain, reboot, power off and revoke come later.";
-
 /// How a machine stands: its rank, the lowest needing a person most, its
 /// dot and its word.
 pub(crate) fn state(m: &Host) -> (u8, &'static str, &'static str) {
@@ -182,7 +178,6 @@ pub(crate) fn Machines(view: View) -> Element {
                 }
             }
         }
-        p { class: "note", {MISSING} }
     }
 }
 

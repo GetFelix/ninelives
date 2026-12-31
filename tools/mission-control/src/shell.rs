@@ -393,8 +393,8 @@ pub(crate) fn Shell() -> Element {
         if let Some(found) = nav::search(&q, &ids, &kinds) {
             let page = match found {
                 Found::Program(id) => {
-                    moment.workload.set(Some(id));
-                    Route::Programs {}
+                    moment.workload.set(Some(id.clone()));
+                    Route::Program { name: id }
                 }
                 Found::Page(page) => page,
             };
@@ -1311,7 +1311,7 @@ fn NameRow(row: Row, whole: bool, turned: Signal<BTreeMap<String, bool>>) -> Ele
     let under = |dir: &str| row.path.strip_prefix(dir).filter(|id| !id.contains('/'));
     let workload = under("/proc/").map(str::to_string);
     let to = match (&workload, under("/node/"), under("/vm/")) {
-        (Some(_), ..) => Route::Programs {},
+        (Some(name), ..) => Route::Program { name: name.clone() },
         (_, Some(id), _) if whole => machine_link(id),
         (.., Some(name)) if whole => Route::Resource {
             noun: "vm".to_string(),
@@ -1344,7 +1344,7 @@ fn NameRow(row: Row, whole: bool, turned: Signal<BTreeMap<String, bool>>) -> Ele
             }
             Link {
                 class: "t-row",
-                active_class: if workload.is_none() { "active" },
+                active_class: "active",
                 to,
                 onclick: move |_| {
                     if let Some(id) = &workload {
@@ -1389,7 +1389,8 @@ fn WorkloadRow(name: String, state: (&'static str, &'static str), depth: u8) -> 
         li { class: "t{depth}",
             Link {
                 class: "t-row",
-                to: Route::Programs {},
+                active_class: "active",
+                to: Route::Program { name: name.clone() },
                 onclick: move |_| {
                     moment.workload.set(Some(pick.clone()));
                     tree_open.set(false);

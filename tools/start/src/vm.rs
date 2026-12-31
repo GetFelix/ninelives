@@ -613,5 +613,346 @@ pub fn backup_disable_request(vm: &str) -> Result<Request, String> {
     })
 }
 
+/// Typed request kinds for apps, volumes, and networks.
+pub const APP_STOP: &str = "ninelives:app/stop@1";
+pub const VOLUME_CREATE: &str = "ninelives:volume/create@1";
+pub const VOLUME_GROW: &str = "ninelives:volume/grow@1";
+pub const VOLUME_DELETE: &str = "ninelives:volume/delete@1";
+pub const NETWORK_CREATE: &str = "ninelives:network/create@1";
+pub const NETWORK_DELETE: &str = "ninelives:network/delete@1";
+
+/// Builds `ninelives:app/stop@1` for one deployed app.
+pub fn app_stop_request(app: &str) -> Result<Request, String> {
+    let app = app.trim();
+    if !ninelives_reader::path::valid_id(app) {
+        return Err(format!(
+            "App name “{app}” must be 1..=64 characters of a-z, 0-9, and -"
+        ));
+    }
+    Ok(Request {
+        kind: APP_STOP.to_owned(),
+        key: app.to_owned(),
+        seen: None,
+        body: serde_json::json!({}),
+    })
+}
+
+/// Parameters for `ninelives:volume/create@1`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreateVolume {
+    pub name: String,
+    pub size_gib: u32,
+    pub copies: u8,
+    pub image: Option<String>,
+    pub from: Option<String>,
+    pub machine: Option<String>,
+}
+
+/// Builds `ninelives:volume/create@1` with client-side validation matching
+/// admission's `nl_vm_placement::body::VolumeAsk` rules.
+pub fn volume_create_request(spec: &CreateVolume) -> Result<Request, String> {
+    let name = spec.name.trim();
+    if !ninelives_reader::path::valid_id(name) {
+        return Err(
+            "Volume name must be 1..=64 characters of a-z, 0-9, and -".to_owned(),
+        );
+    }
+    if spec.size_gib == 0 || spec.size_gib > 65_536 {
+        return Err("Size must be between 1 and 65536 GiB".to_owned());
+    }
+    if !matches!(spec.copies, 1 | 2) {
+        return Err("Copies must be 1 (local) or 2 (replicated)".to_owned());
+    }
+    let image = spec
+        .image
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let from = spec
+        .from
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if image.is_some() && from.is_some() {
+        return Err("Choose either an image or a source snapshot, not both".to_owned());
+    }
+    if let Some(img) = image {
+        let valid_img = img
+            .split_once('/')
+            .is_some_and(|(ns, item)| !ns.is_empty() && !item.is_empty() && !item.contains('/'));
+        if !valid_img {
+            return Err("Image must be formatted as namespace/name (e.g. system/ubuntu)".to_owned());
+        }
+    }
+    if let Some(snap) = from {
+        let valid_snap = snap
+            .split_once('/')
+            .is_some_and(|(v, s)| {
+                ninelives_reader::path::valid_id(v) && ninelives_reader::path::valid_id(s)
+            });
+        if !valid_snap {
+            return Err("Source snapshot must be formatted as volume/snapshot".to_owned());
+        }
+    }
+    let mut body = serde_json::Map::new();
+    body.insert("size_gib".to_owned(), spec.size_gib.into());
+    if spec.copies != 1 {
+        body.insert("copies".to_owned(), spec.copies.into());
+    }
+    if let Some(img) = image {
+        body.insert("image".to_owned(), img.into());
+    }
+    if let Some(snap) = from {
+        body.insert("from".to_owned(), snap.into());
+    }
+    if let Some(machine) = spec
+        .machine
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if !ninelives_reader::path::valid_id(machine) {
+            return Err(format!("Machine name “{machine}” is not valid"));
+        }
+        body.insert("on".to_owned(), serde_json::json!({ "machine": machine }));
+    }
+    Ok(Request {
+        kind: VOLUME_CREATE.to_owned(),
+        key: name.to_owned(),
+        seen: None,
+        body: Value::Object(body),
+    })
+}
+
+/// Builds `ninelives:volume/grow@1` to expand a volume to `size_gib`.
+pub fn volume_grow_request(name: &str, size_gib: u32) -> Result<Request, String> {
+    let name = name.trim();
+    if !ninelives_reader::path::valid_id(name) {
+        return Err(format!("Volume name “{name}” is not valid"));
+    }
+    if size_gib == 0 || size_gib > 65_536 {
+        return Err("New size must be between 1 and 65536 GiB".to_owned());
+    }
+    Ok(Request {
+        kind: VOLUME_GROW.to_owned(),
+        key: name.to_owned(),
+        seen: None,
+        body: serde_json::json!({ "size_gib": size_gib }),
+    })
+}
+
+/// Builds `ninelives:volume/delete@1` for one volume.
+pub fn volume_delete_request(name: &str) -> Result<Request, String> {
+    let name = name.trim();
+    if !ninelives_reader::path::valid_id(name) {
+        return Err(format!("Volume name “{name}” is not valid"));
+    }
+    Ok(Request {
+        kind: VOLUME_DELETE.to_owned(),
+        key: name.to_owned(),
+        seen: None,
+        body: serde_json::json!({}),
+    })
+}
+
+/// Parameters for `ninelives:network/create@1`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreateNetwork {
+    pub name: String,
+    pub kind: String,
+    pub subnet: String,
+    pub pool_first: String,
+    pub pool_last: String,
+    pub gateway: Option<String>,
+    pub dns: Vec<String>,
+    pub vlan: Option<u16>,
+}
+
+fn valid_network_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 32
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Builds `ninelives:network/create@1` with client-side validation matching
+/// admission's `nl_ipam::body::create` rules.
+pub fn network_create_request(spec: &CreateNetwork) -> Result<Request, String> {
+    let name = spec.name.trim();
+    if !valid_network_name(name) {
+        return Err(
+            "Network name must be 1..=32 characters of a-z, 0-9, and -, with no - at either end"
+                .to_owned(),
+        );
+    }
+    let kind = spec.kind.trim();
+    if !matches!(kind, "private" | "lan") {
+        return Err("Network kind must be private or lan".to_owned());
+    }
+    let subnet = spec.subnet.trim();
+    let Some((net_ip, prefix_str)) = subnet.split_once('/') else {
+        return Err("Subnet must be an IPv4 CIDR like 10.20.0.0/24".to_owned());
+    };
+    let net_addr: Ipv4Addr = net_ip
+        .parse()
+        .map_err(|_| "Subnet must be an IPv4 CIDR like 10.20.0.0/24".to_owned())?;
+    let prefix: u8 = prefix_str
+        .parse()
+        .ok()
+        .filter(|p: &u8| p.to_string() == prefix_str && (8..=30).contains(p))
+        .ok_or_else(|| "Subnet prefix must be between /8 and /30".to_owned())?;
+    let host_bits = 32u32.saturating_sub(u32::from(prefix));
+    let host_mask = if host_bits == 32 {
+        u32::MAX
+    } else {
+        (1u32 << host_bits).saturating_sub(1)
+    };
+    if u32::from(net_addr) & host_mask != 0 {
+        return Err("Subnet address must have no host bits set (e.g. 10.20.0.0/24)".to_owned());
+    }
+    let first: Ipv4Addr = spec
+        .pool_first
+        .trim()
+        .parse()
+        .map_err(|_| "Pool first address must be a valid IPv4 address".to_owned())?;
+    let last: Ipv4Addr = spec
+        .pool_last
+        .trim()
+        .parse()
+        .map_err(|_| "Pool last address must be a valid IPv4 address".to_owned())?;
+    if u32::from(first) > u32::from(last) {
+        return Err("Pool first address must be less than or equal to the last address".to_owned());
+    }
+    let in_subnet = |ip: Ipv4Addr| (u32::from(ip) & !host_mask) == u32::from(net_addr);
+    if !in_subnet(first) || !in_subnet(last) {
+        return Err("Pool addresses must be inside the subnet".to_owned());
+    }
+    let mut body = serde_json::Map::new();
+    body.insert("kind".to_owned(), kind.into());
+    body.insert("subnet".to_owned(), subnet.into());
+    body.insert(
+        "pool".to_owned(),
+        serde_json::json!([first.to_string(), last.to_string()]),
+    );
+    if let Some(gw_str) = spec
+        .gateway
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let gw: Ipv4Addr = gw_str
+            .parse()
+            .map_err(|_| "Gateway must be a valid IPv4 address".to_owned())?;
+        if !in_subnet(gw) {
+            return Err("Gateway must be inside the subnet".to_owned());
+        }
+        if u32::from(gw) >= u32::from(first) && u32::from(gw) <= u32::from(last) {
+            return Err("Gateway must not fall inside the DHCP pool range".to_owned());
+        }
+        body.insert("gateway".to_owned(), gw.to_string().into());
+    }
+    let mut dns_ips = Vec::new();
+    for raw in &spec.dns {
+        let s = raw.trim();
+        if s.is_empty() {
+            continue;
+        }
+        let ip: Ipv4Addr = s
+            .parse()
+            .map_err(|_| format!("DNS server “{s}” is not a valid IPv4 address"))?;
+        dns_ips.push(ip.to_string());
+    }
+    if dns_ips.len() > 3 {
+        return Err("At most 3 DNS server addresses are allowed".to_owned());
+    }
+    if !dns_ips.is_empty() {
+        body.insert("dns".to_owned(), serde_json::json!(dns_ips));
+    }
+    if let Some(vlan) = spec.vlan {
+        if kind == "lan" {
+            return Err("A LAN network cannot specify a VLAN ID".to_owned());
+        }
+        if !(1..=4094).contains(&vlan) {
+            return Err("VLAN ID must be between 1 and 4094".to_owned());
+        }
+        body.insert("vlan".to_owned(), vlan.into());
+    }
+    Ok(Request {
+        kind: NETWORK_CREATE.to_owned(),
+        key: name.to_owned(),
+        seen: None,
+        body: Value::Object(body),
+    })
+}
+
+/// Builds `ninelives:network/delete@1` for one network.
+pub fn network_delete_request(name: &str) -> Result<Request, String> {
+    let name = name.trim();
+    if !valid_network_name(name) {
+        return Err(format!("Network name “{name}” is not valid"));
+    }
+    Ok(Request {
+        kind: NETWORK_DELETE.to_owned(),
+        key: name.to_owned(),
+        seen: None,
+        body: serde_json::json!({}),
+    })
+}
+
+/// Typed request kinds for machine lifecycle operations.
+pub const NODE_REBOOT: &str = "ninelives:node/reboot@1";
+pub const NODE_POWEROFF: &str = "ninelives:node/poweroff@1";
+pub const NODE_FORGET: &str = "ninelives:node/forget@1";
+
+fn node_stop_request(kind: &str, id: &str, boot: &str, deadline_unix_s: u64) -> Result<Request, String> {
+    let id = id.trim();
+    let boot = boot.trim();
+    if !ninelives_reader::path::valid_id(id) {
+        return Err(format!("Machine id “{id}” is not valid"));
+    }
+    if boot.is_empty() {
+        return Err("This machine has not reported a boot id yet".to_owned());
+    }
+    if deadline_unix_s == 0 {
+        return Err("Deadline must be a future Unix timestamp".to_owned());
+    }
+    Ok(Request {
+        kind: kind.to_owned(),
+        key: id.to_owned(),
+        seen: None,
+        body: serde_json::json!({
+            "boot": boot,
+            "deadline": deadline_unix_s,
+        }),
+    })
+}
+
+/// Builds `ninelives:node/reboot@1` for one machine.
+pub fn node_reboot_request(id: &str, boot: &str, deadline_unix_s: u64) -> Result<Request, String> {
+    node_stop_request(NODE_REBOOT, id, boot, deadline_unix_s)
+}
+
+/// Builds `ninelives:node/poweroff@1` for one machine.
+pub fn node_poweroff_request(id: &str, boot: &str, deadline_unix_s: u64) -> Result<Request, String> {
+    node_stop_request(NODE_POWEROFF, id, boot, deadline_unix_s)
+}
+
+/// Builds `ninelives:node/forget@1` to forget a machine that is permanently gone.
+pub fn node_forget_request(id: &str) -> Result<Request, String> {
+    let id = id.trim();
+    if !ninelives_reader::path::valid_id(id) {
+        return Err(format!("Machine id “{id}” is not valid"));
+    }
+    Ok(Request {
+        kind: NODE_FORGET.to_owned(),
+        key: id.to_owned(),
+        seen: None,
+        body: serde_json::json!({}),
+    })
+}
+
 #[cfg(test)]
 mod tests;

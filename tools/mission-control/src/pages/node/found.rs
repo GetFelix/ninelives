@@ -3,14 +3,16 @@
 
 use dioxus::prelude::*;
 
+use crate::connect;
 use crate::data::Workload;
-use crate::feed::{Feed, Report, Says};
+use crate::feed::{Feed, Place, Report, Says};
 use crate::names::Thing;
 use crate::pages::PageHead;
-use crate::pages::machines::found::{MISSING, last_seen, state};
+use crate::pages::machines::found::{last_seen, state};
 use crate::rows::{self, ShowMore};
-use crate::ui::{Panel, ReadNotice, Scroll};
+use crate::ui::{Kpi, Panel, ReadNotice, Scroll};
 use crate::view::View;
+use crate::vm_ops::{VmActor, VmAsk, VmOutcome};
 use crate::{Moment, Route};
 
 /// `values` in a line, or that there are none.
@@ -57,10 +59,25 @@ fn vms_on(id: &str, vms: &[Thing]) -> Vec<Thing> {
         .collect()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NodeAction {
+    Reboot,
+    Poweroff,
+    Forget,
+}
+
 #[component]
 pub(crate) fn Node(id: String) -> Element {
     let feed = use_context::<Feed>();
+    let place = use_context::<Place>();
+    let actor = use_context::<VmActor>();
+    let first = use_context::<connect::First>();
     let mut moment = use_context::<Moment>();
+    let can_send = !place.sample() && first.cluster.read().is_some();
+    let asking = actor.asking();
+    let last = actor.last.read().clone();
+    let mut confirm = use_signal(|| None::<NodeAction>);
+
     // The rows asked for, and for which machine: the page is reused for the next.
     let mut more = use_signal(|| (String::new(), rows::PAGE));
     let read = feed.machines.read();
@@ -91,7 +108,6 @@ pub(crate) fn Node(id: String) -> Element {
                     }
                 }
             }
-            p { class: "note", {MISSING} }
         };
     };
 
@@ -118,10 +134,174 @@ pub(crate) fn Node(id: String) -> Element {
     let (all_held, drawn) = (held.len(), rows::drawn(held.len(), asked));
     let (_, dot, word) = state(&m);
     let acked = matches!(&m.report, Report::Read(says) if says.acked_drain);
+    let boot_id = match &m.report {
+        Report::Read(says) => says.boot.clone(),
+        _ => None,
+    };
+    let (cores_label, mem_label, slots_label) = match &m.report {
+        Report::Read(says) => (
+            says.cores
+                .map(|c| format!("{c} cores"))
+                .unwrap_or_else(|| "—".to_string()),
+            says.memory_bytes
+                .map(|b| format!("{:.1} GiB", b as f64 / 1_073_741_824.0))
+                .unwrap_or_else(|| "—".to_string()),
+            format!("{} / {}", m.holds, says.max),
+        ),
+        _ => ("—".to_string(), "—".to_string(), format!("{}", m.holds)),
+    };
+    let vm_count = vms.as_ref().map_or(0, Vec::len);
+
+    let header_actions = rsx! {
+        if can_send && boot_id.is_some() && !m.lost {
+            button {
+                class: if asking { "btn off" } else { "btn" },
+                disabled: asking,
+                onclick: move |_| confirm.set(Some(NodeAction::Reboot)),
+                "Reboot"
+            }
+            button {
+                class: if asking { "btn off" } else { "btn" },
+                disabled: asking,
+                onclick: move |_| confirm.set(Some(NodeAction::Poweroff)),
+                "Power off"
+            }
+        }
+        if can_send && m.lost {
+            button {
+                class: if asking { "btn off" } else { "btn" },
+                disabled: asking,
+                onclick: move |_| confirm.set(Some(NodeAction::Forget)),
+                "Forget"
+            }
+        }
+        Link { class: "btn", to: Route::Machines { view: View::default() }, "All machines" }
+    };
 
     rsx! {
-        PageHead { title: m.id.clone(), lede: "One machine.".to_string(), actions: back }
+        PageHead { title: m.id.clone(), lede: "One machine.".to_string(), actions: header_actions }
+        if let Some(last) = &last {
+            if last.is_of(&place, &m.id) {
+                match &last.outcome {
+                    VmOutcome::Asking => rsx! {
+                        div { class: "callout calm", role: "status", style: "margin-bottom:var(--space-3)",
+                            span { class: "strong", "Submitting machine request for {m.id}…" }
+                            " Waiting for admission's decision."
+                        }
+                    },
+                    VmOutcome::Done { title, detail, decision } => rsx! {
+                        div { class: "callout calm", role: "status", style: "margin-bottom:var(--space-3)",
+                            span { class: "strong", "{title} " }
+                            "{detail}"
+                            if let Some(from) = decision {
+                                " "
+                                Link { class: "mono", to: Route::Why { from: from.clone() }, "{from}" }
+                            }
+                        }
+                    },
+                    VmOutcome::Refused { title, detail, decision } => rsx! {
+                        div { class: "callout", role: "alert", style: "margin-bottom:var(--space-3)",
+                            span { class: "strong", "{title} " }
+                            "{detail}"
+                            if let Some(from) = decision {
+                                " "
+                                Link { class: "mono", to: Route::Why { from: from.clone() }, "{from}" }
+                            }
+                        }
+                    },
+                    VmOutcome::Error { title, detail } => rsx! {
+                        div { class: "callout", role: "alert", style: "margin-bottom:var(--space-3)",
+                            span { class: "strong", "{title} " }
+                            "{detail}"
+                        }
+                    },
+                }
+            }
+        }
+        if let Some(act) = confirm() {
+            div {
+                class: "callout",
+                role: "group",
+                "aria-label": match act {
+                    NodeAction::Reboot => format!("Reboot {}", m.id),
+                    NodeAction::Poweroff => format!("Power off {}", m.id),
+                    NodeAction::Forget => format!("Forget {}", m.id),
+                },
+                style: "margin-bottom:var(--space-3)",
+                p { style: "margin:0 0 var(--space-2) 0",
+                    match act {
+                        NodeAction::Reboot => format!(
+                            "Reboot {}? Admission allows one machine away at a time so the cluster keeps quorum.",
+                            m.id
+                        ),
+                        NodeAction::Poweroff => format!(
+                            "Power off {}? Workloads and VMs held by this machine will move to healthy peers.",
+                            m.id
+                        ),
+                        NodeAction::Forget => format!(
+                            "Forget {}? Removes this gone machine from vm-placement so its resources can be reclaimed.",
+                            m.id
+                        ),
+                    }
+                }
+                div { class: "actions",
+                    button {
+                        class: if asking { "btn off" } else { "btn primary" },
+                        disabled: asking,
+                        onclick: {
+                            let node_id = m.id.clone();
+                            let boot = boot_id.clone().unwrap_or_default();
+                            move |_| {
+                                match act {
+                                    NodeAction::Reboot => actor.send.call(VmAsk::NodeReboot {
+                                        id: node_id.clone(),
+                                        boot: boot.clone(),
+                                    }),
+                                    NodeAction::Poweroff => actor.send.call(VmAsk::NodePoweroff {
+                                        id: node_id.clone(),
+                                        boot: boot.clone(),
+                                    }),
+                                    NodeAction::Forget => actor.send.call(VmAsk::NodeForget {
+                                        id: node_id.clone(),
+                                    }),
+                                }
+                                confirm.set(None);
+                            }
+                        },
+                        match act {
+                            NodeAction::Reboot => "Confirm reboot",
+                            NodeAction::Poweroff => "Confirm power off",
+                            NodeAction::Forget => "Confirm forget",
+                        }
+                    }
+                    button { class: "btn", onclick: move |_| confirm.set(None), "Cancel" }
+                }
+            }
+        }
         ReadNotice { notice }
+        div { class: "kpis",
+            Kpi {
+                label: "State",
+                value: word.to_string(),
+                hero: "primary",
+                "{last_seen(&m, stale)}"
+            }
+            Kpi {
+                label: "Hardware",
+                value: cores_label,
+                "{mem_label}"
+            }
+            Kpi {
+                label: "Lease slots",
+                value: slots_label,
+                "{all_held} programs hosted"
+            }
+            Kpi {
+                label: "Virtual machines",
+                value: format!("{vm_count}"),
+                "seen on this machine"
+            }
+        }
         Panel { title: "Summary".to_string(),
             dl { class: "kv",
                 dt { "State" }
@@ -192,7 +372,7 @@ pub(crate) fn Node(id: String) -> Element {
                                     td {
                                         Link {
                                             class: "mono strong",
-                                            to: Route::Programs {},
+                                            to: Route::Program { name: w.name.clone() },
                                             onclick: {
                                                 let name = w.name.clone();
                                                 move |_| moment.workload.set(Some(name.clone()))
@@ -235,7 +415,6 @@ pub(crate) fn Node(id: String) -> Element {
                 }
             }
         }
-        p { class: "note", {MISSING} }
     }
 }
 

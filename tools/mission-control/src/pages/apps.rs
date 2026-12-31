@@ -7,11 +7,13 @@ use std::collections::HashMap;
 use dioxus::prelude::*;
 
 use super::PageHead;
+use crate::connect;
 use crate::data::Workload;
-use crate::feed::{DeployedApp, DeployedTarget, Feed};
+use crate::feed::{DeployedApp, DeployedTarget, Feed, Place};
 use crate::library::find::Find;
 use crate::shell::lost_machines;
 use crate::ui::{Kpi, Panel, ReadNotice, Scroll};
+use crate::vm_ops::{VmActor, VmAsk, VmOutcome};
 use crate::vms;
 use crate::{Moment, Route};
 
@@ -79,7 +81,15 @@ fn app_stand(
 #[component]
 pub(crate) fn Apps() -> Element {
     let feed = use_context::<Feed>();
+    let place = use_context::<Place>();
+    let actor = use_context::<VmActor>();
+    let first = use_context::<connect::First>();
     let mut moment = use_context::<Moment>();
+    let mut confirm_stop = use_signal(|| None::<String>);
+
+    let can_send = !place.sample() && first.cluster.read().is_some();
+    let asking = actor.asking();
+    let last = actor.last.read().clone();
 
     let apps_read = feed.apps.read();
     let notice = apps_read.notice("apps");
@@ -119,6 +129,7 @@ pub(crate) fn Apps() -> Element {
             .cmp(&b.stopped_at.is_some())
             .then_with(|| a.name.cmp(&b.name))
     });
+    let app_names: Vec<String> = sorted.iter().map(|a| a.name.clone()).collect();
 
     rsx! {
         PageHead {
@@ -133,6 +144,76 @@ pub(crate) fn Apps() -> Element {
             },
         }
         ReadNotice { notice }
+        if let Some(last) = &last {
+            if last.place == place && app_names.iter().any(|n| n == &last.vm) {
+                match &last.outcome {
+                    VmOutcome::Asking => rsx! {
+                        div { class: "callout calm", role: "status", style: "margin-bottom:var(--space-3)",
+                            span { class: "strong", "Submitting request for {last.vm}…" }
+                            " Waiting for admission's decision."
+                        }
+                    },
+                    VmOutcome::Done { title, detail, decision } => rsx! {
+                        div { class: "callout calm", role: "status", style: "margin-bottom:var(--space-3)",
+                            span { class: "strong", "{title} " }
+                            "{detail}"
+                            if let Some(from) = decision {
+                                " "
+                                Link { class: "mono", to: Route::Why { from: from.clone() }, "{from}" }
+                            }
+                        }
+                    },
+                    VmOutcome::Refused { title, detail, decision } => rsx! {
+                        div { class: "callout", role: "alert", style: "margin-bottom:var(--space-3)",
+                            span { class: "strong", "{title} " }
+                            "{detail}"
+                            if let Some(from) = decision {
+                                " "
+                                Link { class: "mono", to: Route::Why { from: from.clone() }, "{from}" }
+                            }
+                        }
+                    },
+                    VmOutcome::Error { title, detail } => rsx! {
+                        div { class: "callout", role: "alert", style: "margin-bottom:var(--space-3)",
+                            span { class: "strong", "{title} " }
+                            "{detail}"
+                        }
+                    },
+                }
+            }
+        }
+        if let Some(target_app) = confirm_stop() {
+            div {
+                class: "callout",
+                role: "group",
+                "aria-label": "Stop app {target_app}",
+                style: "margin-bottom:var(--space-3)",
+                p { style: "margin:0 0 var(--space-2) 0",
+                    span { class: "strong", "Stop app {target_app}? " }
+                    "All backing VMs and programs of {target_app} will stop. Volumes and streams stay intact, and you can start {target_app} again from the Library."
+                }
+                pre { class: "code", style: "margin:0 0 var(--space-2) 0", "fx app stop {target_app}" }
+                div { class: "actions",
+                    button {
+                        class: if asking { "btn off" } else { "btn primary" },
+                        disabled: asking,
+                        onclick: {
+                            let app_name = target_app.clone();
+                            move |_| {
+                                actor.send.call(VmAsk::AppStop { app: app_name.clone() });
+                                confirm_stop.set(None);
+                            }
+                        },
+                        "Confirm stop"
+                    }
+                    button {
+                        class: "btn",
+                        onclick: move |_| confirm_stop.set(None),
+                        "Cancel"
+                    }
+                }
+            }
+        }
         div { class: "kpis",
             Kpi {
                 label: "Deployed apps",
@@ -189,6 +270,7 @@ pub(crate) fn Apps() -> Element {
                                 th { "Status" }
                                 th { "Backing VMs & programs" }
                                 th { "Decision" }
+                                th { "Actions" }
                             }
                         }
                         tbody {
@@ -196,9 +278,17 @@ pub(crate) fn Apps() -> Element {
                                 {
                                     let (dot, word) = app_stand(&app, &vm_map, &wl_map, has_runs, &down);
                                     let pkg_route = entry_route(&app.entry);
+                                    let start_route = app.entry.split_once('/').map(|(p, n)| Route::Start {
+                                        publisher: p.to_string(),
+                                        name: n.to_string(),
+                                        from: String::new(),
+                                        like: String::new(),
+                                    });
                                     let decision_offset = app.stopped_at.unwrap_or(app.set_at);
                                     let decision_ref = format!("/proc/admission@{decision_offset}");
                                     let why_route = Route::Why { from: decision_ref.clone() };
+                                    let is_stopped = app.stopped_at.is_some();
+                                    let stop_name = app.name.clone();
                                     rsx! {
                                         tr { key: "{app.name}",
                                             td {
@@ -271,7 +361,7 @@ pub(crate) fn Apps() -> Element {
                                                                     rsx! {
                                                                         Link {
                                                                             class: "chip",
-                                                                            to: Route::Programs {},
+                                                                            to: Route::Program { name: wl_name.clone() },
                                                                             onclick: move |_| moment.workload.set(Some(wl_pick.clone())),
                                                                             span { class: "dot {wdot}", style: "margin-right:4px;" }
                                                                             "{item_name} → /proc/{wl_name} ({wword})"
@@ -288,6 +378,25 @@ pub(crate) fn Apps() -> Element {
                                                     class: "mono",
                                                     to: why_route,
                                                     "wl.admission.out@{decision_offset}"
+                                                }
+                                            }
+                                            td {
+                                                div { class: "vm-row-actions",
+                                                    if !is_stopped {
+                                                        button {
+                                                            class: if can_send && !asking { "btn" } else { "btn off" },
+                                                            disabled: !can_send || asking,
+                                                            title: if can_send {
+                                                                "Stop this app (ninelives:app/stop@1)"
+                                                            } else {
+                                                                "Connect to a live cluster to stop apps"
+                                                            },
+                                                            onclick: move |_| confirm_stop.set(Some(stop_name.clone())),
+                                                            "Stop"
+                                                        }
+                                                    } else if let Some(to) = start_route {
+                                                        Link { class: "btn", to, "Start again" }
+                                                    }
                                                 }
                                             }
                                         }

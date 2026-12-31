@@ -38,7 +38,7 @@ pub(crate) use machines::Machines;
 pub(crate) use names::Names;
 pub(crate) use node::Node;
 pub(crate) use overview::{Overview, needs};
-pub(crate) use programs::Programs;
+pub(crate) use programs::{Program, Programs};
 pub(crate) use resource::{Resource, Resources};
 pub(crate) use run::Run;
 pub(crate) use start::Start;
@@ -61,6 +61,7 @@ pub(crate) fn waits(route: &Route) -> Option<(&'static str, &'static str)> {
         | Route::Capacity {}
         | Route::Stats {}
         | Route::Programs {}
+        | Route::Program { .. }
         | Route::Apps {}
         | Route::Connections { .. }
         | Route::Why { .. }
@@ -78,12 +79,12 @@ pub(crate) fn waits(route: &Route) -> Option<(&'static str, &'static str)> {
         Route::Resources { noun } | Route::Resource { noun, .. } if resource::live(noun) => {
             return None;
         }
-        Route::Create { noun } if noun == "vm" => {
+        Route::Create { noun } if matches!(noun.as_str(), "vm" | "volume" | "network") => {
             return None;
         }
         Route::Create { .. } => (
             "Resources",
-            "Volumes and networks cannot be made from here yet.",
+            "Only virtual machines, volumes and networks can be created from here.",
         ),
         Route::Resources { .. } | Route::Resource { .. } => (
             "Resources",
@@ -187,15 +188,19 @@ mod tests {
     }
 
     #[test]
-    fn a_clusters_resources_have_pages_and_none_can_be_made_there() {
+    fn a_clusters_resources_have_pages_and_create_pages() {
         for noun in ["vm", "volume", "network"] {
             for route in pages_of(noun) {
                 assert_eq!(waits(&route), None, "{route:?}");
             }
+            let create = Route::Create {
+                noun: noun.to_string(),
+            };
+            assert_eq!(waits(&create), None, "{create:?}");
         }
-        let create = Route::Create {
-            noun: "volume".to_string(),
+        let unknown = Route::Create {
+            noun: "record".to_string(),
         };
-        assert!(waits(&create).unwrap().1.contains("cannot be made"));
+        assert!(waits(&unknown).unwrap().1.contains("Only virtual machines"));
     }
 }

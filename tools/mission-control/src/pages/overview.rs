@@ -913,6 +913,7 @@ fn LiveSummary() -> Element {
                             label: "Machines up",
                             pct: host_pct,
                             sub: format!("{reporting} of {total_hosts}"),
+                            higher_is_better: true,
                         }
                     }
                 } else {

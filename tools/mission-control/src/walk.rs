@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use ninelives_reader::path::parse_at;
-use ninelives_reader::records::{Listed, Recent, read_recent};
+use ninelives_reader::records::{Detail, Listed, Recent, SnapshotInfo, read_detail};
 use ninelives_reader::walk::{
     self, Bytes, Claim, End, Limits, Meta, Said, SpecFrom, Step, StepResult, Via, What,
 };
@@ -14,7 +14,7 @@ use crate::connect::Form;
 use crate::data::{hex, thousands};
 use crate::feed::stamp;
 use crate::follow::{clean, hides};
-use crate::trail::{Held, History, Hop, Move, Row, Trail, row};
+use crate::trail::{EffectRow, Held, History, Hop, Move, Row, SnapshotSummary, Trail, row};
 
 /// Less than `fx why` reads, as a person waits for the page. A claim further
 /// back than this is said not to be found.
@@ -45,13 +45,14 @@ const LAST: u64 = 256;
 /// The most of them the page lists.
 const LISTED: usize = 50;
 
-/// Connects as the form says, and reads what `workload` wrote last.
+/// Connects as the form says, and reads what `workload` wrote last, plus its
+/// recent effect calls/responses and latest state snapshot.
 pub(crate) async fn history(form: &Form, workload: &str) -> Result<History, String> {
     let conn =
         crate::live::conn(form).map_err(|_| "The connection's settings changed.".to_string())?;
-    read_recent(&conn, workload, LAST, WITHIN)
+    read_detail(&conn, workload, LAST, WITHIN)
         .await
-        .map(|r| listed(&r))
+        .map(|d| listed_detail(&d))
         .map_err(|why| format!("Its records can't be read: {}.", clean(&why)))
 }
 
@@ -88,11 +89,100 @@ fn listed(recent: &Recent) -> History {
             read
         }
     };
+    let timestamps_ms = recent
+        .records
+        .iter()
+        .map(|r| r.meta.timestamp_micros / 1000)
+        .collect();
     History {
         rows: newest().take(LISTED).map(said_of).collect(),
         moves: moves.collect(),
         read,
+        timestamps_ms,
+        tail: recent.tail,
+        effects: Vec::new(),
+        calls_total: 0,
+        responses_total: 0,
+        snapshot: None,
+        snapshots_total: 0,
     }
+}
+
+fn effect_row(direction: &'static str, record: &Listed) -> EffectRow {
+    let r = said_of(record);
+    EffectRow {
+        direction,
+        at: r.at,
+        time: r.time,
+        kind: r.kind,
+        detail: r.body,
+    }
+}
+
+fn snapshot_summary(info: &SnapshotInfo) -> SnapshotSummary {
+    let size_label = if info.chunks > 0 {
+        format!("{} chunks", info.chunks)
+    } else if info.bytes >= 1024 * 1024 {
+        format!("{:.1} MiB", info.bytes as f64 / (1024.0 * 1024.0))
+    } else if info.bytes >= 1024 {
+        format!("{:.1} KiB", info.bytes as f64 / 1024.0)
+    } else {
+        format!("{} B", info.bytes)
+    };
+    let (is_rendering, preview) = if let Some(text) = &info.rendering {
+        let trimmed: String = text.chars().take(4_000).collect();
+        (true, trimmed)
+    } else if info.raw_preview.is_empty() {
+        (
+            false,
+            if info.chunks > 0 {
+                format!(
+                    "Chunked snapshot across {} chunks (no text rendering emitted by this module).",
+                    info.chunks
+                )
+            } else {
+                "Empty state snapshot (0 bytes).".to_string()
+            },
+        )
+    } else if let Ok(text) = std::str::from_utf8(&info.raw_preview) {
+        if !text.chars().any(hides) {
+            (false, text.chars().take(4_000).collect())
+        } else {
+            let head = info.raw_preview.get(..512).unwrap_or(&info.raw_preview);
+            (false, hex(head))
+        }
+    } else {
+        let head = info.raw_preview.get(..512).unwrap_or(&info.raw_preview);
+        (false, hex(head))
+    };
+    SnapshotSummary {
+        offset: info.offset,
+        time: stamp(info.timestamp_micros / 1000),
+        epoch: info.epoch,
+        input_offset: info.input_offset,
+        output_tail: info.output_tail,
+        size_label,
+        is_rendering,
+        preview,
+    }
+}
+
+fn listed_detail(detail: &Detail) -> History {
+    let mut h = listed(&detail.recent);
+    let mut combined: Vec<(u64, EffectRow)> = Vec::new();
+    for rec in &detail.calls {
+        combined.push((rec.meta.timestamp_micros, effect_row("call", rec)));
+    }
+    for rec in &detail.responses {
+        combined.push((rec.meta.timestamp_micros, effect_row("response", rec)));
+    }
+    combined.sort_by_key(|a| std::cmp::Reverse(a.0));
+    h.effects = combined.into_iter().take(LISTED).map(|(_, row)| row).collect();
+    h.calls_total = detail.calls_tail;
+    h.responses_total = detail.responses_tail;
+    h.snapshot = detail.snapshot.as_ref().map(snapshot_summary);
+    h.snapshots_total = detail.snap_tail;
+    h
 }
 
 fn said_of(record: &Listed) -> Row {

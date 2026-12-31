@@ -5,15 +5,13 @@ use dioxus::prelude::*;
 use super::link;
 use super::shared::{Led, Machines, OnMachine, WhyByFx, size};
 use crate::Route;
-use crate::feed::Feed;
+use crate::connect;
+use crate::feed::{Feed, Place};
 use crate::pages::PageHead;
 use crate::plugins::dot;
 use crate::ui::{Panel, ReadNotice, Scroll};
+use crate::vm_ops::{VmActor, VmAsk, VmOutcome};
 use crate::volumes::kept::{Entry, Kept, Record};
-
-/// Said once on each of these pages.
-const MISSING: &str = "Not available yet: the room a volume uses, its snapshots, the machines of \
-    a volume that is kept on two, the VM it was made for, its history, and whether a VM it was detached from still has it open.";
 
 /// How a volume stands: its rank, the lowest needing a person most, its dot
 /// and its word.
@@ -123,7 +121,6 @@ fn Notes(left_out: Vec<String>, machines_read: bool) -> Element {
         if !machines_read {
             p { class: "note", "Whether a volume's machine is up is not known, as the machines are not read." }
         }
-        p { class: "note", {MISSING} }
     }
 }
 
@@ -142,12 +139,28 @@ pub(super) fn Volumes() -> Element {
     let problems = all.iter().any(|e| problem(e).is_some());
     let nothing_read = look.volumes.is_some() && all.is_empty() && !kept.left_out().is_empty();
     rsx! {
-        PageHead { title: "Volumes".to_string(), lede }
+        PageHead {
+            title: "Volumes".to_string(),
+            lede,
+            actions: rsx! {
+                Link { class: "btn primary", to: Route::Create { noun: "volume".to_string() }, "+ New volume" }
+            },
+        }
         for notice in look.notices.iter() {
             ReadNotice { key: "{notice.title}", notice: Some(notice.clone()) }
         }
         if nothing_read {
             p { "No volume was found in what was read." }
+        }
+        if all.is_empty() && !nothing_read && look.volumes.is_some() {
+            Panel { title: "No volumes yet".to_string(),
+                p { class: "muted", style: "margin:0 0 var(--space-3) 0",
+                    "Create a local or replicated storage volume to attach to a virtual machine or populate from an image."
+                }
+                div { class: "actions",
+                    Link { class: "btn primary", to: Route::Create { noun: "volume".to_string() }, "+ New volume" }
+                }
+            }
         }
         if !all.is_empty() {
             section { class: "panel flush",
@@ -213,14 +226,157 @@ pub(super) fn Volumes() -> Element {
 #[component]
 pub(super) fn Volume(name: String) -> Element {
     let look = look(&use_context::<Feed>());
-    let back = rsx! {
-        Link { class: "btn", to: Route::Resources { noun: "volume".to_string() }, "All volumes" }
-    };
+    let place = use_context::<Place>();
+    let actor = use_context::<VmActor>();
+    let first = use_context::<connect::First>();
+    let can_send = !place.sample() && first.cluster.read().is_some();
+    let asking = actor.asking();
+    let last = actor.last.read().clone();
+    let mut confirm_delete = use_signal(|| false);
+    let mut grow_open = use_signal(|| false);
+    let mut grow_gib = use_signal(String::new);
+    let mut grow_err = use_signal(|| None::<String>);
+
     let kept = look.volumes.clone().unwrap_or_default();
     let found = kept.volumes.iter().find(|e| e.name == name).cloned();
     let (machines, stale) = (&look.machines, look.volumes_stale);
+    let current_gib = found
+        .as_ref()
+        .and_then(|e| e.record.as_ref().ok())
+        .map(|r| (r.length / (1024 * 1024 * 1024)).max(1))
+        .unwrap_or(1);
+
+    let back = rsx! {
+        if found.is_some() && can_send {
+            button {
+                class: if asking { "btn off" } else { "btn" },
+                disabled: asking,
+                onclick: move |_| {
+                    grow_gib.set(format!("{}", current_gib.saturating_add(10)));
+                    grow_err.set(None);
+                    grow_open.set(!grow_open());
+                    confirm_delete.set(false);
+                },
+                "Grow"
+            }
+            button {
+                class: if asking { "btn off" } else { "btn" },
+                disabled: asking,
+                onclick: move |_| {
+                    confirm_delete.set(!confirm_delete());
+                    grow_open.set(false);
+                },
+                "Delete"
+            }
+        }
+        Link { class: "btn", to: Route::Resources { noun: "volume".to_string() }, "All volumes" }
+    };
     rsx! {
         PageHead { title: name.clone(), lede: "One volume.".to_string(), actions: back }
+        if let Some(last) = &last {
+            if last.is_of(&place, &name) {
+                match &last.outcome {
+                    VmOutcome::Asking => rsx! {
+                        div { class: "callout calm", role: "status", style: "margin-bottom:var(--space-3)",
+                            span { class: "strong", "Submitting volume request for {name}…" }
+                            " Waiting for admission and vm-placement."
+                        }
+                    },
+                    VmOutcome::Done { title, detail, decision } => rsx! {
+                        div { class: "callout calm", role: "status", style: "margin-bottom:var(--space-3)",
+                            span { class: "strong", "{title} " }
+                            "{detail}"
+                            if let Some(from) = decision {
+                                " "
+                                Link { class: "mono", to: Route::Why { from: from.clone() }, "{from}" }
+                            }
+                        }
+                    },
+                    VmOutcome::Refused { title, detail, decision } => rsx! {
+                        div { class: "callout", role: "alert", style: "margin-bottom:var(--space-3)",
+                            span { class: "strong", "{title} " }
+                            "{detail}"
+                            if let Some(from) = decision {
+                                " "
+                                Link { class: "mono", to: Route::Why { from: from.clone() }, "{from}" }
+                            }
+                        }
+                    },
+                    VmOutcome::Error { title, detail } => rsx! {
+                        div { class: "callout", role: "alert", style: "margin-bottom:var(--space-3)",
+                            span { class: "strong", "{title} " }
+                            "{detail}"
+                        }
+                    },
+                }
+            }
+        }
+        if grow_open() {
+            div { class: "callout calm", role: "group", "aria-label": "Grow volume {name}", style: "margin-bottom:var(--space-3)",
+                p { style: "margin:0 0 var(--space-2) 0",
+                    span { class: "strong", "Grow volume {name}. " }
+                    "Enter a new size larger than {current_gib} GiB."
+                }
+                if let Some(err) = grow_err() {
+                    p { class: "bad", style: "margin:0 0 var(--space-2) 0", "{err}" }
+                }
+                div { class: "actions",
+                    input {
+                        class: "input mono",
+                        style: "width:120px",
+                        r#type: "number",
+                        min: "{current_gib + 1}",
+                        max: "65536",
+                        "aria-label": "New volume size in GiB",
+                        value: "{grow_gib}",
+                        oninput: move |e| grow_gib.set(e.value()),
+                    }
+                    button {
+                        class: if asking { "btn off" } else { "btn primary" },
+                        disabled: asking,
+                        onclick: {
+                            let vol = name.clone();
+                            move |_| {
+                                match grow_gib.read().trim().parse::<u32>() {
+                                    Ok(sz) if u64::from(sz) > current_gib => {
+                                        grow_err.set(None);
+                                        actor.send.call(VmAsk::VolumeGrow { name: vol.clone(), size_gib: sz });
+                                        grow_open.set(false);
+                                    }
+                                    _ => grow_err.set(Some(format!("Enter a whole number greater than {current_gib} GiB."))),
+                                }
+                            }
+                        },
+                        "Confirm grow"
+                    }
+                    button { class: "btn", onclick: move |_| grow_open.set(false), "Cancel" }
+                }
+            }
+        }
+        if confirm_delete() {
+            div { class: "callout", role: "group", "aria-label": "Delete volume {name}", style: "margin-bottom:var(--space-3)",
+                p { style: "margin:0 0 var(--space-2) 0",
+                    span { class: "strong", "Delete volume {name}? " }
+                    "Detached volumes are permanently removed. Attached volumes are refused until detached."
+                }
+                pre { class: "code", style: "margin:0 0 var(--space-2) 0", "fx volume delete {name}" }
+                div { class: "actions",
+                    button {
+                        class: if asking { "btn off" } else { "btn primary" },
+                        disabled: asking,
+                        onclick: {
+                            let vol = name.clone();
+                            move |_| {
+                                actor.send.call(VmAsk::VolumeDelete { name: vol.clone() });
+                                confirm_delete.set(false);
+                            }
+                        },
+                        "Confirm delete"
+                    }
+                    button { class: "btn", onclick: move |_| confirm_delete.set(false), "Cancel" }
+                }
+            }
+        }
         for notice in look.notices.iter() {
             ReadNotice { key: "{notice.title}", notice: Some(notice.clone()) }
         }

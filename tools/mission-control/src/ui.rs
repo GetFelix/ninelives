@@ -87,14 +87,37 @@ pub(crate) fn Panel(
     }
 }
 
-/// A 240° gauge. It turns red, with a chip, at 80% or more.
+/// A 240° gauge. For utilization gauges (`higher_is_better = false`), it turns
+/// red with a chip at 80% or more. For availability/health gauges
+/// (`higher_is_better = true`, e.g. "Machines up"), 100% is green and below 80%
+/// is red.
 #[component]
-pub(crate) fn Gauge(label: String, pct: u32, sub: String) -> Element {
-    let danger = pct >= 80;
+pub(crate) fn Gauge(
+    label: String,
+    pct: u32,
+    sub: String,
+    #[props(default = false)] higher_is_better: bool,
+) -> Element {
+    let danger = if higher_is_better {
+        pct < 80
+    } else {
+        pct >= 80
+    };
     let stroke = if danger {
         "var(--danger)"
+    } else if higher_is_better {
+        if pct >= 100 {
+            "var(--ok)"
+        } else {
+            "var(--warn)"
+        }
     } else {
         "var(--series-1)"
+    };
+    let chip_text = if higher_is_better {
+        "Below 80%"
+    } else {
+        "80% or more"
     };
     let aria = format!("{label} {pct}%, {sub}");
     rsx! {
@@ -124,7 +147,7 @@ pub(crate) fn Gauge(label: String, pct: u32, sub: String) -> Element {
             div { class: "xs muted", {sub} }
             if danger {
                 " "
-                span { class: "chip danger", style: "height:20px", "80% or more" }
+                span { class: "chip danger", style: "height:20px", "{chip_text}" }
             }
         }
     }

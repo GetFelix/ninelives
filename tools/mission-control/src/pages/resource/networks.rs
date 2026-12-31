@@ -6,15 +6,13 @@ use dioxus::prelude::*;
 use super::link;
 use super::shared::{Led, WhyByFx};
 use crate::Route;
-use crate::feed::Feed;
+use crate::connect;
+use crate::feed::{Feed, Place};
 use crate::networks::kept::{Entry, Kept};
 use crate::networks::{Lease, Network};
 use crate::pages::PageHead;
 use crate::ui::{Panel, ReadNotice, Scroll};
-
-/// Said once on each of these pages.
-const MISSING: &str = "Not available yet: whether the machines hear each other on a network, and \
-    its history. No record that is read here holds them.";
+use crate::vm_ops::{VmActor, VmAsk, VmOutcome};
 
 /// The networks, with what to say of the read.
 struct Look {
@@ -95,7 +93,6 @@ fn Notes(left_out: Vec<String>) -> Element {
         for note in left_out {
             p { key: "{note}", class: "note", "{note}" }
         }
-        p { class: "note", {MISSING} }
     }
 }
 
@@ -112,10 +109,26 @@ pub(super) fn Networks() -> Element {
     let problems = all.iter().any(|e| problem(e, &kept).is_some());
     let nothing_read = look.networks.is_some() && all.is_empty() && !kept.left_out().is_empty();
     rsx! {
-        PageHead { title: "Networks".to_string(), lede }
+        PageHead {
+            title: "Networks".to_string(),
+            lede,
+            actions: rsx! {
+                Link { class: "btn primary", to: Route::Create { noun: "network".to_string() }, "+ New network" }
+            },
+        }
         ReadNotice { notice: look.notice.clone() }
         if nothing_read {
             p { "No network was found in what was read." }
+        }
+        if all.is_empty() && !nothing_read && look.networks.is_some() {
+            Panel { title: "No networks yet".to_string(),
+                p { class: "muted", style: "margin:0 0 var(--space-3) 0",
+                    "Create a private isolated network or a host LAN to give virtual machines DHCP leases and stable addresses."
+                }
+                div { class: "actions",
+                    Link { class: "btn primary", to: Route::Create { noun: "network".to_string() }, "+ New network" }
+                }
+            }
         }
         if !all.is_empty() {
             section { class: "panel flush",
@@ -169,14 +182,92 @@ pub(super) fn Networks() -> Element {
 #[component]
 pub(super) fn One(name: String) -> Element {
     let look = look(&use_context::<Feed>());
-    let back = rsx! {
-        Link { class: "btn", to: Route::Resources { noun: "network".to_string() }, "All networks" }
-    };
+    let place = use_context::<Place>();
+    let actor = use_context::<VmActor>();
+    let first = use_context::<connect::First>();
+    let can_send = !place.sample() && first.cluster.read().is_some();
+    let asking = actor.asking();
+    let last = actor.last.read().clone();
+    let mut confirm_delete = use_signal(|| false);
+
     let kept = look.networks.clone().unwrap_or_default();
     let found = kept.networks.iter().find(|e| e.name == name).cloned();
     let on: Vec<Lease> = kept.on(&name).cloned().collect();
+    let back = rsx! {
+        if found.is_some() && can_send {
+            button {
+                class: if asking { "btn off" } else { "btn" },
+                disabled: asking,
+                onclick: move |_| confirm_delete.set(!confirm_delete()),
+                "Delete"
+            }
+        }
+        Link { class: "btn", to: Route::Resources { noun: "network".to_string() }, "All networks" }
+    };
     rsx! {
         PageHead { title: name.clone(), lede: "One network.".to_string(), actions: back }
+        if let Some(last) = &last {
+            if last.is_of(&place, &name) {
+                match &last.outcome {
+                    VmOutcome::Asking => rsx! {
+                        div { class: "callout calm", role: "status", style: "margin-bottom:var(--space-3)",
+                            span { class: "strong", "Submitting network request for {name}…" }
+                            " Waiting for admission and ipam."
+                        }
+                    },
+                    VmOutcome::Done { title, detail, decision } => rsx! {
+                        div { class: "callout calm", role: "status", style: "margin-bottom:var(--space-3)",
+                            span { class: "strong", "{title} " }
+                            "{detail}"
+                            if let Some(from) = decision {
+                                " "
+                                Link { class: "mono", to: Route::Why { from: from.clone() }, "{from}" }
+                            }
+                        }
+                    },
+                    VmOutcome::Refused { title, detail, decision } => rsx! {
+                        div { class: "callout", role: "alert", style: "margin-bottom:var(--space-3)",
+                            span { class: "strong", "{title} " }
+                            "{detail}"
+                            if let Some(from) = decision {
+                                " "
+                                Link { class: "mono", to: Route::Why { from: from.clone() }, "{from}" }
+                            }
+                        }
+                    },
+                    VmOutcome::Error { title, detail } => rsx! {
+                        div { class: "callout", role: "alert", style: "margin-bottom:var(--space-3)",
+                            span { class: "strong", "{title} " }
+                            "{detail}"
+                        }
+                    },
+                }
+            }
+        }
+        if confirm_delete() {
+            div { class: "callout", role: "group", "aria-label": "Delete network {name}", style: "margin-bottom:var(--space-3)",
+                p { style: "margin:0 0 var(--space-2) 0",
+                    span { class: "strong", "Delete network {name}? " }
+                    "Networks with active VM cards are refused until those cards are detached."
+                }
+                pre { class: "code", style: "margin:0 0 var(--space-2) 0", "fx network delete {name}" }
+                div { class: "actions",
+                    button {
+                        class: if asking { "btn off" } else { "btn primary" },
+                        disabled: asking,
+                        onclick: {
+                            let net = name.clone();
+                            move |_| {
+                                actor.send.call(VmAsk::NetworkDelete { name: net.clone() });
+                                confirm_delete.set(false);
+                            }
+                        },
+                        "Confirm delete"
+                    }
+                    button { class: "btn", onclick: move |_| confirm_delete.set(false), "Cancel" }
+                }
+            }
+        }
         ReadNotice { notice: look.notice.clone() }
         match &found {
             None if look.networks.is_none() => rsx! {},

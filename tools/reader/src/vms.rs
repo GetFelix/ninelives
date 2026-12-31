@@ -367,10 +367,13 @@ pub async fn seen<C: Log>(
     })
 }
 
-/// One of a VM's disks, by its volume, as a reconfigure names it.
+/// One of a VM's disks, by its volume or shared image, as a reconfigure names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Disk {
     pub volume: String,
+    /// True when `volume` names a shared read-only image (e.g. `system/nl-runner`,
+    /// a container image, or an ISO) rather than a persistent volume.
+    pub image: bool,
     pub serial: Option<String>,
     /// As it was asked for: a guest without virtio's driver boots from no
     /// other than its own.
@@ -383,7 +386,10 @@ impl Disk {
     /// The disk as a request's body has it: what is not asked for is left out.
     pub fn json(&self) -> Value {
         let mut fields = Map::new();
-        fields.insert("volume".to_owned(), self.volume.as_str().into());
+        fields.insert(
+            if self.image { "image" } else { "volume" }.to_owned(),
+            self.volume.as_str().into(),
+        );
         if let Some(serial) = &self.serial {
             fields.insert("serial".to_owned(), serial.as_str().into());
         }
@@ -400,9 +406,10 @@ impl Disk {
     }
 }
 
-/// The disks of `described`, each by its volume: the one it names, or the
-/// one `vm-placement` made for it, found in `volumes`. Says which disk has no
-/// volume yet, as one whose VM found no room.
+/// The disks of `described`, each by its volume (the one it names, or the
+/// one `vm-placement` made for it, found in `volumes`) or shared read-only
+/// image (container-app runner/layer disks and ISOs without `size_gib`).
+/// Says which disk has no volume yet, as one whose VM found no room.
 pub fn disks(described: &Described, volumes: &Volumes) -> Result<Vec<Disk>, String> {
     let list = described
         .body
@@ -412,9 +419,14 @@ pub fn disks(described: &Described, volumes: &Volumes) -> Result<Vec<Disk>, Stri
     let flag = |disk: &Value, field: &str| disk.get(field).and_then(Value::as_bool) == Some(true);
     let mut disks = Vec::with_capacity(list.len());
     for (i, disk) in list.iter().enumerate() {
-        let volume = match disk.get("volume").and_then(Value::as_str) {
-            Some(volume) => volume.to_owned(),
-            None => {
+        let (volume, image) = match (
+            disk.get("volume").and_then(Value::as_str),
+            disk.get("image").and_then(Value::as_str),
+            disk.get("size_gib").is_some(),
+        ) {
+            (Some(volume), _, _) => (volume.to_owned(), false),
+            (None, Some(img), false) => (img.to_owned(), true),
+            _ => {
                 let id = format!("v{:x}-d{i}", described.decision);
                 let made = volumes.volumes.iter().find(|(_, found)| {
                     found
@@ -423,7 +435,7 @@ pub fn disks(described: &Described, volumes: &Volumes) -> Result<Vec<Disk>, Stri
                         .is_ok_and(|v| v.id == id && !v.deleting)
                 });
                 match made {
-                    Some((name, _)) => name.clone(),
+                    Some((name, _)) => (name.clone(), false),
                     None => {
                         return Err(format!(
                             "disk {i} of the description at wl.admission.out:{} has no volume \
@@ -438,6 +450,7 @@ pub fn disks(described: &Described, volumes: &Volumes) -> Result<Vec<Disk>, Stri
         let text = |field: &str| disk.get(field).and_then(Value::as_str).map(str::to_owned);
         disks.push(Disk {
             volume,
+            image,
             serial: text("serial"),
             bus: text("bus"),
             boot: flag(disk, "boot"),

@@ -318,3 +318,34 @@ fn a_disk_with_no_volume_is_said() {
     };
     assert!(disks(&described, &volumes).is_err());
 }
+
+#[test]
+fn container_app_image_disks_are_kept_as_images() {
+    let described = Described {
+        body: json!({"disks": [
+            {"image": "system/nl-runner", "serial": "runner", "read_only": true, "boot": true},
+            {"image": "system/app-forgejo", "serial": "c0", "read_only": true},
+            {"size_gib": 20, "name": "repo-forgejo-data", "serial": "v-data"},
+        ]}),
+        decision: 0x45,
+        seen: 0x45,
+    };
+    let volumes = placement(&[("repo-forgejo-data", "v45-d2")]);
+    let found = disks(&described, &volumes).unwrap();
+    assert_eq!(found.len(), 3);
+    assert!(found[0].image);
+    assert!(found[1].image);
+    assert!(!found[2].image);
+    assert_eq!(
+        found[0].json(),
+        json!({"image": "system/nl-runner", "serial": "runner", "boot": true, "read_only": true})
+    );
+    assert_eq!(
+        found[1].json(),
+        json!({"image": "system/app-forgejo", "serial": "c0", "read_only": true})
+    );
+    assert_eq!(
+        found[2].json(),
+        json!({"volume": "repo-forgejo-data", "serial": "v-data"})
+    );
+}

@@ -18,6 +18,7 @@ fn described() -> Described {
 fn disks() -> Vec<Disk> {
     let disk = |volume: &str, serial: Option<&str>, boot| Disk {
         volume: volume.to_owned(),
+        image: false,
         serial: serial.map(str::to_owned),
         bus: None,
         boot,

@@ -156,6 +156,7 @@ async fn watch_cluster<L: Log + Caches, C: Caches>(
     tell: &impl Fn(News),
 ) {
     let most = answer.max(TOO_LONG);
+    let extra_reader = workers_ns.map(beside);
     let mut last_extra: std::collections::BTreeMap<String, crate::cluster::Node> =
         std::collections::BTreeMap::new();
     loop {
@@ -178,11 +179,10 @@ async fn watch_cluster<L: Log + Caches, C: Caches>(
             )));
             return;
         };
-        if let (Some(ns), Ok(found_look)) = (workers_ns, &mut look)
+        if let (Some(extra_reader), Ok(found_look)) = (&extra_reader, &mut look)
             && let Ok(nodes) = &mut found_look.nodes
         {
-            let extra_reader = beside(ns);
-            if let Ok(Ok(extra)) = timeout(SLOW, cluster::machines(&extra_reader)).await {
+            if let Ok(Ok(extra)) = timeout(SLOW, cluster::machines(extra_reader)).await {
                 last_extra = extra;
             }
             for (id, node) in &last_extra {
@@ -264,25 +264,26 @@ async fn watch_kinds<L: Caches, C: Log + Caches>(
     renewed: &impl Fn() -> bool,
     tell: &impl Fn(News),
 ) {
+    let kind_controls: Vec<_> = resources::KINDS.iter().map(|k| beside(k.control)).collect();
+    let drivers = workers_ns.map(beside);
+    let volumes_control = beside(volumes::NAMESPACE);
+    let networks_control = beside(networks::NAMESPACE);
     let mut folded = Volumes::default();
     let mut networks = Networks::default();
     loop {
         let mut again = false;
-        for kind in &resources::KINDS {
-            let control = beside(kind.control);
-            let listed = if let Some(ns) = workers_ns {
-                let drivers = beside(ns);
-                let listing = resources::list(&control, &drivers, kind);
+        for (kind, control) in resources::KINDS.iter().zip(&kind_controls) {
+            let listed = if let Some(drivers) = &drivers {
+                let listing = resources::list(control, drivers, kind);
                 patient(listing, || tell(News::Resources(kind, Err(late())))).await
             } else {
-                let listing = resources::list(&control, log, kind);
+                let listing = resources::list(control, log, kind);
                 patient(listing, || tell(News::Resources(kind, Err(late())))).await
             };
             again |= listed.as_ref().is_err_and(no);
             tell(News::Resources(kind, listed));
         }
-        let control = beside(volumes::NAMESPACE);
-        let more = folded.more(&control);
+        let more = folded.more(&volumes_control);
         match patient(more, || tell(News::Volumes(Err(late())))).await {
             Ok(()) => tell(News::Volumes(Ok(folded.clone()))),
             Err(error) => {
@@ -290,8 +291,7 @@ async fn watch_kinds<L: Caches, C: Log + Caches>(
                 tell(News::Volumes(Err(error)));
             }
         }
-        let control = beside(networks::NAMESPACE);
-        let more = networks.more(&control);
+        let more = networks.more(&networks_control);
         match patient(more, || tell(News::Networks(Err(late())))).await {
             Ok(()) => tell(News::Networks(Ok(networks.clone()))),
             Err(error) => {

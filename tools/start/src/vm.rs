@@ -88,11 +88,12 @@ pub fn reconfigure(
         |nic: &Value, network: &str| nic.get("network").and_then(Value::as_str) == Some(network);
     match change {
         Change::AttachVolume { volume, serial } => {
-            if disks.iter().any(|d| d.volume == *volume) {
+            if disks.iter().any(|d| !d.image && d.volume == *volume) {
                 return Err(format!("{volume} is attached to {vm} already"));
             }
             disks.push(Disk {
                 volume: volume.clone(),
+                image: false,
                 serial: serial.clone(),
                 bus: None,
                 boot: false,
@@ -100,7 +101,7 @@ pub fn reconfigure(
             });
         }
         Change::DetachVolume(volume) => {
-            let Some(at) = disks.iter().position(|d| d.volume == *volume) else {
+            let Some(at) = disks.iter().position(|d| !d.image && d.volume == *volume) else {
                 return Err(format!("{vm} has no disk on {volume}"));
             };
             if disks.get(at).is_some_and(|d| d.boot) {

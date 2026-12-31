@@ -403,3 +403,497 @@ fn a_slot_launcher_adds_reaping_and_its_reset() {
         assert_eq!(run(&launcher, libc::SYS_waitid, 0x4000_0003, 0), DENY);
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn kernel_loads_and_enforces_launcher_pool_and_slot_prefixes() {
+    use crate::sys::{KernelSeccompResult, ProbeVerdict, SeccompProbe, run_seccomp_in_kernel};
+
+    let deny_rest = [Insn {
+        code: RET,
+        jt: 0,
+        jf: 0,
+        k: DENY,
+    }];
+    let bad_fd = (-1i64) as u64;
+    let bogus_pid = i32::MAX as u64;
+    let high = 1u64 << 32;
+
+    // 1. Base launcher prefix stacked with DENY.
+    let base = stack(&launcher_prefix().unwrap(), &deny_rest).unwrap();
+    let base_cases = [
+        (
+            "prlimit64(0)",
+            SeccompProbe {
+                nr: libc::SYS_prlimit64,
+                args: [0, libc::RLIMIT_NOFILE as u64, 0, 0, 0, 0],
+            },
+            true,
+            true,
+        ),
+        (
+            "prlimit64(1)",
+            SeccompProbe {
+                nr: libc::SYS_prlimit64,
+                args: [1, libc::RLIMIT_NOFILE as u64, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        // sandbox::prefix_for checks both ARG0_LOW and ARG0_HIGH == 0.
+        (
+            "prlimit64(high|0)",
+            SeccompProbe {
+                nr: libc::SYS_prlimit64,
+                args: [high, libc::RLIMIT_NOFILE as u64, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "read(-1)",
+            SeccompProbe {
+                nr: libc::SYS_read,
+                args: [bad_fd, 0, 0, 0, 0, 0],
+            },
+            true,
+            false,
+        ),
+        (
+            "close(-1)",
+            SeccompProbe {
+                nr: libc::SYS_close,
+                args: [bad_fd, 0, 0, 0, 0, 0],
+            },
+            true,
+            false,
+        ),
+        (
+            "dup3(-1)",
+            SeccompProbe {
+                nr: libc::SYS_dup3,
+                args: [bad_fd, bad_fd, 0, 0, 0, 0],
+            },
+            true,
+            false,
+        ),
+        (
+            "chdir(0)",
+            SeccompProbe {
+                nr: libc::SYS_chdir,
+                args: [0; 6],
+            },
+            true,
+            false,
+        ),
+        (
+            "recvmsg(-1)",
+            SeccompProbe {
+                nr: libc::SYS_recvmsg,
+                args: [bad_fd, 0, 0, 0, 0, 0],
+            },
+            true,
+            false,
+        ),
+        (
+            "sendmsg(-1)",
+            SeccompProbe {
+                nr: libc::SYS_sendmsg,
+                args: [bad_fd, 0, 0, 0, 0, 0],
+            },
+            true,
+            false,
+        ),
+        // Not in base launcher prefix:
+        (
+            "ppoll",
+            SeccompProbe {
+                nr: libc::SYS_ppoll,
+                args: [0, 1, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "waitid",
+            SeccompProbe {
+                nr: libc::SYS_waitid,
+                args: [0; 6],
+            },
+            false,
+            false,
+        ),
+        (
+            "openat",
+            SeccompProbe {
+                nr: libc::SYS_openat,
+                args: [bad_fd, 0, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "getpid",
+            SeccompProbe {
+                nr: libc::SYS_getpid,
+                args: [0; 6],
+            },
+            false,
+            false,
+        ),
+        (
+            "kill",
+            SeccompProbe {
+                nr: libc::SYS_kill,
+                args: [bogus_pid, 0, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "ptrace",
+            SeccompProbe {
+                nr: libc::SYS_ptrace,
+                args: [0; 6],
+            },
+            false,
+            false,
+        ),
+    ];
+    let probes: Vec<SeccompProbe> = base_cases.iter().map(|(_, p, _, _)| *p).collect();
+    let KernelSeccompResult::Probed(verdicts) = run_seccomp_in_kernel(&base, &probes).unwrap()
+    else {
+        panic!("expected kernel to load launcher_prefix");
+    };
+    for ((label, _, expect_allowed, expect_ok), verdict) in base_cases.iter().zip(verdicts) {
+        if *expect_ok {
+            assert_eq!(verdict, ProbeVerdict::AllowedOk, "base {label}");
+        } else if *expect_allowed {
+            assert_ne!(
+                verdict,
+                ProbeVerdict::Errno(libc::EKEYREJECTED),
+                "base {label}"
+            );
+        } else {
+            assert_eq!(
+                verdict,
+                ProbeVerdict::Errno(libc::EKEYREJECTED),
+                "base {label}"
+            );
+        }
+    }
+
+    // 2. Pool launcher prefix stacked with DENY: adds pool_calls, still denies slot_calls.
+    let pool = stack(&pool_launcher_prefix().unwrap(), &deny_rest).unwrap();
+    let pool_cases = [
+        (
+            "prlimit64(0)",
+            SeccompProbe {
+                nr: libc::SYS_prlimit64,
+                args: [0, libc::RLIMIT_NOFILE as u64, 0, 0, 0, 0],
+            },
+            true,
+            true,
+        ),
+        (
+            "prlimit64(1)",
+            SeccompProbe {
+                nr: libc::SYS_prlimit64,
+                args: [1, libc::RLIMIT_NOFILE as u64, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "ppoll",
+            SeccompProbe {
+                nr: libc::SYS_ppoll,
+                args: [0, 1, 0, 0, 0, 0],
+            },
+            true,
+            false,
+        ),
+        (
+            "fstat(-1)",
+            SeccompProbe {
+                nr: libc::SYS_fstat,
+                args: [bad_fd, 0, 0, 0, 0, 0],
+            },
+            true,
+            false,
+        ),
+        (
+            "getsockopt(-1)",
+            SeccompProbe {
+                nr: libc::SYS_getsockopt,
+                args: [bad_fd, 0, 0, 0, 0, 0],
+            },
+            true,
+            false,
+        ),
+        (
+            "fcntl(-1)",
+            SeccompProbe {
+                nr: libc::SYS_fcntl,
+                args: [bad_fd, 1, 0, 0, 0, 0],
+            },
+            true,
+            false,
+        ),
+        (
+            "waitid",
+            SeccompProbe {
+                nr: libc::SYS_waitid,
+                args: [0; 6],
+            },
+            false,
+            false,
+        ),
+        (
+            "openat",
+            SeccompProbe {
+                nr: libc::SYS_openat,
+                args: [bad_fd, 0, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "unlinkat",
+            SeccompProbe {
+                nr: libc::SYS_unlinkat,
+                args: [bad_fd, 0, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "getdents64",
+            SeccompProbe {
+                nr: libc::SYS_getdents64,
+                args: [bad_fd, 0, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "kill",
+            SeccompProbe {
+                nr: libc::SYS_kill,
+                args: [bogus_pid, 0, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+    ];
+    let probes: Vec<SeccompProbe> = pool_cases.iter().map(|(_, p, _, _)| *p).collect();
+    let KernelSeccompResult::Probed(verdicts) = run_seccomp_in_kernel(&pool, &probes).unwrap()
+    else {
+        panic!("expected kernel to load pool_launcher_prefix");
+    };
+    for ((label, _, expect_allowed, expect_ok), verdict) in pool_cases.iter().zip(verdicts) {
+        if *expect_ok {
+            assert_eq!(verdict, ProbeVerdict::AllowedOk, "pool {label}");
+        } else if *expect_allowed {
+            assert_ne!(
+                verdict,
+                ProbeVerdict::Errno(libc::EKEYREJECTED),
+                "pool {label}"
+            );
+        } else {
+            assert_eq!(
+                verdict,
+                ProbeVerdict::Errno(libc::EKEYREJECTED),
+                "pool {label}"
+            );
+        }
+    }
+
+    // 3. Slot launcher prefix stacked with DENY: adds slot_calls, still denies everything else.
+    let slot = stack(&slot_launcher_prefix().unwrap(), &deny_rest).unwrap();
+    let slot_cases = [
+        (
+            "waitid",
+            SeccompProbe {
+                nr: libc::SYS_waitid,
+                args: [0; 6],
+            },
+            true,
+            false,
+        ),
+        (
+            "openat",
+            SeccompProbe {
+                nr: libc::SYS_openat,
+                args: [bad_fd, 0, 0, 0, 0, 0],
+            },
+            true,
+            false,
+        ),
+        (
+            "unlinkat",
+            SeccompProbe {
+                nr: libc::SYS_unlinkat,
+                args: [bad_fd, 0, 0, 0, 0, 0],
+            },
+            true,
+            false,
+        ),
+        (
+            "getdents64",
+            SeccompProbe {
+                nr: libc::SYS_getdents64,
+                args: [bad_fd, 0, 0, 0, 0, 0],
+            },
+            true,
+            false,
+        ),
+        (
+            "lseek",
+            SeccompProbe {
+                nr: libc::SYS_lseek,
+                args: [bad_fd, 0, 0, 0, 0, 0],
+            },
+            true,
+            false,
+        ),
+        (
+            "fchmodat",
+            SeccompProbe {
+                nr: libc::SYS_fchmodat,
+                args: [bad_fd, 0, 0, 0, 0, 0],
+            },
+            true,
+            false,
+        ),
+        (
+            "pread64",
+            SeccompProbe {
+                nr: libc::SYS_pread64,
+                args: [bad_fd, 0, 0, 0, 0, 0],
+            },
+            true,
+            false,
+        ),
+        (
+            "kill",
+            SeccompProbe {
+                nr: libc::SYS_kill,
+                args: [bogus_pid, 0, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "ptrace",
+            SeccompProbe {
+                nr: libc::SYS_ptrace,
+                args: [0; 6],
+            },
+            false,
+            false,
+        ),
+        (
+            "socket",
+            SeccompProbe {
+                nr: libc::SYS_socket,
+                args: [libc::AF_INET as u64, libc::SOCK_STREAM as u64, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "mount",
+            SeccompProbe {
+                nr: libc::SYS_mount,
+                args: [0; 6],
+            },
+            false,
+            false,
+        ),
+    ];
+    let probes: Vec<SeccompProbe> = slot_cases.iter().map(|(_, p, _, _)| *p).collect();
+    let KernelSeccompResult::Probed(verdicts) = run_seccomp_in_kernel(&slot, &probes).unwrap()
+    else {
+        panic!("expected kernel to load slot_launcher_prefix");
+    };
+    for ((label, _, expect_allowed, expect_ok), verdict) in slot_cases.iter().zip(verdicts) {
+        if *expect_ok {
+            assert_eq!(verdict, ProbeVerdict::AllowedOk, "slot {label}");
+        } else if *expect_allowed {
+            assert_ne!(
+                verdict,
+                ProbeVerdict::Errno(libc::EKEYREJECTED),
+                "slot {label}"
+            );
+        } else {
+            assert_eq!(
+                verdict,
+                ProbeVerdict::Errno(libc::EKEYREJECTED),
+                "slot {label}"
+            );
+        }
+    }
+
+    // 4. Verify fall-through into a stacked service program on the real kernel.
+    let eperm = 0x0005_0000 | (libc::EPERM as u32);
+    let custom_service = [
+        Insn {
+            code: LD_ABS,
+            jt: 0,
+            jf: 0,
+            k: NR,
+        },
+        Insn {
+            code: JEQ,
+            jt: 0,
+            jf: 1,
+            k: libc::SYS_getpid as u32,
+        },
+        Insn {
+            code: RET,
+            jt: 0,
+            jf: 0,
+            k: RET_ALLOW,
+        },
+        Insn {
+            code: RET,
+            jt: 0,
+            jf: 0,
+            k: eperm,
+        },
+    ];
+    let stacked = stack(&launcher_prefix().unwrap(), &custom_service).unwrap();
+    let stacked_probes = [
+        SeccompProbe {
+            nr: libc::SYS_prlimit64,
+            args: [0, libc::RLIMIT_NOFILE as u64, 0, 0, 0, 0],
+        },
+        SeccompProbe {
+            nr: libc::SYS_getpid,
+            args: [0; 6],
+        },
+        SeccompProbe {
+            nr: libc::SYS_prlimit64,
+            args: [1, libc::RLIMIT_NOFILE as u64, 0, 0, 0, 0],
+        },
+        SeccompProbe {
+            nr: libc::SYS_getuid,
+            args: [0; 6],
+        },
+    ];
+    let KernelSeccompResult::Probed(verdicts) =
+        run_seccomp_in_kernel(&stacked, &stacked_probes).unwrap()
+    else {
+        panic!("expected kernel to load stacked launcher filter");
+    };
+    assert_eq!(
+        verdicts,
+        [
+            ProbeVerdict::AllowedOk,
+            ProbeVerdict::AllowedOk,
+            ProbeVerdict::Errno(libc::EPERM),
+            ProbeVerdict::Errno(libc::EPERM),
+        ]
+    );
+}

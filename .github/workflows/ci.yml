@@ -159,6 +159,7 @@ jobs:
         working-directory: init
     env:
       CARGO_TERM_COLOR: always
+      NL_LIBSECCOMP: required
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -167,7 +168,7 @@ jobs:
         # Installs the version rust-toolchain.toml pins.
         run: rustup toolchain install
       - name: test
-        run: cargo test --locked --bin init
+        run: cargo test --locked --bin init --test seccomp
       - name: test, test image's init
         run: cargo test --locked --features test-image --bin init
 
@@ -185,6 +186,8 @@ jobs:
       # The PID 1 tests run the init in its own namespaces through sudo; set
       # here so they fail instead of skipping.
       NL_INIT_ROOT_TESTS: "1"
+      # The Rust BPF assemblers' filters are held against libseccomp.so.2 (#271).
+      NL_LIBSECCOMP: required
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

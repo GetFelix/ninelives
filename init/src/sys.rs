@@ -257,6 +257,7 @@ pub(crate) fn key_bits(fd: impl AsFd) -> io::Result<[u8; power::KEY_BITS_LEN]> {
 /// records going to `/dev/kmsg`. The qemu boot (#2) shows the usual case.
 // SAFETY: nothing else in the program defines the symbol `main`: the crate is
 // `no_main`, and no dependency defines one.
+#[cfg(not(test))]
 #[unsafe(no_mangle)]
 extern "C" fn main(_argc: libc::c_int, _argv: *const *const libc::c_char) -> libc::c_int {
     crate::entry()
@@ -1377,4 +1378,212 @@ pub(crate) fn file_setattr_project(fd: impl AsFd, projid: u32) -> io::Result<()>
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// One syscall invocation to test against a loaded seccomp filter in a forked
+/// child (`run_seccomp_in_kernel`).
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SeccompProbe {
+    pub(crate) nr: libc::c_long,
+    pub(crate) args: [u64; 6],
+}
+
+/// What the real Linux kernel returned for one [`SeccompProbe`].
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProbeVerdict {
+    /// The call passed seccomp and returned `>= 0`.
+    AllowedOk,
+    /// The call returned `-1` with this `errno` (`EKEYREJECTED` when our
+    /// filters deny it; any other errno proves seccomp let it through to the
+    /// kernel).
+    Errno(i32),
+}
+
+/// Outcome of loading `program` into the real Linux kernel in a forked child
+/// and running a batch of probes (#271).
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum KernelSeccompResult {
+    /// The kernel accepted the BPF program and every probe completed.
+    Probed(Vec<ProbeVerdict>),
+    /// `seccomp(SECCOMP_SET_MODE_FILTER)` failed with this errno (e.g.
+    /// `EINVAL` when the kernel BPF verifier rejects a malformed program).
+    LoadFailed(i32),
+    /// The child was terminated by a signal (e.g. `SIGSYS` on
+    /// `SECCOMP_RET_KILL_PROCESS` or `SECCOMP_RET_TRAP`).
+    Signaled(i32),
+}
+
+#[cfg(test)]
+fn raw_errno() -> i32 {
+    // SAFETY: `__errno_location` is async-signal-safe and returns a valid
+    // thread-local pointer to `c_int`.
+    let ptr = unsafe { libc::__errno_location() };
+    // SAFETY: `__errno_location` always returns a non-null aligned pointer
+    // for the calling thread.
+    unsafe { *ptr }
+}
+
+#[cfg(test)]
+fn write_all_raw(fd: RawFd, mut bytes: &[u8]) {
+    while !bytes.is_empty() {
+        // SAFETY: `bytes` points to `bytes.len()` readable bytes.
+        let n = unsafe { libc::write(fd, bytes.as_ptr().cast(), bytes.len()) };
+        if n <= 0 {
+            break;
+        }
+        if let Ok(written) = usize::try_from(n)
+            && let Some(rest) = bytes.get(written..)
+        {
+            bytes = rest;
+        } else {
+            break;
+        }
+    }
+}
+
+/// Runs inside the forked child using only async-signal-safe raw syscalls
+/// (no allocations, no locks, no formatting): sets `PR_SET_NO_NEW_PRIVS`,
+/// loads `fprog` via `SECCOMP_SET_MODE_FILTER`, runs each probe, writes the
+/// results to `wfd`, and exits via `_exit`.
+#[cfg(test)]
+fn child_seccomp_probe(rfd: RawFd, wfd: RawFd, fprog: &SockFprog, probes: &[SeccompProbe]) -> ! {
+    // SAFETY: closing the unused read end of the pipe in the child.
+    unsafe { libc::close(rfd) };
+    // SAFETY: `PR_SET_NO_NEW_PRIVS` takes plain integers and touches no memory.
+    let rc = unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) };
+    if rc != 0 {
+        write_all_raw(wfd, &(-1i32).to_ne_bytes());
+        write_all_raw(wfd, &raw_errno().to_ne_bytes());
+        // SAFETY: closing the pipe before exiting.
+        unsafe { libc::close(wfd) };
+        exit_now(1);
+    }
+    // SAFETY: `fprog` and its backing `Insn` slice live on the parent's stack
+    // copied across `fork`, valid until `_exit`.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_seccomp,
+            SECCOMP_SET_MODE_FILTER,
+            0u32,
+            ptr::from_ref(fprog),
+        )
+    };
+    if rc != 0 {
+        write_all_raw(wfd, &(-2i32).to_ne_bytes());
+        write_all_raw(wfd, &raw_errno().to_ne_bytes());
+        // SAFETY: closing the pipe before exiting.
+        unsafe { libc::close(wfd) };
+        exit_now(2);
+    }
+    write_all_raw(wfd, &[0u8; 8]);
+    for probe in probes {
+        let [a0, a1, a2, a3, a4, a5] = probe.args;
+        // SAFETY: caller provides non-destructive probe arguments; the kernel
+        // validates pointers/fds when allowed or returns `EKEYREJECTED` when
+        // denied by seccomp.
+        let rc = unsafe { libc::syscall(probe.nr, a0, a1, a2, a3, a4, a5) };
+        let word: i32 = if rc < 0 { raw_errno() } else { 0 };
+        write_all_raw(wfd, &word.to_ne_bytes());
+    }
+    // SAFETY: closing the write end of the pipe before exiting.
+    unsafe { libc::close(wfd) };
+    exit_now(0)
+}
+
+/// Forks an unprivileged child, sets `PR_SET_NO_NEW_PRIVS`, loads `program`
+/// into the real Linux kernel with `seccomp(SECCOMP_SET_MODE_FILTER)`, runs
+/// `probes`, and returns every kernel verdict. The loaded program must allow
+/// `write`, `close`, and `exit_group` unless the test expects a signal or a
+/// load failure.
+#[cfg(test)]
+pub(crate) fn run_seccomp_in_kernel(
+    program: &[Insn],
+    probes: &[SeccompProbe],
+) -> io::Result<KernelSeccompResult> {
+    use std::io::Read as _;
+
+    let len = libc::c_ushort::try_from(program.len())
+        .map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
+    let fprog = SockFprog {
+        len,
+        filter: program.as_ptr(),
+    };
+    let (read_fd, write_fd) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)
+        .map_err(|e| io::Error::from_raw_os_error(e.raw_os_error()))?;
+    let rfd = read_fd.as_raw_fd();
+    let wfd = write_fd.as_raw_fd();
+    // SAFETY: the child immediately runs `child_seccomp_probe`, which only
+    // invokes async-signal-safe raw syscalls (`close`, `prctl`, `syscall`,
+    // `write`, `_exit`) and never allocates or touches Rust runtime locks.
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if pid == 0 {
+        child_seccomp_probe(rfd, wfd, &fprog, probes);
+    }
+    drop(write_fd);
+    let mut reader = std::fs::File::from(read_fd);
+    let mut buf = Vec::new();
+    reader.read_to_end(&mut buf)?;
+    let mut status: libc::c_int = 0;
+    loop {
+        // SAFETY: `pid` is our live child and `status` is a valid `c_int`.
+        let waited = unsafe { libc::waitpid(pid, &raw mut status, 0) };
+        if waited < 0 {
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            return Err(err);
+        }
+        break;
+    }
+    if libc::WIFSIGNALED(status) {
+        return Ok(KernelSeccompResult::Signaled(libc::WTERMSIG(status)));
+    }
+    let Some((header, rest)) = buf.split_at_checked(8) else {
+        return Err(io::Error::other(format!(
+            "child exited with status {status:#x} and {} bytes",
+            buf.len()
+        )));
+    };
+    let tag = i32::from_ne_bytes([
+        header.first().copied().unwrap_or(0),
+        header.get(1).copied().unwrap_or(0),
+        header.get(2).copied().unwrap_or(0),
+        header.get(3).copied().unwrap_or(0),
+    ]);
+    let code = i32::from_ne_bytes([
+        header.get(4).copied().unwrap_or(0),
+        header.get(5).copied().unwrap_or(0),
+        header.get(6).copied().unwrap_or(0),
+        header.get(7).copied().unwrap_or(0),
+    ]);
+    if tag == -2 {
+        return Ok(KernelSeccompResult::LoadFailed(code));
+    }
+    if tag != 0 || !libc::WIFEXITED(status) || libc::WEXITSTATUS(status) != 0 {
+        return Err(io::Error::from_raw_os_error(code));
+    }
+    let (chunks, rem) = rest.as_chunks::<4>();
+    if !rem.is_empty() || chunks.len() != probes.len() {
+        return Err(io::Error::other(format!(
+            "expected {} probe verdicts, got {} ({} trailing bytes)",
+            probes.len(),
+            chunks.len(),
+            rem.len()
+        )));
+    }
+    let verdicts = chunks
+        .iter()
+        .map(|&bytes| match i32::from_ne_bytes(bytes) {
+            0 => ProbeVerdict::AllowedOk,
+            errno => ProbeVerdict::Errno(errno),
+        })
+        .collect();
+    Ok(KernelSeccompResult::Probed(verdicts))
 }

@@ -338,3 +338,403 @@ fn the_image_builds_numbers_are_this_machines() {
         assert_eq!(numbers.get(name), Some(&nr), "{name} on {arch}");
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn kernel_loads_and_enforces_service_prefix() {
+    use crate::sys::{KernelSeccompResult, ProbeVerdict, SeccompProbe, run_seccomp_in_kernel};
+
+    let program = service_program(&[ALLOW_ALL]).unwrap();
+    let bad_fd = (-1i64) as u64;
+    let high = 1u64 << 32;
+
+    let mut cases: Vec<(&str, SeccompProbe, bool, bool)> = vec![
+        // Unlisted call falls through to ALLOW_ALL.
+        (
+            "getpid",
+            SeccompProbe {
+                nr: libc::SYS_getpid,
+                args: [0; 6],
+            },
+            true,
+            true,
+        ),
+        // prlimit64: pid 0 allowed (NULL limits succeeds), nonzero pid denied.
+        (
+            "prlimit64(0)",
+            SeccompProbe {
+                nr: libc::SYS_prlimit64,
+                args: [0, libc::RLIMIT_NOFILE as u64, 0, 0, 0, 0],
+            },
+            true,
+            true,
+        ),
+        (
+            "prlimit64(high|0)",
+            SeccompProbe {
+                nr: libc::SYS_prlimit64,
+                args: [high, libc::RLIMIT_NOFILE as u64, 0, 0, 0, 0],
+            },
+            true,
+            true,
+        ),
+        (
+            "prlimit64(1)",
+            SeccompProbe {
+                nr: libc::SYS_prlimit64,
+                args: [1, libc::RLIMIT_NOFILE as u64, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "prlimit64(LAUNCHER)",
+            SeccompProbe {
+                nr: libc::SYS_prlimit64,
+                args: [LAUNCHER, libc::RLIMIT_NOFILE as u64, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "prlimit64(high|1)",
+            SeccompProbe {
+                nr: libc::SYS_prlimit64,
+                args: [high | 1, libc::RLIMIT_NOFILE as u64, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        // sched_set* calls: pid 0 passes seccomp (null ptr -> EINVAL/EFAULT), pid != 0 -> EKEYREJECTED.
+        (
+            "sched_setattr(0)",
+            SeccompProbe {
+                nr: libc::SYS_sched_setattr,
+                args: [0; 6],
+            },
+            true,
+            false,
+        ),
+        (
+            "sched_setattr(1)",
+            SeccompProbe {
+                nr: libc::SYS_sched_setattr,
+                args: [1, 0, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "sched_setscheduler(0)",
+            SeccompProbe {
+                nr: libc::SYS_sched_setscheduler,
+                args: [0; 6],
+            },
+            true,
+            false,
+        ),
+        (
+            "sched_setscheduler(1)",
+            SeccompProbe {
+                nr: libc::SYS_sched_setscheduler,
+                args: [1, 0, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "sched_setparam(0)",
+            SeccompProbe {
+                nr: libc::SYS_sched_setparam,
+                args: [0; 6],
+            },
+            true,
+            false,
+        ),
+        (
+            "sched_setparam(1)",
+            SeccompProbe {
+                nr: libc::SYS_sched_setparam,
+                args: [1, 0, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "sched_setaffinity(0)",
+            SeccompProbe {
+                nr: libc::SYS_sched_setaffinity,
+                args: [0; 6],
+            },
+            true,
+            false,
+        ),
+        (
+            "sched_setaffinity(1)",
+            SeccompProbe {
+                nr: libc::SYS_sched_setaffinity,
+                args: [1, 0, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        // setpriority: PRIO_PROCESS (0) and who 0 allowed; everything else denied.
+        (
+            "setpriority(PROCESS,0)",
+            SeccompProbe {
+                nr: libc::SYS_setpriority,
+                args: [0, 0, 0, 0, 0, 0],
+            },
+            true,
+            false,
+        ),
+        (
+            "setpriority(PROCESS,1)",
+            SeccompProbe {
+                nr: libc::SYS_setpriority,
+                args: [0, 1, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "setpriority(PGRP,0)",
+            SeccompProbe {
+                nr: libc::SYS_setpriority,
+                args: [1, 0, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "setpriority(USER,0)",
+            SeccompProbe {
+                nr: libc::SYS_setpriority,
+                args: [2, 0, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        // ioprio_set: IOPRIO_WHO_PROCESS (1) and who 0 allowed; everything else denied.
+        (
+            "ioprio_set(PROCESS,0)",
+            SeccompProbe {
+                nr: libc::SYS_ioprio_set,
+                args: [1, 0, 0, 0, 0, 0],
+            },
+            true,
+            false,
+        ),
+        (
+            "ioprio_set(PROCESS,1)",
+            SeccompProbe {
+                nr: libc::SYS_ioprio_set,
+                args: [1, 1, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "ioprio_set(PGRP,0)",
+            SeccompProbe {
+                nr: libc::SYS_ioprio_set,
+                args: [2, 0, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "ioprio_set(USER,0)",
+            SeccompProbe {
+                nr: libc::SYS_ioprio_set,
+                args: [3, 0, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        // ioctl: flag/project-setting requests denied (even with high bits set), others pass.
+        (
+            "ioctl(FS_IOC_SETFLAGS)",
+            SeccompProbe {
+                nr: libc::SYS_ioctl,
+                args: [bad_fd, u64::from(FS_IOC_SETFLAGS), 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "ioctl(FS_IOC32_SETFLAGS)",
+            SeccompProbe {
+                nr: libc::SYS_ioctl,
+                args: [bad_fd, u64::from(FS_IOC32_SETFLAGS), 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "ioctl(FS_IOC_FSSETXATTR)",
+            SeccompProbe {
+                nr: libc::SYS_ioctl,
+                args: [bad_fd, u64::from(FS_IOC_FSSETXATTR), 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "ioctl(high|FS_IOC_SETFLAGS)",
+            SeccompProbe {
+                nr: libc::SYS_ioctl,
+                args: [
+                    bad_fd,
+                    (0xdead_u64 << 32) | u64::from(FS_IOC_SETFLAGS),
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
+            },
+            false,
+            false,
+        ),
+        (
+            "ioctl(FS_IOC_GETFLAGS)",
+            SeccompProbe {
+                nr: libc::SYS_ioctl,
+                args: [bad_fd, 0x8008_6601, 0, 0, 0, 0],
+            },
+            true,
+            false,
+        ),
+        (
+            "ioctl(FIONREAD)",
+            SeccompProbe {
+                nr: libc::SYS_ioctl,
+                args: [bad_fd, 0x541b, 0, 0, 0, 0],
+            },
+            true,
+            false,
+        ),
+        // file_setattr: always denied.
+        (
+            "file_setattr",
+            SeccompProbe {
+                nr: SYS_FILE_SETATTR,
+                args: [bad_fd, 0, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+    ];
+    #[cfg(target_arch = "x86_64")]
+    cases.push((
+        "x32 getpid",
+        SeccompProbe {
+            nr: libc::SYS_getpid | 0x4000_0000,
+            args: [0; 6],
+        },
+        false,
+        false,
+    ));
+
+    let probes: Vec<SeccompProbe> = cases.iter().map(|(_, p, _, _)| *p).collect();
+    let KernelSeccompResult::Probed(verdicts) = run_seccomp_in_kernel(&program, &probes).unwrap()
+    else {
+        panic!("expected kernel to load service_filter and complete all probes");
+    };
+    for ((label, _, expect_allowed, expect_ok), verdict) in cases.iter().zip(verdicts) {
+        if *expect_ok {
+            assert_eq!(verdict, ProbeVerdict::AllowedOk, "{label}");
+        } else if *expect_allowed {
+            assert_ne!(
+                verdict,
+                ProbeVerdict::Errno(libc::EKEYREJECTED),
+                "{label} was unexpectedly denied by seccomp"
+            );
+        } else {
+            assert_eq!(
+                verdict,
+                ProbeVerdict::Errno(libc::EKEYREJECTED),
+                "{label} should be denied with EKEYREJECTED"
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn kernel_service_prefix_falls_through_to_stacked_service_program() {
+    use crate::sys::{KernelSeccompResult, ProbeVerdict, SeccompProbe, run_seccomp_in_kernel};
+
+    // Minimal service program: allows write/close/exit_group/getpid, denies everything else with EPERM.
+    let service = [
+        Insn {
+            code: LD_ABS,
+            jt: 0,
+            jf: 0,
+            k: NR,
+        },
+        Insn {
+            code: JEQ,
+            jt: 4,
+            jf: 0,
+            k: libc::SYS_write as u32,
+        },
+        Insn {
+            code: JEQ,
+            jt: 3,
+            jf: 0,
+            k: libc::SYS_close as u32,
+        },
+        Insn {
+            code: JEQ,
+            jt: 2,
+            jf: 0,
+            k: libc::SYS_exit_group as u32,
+        },
+        Insn {
+            code: JEQ,
+            jt: 1,
+            jf: 0,
+            k: libc::SYS_getpid as u32,
+        },
+        Insn {
+            code: RET,
+            jt: 0,
+            jf: 0,
+            k: SERVICE_SAYS,
+        },
+        ALLOW_ALL,
+    ];
+    let program = service_program(&service).unwrap();
+    let probes = [
+        SeccompProbe {
+            nr: libc::SYS_getpid,
+            args: [0; 6],
+        },
+        SeccompProbe {
+            nr: libc::SYS_getuid,
+            args: [0; 6],
+        },
+        SeccompProbe {
+            nr: libc::SYS_prlimit64,
+            args: [0, libc::RLIMIT_NOFILE as u64, 0, 0, 0, 0],
+        },
+        SeccompProbe {
+            nr: libc::SYS_prlimit64,
+            args: [1, libc::RLIMIT_NOFILE as u64, 0, 0, 0, 0],
+        },
+    ];
+    let KernelSeccompResult::Probed(verdicts) = run_seccomp_in_kernel(&program, &probes).unwrap()
+    else {
+        panic!("expected kernel to load stacked service program");
+    };
+    assert_eq!(
+        verdicts,
+        [
+            ProbeVerdict::AllowedOk,
+            ProbeVerdict::Errno(libc::EPERM),
+            ProbeVerdict::Errno(libc::EPERM),
+            ProbeVerdict::Errno(libc::EKEYREJECTED),
+        ]
+    );
+}

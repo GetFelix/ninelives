@@ -1,7 +1,9 @@
 # 0002: PID 1 is our own init, written in Rust
 
-**Status:** Accepted, 2026-11-18. Holds through M2, reviewed again at M5
-([#15](https://github.com/GetFelix/ninelives/issues/15)).
+**Status:** Superseded by [0038](0038-init-scope-and-boundaries.md), 2026-12-31.
+Originally accepted 2026-11-18; held through M2 and re-decided openly with the
+init's actual scope and frozen boundaries ([#272](https://github.com/GetFelix/ninelives/issues/272),
+[#15](https://github.com/GetFelix/ninelives/issues/15)).
 
 ## Context
 

@@ -168,7 +168,7 @@ felix-felixd = { is = "runs", since = 2026-12-18, see = ["scripts/smoke_cluster.
 nl-network = { is = "runs", since = 2026-12-25, see = ["network/src", "#556"], news = "A machine gets its address from the network with our own service." }
 time = { is = "runs", since = 2026-12-25, see = ["images/chrony.conf", "#531"] }
 filter = { is = "runs", since = 2026-12-12, see = ["init/src/firewall.rs", "#161"] }
-init = { is = "runs", since = 2026-11-19, see = ["init/src", "0002"] }
+init = { is = "runs", since = 2026-11-19, see = ["init/src", "0002", "0038"] }
 root = { is = "runs", since = 2026-11-19, see = ["rootfs", "0006"] }
 linux = { is = "runs", since = 2026-11-19, see = ["kernel/VERSION", "0007"] }
 disk-boot = { is = "runs", since = 2026-11-19, see = ["scripts/boot_image.py", "docs/components/image.md"] }
@@ -743,7 +743,7 @@ id = "machine"
 at = "init"
 lane = "out"
 today = "The image boots in qemu on x86-64 and Arm. In our tests, machines with the production images join, form a cluster and run Felix, felixd and a VM. In another test, a program carries on when one of three machines is lost. A second root for updates and encrypted disks aren’t built."
-records = ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0018", "0037"]
+records = ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0018", "0037", "0038"]
 read = [
   { name = "What boots on each machine", url = "/design/os/" },
   { name = "Roles and cluster sizes", url = "/design/topology/" },

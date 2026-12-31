@@ -70,7 +70,7 @@ mod clock;
 mod console;
 #[cfg(all(target_os = "linux", not(test)))]
 mod host;
-#[cfg(all(target_os = "linux", not(test)))]
+#[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 mod sys;
 

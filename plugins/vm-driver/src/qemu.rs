@@ -393,7 +393,23 @@ enum ExitState {
         asked: bool,
         /// The guest powered itself off: QEMU exited 0 with nobody asking.
         by_guest: bool,
+        /// How the QEMU child exited, if the slot launcher reported it.
+        exit: Option<Exit>,
     },
+}
+
+fn format_exit(exit: Exit) -> String {
+    match exit {
+        Exit::Code(code) => format!("exit code {code}"),
+        Exit::Signal(sig) => match sig {
+            6 => "signal 6 (SIGABRT)".to_owned(),
+            9 => "signal 9 (SIGKILL)".to_owned(),
+            11 => "signal 11 (SIGSEGV)".to_owned(),
+            15 => "signal 15 (SIGTERM)".to_owned(),
+            31 => "signal 31 (SIGSYS)".to_owned(),
+            other => format!("signal {other}"),
+        },
+    }
 }
 
 impl ExitState {
@@ -1024,6 +1040,7 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
                 at: now,
                 asked: false,
                 by_guest: false,
+                exit: None,
             };
             let exit = if busy.contains(&slot) {
                 match self.launcher.adopt(slot).await {
@@ -1099,6 +1116,7 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
             at: now,
             asked,
             by_guest,
+            exit,
         };
         let _ = drop_record_of(&self.dir(id), vm.slot);
         Self::lock(&self.full).remove(id.as_str());
@@ -1113,6 +1131,15 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
             } else {
                 n.saturating_add(1)
             };
+            let why = exit.map(format_exit);
+            tracing::warn!(
+                vm = %id.as_str(),
+                slot = vm.slot,
+                exit = why.as_deref().unwrap_or("unknown"),
+                crashes = *n,
+                ran_ms = ran.as_millis() as u64,
+                "VM QEMU exited unexpectedly"
+            );
         }
     }
 
@@ -1284,6 +1311,7 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
                 by_guest: false,
                 full: false,
                 attach_refused: None,
+                last_exit: None,
                 now: self.now(),
             });
         }
@@ -1316,34 +1344,48 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
         let by_guest = vms
             .get(id.as_str())
             .is_some_and(|vm| matches!(vm.exit, ExitState::Exited { by_guest: true, .. }));
-        let (qemu, spec, restarted, attach_refused) = match vms.get_mut(id.as_str()) {
-            None => (Qemu::Absent, None, None, None),
+        let (qemu, spec, restarted, attach_refused, last_exit) = match vms.get_mut(id.as_str()) {
+            None => (Qemu::Absent, None, None, None, None),
             Some(vm) => {
                 if answers {
                     vm.answered = true;
                 }
-                let qemu = match (&vm.exit, vm.stopping) {
+                let (qemu, last_exit) = match (&vm.exit, vm.stopping) {
                     (
                         ExitState::Exited {
                             at,
                             asked,
                             by_guest,
+                            exit,
                         },
                         _,
-                    ) => Qemu::Exited {
-                        at: *at,
-                        asked: *asked || *by_guest,
-                    },
-                    (_, Some(since)) => Qemu::Stopping { since },
-                    (_, None) if vm.answered => Qemu::Running {
-                        version: vm.version,
-                    },
-                    (_, None) => Qemu::Starting {
-                        since: vm.since,
-                        version: vm.version,
-                    },
+                    ) => {
+                        let asked = *asked || *by_guest;
+                        let last_exit = (!asked).then_some(*exit).flatten().map(format_exit);
+                        (Qemu::Exited { at: *at, asked }, last_exit)
+                    }
+                    (_, Some(since)) => (Qemu::Stopping { since }, None),
+                    (_, None) if vm.answered => (
+                        Qemu::Running {
+                            version: vm.version,
+                        },
+                        None,
+                    ),
+                    (_, None) => (
+                        Qemu::Starting {
+                            since: vm.since,
+                            version: vm.version,
+                        },
+                        None,
+                    ),
                 };
-                (qemu, vm.spec.clone(), vm.restarted, vm.attach_refused)
+                (
+                    qemu,
+                    vm.spec.clone(),
+                    vm.restarted,
+                    vm.attach_refused,
+                    last_exit,
+                )
             }
         };
         Ok(Seen {
@@ -1355,6 +1397,7 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
             by_guest,
             full,
             attach_refused,
+            last_exit,
             stands: runs
                 && self
                     .stands

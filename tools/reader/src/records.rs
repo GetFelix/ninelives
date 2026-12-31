@@ -163,6 +163,231 @@ pub async fn read_recent(
     })
 }
 
+/// Summary of the latest state snapshot recorded on `wl.<workload>.snap`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SnapshotInfo {
+    /// Offset of the snapshot record on `wl.<workload>.snap`.
+    pub offset: u64,
+    /// Microseconds since Unix epoch when the snapshot was appended.
+    pub timestamp_micros: u64,
+    /// Lease epoch of the machine that wrote the snapshot.
+    pub epoch: u64,
+    /// Next input offset covered by this snapshot.
+    pub input_offset: u64,
+    /// Output stream tail at the time of this snapshot.
+    pub output_tail: u64,
+    /// Encoded state byte size (when stored whole).
+    pub bytes: usize,
+    /// Number of chunks when stored as a chunked manifest (0 when whole).
+    pub chunks: usize,
+    /// Optional human-readable rendering emitted alongside the snapshot.
+    pub rendering: Option<String>,
+    /// Bounded preview of the raw snapshot bytes (up to 4 KiB) when whole.
+    pub raw_preview: Vec<u8>,
+}
+
+/// Full live inspection payload for one workload: its output stream, effect
+/// calls & responses, and latest state snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Detail {
+    pub recent: Recent,
+    /// Recent records on `wl.<workload>.calls`, oldest first.
+    pub calls: Vec<Listed>,
+    pub calls_tail: u64,
+    /// Recent records on `wl.<workload>.resp`, oldest first.
+    pub responses: Vec<Listed>,
+    pub responses_tail: u64,
+    /// Latest decoded snapshot on `wl.<workload>.snap`, if any.
+    pub snapshot: Option<SnapshotInfo>,
+    pub snap_tail: u64,
+}
+
+/// Reads the last `count` records of an auxiliary workload stream (calls or
+/// responses), returning `(records, tail)`. Missing or unserved streams return
+/// an empty list so they never block the primary output view.
+async fn aux_recent<L: Log>(
+    log: &L,
+    workload: &str,
+    stream_name: &str,
+    count: u64,
+) -> (Vec<Listed>, u64) {
+    let stream = StreamRef::named(stream_name);
+    let tail = match log.tail(&stream).await {
+        Ok(tail) => tail,
+        Err(_) => return (Vec::new(), 0),
+    };
+    if tail == 0 {
+        return (Vec::new(), 0);
+    }
+    let mut from = tail.saturating_sub(count);
+    let mut found = Vec::new();
+    let mut next = from;
+    let mut trims = 0_u32;
+    while next < tail {
+        let end = tail.min(next.saturating_add(PAGE));
+        match log.page(&stream, next, end).await {
+            Ok(page) if page.next > next => {
+                found.extend(page.records);
+                next = page.next;
+            }
+            Ok(_) => break,
+            Err(ReadError::Trimmed { oldest }) if oldest > next && trims < TRIMS => {
+                found.clear();
+                from = oldest.min(tail);
+                next = from;
+                trims = trims.saturating_add(1);
+            }
+            Err(_) => break,
+        }
+    }
+    let records = found
+        .iter()
+        .map(|rec| Listed {
+            at: At {
+                stream: stream.clone(),
+                offset: rec.offset,
+            },
+            meta: Meta::of(rec),
+            what: written(workload, &rec.payload),
+        })
+        .collect();
+    (records, tail)
+}
+
+/// Reads the latest snapshot (and adjacent rendering if present) from
+/// `wl.<workload>.snap`.
+async fn latest_snapshot<L: Log>(log: &L, workload: &str) -> (Option<SnapshotInfo>, u64) {
+    const PREVIEW_BYTES: usize = 4_096;
+    const LOOK_BACK: u64 = 64;
+    let stream = StreamRef::named(&felixd_core::names::snapshot_stream(workload));
+    let tail = match log.tail(&stream).await {
+        Ok(tail) => tail,
+        Err(_) => return (None, 0),
+    };
+    if tail == 0 {
+        return (None, 0);
+    }
+    let mut end = tail;
+    let mut floor = tail.saturating_sub(LOOK_BACK.saturating_mul(4));
+    let mut after: Option<(u64, u64, u64, String)> = None;
+    while end > floor {
+        let from = end.saturating_sub(LOOK_BACK).max(floor);
+        let page = match log.page(&stream, from, end).await {
+            Ok(page) => page.records,
+            Err(ReadError::Trimmed { oldest }) if oldest > from => {
+                floor = oldest;
+                continue;
+            }
+            Err(_) => return (None, tail),
+        };
+        for record in page.iter().rev() {
+            let Ok(decoded) = felixd_core::snapshot::decode(&record.payload) else {
+                continue;
+            };
+            let next = after.take();
+            if let felixd_core::snapshot::Record::Rendering {
+                epoch,
+                input_offset,
+                text,
+            } = decoded
+            {
+                after = Some((record.offset, input_offset, epoch, text.to_owned()));
+                continue;
+            }
+            match decoded {
+                felixd_core::snapshot::Record::Whole(taken, bytes) => {
+                    let rendering = next.and_then(|(at, rendered, epoch, text)| {
+                        (Some(at) == record.offset.checked_add(1)
+                            && rendered == taken.header.input_offset
+                            && epoch == taken.epoch)
+                            .then_some(text)
+                    });
+                    let preview_len = bytes.len().min(PREVIEW_BYTES);
+                    let preview = bytes.get(..preview_len).unwrap_or_default().to_vec();
+                    return (
+                        Some(SnapshotInfo {
+                            offset: record.offset,
+                            timestamp_micros: record.timestamp_micros,
+                            epoch: taken.epoch,
+                            input_offset: taken.header.input_offset,
+                            output_tail: taken.header.output_tail,
+                            bytes: bytes.len(),
+                            chunks: 0,
+                            rendering,
+                            raw_preview: preview,
+                        }),
+                        tail,
+                    );
+                }
+                felixd_core::snapshot::Record::Manifest(manifest) => {
+                    let taken = manifest.taken;
+                    let rendering = next.and_then(|(at, rendered, epoch, text)| {
+                        (Some(at) == record.offset.checked_add(1)
+                            && rendered == taken.header.input_offset
+                            && epoch == taken.epoch)
+                            .then_some(text)
+                    });
+                    return (
+                        Some(SnapshotInfo {
+                            offset: record.offset,
+                            timestamp_micros: record.timestamp_micros,
+                            epoch: taken.epoch,
+                            input_offset: taken.header.input_offset,
+                            output_tail: taken.header.output_tail,
+                            bytes: 0,
+                            chunks: manifest.chunks.len(),
+                            rendering,
+                            raw_preview: Vec::new(),
+                        }),
+                        tail,
+                    );
+                }
+                _ => continue,
+            }
+        }
+        end = from;
+    }
+    (None, tail)
+}
+
+/// Reads output records, effect calls/responses, and latest snapshot for one
+/// workload over a single `Log + Caches` session.
+pub async fn detail<L: Log + Caches>(
+    log: &L,
+    workload: &str,
+    count: u64,
+) -> Result<Detail, ReadError> {
+    let recent = recent(log, workload, count).await?;
+    let calls_stream = felixd_core::names::calls_stream(workload);
+    let resp_stream = felixd_core::names::response_stream(workload);
+    let (calls, calls_tail) = aux_recent(log, workload, &calls_stream, 64).await;
+    let (responses, responses_tail) = aux_recent(log, workload, &resp_stream, 64).await;
+    let (snapshot, snap_tail) = latest_snapshot(log, workload).await;
+    Ok(Detail {
+        recent,
+        calls,
+        calls_tail,
+        responses,
+        responses_tail,
+        snapshot,
+        snap_tail,
+    })
+}
+
+/// Connects once and reads full program detail (output, effects, snapshot).
+pub async fn read_detail(
+    conn: &Conn,
+    workload: &str,
+    count: u64,
+    within: Duration,
+) -> Result<Detail, String> {
+    let log = once::connect(conn, within).await?;
+    detail(&log, workload, count).await.map_err(|e| match e {
+        ReadError::NotReady(why) => why,
+        e => read_stop(e).to_string(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use felixd_core::lease::encode_epoch;

@@ -994,6 +994,7 @@ fn Live() -> Element {
                         label: "Machines up",
                         pct: host_pct,
                         sub: format!("{reporting_n} of {total_hosts} reporting"),
+                        higher_is_better: true,
                     }
                     if net_pool > 0 {
                         Gauge {
@@ -1007,6 +1008,7 @@ fn Live() -> Element {
                             label: "Replicated vols",
                             pct: rep_pct,
                             sub: format!("{vol_replicated} of {vol_count} · {}", crate::run::size(vol_bytes)),
+                            higher_is_better: true,
                         }
                     }
                 }

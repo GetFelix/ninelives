@@ -55,6 +55,7 @@ fn wants(found: vms::Wanted) -> Wants {
         serial: d.serial.as_deref().map(clean),
         boot: d.boot,
         read_only: d.read_only,
+        image: d.image,
     };
     Wants {
         on: found.on,
@@ -73,6 +74,8 @@ fn seen(found: Observed) -> Seen {
         runs: status("version").and_then(|v| v.as_u64()),
         paused: status("paused").and_then(|v| v.as_str()).map(clean),
         by_guest: status("by").and_then(|v| v.as_str()) == Some("guest"),
+        exit: status("exit").and_then(|v| v.as_str()).map(clean),
+        crashes: status("crashes").and_then(|v| v.as_u64()),
     }
 }
 

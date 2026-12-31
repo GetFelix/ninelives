@@ -45,6 +45,7 @@ fn what_is_wanted_is_the_entry_vm_placement_writes() {
         serial: Some("boot".to_owned()),
         boot: true,
         read_only: false,
+        image: false,
     };
     assert_eq!(web.disks, [disk]);
     assert!(web.cards.is_empty());
@@ -53,7 +54,20 @@ fn what_is_wanted_is_the_entry_vm_placement_writes() {
         "disks":[{"volume":"v1","read_only":true}],"nics":[{"mac":"02:4e:00:00:00:01","vlan":3}]}}"#;
     let cards = wanted(cards).unwrap();
     assert_eq!(cards.cards, ["02:4e:00:00:00:01"]);
-    assert!(cards.disks[0].read_only && cards.disks[0].serial.is_none());
+    assert!(cards.disks[0].read_only && cards.disks[0].serial.is_none() && !cards.disks[0].image);
+    // Container app VM entries attach shared read-only image disks alongside data volumes.
+    let app_vm = br#"{"format":1,"power":"on","spec":{"vcpus":2,"memory_mib":2048,
+        "disks":[
+            {"image":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","namespace":"system","serial":"runner","read_only":true,"boot":true},
+            {"image":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","namespace":"system","serial":"c0","read_only":true,"boot":false},
+            {"volume":"v3b-d2","serial":"v-data","read_only":false,"boot":false}
+        ],"nics":[]}}"#;
+    let app_vm = wanted(app_vm).unwrap();
+    assert_eq!(app_vm.disks.len(), 3);
+    assert!(app_vm.disks[0].image && app_vm.disks[0].boot && app_vm.disks[0].read_only);
+    assert_eq!(app_vm.disks[0].serial.as_deref(), Some("runner"));
+    assert!(app_vm.disks[1].image && !app_vm.disks[1].boot);
+    assert!(!app_vm.disks[2].image && app_vm.disks[2].id == "v3b-d2");
     for (bytes, why) in [
         (&b"x"[..], "not JSON"),
         (br#"{"format":2}"#, "not format 1"),
@@ -62,6 +76,10 @@ fn what_is_wanted_is_the_entry_vm_placement_writes() {
         (
             br#"{"format":1,"power":"on","spec":{}}"#,
             "no list of disks",
+        ),
+        (
+            br#"{"format":1,"power":"on","spec":{"vcpus":1,"memory_mib":128,"disks":[{}]}}"#,
+            "a disk has neither volume nor image",
         ),
     ] {
         let error = wanted(bytes).unwrap_err();
@@ -299,4 +317,35 @@ fn a_disk_with_no_volume_is_said() {
         seen: 1,
     };
     assert!(disks(&described, &volumes).is_err());
+}
+
+#[test]
+fn container_app_image_disks_are_kept_as_images() {
+    let described = Described {
+        body: json!({"disks": [
+            {"image": "system/nl-runner", "serial": "runner", "read_only": true, "boot": true},
+            {"image": "system/app-forgejo", "serial": "c0", "read_only": true},
+            {"size_gib": 20, "name": "repo-forgejo-data", "serial": "v-data"},
+        ]}),
+        decision: 0x45,
+        seen: 0x45,
+    };
+    let volumes = placement(&[("repo-forgejo-data", "v45-d2")]);
+    let found = disks(&described, &volumes).unwrap();
+    assert_eq!(found.len(), 3);
+    assert!(found[0].image);
+    assert!(found[1].image);
+    assert!(!found[2].image);
+    assert_eq!(
+        found[0].json(),
+        json!({"image": "system/nl-runner", "serial": "runner", "boot": true, "read_only": true})
+    );
+    assert_eq!(
+        found[1].json(),
+        json!({"image": "system/app-forgejo", "serial": "c0", "read_only": true})
+    );
+    assert_eq!(
+        found[2].json(),
+        json!({"volume": "repo-forgejo-data", "serial": "v-data"})
+    );
 }

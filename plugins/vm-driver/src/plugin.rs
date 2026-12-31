@@ -47,6 +47,9 @@ pub struct Seen {
     /// The desired version whose disks the running QEMU could not be given:
     /// they wait for its next start.
     pub attach_refused: Option<u64>,
+    /// Human-readable exit code or signal from the last unexpected QEMU exit
+    /// (e.g. `"exit code 1"`, `"signal 9 (SIGKILL)"`), when crashed.
+    pub last_exit: Option<String>,
     /// The host's monotonic clock in ms, the one `qemu`'s times are on.
     pub now: u64,
 }
@@ -320,7 +323,15 @@ impl<H: Hypervisor> Plugin for VmPlugin<H> {
         match seen {
             Sees::Vm(id, seen) => {
                 let here = crate::host::runs_here(seen);
-                let status = wire::status(seen.qemu, here, seen.stands, seen.full, seen.by_guest);
+                let status = wire::status_with_crash(
+                    seen.qemu,
+                    here,
+                    seen.stands,
+                    seen.full,
+                    seen.by_guest,
+                    seen.crashes,
+                    seen.last_exit.as_deref(),
+                );
                 self.reasons.with(id.as_str(), status)
             }
             Sees::Copy(seen) => copy::status(seen),

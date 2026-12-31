@@ -525,13 +525,30 @@ fn says(resource: &resources::Resource) -> String {
         Some(Err(why)) => format!("observed entry unreadable: {}", escape(why.as_bytes())),
         Some(Ok(o)) => {
             let state = o.state().unwrap_or("no state");
+            let mut detail = Vec::new();
+            if let Some(exit) = o.status.get("exit").and_then(serde_json::Value::as_str) {
+                detail.push(escape(exit.as_bytes()));
+            }
+            if let Some(crashes) = o
+                .status
+                .get("crashes")
+                .and_then(serde_json::Value::as_u64)
+                .filter(|&n| n > 0)
+            {
+                detail.push(format!("crash #{crashes}"));
+            }
+            let why = if detail.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", detail.join(", "))
+            };
             let lost = if resource.silent {
                 ", which is lost or off: this is what it said last"
             } else {
                 ""
             };
             format!(
-                "{} on {} (acted on desired version {}){lost}",
+                "{}{why} on {} (acted on desired version {}){lost}",
                 escape(state.as_bytes()),
                 escape(o.host.as_bytes()),
                 o.acted_on

@@ -6,7 +6,7 @@ use dioxus::prelude::*;
 use super::PageHead;
 use crate::Route;
 use crate::audit::Outcome;
-use crate::feed::{Feed, stamp};
+use crate::feed::{Feed, short_principal, stamp};
 use crate::ui::{Panel, ReadNotice, Scroll};
 
 /// What the table of `count` requests is called.
@@ -58,7 +58,7 @@ pub(crate) fn Activity() -> Element {
                                 for e in all {
                                     tr { key: "{e.source.name()}{e.seq}",
                                         td { class: "mono", {stamp(e.at_ms)} }
-                                        td { "{e.who}" }
+                                        td { class: "mono xs", title: "{e.who}", {short_principal(&e.who)} }
                                         td { "{e.what}" }
                                         td { class: "mono", "{e.object}" }
                                         td {

@@ -11,7 +11,7 @@ use crate::access::Act;
 use crate::audit::{self, Filter, Format, LAST, Outcome, Source, Taken, Timeline};
 use crate::connect::{First, Form};
 use crate::data::thousands;
-use crate::feed::{Place, stamp};
+use crate::feed::{Place, short_principal, stamp};
 use crate::teams::{self, Session};
 use crate::ui::{Panel, Scroll};
 
@@ -315,7 +315,7 @@ fn Records(timeline: Timeline) -> Element {
                                 td { class: "mono xs", {stamp(e.at_ms)} }
                                 td { span { class: "chip", "{e.source.name()}" } }
                                 td { class: "num xs opt", "{e.seq}" }
-                                td { class: "xs", "{e.who}" }
+                                td { class: "mono xs", title: "{e.who}", {short_principal(&e.who)} }
                                 td { class: "xs strong ell", "{e.what}" }
                                 td { class: "mono xs opt", "{e.object}" }
                                 td {

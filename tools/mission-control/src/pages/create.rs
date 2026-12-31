@@ -12,14 +12,21 @@ use crate::feed::{Feed, Place};
 use crate::plugins;
 use crate::teams::Session;
 use crate::ui::{Panel, Scroll, capitalize};
-use crate::vm_ops::{CreateDiskSpec, CreateVmForm, VmActor, VmAsk, VmOutcome};
+use crate::vm_ops::{
+    CreateDiskSpec, CreateNetworkForm, CreateVmForm, CreateVolumeForm, VmActor, VmAsk, VmOutcome,
+};
 use crate::wizard::{self, Input};
 
 #[component]
 pub(crate) fn Create(noun: String) -> Element {
     let feed = use_context::<Feed>();
-    if !feed.whole && noun == "vm" {
-        return rsx! { LiveCreateVm {} };
+    if !feed.whole {
+        match noun.as_str() {
+            "vm" => return rsx! { LiveCreateVm {} },
+            "volume" => return rsx! { LiveCreateVolume {} },
+            "network" => return rsx! { LiveCreateNetwork {} },
+            _ => {}
+        }
     }
     rsx! { SampleCreate { noun } }
 }
@@ -373,6 +380,484 @@ fn LiveCreateVm() -> Element {
                         disabled: !can_send || asking,
                         onclick: submit,
                         if asking { "Submitting…" } else { "Create virtual machine" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Live volume creation form submitting `ninelives:volume/create@1` through `VmActor`.
+#[component]
+fn LiveCreateVolume() -> Element {
+    let feed = use_context::<Feed>();
+    let place = use_context::<Place>();
+    let actor = use_context::<VmActor>();
+    let first = use_context::<connect::First>();
+    let can_send = first.cluster.read().is_some();
+
+    let mut name = use_signal(|| "data-vol".to_string());
+    let mut size_gib = use_signal(|| "20".to_string());
+    let mut copies = use_signal(|| "1".to_string());
+    let mut source_mode = use_signal(|| "blank".to_string());
+    let mut image = use_signal(String::new);
+    let mut from_snap = use_signal(String::new);
+    let mut machine = use_signal(String::new);
+    let mut form_err = use_signal(|| None::<String>);
+
+    let machines: Vec<String> = feed
+        .machines
+        .read()
+        .value()
+        .map(|h| h.iter().map(|m| m.id.clone()).collect())
+        .unwrap_or_default();
+
+    let last = actor.last.read().clone();
+    let vol_name_trimmed = name.read().trim().to_string();
+    let asking = actor.asking();
+
+    let cli_preview = {
+        let mut cmd = format!(
+            "fx volume create {} --size {}GiB",
+            if vol_name_trimmed.is_empty() {
+                "<name>"
+            } else {
+                &vol_name_trimmed
+            },
+            size_gib.read().trim()
+        );
+        if copies.read().trim() == "2" {
+            cmd.push_str(" --copies 2");
+        }
+        if *source_mode.read() == "image" && !image.read().trim().is_empty() {
+            cmd.push_str(&format!(" --image {}", image.read().trim()));
+        } else if *source_mode.read() == "snapshot" && !from_snap.read().trim().is_empty() {
+            cmd.push_str(&format!(" --from {}", from_snap.read().trim()));
+        }
+        if !machine.read().trim().is_empty() {
+            cmd.push_str(&format!(" --machine {}", machine.read().trim()));
+        }
+        cmd
+    };
+
+    let submit = move |_| {
+        let Ok(gib) = size_gib.read().trim().parse::<u32>() else {
+            form_err.set(Some(
+                "Size must be a whole number of GiB (1–65536).".to_string(),
+            ));
+            return;
+        };
+        let Ok(parsed_copies) = copies.read().trim().parse::<u8>() else {
+            form_err.set(Some("Copies must be 1 or 2.".to_string()));
+            return;
+        };
+        let img = if *source_mode.read() == "image" {
+            let v = image.read().trim().to_string();
+            if v.is_empty() {
+                form_err.set(Some(
+                    "Enter an image name (for example system/ubuntu).".to_string(),
+                ));
+                return;
+            }
+            Some(v)
+        } else {
+            None
+        };
+        let snap = if *source_mode.read() == "snapshot" {
+            let v = from_snap.read().trim().to_string();
+            if v.is_empty() {
+                form_err.set(Some(
+                    "Enter a source snapshot (volume/snapshot).".to_string(),
+                ));
+                return;
+            }
+            Some(v)
+        } else {
+            None
+        };
+        form_err.set(None);
+        actor.send.call(VmAsk::VolumeCreate(CreateVolumeForm {
+            name: name.read().trim().to_string(),
+            size_gib: gib,
+            copies: parsed_copies,
+            image: img,
+            from: snap,
+            machine: (!machine.read().trim().is_empty()).then(|| machine.read().trim().to_string()),
+        }));
+    };
+
+    rsx! {
+        PageHead {
+            title: "Create volume".to_string(),
+            lede: "Submits ninelives:volume/create@1 through admission and vm-placement.".to_string(),
+            actions: rsx! {
+                Link { class: "btn", to: Route::Resources { noun: "volume".to_string() }, "All volumes" }
+            },
+        }
+        if let Some(err) = form_err() {
+            div { class: "callout", role: "status", style: "margin-bottom:var(--space-3)",
+                span { class: "strong", "Check the form. " }
+                "{err}"
+            }
+        }
+        if let Some(last) = &last {
+            if last.is_of(&place, &vol_name_trimmed) {
+                match &last.outcome {
+                    VmOutcome::Asking => rsx! {
+                        div { class: "callout calm", role: "status", style: "margin-bottom:var(--space-3)",
+                            span { class: "strong", "Submitting volume/create for {vol_name_trimmed}…" }
+                            " Waiting for admission and vm-placement."
+                        }
+                    },
+                    VmOutcome::Done { title, detail, decision } => rsx! {
+                        div { class: "callout calm", role: "status", style: "margin-bottom:var(--space-3)",
+                            span { class: "strong", "{title} " }
+                            "{detail} "
+                            Link {
+                                class: "mono",
+                                to: Route::Resource { noun: "volume".to_string(), name: vol_name_trimmed.clone() },
+                                "Open /r/volume/{vol_name_trimmed}"
+                            }
+                            if let Some(from) = decision {
+                                " · "
+                                Link { class: "mono", to: Route::Why { from: from.clone() }, "{from}" }
+                            }
+                        }
+                    },
+                    VmOutcome::Refused { title, detail, decision } => rsx! {
+                        div { class: "callout", role: "alert", style: "margin-bottom:var(--space-3)",
+                            span { class: "strong", "{title} " }
+                            "{detail}"
+                            if let Some(from) = decision {
+                                " "
+                                Link { class: "mono", to: Route::Why { from: from.clone() }, "{from}" }
+                            }
+                        }
+                    },
+                    VmOutcome::Error { title, detail } => rsx! {
+                        div { class: "callout", role: "alert", style: "margin-bottom:var(--space-3)",
+                            span { class: "strong", "{title} " }
+                            "{detail}"
+                        }
+                    },
+                }
+            }
+        }
+        div { class: "cols-even",
+            Panel { title: "Volume settings".to_string(),
+                div { class: "kv",
+                    label { r#for: "vol-name", class: "muted", "Name" }
+                    input {
+                        id: "vol-name",
+                        class: "input mono",
+                        value: "{name}",
+                        placeholder: "data-vol",
+                        oninput: move |e| name.set(e.value()),
+                    }
+                    label { r#for: "vol-size", class: "muted", "Size (GiB)" }
+                    input {
+                        id: "vol-size",
+                        class: "input mono",
+                        r#type: "number",
+                        min: "1",
+                        max: "65536",
+                        value: "{size_gib}",
+                        oninput: move |e| size_gib.set(e.value()),
+                    }
+                    label { r#for: "vol-copies", class: "muted", "Durability" }
+                    select {
+                        id: "vol-copies",
+                        class: "input",
+                        onchange: move |e| copies.set(e.value()),
+                        option { value: "1", selected: *copies.read() == "1", "1 copy (local NVMe/disk)" }
+                        option { value: "2", selected: *copies.read() == "2", "2 copies (replicated across two hosts)" }
+                    }
+                    label { r#for: "vol-source", class: "muted", "Initial contents" }
+                    select {
+                        id: "vol-source",
+                        class: "input",
+                        onchange: move |e| source_mode.set(e.value()),
+                        option { value: "blank", selected: *source_mode.read() == "blank", "Blank volume" }
+                        option { value: "image", selected: *source_mode.read() == "image", "Copy from cluster image" }
+                        option { value: "snapshot", selected: *source_mode.read() == "snapshot", "Clone from volume snapshot" }
+                    }
+                    if *source_mode.read() == "image" {
+                        label { r#for: "vol-image", class: "muted", "Image" }
+                        input {
+                            id: "vol-image",
+                            class: "input mono",
+                            value: "{image}",
+                            placeholder: "system/ubuntu-24.04",
+                            oninput: move |e| image.set(e.value()),
+                        }
+                    }
+                    if *source_mode.read() == "snapshot" {
+                        label { r#for: "vol-snap", class: "muted", "Source snapshot" }
+                        input {
+                            id: "vol-snap",
+                            class: "input mono",
+                            value: "{from_snap}",
+                            placeholder: "pgdata/before-upgrade",
+                            oninput: move |e| from_snap.set(e.value()),
+                        }
+                    }
+                    label { r#for: "vol-machine", class: "muted", "Placement host" }
+                    select {
+                        id: "vol-machine",
+                        class: "input mono",
+                        onchange: move |e| machine.set(e.value()),
+                        option { value: "", selected: machine.read().is_empty(), "Automatic (scheduler picks host)" }
+                        for m in machines.iter() {
+                            option { key: "{m}", value: "{m}", selected: *machine.read() == *m, "{m}" }
+                        }
+                    }
+                }
+            }
+            Panel { title: "What will be asked for".to_string(),
+                p { class: "muted", style: "margin-top:0",
+                    "One typed request to admission, settled by vm-placement. Equivalent CLI command:"
+                }
+                pre { class: "code", "{cli_preview}" }
+                div { class: "actions", style: "margin-top:var(--space-3)",
+                    button {
+                        class: if can_send && !asking { "btn primary" } else { "btn off" },
+                        disabled: !can_send || asking,
+                        onclick: submit,
+                        if asking { "Submitting…" } else { "Create volume" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Live network creation form submitting `ninelives:network/create@1` through `VmActor`.
+#[component]
+fn LiveCreateNetwork() -> Element {
+    let place = use_context::<Place>();
+    let actor = use_context::<VmActor>();
+    let first = use_context::<connect::First>();
+    let can_send = first.cluster.read().is_some();
+
+    let mut name = use_signal(|| "app-net".to_string());
+    let mut kind = use_signal(|| "private".to_string());
+    let mut subnet = use_signal(|| "10.20.0.0/24".to_string());
+    let mut pool_first = use_signal(|| "10.20.0.10".to_string());
+    let mut pool_last = use_signal(|| "10.20.0.250".to_string());
+    let mut gateway = use_signal(|| "10.20.0.1".to_string());
+    let mut dns = use_signal(String::new);
+    let mut vlan = use_signal(String::new);
+    let mut form_err = use_signal(|| None::<String>);
+
+    let last = actor.last.read().clone();
+    let net_name_trimmed = name.read().trim().to_string();
+    let asking = actor.asking();
+
+    let cli_preview = {
+        let mut cmd = format!(
+            "fx network create {} --kind {} --subnet {} --pool {}-{}",
+            if net_name_trimmed.is_empty() {
+                "<name>"
+            } else {
+                &net_name_trimmed
+            },
+            kind.read().trim(),
+            subnet.read().trim(),
+            pool_first.read().trim(),
+            pool_last.read().trim(),
+        );
+        if !gateway.read().trim().is_empty() {
+            cmd.push_str(&format!(" --gateway {}", gateway.read().trim()));
+        }
+        for d in dns
+            .read()
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            cmd.push_str(&format!(" --dns {d}"));
+        }
+        if *kind.read() == "private" && !vlan.read().trim().is_empty() {
+            cmd.push_str(&format!(" --vlan {}", vlan.read().trim()));
+        }
+        cmd
+    };
+
+    let submit = move |_| {
+        let parsed_vlan = if *kind.read() == "private" && !vlan.read().trim().is_empty() {
+            match vlan.read().trim().parse::<u16>() {
+                Ok(v) if (1..=4094).contains(&v) => Some(v),
+                _ => {
+                    form_err.set(Some(
+                        "VLAN ID must be a whole number from 1 to 4094.".to_string(),
+                    ));
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let dns_list: Vec<String> = dns
+            .read()
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        form_err.set(None);
+        actor.send.call(VmAsk::NetworkCreate(CreateNetworkForm {
+            name: name.read().trim().to_string(),
+            kind: kind.read().trim().to_string(),
+            subnet: subnet.read().trim().to_string(),
+            pool_first: pool_first.read().trim().to_string(),
+            pool_last: pool_last.read().trim().to_string(),
+            gateway: (!gateway.read().trim().is_empty()).then(|| gateway.read().trim().to_string()),
+            dns: dns_list,
+            vlan: parsed_vlan,
+        }));
+    };
+
+    rsx! {
+        PageHead {
+            title: "Create network".to_string(),
+            lede: "Submits ninelives:network/create@1 through admission and ipam.".to_string(),
+            actions: rsx! {
+                Link { class: "btn", to: Route::Resources { noun: "network".to_string() }, "All networks" }
+            },
+        }
+        if let Some(err) = form_err() {
+            div { class: "callout", role: "status", style: "margin-bottom:var(--space-3)",
+                span { class: "strong", "Check the form. " }
+                "{err}"
+            }
+        }
+        if let Some(last) = &last {
+            if last.is_of(&place, &net_name_trimmed) {
+                match &last.outcome {
+                    VmOutcome::Asking => rsx! {
+                        div { class: "callout calm", role: "status", style: "margin-bottom:var(--space-3)",
+                            span { class: "strong", "Submitting network/create for {net_name_trimmed}…" }
+                            " Waiting for admission and ipam."
+                        }
+                    },
+                    VmOutcome::Done { title, detail, decision } => rsx! {
+                        div { class: "callout calm", role: "status", style: "margin-bottom:var(--space-3)",
+                            span { class: "strong", "{title} " }
+                            "{detail} "
+                            Link {
+                                class: "mono",
+                                to: Route::Resource { noun: "network".to_string(), name: net_name_trimmed.clone() },
+                                "Open /r/network/{net_name_trimmed}"
+                            }
+                            if let Some(from) = decision {
+                                " · "
+                                Link { class: "mono", to: Route::Why { from: from.clone() }, "{from}" }
+                            }
+                        }
+                    },
+                    VmOutcome::Refused { title, detail, decision } => rsx! {
+                        div { class: "callout", role: "alert", style: "margin-bottom:var(--space-3)",
+                            span { class: "strong", "{title} " }
+                            "{detail}"
+                            if let Some(from) = decision {
+                                " "
+                                Link { class: "mono", to: Route::Why { from: from.clone() }, "{from}" }
+                            }
+                        }
+                    },
+                    VmOutcome::Error { title, detail } => rsx! {
+                        div { class: "callout", role: "alert", style: "margin-bottom:var(--space-3)",
+                            span { class: "strong", "{title} " }
+                            "{detail}"
+                        }
+                    },
+                }
+            }
+        }
+        div { class: "cols-even",
+            Panel { title: "Network settings".to_string(),
+                div { class: "kv",
+                    label { r#for: "net-name", class: "muted", "Name" }
+                    input {
+                        id: "net-name",
+                        class: "input mono",
+                        value: "{name}",
+                        placeholder: "app-net",
+                        oninput: move |e| name.set(e.value()),
+                    }
+                    label { r#for: "net-kind", class: "muted", "Kind" }
+                    select {
+                        id: "net-kind",
+                        class: "input",
+                        onchange: move |e| kind.set(e.value()),
+                        option { value: "private", selected: *kind.read() == "private", "Private (isolated overlay / VLAN)" }
+                        option { value: "lan", selected: *kind.read() == "lan", "LAN (shared host wire)" }
+                    }
+                    label { r#for: "net-subnet", class: "muted", "Subnet (CIDR)" }
+                    input {
+                        id: "net-subnet",
+                        class: "input mono",
+                        value: "{subnet}",
+                        placeholder: "10.20.0.0/24",
+                        oninput: move |e| subnet.set(e.value()),
+                    }
+                    label { r#for: "net-pool-first", class: "muted", "DHCP pool start" }
+                    input {
+                        id: "net-pool-first",
+                        class: "input mono",
+                        value: "{pool_first}",
+                        placeholder: "10.20.0.10",
+                        oninput: move |e| pool_first.set(e.value()),
+                    }
+                    label { r#for: "net-pool-last", class: "muted", "DHCP pool end" }
+                    input {
+                        id: "net-pool-last",
+                        class: "input mono",
+                        value: "{pool_last}",
+                        placeholder: "10.20.0.250",
+                        oninput: move |e| pool_last.set(e.value()),
+                    }
+                    label { r#for: "net-gw", class: "muted", "Gateway (optional)" }
+                    input {
+                        id: "net-gw",
+                        class: "input mono",
+                        value: "{gateway}",
+                        placeholder: "10.20.0.1",
+                        oninput: move |e| gateway.set(e.value()),
+                    }
+                    label { r#for: "net-dns", class: "muted", "DNS servers (optional)" }
+                    input {
+                        id: "net-dns",
+                        class: "input mono",
+                        value: "{dns}",
+                        placeholder: "1.1.1.1, 8.8.8.8",
+                        oninput: move |e| dns.set(e.value()),
+                    }
+                    if *kind.read() == "private" {
+                        label { r#for: "net-vlan", class: "muted", "VLAN ID (optional)" }
+                        input {
+                            id: "net-vlan",
+                            class: "input mono",
+                            r#type: "number",
+                            min: "1",
+                            max: "4094",
+                            value: "{vlan}",
+                            placeholder: "Auto-assigned tunnel",
+                            oninput: move |e| vlan.set(e.value()),
+                        }
+                    }
+                }
+            }
+            Panel { title: "What will be asked for".to_string(),
+                p { class: "muted", style: "margin-top:0",
+                    "One typed request to admission, settled by ipam. Equivalent CLI command:"
+                }
+                pre { class: "code", "{cli_preview}" }
+                div { class: "actions", style: "margin-top:var(--space-3)",
+                    button {
+                        class: if can_send && !asking { "btn primary" } else { "btn off" },
+                        disabled: !can_send || asking,
+                        onclick: submit,
+                        if asking { "Submitting…" } else { "Create network" }
                     }
                 }
             }

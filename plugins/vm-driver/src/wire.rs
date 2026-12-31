@@ -427,7 +427,22 @@ pub fn status(
     full: bool,
     by_guest: bool,
 ) -> serde_json::Value {
+    status_with_crash(qemu, here, stands, full, by_guest, 0, None)
+}
+
+/// [`status`], plus crash count and last unexpected exit code/signal when QEMU
+/// exited without being asked.
+pub fn status_with_crash(
+    qemu: Qemu,
+    here: bool,
+    stands: bool,
+    full: bool,
+    by_guest: bool,
+    crashes: u32,
+    last_exit: Option<&str>,
+) -> serde_json::Value {
     use serde_json::json;
+    let crashed = matches!(qemu, Qemu::Exited { asked: false, .. });
     let mut v = match qemu {
         Qemu::Absent => json!({ "state": "stopped" }),
         Qemu::Starting { version, .. } => json!({ "state": "starting", "version": version }),
@@ -446,6 +461,14 @@ pub fn status(
         }
         if by_guest {
             map.insert("by".to_owned(), json!("guest"));
+        }
+        if crashed {
+            if crashes > 0 {
+                map.insert("crashes".to_owned(), json!(crashes));
+            }
+            if let Some(exit) = last_exit {
+                map.insert("exit".to_owned(), json!(exit));
+            }
         }
     }
     v

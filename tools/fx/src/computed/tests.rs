@@ -277,6 +277,29 @@ fn ls_vm_lists_the_vms_desired_with_what_was_observed() {
     assert_eq!(names, ["db-1", "web-1"]);
 }
 
+#[test]
+fn ls_vm_surfaces_crash_exit_and_count() {
+    let mut c = cluster();
+    let node = br#"{"version":"0.2.0-preview.4","max_workloads":8,"held":1}"#;
+    put(&mut c.log, "nodes", "h1", node);
+    let status = serde_json::json!({
+        "here": true,
+        "state": "crashed",
+        "exit": "signal 6 (SIGABRT)",
+        "crashes": 2,
+    })
+    .to_string();
+    let crashed = drivers::observed(&status, 4, 3, "h1");
+    put(&mut c.log, "observed", "vm-qemu.vm.web-1", &crashed);
+    let shown = text(&ls_of(&c, "/vm").unwrap());
+    assert!(
+        shown.contains(
+            "web-1/  wants on; crashed (signal 6 (SIGABRT), crash #2) on h1 (acted on desired version 4)\n"
+        ),
+        "{shown}"
+    );
+}
+
 /// vm-placement's `out` output keyed `vm/<name>`, as `Whereabouts::write`
 /// writes it; an empty value is a deleted VM's.
 fn placed_out(step: u64, name: &str, value: &[u8]) -> Vec<u8> {

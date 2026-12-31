@@ -234,20 +234,14 @@ def start_entries(a, stack, env, work, admin, follow, processes):
     follow.wait("the entry the app started runs", r"boiler-alert@node-\d:running", 60)
     shot("9d-started", page="boiler is started")
     alerts(stack, fx, env, "boiler-alert")
-    shot("9e-running", "boiler-alert", "Programs")
-    # "Hide" folds the requests away from over the program; filtering to it
-    # keeps its panel above the fold however many programs are running. Then
-    # "Stop", which asks first: its question has the focus, and Tab goes to its
-    # button.
-    shot("9f-room", (267, 717))
-    run("xdotool", "mousemove", "350", "352", "click", "1", env=shot.env)
-    run("xdotool", "type", "boiler-alert", env=shot.env)
-    time.sleep(1)
-    shot("9g-stop", (1210, 580))
+    shot("9e-running", "boiler-alert", "boiler-alert")
+    # "Stop" sits in the program page header and opens an inline confirmation
+    # callout whose question gets focus; Tab + Return confirms it.
+    shot("9g-stop", (1122, 155))
     since = time.time()
     run("xdotool", "key", "--delay", "200", "Tab", "Return", env=shot.env)
     follow.wait("no node has what the app stopped", r"boiler-alert@none:stopped", 30, since)
-    shot("9h-stopped", page="Programs")
+    shot("9h-stopped", page="boiler-alert")
     shot("9n-connections", "connections", "Connections")
     run_module(shot, follow, picker.parent / "asked")
     shot.close()
@@ -460,9 +454,9 @@ def check(a, stack, work, processes):
                 r"^names \[/plant/numbers=cache:views/n /plant/windows=workload:windows /svc/counts=workload:counter\]", 60)
     shot("1b-names-later")
     shot("1c-name", "/plant/windows", "/plant/windows")
-    shot("2-programs", "counter", "Programs")
-    # "Why its last output" on the program's page.
-    shot("2a-why", (1317, 691), "Why")
+    shot("2-programs", "counter", "counter")
+    # "Why its last output" in the program page header.
+    shot("2a-why", (1226, 155), "Why")
     # Pages by name, the last a tab whose page has nothing from a cluster yet.
     shot("2b-requests", "requests", "Requests")
     shot("2c-run", "run", "Run")
@@ -488,7 +482,7 @@ def check(a, stack, work, processes):
     send_through(stack, a.fx.resolve(), starter, [(5, 60), (6, 95), (7, 95), (8, 50)],
                  ["alert", "ok", "alert", "ok"])
     # Its claims on both nodes, below the program.
-    shot("4a-records", "counter", "Programs")
+    shot("4a-records", "counter", "counter")
     shot("4a-records", "down")
 
     since = time.time()

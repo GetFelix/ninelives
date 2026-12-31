@@ -11,7 +11,7 @@ use crate::Route;
 use crate::chart;
 use crate::connect;
 use crate::data::thousands;
-use crate::feed::{Feed, Notice, Place};
+use crate::feed::{Feed, Notice, Place, short_principal};
 use crate::networks::Lease;
 use crate::pages::PageHead;
 use crate::ui::{Kpi, Panel, ReadNotice, Scroll};
@@ -336,8 +336,10 @@ pub(super) fn Vms() -> Element {
                                             td { class: "mono",
                                                 {wants(v).map_or_else(|| "–".to_string(), |w| memory(w.memory_mib))}
                                             }
-                                            td { class: "opt",
-                                                {v.record().map_or("–", |r| r.owner.as_str()).to_string()}
+                                            td {
+                                                class: "opt mono xs",
+                                                title: "{v.record().map_or(\"\", |r| r.owner.as_str())}",
+                                                {v.record().map_or_else(|| "–".to_string(), |r| short_principal(&r.owner))}
                                             }
                                             if problems {
                                                 td { class: "rest", {problem(v).unwrap_or_default()} }
@@ -1802,7 +1804,7 @@ fn Found(vm: Vm, stand: Stand, stale: bool, unlisted: bool) -> Element {
                 }
                 if let Some(r) = vm.record() {
                     dt { "Owner" }
-                    dd { "{r.owner}" }
+                    dd { class: "mono xs", title: "{r.owner}", {short_principal(&r.owner)} }
                     dt { "Decision" }
                     dd { Led { from: decision(r) } }
                 }
@@ -1822,7 +1824,9 @@ fn Found(vm: Vm, stand: Stand, stale: bool, unlisted: bool) -> Element {
 struct Row {
     /// The volume's name, once its record is found.
     volume: Option<String>,
-    /// Its file's id.
+    /// True when backed by a shared read-only library image rather than a volume.
+    image: bool,
+    /// Its file's id (or image SHA-256).
     id: String,
     size: Option<u64>,
     says: String,
@@ -1849,6 +1853,7 @@ fn disks(vm: &Vm, volumes: Option<&Kept>) -> Vec<Row> {
         if r.vm.as_deref() == Some(vm.name.as_str()) {
             rows.push(Row {
                 volume: Some(e.name.clone()),
+                image: false,
                 id: r.id.clone(),
                 size: Some(r.length),
                 says: says(&r.id),
@@ -1857,6 +1862,16 @@ fn disks(vm: &Vm, volumes: Option<&Kept>) -> Vec<Row> {
     }
     for d in listed {
         if rows.iter().all(|r| r.id != d.id) {
+            if d.image {
+                rows.push(Row {
+                    volume: None,
+                    image: true,
+                    id: d.id.clone(),
+                    size: None,
+                    says: says(&d.id),
+                });
+                continue;
+            }
             let known = volumes.into_iter().flat_map(|k| &k.volumes);
             let named = known
                 .filter(|e| e.record.as_ref().is_ok_and(|r| r.id == d.id))
@@ -1865,6 +1880,7 @@ fn disks(vm: &Vm, volumes: Option<&Kept>) -> Vec<Row> {
             let detached = named.is_some();
             rows.push(Row {
                 volume: named,
+                image: false,
                 id: d.id.clone(),
                 size: None,
                 says: if detached {
@@ -1888,10 +1904,43 @@ fn disks(vm: &Vm, volumes: Option<&Kept>) -> Vec<Row> {
 #[component]
 fn Disks(vm: Vm) -> Element {
     let feed = use_context::<Feed>();
+    let place = use_context::<Place>();
+    let actor = use_context::<VmActor>();
+    let first = use_context::<connect::First>();
+    let can_send = !place.sample() && first.cluster.read().is_some();
+    let asking = actor.asking();
+
+    let mut chosen_vol = use_signal(String::new);
+    let mut serial = use_signal(String::new);
+    let mut form_err = use_signal(|| None::<String>);
+
     let read = feed.volumes.read();
     let notice = read.notice("volumes").filter(|_| !read.current());
     let rows = disks(&vm, read.value());
     let known = read.value().is_some() || wants(&vm).is_some();
+    let attached_names: Vec<String> = rows.iter().filter_map(|r| r.volume.clone()).collect();
+    let attachable_volumes: Vec<String> = read
+        .value()
+        .map(|k| {
+            k.volumes
+                .iter()
+                .filter(|e| {
+                    e.record.as_ref().is_ok_and(|r| r.vm.is_none())
+                        && !attached_names.iter().any(|n| n == &e.name)
+                })
+                .map(|e| e.name.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    let selected_vol = {
+        let cur = chosen_vol.read().clone();
+        if !cur.is_empty() && attachable_volumes.iter().any(|v| v == &cur) {
+            cur
+        } else {
+            attachable_volumes.first().cloned().unwrap_or_default()
+        }
+    };
+    let vm_name = vm.name.clone();
     rsx! {
         Panel { title: "Disks".to_string(),
             if notice.is_some() && read.value().is_none() {
@@ -1910,23 +1959,108 @@ fn Disks(vm: Vm) -> Element {
                                 th { "Size" }
                                 th { "File" }
                                 th { "For the virtual machine" }
+                                if can_send {
+                                    th { "Actions" }
+                                }
                             }
                         }
                         tbody {
                             for r in rows {
-                                tr { key: "{r.id}",
-                                    td {
-                                        if let Some(name) = &r.volume {
-                                            Link { class: "mono strong", to: link("volume", name), "{name}" }
-                                        } else {
-                                            span { class: "muted", "not known" }
+                                {
+                                    let is_boot = r.says.to_lowercase().contains("boot");
+                                    let detach_vol = r.volume.clone();
+                                    let detach_vm = vm_name.clone();
+                                    rsx! {
+                                        tr { key: "{r.id}",
+                                            td {
+                                                if let Some(name) = &r.volume {
+                                                    Link { class: "mono strong", to: link("volume", name), "{name}" }
+                                                } else if r.image {
+                                                    span { class: "chip", "shared image" }
+                                                } else {
+                                                    span { class: "muted", "not known" }
+                                                }
+                                            }
+                                            td { class: "mono", {r.size.map_or_else(|| "–".to_string(), size)} }
+                                            td { class: "mono", title: "{r.id}", {short_principal(&r.id)} }
+                                            td { "{r.says}" }
+                                            if can_send {
+                                                td {
+                                                    if let Some(vol) = detach_vol.filter(|_| !r.image && !is_boot) {
+                                                        button {
+                                                            class: if asking { "btn off" } else { "btn" },
+                                                            disabled: asking,
+                                                            onclick: move |_| {
+                                                                actor.send.call(VmAsk::VmDetachVolume {
+                                                                    vm: detach_vm.clone(),
+                                                                    volume: vol.clone(),
+                                                                });
+                                                            },
+                                                            "Detach"
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
-                                    td { class: "mono", {r.size.map_or_else(|| "–".to_string(), size)} }
-                                    td { class: "mono", "{r.id}" }
-                                    td { "{r.says}" }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+            if can_send {
+                div { style: "margin-top:var(--space-3);padding-top:var(--space-3);border-top:1px solid var(--line)",
+                    if let Some(err) = form_err() {
+                        p { class: "bad", style: "margin:0 0 var(--space-2) 0", "{err}" }
+                    }
+                    if attachable_volumes.is_empty() {
+                        div { class: "actions",
+                            span { class: "muted xs", "No unattached volumes available." }
+                            Link { class: "btn", to: Route::Create { noun: "volume".to_string() }, "+ New volume" }
+                        }
+                    } else {
+                        div { class: "vm-row-actions",
+                            select {
+                                class: "input mono",
+                                "aria-label": "Volume to attach",
+                                onchange: move |e| chosen_vol.set(e.value()),
+                                for v in attachable_volumes.iter() {
+                                    option { key: "{v}", value: "{v}", selected: selected_vol == *v, "{v}" }
+                                }
+                            }
+                            input {
+                                class: "input mono",
+                                style: "max-width:180px",
+                                placeholder: "Serial (optional)",
+                                "aria-label": "Disk serial (optional)",
+                                value: "{serial}",
+                                oninput: move |e| serial.set(e.value()),
+                            }
+                            button {
+                                class: if asking { "btn off" } else { "btn primary" },
+                                disabled: asking,
+                                onclick: {
+                                    let target_vm = vm_name.clone();
+                                    let vol = selected_vol.clone();
+                                    move |_| {
+                                        if vol.is_empty() {
+                                            form_err.set(Some("Select a volume to attach.".to_string()));
+                                            return;
+                                        }
+                                        form_err.set(None);
+                                        let ser = serial.read().trim().to_string();
+                                        actor.send.call(VmAsk::VmAttachVolume {
+                                            vm: target_vm.clone(),
+                                            volume: vol.clone(),
+                                            serial: (!ser.is_empty()).then_some(ser),
+                                        });
+                                        serial.set(String::new());
+                                    }
+                                },
+                                "Attach volume"
+                            }
+                            Link { class: "btn", to: Route::Create { noun: "volume".to_string() }, "+ New volume" }
                         }
                     }
                 }
@@ -1943,6 +2077,16 @@ fn unleased(vm: &Vm, leases: usize) -> usize {
 #[component]
 fn Cards(vm: Vm) -> Element {
     let feed = use_context::<Feed>();
+    let place = use_context::<Place>();
+    let actor = use_context::<VmActor>();
+    let first = use_context::<connect::First>();
+    let can_send = !place.sample() && first.cluster.read().is_some();
+    let asking = actor.asking();
+
+    let mut chosen_net = use_signal(String::new);
+    let mut static_ip = use_signal(String::new);
+    let mut form_err = use_signal(|| None::<String>);
+
     let read = feed.networks.read();
     let notice = read.notice("networks").filter(|_| !read.current());
     let leases: Vec<Lease> = read
@@ -1950,6 +2094,25 @@ fn Cards(vm: Vm) -> Element {
         .map(|k| k.of(&vm.name).cloned().collect())
         .unwrap_or_default();
     let without = unleased(&vm, leases.len());
+    let attachable_networks: Vec<String> = read
+        .value()
+        .map(|k| {
+            k.networks
+                .iter()
+                .filter(|n| !leases.iter().any(|l| l.network == n.name))
+                .map(|n| n.name.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    let selected_net = {
+        let cur = chosen_net.read().clone();
+        if !cur.is_empty() && attachable_networks.iter().any(|n| n == &cur) {
+            cur
+        } else {
+            attachable_networks.first().cloned().unwrap_or_default()
+        }
+    };
+    let vm_name = vm.name.clone();
     rsx! {
         Panel { title: "Network cards".to_string(),
             ReadNotice { notice }
@@ -1962,18 +2125,42 @@ fn Cards(vm: Vm) -> Element {
                                 th { "Network" }
                                 th { "Address" }
                                 th { "MAC" }
+                                if can_send {
+                                    th { "Actions" }
+                                }
                             }
                         }
                         tbody {
                             for l in leases.iter() {
-                                tr { key: "{l.card}",
-                                    td { class: "mono", "{l.card}" }
-                                    td {
-                                        Link { class: "mono", to: link("network", &l.network), "{l.network}" }
-                                    }
-                                    td { class: if l.refused.is_some() { "bad" } else { "mono" }, "{l.address()}" }
-                                    td { class: "mono",
-                                        {l.leased.as_ref().map_or("–", |(mac, _)| mac.as_str()).to_string()}
+                                {
+                                    let detach_net = l.network.clone();
+                                    let detach_vm = vm_name.clone();
+                                    rsx! {
+                                        tr { key: "{l.card}",
+                                            td { class: "mono", "{l.card}" }
+                                            td {
+                                                Link { class: "mono", to: link("network", &l.network), "{l.network}" }
+                                            }
+                                            td { class: if l.refused.is_some() { "bad" } else { "mono" }, "{l.address()}" }
+                                            td { class: "mono",
+                                                {l.leased.as_ref().map_or("–", |(mac, _)| mac.as_str()).to_string()}
+                                            }
+                                            if can_send {
+                                                td {
+                                                    button {
+                                                        class: if asking { "btn off" } else { "btn" },
+                                                        disabled: asking,
+                                                        onclick: move |_| {
+                                                            actor.send.call(VmAsk::VmDetachNetwork {
+                                                                vm: detach_vm.clone(),
+                                                                network: detach_net.clone(),
+                                                            });
+                                                        },
+                                                        "Detach"
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1996,6 +2183,62 @@ fn Cards(vm: Vm) -> Element {
                     (_, n) => rsx! {
                         p { class: "note", "{n} cards have no address record yet." }
                     },
+                }
+            }
+            if can_send {
+                div { style: "margin-top:var(--space-3);padding-top:var(--space-3);border-top:1px solid var(--line)",
+                    if let Some(err) = form_err() {
+                        p { class: "bad", style: "margin:0 0 var(--space-2) 0", "{err}" }
+                    }
+                    if attachable_networks.is_empty() {
+                        div { class: "actions",
+                            span { class: "muted xs", "No other networks available to attach." }
+                            Link { class: "btn", to: Route::Create { noun: "network".to_string() }, "+ New network" }
+                        }
+                    } else {
+                        div { class: "vm-row-actions",
+                            select {
+                                class: "input mono",
+                                "aria-label": "Network to attach",
+                                onchange: move |e| chosen_net.set(e.value()),
+                                for n in attachable_networks.iter() {
+                                    option { key: "{n}", value: "{n}", selected: selected_net == *n, "{n}" }
+                                }
+                            }
+                            input {
+                                class: "input mono",
+                                style: "max-width:180px",
+                                placeholder: "Static IPv4 (optional)",
+                                "aria-label": "Static IPv4 address (optional)",
+                                value: "{static_ip}",
+                                oninput: move |e| static_ip.set(e.value()),
+                            }
+                            button {
+                                class: if asking { "btn off" } else { "btn primary" },
+                                disabled: asking,
+                                onclick: {
+                                    let target_vm = vm_name.clone();
+                                    let net = selected_net.clone();
+                                    move |_| {
+                                        if net.is_empty() {
+                                            form_err.set(Some("Select a network to attach.".to_string()));
+                                            return;
+                                        }
+                                        form_err.set(None);
+                                        let addr = static_ip.read().trim().to_string();
+                                        actor.send.call(VmAsk::VmAttachNetwork {
+                                            vm: target_vm.clone(),
+                                            network: net.clone(),
+                                            address: (!addr.is_empty()).then_some(addr),
+                                        });
+                                        static_ip.set(String::new());
+                                    }
+                                },
+                                "Attach network"
+                            }
+                            Link { class: "btn", to: Route::Create { noun: "network".to_string() }, "+ New network" }
+                        }
+                    }
                 }
             }
         }

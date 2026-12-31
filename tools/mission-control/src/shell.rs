@@ -70,6 +70,10 @@ fn icon(which: Item) -> Element {
         Item::Programs => rsx! {
             path { d: "M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01" }
         },
+        Item::Apps => rsx! {
+            path { d: "M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z" }
+            path { d: "M12 12l8-4.5M12 12v9M12 12L4 7.5" }
+        },
         Item::Connections => rsx! {
             rect { x: "3", y: "4", width: "7", height: "6", rx: "2" }
             rect { x: "14", y: "14", width: "7", height: "6", rx: "2" }
@@ -263,13 +267,31 @@ fn workload_state(w: &data::Workload) -> (&'static str, &'static str) {
         Stand::Runs | Stand::Waits if w.misses_data() => ("warn", "no data"),
         Stand::Runs if w.falls_behind() => ("warn", "behind"),
         // Whether it keeps up is not known.
-        Stand::Runs if w.may_be_behind() => ("ok", "runs"),
+        Stand::Runs if w.may_be_behind() => ("ok", "running"),
         Stand::Runs => ("ok", "ok"),
         Stand::Waits => ("dim", "waiting"),
         Stand::Stopped => ("dim", "stopped"),
         Stand::Unknown => ("dim", "not known"),
     }
 }
+
+/// Plain-language tooltip explaining a sidebar status label.
+fn status_tip(word: &str) -> &str {
+    match word {
+        "ok" => "Running and caught up on its inputs",
+        "running" => "Running (input lag not yet measured on all inputs)",
+        "behind" => "Running, but falling behind its inputs",
+        "no data" => "An expected input stream has stopped arriving",
+        "needs you" => "Needs operator attention",
+        "waiting" => "Waiting to be placed on a machine",
+        "stopped" => "Stopped",
+        _ => word,
+    }
+}
+
+const DEFAULT_SIDEBAR_W: i32 = 224;
+const MIN_SIDEBAR_W: i32 = 180;
+const MAX_SIDEBAR_W: i32 = 520;
 
 #[component]
 pub(crate) fn Shell() -> Element {
@@ -286,6 +308,8 @@ pub(crate) fn Shell() -> Element {
     let mut tree_by = use_signal(|| TreeBy::Name);
     let turned = use_signal(BTreeMap::<String, bool>::new);
     let mut tree_open = use_signal(|| false);
+    let mut sidebar_w = use_signal(|| DEFAULT_SIDEBAR_W);
+    let mut resizing = use_signal(|| false);
     let mut strip = use_signal(|| Strip::Auto);
     let mut search_open = use_signal(|| false);
     use_context_provider(|| TreeOpen(tree_open));
@@ -369,8 +393,8 @@ pub(crate) fn Shell() -> Element {
         if let Some(found) = nav::search(&q, &ids, &kinds) {
             let page = match found {
                 Found::Program(id) => {
-                    moment.workload.set(Some(id));
-                    Route::Programs {}
+                    moment.workload.set(Some(id.clone()));
+                    Route::Program { name: id }
                 }
                 Found::Page(page) => page,
             };
@@ -535,7 +559,28 @@ pub(crate) fn Shell() -> Element {
     rsx! {
         div {
             class: "console",
+            style: format!(
+                "--sidebar-width:{}px;{}",
+                sidebar_w(),
+                if resizing() { "user-select:none;cursor:col-resize;" } else { "" }
+            ),
             onmounted: move |e| console.set(Some(e.data())),
+            onpointermove: move |e| {
+                if resizing() {
+                    let x = e.client_coordinates().x.round() as i32;
+                    sidebar_w.set(x.clamp(MIN_SIDEBAR_W, MAX_SIDEBAR_W));
+                }
+            },
+            onpointerup: move |_| {
+                if resizing() {
+                    resizing.set(false);
+                }
+            },
+            onpointercancel: move |_| {
+                if resizing() {
+                    resizing.set(false);
+                }
+            },
             "data-tree": if tree_open() { "open" } else { "closed" },
             "data-strip": match strip() {
                 Strip::Auto => "auto",
@@ -768,7 +813,10 @@ pub(crate) fn Shell() -> Element {
                     onclick: move |_| tree_open.set(false),
                 }
             }
-            aside { class: "tree", "aria-label": "Pages and names",
+            aside {
+                class: "tree",
+                "aria-label": "Pages and names",
+                "data-resizing": if resizing() { "1" } else { "0" },
                 div { class: "drawer-head",
                     span { class: "strong", "Menu" }
                     button {
@@ -1104,6 +1152,20 @@ pub(crate) fn Shell() -> Element {
                         "Reading {tenant} with your own token."
                     }
                 }
+                div {
+                    class: "tree-resize",
+                    role: "separator",
+                    "aria-orientation": "vertical",
+                    "aria-label": "Resize sidebar",
+                    title: "Drag to resize sidebar (double-click to reset)",
+                    onpointerdown: move |e| {
+                        e.prevent_default();
+                        resizing.set(true);
+                    },
+                    ondoubleclick: move |_| {
+                        sidebar_w.set(DEFAULT_SIDEBAR_W);
+                    },
+                }
             }
             main {
                 class: "page",
@@ -1206,7 +1268,7 @@ pub(crate) fn Shell() -> Element {
                                     for e in requests.iter().take(5) {
                                         tr { key: "{e.source.name()}{e.seq}",
                                             td { class: "r-time mono xs muted", "{teams::hms(e.at_ms)}" }
-                                            td { class: "r-who xs", "{e.who}" }
+                                            td { class: "r-who mono xs", title: "{e.who}", {crate::feed::short_principal(&e.who)} }
                                             td { class: "r-what xs strong", "{e.what}" }
                                             td { class: "r-obj mono xs", "{e.object}" }
                                             td { class: "r-out",
@@ -1249,7 +1311,7 @@ fn NameRow(row: Row, whole: bool, turned: Signal<BTreeMap<String, bool>>) -> Ele
     let under = |dir: &str| row.path.strip_prefix(dir).filter(|id| !id.contains('/'));
     let workload = under("/proc/").map(str::to_string);
     let to = match (&workload, under("/node/"), under("/vm/")) {
-        (Some(_), ..) => Route::Programs {},
+        (Some(name), ..) => Route::Program { name: name.clone() },
         (_, Some(id), _) if whole => machine_link(id),
         (.., Some(name)) if whole => Route::Resource {
             noun: "vm".to_string(),
@@ -1282,7 +1344,7 @@ fn NameRow(row: Row, whole: bool, turned: Signal<BTreeMap<String, bool>>) -> Ele
             }
             Link {
                 class: "t-row",
-                active_class: if workload.is_none() { "active" },
+                active_class: "active",
                 to,
                 onclick: move |_| {
                     if let Some(id) = &workload {
@@ -1294,7 +1356,7 @@ fn NameRow(row: Row, whole: bool, turned: Signal<BTreeMap<String, bool>>) -> Ele
                     span { class: "t-dot {row.dot}" }
                 }
                 span { class: "t-name", title: "{row.path}", "{row.name}" }
-                span { class: "t-word {row.dot}", title: "{row.word}", "{row.word}" }
+                span { class: "t-word {row.dot}", title: "{status_tip(&row.word)}", "{row.word}" }
             }
         }
     }
@@ -1327,15 +1389,16 @@ fn WorkloadRow(name: String, state: (&'static str, &'static str), depth: u8) -> 
         li { class: "t{depth}",
             Link {
                 class: "t-row",
-                to: Route::Programs {},
+                active_class: "active",
+                to: Route::Program { name: name.clone() },
                 onclick: move |_| {
                     moment.workload.set(Some(pick.clone()));
                     tree_open.set(false);
                 },
                 span { class: "t-dot {cls}" }
-                span { class: "t-name", "{name}" }
+                span { class: "t-name", title: "{name}", "{name}" }
                 if !word.is_empty() {
-                    span { class: "t-word {cls}", "{word}" }
+                    span { class: "t-word {cls}", title: "{status_tip(word)}", "{word}" }
                 }
             }
         }

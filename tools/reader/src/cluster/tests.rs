@@ -505,3 +505,36 @@ fn an_input_that_cannot_be_read_does_not_hide_the_row() {
     assert!(matches!(found.expected[0].last, Last::Unread(_)));
     assert_eq!(found.state, State::Running);
 }
+
+#[test]
+fn lease_heartbeat_step_tightens_input_lag() {
+    let mut log = expecting("30s");
+    // Input stream has 500 records (tail = 500), while the workload only emitted
+    // an output at step 0 and has since processed heartbeats silently.
+    log.put("sensors.temp", 499, b"hb".to_vec());
+    log.put("wl.stats.out", 0, claim(1, None, "node-a"));
+    log.put("wl.stats.out", 1, output(1, 0, b"init"));
+    let without_step = standing_of(&log, "stats");
+    assert_eq!(
+        without_step.behind,
+        Some(Behind {
+            at_least: 0,
+            at_most: 499
+        })
+    );
+    // Lease renewal heartbeat reports next step 500 -> caught up (0..=0).
+    cached(
+        &mut log,
+        "leases",
+        "stats",
+        br#"{"format":1,"value":{"owner":"node-a","epoch":1,"step":500}}"#.to_vec(),
+    );
+    let with_step = standing_of(&log, "stats");
+    assert_eq!(
+        with_step.behind,
+        Some(Behind {
+            at_least: 0,
+            at_most: 0
+        })
+    );
+}

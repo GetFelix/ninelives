@@ -69,6 +69,8 @@ PAGES = [
     ("/cluster", "/cluster", "cluster"),
     ("/capacity", "/capacity", "capacity"),
     ("/programs", "/programs", "programs"),
+    ("/programs/:name", "/programs/temp-alerts", "program"),
+    ("/apps", "/apps", "apps"),
     ("/connections?:from", "/connections", "connections"),
     ("/connections?:from", "/connections?from=orders-fold", "connections-connect"),
     ("/connections?:from", "/connections?state=ready", "connections-ready"),
@@ -112,6 +114,10 @@ PAGES = [
     ("/run", "/run?state=run-denied", "run-denied-own"),
     ("/run", "/run?state=run-accepted", "run-accepted-own"),
     ("/run/:noun", "/run/vm", "run-vm"),
+    ("/run/:noun", "/run/volume", "run-volume"),
+    ("/run/:noun", "/run/network", "run-network"),
+    ("/run/:noun", "/run/volume?state=ready", "run-volume-ready"),
+    ("/run/:noun", "/run/network?state=ready", "run-network-ready"),
     ("/activity", "/activity", "activity"),
     ("/stats", "/stats", "stats"),
     ("/machines?:view", "/machines", "machines"),
@@ -149,6 +155,12 @@ PAGES = [
     ("/programs", "/programs?state=empty", "programs-empty"),
     ("/programs", "/programs?state=stale", "programs-stale"),
     ("/programs", "/programs?state=failed", "programs-failed"),
+    ("/programs/:name", "/programs/orders-fold?state=ready", "program-ready"),
+    ("/programs/:name", "/programs/no-such-program?state=ready", "program-ready-unknown"),
+    ("/apps", "/apps?state=ready", "apps-ready"),
+    ("/apps", "/apps?state=empty", "apps-empty"),
+    ("/apps", "/apps?state=stale", "apps-stale"),
+    ("/apps", "/apps?state=failed", "apps-failed"),
     ("/machines?:view", "/machines?state=ready", "machines-ready"),
     ("/machines?:view", "/machines?state=empty", "machines-empty"),
     ("/machines?:view", "/machines?state=loading", "machines-loading"),
@@ -255,6 +267,8 @@ TABS = {
 ENTRY_OF = {
     "/": "Overview",
     "/programs": "Programs",
+    "/programs/:name": "Programs",
+    "/apps": "Apps",
     "/workloads": "Programs",
     "/connections?:from": "Connections",
     "/library?:find": "Library",
@@ -740,7 +754,7 @@ def use(browser: Browser, base: str, out: pathlib.Path) -> dict:
         browser.press(key, f"Key{key.upper()}")
     browser.press("Enter", "Enter")
     expect("the search box is empty after it goes to a page, and keeps the focus", browser.until(
-        "return document.title.startsWith('Programs ') && document.activeElement.id === 'jump' && document.activeElement.value === '';", seconds=5))
+        "return document.title.startsWith('counter ') && document.activeElement.id === 'jump' && document.activeElement.value === '';", seconds=5))
 
     # A new page, so the Tab key starts at its first stop.
     browser.call("POST", "/url", {"url": base + "/programs"})

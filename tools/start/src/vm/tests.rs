@@ -18,6 +18,7 @@ fn described() -> Described {
 fn disks() -> Vec<Disk> {
     let disk = |volume: &str, serial: Option<&str>, boot| Disk {
         volume: volume.to_owned(),
+        image: false,
         serial: serial.map(str::to_owned),
         bus: None,
         boot,
@@ -254,4 +255,110 @@ fn snapshot_copy_and_backup_requests_match_controller_schemas() {
 
     let bdis = backup_disable_request("demo-vm").unwrap();
     assert_eq!(bdis.body, json!({"off": true}));
+}
+
+#[test]
+fn app_volume_and_network_requests_match_admission_schemas() {
+    let stop = app_stop_request("repo").unwrap();
+    assert_eq!(stop.kind, APP_STOP);
+    assert_eq!(stop.key, "repo");
+    assert_eq!(stop.body, json!({}));
+    assert!(app_stop_request("Bad Name").is_err());
+
+    let vol = volume_create_request(&CreateVolume {
+        name: "pgdata".to_owned(),
+        size_gib: 40,
+        copies: 2,
+        image: Some("system/postgres".to_owned()),
+        from: None,
+        machine: Some("compute-1".to_owned()),
+    })
+    .unwrap();
+    assert_eq!(vol.kind, VOLUME_CREATE);
+    assert_eq!(vol.key, "pgdata");
+    assert_eq!(
+        vol.body,
+        json!({
+            "size_gib": 40,
+            "copies": 2,
+            "image": "system/postgres",
+            "on": {"machine": "compute-1"}
+        })
+    );
+    assert!(
+        volume_create_request(&CreateVolume {
+            name: "bad".to_owned(),
+            size_gib: 10,
+            copies: 1,
+            image: Some("system/a".to_owned()),
+            from: Some("vol/snap".to_owned()),
+            machine: None,
+        })
+        .is_err()
+    );
+
+    let grow = volume_grow_request("pgdata", 80).unwrap();
+    assert_eq!(grow.kind, VOLUME_GROW);
+    assert_eq!(grow.body, json!({"size_gib": 80}));
+
+    let vdel = volume_delete_request("pgdata").unwrap();
+    assert_eq!(vdel.kind, VOLUME_DELETE);
+    assert_eq!(vdel.body, json!({}));
+
+    let net = network_create_request(&CreateNetwork {
+        name: "app-net".to_owned(),
+        kind: "private".to_owned(),
+        subnet: "10.20.0.0/24".to_owned(),
+        pool_first: "10.20.0.10".to_owned(),
+        pool_last: "10.20.0.250".to_owned(),
+        gateway: Some("10.20.0.1".to_owned()),
+        dns: vec!["1.1.1.1".to_owned(), "8.8.8.8".to_owned()],
+        vlan: Some(100),
+    })
+    .unwrap();
+    assert_eq!(net.kind, NETWORK_CREATE);
+    assert_eq!(net.key, "app-net");
+    assert_eq!(
+        net.body,
+        json!({
+            "kind": "private",
+            "subnet": "10.20.0.0/24",
+            "pool": ["10.20.0.10", "10.20.0.250"],
+            "gateway": "10.20.0.1",
+            "dns": ["1.1.1.1", "8.8.8.8"],
+            "vlan": 100
+        })
+    );
+    // Gateway inside pool is rejected
+    assert!(
+        network_create_request(&CreateNetwork {
+            name: "bad-net".to_owned(),
+            kind: "private".to_owned(),
+            subnet: "10.20.0.0/24".to_owned(),
+            pool_first: "10.20.0.10".to_owned(),
+            pool_last: "10.20.0.250".to_owned(),
+            gateway: Some("10.20.0.50".to_owned()),
+            dns: vec![],
+            vlan: None,
+        })
+        .is_err()
+    );
+    // LAN with VLAN is rejected
+    assert!(
+        network_create_request(&CreateNetwork {
+            name: "lan-net".to_owned(),
+            kind: "lan".to_owned(),
+            subnet: "192.168.1.0/24".to_owned(),
+            pool_first: "192.168.1.100".to_owned(),
+            pool_last: "192.168.1.200".to_owned(),
+            gateway: Some("192.168.1.1".to_owned()),
+            dns: vec![],
+            vlan: Some(10),
+        })
+        .is_err()
+    );
+
+    let ndel = network_delete_request("app-net").unwrap();
+    assert_eq!(ndel.kind, NETWORK_DELETE);
+    assert_eq!(ndel.body, json!({}));
 }

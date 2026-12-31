@@ -52,6 +52,62 @@ impl Place {
     }
 }
 
+/// What one item of a deployed app (`/app/<name>`) points at.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum DeployedTarget {
+    Workload(String),
+    Vm(String),
+}
+
+/// One deployed app folded from admission's accepted app decisions (`/app/<name>`).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct DeployedApp {
+    pub(crate) name: String,
+    pub(crate) entry: String,
+    pub(crate) version: String,
+    pub(crate) set_at: u64,
+    pub(crate) stopped_at: Option<u64>,
+    pub(crate) items: Vec<(String, DeployedTarget)>,
+}
+
+fn sample_apps() -> Vec<DeployedApp> {
+    vec![
+        DeployedApp {
+            name: "vault".to_string(),
+            entry: "getfelix/openbao".to_string(),
+            version: "1.0.0".to_string(),
+            set_at: 214,
+            stopped_at: None,
+            items: vec![(
+                "vault".to_string(),
+                DeployedTarget::Vm("vault-openbao".to_string()),
+            )],
+        },
+        DeployedApp {
+            name: "git".to_string(),
+            entry: "getfelix/forgejo".to_string(),
+            version: "1.0.0".to_string(),
+            set_at: 238,
+            stopped_at: None,
+            items: vec![(
+                "forgejo".to_string(),
+                DeployedTarget::Vm("git-forgejo".to_string()),
+            )],
+        },
+        DeployedApp {
+            name: "alerts".to_string(),
+            entry: "getfelix/threshold-alert".to_string(),
+            version: "1.0.0".to_string(),
+            set_at: 190,
+            stopped_at: None,
+            items: vec![(
+                "alerts".to_string(),
+                DeployedTarget::Workload("boiler-alert".to_string()),
+            )],
+        },
+    ]
+}
+
 /// What the pages read, one signal each. Whoever feeds it writes the signals,
 /// and every page that read one follows.
 #[derive(Clone, Copy)]
@@ -75,6 +131,8 @@ pub(crate) struct Feed {
     pub(crate) runs: Signal<Read<Runs>>,
     pub(crate) networks: Signal<Read<networks::Kept>>,
     pub(crate) volumes: Signal<Read<Kept>>,
+    /// Deployed apps from `/app` (admission's accepted `app/start@1` decisions).
+    pub(crate) apps: Signal<Read<Vec<DeployedApp>>>,
 }
 
 impl Feed {
@@ -107,6 +165,7 @@ impl Feed {
             runs: Signal::new(s.of(runs, vms::RUNS_GRANT)),
             networks: Signal::new(s.of(networks::sample(), networks::GRANT)),
             volumes: Signal::new(s.of(kept::sample(), kept::GRANT)),
+            apps: Signal::new(s.of(sample_apps(), "stream.subscribe on wl.admission.out")),
         }
     }
 }
@@ -126,6 +185,7 @@ impl Feed {
             runs: Signal::new(Read::Loading),
             networks: Signal::new(Read::Loading),
             volumes: Signal::new(Read::Loading),
+            apps: Signal::new(Read::Loading),
         }
     }
 
@@ -472,18 +532,38 @@ pub(crate) fn stamp(at: Millis) -> String {
 
 /// `HH:MM:SS UTC`.
 pub(crate) fn utc(at: Millis) -> String {
+    format!("{} UTC", clock_utc(at))
+}
+
+/// `HH:MM:SS` in UTC for compact live log rows.
+pub(crate) fn clock_utc(at: Millis) -> String {
     let s = at / 1000;
-    format!(
-        "{:02}:{:02}:{:02} UTC",
-        (s / 3600) % 24,
-        (s / 60) % 60,
-        s % 60
-    )
+    format!("{:02}:{:02}:{:02}", (s / 3600) % 24, (s / 60) % 60, s % 60)
+}
+
+/// Shortens a 64-hex Felix principal id (`2a221179…fd4b`) for compact display
+/// while leaving human names and `role:*` subjects untouched.
+pub(crate) fn short_principal(who: &str) -> String {
+    if who.len() == 64
+        && who.bytes().all(|b| b.is_ascii_hexdigit())
+        && let (Some(head), Some(tail)) = (who.get(..8), who.get(who.len().saturating_sub(4)..))
+    {
+        return format!("{head}…{tail}");
+    }
+    who.to_string()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_principal_compacts_hex_and_preserves_names() {
+        let hex = "2a221179ad82f1d07f3065f8a3b1218785a26e648a7b875ca94b8e76f7acfd4b";
+        assert_eq!(short_principal(hex), "2a221179…fd4b");
+        assert_eq!(short_principal("alice"), "alice");
+        assert_eq!(short_principal("role:ops"), "role:ops");
+    }
 
     const AT: Millis = 1_797_689_100_000;
 

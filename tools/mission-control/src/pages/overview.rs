@@ -127,7 +127,44 @@ pub(crate) fn needs(feed: &Feed) -> Needs {
             sure: true,
         };
     }
-    found_needs(&feed.workloads.read(), &feed.machines.read())
+    let mut found = found_needs(&feed.workloads.read(), &feed.machines.read());
+    if let Some(runs) = feed.runs.read().value() {
+        for (name, run) in &runs.vms {
+            if let (Ok(wants), Some(Ok(seen))) = (&run.wants, &run.seen)
+                && wants.on
+                && seen.state == "crashed"
+            {
+                let mut detail_parts = Vec::new();
+                if let Some(exit) = &seen.exit {
+                    detail_parts.push(exit.clone());
+                }
+                if let Some(n) = seen.crashes.filter(|&n| n > 0) {
+                    detail_parts.push(format!("crash #{n}"));
+                }
+                let detail = if detail_parts.is_empty() {
+                    format!("Ended unexpectedly on {}; retrying.", seen.host)
+                } else {
+                    format!(
+                        "Ended unexpectedly on {} ({}); retrying.",
+                        seen.host,
+                        detail_parts.join(", ")
+                    )
+                };
+                found.items.push(Need {
+                    what: format!("VM {name} crashed."),
+                    detail,
+                    since: None,
+                    page: Route::Resource {
+                        noun: "vm".to_string(),
+                        name: name.clone(),
+                    },
+                    page_name: "VM",
+                    program: None,
+                });
+            }
+        }
+    }
+    found
 }
 
 fn sample_needs() -> Vec<Need> {
@@ -876,6 +913,7 @@ fn LiveSummary() -> Element {
                             label: "Machines up",
                             pct: host_pct,
                             sub: format!("{reporting} of {total_hosts}"),
+                            higher_is_better: true,
                         }
                     }
                 } else {

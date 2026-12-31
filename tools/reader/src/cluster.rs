@@ -198,11 +198,12 @@ struct End {
 /// Reads the cluster once. Pass the same `memory` each time.
 pub async fn look<L: Log + Caches>(log: &L, memory: &Memory) -> Result<Look, ReadError> {
     let specs = log.entries(names::WORKLOADS).await?;
-    let leases = log.entries(names::LEASES).await?;
-    let leases = decoded(&leases);
+    let raw_leases = log.entries(names::LEASES).await?;
+    let leases = decoded(&raw_leases);
     let rows = specs.iter().map(|(id, spec)| {
         let lease = leases.get(id.as_str()).cloned();
-        row(log, memory, id, spec, lease)
+        let step = raw_leases.get(id.as_str()).and_then(|b| lease_step(b));
+        row(log, memory, id, spec, lease, step)
     });
     // Listed after the leases, so a node that starts meanwhile and claims one
     // is not a holder without an entry.
@@ -222,9 +223,10 @@ pub async fn one<L: Log + Caches>(
     let Some(spec) = log.cache_get(names::WORKLOADS, id).await? else {
         return Ok(None);
     };
-    let lease = log.cache_get(names::LEASES, id).await?;
-    let lease = lease.map(|v| Lease::decode(&v).map_err(|e| e.to_string()));
-    Ok(Some(row(log, memory, id, &spec, lease).await))
+    let raw = log.cache_get(names::LEASES, id).await?;
+    let step = raw.as_deref().and_then(lease_step);
+    let lease = raw.map(|v| Lease::decode(&v).map_err(|e| e.to_string()));
+    Ok(Some(row(log, memory, id, &spec, lease, step).await))
 }
 
 async fn row<L: Log + Caches>(
@@ -233,12 +235,13 @@ async fn row<L: Log + Caches>(
     id: &str,
     spec: &[u8],
     lease: Option<Result<Lease, String>>,
+    lease_step: Option<u64>,
 ) -> Workload {
     let holder = lease.transpose();
     let found = match &holder {
         Err(why) => Err(Unread::Records(format!("its lease: {why}"))),
         Ok(held) => {
-            let read = standing(log, memory, id, spec, held.as_ref());
+            let read = standing(log, memory, id, spec, held.as_ref(), lease_step);
             let found = timeout(ROW_WITHIN, read).await.unwrap_or_else(|_| {
                 let within = ROW_WITHIN.as_secs();
                 let why = format!("no answer within {within} seconds");
@@ -313,12 +316,22 @@ async fn nodes<L: Caches>(
     Ok(entries.into_iter().map(node).collect())
 }
 
+/// Optional next processed input step carried on felixd lease renewal
+/// heartbeats (`{"format":1,"value":{"owner":...,"epoch":...,"step":N}}`).
+fn lease_step(bytes: &[u8]) -> Option<u64> {
+    let v: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    v.pointer("/value/step")
+        .or_else(|| v.get("step"))
+        .and_then(serde_json::Value::as_u64)
+}
+
 async fn standing<L: Log + Caches>(
     log: &L,
     memory: &Memory,
     id: &str,
     spec: &[u8],
     lease: Option<&Lease>,
+    lease_step: Option<u64>,
 ) -> Result<Standing, Unread> {
     if !valid_id(id) {
         return Err(Unread::Records("its id is not a workload id".to_owned()));
@@ -337,7 +350,7 @@ async fn standing<L: Log + Caches>(
         _ => None,
     };
     let (last_written, written) = written.map(|(at, header, _)| (at, header)).unzip();
-    let behind = match behind(log, memory, id, &spec, lease, made, written).await {
+    let behind = match behind(log, memory, id, &spec, lease, lease_step, made, written).await {
         // A stream it was seen to use, and Felix says there is none. An input
         // can be deleted, and the rest of the row still holds.
         Err(Unread::Read(ReadError::Unassigned)) => None,
@@ -463,12 +476,14 @@ async fn recorded<L: Log>(log: &L, memory: &Memory, spec: &WorkloadSpec) -> Opti
     Some(micros)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn behind<L: Log>(
     log: &L,
     memory: &Memory,
     id: &str,
     spec: &WorkloadSpec,
     lease: Option<&Lease>,
+    lease_step: Option<u64>,
     made: Option<u64>,
     written: Option<OutputHeader>,
 ) -> Result<Option<Behind>, Unread> {
@@ -486,14 +501,16 @@ async fn behind<L: Log>(
         None => (0, None),
     };
     // With none on a stream it starts at the first input, unless the bound
-    // hid one.
-    if (written.is_none() && outputs > LOOK_BACK) || (taken.is_none() && snaps > LOOK_BACK) {
+    // hid one (and no lease heartbeat step is present).
+    if lease_step.is_none()
+        && ((written.is_none() && outputs > LOOK_BACK) || (taken.is_none() && snaps > LOOK_BACK))
+    {
         return Ok(None);
     }
-    let next = status::next_step(written, taken);
+    let next = status::next_step(written, taken).max(lease_step.unwrap_or(0));
     // It may have read on since, to the very end: a snapshot that is due is
     // not always written. Not when nothing ran it yet.
-    let ran = outputs > 0 || snaps > 0;
+    let ran = outputs > 0 || snaps > 0 || lease_step.is_some();
     let range = |left: u64| Behind {
         at_least: if ran { 0 } else { left },
         at_most: left,

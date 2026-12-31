@@ -69,13 +69,14 @@ pub(crate) struct Wants {
     pub(crate) cards: Vec<String>,
 }
 
-/// A disk, by its volume's id.
+/// A disk, by its volume's id or shared image's digest.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Disk {
     pub(crate) id: String,
     pub(crate) serial: Option<String>,
     pub(crate) boot: bool,
     pub(crate) read_only: bool,
+    pub(crate) image: bool,
 }
 
 /// What the driver on its machine says.
@@ -89,6 +90,10 @@ pub(crate) struct Seen {
     pub(crate) paused: Option<String>,
     /// Its guest powered it off.
     pub(crate) by_guest: bool,
+    /// Last unexpected exit code/signal from the VM driver, when crashed.
+    pub(crate) exit: Option<String>,
+    /// Consecutive crash count from the VM driver, when crashed.
+    pub(crate) crashes: Option<u64>,
 }
 
 impl Hollow for Placed {
@@ -258,11 +263,24 @@ impl Run {
                 "waiting to start",
                 "It is wanted on, and its machine has not started it yet.",
             ),
-            ("crashed", true) => stand(
-                "bad",
-                "crashed",
-                "It ended without being asked to. Its machine starts it again.",
-            ),
+            ("crashed", true) => {
+                let mut detail = Vec::new();
+                if let Some(exit) = &seen.exit {
+                    detail.push(exit.clone());
+                }
+                if let Some(n) = seen.crashes.filter(|&n| n > 0) {
+                    detail.push(format!("crash #{n}"));
+                }
+                let means = if detail.is_empty() {
+                    "It ended without being asked to. Its machine starts it again.".to_string()
+                } else {
+                    format!(
+                        "It ended without being asked to ({}). Its machine starts it again.",
+                        detail.join(", ")
+                    )
+                };
+                stand("bad", "crashed", &means)
+            }
             ("crashed", false) => stand(
                 "dim",
                 "stopped",
@@ -357,6 +375,7 @@ pub(crate) fn sample() -> (Placed, Runs) {
                         serial: Some(format!("disk{n}")),
                         boot: n == 0,
                         read_only: false,
+                        image: false,
                     })
                     .collect(),
                 cards: cards
@@ -371,6 +390,8 @@ pub(crate) fn sample() -> (Placed, Runs) {
                     runs: (state == "running").then_some(version),
                     paused: None,
                     by_guest: false,
+                    exit: None,
+                    crashes: None,
                 })
             }),
         };

@@ -156,6 +156,8 @@ async fn watch_cluster<L: Log + Caches, C: Caches>(
     tell: &impl Fn(News),
 ) {
     let most = answer.max(TOO_LONG);
+    let mut last_extra: std::collections::BTreeMap<String, crate::cluster::Node> =
+        std::collections::BTreeMap::new();
     loop {
         let began = Instant::now();
         let mut looking = pin!(join(
@@ -180,10 +182,11 @@ async fn watch_cluster<L: Log + Caches, C: Caches>(
             && let Ok(nodes) = &mut found_look.nodes
         {
             let extra_reader = beside(ns);
-            if let Ok(Ok(extra)) = timeout(PART, cluster::machines(&extra_reader)).await {
-                for (id, node) in extra {
-                    nodes.entry(id).or_insert(node);
-                }
+            if let Ok(Ok(extra)) = timeout(SLOW, cluster::machines(&extra_reader)).await {
+                last_extra = extra;
+            }
+            for (id, node) in &last_extra {
+                nodes.entry(id.clone()).or_insert_with(|| node.clone());
             }
         }
         let took = began.elapsed();

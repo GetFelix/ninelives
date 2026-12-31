@@ -46,7 +46,10 @@ button,input{font:inherit;color:inherit}
 /* phone-only pieces: the search button, the drawer's head, the scrim, the heading's tenant, the strip's chevron */
 .search-toggle,.scrim,.drawer-head,.drawer-ctx,.crumbs-ctx,.reqs-narrow{display:none}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
-.tree{grid-area:tree;display:flex;flex-direction:column;padding:var(--space-3);background:var(--panel);border-right:1px solid var(--line);overflow-y:auto}
+.tree{position:relative;grid-area:tree;display:flex;flex-direction:column;padding:var(--space-3);background:var(--panel);border-right:1px solid var(--line);overflow-y:auto}
+.tree-resize{position:absolute;top:0;right:0;bottom:0;width:6px;cursor:col-resize;z-index:6;touch-action:none}
+.tree-resize::after{content:"";position:absolute;top:0;bottom:0;right:0;width:2px;background:transparent;transition:background var(--speed-fast) ease}
+.tree-resize:hover::after,.tree[data-resizing="1"] .tree-resize::after{background:var(--accent)}
 .seg.tree-by{display:flex;flex-wrap:nowrap;align-self:stretch;flex:none;margin:var(--space-2) 0}.seg.tree-by .btn{flex:1 1 auto;justify-content:center;padding:0 var(--space-1)}
 /* the tree takes what the pages leave and scrolls in it; in a window too short for four rows the whole sidebar scrolls. The focus ring is drawn inside, where the box does not cut it */
 .tree>.scroll{flex:1 1 0;min-height:calc(4*(var(--row-height) - var(--space-2)));overflow-y:auto}
@@ -266,6 +269,7 @@ kbd{font:var(--weight-regular) var(--text-xs) var(--font-mono);border:1px solid 
   .tree{position:fixed;z-index:5;top:var(--topbar-height);bottom:0;left:0;width:min(86vw,var(--sidebar-width));transform:translateX(-100%);transition:transform var(--speed-slide) var(--ease-move);box-shadow:var(--shadow)}
   .console[data-tree=open] .tree{transform:none}
   .tree{z-index:7;top:0;width:min(86vw,320px);overscroll-behavior:contain}
+  .tree-resize{display:none}
   .scrim{display:block;position:fixed;inset:0;z-index:6;background:var(--scrim)}
   .drawer-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:var(--space-2)}
   .drawer-ctx{display:flex;flex-direction:column;gap:var(--space-2);padding-bottom:var(--space-3);margin-bottom:var(--space-2);border-bottom:1px solid var(--line)}

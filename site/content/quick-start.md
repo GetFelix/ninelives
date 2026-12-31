@@ -15,7 +15,7 @@ You need a Mac with **Apple silicon**, **16 GB** of memory, 10 GB of free disk a
 
 ```sh
 brew install qemu
-git clone -b v0.1.0-preview.2 https://github.com/GetFelix/ninelives
+git clone -b v0.1.0-preview.3 https://github.com/GetFelix/ninelives
 cd ninelives
 ```
 
@@ -48,7 +48,7 @@ It has also started something to watch: a program that checks a shop's orders fo
 tools/cluster.sh app
 ```
 
-It is connected already: the top right says **LIVE**. Press **Programs**, then **order-check**. That is the fraud check. **Holder** is the machine it runs on, and **Last output** goes up as orders come in.
+It is connected already: the top right says **LIVE**. Explore **Overview → Cluster** (live machine placement and log tail), **Capacity** (live allocations and an interactive single-machine failover simulator backed by `vm-ha`), and **Stats** (live admission outcomes and program lag). Press **Programs**, then **order-check**. That is the fraud check. **Holder** is the machine it runs on, and **Last output** goes up as orders come in.
 
 {{ <figure src="/img/quick-start/programs.webp" alt="Mission Control's Programs page. Two programs are running, order-check and admission, both on the machine core-2. Order-check is open below, with its state, its holder and its last output." caption="The fraud check runs on core-2. Yours may be on another machine." /> }}
 
@@ -165,7 +165,9 @@ tools/cluster.sh fx why /vm/demo-vm
 
 ## 8. Launch a 1-click container app with `nl-runner` (optional)
 
-On a compute-enabled cluster, open **Library** in Mission Control and select a container app such as **OpenBao** or **PostgreSQL**. Fill in its settings (for example `vault.internal`), click **Start**, and then click **Open VM & Containers** to watch live container status and rate-limited guest logs (`plg.vm.app.<vm>.{state,log}`) in the **App & Containers** tab.
+`tools/cluster.sh up --compute 2` automatically starts a built-in HTTPS S3 image store signed by your cluster's CA, uploads `system/nl-runner`, and seeds every advertised container app in the Library (**OpenBao**, **PostgreSQL**, **Forgejo**, and **Caddy**) with zero Docker required.
+
+Open **Library** in Mission Control, pick any container app (for example **OpenBao** or **PostgreSQL**), fill in its settings (such as `vault.internal`), click **Start**, and then click **Open VM & Containers** to watch live container status and rate-limited guest logs (`plg.vm.app.<vm>.{state,log}`) in the **App & Containers** tab.
 
 To flatten any local OCI image directory offline into a read-only EROFS disk for `nl-runner`:
 
@@ -198,8 +200,8 @@ Open Ubuntu and run this in place of step 1, then close the window and open it a
 ```sh
 sudo apt update && sudo apt install -y qemu-system-x86 ovmf git curl python3
 sudo usermod -aG kvm $USER
-git clone -b v0.1.0-preview.2 https://github.com/GetFelix/ninelives
-curl -LO https://github.com/GetFelix/ninelives/releases/download/v0.1.0-preview.2/mission-control-v0.1.0-preview.2-amd64.deb
+git clone -b v0.1.0-preview.3 https://github.com/GetFelix/ninelives
+curl -LO https://github.com/GetFelix/ninelives/releases/download/v0.1.0-preview.3/mission-control-v0.1.0-preview.3-amd64.deb
 sudo apt install -y ./mission-control-*.deb
 ```
 

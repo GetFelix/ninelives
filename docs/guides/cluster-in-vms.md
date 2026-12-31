@@ -7,7 +7,7 @@ control connects to it, and starts programs that you can watch as they run.
 
 ```sh
 xcode-select --install; brew install qemu
-git clone -b v0.1.0-preview.2 https://github.com/GetFelix/ninelives && cd ninelives
+git clone -b v0.1.0-preview.3 https://github.com/GetFelix/ninelives && cd ninelives
 tools/cluster.sh up
 tools/cluster.sh app
 ```

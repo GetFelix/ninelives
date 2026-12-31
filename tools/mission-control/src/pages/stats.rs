@@ -692,7 +692,7 @@ fn Live() -> Element {
                     p { class: "muted", style: "margin:0", "No cluster requests recorded yet." }
                 } else {
                     Scroll { label: "Requests by kind",
-                        table { class: "table", style: "min-width:460px",
+                        table { class: "table",
                             thead {
                                 tr {
                                     th { "Kind" }
@@ -737,24 +737,31 @@ fn Live() -> Element {
                 if !requests_known {
                     p { class: "muted", style: "margin:0", "Waiting for admission records." }
                 } else {
-                    dl { class: "kv",
+                    dl {
+                        class: "kv",
+                        style: "grid-template-columns:minmax(0,1fr) auto",
                         dt { "Requests" }
-                        dd { "{total_reqs}" }
+                        dd { class: "num", "{total_reqs}" }
                         dt { "Accepted" }
-                        dd { "{done}" }
+                        dd { class: "num", "{done}" }
                         dt { "Refused" }
-                        dd { "{refused}" }
+                        dd { class: "num", "{refused}" }
                         for (reason , count) in reasons.iter().take(5) {
-                            dt { key: "r-dt-{reason}", class: "dim", style: "padding-left:var(--space-4)", "{reason}" }
-                            dd { class: "muted", "{count}" }
+                            dt {
+                                key: "r-dt-{reason}",
+                                class: "dim",
+                                style: "padding-left:var(--space-3);min-width:0;overflow-wrap:anywhere",
+                                "{reason}"
+                            }
+                            dd { class: "num muted", "{count}" }
                         }
                         if waiting > 0 {
                             dt { "Waiting" }
-                            dd { "{waiting}" }
+                            dd { class: "num", "{waiting}" }
                         }
                         if unknown > 0 {
                             dt { "Not known" }
-                            dd { "{unknown}" }
+                            dd { class: "num", "{unknown}" }
                         }
                     }
                 }
@@ -778,7 +785,7 @@ fn Live() -> Element {
                     p { class: "muted", style: "margin:0", "No programs are running on this cluster yet." }
                 } else {
                     Scroll { label: "Input lag",
-                        table { class: "table", style: "min-width:500px",
+                        table { class: "table",
                             thead {
                                 tr {
                                     th { "Program" }
@@ -822,7 +829,7 @@ fn Live() -> Element {
                     p { class: "muted", style: "margin:0", "No machines reporting yet." }
                 } else {
                     Scroll { label: "Machine lease load",
-                        table { class: "table", style: "min-width:460px",
+                        table { class: "table",
                             thead {
                                 tr {
                                     th { "Machine" }

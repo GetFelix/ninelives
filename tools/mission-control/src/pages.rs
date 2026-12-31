@@ -5,7 +5,7 @@ mod access;
 mod activity;
 mod audit;
 mod capacity;
-mod cluster;
+pub(crate) mod cluster;
 mod connections;
 mod create;
 mod inputs;
@@ -55,6 +55,9 @@ use crate::ui::Panel;
 pub(crate) fn waits(route: &Route) -> Option<(&'static str, &'static str)> {
     Some(match route {
         Route::Overview {}
+        | Route::Cluster {}
+        | Route::Capacity {}
+        | Route::Stats {}
         | Route::Programs {}
         | Route::Connections { .. }
         | Route::Why { .. }
@@ -75,18 +78,6 @@ pub(crate) fn waits(route: &Route) -> Option<(&'static str, &'static str)> {
         Route::Create { noun } if noun == "vm" => {
             return None;
         }
-        Route::Cluster {} => (
-            "Cluster",
-            "It replays what each machine held, and nothing reads a cluster's lease history yet.",
-        ),
-        Route::Capacity {} => (
-            "Capacity",
-            "It adds up what machines report over time, and no collector keeps that yet.",
-        ),
-        Route::Stats {} => (
-            "Stats",
-            "It shows the last day, and no collector keeps that yet.",
-        ),
         Route::Create { .. } => (
             "Resources",
             "Volumes and networks cannot be made from here yet.",

@@ -14,7 +14,7 @@ script = []
 [bundle]
 identifier = "dev.getfelix.ninelives.mission-control"
 publisher = "GetFelix"
-icon = ["../../docs/brand/mark-dark-512.png"]
+icon = ["package/icon-512.png"]
 category = "DeveloperTool"
 short_description = "Where a NineLives cluster stands and what needs you"
 

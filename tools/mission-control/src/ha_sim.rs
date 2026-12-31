@@ -7,6 +7,11 @@ use nl_vm_ha::{
     ClusterReadiness, Input, LossReport, Machine, Need, Priority, SimulatedOutcome, Step,
 };
 
+use crate::feed::{Host, Report};
+use crate::pages::cluster::host_group;
+use crate::vms::Vm;
+use crate::volumes::kept::Kept;
+
 /// Builds an [`nl_vm_ha::Step`] for Mission Control's sample cluster so the
 /// Capacity page can show exact per-node VM failover outcomes alongside
 /// workload lease-slot redistribution.
@@ -89,6 +94,124 @@ pub(crate) fn sample_step() -> Step {
     s
 }
 
+/// Builds an [`nl_vm_ha::Step`] from live cluster feeds (machines, VMs and
+/// volumes) so Capacity can simulate single-machine loss on a real cluster
+/// with the exact `vm-ha` algorithm.
+pub(crate) fn live_step(hosts: &[Host], vms: &[Vm], volumes: Option<&Kept>) -> Step {
+    let mut s = Step::default();
+    let vm_hosts: BTreeSet<&str> = vms.iter().filter_map(Vm::host).collect();
+    let mut eligible: Vec<&Host> = hosts
+        .iter()
+        .filter(|h| host_group(h) == "Workers" || vm_hosts.contains(h.id.as_str()))
+        .collect();
+    if eligible.is_empty() {
+        eligible = hosts.iter().filter(|h| host_group(h) != "Core").collect();
+    }
+
+    let mut healthy_workers: BTreeSet<String> = BTreeSet::new();
+    for h in &eligible {
+        let (vcpus, memory_mib) = match &h.report {
+            Report::Read(says) => (
+                says.cores.filter(|c| *c > 0).unwrap_or(4),
+                says.memory_bytes
+                    .map(|b| b / (1024 * 1024))
+                    .filter(|m| *m > 0)
+                    .unwrap_or(4096),
+            ),
+            _ => (4, 4096),
+        };
+        s.step(Input::Machine {
+            name: h.id.clone(),
+            facts: Machine { vcpus, memory_mib },
+        });
+        if !h.lost && !h.draining {
+            healthy_workers.insert(h.id.clone());
+            s.step(Input::Lease {
+                machine: h.id.clone(),
+                held: true,
+                at: 0,
+            });
+        }
+    }
+
+    let mut known_vols: BTreeSet<String> = BTreeSet::new();
+    if let Some(kept) = volumes {
+        for entry in &kept.volumes {
+            let Ok(rec) = &entry.record else {
+                continue;
+            };
+            if rec.deleting {
+                continue;
+            }
+            let (vol_hosts, fenced) = if rec.twice || rec.storage.is_some() {
+                (healthy_workers.clone(), true)
+            } else if let Some(host) = &rec.host {
+                (BTreeSet::from([host.clone()]), false)
+            } else {
+                continue;
+            };
+            known_vols.insert(rec.id.clone());
+            s.step(Input::Volume {
+                id: rec.id.clone(),
+                hosts: vol_hosts,
+                fenced,
+            });
+        }
+    }
+
+    for vm in vms {
+        let Some(host) = vm.host() else {
+            continue;
+        };
+        let Some(wants) = vm.run.as_ref().and_then(|r| r.wants()) else {
+            continue;
+        };
+        if !wants.on {
+            continue;
+        }
+        let disks: Vec<String> = wants
+            .disks
+            .iter()
+            .filter(|d| known_vols.contains(&d.id))
+            .map(|d| d.id.clone())
+            .collect();
+        s.step(Input::Placed {
+            vm: vm.name.clone(),
+            machine: host.to_owned(),
+            start: 1,
+            need: Need {
+                vcpus: u32::try_from(wants.vcpus).unwrap_or(1).max(1),
+                memory_mib: wants.memory_mib.max(256),
+            },
+            disks,
+            grace_s: None,
+            group: None,
+            priority: Priority::Normal,
+        });
+    }
+    s
+}
+
+/// Simulates losing `machine` on the live cluster.
+pub(crate) fn simulate_live_loss(
+    hosts: &[Host],
+    vms: &[Vm],
+    volumes: Option<&Kept>,
+    machine: &str,
+) -> LossReport {
+    live_step(hosts, vms, volumes).simulate_loss(machine)
+}
+
+/// Cluster-wide N+1 failover readiness across healthy machines on the live
+/// cluster.
+pub(crate) fn live_readiness(
+    hosts: &[Host],
+    vms: &[Vm],
+    volumes: Option<&Kept>,
+) -> ClusterReadiness {
+    live_step(hosts, vms, volumes).readiness()
+}
+
 /// Simulates losing `machine` on the sample cluster.
 pub(crate) fn simulate_sample_loss(machine: &str) -> LossReport {
     sample_step().simulate_loss(machine)
@@ -119,6 +242,9 @@ pub(crate) fn fate_label(outcome: &SimulatedOutcome) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::feed::Says;
+    use crate::vms::{Disk, Record as VmRecord, Run, Wants};
+    use crate::volumes::kept::{Entry as VolEntry, Record as VolRecord};
 
     #[test]
     fn sample_workers_are_n_plus_one_ready_while_local_disk_is_lost() {
@@ -137,5 +263,112 @@ mod tests {
         let w2 = simulate_sample_loss("worker-2");
         assert!(!w2.ready);
         assert_eq!(w2.lost, 1);
+    }
+
+    #[test]
+    fn live_step_simulates_replicated_vs_local_vm_failover() {
+        let mk_host = |id: &str, cores: u32, gib: u64| Host {
+            id: id.to_owned(),
+            group: "Machines".to_owned(),
+            lost: false,
+            word: "reporting".to_owned(),
+            draining: false,
+            holds: 0,
+            report: Report::Read(Box::new(Says {
+                version: "0.2.0".to_owned(),
+                max: 64,
+                held: 0,
+                blocked: false,
+                acked_drain: false,
+                claims: "all",
+                labels: Vec::new(),
+                serves: Vec::new(),
+                abi: None,
+                reads: 14,
+                cores: Some(cores),
+                memory_bytes: Some(gib.saturating_mul(1_073_741_824)),
+                boot: None,
+            })),
+        };
+        let hosts = vec![mk_host("compute-1", 4, 8), mk_host("compute-2", 4, 8)];
+        let kept = Kept {
+            volumes: vec![
+                VolEntry {
+                    name: "demo-os".to_owned(),
+                    record: Ok(VolRecord {
+                        id: "v2f".to_owned(),
+                        length: 4_294_967_296,
+                        owner: "op".to_owned(),
+                        made: 1,
+                        image: None,
+                        host: None,
+                        twice: true,
+                        storage: None,
+                        vm: Some("demo-vm".to_owned()),
+                        deleting: false,
+                        refused: None,
+                    }),
+                },
+                VolEntry {
+                    name: "scratch".to_owned(),
+                    record: Ok(VolRecord {
+                        id: "v99".to_owned(),
+                        length: 1_073_741_824,
+                        owner: "op".to_owned(),
+                        made: 2,
+                        image: None,
+                        host: Some("compute-1".to_owned()),
+                        twice: false,
+                        storage: None,
+                        vm: Some("local-vm".to_owned()),
+                        deleting: false,
+                        refused: None,
+                    }),
+                },
+            ],
+            from: None,
+            unnamed: 0,
+        };
+        let mk_vm = |name: &str, host: &str, disk_id: &str| Vm {
+            name: name.to_owned(),
+            record: Some(Ok(VmRecord {
+                host: host.to_owned(),
+                owner: "op".to_owned(),
+                made: 10,
+                refused: None,
+            })),
+            run: Some(Run {
+                at: 10,
+                wants: Ok(Wants {
+                    on: true,
+                    vcpus: 2,
+                    memory_mib: 1024,
+                    disks: vec![Disk {
+                        id: disk_id.to_owned(),
+                        serial: None,
+                        boot: true,
+                        read_only: false,
+                    }],
+                    cards: Vec::new(),
+                }),
+                seen: None,
+            }),
+        };
+        let vms = vec![
+            mk_vm("demo-vm", "compute-2", "v2f"),
+            mk_vm("local-vm", "compute-1", "v99"),
+        ];
+
+        let lose_c2 = simulate_live_loss(&hosts, &vms, Some(&kept), "compute-2");
+        assert!(lose_c2.ready);
+        assert_eq!(lose_c2.will_move, 1);
+        assert_eq!(
+            lose_c2.outcomes.first().map(|o| fate_label(&o.outcome)),
+            Some("moves to compute-1".to_owned())
+        );
+
+        let lose_c1 = simulate_live_loss(&hosts, &vms, Some(&kept), "compute-1");
+        assert!(!lose_c1.ready);
+        assert_eq!(lose_c1.lost, 1);
     }
 }

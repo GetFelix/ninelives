@@ -895,6 +895,35 @@ fn app_program(
     }
 }
 
+/// Count items in a listing that carry a live `observed` entry.
+fn observed_count(listing: &computed::Listing) -> usize {
+    listing
+        .items
+        .iter()
+        .filter(|item| match item {
+            computed::Item::Resource { says, .. } => !says.contains("not observed yet"),
+            computed::Item::File {
+                points: computed::Points::Cache { cache, there, .. },
+                ..
+            } => *cache == felixd_core::names::OBSERVED && *there,
+            _ => false,
+        })
+        .count()
+}
+
+/// Whether a listing read from `system` has any resource or state file missing
+/// an `observed` entry (which may live in `"default"` on a multi-namespace cluster).
+fn has_unobserved(listing: &computed::Listing) -> bool {
+    listing.items.iter().any(|item| match item {
+        computed::Item::Resource { says, .. } => says.contains("not observed yet"),
+        computed::Item::File {
+            points: computed::Points::Cache { cache, there, .. },
+            ..
+        } => *cache == felixd_core::names::OBSERVED && !*there,
+        _ => false,
+    })
+}
+
 /// `fx ls` on one of #505's computed paths.
 fn computed_ls(asked: Result<computed::Asked, String>, json: bool, conn: &conn::Conn) -> ExitCode {
     let path = match asked {
@@ -903,15 +932,20 @@ fn computed_ls(asked: Result<computed::Asked, String>, json: bool, conn: &conn::
     };
     connected(conn, |felix| async move {
         let control = control(&felix, &path);
-        let result = match driver_namespace(felix.namespace(), &path) {
-            Some(ns) => {
+        let primary = computed::ls_any(&felix, &control, &path).await;
+        let result = match (primary, driver_namespace(felix.namespace(), &path)) {
+            (Ok(listing), Some(ns)) if has_unobserved(&listing) => {
                 let drivers = felix.beside(ns);
                 match computed::ls_any(&drivers, &control, &path).await {
-                    Ok(listing) => Ok(listing),
-                    Err(_) => computed::ls_any(&felix, &control, &path).await,
+                    Ok(alt) if observed_count(&alt) > observed_count(&listing) => Ok(alt),
+                    _ => Ok(listing),
                 }
             }
-            None => computed::ls_any(&felix, &control, &path).await,
+            (Err(_), Some(ns)) => {
+                let drivers = felix.beside(ns);
+                computed::ls_any(&drivers, &control, &path).await
+            }
+            (other, _) => other,
         };
         match result {
             Ok(listing) => {
@@ -953,15 +987,16 @@ fn computed_cat(
     };
     connected(conn, |felix| async move {
         let control = control(&felix, &path);
-        let result = match driver_namespace(felix.namespace(), &path) {
-            Some(ns) => {
+        let primary = computed::cat_any(&felix, &control, &path, last).await;
+        let result = match (primary, driver_namespace(felix.namespace(), &path)) {
+            (Err(primary_err), Some(ns)) => {
                 let drivers = felix.beside(ns);
                 match computed::cat_any(&drivers, &control, &path, last).await {
                     Ok(catted) => Ok(catted),
-                    Err(_) => computed::cat_any(&felix, &control, &path, last).await,
+                    Err(_) => Err(primary_err),
                 }
             }
-            None => computed::cat_any(&felix, &control, &path, last).await,
+            (other, _) => other,
         };
         match result {
             Ok(catted) => {

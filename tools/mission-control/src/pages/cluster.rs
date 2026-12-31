@@ -9,7 +9,7 @@ use crate::audit::{Entry as AuditEntry, Outcome};
 use crate::data::{
     self, ADMIT_S, EVENTS, LOST_S, MOVED_S, Machine, Role, SPAN_S, Stand, TAIL, Workload,
 };
-use crate::feed::{Feed, Host, Report, stamp};
+use crate::feed::{Feed, Host, Report, clock_utc, short_principal, stamp};
 use crate::ui::{Kpi, Panel, ReadNotice};
 use crate::vms::{self, Vm};
 use crate::{Moment, Route};
@@ -939,7 +939,7 @@ fn Live() -> Element {
             Panel {
                 title: "Log tail",
                 meta: if requests_known {
-                    format!("newest first · {} observed", req_total)
+                    format!("newest first · UTC · {} observed", req_total)
                 } else {
                     "requests".to_string()
                 },
@@ -948,37 +948,61 @@ fn Live() -> Element {
                 } else if tail.is_empty() {
                     p { class: "muted", style: "margin:0", "No cluster requests recorded yet." }
                 } else {
-                    div { style: "display:grid;grid-template-columns:76px minmax(0,1fr);gap:0 var(--space-3);padding:var(--space-2);border-bottom:1px solid var(--line)",
+                    div { style: "display:grid;grid-template-columns:68px minmax(0,1fr);gap:0 var(--space-3);padding:var(--space-2);border-bottom:1px solid var(--line)",
                         span { class: "label", "Time" }
                         span { class: "label", "Request" }
                     }
-                    for (i , e) in tail.into_iter().enumerate() {
-                        div {
-                            key: "{e.source.name()}-{e.seq}",
-                            style: "display:grid;grid-template-columns:76px minmax(0,1fr);gap:0 var(--space-3);padding:6px var(--space-2);border-bottom:1px solid var(--line);{newest(i)}",
-                            span { class: "mono xs", {stamp(e.at_ms)} }
-                            span {
-                                span { class: "mono", style: "word-break:break-all", "{e.what}" }
-                                if !e.object.is_empty() {
-                                    span { class: "mono muted", " {e.object}" }
-                                }
-                                " "
-                                span {
-                                    class: match e.outcome {
-                                        Outcome::Refused => "chip danger",
-                                        Outcome::Done => "chip ok",
-                                        Outcome::Waiting | Outcome::Unknown => "chip",
-                                    },
-                                    "{e.outcome.name()}"
-                                }
-                                span { class: "mono xs dim", style: "display:block;margin-top:2px",
-                                    "{e.who}"
-                                    if !e.detail.is_empty() {
-                                        " · {e.detail}"
-                                    }
-                                    if let Some(from) = e.why {
-                                        " · "
-                                        Link { to: Route::Why { from: from.clone() }, "{from}" }
+                    div { style: "max-height:540px;overflow-y:auto;overflow-x:hidden",
+                        for (i , e) in tail.into_iter().enumerate() {
+                            {
+                                let full_time = stamp(e.at_ms);
+                                let clock = clock_utc(e.at_ms);
+                                let who_short = short_principal(&e.who);
+                                let accent = match (i == 0, e.outcome) {
+                                    (_, Outcome::Refused) => "box-shadow:inset 2px 0 0 var(--danger);",
+                                    (true, Outcome::Done) => "box-shadow:inset 2px 0 0 var(--ok);",
+                                    (true, _) => "box-shadow:inset 2px 0 0 var(--accent);",
+                                    _ => "",
+                                };
+                                rsx! {
+                                    div {
+                                        key: "{e.source.name()}-{e.seq}",
+                                        style: "display:grid;grid-template-columns:68px minmax(0,1fr);gap:0 var(--space-3);padding:8px var(--space-2);border-bottom:1px solid var(--line);align-items:start;{accent}",
+                                        span {
+                                            class: "mono xs dim",
+                                            style: "white-space:nowrap;padding-top:2px",
+                                            title: "{full_time}",
+                                            "{clock}"
+                                        }
+                                        div { style: "min-width:0;overflow-wrap:anywhere",
+                                            div { style: "display:flex;align-items:flex-start;justify-content:space-between;gap:8px;min-width:0",
+                                                span { style: "min-width:0;overflow-wrap:anywhere;line-height:1.35",
+                                                    span { class: "mono strong", "{e.what}" }
+                                                    if !e.object.is_empty() {
+                                                        span { class: "mono muted", " {e.object}" }
+                                                    }
+                                                }
+                                                span {
+                                                    class: match e.outcome {
+                                                        Outcome::Refused => "chip danger",
+                                                        Outcome::Done => "chip ok",
+                                                        Outcome::Waiting | Outcome::Unknown => "chip",
+                                                    },
+                                                    style: "flex-shrink:0",
+                                                    "{e.outcome.name()}"
+                                                }
+                                            }
+                                            div { class: "mono xs dim", style: "margin-top:3px;min-width:0;overflow-wrap:anywhere;line-height:1.45",
+                                                span { title: "{e.who}", "{who_short}" }
+                                                if !e.detail.is_empty() {
+                                                    " · {e.detail}"
+                                                }
+                                                if let Some(from) = e.why {
+                                                    " · "
+                                                    Link { to: Route::Why { from: from.clone() }, "{from}" }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }

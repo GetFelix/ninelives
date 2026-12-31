@@ -472,18 +472,38 @@ pub(crate) fn stamp(at: Millis) -> String {
 
 /// `HH:MM:SS UTC`.
 pub(crate) fn utc(at: Millis) -> String {
+    format!("{} UTC", clock_utc(at))
+}
+
+/// `HH:MM:SS` in UTC for compact live log rows.
+pub(crate) fn clock_utc(at: Millis) -> String {
     let s = at / 1000;
-    format!(
-        "{:02}:{:02}:{:02} UTC",
-        (s / 3600) % 24,
-        (s / 60) % 60,
-        s % 60
-    )
+    format!("{:02}:{:02}:{:02}", (s / 3600) % 24, (s / 60) % 60, s % 60)
+}
+
+/// Shortens a 64-hex Felix principal id (`2a221179…fd4b`) for compact display
+/// while leaving human names and `role:*` subjects untouched.
+pub(crate) fn short_principal(who: &str) -> String {
+    if who.len() == 64
+        && who.bytes().all(|b| b.is_ascii_hexdigit())
+        && let (Some(head), Some(tail)) = (who.get(..8), who.get(who.len().saturating_sub(4)..))
+    {
+        return format!("{head}…{tail}");
+    }
+    who.to_string()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_principal_compacts_hex_and_preserves_names() {
+        let hex = "2a221179ad82f1d07f3065f8a3b1218785a26e648a7b875ca94b8e76f7acfd4b";
+        assert_eq!(short_principal(hex), "2a221179…fd4b");
+        assert_eq!(short_principal("alice"), "alice");
+        assert_eq!(short_principal("role:ops"), "role:ops");
+    }
 
     const AT: Millis = 1_797_689_100_000;
 

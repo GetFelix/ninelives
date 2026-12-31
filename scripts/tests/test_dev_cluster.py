@@ -470,7 +470,7 @@ class DevImageStoreAndSeeding(unittest.TestCase):
             )
             # Store cluster-root.key in PKCS#8 DER format, just like nl-test-ceremony does.
             der = subprocess.run(
-                ["openssl", "pkey", "-in", str(ca_key_pem), "-outform", "DER"],
+                ["openssl", "pkcs8", "-topk8", "-nocrypt", "-in", str(ca_key_pem), "-outform", "DER"],
                 check=True,
                 capture_output=True,
             ).stdout

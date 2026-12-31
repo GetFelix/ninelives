@@ -76,9 +76,11 @@ pub async fn follow(conn: &Conn, mut tell: impl FnMut(News)) -> ! {
                     .and_then(|token| names::principal(&token))
                     .and_then(|principal| names::own_view(&principal));
                 let beside = |namespace: &str| felix.beside(namespace);
+                let workers_ns = (conn.namespace == volumes::NAMESPACE).then_some("default");
                 let watching = watch(
                     &felix,
                     &beside,
+                    workers_ns,
                     &memory,
                     own,
                     conn.timeout,
@@ -120,10 +122,14 @@ fn no(error: &ReadError) -> bool {
 /// and the files the connection reads are `renewed`. The names and the
 /// resources are read apart from the workloads, so neither holds them up.
 /// `beside` makes a reader of another namespace, where a kind's desired
-/// entries are kept ([`Kind::control`]).
+/// entries are kept ([`Kind::control`]). When `workers_ns` is set (such as
+/// `"default"` while connected to `"system"`), worker/compute/storage nodes
+/// and driver observations from `workers_ns` are merged into the view.
+#[allow(clippy::too_many_arguments)]
 async fn watch<L: Log + Caches, C: Log + Caches>(
     log: &L,
     beside: &impl Fn(&str) -> C,
+    workers_ns: Option<&str>,
     memory: &Memory,
     own: Option<String>,
     answer: Duration,
@@ -132,14 +138,18 @@ async fn watch<L: Log + Caches, C: Log + Caches>(
 ) {
     let tell = RefCell::new(tell);
     let tell = |news| tell.borrow_mut()(news);
-    let cluster = pin!(watch_cluster(log, memory, answer, renewed, &tell));
+    let cluster = pin!(watch_cluster(
+        log, beside, workers_ns, memory, answer, renewed, &tell
+    ));
     let names = pin!(watch_names(log, own, renewed, &tell));
-    let kinds = pin!(watch_kinds(log, beside, renewed, &tell));
+    let kinds = pin!(watch_kinds(log, beside, workers_ns, renewed, &tell));
     select(cluster, select(names, kinds)).await;
 }
 
-async fn watch_cluster<L: Log + Caches>(
+async fn watch_cluster<L: Log + Caches, C: Caches>(
     log: &L,
+    beside: &impl Fn(&str) -> C,
+    workers_ns: Option<&str>,
     memory: &Memory,
     answer: Duration,
     renewed: &impl Fn() -> bool,
@@ -159,13 +169,23 @@ async fn watch_cluster<L: Log + Caches>(
                 timeout(most.saturating_sub(SLOW), looking).await
             }
         };
-        let Ok((look, asked)) = found else {
+        let Ok((mut look, asked)) = found else {
             tell(News::Lost(format!(
                 "The cluster could not be read within {} seconds.",
                 most.as_secs()
             )));
             return;
         };
+        if let (Some(ns), Ok(found_look)) = (workers_ns, &mut look)
+            && let Ok(nodes) = &mut found_look.nodes
+        {
+            let extra_reader = beside(ns);
+            if let Ok(Ok(extra)) = timeout(PART, cluster::machines(&extra_reader)).await {
+                for (id, node) in extra {
+                    nodes.entry(id).or_insert(node);
+                }
+            }
+        }
         let took = began.elapsed();
         let failed = match &look {
             Err(ReadError::Failed(why)) => Some(why.clone()),
@@ -231,11 +251,13 @@ async fn watch_names<L: Log>(
 
 /// The resources of every kind that has computed paths, each with its
 /// desired entries read in its control namespace and its observed ones in
-/// the namespace connected to, as `fx ls` reads them; and the volumes and the
-/// networks, from their controllers' records, folded on from the last look.
+/// the driver namespace (`workers_ns`, or the namespace connected to), as
+/// `fx ls` reads them; and the volumes and the networks, from their
+/// controllers' records, folded on from the last look.
 async fn watch_kinds<L: Caches, C: Log + Caches>(
     log: &L,
     beside: &impl Fn(&str) -> C,
+    workers_ns: Option<&str>,
     renewed: &impl Fn() -> bool,
     tell: &impl Fn(News),
 ) {
@@ -245,8 +267,14 @@ async fn watch_kinds<L: Caches, C: Log + Caches>(
         let mut again = false;
         for kind in &resources::KINDS {
             let control = beside(kind.control);
-            let listing = resources::list(&control, log, kind);
-            let listed = patient(listing, || tell(News::Resources(kind, Err(late())))).await;
+            let listed = if let Some(ns) = workers_ns {
+                let drivers = beside(ns);
+                let listing = resources::list(&control, &drivers, kind);
+                patient(listing, || tell(News::Resources(kind, Err(late())))).await
+            } else {
+                let listing = resources::list(&control, log, kind);
+                patient(listing, || tell(News::Resources(kind, Err(late())))).await
+            };
             again |= listed.as_ref().is_err_and(no);
             tell(News::Resources(kind, listed));
         }
@@ -310,10 +338,78 @@ mod tests {
             let answer = Duration::from_secs(5);
             let renewed = || renewed;
             let beside = |_: &str| log;
-            let watching = watch(log, &beside, &memory, None, answer, &renewed, &mut tell);
+            let watching = watch(
+                log, &beside, None, &memory, None, answer, &renewed, &mut tell,
+            );
             let _ = timeout(within, watching).await;
         });
         news
+    }
+
+    #[test]
+    fn system_follow_merges_worker_nodes_and_vm_observations_from_default() {
+        let mut system = running();
+        let mut default_ns = MemLog::default();
+        system.caches.insert(
+            ("nodes".to_owned(), "core-1".to_owned()),
+            br#"{"version":"0.2.0-preview.7","max_workloads":64}"#.to_vec(),
+        );
+        default_ns.caches.insert(
+            ("nodes".to_owned(), "compute-1".to_owned()),
+            br#"{"version":"0.2.0-preview.7","max_workloads":64}"#.to_vec(),
+        );
+        let entry = drivers::view_entry(3, &drivers::vm_entry("on"));
+        drivers::put_view(&mut system, "vm-qemu.vm.db", entry);
+        default_ns.caches.insert(
+            ("vm-qemu".to_owned(), "vm-qemu.vm.db".to_owned()),
+            br#"{"format":1,"value":{"resource":"vm-qemu.vm.db","observed":{"status":{"here":true,"state":"running","version":3},"acted_on":3,"epoch":1,"host":"compute-1"}}}"#
+                .to_vec(),
+        );
+
+        let mut news = Vec::new();
+        run(async {
+            let mut tell = |n| news.push(n);
+            let memory = Memory::default();
+            let answer = Duration::from_secs(5);
+            let renewed = || false;
+            let beside = |ns: &str| match ns {
+                "default" => &default_ns,
+                _ => &system,
+            };
+            let watching = watch(
+                &system,
+                &beside,
+                Some("default"),
+                &memory,
+                None,
+                answer,
+                &renewed,
+                &mut tell,
+            );
+            let _ = timeout(Duration::from_secs(1), watching).await;
+        });
+
+        let nodes = news
+            .iter()
+            .find_map(|n| match n {
+                News::Cluster(Ok(look)) => look.nodes.as_ref().ok(),
+                _ => None,
+            })
+            .expect("cluster look with nodes");
+        assert!(nodes.contains_key("core-1"), "missing core-1: {nodes:?}");
+        assert!(
+            nodes.contains_key("compute-1"),
+            "missing merged compute-1: {nodes:?}"
+        );
+
+        let vms = news
+            .iter()
+            .find_map(|n| match n {
+                News::Resources(kind, Ok(listed)) if kind.dir == "vm" => Some(listed),
+                _ => None,
+            })
+            .expect("vm listing");
+        assert_eq!(vms.resources.len(), 1);
     }
 
     #[test]

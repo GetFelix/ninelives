@@ -1111,29 +1111,31 @@ pub(crate) fn Shell() -> Element {
                 // brings the focus here.
                 tabindex: "-1",
                 onmounted: move |e| page.set(Some(e.data())),
-                if let Some(row) = tabs {
-                    nav { class: "page-tabs", "aria-label": row.label,
-                        div { class: "tabbar",
-                            for tab in row.tabs {
-                                Link {
-                                    key: "{tab.name}",
-                                    to: tab.to,
-                                    class: if tab.on { "on" },
-                                    {tab.name}
+                div { class: "page-inner",
+                    if let Some(row) = tabs {
+                        nav { class: "page-tabs", "aria-label": row.label,
+                            div { class: "tabbar",
+                                for tab in row.tabs {
+                                    Link {
+                                        key: "{tab.name}",
+                                        to: tab.to,
+                                        class: if tab.on { "on" },
+                                        {tab.name}
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                if feed.whole && !live && !replays_here {
-                    p { class: "callout calm", style: "margin-top:var(--space-4)",
-                        "This page shows live figures. In this sample only Cluster and Why look back to {data::clock(at)}."
+                    if feed.whole && !live && !replays_here {
+                        p { class: "callout calm", style: "margin-top:var(--space-4)",
+                            "This page shows live figures. In this sample only Cluster and Why look back to {data::clock(at)}."
+                        }
                     }
-                }
-                if let Some((title, why)) = waits {
-                    crate::pages::NotYet { title: "{title}", why: "{why}" }
-                } else {
-                    Outlet::<Route> {}
+                    if let Some((title, why)) = waits {
+                        crate::pages::NotYet { title: "{title}", why: "{why}" }
+                    } else {
+                        Outlet::<Route> {}
+                    }
                 }
             }
             // A page that lists the requests itself has no strip under it.

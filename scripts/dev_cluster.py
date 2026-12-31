@@ -884,9 +884,41 @@ class Cluster:
         # token its helper fetches, which can take some minutes.
         say("6/7 admission starts, which can take some minutes")
         self.admitting()
+        if compute:
+            self.grant_operator_dev_rights()
         self.save(formed=True)
         say("7/7 a sample shop sends its orders to a fraud check, one a second for a minute")
         self.open_shop()
+
+    def grant_operator_dev_rights(self) -> None:
+        """Grant the local dev operator full app/VM/volume/network/image rights
+        so Mission Control 1-click Library apps and VM operations work out of the box."""
+        cert = self.operator / "tokens" / CLUSTER / "operator.pem"
+        if not cert.is_file():
+            self.token("broker")
+        if not cert.is_file():
+            return
+        done = subprocess.run(
+            ["openssl", "x509", "-in", str(cert), "-noout", "-text"],
+            capture_output=True, text=True,
+        )
+        m = re.search(r"URI:spiffe://[^/]+/[^/]+/([0-9a-f]{64})", done.stdout)
+        if not m:
+            return
+        who = m.group(1)
+        grants = (
+            "app.start", "app.stop", "app.update", "app.copy",
+            "vm.create", "vm.reconfigure", "vm.start", "vm.stop", "vm.delete", "vm.backup", "vm.migrate",
+            "volume.create", "volume.grow", "volume.delete", "volume.attach", "volume.snapshot", "volume.rollback",
+            "network.create", "network.change", "network.delete", "network.attach", "network.lan", "network.vlan",
+            "image.read", "image.upload", "image.delete", "workload.run",
+        )
+        env = {"FX_TOKEN_FILE": str(self.token("controlplane"))}
+        for action in grants:
+            try:
+                self.fx("grant", who, action, ".*", "--yes", env=env, timeout=30)
+            except (Stop, subprocess.TimeoutExpired):
+                pass
 
     def until(self, seconds: float, what: str, ask, every: float):
         """What `ask` came to, once it raises nothing and isn't false."""

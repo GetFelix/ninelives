@@ -522,7 +522,8 @@ class DevImageStoreAndSeeding(unittest.TestCase):
 
             uploaded: list[str] = []
 
-            def fake_ensure_erofs(app, **_):
+            def fake_ensure_erofs(app, **kwargs):
+                self.assertIn("FX_BROKERS", kwargs.get("fx_env") or {})
                 p = cluster.app_images_dir / f"app-{app.container_name}.erofs"
                 p.write_bytes(b"erofs")
                 return p

@@ -1186,6 +1186,7 @@ class Cluster:
                 oci_arch=oci_arch,
                 cache_dir=self.app_images_dir,
                 fx_bin=self.kit.path("fx"),
+                fx_env=self.fx_env(),
                 tag_overrides=tag_overrides,
                 force=force,
                 log=say,
@@ -1476,15 +1477,15 @@ class Cluster:
             "worker": "no programs yet",
             "compute": "runs VMs (nested virt)" if nested else "runs VMs (emulated)",
         }
-        say(f"{'machine':<11}{'address':<14}{'power':<7}what it does")
+        say(f"{'machine':<11}{'address':<16}{'power':<7}what it does")
         for m in ms:
             runs = seen.get(m.name)
             programs = re.search(r"holds (\d+)", runs or "")
             what = does.get(m.kind) or (f"runs programs: {programs[1]} now" if programs else "runs programs")
-            say(f"{m.name:<11}{m.address:<14}{'on' if self.on(m) else 'off':<7}{what if self.on(m) else ''}".rstrip())
+            say(f"{m.name:<11}{m.address:<16}{'on' if self.on(m) else 'off':<7}{what if self.on(m) else ''}".rstrip())
         if any(m.compute for m in ms):
             s3_on = self.programs.pid("s3") is not None
-            say(f"{'s3-store':<11}{f'{HERE}:{S3_PORT}':<14}{'on' if s3_on else 'off':<7}"
+            say(f"{'s3-store':<11}{f'{HERE}:{S3_PORT}':<16}{'on' if s3_on else 'off':<7}"
                 f"{f'holds VM & app images ({S3_URL})' if s3_on else ''}".rstrip())
         if why:
             say(f"\nThe storage machine didn't answer: {why}")

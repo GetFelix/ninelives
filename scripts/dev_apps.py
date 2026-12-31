@@ -442,6 +442,7 @@ def ensure_erofs(
     oci_arch: str,
     cache_dir: pathlib.Path,
     fx_bin: pathlib.Path,
+    fx_env: dict[str, str] | None = None,
     client: OciClient | None = None,
     tag_overrides: dict[str, str] | None = None,
     force: bool = False,
@@ -474,6 +475,7 @@ def ensure_erofs(
     tmp_erofs.unlink(missing_ok=True)
     done = subprocess.run(
         [str(fx_bin), "image", "flatten", str(oci_root), str(tmp_erofs), "--arch", oci_arch],
+        env=fx_env,
         capture_output=True,
         text=True,
     )

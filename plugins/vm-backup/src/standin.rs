@@ -426,6 +426,10 @@ fn serve(
     let _ = stream.flush();
     stream.conn.send_close_notify();
     let _ = stream.flush();
+    let _ = stream.sock.shutdown(std::net::Shutdown::Write);
+    let _ = stream.sock.set_read_timeout(Some(Duration::from_secs(2)));
+    let mut drain = [0u8; 256];
+    while matches!(stream.sock.read(&mut drain), Ok(n) if n > 0) {}
 }
 
 fn read(stream: &mut StreamOwned<ServerConnection, TcpStream>) -> Option<Asked> {

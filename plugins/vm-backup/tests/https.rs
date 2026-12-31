@@ -92,6 +92,10 @@ fn exchange(
     let _ = s.flush();
     s.conn.send_close_notify();
     let _ = s.flush();
+    let _ = s.sock.shutdown(std::net::Shutdown::Write);
+    let _ = s.sock.set_read_timeout(Some(Duration::from_secs(2)));
+    let mut drain = [0u8; 256];
+    while matches!(s.sock.read(&mut drain), Ok(n) if n > 0) {}
 }
 
 fn soon() -> Instant {

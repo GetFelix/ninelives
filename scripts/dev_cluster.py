@@ -6,6 +6,8 @@
   tools/cluster.sh app                    open mission control on it
   tools/cluster.sh seed-apps [APP...]     upload nl-runner and advertised Library container app images
   tools/cluster.sh fx ARG...              fx, connected to it as its operator
+  tools/cluster.sh logs NAME [SERVICE]    show console log, host service log, or $DATA/init/output/<service>
+  tools/cluster.sh diag                   dump cluster, VM, app, S3, and driver logs for triage
   tools/cluster.sh shop [--order 1450]    the sample shop's orders to its fraud check, or one of yours
   tools/cluster.sh readings [PROGRAM]     send this computer's load to a program, once a second
   tools/cluster.sh stop NAME, start NAME  power one machine off or on
@@ -167,8 +169,11 @@ def cluster_env() -> dict[str, str]:
 
 # --- the images' disks ------------------------------------------------------------
 
-def partition(disk: pathlib.Path, name: str) -> int:
-    """Where the disk's one 1 MiB partition of that name starts."""
+DATA_PARTITION = "ninelives-data"
+
+
+def partition_span(disk: pathlib.Path, name: str) -> tuple[int, int]:
+    """Byte (offset, size) of the disk's single GPT partition with that name."""
     with disk.open("rb") as f:
         f.seek(512)
         head = f.read(92)
@@ -183,9 +188,182 @@ def partition(disk: pathlib.Path, name: str) -> int:
         if entry[:16] != bytes(16) and entry[56:128].decode("utf-16-le").rstrip("\0") == name:
             first, last = struct.unpack_from("<QQ", entry, 32)
             found.append((first * 512, (last - first + 1) * 512))
-    if len(found) != 1 or found[0][1] != PARTITION:
+    if len(found) != 1:
+        raise Stop(f"{disk.name} has no single partition named {name}")
+    return found[0]
+
+
+def partition(disk: pathlib.Path, name: str) -> int:
+    """Where the disk's one 1 MiB partition of that name starts."""
+    try:
+        offset, length = partition_span(disk, name)
+    except Stop as exc:
+        raise Stop(f"{disk.name} has no 1 MiB partition named {name}") from exc
+    if length != PARTITION:
         raise Stop(f"{disk.name} has no 1 MiB partition named {name}")
-    return found[0][0]
+    return offset
+
+
+class Ext4Reader:
+    """Minimal pure-Python read-only ext4 reader for inspecting $DATA/init/output
+    inside a machine disk image on macOS or Linux without mounting or root."""
+
+    EXTENTS_FL = 0x80000
+    INCOMPAT_64BIT = 0x80
+    ROOT_INODE = 2
+
+    def __init__(self, f, base: int) -> None:
+        self._f = f
+        self._base = base
+        sb = self._pread(1024, 1024)
+        magic = struct.unpack_from("<H", sb, 0x38)[0]
+        if magic != 0xEF53:
+            raise Stop(f"ninelives-data does not hold an ext4 filesystem (magic 0x{magic:04x})")
+        self.block_size = 1024 << struct.unpack_from("<I", sb, 0x18)[0]
+        self.inodes_per_group = struct.unpack_from("<I", sb, 0x28)[0]
+        rev = struct.unpack_from("<I", sb, 0x4C)[0]
+        self.inode_size = struct.unpack_from("<H", sb, 0x58)[0] if rev >= 1 else 128
+        incompat = struct.unpack_from("<I", sb, 0x60)[0]
+        desc_size = struct.unpack_from("<H", sb, 0xFE)[0] if (incompat & self.INCOMPAT_64BIT) else 32
+        self.desc_size = max(desc_size, 32)
+        self.gdt_block = 2 if self.block_size == 1024 else 1
+
+    def _pread(self, offset: int, size: int) -> bytes:
+        self._f.seek(self._base + offset)
+        return self._f.read(size)
+
+    def _read_block(self, block: int) -> bytes:
+        return self._pread(block * self.block_size, self.block_size)
+
+    def _inode(self, ino: int) -> bytes:
+        group = (ino - 1) // self.inodes_per_group
+        index = (ino - 1) % self.inodes_per_group
+        gd_off = self.gdt_block * self.block_size + group * self.desc_size
+        gd = self._pread(gd_off, self.desc_size)
+        it_lo = struct.unpack_from("<I", gd, 8)[0]
+        it_hi = struct.unpack_from("<I", gd, 40)[0] if self.desc_size >= 64 else 0
+        inode_table = (it_hi << 32) | it_lo
+        return self._pread(inode_table * self.block_size + index * self.inode_size, self.inode_size)
+
+    def _walk_extents(self, node: bytes, chunks: list[tuple[int, int, int]]) -> None:
+        magic, entries, _max, depth = struct.unpack_from("<HHHH", node, 0)
+        if magic != 0xF30A:
+            return
+        if depth == 0:
+            for i in range(entries):
+                logical, ee_len, start_hi, start_lo = struct.unpack_from("<IHHI", node, 12 + i * 12)
+                unwritten = ee_len > 32768
+                count = ee_len - 32768 if unwritten else ee_len
+                phys = 0 if unwritten else ((start_hi << 32) | start_lo)
+                chunks.append((logical, count, phys))
+        else:
+            for i in range(entries):
+                _logical, leaf_lo, leaf_hi = struct.unpack_from("<IIH", node, 12 + i * 12)
+                child = (leaf_hi << 32) | leaf_lo
+                if child:
+                    self._walk_extents(self._read_block(child), chunks)
+
+    def _read_inode_data(self, ino: int) -> bytes:
+        raw = self._inode(ino)
+        size_lo = struct.unpack_from("<I", raw, 0x04)[0]
+        flags = struct.unpack_from("<I", raw, 0x20)[0]
+        size_hi = struct.unpack_from("<I", raw, 0x6C)[0]
+        mode = struct.unpack_from("<H", raw, 0x00)[0]
+        size = size_lo | ((size_hi << 32) if (mode & 0xF000) == 0x8000 else 0)
+        if size == 0:
+            return b""
+        bs = self.block_size
+        out = bytearray(size)
+        if flags & self.EXTENTS_FL:
+            chunks: list[tuple[int, int, int]] = []
+            self._walk_extents(raw[0x28:0x28 + 60], chunks)
+            for logical, count, phys in chunks:
+                byte_off = logical * bs
+                if byte_off >= size:
+                    continue
+                length = min(count * bs, size - byte_off)
+                if phys:
+                    out[byte_off:byte_off + length] = self._pread(phys * bs, length)
+            return bytes(out)
+        # Fallback for direct + single/double indirect blocks.
+        ptrs = list(struct.unpack_from("<15I", raw, 0x28))
+        blocks: list[int] = ptrs[:12]
+        if ptrs[12]:
+            ind = self._read_block(ptrs[12])
+            blocks.extend(struct.unpack_from(f"<{bs // 4}I", ind, 0))
+        if ptrs[13]:
+            dind = self._read_block(ptrs[13])
+            for blk in struct.unpack_from(f"<{bs // 4}I", dind, 0):
+                if blk:
+                    ind = self._read_block(blk)
+                    blocks.extend(struct.unpack_from(f"<{bs // 4}I", ind, 0))
+        pos = 0
+        for blk in blocks:
+            if pos >= size:
+                break
+            take = min(bs, size - pos)
+            if blk:
+                out[pos:pos + take] = self._pread(blk * bs, take)
+            pos += take
+        return bytes(out)
+
+    def _dir_entries(self, ino: int) -> dict[str, int]:
+        data = self._read_inode_data(ino)
+        entries: dict[str, int] = {}
+        pos = 0
+        n = len(data)
+        while pos + 8 <= n:
+            child_ino, rec_len, name_len, _ftype = struct.unpack_from("<IHBB", data, pos)
+            if rec_len < 8 or pos + rec_len > n:
+                break
+            if child_ino and name_len:
+                name = data[pos + 8:pos + 8 + name_len].decode("utf-8", errors="replace")
+                if name not in (".", ".."):
+                    entries[name] = child_ino
+            pos += rec_len
+        return entries
+
+    def resolve(self, path: str) -> int | None:
+        ino = self.ROOT_INODE
+        for part in [p for p in path.strip("/").split("/") if p]:
+            ino = self._dir_entries(ino).get(part)
+            if ino is None:
+                return None
+        return ino
+
+    def list_dir(self, path: str) -> list[str]:
+        ino = self.resolve(path)
+        if ino is None:
+            return []
+        return sorted(self._dir_entries(ino))
+
+    def read_file(self, path: str) -> bytes | None:
+        ino = self.resolve(path)
+        if ino is None:
+            return None
+        return self._read_inode_data(ino)
+
+
+def list_service_logs(disk: pathlib.Path) -> list[str]:
+    """Names of services with output files in $DATA/init/output on `disk`."""
+    offset, _ = partition_span(disk, DATA_PARTITION)
+    with disk.open("rb") as f:
+        reader = Ext4Reader(f, offset)
+        names = [n for n in reader.list_dir("init/output") if not n.endswith(".1")]
+    return sorted(names)
+
+
+def read_service_log(disk: pathlib.Path, service: str) -> str | None:
+    """Read $DATA/init/output/<service> (preceded by .1 rotation if present)."""
+    offset, _ = partition_span(disk, DATA_PARTITION)
+    with disk.open("rb") as f:
+        reader = Ext4Reader(f, offset)
+        older = reader.read_file(f"init/output/{service}.1")
+        newer = reader.read_file(f"init/output/{service}")
+    if older is None and newer is None:
+        return None
+    parts = [b.decode("utf-8", errors="replace") for b in (older, newer) if b]
+    return "".join(parts)
 
 
 def write_partition(disk: pathlib.Path, name: str, data: bytes) -> None:
@@ -1632,6 +1810,111 @@ class Cluster:
         self._upload_image_file(image_path, name)
         say(f"Preloaded {name} into the cluster image library.")
 
+    def show_logs(self, target: str, service: str | None = None, *, lines: int = 120, list_services: bool = False) -> None:
+        """Show a host-side helper log, a machine console log, or a service's
+        output file from $DATA/init/output/<service> inside the machine disk."""
+        host_logs = {"s3", "switch", "link", "keeper", "app", "shop"}
+        if target in host_logs and not service and not list_services:
+            path = self.logs / f"{target}.log"
+            if not path.is_file():
+                raise Stop(f"no {target} log at {path}")
+            self._print_tail(path.read_text(errors="replace"), lines)
+            return
+        m = self.machine(target)
+        if list_services:
+            disk = self.disk(m)
+            if not disk.is_file():
+                raise Stop(f"no disk for {m.name} at {disk}")
+            services = list_service_logs(disk)
+            if not services:
+                say(f"{m.name}: no service outputs found in init/output")
+                return
+            for name in services:
+                say(name)
+            return
+        if service:
+            disk = self.disk(m)
+            if not disk.is_file():
+                raise Stop(f"no disk for {m.name} at {disk}")
+            text = read_service_log(disk, service)
+            if text is None:
+                avail = ", ".join(list_service_logs(disk)) or "none"
+                raise Stop(f"{m.name}: no init/output/{service} (available: {avail})")
+            self._print_tail(text, lines)
+            return
+        console = self.logs / f"console-{m.name}.log"
+        if not console.is_file():
+            raise Stop(f"no console log for {m.name} at {console}")
+        self._print_tail(console.read_text(errors="replace"), lines)
+
+    @staticmethod
+    def _print_tail(text: str, lines: int) -> None:
+        chunks = text.splitlines()
+        if lines > 0 and len(chunks) > lines:
+            chunks = chunks[-lines:]
+        for line in chunks:
+            say(line)
+
+    def _run_fx_diag(self, *args: str, timeout: int = 20) -> str:
+        try:
+            out = self.fx(*args, timeout=timeout)
+            return out.strip() or "(empty)"
+        except (Stop, subprocess.TimeoutExpired, OSError) as e:
+            return f"(error: {e})"
+
+    def diag(self, lines: int = 40) -> None:
+        """One-command cluster, VM, app, S3, and service-log triage dump."""
+        say("================ cluster status ================")
+        self.status()
+        if not self.state():
+            return
+        if self.state().get("formed") and self.on(self.role("storage")[0]):
+            sections = [
+                ("fx ls /vm", ("ls", "/vm")),
+                ("fx ls /app", ("ls", "/app")),
+                ("fx image list", ("image", "list")),
+                ("fx credential ls", ("credential", "ls")),
+                ("vm-placement (last 20)", ("cat", "/proc/vm-placement", "--last", "20")),
+                ("obs.vm-qemu (last 20)", ("cat", "/stream/obs.vm-qemu", "--last", "20")),
+            ]
+            for title, cmd in sections:
+                say(f"\n================ {title} ================")
+                say(self._run_fx_diag(*cmd))
+        s3_log = self.logs / "s3.log"
+        if s3_log.is_file():
+            say("\n================ s3.log (tail) ================")
+            self._print_tail(s3_log.read_text(errors="replace"), lines)
+        say("\n================ console anomalies ================")
+        any_anomaly = False
+        for m in self.machines:
+            console = self.logs / f"console-{m.name}.log"
+            if not console.is_file():
+                continue
+            bad = [
+                ln for ln in console.read_text(errors="replace").splitlines()
+                if any(tok in ln for tok in ("crash-looping", "backoff", '"code":1', '"code":2', "panic", "OOM", "error"))
+            ]
+            if bad:
+                any_anomaly = True
+                say(f"--- {m.name} ({len(bad)} matching lines, last {min(len(bad), 15)}) ---")
+                for ln in bad[-15:]:
+                    say(ln)
+        if not any_anomaly:
+            say("(none)")
+        for m in self.machines:
+            disk = self.disk(m)
+            if not disk.is_file():
+                continue
+            services = ["vm-qemu", "storage-local"] if m.compute else (["felixd", "broker-storage"] if m.role == "storage" else [])
+            for svc in services:
+                try:
+                    text = read_service_log(disk, svc)
+                except (Stop, OSError):
+                    text = None
+                if text and text.strip():
+                    say(f"\n================ {m.name} init/output/{svc} (tail) ================")
+                    self._print_tail(text, lines)
+
 
 def _parse_tag_overrides(raw: list[str] | None) -> dict[str, str]:
     out: dict[str, str] = {}
@@ -1659,6 +1942,13 @@ def main(argv: list[str] | None = None) -> int:
         sub.add_parser(name)
     for name in ("stop", "start"):
         sub.add_parser(name).add_argument("machine")
+    logs = sub.add_parser("logs", help="show console log, host service log, or $DATA/init/output/<service> from a machine disk")
+    logs.add_argument("target", help="machine name (e.g. compute-1, storage-1) or host helper (s3, switch, link, keeper, app)")
+    logs.add_argument("service", nargs="?", help="service name inside $DATA/init/output (e.g. vm-qemu, felixd, storage-local)")
+    logs.add_argument("-n", "--lines", type=int, default=120, help="lines to print from the end (0 for all; default: 120)")
+    logs.add_argument("--list", action="store_true", dest="list_services", help="list available service logs in $DATA/init/output")
+    diag = sub.add_parser("diag", help="dump cluster status, VM/app/image state, S3 log, and driver service logs")
+    diag.add_argument("-n", "--lines", type=int, default=40, help="tail lines per log section (default: 40)")
     preload = sub.add_parser("preload-runner", help="upload an nl-runner disk image into the cluster image library")
     preload.add_argument("image", type=pathlib.Path, help="path to runner disk image (built by scripts/runner_image.py)")
     preload.add_argument("--name", default="system/nl-runner", help="image library name (default: system/nl-runner)")
@@ -1690,6 +1980,10 @@ def main(argv: list[str] | None = None) -> int:
                 force=args.force,
                 tag_overrides=_parse_tag_overrides(args.tag),
             )
+        elif args.command == "logs":
+            cluster.show_logs(args.target, args.service, lines=args.lines, list_services=args.list_services)
+        elif args.command == "diag":
+            cluster.diag(lines=args.lines)
         elif args.command == "stop":
             m = cluster.machine(args.machine)
             cluster.power_off([m])

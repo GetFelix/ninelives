@@ -615,5 +615,101 @@ class DevImageStoreAndSeeding(unittest.TestCase):
             self.assertIn("vm.create", granted)
 
 
+class LogsAndDiag(unittest.TestCase):
+    def _disk_with_ext4(self, folder: pathlib.Path, files: dict[str, bytes]) -> pathlib.Path:
+        mkfs = shutil.which("mkfs.ext4") or "/usr/sbin/mkfs.ext4"
+        if not pathlib.Path(mkfs).is_file():
+            self.skipTest("mkfs.ext4 not available")
+        src = folder / "root"
+        for rel, content in files.items():
+            p = src / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(content)
+        fs_img = folder / "data.ext4"
+        fs_size = 4 << 20
+        with fs_img.open("wb") as f:
+            f.truncate(fs_size)
+        subprocess.run([mkfs, "-q", "-F", "-d", str(src), str(fs_img)], check=True, capture_output=True)
+        disk_path = folder / "compute-1.raw"
+        first = 2048
+        sectors = fs_size // 512
+        last = first + sectors - 1
+        entry = struct.pack(
+            "<16s16sQQQ72s",
+            b"t" * 16,
+            b"\x01" * 16,
+            first,
+            last,
+            0,
+            dc.DATA_PARTITION.encode("utf-16-le"),
+        )
+        with disk_path.open("wb") as f:
+            f.seek(512)
+            f.write(struct.pack("<8s64xQII", b"EFI PART", 2, 128, 128))
+            f.seek(1024)
+            f.write(entry)
+            f.seek(first * 512)
+            f.write(fs_img.read_bytes())
+            f.truncate((last + 64) * 512)
+        return disk_path
+
+    def test_ext4_reader_lists_and_reads_rotated_service_logs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = pathlib.Path(tmp)
+            big_tail = ("line-of-qemu-stderr\n" * 600).encode()
+            disk_path = self._disk_with_ext4(folder, {
+                "init/output/vm-qemu.1": b"older-line\n",
+                "init/output/vm-qemu": big_tail,
+                "init/output/felixd": b"felixd connected\n",
+            })
+            self.assertEqual(dc.list_service_logs(disk_path), ["felixd", "vm-qemu"])
+            self.assertEqual(dc.read_service_log(disk_path, "vm-qemu"), "older-line\n" + big_tail.decode())
+            self.assertEqual(dc.read_service_log(disk_path, "felixd"), "felixd connected\n")
+            self.assertIsNone(dc.read_service_log(disk_path, "missing"))
+
+    def test_cluster_logs_and_diag(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(dc, "accelerator", return_value="tcg"):
+            root = pathlib.Path(tmp)
+            cluster = dc.Cluster(root)
+            cluster.folders()
+            cluster.save(formed=True, cores=1, workers=0, compute=1)
+            (cluster.logs / "s3.log").write_text("s3 line 1\ns3 line 2\n")
+            (cluster.logs / "console-compute-1.log").write_text("boot ok\nservice vm-qemu crash-looping\n")
+            disk_path = self._disk_with_ext4(root / "work", {
+                "init/output/vm-qemu": b"qemu-system-aarch64: test crash reason\n",
+            })
+            shutil.copyfile(disk_path, cluster.disks / "compute-1.raw")
+
+            lines_out: list[str] = []
+            with mock.patch.object(dc, "say", side_effect=lines_out.append):
+                cluster.show_logs("s3", lines=1)
+            self.assertEqual(lines_out, ["s3 line 2"])
+
+            lines_out.clear()
+            with mock.patch.object(dc, "say", side_effect=lines_out.append):
+                cluster.show_logs("compute-1")
+            self.assertEqual(lines_out, ["boot ok", "service vm-qemu crash-looping"])
+
+            lines_out.clear()
+            with mock.patch.object(dc, "say", side_effect=lines_out.append):
+                cluster.show_logs("compute-1", "vm-qemu")
+            self.assertEqual(lines_out, ["qemu-system-aarch64: test crash reason"])
+
+            lines_out.clear()
+            with mock.patch.object(dc, "say", side_effect=lines_out.append):
+                cluster.show_logs("compute-1", list_services=True)
+            self.assertEqual(lines_out, ["vm-qemu"])
+
+            lines_out.clear()
+            with mock.patch.object(dc, "say", side_effect=lines_out.append), \
+                 mock.patch.object(cluster, "on", return_value=False):
+                cluster.diag(lines=10)
+            joined = "\n".join(lines_out)
+            self.assertIn("cluster status", joined)
+            self.assertIn("s3 line 2", joined)
+            self.assertIn("crash-looping", joined)
+            self.assertIn("qemu-system-aarch64: test crash reason", joined)
+
+
 if __name__ == "__main__":
     unittest.main()

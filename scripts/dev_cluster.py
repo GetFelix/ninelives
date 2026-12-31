@@ -232,6 +232,25 @@ def pem(der: bytes, label: str) -> str:
                     f"-----END {label}-----\n"])
 
 
+def operator_principal(cert_path: pathlib.Path) -> str | None:
+    """Extract the 64-hex Felix principal id from an operator certificate PEM's SAN URI."""
+    try:
+        raw = cert_path.read_text(encoding="ascii", errors="ignore")
+    except OSError:
+        return None
+    for block in re.findall(r"-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----", raw, re.S):
+        try:
+            der = base64.b64decode("".join(block.split()))
+        except ValueError:
+            continue
+        m = re.search(rb"felix:principal:([0-9a-f]{64})", der) or re.search(
+            rb"spiffe://[^/\x00-\x1f]+/[^/\x00-\x1f]+/([0-9a-f]{64})", der
+        )
+        if m:
+            return m.group(1).decode("ascii")
+    return None
+
+
 # --- what a console says ------------------------------------------------------------
 
 def records(text: str) -> list[dict]:
@@ -796,8 +815,16 @@ class Cluster:
             except OSError:
                 return False
 
-        if not within(10, listening, 0.1) or self.programs.pid("s3") is None:
-            raise Stop(f"the local image store didn't start:\n{self.programs.last_words('s3')}")
+        if not within(15, listening, 0.1) or self.programs.pid("s3") is None:
+            words = self.programs.last_words("s3")
+            still_alive = self.programs.pid("s3") is not None
+            self.programs.end("s3", wait=3)
+            detail = words or (
+                f"still starting after 15 s (check {self.logs / 's3.log'})"
+                if still_alive
+                else f"exited before listening (check {self.logs / 's3.log'})"
+            )
+            raise Stop(f"the local image store didn't start:\n{detail}")
 
     # machines
 
@@ -988,11 +1015,12 @@ class Cluster:
         # token its helper fetches, which can take some minutes.
         say("6/7 admission starts, which can take some minutes")
         self.admitting()
+        self.save(formed=True)
         if compute:
             self.grant_operator_dev_rights()
             self.s3_up()
             self.setup_dev_bucket()
-        self.save(formed=True)
+            self.save(bucket_ready=True)
         if compute and getattr(self, "_seed_apps_on_form", True):
             say("    seeding container app images (nl-runner + advertised Library apps)")
             try:
@@ -1008,30 +1036,35 @@ class Cluster:
         cert = self.operator / "tokens" / CLUSTER / "operator.pem"
         if not cert.is_file():
             self.token("broker")
-        if not cert.is_file():
-            return
-        done = subprocess.run(
-            ["openssl", "x509", "-in", str(cert), "-noout", "-text"],
-            capture_output=True, text=True,
-        )
-        m = re.search(r"URI:spiffe://[^/]+/[^/]+/([0-9a-f]{64})", done.stdout)
-        if not m:
-            return
-        who = m.group(1)
+        who = operator_principal(cert)
+        if not who:
+            raise Stop(f"could not read operator principal from {cert}")
         grants = (
             "app.start", "app.stop", "app.update", "app.copy",
             "vm.create", "vm.reconfigure", "vm.start", "vm.stop", "vm.delete", "vm.backup", "vm.migrate",
-            "volume.create", "volume.grow", "volume.delete", "volume.attach", "volume.snapshot", "volume.rollback",
+            "volume.create", "volume.grow", "volume.delete", "volume.attach", "volume.force",
+            "volume.snapshot", "volume.rollback",
             "network.create", "network.change", "network.delete", "network.attach", "network.lan", "network.vlan",
             "image.read", "image.upload", "image.delete", "workload.run",
             "credential.set", "credential.delete", "credential.cluster", "credential.use",
+            "storage.add", "storage.remove", "storage.use",
+            "node.view", "machine.labels", "library.offer", "alert.set", "alert.delete", "quota.set",
         )
         env = {"FX_TOKEN_FILE": str(self.token("controlplane"))}
+        held: set[str] = set()
+        with contextlib.suppress(Stop, ValueError, KeyError, subprocess.TimeoutExpired):
+            listed_raw = self.fx("grant", "list", who, "--json", env=env, timeout=30)
+            for row in json.loads(listed_raw).get("grants", []):
+                if row.get("pattern") == ".*" and row.get("counted", True) and isinstance(row.get("grant"), str):
+                    held.add(row["grant"])
         for action in grants:
+            if action in held:
+                continue
             try:
                 self.fx("grant", who, action, ".*", "--yes", env=env, timeout=30)
-            except (Stop, subprocess.TimeoutExpired):
-                pass
+            except Stop as e:
+                if "admission asks for no grant" not in str(e):
+                    raise
 
     def setup_dev_bucket(self) -> None:
         """Provision nl-credentials (`images-key`, `backup-key`, `bucket`) for the local HTTPS S3 store."""
@@ -1153,6 +1186,7 @@ class Cluster:
                 oci_arch=oci_arch,
                 cache_dir=self.app_images_dir,
                 fx_bin=self.kit.path("fx"),
+                fx_env=self.fx_env(),
                 tag_overrides=tag_overrides,
                 force=force,
                 log=say,
@@ -1319,6 +1353,10 @@ class Cluster:
                 self.boot(m)
             say("The machines are booting.")
             self.admitting()
+            if state.get("compute", 0) and not state.get("bucket_ready"):
+                self.grant_operator_dev_rights()
+                self.setup_dev_bucket()
+                self.save(bucket_ready=True)
         else:
             if state:
                 say("The last start didn't finish, so the cluster is made again.")
@@ -1439,15 +1477,15 @@ class Cluster:
             "worker": "no programs yet",
             "compute": "runs VMs (nested virt)" if nested else "runs VMs (emulated)",
         }
-        say(f"{'machine':<11}{'address':<14}{'power':<7}what it does")
+        say(f"{'machine':<11}{'address':<16}{'power':<7}what it does")
         for m in ms:
             runs = seen.get(m.name)
             programs = re.search(r"holds (\d+)", runs or "")
             what = does.get(m.kind) or (f"runs programs: {programs[1]} now" if programs else "runs programs")
-            say(f"{m.name:<11}{m.address:<14}{'on' if self.on(m) else 'off':<7}{what if self.on(m) else ''}".rstrip())
+            say(f"{m.name:<11}{m.address:<16}{'on' if self.on(m) else 'off':<7}{what if self.on(m) else ''}".rstrip())
         if any(m.compute for m in ms):
             s3_on = self.programs.pid("s3") is not None
-            say(f"{'s3-store':<11}{f'{HERE}:{S3_PORT}':<14}{'on' if s3_on else 'off':<7}"
+            say(f"{'s3-store':<11}{f'{HERE}:{S3_PORT}':<16}{'on' if s3_on else 'off':<7}"
                 f"{f'holds VM & app images ({S3_URL})' if s3_on else ''}".rstrip())
         if why:
             say(f"\nThe storage machine didn't answer: {why}")

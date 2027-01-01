@@ -39,6 +39,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 from collections.abc import Iterator
 from typing import NamedTuple
 
@@ -160,37 +161,57 @@ def commit_of(version: str) -> str | None:
     return None
 
 
+TRANSIENT_HTTP = re.compile(r"HTTP 50[0234]\b")
+
+
+def _retry_delay(attempt: int) -> float:
+    return float(1 << attempt)
+
+
 def gh(*args: str) -> str:
-    r = subprocess.run(["gh", *args], capture_output=True, text=True)
-    if r.returncode != 0:
-        raise ReleaseError(f"gh {' '.join(args[:3])}: {r.stderr.strip() or r.stdout.strip()}")
-    return r.stdout
+    for attempt in range(4):
+        r = subprocess.run(["gh", *args], capture_output=True, text=True)
+        if r.returncode == 0:
+            return r.stdout
+        detail = r.stderr.strip() or r.stdout.strip()
+        if attempt < 3 and TRANSIENT_HTTP.search(detail):
+            time.sleep(_retry_delay(attempt))
+            continue
+        raise ReleaseError(f"gh {' '.join(args[:3])}: {detail}")
+    raise AssertionError("unreachable")
 
 
 def gh_bytes(path: str, *args: str) -> bytes:
     """What GitHub answers, as it is. gh refuses a log or a program with a
     terminal's escape sequences in it unless told to go on, and an older gh
     doesn't know the flag."""
-    for flag in ([], ["--allow-escape-sequences"]):
-        r = subprocess.run(["gh", "api", *flag, *args, f"repos/{REPOSITORY}/{path}"], capture_output=True)
-        if r.returncode == 0:
-            return r.stdout
-        if b"--allow-escape-sequences" not in r.stderr:
-            break
-    raise ReleaseError(f"gh api {path}: {r.stderr.decode(errors='replace').strip()}")
+    for attempt in range(4):
+        detail = ""
+        for flag in ([], ["--allow-escape-sequences"]):
+            r = subprocess.run(["gh", "api", *flag, *args, f"repos/{REPOSITORY}/{path}"], capture_output=True)
+            if r.returncode == 0:
+                return r.stdout
+            detail = r.stderr.decode(errors="replace").strip()
+            if b"--allow-escape-sequences" not in r.stderr:
+                break
+        if attempt < 3 and TRANSIENT_HTTP.search(detail):
+            time.sleep(_retry_delay(attempt))
+            continue
+        raise ReleaseError(f"gh api {path}: {detail}")
+    raise AssertionError("unreachable")
 
 
 def api(path: str, *args: str):
     return json.loads(gh("api", f"repos/{REPOSITORY}/{path}", *args) or "null")
 
 
-def pages(path: str, key: str | None) -> Iterator[dict]:
+def pages(path: str, key: str | None, *, per_page: int = 100) -> Iterator[dict]:
     """Every item of a list, page by page."""
     for page in range(1, 100):
-        got = api(f"{path}{'&' if '?' in path else '?'}per_page=100&page={page}")
+        got = api(f"{path}{'&' if '?' in path else '?'}per_page={per_page}&page={page}")
         got = got[key] if key else got
         yield from got
-        if len(got) < 100:
+        if len(got) < per_page:
             return
 
 
@@ -321,7 +342,9 @@ def runner_images(run: int, wanted: re.Pattern | None) -> list[dict]:
     """The runner image of each of a run's finished build jobs, from the first
     lines of its log: nothing else says which one a job got."""
     out = []
-    for job in pages(f"actions/runs/{run}/jobs?filter=latest", "jobs"):
+    # GitHub's jobs endpoint embeds every job's steps; per_page=100 returns
+    # HTTP 502 on large CI runs (120+ jobs), whereas per_page=30 stays small.
+    for job in pages(f"actions/runs/{run}/jobs?filter=latest", "jobs", per_page=30):
         if job["conclusion"] != "success" or (wanted and not wanted.fullmatch(job["name"])):
             continue
         out.append({"job": job["name"], "url": job["html_url"], **runner_image(gh_bytes(f"actions/jobs/{job['id']}/logs").decode(errors="replace"))})

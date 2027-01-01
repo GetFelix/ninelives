@@ -488,6 +488,36 @@ class Lists(unittest.TestCase):
         with self.assertRaises(release.ReleaseError):
             release.runner_image("nothing")
 
+    def test_runner_images_uses_small_job_pages(self):
+        seen_paths = []
+        log = b"2026-12-26T21:17:45Z ##[group]Runner Image\n2026-12-26T21:17:45Z Image: ubuntu-24.04\n2026-12-26T21:17:45Z Version: 20261129.29.1\n"
+
+        def fake_api(path, *_args):
+            seen_paths.append(path)
+            return {"jobs": [{"id": 9, "name": "image", "conclusion": "success", "html_url": "https://example.org/9"}]}
+
+        with (mock.patch.object(release, "api", side_effect=fake_api),
+              mock.patch.object(release, "gh_bytes", return_value=log)):
+            got = release.runner_images(12345, release.BUILDERS)
+        self.assertEqual(seen_paths, ["actions/runs/12345/jobs?filter=latest&per_page=30&page=1"])
+        self.assertEqual(got, [{"job": "image", "url": "https://example.org/9", "image": "ubuntu-24.04", "version": "20261129.29.1"}])
+
+    def test_gh_retries_transient_5xx_only(self):
+        calls = [
+            subprocess.CompletedProcess(["gh"], 1, "", "gh: Server Error (HTTP 502)\n"),
+            subprocess.CompletedProcess(["gh"], 0, '{"ok":true}', ""),
+        ]
+        with (mock.patch.object(subprocess, "run", side_effect=calls),
+              mock.patch.object(release.time, "sleep") as sleep):
+            self.assertEqual(release.gh("api", "test"), '{"ok":true}')
+            sleep.assert_called_once_with(1.0)
+        not_found = subprocess.CompletedProcess(["gh"], 1, "", "gh: Not Found (HTTP 404)\n")
+        with (mock.patch.object(subprocess, "run", return_value=not_found),
+              mock.patch.object(release.time, "sleep") as sleep):
+            with self.assertRaises(release.ReleaseError):
+                release.gh("api", "missing")
+            sleep.assert_not_called()
+
 
 class Licenses(unittest.TestCase):
     def test_only_what_is_linked_counts(self):

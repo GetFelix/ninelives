@@ -236,10 +236,11 @@ def start_entries(a, stack, env, work, admin, follow, processes):
     alerts(stack, fx, env, "boiler-alert")
     shot("9e-running", "boiler-alert", "boiler-alert")
     # "Stop" sits in the program page header and opens an inline confirmation
-    # callout whose question gets focus; Tab + Return confirms it.
+    # callout whose container gets focus; the first Tab lands on the CLI
+    # snippet's Copy button, so Tab + Tab + Return confirms the stop.
     shot("9g-stop", (1122, 155))
     since = time.time()
-    run("xdotool", "key", "--delay", "200", "Tab", "Return", env=shot.env)
+    run("xdotool", "key", "--delay", "200", "Tab", "Tab", "Return", env=shot.env)
     follow.wait("no node has what the app stopped", r"boiler-alert@none:stopped", 30, since)
     shot("9h-stopped", page="boiler-alert")
     shot("9n-connections", "connections", "Connections")

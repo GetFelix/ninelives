@@ -238,7 +238,7 @@ def bind_request(path: str, **target: str) -> str:
 
 
 def names_entries(rendered: str) -> dict[str, dict] | None:
-    """The `entries` map from `felixd at --id names --last` output, or None."""
+    """The `entries` map from `felixd at names` output, or None."""
     for line in reversed(rendered.splitlines()):
         line = line.strip()
         if not line.startswith("{"):
@@ -720,7 +720,7 @@ class Run:
             return False
 
     def names_tree(self) -> dict[str, dict] | None:
-        code, out = self.felixd("at", "--id", NAMES_WORKLOAD, "--last")
+        code, out = self.felixd("at", NAMES_WORKLOAD)
         return names_entries(out) if code == 0 else None
 
     # the test
@@ -809,7 +809,7 @@ class Run:
                 every=2,
             )
             if not resolved:
-                return f"names did not resolve {before_key} before failover: {self.felixd('at', '--id', NAMES_WORKLOAD, '--last')[1]}"
+                return f"names did not resolve {before_key} before failover: {self.felixd('at', NAMES_WORKLOAD)[1]}"
             log(f"names held by node-{names_holder} and resolved /svc/before -> stream:{STREAM}")
         self.producing.set()
         producer = threading.Thread(target=self.produce, daemon=True)
@@ -854,7 +854,7 @@ class Run:
                         and tree.get(after_key, {}).get("target") == {"workload": WORKLOAD})
 
             if not within(CLAIM_TIMEOUT, both_resolved, every=2):
-                return f"names did not resolve both binds after failover: {self.felixd('at', '--id', NAMES_WORKLOAD, '--last')[1]}"
+                return f"names did not resolve both binds after failover: {self.felixd('at', NAMES_WORKLOAD)[1]}"
             log(f"names held by node-{after_holder} and resolved both /svc/before and /svc/after after failover")
         last = ""
 

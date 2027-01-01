@@ -2160,3 +2160,45 @@ class NtpRun(unittest.TestCase):
         code, out, _ = self.boot(self.script(), None)
         self.assertEqual(code, 1)
         self.assertIn("nothing shows the guest was on the test network", out)
+
+
+class CpuMitigations(unittest.TestCase):
+    """S17 (#61): hardened/cloud boot check fails if CPU vulnerabilities report Vulnerable."""
+
+    def test_mitigated_and_not_affected_lines_pass(self):
+        log = "\n".join([
+            "init probe inspect: cpu vulnerability meltdown: Not affected",
+            "init probe inspect: cpu vulnerability spectre_v2: Mitigation: Enhanced / Automatic IBRS",
+            "init probe inspect: cpu vulnerability l1tf: Mitigation: PTE Inversion; VMX: conditional cache flushes, SMT vulnerable",
+            "init probe inspect: cpu vulnerabilities: 3 reported, 0 vulnerable (strict)",
+        ])
+        self.assertEqual(bi.cpu_vulnerability_errors(log), [])
+
+    def test_vulnerable_or_no_microcode_or_missing_report_fails(self):
+        self.assertIn("no CPU vulnerability report lines", bi.cpu_vulnerability_errors("")[0])
+        log = "\n".join([
+            "init probe inspect: cpu vulnerability meltdown: Not affected",
+            "init probe inspect: cpu vulnerability mds: Vulnerable: Clear CPU buffers attempted, no microcode",
+            "init probe inspect: cpu vulnerability srbds: Mitigation: TSX disabled; no microcode",
+        ])
+        errors = bi.cpu_vulnerability_errors(log)
+        self.assertEqual(len(errors), 2, errors)
+        self.assertIn("mds", errors[0])
+        self.assertIn("srbds", errors[1])
+
+    def test_strict_cpu_requires_services_mode(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            argv = ["boot_image.py", "--image", str(d / "i.raw"), "--ovmf-code", str(d / "c"), "--ovmf-vars", str(d / "v"),
+                    "--log", str(d / "s.log"), "--accel", "tcg", "--powerdown", "--strict-cpu"]
+            with mock.patch.object(sys, "argv", argv), self.assertRaises(SystemExit) as e:
+                bi.main()
+        self.assertIn("--strict-cpu is part of the test image's --services boot", str(e.exception))
+
+    def test_first_boot_nts_clock_breach_records_fail_ntp_errors(self):
+        for result in ("step before build", "step past forward bound"):
+            breach = rec("up", step="clock", result=result, clock_ms=HOUR_MS)
+            errors = bi.ntp_errors("\n".join([READY, breach]), steady(), [], GOOD_CAPTURE)
+            self.assertEqual(len(errors), 1, (result, errors))
+            self.assertIn("the init recorded a clock breach", errors[0])
+

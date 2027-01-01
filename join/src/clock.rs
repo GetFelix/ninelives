@@ -13,6 +13,16 @@ use std::time::Duration;
 /// 60 seconds" fails).
 pub const MAX_SKEW: Duration = Duration::from_secs(60);
 
+/// How far past the image's build time the clock may read before the join
+/// refuses to trust a first-boot update (#270, S15). On bare metal, chrony's
+/// first NTS update runs with certificate time checks off (`nocerttimecheck 1`),
+/// so bounding the clock between `build_time` and
+/// `build_time + MAX_FORWARD_FROM_BUILD` limits how far forward an attacker can
+/// push the clock before the issuer's cross-check runs. Five years
+/// (`5 * 365 * 86_400` s) sits well above reproducible-build time-skew tests
+/// (400 days) and any image shelf life.
+pub const MAX_FORWARD_FROM_BUILD: Duration = Duration::from_secs(157_680_000);
+
 /// The kernel's view of the clock, from `adjtimex`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClockState {
@@ -33,6 +43,15 @@ pub enum ClockWait {
         /// The image's build time, seconds since the epoch.
         build: u64,
     },
+    /// The clock reads further ahead of the image's build time than
+    /// [`MAX_FORWARD_FROM_BUILD`].
+    AfterMaxForward {
+        /// The clock, seconds since the epoch.
+        now: u64,
+        /// The latest time accepted relative to the image's build time,
+        /// seconds since the epoch.
+        max: u64,
+    },
     /// The clock could not be read, or reads before the epoch.
     Unreadable,
 }
@@ -47,6 +66,12 @@ impl fmt::Display for ClockWait {
                 write!(
                     f,
                     "waiting for the clock: it reads {now}, before the image's build time {build}"
+                )
+            }
+            Self::AfterMaxForward { now, max } => {
+                write!(
+                    f,
+                    "waiting for the clock: it reads {now}, past the maximum forward bound {max}"
                 )
             }
             Self::Unreadable => f.write_str("waiting for the clock: it cannot be read"),
@@ -73,6 +98,13 @@ pub fn ready(
         return Err(ClockWait::BeforeBuild {
             now: now.as_secs(),
             build: build_time.as_secs(),
+        });
+    }
+    let max = build_time.saturating_add(MAX_FORWARD_FROM_BUILD);
+    if now > max {
+        return Err(ClockWait::AfterMaxForward {
+            now: now.as_secs(),
+            max: max.as_secs(),
         });
     }
     Ok(())

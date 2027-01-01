@@ -31,7 +31,7 @@ const MAX_ENTRIES: usize = 200_000;
 const SHOW: usize = 20;
 
 #[allow(clippy::print_stdout)]
-pub(super) fn run() -> i32 {
+pub(super) fn run(strict_cpu: bool) -> i32 {
     let mut code = 0;
     match std::fs::read_to_string("/proc/self/mountinfo") {
         Ok(info) => {
@@ -49,15 +49,18 @@ pub(super) fn run() -> i32 {
             code |= INSPECT_UNREADABLE;
         }
     }
-    code | kernel_state() | children() | processes() | cgroup_owners()
+    code | kernel_state(strict_cpu) | children() | processes() | cgroup_owners()
 }
 
 /// The kernel state the kernel design fixes ([`super::kernel`]), the
-/// booted config included: [`INSPECT_KERNEL`] for any problem. The CPU vulnerability report is
-/// printed and fails nothing but an unreadable directory, which is
-/// [`INSPECT_UNREADABLE`].
+/// booted config included: [`INSPECT_KERNEL`] for any problem. When
+/// `strict_cpu` is true (hardened/cloud/bare-metal targets, S17, #61), any
+/// `Vulnerable` entry or missing x86_64 microcode also returns
+/// [`INSPECT_KERNEL`]; on QEMU (`strict_cpu = false`) the CPU vulnerability
+/// report is printed and fails only an unreadable directory
+/// ([`INSPECT_UNREADABLE`]).
 #[allow(clippy::print_stdout)]
-fn kernel_state() -> i32 {
+fn kernel_state(strict_cpu: bool) -> i32 {
     let mut problems = Vec::new();
     match std::fs::read_to_string("/proc/sys/kernel/yama/ptrace_scope") {
         Ok(v) if v.trim() == "3" => {}
@@ -112,7 +115,7 @@ fn kernel_state() -> i32 {
         println!("init probe inspect: {p}");
         code = INSPECT_KERNEL;
     }
-    code | vulnerabilities()
+    code | vulnerabilities(strict_cpu)
 }
 
 /// K1: none of the ways to read kernel memory is there, and the kernel is
@@ -146,43 +149,57 @@ fn lockdown() -> Vec<String> {
     problems
 }
 
-/// Prints one line for each file of the CPU vulnerability report (K11),
-/// and a count of those that say `Vulnerable`, without failing on them:
-/// the failing check is the cloud boot test (M5).
+/// Prints one line for each file of the CPU vulnerability report (K11, S17),
+/// and a count of those that say `Vulnerable`. On hardened targets
+/// (`strict_cpu = true`), returns [`INSPECT_KERNEL`] if any file reports
+/// `Vulnerable` or missing microcode, or if `/proc/cpuinfo` lacks a valid
+/// microcode revision on x86_64.
 #[allow(clippy::print_stdout)]
-fn vulnerabilities() -> i32 {
+fn vulnerabilities(strict_cpu: bool) -> i32 {
     const DIR: &str = "/sys/devices/system/cpu/vulnerabilities";
-    let entries = match std::fs::read_dir(DIR) {
-        Ok(e) => e,
+    let files = match kernel::read_vulnerabilities(Path::new(DIR)) {
+        Ok(f) => f,
         Err(e) => {
-            println!("init probe inspect: reading {DIR}: {e}");
+            println!("init probe inspect: {e}");
             return INSPECT_UNREADABLE;
         }
     };
-    let mut files = Vec::new();
-    for entry in entries {
-        let Ok(entry) = entry else {
-            println!("init probe inspect: reading {DIR}: an entry failed");
-            return INSPECT_UNREADABLE;
-        };
-        let name = entry.file_name().to_string_lossy().into_owned();
-        match std::fs::read_to_string(entry.path()) {
-            Ok(text) => files.push((name, text)),
-            Err(e) => {
-                println!("init probe inspect: reading {DIR}/{name}: {e}");
-                return INSPECT_UNREADABLE;
-            }
-        }
-    }
     let (lines, vulnerable) = kernel::vulnerability_report(&files);
     for line in &lines {
         println!("init probe inspect: {line}");
     }
+    if !strict_cpu {
+        println!(
+            "init probe inspect: cpu vulnerabilities: {} reported, {vulnerable} vulnerable (reported only on qemu)",
+            lines.len()
+        );
+        return 0;
+    }
     println!(
-        "init probe inspect: cpu vulnerabilities: {} reported, {vulnerable} vulnerable (reported only on qemu)",
+        "init probe inspect: cpu vulnerabilities: {} reported, {vulnerable} vulnerable (strict)",
         lines.len()
     );
-    0
+    let mut problems = kernel::vulnerability_problems(&files);
+    match std::fs::read_to_string("/proc/cpuinfo") {
+        Ok(info) => {
+            problems.extend(kernel::microcode_problem(
+                cfg!(target_arch = "x86_64"),
+                &info,
+            ));
+        }
+        Err(e) if cfg!(target_arch = "x86_64") => {
+            problems.push(format!("reading /proc/cpuinfo: {e}"));
+        }
+        Err(_) => {}
+    }
+    if problems.is_empty() {
+        0
+    } else {
+        for p in &problems {
+            println!("init probe inspect: S17 failure: {p}");
+        }
+        INSPECT_KERNEL
+    }
 }
 
 /// The inspector's config, as the init reads it.

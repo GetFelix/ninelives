@@ -2196,6 +2196,42 @@ fn the_host_s_word_counts_only_without_a_ptp_clock() {
     }
 }
 
+#[test]
+fn bare_metal_nts_runs_time_without_a_hypervisor_clock() {
+    let base = std::str::from_utf8(IMAGE_CONFIG).unwrap();
+    let text = base
+        .replacen(
+            "metadata = []\n",
+            "metadata = []\nnts_servers = [\"162.159.200.1\"]\n",
+            1,
+        )
+        .replacen(
+            "landlock = { read = [\"/usr\", \"/etc/chrony\", \"/etc/passwd\"], execute = [\"/usr\"], devices = [\"/dev/ptp0\"] }\n",
+            "nts = true\nlandlock = { read = [\"/usr\", \"/etc/chrony\", \"/etc/passwd\"], execute = [\"/usr\"] }\n",
+            1,
+        );
+    let mut fake = Fake {
+        config: Ok(Box::leak(text.into_bytes().into_boxed_slice())),
+        ptp_device: Ok(ptp::Device::Absent),
+        host_vouches: Ok(false),
+        ..Fake::default()
+    };
+    let planned = run(&mut fake);
+    assert_eq!((planned.emergency, planned.degraded), (None, None));
+    assert_eq!(planned.clock, ptp::Clock::Nts);
+    assert!(fake.calls.contains(&Call::Launcher("time".to_owned())));
+    assert!(!fake.calls.contains(&Call::Launcher("time-host".to_owned())));
+    let nts_records: Vec<_> = fake
+        .calls
+        .iter()
+        .filter_map(|c| match c {
+            Call::Record(r) if r.step == Some(ptp::NTS_STEP) => Some(r.result),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(nts_records, [Some("configured")]);
+}
+
 /// The devices `group_devices` lists go to their groups on every boot,
 /// with or without the data partition, before any service runs, one
 /// record each with the device's path; whatever came of it, boot goes on.

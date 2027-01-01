@@ -56,3 +56,31 @@ fn the_issuer_may_differ_by_sixty_seconds_and_no_more() {
     let e = cross_check(local, local + Duration::from_secs(120)).unwrap_err();
     assert_eq!(e.issuer - e.local, 120);
 }
+
+#[test]
+fn a_clock_past_the_maximum_forward_bound_waits() {
+    let max = BUILD + MAX_FORWARD_FROM_BUILD;
+    assert_eq!(ready(SYNCED, Some(max), BUILD), Ok(()));
+    assert_eq!(
+        ready(SYNCED, Some(max + Duration::from_nanos(1)), BUILD),
+        Err(ClockWait::AfterMaxForward {
+            now: max.as_secs(),
+            max: max.as_secs(),
+        })
+    );
+    let far = max + Duration::from_secs(365 * 86_400);
+    let err = ready(SYNCED, Some(far), BUILD).unwrap_err();
+    assert_eq!(
+        err,
+        ClockWait::AfterMaxForward {
+            now: far.as_secs(),
+            max: max.as_secs(),
+        }
+    );
+    let msg = err.to_string();
+    assert!(msg.contains("maximum forward bound"), "{msg}");
+    assert!(msg.contains(&far.as_secs().to_string()), "{msg}");
+    assert!(msg.contains(&max.as_secs().to_string()), "{msg}");
+    // Near Duration::MAX saturates cleanly instead of overflowing.
+    assert_eq!(ready(SYNCED, Some(Duration::MAX), Duration::MAX), Ok(()));
+}

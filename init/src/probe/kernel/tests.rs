@@ -118,6 +118,113 @@ fn the_report_keeps_one_short_line_of_each_file() {
     assert_eq!(vulnerable, 0);
 }
 
+#[test]
+fn vulnerability_problems_passes_when_all_mitigated_or_not_affected() {
+    let files = [
+        ("meltdown".to_owned(), "Not affected\n".to_owned()),
+        (
+            "spectre_v1".to_owned(),
+            "Mitigation: usercopy/swapgs barriers and __user pointer sanitization\n".to_owned(),
+        ),
+        (
+            "spectre_v2".to_owned(),
+            "Mitigation: Enhanced / Automatic IBRS; IBPB: conditional; PBRSB-eIBRS: SW sequence\n"
+                .to_owned(),
+        ),
+        // Real SMT-enabled CPUs report Mitigation with "SMT vulnerable" suffix; starts with Mitigation.
+        (
+            "l1tf".to_owned(),
+            "Mitigation: PTE Inversion; VMX: conditional cache flushes, SMT vulnerable\n"
+                .to_owned(),
+        ),
+    ];
+    assert_eq!(super::vulnerability_problems(&files), Vec::<String>::new());
+}
+
+#[test]
+fn vulnerability_problems_fails_on_vulnerable_no_microcode_or_empty() {
+    assert_eq!(super::vulnerability_problems(&[]).len(), 1);
+    let files = [
+        (
+            "mds".to_owned(),
+            "Vulnerable: Clear CPU buffers attempted, no microcode\n".to_owned(),
+        ),
+        ("meltdown".to_owned(), "Not affected\n".to_owned()),
+        ("retbleed".to_owned(), "Vulnerable\n".to_owned()),
+        (
+            "srbds".to_owned(),
+            "Mitigation: TSX disabled; no microcode\n".to_owned(),
+        ),
+        ("tsa".to_owned(), "   \n".to_owned()),
+    ];
+    let problems = super::vulnerability_problems(&files);
+    assert_eq!(
+        problems,
+        [
+            "cpu vulnerability mds: Vulnerable: Clear CPU buffers attempted, no microcode",
+            "cpu vulnerability retbleed: Vulnerable",
+            "cpu vulnerability srbds: Mitigation: TSX disabled; no microcode",
+            "cpu vulnerability tsa: empty report",
+        ]
+    );
+}
+
+#[test]
+fn read_vulnerabilities_reads_synthetic_directory_and_detects_vulnerable() {
+    let dir = std::env::temp_dir().join(format!(
+        "ninelives-s17-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("meltdown"), "Not affected\n").unwrap();
+    std::fs::write(dir.join("spectre_v2"), "Mitigation: Retpolines\n").unwrap();
+
+    let clean = super::read_vulnerabilities(&dir).unwrap();
+    assert_eq!(super::vulnerability_problems(&clean), Vec::<String>::new());
+
+    std::fs::write(
+        dir.join("mds"),
+        "Vulnerable: Clear CPU buffers attempted, no microcode\n",
+    )
+    .unwrap();
+    let dirty = super::read_vulnerabilities(&dir).unwrap();
+    let problems = super::vulnerability_problems(&dirty);
+    assert_eq!(
+        problems,
+        ["cpu vulnerability mds: Vulnerable: Clear CPU buffers attempted, no microcode"]
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(super::read_vulnerabilities(&dir).is_err());
+}
+
+#[test]
+fn microcode_problem_checks_cpuinfo_revisions_on_x86_64_only() {
+    let good = "processor\t: 0\nvendor_id\t: GenuineIntel\nmicrocode\t: 0x2007108\n\n\
+                processor\t: 1\nvendor_id\t: GenuineIntel\nmicrocode\t: 0x2007108\n";
+    assert_eq!(
+        super::microcode_revisions(good),
+        [Some("0x2007108".to_owned()), Some("0x2007108".to_owned())]
+    );
+    assert_eq!(super::microcode_problem(true, good), None);
+    // aarch64 has no OS-loaded microcode: require_microcode = false passes even without microcode lines.
+    let arm = "processor\t: 0\nBogoMIPS\t: 100.00\n";
+    assert_eq!(super::microcode_problem(false, arm), None);
+    assert!(
+        super::microcode_problem(true, arm).is_some_and(|p| p.contains("no microcode revision"))
+    );
+    // Zero or unparseable microcode fails when required.
+    let zero = "processor\t: 0\nmicrocode\t: 0x0\n";
+    assert!(
+        super::microcode_problem(true, zero)
+            .is_some_and(|p| p.contains("invalid or zero microcode revision"))
+    );
+    assert!(super::microcode_problem(true, "").is_some_and(|p| p.contains("no processor stanzas")));
+}
+
 /// `printf 'CONFIG_A=y\n' | gzip -n -9`, as the kernel writes config.gz.
 const GZ: [u8; 31] = [
     0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x03, 0x73, 0xf6, 0xf7, 0x73, 0xf3, 0x74,

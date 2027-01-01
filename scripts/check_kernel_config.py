@@ -18,6 +18,7 @@ kernel/profiles/NAME.toml changes the policy. Without it, a subcommand
 checks the base image, as before.
 """
 import argparse
+import hashlib
 import json
 import pathlib
 import re
@@ -28,7 +29,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 KERNEL = ROOT / "kernel"
 # Our architecture names and the kernel's.
 SRCARCH = {"x86_64": "x86", "aarch64": "arm64"}
-TARGETS = ("qemu",)
+TARGETS = ("qemu", "bare-metal")
 # Deployment profiles with a kernel of their own (0015): kernel/profiles/<name>.toml.
 PROFILES = ("compute", "guest")
 
@@ -36,6 +37,7 @@ SET_LINE = re.compile(r"(CONFIG_\w+)=(.*)")
 UNSET_LINE = re.compile(r"# (CONFIG_\w+) is not set")
 # "# <who>: <why>", where <who> names a requirement, component or target.
 REASON = re.compile(r"# [\w ,./+-]{1,60}: \S")
+SHA256_HEX = re.compile(r'"([0-9a-fA-F]{64})"')
 UNSET = None
 
 
@@ -358,6 +360,97 @@ def check_hardening(report: list[dict], exceptions: list[dict], arch: str, profi
     return errors
 
 
+def _unquote(value: str | None) -> str:
+    if value is None:
+        return ""
+    if len(value) >= 2 and value[0] == '"' and value[-1] == '"':
+        return value[1:-1]
+    return value
+
+
+def parse_amd_shas(text: str) -> set[str]:
+    """Extract lowercase SHA-256 digests from arch/x86/kernel/cpu/microcode/amd_shas.c."""
+    return {m.group(1).lower() for m in SHA256_HEX.finditer(text)}
+
+
+def check_microcode(
+    resolved: dict[str, str | None],
+    arch: str,
+    target: str,
+    firmware_dir: pathlib.Path | None = None,
+    amd_shas_path: pathlib.Path | None = None,
+) -> list[str]:
+    """Verify S17 CPU microcode and mitigation config (#61, kernel.md check 6)."""
+    errors: list[str] = []
+    if resolved.get("CONFIG_CPU_MITIGATIONS", UNSET) != "y":
+        errors.append("microcode: CONFIG_CPU_MITIGATIONS must be y")
+    if arch == "aarch64":
+        for sym in ("CONFIG_UNMAP_KERNEL_AT_EL0", "CONFIG_MITIGATE_SPECTRE_BRANCH_HISTORY"):
+            if resolved.get(sym, UNSET) != "y":
+                errors.append(f"microcode: {sym} must be y on aarch64")
+        return errors
+
+    if resolved.get("CONFIG_MICROCODE", UNSET) != "y":
+        errors.append("microcode: CONFIG_MICROCODE must be y on x86_64")
+    if resolved.get("CONFIG_MICROCODE_LATE_LOADING", UNSET) is not UNSET:
+        errors.append("microcode: CONFIG_MICROCODE_LATE_LOADING must not be set (early loading only)")
+    if resolved.get("CONFIG_FW_LOADER", UNSET) != "y":
+        errors.append("microcode: CONFIG_FW_LOADER must be y")
+
+    if target != "bare-metal":
+        return errors
+
+    extra_dir = _unquote(resolved.get("CONFIG_EXTRA_FIRMWARE_DIR", UNSET)).strip()
+    extra = _unquote(resolved.get("CONFIG_EXTRA_FIRMWARE", UNSET)).split()
+    if not extra_dir:
+        errors.append("microcode: bare-metal x86_64 requires non-empty CONFIG_EXTRA_FIRMWARE_DIR")
+    if not extra:
+        errors.append("microcode: bare-metal x86_64 requires non-empty CONFIG_EXTRA_FIRMWARE")
+        return errors
+
+    has_intel = any(item.startswith("intel-ucode/") for item in extra)
+    has_amd = any(item.startswith("amd-ucode/") for item in extra)
+    if not has_intel:
+        errors.append("microcode: CONFIG_EXTRA_FIRMWARE on bare-metal x86_64 must include intel-ucode/* blobs")
+    if not has_amd:
+        errors.append("microcode: CONFIG_EXTRA_FIRMWARE on bare-metal x86_64 must include amd-ucode/* blobs")
+
+    for item in extra:
+        p = pathlib.PurePosixPath(item)
+        if p.is_absolute() or ".." in p.parts:
+            errors.append(f"microcode: CONFIG_EXTRA_FIRMWARE entry {item!r} must be a relative path without '..'")
+
+    amd_shas: set[str] | None = None
+    if amd_shas_path is not None:
+        if not amd_shas_path.is_file():
+            errors.append(f"microcode: AMD SHA table not found at {amd_shas_path}")
+        else:
+            amd_shas = parse_amd_shas(amd_shas_path.read_text(encoding="utf-8", errors="replace"))
+            if not amd_shas:
+                errors.append(f"microcode: no SHA-256 digests parsed from {amd_shas_path}")
+
+    if firmware_dir is not None:
+        for item in extra:
+            p = pathlib.PurePosixPath(item)
+            if p.is_absolute() or ".." in p.parts:
+                continue
+            blob = firmware_dir / item
+            if not blob.is_file():
+                errors.append(f"microcode: missing built-in firmware blob {item!r} in {firmware_dir}")
+                continue
+            data = blob.read_bytes()
+            if not data:
+                errors.append(f"microcode: firmware blob {item!r} is empty")
+                continue
+            if item.startswith("amd-ucode/") and amd_shas is not None:
+                digest = hashlib.sha256(data).hexdigest()
+                if digest not in amd_shas:
+                    errors.append(
+                        f"microcode: AMD blob {item!r} SHA-256 {digest} is not in the pinned kernel's amd_shas.c table"
+                    )
+    return errors
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--policy", type=pathlib.Path, default=KERNEL / "policy.toml")
@@ -384,6 +477,12 @@ def main() -> int:
     p.add_argument("--profile", choices=PROFILES)
     p.add_argument("--report", type=pathlib.Path, required=True, help="kernel-hardening-checker -m json output")
     p.add_argument("--exceptions", type=pathlib.Path, default=KERNEL / "hardening-exceptions.toml")
+    p = sub.add_parser("microcode")
+    p.add_argument("--arch", choices=SRCARCH, required=True)
+    p.add_argument("--target", choices=TARGETS, required=True)
+    p.add_argument("--config", type=pathlib.Path, required=True, help="the resolved .config")
+    p.add_argument("--firmware-dir", type=pathlib.Path, help="directory containing staged microcode blobs")
+    p.add_argument("--source", type=pathlib.Path, help="kernel tree containing arch/x86/kernel/cpu/microcode/amd_shas.c")
     p = sub.add_parser("emit")
     p.add_argument("--arch", choices=SRCARCH, required=True)
     p.add_argument("--profile", choices=PROFILES)
@@ -415,6 +514,8 @@ def main() -> int:
             if path.is_file():
                 upstream[rel] = parse_config(path.read_text(encoding="utf-8"), rel)
         errors += check_config(resolved, fragments, upstream, policy, kconfig_symbols(args.source, args.arch))
+        if args.target == "bare-metal":
+            errors += check_microcode(resolved, args.arch, args.target)
     elif args.command == "cmdline":
         policy = load_policy(args.policy, args.arch, args.profile, fragments_dir=args.fragments_dir,
                              profiles_dir=args.profiles_dir)
@@ -423,6 +524,10 @@ def main() -> int:
         report = json.loads(args.report.read_text(encoding="utf-8"))
         exceptions = tomllib.loads(args.exceptions.read_text(encoding="utf-8")).get("exception", [])
         errors = check_hardening(report, exceptions, args.arch, args.profile)
+    elif args.command == "microcode":
+        resolved = parse_config(args.config.read_text(encoding="utf-8"), str(args.config))
+        amd_shas = (args.source / "arch/x86/kernel/cpu/microcode/amd_shas.c") if args.source else None
+        errors = check_microcode(resolved, args.arch, args.target, args.firmware_dir, amd_shas)
     elif args.command == "emit":
         policy = load_policy(args.policy, args.arch, args.profile, fragments_dir=args.fragments_dir,
                              profiles_dir=args.profiles_dir)

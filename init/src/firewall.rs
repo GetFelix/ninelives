@@ -15,7 +15,9 @@
 use std::collections::BTreeSet;
 use std::net::IpAddr;
 
-use crate::config::{Config, Kind, METADATA_PORT, Net, Port, Proto, Role, Service};
+use crate::config::{
+    Config, Kind, METADATA_PORT, NTP_PORT, NTS_KE_PORT, Net, Port, Proto, Role, Service,
+};
 
 /// The one table, family `inet`, so one ruleset covers IPv4 and IPv6.
 pub(crate) const TABLE: &str = "ninelives";
@@ -231,6 +233,20 @@ pub(crate) fn compile(config: &Config, scope: Scope) -> Ruleset {
             ));
         }
         output.push(rule(&[Match::Daddr(addr)], Verdict::Drop));
+    }
+    // NTS (RFC 8915, S15, #59): only the `time` service with `nts = true`
+    // reaches `machine.nts_servers`, on TCP/4460 (NTS-KE) and UDP/123
+    // (authenticated NTP). Plain NTP to any other address falls through to
+    // the output chain's drop policy.
+    for &addr in &config.machine.nts_servers {
+        for s in running.iter().filter(|s| s.nts) {
+            for port in [NTS_KE_PORT, NTP_PORT] {
+                output.push(rule(
+                    &[Match::SkUid(s.uid), Match::Daddr(addr), Match::Port(port)],
+                    Verdict::Accept,
+                ));
+            }
+        }
     }
     for t in [
         ICMPV6_NEIGHBOUR_SOLICIT,

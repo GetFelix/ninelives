@@ -97,7 +97,11 @@ pub(crate) enum Probe {
     /// should have (I3, I17, S6, S24; [`process_problems`]). Exits 0 when
     /// all hold, otherwise with a bit for each part that does not
     /// ([`INSPECT_WRITABLE`] to [`INSPECT_PROCESS`]).
-    Inspect,
+    /// `strict_cpu` turns on S17 failure on `Vulnerable` CPU reports and
+    /// missing x86_64 microcode (`init probe inspect --strict-cpu`).
+    Inspect {
+        strict_cpu: bool,
+    },
     /// Leave this many orphans to PID 1, one at a time: fork a child that
     /// forks a grandchild and exits at once, so the grandchild, which also
     /// exits at once, is reparented to PID 1 and becomes its zombie. While
@@ -323,7 +327,7 @@ pub(crate) const NET_ADMIN: u64 = 1 << 12;
 pub(crate) const ZOMBIE_MS: u64 = 100;
 
 pub(crate) const USAGE: &str = "init probe exit <0-255> | init probe deaf | init probe fs | \
-     init probe creds <uid> <gid> | init probe inspect | init probe orphans <1-100000> | \
+     init probe creds <uid> <gid> | init probe inspect [--strict-cpu] | init probe orphans <1-100000> | \
      init probe sysctl | init probe planted <file> <NAME,...> <program> [arg ...] | init probe env [NAME=VALUE ...] | init probe cgroup <service> | \
      init probe limits | init probe escalate <service> | init probe links | init probe secret | init probe daemon | \
      init probe dump | init probe nosys | init probe refused | init probe trace | init probe fill <1-1024> | init probe flood <1-1024> | init probe writer | \
@@ -344,7 +348,10 @@ pub(crate) fn parse(args: &[std::ffi::OsString]) -> Option<Probe> {
         [what] if what == "deaf" => Some(Probe::Deaf),
         [what] if what == "writer" => Some(Probe::Writer),
         [what] if what == "fs" => Some(Probe::Fs),
-        [what] if what == "inspect" => Some(Probe::Inspect),
+        [what] if what == "inspect" => Some(Probe::Inspect { strict_cpu: false }),
+        [what, flag] if what == "inspect" && flag == "--strict-cpu" => {
+            Some(Probe::Inspect { strict_cpu: true })
+        }
         [what, count] if what == "orphans" => {
             let count = count.to_str()?;
             if count.is_empty() || !count.bytes().all(|b| b.is_ascii_digit()) {
@@ -650,7 +657,7 @@ pub(crate) fn run(probe: Probe) -> i32 {
         }
         Probe::Fs => fs(),
         Probe::Creds { uid, gid } => creds(uid, gid),
-        Probe::Inspect => inspect::run(),
+        Probe::Inspect { strict_cpu } => inspect::run(strict_cpu),
         Probe::Orphans(count) => orphans::run(count),
         Probe::Sysctl => sysctl::run(),
         Probe::Planted(p) => planted::run(&p),

@@ -140,9 +140,17 @@ fn anything_else_is_a_usage_error() {
 }
 
 #[test]
-fn inspect_takes_no_argument() {
-    assert_eq!(parse(&args(&["inspect"])), Some(Probe::Inspect));
+fn inspect_accepts_only_optional_strict_cpu_flag() {
+    assert_eq!(
+        parse(&args(&["inspect"])),
+        Some(Probe::Inspect { strict_cpu: false })
+    );
+    assert_eq!(
+        parse(&args(&["inspect", "--strict-cpu"])),
+        Some(Probe::Inspect { strict_cpu: true })
+    );
     assert_eq!(parse(&args(&["inspect", "/"])), None);
+    assert_eq!(parse(&args(&["inspect", "--strict-cpu", "extra"])), None);
 }
 
 #[test]

@@ -193,10 +193,27 @@ PCAP_MAGIC = {b"\xd4\xc3\xb2\xa1": "<", b"\xa1\xb2\xc3\xd4": ">",
               b"\x4d\x3c\xb2\xa1": "<", b"\xa1\xb2\x3c\x4d": ">"}  # microsecond and nanosecond
 LINKTYPE_ETHERNET = 1
 ETH_ARP, ETH_IPV4, ETH_VLAN = 0x0806, 0x0800, 0x8100
-UDP = 17
+TCP, UDP = 6, 17
+NTS_KE_PORT = 4460
 # DHCP's ports (RFC 2131): the client's and the server's.
 DHCP_CLIENT, DHCP_SERVER = 68, 67
 BROADCAST = b"\xff" * 6
+
+# Required directives in a bare-metal NTS chrony.conf (S15, #59, #270).
+NTS_CHRONY_REQUIRED = {
+    "user": "time",
+    "rtcsync": "",
+    "makestep": "1 3",
+    "maxchange": "1000 1 2",
+    "maxslewrate": "500",
+    "port": "0",
+    "cmdport": "0",
+    "bindcmdaddress": "/",
+    "pidfile": "/",
+    "ntsdumpdir": "/",
+}
+CHRONY_NETWORK_SOURCES = ("server", "pool", "peer")
+CHRONY_INCLUDES = ("include", "confdir", "sourcedir")
 
 
 def frames(data: bytes) -> list[bytes]:
@@ -227,7 +244,7 @@ def ip_text(raw: bytes) -> str:
 
 def classify(frame: bytes) -> dict | None:
     """What a frame is, as far as the verdict cares: its MACs, and an ARP
-    sender address or an IPv4 packet's addresses and UDP ports. None for
+    sender address or an IPv4 packet's addresses and TCP/UDP ports. None for
     anything too short to read."""
     if len(frame) < 14:
         return None
@@ -243,9 +260,60 @@ def classify(frame: bytes) -> dict | None:
         ihl = (frame[at] & 0x0F) * 4
         out["proto"] = frame[at + 9]
         out["src_ip"], out["dst_ip"] = ip_text(frame[at + 12:at + 16]), ip_text(frame[at + 16:at + 20])
-        if out["proto"] == UDP and len(frame) >= at + ihl + 4:
+        if out["proto"] in (TCP, UDP) and len(frame) >= at + ihl + 4:
             out["sport"], out["dport"] = struct.unpack_from("!HH", frame, at + ihl)
     return out
+
+
+def nts_ke_packets(data: bytes, guest_mac: str, port: int = NTS_KE_PORT) -> list[str]:
+    """Every TCP packet the guest sent to or from the NTS-KE port (4460), as
+    'src:sport -> dst:dport'."""
+    mac = mac_bytes(guest_mac)
+    out = []
+    for frame in frames(data):
+        f = classify(frame)
+        if f is None or f.get("proto") != TCP or "dport" not in f:
+            continue
+        if f["src_mac"] == mac and port in (f["sport"], f["dport"]):
+            out.append(f"{f['src_ip']}:{f['sport']} -> {f['dst_ip']}:{f['dport']}")
+    return out
+
+
+def nts_config_errors(text: str) -> list[str]:
+    """Verify a bare-metal RFC 8915 NTS chrony.conf (#59, #270, S15):
+    at least one `nts` server/pool, zero unauthenticated plain NTP sources,
+    no include/confdir/sourcedir, `nocerttimecheck` (if set) restricted to
+    `1` (first update only), and every required PID 1 clock policy directive."""
+    errors: list[str] = []
+    seen: dict[str, list[str]] = {}
+    nts_sources = 0
+    for n, raw in enumerate(text.splitlines(), 1):
+        line = raw.split("#", 1)[0].split("!", 1)[0].strip()
+        if not line:
+            continue
+        name, _, value = line.partition(" ")
+        name, value = name.lower(), " ".join(value.split())
+        seen.setdefault(name, []).append(value)
+        if name in CHRONY_NETWORK_SOURCES:
+            tokens = value.split()
+            if "nts" not in tokens:
+                errors.append(f"chrony-nts: line {n}: `{name}` without `nts` is an unauthenticated source (S15)")
+            else:
+                nts_sources += 1
+        if name in CHRONY_INCLUDES:
+            errors.append(f"chrony-nts: line {n}: `{name}` reads config from elsewhere")
+    if nts_sources == 0:
+        errors.append("chrony-nts: bare-metal NTS config must configure at least one `nts` server or pool")
+    if "nocerttimecheck" in seen and seen["nocerttimecheck"] != ["1"]:
+        errors.append(
+            f"chrony-nts: `nocerttimecheck` must be `1` (first update only, #59/#270), got {seen['nocerttimecheck']!r}"
+        )
+    for name, want in NTS_CHRONY_REQUIRED.items():
+        got = seen.get(name, [])
+        if got != [want]:
+            shown = ", ".join(f"`{name} {v}`".replace(" `", "`") for v in got) or "nothing"
+            errors.append(f"chrony-nts: needs `{name}{' ' + want if want else ''}` once, has {shown}")
+    return errors
 
 
 def summary(data: bytes, guest_mac: str, guest_ip: str, port: int = PORT) -> dict:

@@ -68,6 +68,71 @@ pub(crate) const MIN_SPAN: Duration = Duration::from_secs(60);
 /// 500 ppm, so an honest client stays inside it.
 pub(crate) const MAX_PPM: u64 = 1000;
 
+/// The earliest build time PID 1 accepts for a pre-sync step: 2026-12-15 00:00
+/// UTC (matching `join/src/run.rs`). A build without `SOURCE_DATE_EPOCH`, or
+/// with an older one, carries this floor instead.
+pub(crate) const BUILD_FLOOR: u64 = 1_797_292_800;
+
+/// The image's build time (`SOURCE_DATE_EPOCH`, clamped below at
+/// [`BUILD_FLOOR`]). Bounds bare-metal first-boot NTS updates that run with
+/// certificate time checks off (#270, S15).
+pub(crate) const BUILD_TIME: Duration =
+    Duration::from_secs(build_time(option_env!("SOURCE_DATE_EPOCH")));
+
+/// How far past [`BUILD_TIME`] a pre-sync step may land before PID 1 treats it
+/// as a compromised time client (#270, S15): five years (`5 * 365 * 86_400` s),
+/// matching `join/src/clock.rs`.
+pub(crate) const MAX_FORWARD_FROM_BUILD: Duration = Duration::from_secs(157_680_000);
+
+const _: () = assert!(
+    epoch_valid(option_env!("SOURCE_DATE_EPOCH")),
+    "SOURCE_DATE_EPOCH must be a number of seconds"
+);
+
+const fn parse_epoch(text: &str) -> Option<u64> {
+    let mut rest = text.as_bytes();
+    if rest.is_empty() {
+        return None;
+    }
+    let mut value: u64 = 0;
+    while let Some((&b, tail)) = rest.split_first() {
+        if !b.is_ascii_digit() {
+            return None;
+        }
+        value = match value.checked_mul(10) {
+            Some(v) => match v.checked_add(b.wrapping_sub(b'0') as u64) {
+                Some(v) => v,
+                None => return None,
+            },
+            None => return None,
+        };
+        rest = tail;
+    }
+    Some(value)
+}
+
+const fn epoch_valid(env: Option<&str>) -> bool {
+    match env {
+        None => true,
+        Some(text) => parse_epoch(text).is_some(),
+    }
+}
+
+const fn build_time(env: Option<&str>) -> u64 {
+    let epoch = match env {
+        Some(text) => match parse_epoch(text) {
+            Some(v) => v,
+            None => 0,
+        },
+        None => 0,
+    };
+    if epoch > BUILD_FLOOR {
+        epoch
+    } else {
+        BUILD_FLOOR
+    }
+}
+
 /// One reading of the clocks, in nanoseconds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Sample {
@@ -105,6 +170,12 @@ pub(crate) enum Breach {
     /// A second step before it, or one past [`BEFORE_SYNC`], with a
     /// certificate holder started.
     StepBeforeSync(i64),
+    /// A pre-sync step that left `CLOCK_REALTIME` earlier than the image's
+    /// build time (#270, S15).
+    StepBeforeBuild(i64),
+    /// A pre-sync step that pushed `CLOCK_REALTIME` past the image's build
+    /// time plus [`MAX_FORWARD_FROM_BUILD`] (#270, S15).
+    StepPastBound(i64),
     /// This many milliseconds gained on the raw clock between two hourly
     /// readings, past [`MAX_PPM`].
     Slew(i64),
@@ -116,6 +187,8 @@ impl Breach {
         match self {
             Breach::Step(_) => "step",
             Breach::StepBeforeSync(_) => "step before sync",
+            Breach::StepBeforeBuild(_) => "step before build",
+            Breach::StepPastBound(_) => "step past forward bound",
             Breach::Slew(_) => "slew",
         }
     }
@@ -123,7 +196,11 @@ impl Breach {
     /// Its size, the record's `clock_ms`.
     pub(crate) fn ms(self) -> i64 {
         match self {
-            Breach::Step(ms) | Breach::StepBeforeSync(ms) | Breach::Slew(ms) => ms,
+            Breach::Step(ms)
+            | Breach::StepBeforeSync(ms)
+            | Breach::StepBeforeBuild(ms)
+            | Breach::StepPastBound(ms)
+            | Breach::Slew(ms) => ms,
         }
     }
 }
@@ -145,18 +222,53 @@ pub(crate) struct Watch {
     /// The size of the steps since the sync or the last hourly reading,
     /// added up whichever way each went.
     stepped: u128,
+    /// Optional `[floor_ns, ceiling_ns]` bounds on `CLOCK_REALTIME` for
+    /// pre-sync steps (bare-metal first-boot NTS bounds, #270).
+    first_boot_bounds: Option<(i128, i128)>,
 }
 
 impl Watch {
+    /// A watch that bounds any pre-sync step to land within
+    /// `[build_time, build_time + max_forward]`, protecting bare-metal first
+    /// boots whose initial NTS update runs with `nocerttimecheck 1` (#270).
+    pub(crate) fn with_bounds(build_time: Duration, max_forward: Duration) -> Self {
+        let to_ns = |d: Duration| {
+            i128::from(d.as_secs())
+                .saturating_mul(1_000_000_000)
+                .saturating_add(i128::from(d.subsec_nanos()))
+        };
+        let floor = to_ns(build_time);
+        let ceiling = to_ns(build_time.saturating_add(max_forward));
+        Self {
+            first_boot_bounds: Some((floor, ceiling)),
+            ..Self::default()
+        }
+    }
+
     /// The kernel said the clock was set. `holder`: a service holding a
     /// certificate has started this boot.
     pub(crate) fn stepped(&mut self, now: Sample, holder: bool) -> Option<Breach> {
         let offset = now.offset();
-        let Some(before) = self.offset.replace(offset) else {
+        let before = self.offset.replace(offset);
+        let step = before.map(|b| offset.saturating_sub(b));
+        if !self.synced
+            && let Some((floor, ceiling)) = self.first_boot_bounds
+        {
+            if now.real_ns < floor {
+                let delta = step.unwrap_or_else(|| now.real_ns.saturating_sub(floor));
+                self.saw(now, holder);
+                return Some(Breach::StepBeforeBuild(ms(delta)));
+            }
+            if now.real_ns > ceiling {
+                let delta = step.unwrap_or_else(|| now.real_ns.saturating_sub(ceiling));
+                self.saw(now, holder);
+                return Some(Breach::StepPastBound(ms(delta)));
+            }
+        }
+        let Some(step) = step else {
             self.saw(now, holder);
             return None;
         };
-        let step = offset.saturating_sub(before);
         let size = step.unsigned_abs();
         let breach = if self.synced {
             self.stepped = self.stepped.saturating_add(size);

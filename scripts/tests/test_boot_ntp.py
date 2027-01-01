@@ -216,5 +216,49 @@ class Capture(unittest.TestCase):
         self.assertEqual(self.summary([b"\0" * 10, GOOD[1][:20], *GOOD])["guest_seen"], 1)
 
 
+def tcp(smac: bytes, dmac: bytes, src: str, dst: str, sport: int, dport: int, payload: bytes = b"") -> bytes:
+    iph = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 40 + len(payload), 0, 0, 64, 6, 0, ip(src), ip(dst))
+    tcph = struct.pack("!HHIIBBHHH", sport, dport, 0, 0, 0x50, 0x02, 65535, 0, 0)
+    return dmac + smac + b"\x08\x00" + iph + tcph + payload
+
+
+class NtsVerification(unittest.TestCase):
+    """Bare-metal RFC 8915 NTS chrony config and TCP/4460 capture checks (#59, #270)."""
+
+    def test_repository_chrony_nts_conf_passes_all_checks(self):
+        nts_conf = SCRIPTS.parent / "images" / "chrony-nts.conf"
+        text = nts_conf.read_text(encoding="utf-8")
+        self.assertEqual(bn.nts_config_errors(text), [])
+        # Also passes check_image.check_chrony so it can drop straight into a sealed root.
+        import check_image as ci
+        entry = ci.Entry(ci.CHRONY_CONF, "file", 0o444, content=text.encode("utf-8"))
+        self.assertEqual(ci.check_chrony([entry]), [])
+
+    def test_plain_ntp_or_unbounded_nocerttimecheck_fails(self):
+        base = (SCRIPTS.parent / "images" / "chrony-nts.conf").read_text(encoding="utf-8")
+        # Adding an unauthenticated plain NTP server fails.
+        errors = bn.nts_config_errors(base + "\nserver 10.77.0.1 iburst\n")
+        self.assertTrue(any("unauthenticated" in e for e in errors), errors)
+        # Disabling certificate time checks permanently (`nocerttimecheck 0`) fails.
+        errors = bn.nts_config_errors(base.replace("nocerttimecheck 1", "nocerttimecheck 0"))
+        self.assertTrue(any("nocerttimecheck" in e for e in errors), errors)
+        # Removing all NTS sources fails.
+        no_nts = "\n".join(l for l in base.splitlines() if not l.startswith("server "))
+        errors = bn.nts_config_errors(no_nts)
+        self.assertTrue(any("at least one `nts`" in e for e in errors), errors)
+        # Including external config fails.
+        errors = bn.nts_config_errors(base + "\ninclude /etc/chrony/conf.d/*.conf\n")
+        self.assertTrue(any("elsewhere" in e for e in errors), errors)
+
+    def test_nts_ke_packets_detects_guest_tcp_4460_traffic(self):
+        ke = tcp(GUEST, SLIRP, "10.77.0.10", "162.159.200.1", 49152, 4460)
+        https = tcp(GUEST, SLIRP, "10.77.0.10", "162.159.200.1", 49153, 443)
+        self.assertEqual(bn.nts_ke_packets(pcap(GOOD + [https]), GUEST_MAC), [])
+        self.assertEqual(
+            bn.nts_ke_packets(pcap(GOOD + [ke, https]), GUEST_MAC),
+            ["10.77.0.10:49152 -> 162.159.200.1:4460"],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

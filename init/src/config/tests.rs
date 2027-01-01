@@ -1716,15 +1716,74 @@ fn phase_0_has_no_network_rules() {
             "run_timeout_s = 30\n",
             "run_timeout_s = 30\nconnect = [\"tcp/443\"]\n",
         ),
-        "a phase 0 service has no `connect`, `connect_local`, `listen`, `listen_local` or `metadata`",
+        "a phase 0 service has no `connect`, `connect_local`, `listen`, `listen_local`, `metadata` or `nts`",
     );
     refused(
         &with(
             "run_timeout_s = 30\n",
             "run_timeout_s = 30\nconnect_local = [\"tcp/9095\"]\n",
         ),
-        "a phase 0 service has no `connect`, `connect_local`, `listen`, `listen_local` or `metadata`",
+        "a phase 0 service has no `connect`, `connect_local`, `listen`, `listen_local`, `metadata` or `nts`",
     );
+}
+
+#[test]
+fn nts_servers_and_time_service_nts_flag_validate_strictly() {
+    // Valid bare-metal NTS configuration: unicast IPv4 + IPv6, time sets nts = true,
+    // without wildcard udp/123 in connect.
+    let valid_nts = VALID
+        .replacen(
+            "metadata = [\"169.254.169.254\", \"fd00:ec2::254\"]\n",
+            "metadata = [\"169.254.169.254\", \"fd00:ec2::254\"]\nnts_servers = [\"162.159.200.1\", \"2606:4700:f1::1\"]\n",
+            1,
+        )
+        .replacen("connect = [\"udp/123\"]\n", "nts = true\n", 1);
+    let c = load(valid_nts.as_bytes()).unwrap_or_else(|p| panic!("{p:#?}"));
+    assert_eq!(c.machine.nts_servers.len(), 2);
+    assert!(c.services.iter().any(|s| s.name == "time" && s.nts));
+
+    // Loopback / multicast / duplicate NTS addresses are refused.
+    for bad in ["127.0.0.1", "0.0.0.0", "224.0.0.1", "::ffff:162.159.200.1"] {
+        let text = VALID.replacen(
+            "metadata = [\"169.254.169.254\", \"fd00:ec2::254\"]\n",
+            &format!(
+                "metadata = [\"169.254.169.254\", \"fd00:ec2::254\"]\nnts_servers = [\"{bad}\"]\n"
+            ),
+            1,
+        );
+        refused(&text, "not a unicast address on the network");
+    }
+
+    // `nts = true` without `machine.nts_servers` is refused.
+    let no_servers = VALID.replacen("connect = [\"udp/123\"]\n", "nts = true\n", 1);
+    refused(
+        &no_servers,
+        "`nts` is true but `machine.nts_servers` lists no address",
+    );
+
+    // `nts = true` on a non-time service is refused.
+    let wrong_service = VALID
+        .replacen(
+            "metadata = [\"169.254.169.254\", \"fd00:ec2::254\"]\n",
+            "metadata = [\"169.254.169.254\", \"fd00:ec2::254\"]\nnts_servers = [\"162.159.200.1\"]\n",
+            1,
+        )
+        .replacen("metadata = true\n", "metadata = true\nnts = true\n", 1);
+    refused(&wrong_service, "only the `time` service may enable `nts`");
+
+    // Listing wildcard udp/123 alongside `nts = true` is refused (S15).
+    let wildcard_ntp = VALID
+        .replacen(
+            "metadata = [\"169.254.169.254\", \"fd00:ec2::254\"]\n",
+            "metadata = [\"169.254.169.254\", \"fd00:ec2::254\"]\nnts_servers = [\"162.159.200.1\"]\n",
+            1,
+        )
+        .replacen(
+            "connect = [\"udp/123\"]\n",
+            "connect = [\"udp/123\"]\nnts = true\n",
+            1,
+        );
+    refused(&wildcard_ntp, "`nts` pins udp/123 to `machine.nts_servers`");
 }
 
 #[test]

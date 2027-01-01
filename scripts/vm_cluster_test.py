@@ -78,7 +78,7 @@ MODULES = ("admission.wasm", "names.wasm", "vm-placement.wasm", "ipam.wasm", "im
            "volume-copies.wasm", "vm-ha.wasm", "vm-backup.wasm")
 GRANTS = ("network.create", "network.vlan", "network.attach", "network.delete",
           "volume.create", "volume.attach", "volume.delete",
-          "vm.create", "vm.reconfigure", "vm.start", "vm.stop", "vm.delete")
+          "vm.create", "vm.import", "vm.reconfigure", "vm.start", "vm.stop", "vm.delete")
 # The VLAN: the host is its gateway, and the VM has the first of the pool.
 VLAN, SUBNET, GATEWAY, ADDRESS, LAST = 120, "10.20.0.0/24", "10.20.0.1", "10.20.0.10", "10.20.0.19"
 # Private networks for cross-worker reachability and isolation checks (#582).

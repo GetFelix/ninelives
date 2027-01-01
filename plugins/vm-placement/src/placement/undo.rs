@@ -287,9 +287,12 @@ pub fn undo(then: &Placement, now: &Placement, name: &str) -> Undo {
     let (kind, action) = match is {
         Some(_) => (
             "ninelives:vm/reconfigure@1",
-            Action::Reconfigure(body.clone()),
+            Action::Reconfigure(Box::new(body.clone())),
         ),
-        None => ("ninelives:vm/create@1", Action::Create(body.clone())),
+        None => (
+            "ninelives:vm/create@1",
+            Action::Create(Box::new(body.clone())),
+        ),
     };
     let (refused, after) = tried(now, name, &was.owner, action);
     if let Some(vm) = after.vms.get(name).filter(|_| refused.is_none()) {

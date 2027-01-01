@@ -1,8 +1,7 @@
 # Bringing VMs over from Proxmox and ESXi (`fx vm import`)
 
-Status: design, in review ([#341](https://github.com/GetFelix/ninelives/issues/341)).
-Built so far: `fx vm import <file> --dry-run` for a Proxmox backup and for an `.ova` or
-`.ovf`, on the readers and the report in [`plugins/vm-import/`](../../plugins/vm-import/). It sends nothing yet.
+Status: implemented ([#341](https://github.com/GetFelix/ninelives/issues/341)).
+Built: `fx vm import <file>` (both `--dry-run` and live image upload + `ninelives:vm/create@1` submission with `from` provenance and custom `mac` gated by `vm.import`) for Proxmox `vzdump` / `--conf`+`--disk` and ESXi/VirtualBox `.ova`/`.ovf`, on [`plugins/vm-import/`](../../plugins/vm-import/).
 
 ## What it does
 
@@ -257,11 +256,13 @@ NineLives can't see the other one.
 2. `firmware` and `bus` in `vm-qemu`, with the boot tests. Built, with Debian. Alma is
    still to do.
 3. The new fields in the request, in admission and in `vm-placement`, and the grant.
-   Admission and `vm-placement` take `firmware`, a disk's `bus` and a create's `start`.
-   Left: the NIC's `mac`, `from` and the grant, which need
-   [#504](https://github.com/GetFelix/ninelives/issues/504).
-4. The upload and the request from `fx`. Reserved addresses need the address
-   controller ([#331](https://github.com/GetFelix/ninelives/issues/331)).
+   Built: admission and `vm-placement` accept `firmware`, a disk's `bus`, a create's
+   `start`, NIC `mac` (unique across VMs, refusing duplicates as `mac_used`), `from`
+   provenance, and the `vm.import` grant gating custom MACs.
+4. The upload and the request from `fx`. Built: `fx vm import` unpacks non-empty disks
+   to sparse temporary files, uploads them via signed links as `import-<vm>-<n>`, and
+   submits `ninelives:vm/create@1` (`start: false`) with `from` provenance, surfaced by
+   `fx vm describe`.
 5. OVA, OVF and `vmdk`. Built, but for a test against a file that ESXi made.
 6. A page in Mission Control's desktop build, on the same library.
 

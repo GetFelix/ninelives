@@ -62,7 +62,7 @@ const TRUSTED: [&str; 3] = [
 ];
 
 /// The variable that `--store-ca` stands in for.
-const STORE_CA: &str = "FX_STORE_CA";
+pub(crate) const STORE_CA: &str = "FX_STORE_CA";
 
 /// How long one try at a batch of parts may take. Its links are good for 15
 /// minutes, but a part that began in time goes on.
@@ -77,7 +77,7 @@ pub(crate) struct Name {
 
 impl Name {
     /// `<namespace>/<name>`, or a name in `default`.
-    fn parse(text: &str) -> Result<Self, String> {
+    pub(crate) fn parse(text: &str) -> Result<Self, String> {
         let (namespace, label) = text.split_once('/').unwrap_or((NAMESPACE, text));
         let name = Self {
             namespace: namespace.to_owned(),

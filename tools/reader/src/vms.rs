@@ -165,6 +165,90 @@ pub struct Described {
     pub seen: u64,
 }
 
+impl Described {
+    /// Import provenance (`body.from`), if this VM was imported.
+    #[must_use]
+    pub fn provenance(&self) -> Option<Provenance> {
+        provenance(&self.body)
+    }
+}
+
+/// Where an imported VM came from (`body.from`, vm-import.md, #341).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Provenance {
+    pub kind: String,
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub taken: Option<i64>,
+    pub sha256: Option<String>,
+    pub file: Option<String>,
+    pub differs: Vec<String>,
+    pub stays: Vec<String>,
+}
+
+impl Provenance {
+    /// One-line human summary for `fx vm describe` stderr notes.
+    #[must_use]
+    pub fn summary(&self) -> String {
+        let mut out = match self.kind.as_str() {
+            "proxmox" => match (&self.id, &self.name) {
+                (Some(id), Some(name)) => format!("imported from Proxmox VM {id} \"{name}\""),
+                (Some(id), None) => format!("imported from Proxmox VM {id}"),
+                (None, Some(name)) => format!("imported from Proxmox VM \"{name}\""),
+                (None, None) => "imported from Proxmox".to_owned(),
+            },
+            "ovf" => match &self.name {
+                Some(name) => format!("imported from OVF export \"{name}\""),
+                None => "imported from OVF export".to_owned(),
+            },
+            other => format!("imported from {other}"),
+        };
+        let mut details = Vec::new();
+        if let Some(file) = &self.file {
+            details.push(format!("file {file}"));
+        }
+        if let Some(sha256) = &self.sha256 {
+            details.push(sha256.clone());
+        }
+        if !details.is_empty() {
+            out.push_str(" (");
+            out.push_str(&details.join(", "));
+            out.push(')');
+        }
+        out
+    }
+}
+
+/// Reads `body.from` from a VM description body, if present and well-formed.
+#[must_use]
+pub fn provenance(body: &Value) -> Option<Provenance> {
+    let from = body.get("from")?.as_object()?;
+    let kind = from.get("kind")?.as_str()?.to_owned();
+    let text = |field: &str| from.get(field).and_then(Value::as_str).map(str::to_owned);
+    let list = |field: &str| {
+        from.get(field)
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    Some(Provenance {
+        kind,
+        id: text("id"),
+        name: text("name"),
+        taken: from.get("taken").and_then(Value::as_i64),
+        sha256: text("sha256"),
+        file: text("file"),
+        differs: list("differs"),
+        stays: list("stays"),
+    })
+}
+
 /// What a look for a VM's description found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Found {

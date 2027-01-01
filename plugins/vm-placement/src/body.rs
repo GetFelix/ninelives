@@ -178,6 +178,9 @@ pub struct SnapshotAsk {
 /// address is one that ipam gives it, or `address` if it asks for one
 /// (volumes-and-networks.md, "Networks"). Whether it can have that one is ipam's
 /// to say, which knows the network's range and who holds what.
+///
+/// An imported VM may also name its card's `mac` (vm-import.md, "The request";
+/// requires `vm.import` in admission and must not collide with another VM's MAC).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct NicAsk {
@@ -185,6 +188,134 @@ pub struct NicAsk {
     // Always written: a snapshot has no names, only places.
     #[serde(default)]
     pub address: Option<Ipv4Addr>,
+    // Always written: a snapshot has no names, only places.
+    #[serde(default)]
+    pub mac: Option<String>,
+}
+
+/// Source format of an imported VM (vm-import.md, "The request"; #341).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FromKind {
+    Proxmox,
+    Ovf,
+}
+
+impl FromKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Proxmox => "proxmox",
+            Self::Ovf => "ovf",
+        }
+    }
+}
+
+/// Provenance of an imported VM (vm-import.md, "The request"; #341): where it
+/// came from, recorded once on create and carried unchanged in the VM's
+/// description. Has no effect on placement or scheduling.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FromAsk {
+    pub kind: FromKind,
+    /// Source VM id (for Proxmox, e.g. `"104"`).
+    #[serde(default)]
+    pub id: Option<String>,
+    /// Original VM name before normalization or renaming.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Backup or export timestamp in Unix seconds.
+    #[serde(default)]
+    pub taken: Option<i64>,
+    /// Archive SHA-256 digest (`sha256:<64 hex>` or 64 lowercase hex digits).
+    #[serde(default)]
+    pub sha256: Option<String>,
+    /// Source archive or configuration basename (never a directory path).
+    #[serde(default)]
+    pub file: Option<String>,
+    /// Properties that differed when translated to NineLives.
+    #[serde(default)]
+    pub differs: Vec<String>,
+    /// Properties left behind during import.
+    #[serde(default)]
+    pub stays: Vec<String>,
+}
+
+/// Bounds for [`FromAsk`] strings and lists.
+pub const MAX_FROM_NOTES: usize = 64;
+
+impl FromAsk {
+    fn check(&self) -> Result<(), BodyError> {
+        let printable = |s: &str, max: usize| {
+            !s.is_empty() && s.len() <= max && s.bytes().all(|b| (0x20..=0x7e).contains(&b))
+        };
+        if self.id.as_deref().is_some_and(|s| !printable(s, 64)) {
+            return Err(BodyError::Limit(
+                "from.id is not 1 to 64 printable ASCII bytes",
+            ));
+        }
+        if self.name.as_deref().is_some_and(|s| !printable(s, 128)) {
+            return Err(BodyError::Limit(
+                "from.name is not 1 to 128 printable ASCII bytes",
+            ));
+        }
+        if let Some(sum) = &self.sha256 {
+            let hex = sum.strip_prefix("sha256:").unwrap_or(sum.as_str());
+            if hex.len() != 64
+                || !hex
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            {
+                return Err(BodyError::Limit(
+                    "from.sha256 is not 64 lowercase hex digits (with optional sha256: prefix)",
+                ));
+            }
+        }
+        if let Some(file) = &self.file
+            && (!printable(file, 255)
+                || file.contains('/')
+                || file.contains('\\')
+                || file == "."
+                || file == "..")
+        {
+            return Err(BodyError::Limit(
+                "from.file is not a plain basename of 1 to 255 printable ASCII bytes",
+            ));
+        }
+        if self.differs.len() > MAX_FROM_NOTES || self.differs.iter().any(|s| !printable(s, 256)) {
+            return Err(BodyError::Limit(
+                "from.differs has more than 64 entries or a non-printable entry over 256 bytes",
+            ));
+        }
+        if self.stays.len() > MAX_FROM_NOTES || self.stays.iter().any(|s| !printable(s, 256)) {
+            return Err(BodyError::Limit(
+                "from.stays has more than 64 entries or a non-printable entry over 256 bytes",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Parses a lowercase colon-separated unicast non-zero MAC address (`aa:bb:cc:dd:ee:ff`).
+#[must_use]
+pub fn parse_mac(text: &str) -> Option<[u8; 6]> {
+    let mut bytes = [0u8; 6];
+    let mut parts = text.split(':');
+    for slot in &mut bytes {
+        let oct = parts.next()?;
+        if oct.len() != 2
+            || !oct
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return None;
+        }
+        *slot = u8::from_str_radix(oct, 16).ok()?;
+    }
+    if parts.next().is_some() {
+        return None;
+    }
+    nl_vm_qemu::Mac::new(bytes).ok()?;
+    Some(bytes)
 }
 
 /// What a cloud image's cloud-init is told. Its networks are NineLives'
@@ -464,6 +595,10 @@ pub struct VmAsk {
     // Never skipped: the controller's snapshot is postcard.
     #[serde(default)]
     pub app: Option<Box<AppAsk>>,
+    /// Provenance of an imported VM (`docs/components/vm-import.md`, #341).
+    // Never skipped: the controller's snapshot is postcard.
+    #[serde(default)]
+    pub from: Option<Box<FromAsk>>,
 }
 
 /// The most CD drives a VM has.
@@ -865,6 +1000,12 @@ impl VmAsk {
                     disk.retain(|k, v| k != "bus" || v != "virtio");
                 }
             }
+            if let Some(serde_json::Value::Object(from)) = fields.get_mut("from") {
+                from.retain(|k, v| match k.as_str() {
+                    "differs" | "stays" => v.as_array().is_some_and(|a| !a.is_empty()),
+                    _ => true,
+                });
+            }
         }
         body
     }
@@ -973,6 +1114,19 @@ impl VmAsk {
                 return Err(BodyError::Limit("two NICs ask for one address"));
             }
         }
+        let mut macs = BTreeSet::new();
+        for n in &self.nics {
+            if let Some(mac) = &n.mac {
+                let Some(parsed) = parse_mac(mac) else {
+                    return Err(BodyError::Limit(
+                        "a NIC's mac is not a unicast non-zero aa:bb:cc:dd:ee:ff",
+                    ));
+                };
+                if !macs.insert(parsed) {
+                    return Err(BodyError::Limit("two NICs ask for one MAC"));
+                }
+            }
+        }
         if self.on.len() > MAX_LABELS || self.on.iter().any(|l| !label_ok(l)) {
             return Err(BodyError::Limit("more than 16 labels, or one not a name"));
         }
@@ -1008,6 +1162,9 @@ impl VmAsk {
         }
         if let Some(app) = &self.app {
             app.check()?;
+        }
+        if let Some(from) = &self.from {
+            from.check()?;
         }
         Ok(())
     }

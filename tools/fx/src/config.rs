@@ -63,7 +63,7 @@ pub(crate) enum Command {
         /// needs.
         control_plane: Option<Box<crate::controlplane::CpConn>>,
     },
-    /// `fx vm import --dry-run`: a report on a backup or an export, with no cluster.
+    /// `fx vm import`: inspect or import a Proxmox backup or ESXi/OVF export.
     Import(Box<crate::import::Ask>),
     /// `fx cluster token|init`: an operator's Felix tokens, and `felixd init`.
     Cluster(Box<crate::cluster::Cluster>),
@@ -336,10 +336,12 @@ usage: fx why <path>@<offset> [--json] [settings]
              [--keep-evidence] [--retire] [--json]
              [--yes [--cut-off] issuer settings [control plane settings]]
        fx node forget <machine> --machine-off [--wait-secs <n>] [--json] [settings]
-       fx vm import <backup|export> --dry-run [--name <name>]
+       fx vm import <backup|export> [--dry-run] [--name <name>]
              or --conf <id>.conf [--disk <drive>=<file>]... in place of the file
              [--network <bridge>[.<vlan>]=<network>]... [--address <card>=<ip>]...
-             [--without <disk|card|tpmstate0>]... [--notes] [--json]
+             [--without <disk|card|tpmstate0>]... [--notes] [--work <dir>]
+             [--image-namespace <ns>] [--store-ca <file>] [--wait-secs <n>]
+             [--json] [settings]
 
 why walks back from a record to the input that produced it, through every
 workload on the way, and prints each step.
@@ -755,7 +757,8 @@ pub(crate) fn parse(
             if args.as_slice().first().map(String::as_str) != Some("import") {
                 return crate::vm::parse(args.as_slice(), env);
             }
-            return crate::import::parse(args.as_slice()).map(|ask| Command::Import(Box::new(ask)));
+            return crate::import::parse(args.as_slice(), env)
+                .map(|ask| Command::Import(Box::new(ask)));
         }
         Some("node") => {
             let rest: Vec<String> = args.cloned().collect();

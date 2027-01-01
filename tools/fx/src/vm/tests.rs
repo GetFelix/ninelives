@@ -694,3 +694,38 @@ fn exclusive_trust_and_tenant_labels_are_accepted_and_conflicts_refused() {
         .is_err()
     );
 }
+
+#[test]
+fn import_fields_are_checked_by_fx_vm() {
+    let mut body = placements();
+    body["firmware"] = json!("bios");
+    body["start"] = json!(false);
+    body["disks"][0]["bus"] = json!("scsi");
+    body["nics"][0]["mac"] = json!("bc:24:11:0a:33:01");
+    body["from"] = json!({
+        "kind": "proxmox",
+        "id": "104",
+        "name": "shop",
+        "file": "vzdump-qemu-104.vma.zst"
+    });
+    assert!(check(&body).is_ok());
+
+    let mut bad_mac = body.clone();
+    bad_mac["nics"][0]["mac"] = json!("00:00:00:00:00:00");
+    assert!(check(&bad_mac).is_err());
+
+    let mut dup_mac = body.clone();
+    dup_mac["nics"] = json!([
+        {"network": "prod", "mac": "bc:24:11:0a:33:01"},
+        {"network": "lab", "mac": "bc:24:11:0a:33:01"}
+    ]);
+    assert!(check(&dup_mac).is_err());
+
+    let mut bad_bus = body.clone();
+    bad_bus["disks"][0]["bus"] = json!("ide");
+    assert!(check(&bad_bus).is_err());
+
+    let mut bad_from = body;
+    bad_from["from"]["file"] = json!("../escape");
+    assert!(check(&bad_from).is_err());
+}

@@ -362,3 +362,96 @@ fn app_volume_and_network_requests_match_admission_schemas() {
     assert_eq!(ndel.kind, NETWORK_DELETE);
     assert_eq!(ndel.body, json!({}));
 }
+
+#[test]
+fn import_request_builds_valid_create_with_provenance() {
+    let spec = ImportVm {
+        name: "shop".to_owned(),
+        vcpus: 2,
+        memory_mib: 2048,
+        firmware: "bios".to_owned(),
+        disks: vec![
+            ImportDisk {
+                size_gib: 32,
+                image: Some("default/import-shop-0".to_owned()),
+                bus: "scsi".to_owned(),
+                boot: true,
+            },
+            ImportDisk {
+                size_gib: 10,
+                image: None,
+                bus: "sata".to_owned(),
+                boot: false,
+            },
+        ],
+        nics: vec![
+            ImportNic {
+                network: "office".to_owned(),
+                mac: Some("bc:24:11:0a:33:01".to_owned()),
+                address: Some("192.0.2.14".parse().unwrap()),
+            },
+            ImportNic {
+                network: "guests".to_owned(),
+                mac: None,
+                address: None,
+            },
+        ],
+        from: ImportFrom {
+            kind: "proxmox".to_owned(),
+            id: Some("104".to_owned()),
+            name: Some("shop".to_owned()),
+            taken: Some(1_798_146_240),
+            sha256: Some(format!("sha256:{}", "a".repeat(64))),
+            file: Some("vzdump-qemu-104.vma.zst".to_owned()),
+            differs: vec!["The processor is the machine's own".to_owned()],
+            stays: vec!["The cloud-init settings".to_owned()],
+        },
+    };
+    let req = import_request(&spec).unwrap();
+    assert_eq!(req.kind, "ninelives:vm/create@1");
+    assert_eq!(req.key, "shop");
+    assert_eq!(req.body["firmware"], "bios");
+    assert_eq!(req.body["start"], false);
+    assert_eq!(
+        req.body["disks"],
+        json!([
+            {"size_gib": 32, "image": "default/import-shop-0", "bus": "scsi", "boot": true},
+            {"size_gib": 10, "bus": "sata"}
+        ])
+    );
+    assert_eq!(
+        req.body["nics"],
+        json!([
+            {"network": "office", "mac": "bc:24:11:0a:33:01", "address": "192.0.2.14"},
+            {"network": "guests"}
+        ])
+    );
+    assert_eq!(req.body["from"]["kind"], "proxmox");
+    assert_eq!(req.body["from"]["id"], "104");
+    assert_eq!(req.body["from"]["file"], "vzdump-qemu-104.vma.zst");
+
+    // Validation catches invalid inputs.
+    let mut bad = spec.clone();
+    bad.firmware = "coreboot".to_owned();
+    assert!(import_request(&bad).is_err());
+
+    let mut bad = spec.clone();
+    bad.disks[0].bus = "ide".to_owned();
+    assert!(import_request(&bad).is_err());
+
+    let mut bad = spec.clone();
+    bad.from.kind = "hyperv".to_owned();
+    assert!(import_request(&bad).is_err());
+
+    let mut bad = spec;
+    bad.disks.clear();
+    assert!(import_request(&bad).is_err());
+
+    // `by_volume` preserves `from` provenance and `firmware`.
+    let mut desc = described();
+    desc.body["from"] = req.body["from"].clone();
+    desc.body["firmware"] = json!("bios");
+    let body = by_volume(&desc, &disks()).unwrap();
+    assert_eq!(body["from"], req.body["from"]);
+    assert_eq!(body["firmware"], "bios");
+}

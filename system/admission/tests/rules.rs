@@ -1812,3 +1812,71 @@ fn every_shipped_container_library_entry_passes_admission() {
         "expected at least 4 shipped container apps (openbao, postgres, forgejo, caddy), got {tested}"
     );
 }
+
+#[test]
+fn imported_vm_mac_needs_vm_import_grant_and_validates_from() {
+    let base_grants = [
+        "vm.create=.*",
+        "vm.reconfigure=.*",
+        "network.attach=.*",
+        "image.read=.*",
+    ];
+    let mut without_import = Admission::new(&[(ANA, &base_grants)]);
+    let mut with_import = Admission::new(&[(
+        ANA,
+        &[
+            "vm.create=.*",
+            "vm.reconfigure=.*",
+            "vm.import=.*",
+            "network.attach=.*",
+            "image.read=.*",
+        ],
+    )]);
+
+    // `from` provenance without custom MAC needs only normal vm.create grants.
+    let mut body = vm();
+    body["start"] = json!(false);
+    body["firmware"] = json!("bios");
+    body["disks"] =
+        json!([{"size_gib": 20, "image": "public/debian-13", "bus": "scsi", "boot": true}]);
+    body["from"] = json!({
+        "kind": "proxmox",
+        "id": "104",
+        "name": "shop",
+        "taken": 1_798_146_240u64,
+        "file": "vzdump-qemu-104.vma.zst",
+        "sha256": format!("sha256:{}", "a".repeat(64)),
+    });
+    assert_eq!(
+        without_import.ask(ANA, "vm/create", "shop", body.clone()),
+        "ok"
+    );
+
+    // Adding a custom MAC requires the `vm.import` grant (invariant N5).
+    body["nics"] = json!([{"network": "office", "mac": "bc:24:11:0a:33:01"}]);
+    assert_eq!(
+        without_import.ask(ANA, "vm/create", "shop", body.clone()),
+        "no_grant"
+    );
+    assert_eq!(
+        with_import.ask(ANA, "vm/create", "shop", body.clone()),
+        "ok"
+    );
+
+    // Reconfigure with a custom MAC also requires `vm.import`.
+    let mut reconf = body.clone();
+    reconf.as_object_mut().unwrap().remove("start");
+    assert_eq!(
+        without_import.ask(ANA, "vm/reconfigure", "shop", reconf.clone()),
+        "no_grant"
+    );
+    assert_eq!(with_import.ask(ANA, "vm/reconfigure", "shop", reconf), "ok");
+
+    // Invalid `from` provenance is rejected as invalid_body.
+    let mut bad = body;
+    bad["from"]["file"] = json!("../secret");
+    assert_eq!(
+        with_import.ask(ANA, "vm/create", "shop", bad),
+        "invalid_body"
+    );
+}

@@ -2867,3 +2867,116 @@ fn container_app_vm_places_shared_image_disks_and_app_description() {
         "openbao"
     );
 }
+
+#[test]
+fn imported_vm_keeps_mac_provenance_and_refuses_duplicate_mac() {
+    let mut p = cluster();
+    p.step(image("default/import-shop-0", 1, 64 << 20));
+    let body = json!({
+        "vcpus": 2,
+        "memory_mib": 2048,
+        "firmware": "bios",
+        "start": false,
+        "disks": [{"size_gib": 1, "image": "default/import-shop-0", "bus": "scsi", "boot": true}],
+        "nics": [{"network": "prod", "mac": "02:4e:00:00:00:01"}],
+        "from": {
+            "kind": "proxmox",
+            "id": "104",
+            "name": "shop",
+            "taken": 1_798_146_240u64,
+            "file": "vzdump-qemu-104.vma.zst"
+        }
+    });
+    let out = p.step(decision(1, "shop", "ninelives:vm/create@1", body));
+    assert!(
+        matches!(answers(&out)[0].outcome, Outcome::Placed { .. }),
+        "{:?}",
+        answers(&out)
+    );
+    let host = p.vms["shop"].host.clone();
+    let disk_id = p.vols["shop-disk0"].id.clone();
+    let vars_id = p.vms["shop"].vars.clone();
+    p.step(volume(&host, &disk_id, Some(body::gib(1)), "shop"));
+    p.step(volume(&host, &vars_id, Some(crate::VARS_BYTES), "shop"));
+    let entry: serde_json::Value = serde_json::from_str(&p.vm_entry_of("shop").unwrap()).unwrap();
+    assert_eq!(entry["power"], "off");
+    assert_eq!(entry["spec"]["firmware"], "bios");
+    assert_eq!(entry["spec"]["disks"][0]["bus"], "scsi");
+    assert_eq!(entry["spec"]["nics"][0]["mac"], "02:4e:00:00:00:01");
+
+    // A second VM requesting the same MAC is refused with mac_used.
+    let dup = json!({
+        "vcpus": 1,
+        "memory_mib": 1024,
+        "disks": [{"size_gib": 1, "boot": true}],
+        "nics": [{"network": "prod", "mac": "02:4e:00:00:00:01"}]
+    });
+    let out = p.step(decision(2, "shop-dup", "ninelives:vm/create@1", dup));
+    assert!(
+        matches!(
+            &answers(&out)[0].outcome,
+            Outcome::Refused(Refusal::MacUsed(mac)) if mac == "02:4e:00:00:00:01"
+        ),
+        "{:?}",
+        answers(&out)
+    );
+    assert_eq!(Refusal::MacUsed("x".to_owned()).word(), "mac_used");
+
+    // Auto-allocated MACs start at 02:4e:00:00:00:00 and skip the custom 02:4e:00:00:00:01.
+    let out = p.step(create(3, "auto-vm", 1024, 1));
+    assert!(matches!(answers(&out)[0].outcome, Outcome::Placed { .. }));
+    assert_eq!(p.vms["auto-vm"].nics[0].0, [0x02, 0x4e, 0, 0, 0, 0]);
+    let out = p.step(create(6, "auto-vm-2", 1024, 1));
+    assert!(matches!(answers(&out)[0].outcome, Outcome::Placed { .. }));
+    assert_eq!(p.vms["auto-vm-2"].nics[0].0, [0x02, 0x4e, 0, 0, 0, 2]);
+
+    // Reconfiguring the imported VM keeps its custom MAC and provenance.
+    let reconf = json!({
+        "vcpus": 4,
+        "memory_mib": 2048,
+        "firmware": "bios",
+        "disks": [{"volume": "shop-disk0", "bus": "scsi", "boot": true}],
+        "nics": [{"network": "prod", "mac": "02:4e:00:00:00:01"}],
+        "from": {
+            "kind": "proxmox",
+            "id": "104",
+            "name": "shop",
+            "taken": 1_798_146_240u64,
+            "file": "vzdump-qemu-104.vma.zst"
+        }
+    });
+    let out = p.step(decision(4, "shop", "ninelives:vm/reconfigure@1", reconf));
+    assert_eq!(answers(&out)[0].outcome, Outcome::Changed);
+    assert_eq!(p.vms["shop"].nics[0].0, [0x02, 0x4e, 0, 0, 0, 1]);
+    assert_eq!(p.vms["shop"].need().vcpus, 4);
+
+    // An isolated trying copy keeps the source MAC on its copy VLAN and does not
+    // block reconfiguring the original VM.
+    let copy_body = json!({
+        "ends": 2_000_000_000u64,
+        "vms": {"shop-stage": {"of": "shop"}}
+    });
+    let out = p.step(decision(5, "stage-1", "ninelives:vm/copy@1", copy_body));
+    assert!(
+        matches!(answers(&out)[0].outcome, Outcome::Copying { .. }),
+        "{:?}",
+        answers(&out)
+    );
+    assert_eq!(p.vms["shop-stage"].nics[0].0, [0x02, 0x4e, 0, 0, 0, 1]);
+    let reconf2 = json!({
+        "vcpus": 2,
+        "memory_mib": 2048,
+        "firmware": "bios",
+        "disks": [{"volume": "shop-disk0", "bus": "scsi", "boot": true}],
+        "nics": [{"network": "prod", "mac": "02:4e:00:00:00:01"}],
+        "from": {
+            "kind": "proxmox",
+            "id": "104",
+            "name": "shop",
+            "taken": 1_798_146_240u64,
+            "file": "vzdump-qemu-104.vma.zst"
+        }
+    });
+    let out = p.step(decision(7, "shop", "ninelives:vm/reconfigure@1", reconf2));
+    assert_eq!(answers(&out)[0].outcome, Outcome::Changed);
+}

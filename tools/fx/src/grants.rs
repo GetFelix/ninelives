@@ -77,6 +77,7 @@ pub(crate) const ACTIONS: &[Action] = &[
     action("vm.delete", "VM", "VMs"),
     action("vm.backup", "VM", "VMs"),
     action("vm.migrate", "VM", "VMs"),
+    action("vm.import", "VM", "VMs"),
     action("volume.create", "volume", "volumes"),
     action("volume.grow", "volume", "volumes"),
     action("volume.delete", "volume", "volumes"),

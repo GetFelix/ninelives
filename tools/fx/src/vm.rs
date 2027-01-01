@@ -49,7 +49,7 @@ const MAX_VOLUME_NAME: usize = 64;
 const MAX_FILE: u64 = 64 << 10;
 
 /// The fields of a description, and of one of its disks.
-const FIELDS: [&str; 10] = [
+const FIELDS: [&str; 13] = [
     "vcpus",
     "memory_mib",
     "disks",
@@ -60,10 +60,13 @@ const FIELDS: [&str; 10] = [
     "spread",
     "priority",
     "grace_s",
+    "firmware",
+    "start",
+    "from",
 ];
 /// Longest `spread`, as `vm-placement` takes it.
 const MAX_SPREAD: usize = 32;
-const DISK_FIELDS: [&str; 8] = [
+const DISK_FIELDS: [&str; 9] = [
     "size_gib",
     "volume",
     "name",
@@ -72,6 +75,7 @@ const DISK_FIELDS: [&str; 8] = [
     "serial",
     "boot",
     "read_only",
+    "bus",
 ];
 const CLOUD_INIT_FIELDS: [&str; 3] = ["user", "ssh_keys", "host_name"];
 
@@ -204,7 +208,7 @@ pub(crate) fn parse(
         }
     }
     let usage = "give fx vm create|start|stop|restart|migrate|delete|reconfigure|describe <name>, \
-                 or fx vm import <file> --dry-run";
+                 or fx vm import <file> [--dry-run]";
     let (word, name) = match words.as_slice() {
         [word, name] => (*word, vm_name(name)?),
         _ => return Err(usage.to_owned()),
@@ -947,6 +951,9 @@ pub(crate) fn check(body: &Value) -> Result<(), String> {
                 "disk {i}'s serial is not 1 to 20 of A-Z, a-z, 0-9 and '-'"
             ));
         }
+        if text("bus")?.is_some_and(|b| !matches!(b, "virtio" | "scsi" | "sata")) {
+            return Err(format!("disk {i}'s bus is not virtio, scsi or sata"));
+        }
     }
     if boots != 1 {
         return Err("not exactly one boot disk".to_owned());
@@ -957,8 +964,9 @@ pub(crate) fn check(body: &Value) -> Result<(), String> {
             return Err(format!("more than {MAX_NICS} cards"));
         }
         let mut fixed = BTreeSet::new();
+        let mut macs = BTreeSet::new();
         for (i, nic) in nics.iter().enumerate() {
-            let n = object(nic, &format!("card {i}"), &["network", "address"])?;
+            let n = object(nic, &format!("card {i}"), &["network", "address", "mac"])?;
             let network = n
                 .get("network")
                 .and_then(Value::as_str)
@@ -966,6 +974,17 @@ pub(crate) fn check(body: &Value) -> Result<(), String> {
                 .ok_or_else(|| {
                     format!("card {i}'s network is not a name: 1 to 64 of a-z, 0-9 and '-'")
                 })?;
+            if let Some(mac) = n.get("mac").filter(|m| !m.is_null()) {
+                let parsed = mac
+                    .as_str()
+                    .and_then(nl_vm_placement::body::parse_mac)
+                    .ok_or_else(|| {
+                        format!("card {i}'s mac is not a unicast non-zero aa:bb:cc:dd:ee:ff")
+                    })?;
+                if !macs.insert(parsed) {
+                    return Err("two cards ask for one MAC".to_owned());
+                }
+            }
             // As serde reads an `Option<Ipv4Addr>`: null, or the address as
             // a string in its one spelling.
             let address = match n.get("address") {
@@ -981,6 +1000,19 @@ pub(crate) fn check(body: &Value) -> Result<(), String> {
                 ));
             }
         }
+    }
+    if let Some(f) = fields.get("firmware").filter(|f| !f.is_null())
+        && !f.as_str().is_some_and(|s| matches!(s, "uefi" | "bios"))
+    {
+        return Err("firmware is uefi or bios".to_owned());
+    }
+    if let Some(s) = fields.get("start").filter(|s| !s.is_null())
+        && !s.is_boolean()
+    {
+        return Err("start is true or false".to_owned());
+    }
+    if fields.get("from").is_some_and(|f| !f.is_null()) {
+        nl_vm_placement::body::vm(&Value::Object(fields.clone())).map_err(|e| e.to_string())?;
     }
     if let Some(on) = fields.get("on") {
         let on = on.as_array().ok_or("on is not a list of labels")?;

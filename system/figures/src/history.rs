@@ -123,11 +123,18 @@ impl History {
         let ended = report.ended(at_ms);
         let mut out = Vec::new();
         let node = place::node(&report.machine);
-        let vms = report
-            .vms
-            .iter()
-            .filter_map(|(name, figures)| Some((self.vms.get(name)?.of(name), figures)));
-        for (of, figures) in std::iter::once((node, &report.node)).chain(vms) {
+        self.fold
+            .add(&node, &report.node, report.span_ms, ended, at_ms);
+        self.kept.now(&node, at_ms);
+        out.push(Out::put(
+            kept::now_key(&node),
+            fold::now_node(&report.node, &report.services, ended),
+        ));
+        for (name, figures) in &report.vms {
+            let Some(vm) = self.vms.get(name) else {
+                continue;
+            };
+            let of = vm.of(name);
             self.fold.add(&of, figures, report.span_ms, ended, at_ms);
             self.kept.now(&of, at_ms);
             out.push(Out::put(kept::now_key(&of), fold::now(figures, ended)));

@@ -21,12 +21,121 @@ const MAX_FOR_S: u64 = 86_400;
 /// The soonest and the latest that a lasting alert is told again.
 const AGAIN_S: std::ops::RangeInclusive<u64> = 600..=604_800;
 
+/// Maximum threshold for service counters and expiry windows (1 year in seconds
+/// for credential countdowns, or any non-negative count below `u64::MAX`).
+const MAX_EXPIRY_S: u64 = 365 * 86_400;
+
+/// A service-level telemetry metric extracted from a machine's `services` map
+/// in `inputs.figures`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ServiceFigure {
+    /// Felix control-plane under-replicated shards (`controlplane.under_replicated`).
+    ControlPlaneUnderReplicated,
+    /// Felix control-plane shards without Raft majority (`controlplane.without_majority`).
+    ControlPlaneWithoutMajority,
+    /// Felix control-plane unplaceable shards (`controlplane.unplaceable`).
+    ControlPlaneUnplaceable,
+    /// Felix broker mean fsync latency in milliseconds (`sync_ms_sum / sync_count`).
+    BrokerSyncMs,
+    /// Felix broker storage errors (`broker.storage_errors`).
+    BrokerStorageErrors,
+    /// Felix broker fsync failures (`broker.sync_failures`).
+    BrokerSyncFailures,
+    /// Seconds until the Felix broker credential expires (`broker.credential_s`, fires below).
+    BrokerCredentialS,
+    /// `felixd` workload failures (`felixd.failures`).
+    FelixdFailures,
+    /// `felixd` determinism divergences (`felixd.divergences`).
+    FelixdDivergences,
+    /// `felixd` workloads needing operator attention (`felixd.needs_operator`).
+    FelixdNeedsOperator,
+    /// Seconds until the `felixd` node token expires (`felixd.token_s`, fires below).
+    FelixdTokenS,
+    /// Seconds until the `felixd-system` node token expires (`felixd-system.token_s`, fires below).
+    FelixdSystemTokenS,
+}
+
+impl ServiceFigure {
+    /// Parses a service figure name from an alert rule body.
+    pub fn named(name: &str) -> Option<ServiceFigure> {
+        match name {
+            "controlplane.under_replicated" => Some(Self::ControlPlaneUnderReplicated),
+            "controlplane.without_majority" => Some(Self::ControlPlaneWithoutMajority),
+            "controlplane.unplaceable" => Some(Self::ControlPlaneUnplaceable),
+            "broker.sync_ms" => Some(Self::BrokerSyncMs),
+            "broker.storage_errors" => Some(Self::BrokerStorageErrors),
+            "broker.sync_failures" => Some(Self::BrokerSyncFailures),
+            "broker.credential_s" => Some(Self::BrokerCredentialS),
+            "felixd.failures" => Some(Self::FelixdFailures),
+            "felixd.divergences" => Some(Self::FelixdDivergences),
+            "felixd.needs_operator" => Some(Self::FelixdNeedsOperator),
+            "felixd.token_s" => Some(Self::FelixdTokenS),
+            "felixd-system.token_s" => Some(Self::FelixdSystemTokenS),
+            _ => None,
+        }
+    }
+
+    /// Canonical name written in alert outputs.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::ControlPlaneUnderReplicated => "controlplane.under_replicated",
+            Self::ControlPlaneWithoutMajority => "controlplane.without_majority",
+            Self::ControlPlaneUnplaceable => "controlplane.unplaceable",
+            Self::BrokerSyncMs => "broker.sync_ms",
+            Self::BrokerStorageErrors => "broker.storage_errors",
+            Self::BrokerSyncFailures => "broker.sync_failures",
+            Self::BrokerCredentialS => "broker.credential_s",
+            Self::FelixdFailures => "felixd.failures",
+            Self::FelixdDivergences => "felixd.divergences",
+            Self::FelixdNeedsOperator => "felixd.needs_operator",
+            Self::FelixdTokenS => "felixd.token_s",
+            Self::FelixdSystemTokenS => "felixd-system.token_s",
+        }
+    }
+
+    /// True when the rule fires as the value drops below the threshold (e.g.,
+    /// seconds remaining until a certificate or token expires).
+    pub fn fires_below(self) -> bool {
+        matches!(
+            self,
+            Self::BrokerCredentialS | Self::FelixdTokenS | Self::FelixdSystemTokenS
+        )
+    }
+
+    /// Extracts the current reading from a node report's `services` map,
+    /// returning `None` when absent or not applicable (F3: missing is never 0).
+    pub fn extract(self, services: &BTreeMap<String, BTreeMap<String, u64>>) -> Option<u64> {
+        let get = |svc: &str, key: &str| services.get(svc)?.get(key).copied();
+        match self {
+            Self::ControlPlaneUnderReplicated => get("controlplane", "under_replicated"),
+            Self::ControlPlaneWithoutMajority => get("controlplane", "without_majority"),
+            Self::ControlPlaneUnplaceable => get("controlplane", "unplaceable"),
+            Self::BrokerSyncMs => {
+                let broker = services.get("broker")?;
+                let count = *broker.get("sync_count")?;
+                let sum = broker.get("sync_ms_sum").copied().unwrap_or(0);
+                sum.checked_div(count)
+            }
+            Self::BrokerStorageErrors => get("broker", "storage_errors"),
+            Self::BrokerSyncFailures => get("broker", "sync_failures"),
+            Self::BrokerCredentialS => get("broker", "credential_s"),
+            Self::FelixdFailures => get("felixd", "failures"),
+            Self::FelixdDivergences => get("felixd", "divergences"),
+            Self::FelixdNeedsOperator => get("felixd", "needs_operator"),
+            Self::FelixdTokenS => get("felixd", "token_s"),
+            Self::FelixdSystemTokenS => get("felixd-system", "token_s"),
+        }
+    }
+}
+
 /// What a rule watches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Watch {
     Figure(Figure),
     /// Seconds since the last report.
     Quiet,
+    /// A Felix or `felixd` service metric on a machine.
+    Service(ServiceFigure),
 }
 
 /// Machines or VMs.
@@ -43,6 +152,10 @@ pub struct Rule {
     pub name: Option<String>,
     pub watch: Watch,
     pub above: u64,
+    /// When true, fires when the reading is strictly below [`Rule::above`]
+    /// (used for expiry countdown metrics like `broker.credential_s`).
+    #[serde(default)]
+    pub below: bool,
     pub for_ms: u64,
     pub tell: String,
     pub again_ms: Option<u64>,
@@ -80,7 +193,7 @@ impl Rule {
     /// Reads the body of an `ninelives:alert/set@1` request.
     pub fn read(body: &Value) -> Result<Rule, Refused> {
         let body = body.as_object().ok_or(Refused::Fields)?;
-        const FIELDS: [&str; 6] = ["of", "figure", "above", "for_s", "tell", "again_s"];
+        const FIELDS: [&str; 7] = ["of", "figure", "above", "below", "for_s", "tell", "again_s"];
         if body.keys().any(|k| !FIELDS.contains(&k.as_str())) {
             return Err(Refused::Fields);
         }
@@ -99,19 +212,52 @@ impl Rule {
         }
         let watch = match text("figure", Refused::Figure)? {
             "quiet" => Watch::Quiet,
-            other => Watch::Figure(Figure::named(other).ok_or(Refused::Figure)?),
+            other => {
+                if let Some(figure) = Figure::named(other) {
+                    Watch::Figure(figure)
+                } else if let Some(service) = ServiceFigure::named(other) {
+                    Watch::Service(service)
+                } else {
+                    return Err(Refused::Figure);
+                }
+            }
         };
-        let above = number("above", Refused::Above)?.ok_or(Refused::Above)?;
-        let for_s = number("for_s", Refused::For)?.unwrap_or(0);
-        let ok = match watch {
-            // Nothing is over the most there can be.
-            Watch::Figure(figure) => above < figure.max(),
-            // A machine reports every 10 seconds, and a report may wait for 60.
-            Watch::Quiet => (30..=MAX_FOR_S).contains(&above),
-        };
-        if !ok {
-            return Err(Refused::Above);
+        // Service metrics exist only on machines, never VMs.
+        if matches!(watch, Watch::Service(_)) && kind != Kind::Node {
+            return Err(Refused::Of);
         }
+        let above_val = number("above", Refused::Above)?;
+        let below_val = number("below", Refused::Above)?;
+        let (above, below) = match watch {
+            Watch::Service(sf) if sf.fires_below() => {
+                if above_val.is_some() {
+                    return Err(Refused::Above);
+                }
+                let threshold = below_val.ok_or(Refused::Above)?;
+                if !(1..=MAX_EXPIRY_S).contains(&threshold) {
+                    return Err(Refused::Above);
+                }
+                (threshold, true)
+            }
+            _ => {
+                if below_val.is_some() {
+                    return Err(Refused::Above);
+                }
+                let threshold = above_val.ok_or(Refused::Above)?;
+                let ok = match watch {
+                    // Nothing is over the most there can be.
+                    Watch::Figure(figure) => threshold < figure.max(),
+                    // A machine reports every 10 seconds, and a report may wait for 60.
+                    Watch::Quiet => (30..=MAX_FOR_S).contains(&threshold),
+                    Watch::Service(_) => threshold < u64::MAX,
+                };
+                if !ok {
+                    return Err(Refused::Above);
+                }
+                (threshold, false)
+            }
+        };
+        let for_s = number("for_s", Refused::For)?.unwrap_or(0);
         // How long it was quiet is `above` already.
         if for_s > MAX_FOR_S || (watch == Watch::Quiet && for_s != 0) {
             return Err(Refused::For);
@@ -129,6 +275,7 @@ impl Rule {
             name: (name != "*").then(|| name.to_owned()),
             watch,
             above,
+            below,
             for_ms: for_s.saturating_mul(1000),
             tell: tell.to_owned(),
             again_ms: again_s.map(|s| s.saturating_mul(1000)),
@@ -207,7 +354,11 @@ impl State {
                 other => other,
             };
         }
-        let over = value > rule.above;
+        let over = if rule.below {
+            value < rule.above
+        } else {
+            value > rule.above
+        };
         let long = |since: u64| ended_ms.saturating_sub(since) >= rule.for_ms;
         match (self.at, over) {
             (At::Under, false) => None,
@@ -363,7 +514,9 @@ pub fn preview(
     let mut out: Vec<(u64, Option<u64>)> = Vec::new();
     for (ended, value) in steps {
         let event = match (rule.watch, value) {
-            (Watch::Figure(_), value) => state.report(rule, ended, step_ms, value),
+            (Watch::Figure(_) | Watch::Service(_), value) => {
+                state.report(rule, ended, step_ms, value)
+            }
             (Watch::Quiet, Some(_)) => state.heard(ended),
             (Watch::Quiet, None) => state.look(rule, ended),
         };

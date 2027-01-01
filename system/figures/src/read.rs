@@ -200,6 +200,22 @@ pub fn metric(port: &str, name: &str) -> Option<u64> {
     sum
 }
 
+/// What a service's metrics port says of a seconds-valued metric `name` (such
+/// as a histogram `*_seconds_sum`), summed over its labels and scaled to whole
+/// milliseconds.
+pub fn metric_ms(port: &str, name: &str) -> Option<u64> {
+    let mut sum: Option<f64> = None;
+    for sample in raw_samples(port, name) {
+        let (_, word) = sample?;
+        let seconds = non_negative(word)?;
+        sum = Some(sum.unwrap_or(0.0) + seconds);
+    }
+    let ms = sum? * 1_000.0;
+    // Up to 2^63 a cast is exact enough, and never wraps.
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    (0.0..9.2e18).contains(&ms).then_some(ms as u64)
+}
+
 /// What the port says of `name` for each value of `label`, summed over the
 /// other labels. A sample without the label, or whose value has an escape in
 /// it, is passed over: no name of ours has one.
@@ -222,6 +238,18 @@ fn samples<'a>(
     port: &'a str,
     name: &'a str,
 ) -> impl Iterator<Item = Option<(Option<&'a str>, u64)>> {
+    raw_samples(port, name).map(|sample| {
+        let (labels, word) = sample?;
+        Some((labels, whole(word)?))
+    })
+}
+
+/// The raw samples of `name`: the labels between the braces, and the value
+/// token before any timestamp. `None` for one that can't be read.
+fn raw_samples<'a>(
+    port: &'a str,
+    name: &'a str,
+) -> impl Iterator<Item = Option<(Option<&'a str>, &'a str)>> {
     let lines = match port.as_bytes().get(..1 << 20) {
         Some(most) => {
             let end = most.iter().rposition(|b| *b == b'\n').unwrap_or(0);
@@ -232,20 +260,20 @@ fn samples<'a>(
     lines.lines().filter_map(move |line| {
         let rest = line.strip_prefix(name)?;
         match rest.as_bytes().first() {
-            Some(b' ' | b'\t') => Some(value(rest).map(|value| (None, value))),
+            Some(b' ' | b'\t') => Some(word(rest).map(|w| (None, w))),
             // A label's value may hold a brace, and never a bare quote.
             Some(b'{') => Some(after_labels(rest).and_then(|after| {
                 let labels = rest.get(1..rest.len().checked_sub(after.len())?.checked_sub(1)?)?;
-                Some((Some(labels), value(after)?))
+                Some((Some(labels), word(after)?))
             })),
             _ => None,
         }
     })
 }
 
-/// The number after a name and its labels. A time may follow it.
-fn value(text: &str) -> Option<u64> {
-    whole(text.split_ascii_whitespace().next()?)
+/// The number token after a name and its labels. A time may follow it.
+fn word(text: &str) -> Option<&str> {
+    text.split_ascii_whitespace().next()
 }
 
 /// The value of `label` in `a="x",b="y"`.
@@ -292,10 +320,16 @@ fn whole(word: &str) -> Option<u64> {
     if let Ok(n) = word.parse::<u64>() {
         return Some(n);
     }
-    let n: f64 = word.parse().ok()?;
+    let n = non_negative(word)?;
     // Up to 2^63 a cast is exact enough, and never wraps.
     #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     (0.0..9.2e18).contains(&n).then_some(n as u64)
+}
+
+/// A finite, non-negative float from a Prometheus sample value.
+fn non_negative(word: &str) -> Option<f64> {
+    let n: f64 = word.parse().ok()?;
+    (n.is_finite() && n >= 0.0).then_some(n)
 }
 
 fn sum(ticks: &[u64]) -> Option<u64> {

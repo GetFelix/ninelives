@@ -246,11 +246,13 @@ minutes in place of reports, so a peak shorter than one may be missed.
 3. The service in the image, with its port rules. Built: the production image runs it as
    `figures` at uid 1110 on every role, with `renew-figures` for its certificate and token.
    It reads `/proc` and `/sys`, connects to Felix and, through `connect_local`, to the
-   broker's port (9100) on core and storage machines and the control plane's (9101) on
-   core ones, which the role variants `figures-core` and `figures-storage` give it in
-   `NL_FIGURES_PORTS`. On a compute worker the profile's `figures` takes the base one's place
-   with the VM driver's port (9102, `vm-qemu`'s `--metrics`), and every one names the slots'
-   control groups. felixd's port is left until felixd has one in the image.
+   broker's port (9100) on core and storage machines, the control plane's (9101) and
+   `felixd-system`'s (9104) on core ones, and `felixd`'s (9103) on every role, which
+   `figures`, `figures-core` and `figures-storage` give it in `NL_FIGURES_PORTS`. On a
+   compute worker the profile's `figures` takes the base one's place with the VM driver's
+   port (9102, `vm-qemu`'s `--metrics`) beside `felixd`'s (9103), and every one names the
+   slots' control groups. `node/<machine>/now` preserves each scraped service's latest
+   metrics alongside the host's figures.
 4. The two workloads, on felixd's workload contract 0.5. Built and run in felixd's runtime.
    `alerts` starts only on a felixd that has the alarm
    ([proposal](https://github.com/GetFelix/felixd/blob/main/docs/proposals/456-alarm.md)):

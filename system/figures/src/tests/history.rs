@@ -79,6 +79,60 @@ fn what_the_cache_holds() {
     );
 }
 
+#[test]
+fn node_now_keeps_service_telemetry_and_rollups_keep_data() {
+    let mut w = World::default();
+    let services = BTreeMap::from([
+        (
+            "broker".to_owned(),
+            BTreeMap::from([
+                ("up".to_owned(), 1),
+                ("ready".to_owned(), 1),
+                ("led".to_owned(), 41),
+            ]),
+        ),
+        (
+            "controlplane".to_owned(),
+            BTreeMap::from([("up".to_owned(), 1), ("under_replicated".to_owned(), 2)]),
+        ),
+        (
+            "felixd".to_owned(),
+            BTreeMap::from([
+                ("up".to_owned(), 1),
+                ("held".to_owned(), 6),
+                ("steps".to_owned(), 1200),
+            ]),
+        ),
+    ]);
+    for n in 1..=7u64 {
+        let at = T + n * 10_000;
+        let report = crate::report::Report {
+            machine: "core-1".to_owned(),
+            incarnation: super::INC.to_owned(),
+            boot: "b".to_owned(),
+            up_ms: 100_000 + n * 10_000,
+            span_ms: 10_000,
+            ago_ms: 0,
+            node: super::figures(&[(Cpu, 100 * n), (crate::Figure::Data, 410)]),
+            vms: BTreeMap::new(),
+            services: services.clone(),
+        };
+        let raw = report.write().unwrap();
+        let who = Machines::publisher("core-1");
+        let out = w.history.reported(&raw, ISSUER, &who, at).unwrap();
+        w.put(out);
+    }
+    let now_val: serde_json::Value =
+        serde_json::from_str(&w.cache["node/core-1/now"]).expect("node now json");
+    assert_eq!(now_val["cpu"], 700);
+    assert_eq!(now_val["data"], 410);
+    assert_eq!(now_val["services"]["broker"]["led"], 41);
+    assert_eq!(now_val["services"]["controlplane"]["under_replicated"], 2);
+    assert_eq!(now_val["services"]["felixd"]["steps"], 1200);
+    let view = View::read(w.cache["node/core-1/m/2026-12-24T21"].as_bytes()).unwrap();
+    assert_eq!(view.steps(crate::Figure::Data), [Some((410, 410))]);
+}
+
 /// F1.
 #[test]
 fn only_a_machine_speaks_of_itself_and_what_is_on_it() {

@@ -328,17 +328,18 @@ class ProfileLists(unittest.TestCase):
         names = [s["name"] for s in compute["service"]]
         self.assertEqual(names.count("figures"), 1)
         figures = {s["name"]: s for s in compute["service"]}["figures"]
-        self.assertEqual(figures["env"]["NL_FIGURES_PORTS"], "vm-driver=127.0.0.1:9102")
-        self.assertEqual(figures["connect_local"], ["tcp/9102"])
+        self.assertEqual(figures["env"]["NL_FIGURES_PORTS"], "felixd=127.0.0.1:9103 vm-driver=127.0.0.1:9102")
+        self.assertEqual(figures["connect_local"], ["tcp/9102", "tcp/9103"])
         was = {s["name"]: s for s in base["service"]}["figures"]
-        self.assertNotIn("NL_FIGURES_PORTS", was["env"])
+        self.assertEqual(was["env"]["NL_FIGURES_PORTS"], "felixd=127.0.0.1:9103")
+        self.assertEqual(was["connect_local"], ["tcp/9103"])
         # A role variant runs its service's exec, so the two differ in nothing
         # else that init check holds them to.
         for key in ("exec", "uid", "gid", "seccomp", "phase", "kind", "roles"):
             self.assertEqual(figures[key], was[key], key)
         vm_qemu = {s["name"]: s for s in compute["service"]}["vm-qemu"]
         port = vm_qemu["exec"][vm_qemu["exec"].index("--metrics") + 1]
-        self.assertEqual(f"vm-driver={port}", figures["env"]["NL_FIGURES_PORTS"])
+        self.assertIn(f"vm-driver={port}", figures["env"]["NL_FIGURES_PORTS"].split())
         self.assertEqual(vm_qemu["listen_local"], ["tcp/" + port.rsplit(":", 1)[1]])
         self.assertEqual(vm_qemu["exec"][vm_qemu["exec"].index("--io-device") + 1], "auto")
         self.assertIn("/proc", vm_qemu["landlock"]["read"])

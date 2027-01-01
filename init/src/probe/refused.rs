@@ -1,6 +1,6 @@
 //! `init probe refused`: a real kernel refusing a call under a real
-//! profile (#370). The test image runs it under `felixd.bpf`, the program
-//! the image build compiles from `images/seccomp/felixd.toml`, behind the
+//! profile (#370). The test image runs it under `figures.bpf`, the program
+//! the image build compiles from `images/seccomp/figures.toml`, behind the
 //! launcher's service prefix. Calls that profile leaves out must fail with
 //! `EKEYREJECTED`, the errno every filter denies with (#85), and one it
 //! allows must go through, so the refusals are the profile's and not a
@@ -30,9 +30,9 @@ pub(crate) struct Call {
     pub(crate) args: [libc::c_long; 6],
 }
 
-/// What `felixd.toml` leaves out: a Unix socket (it allows `AF_INET` and
-/// `AF_INET6` only), `mount`, `unshare`, and `listen`. felixd lists no TCP
-/// port to listen on, and the image build keeps `listen` out of the profile
+/// What `figures.toml` leaves out: a Unix socket (it allows `AF_INET` and
+/// `AF_INET6` only), `mount`, `unshare`, and `listen`. `nl-figures` lists no
+/// TCP port to listen on, and the image build keeps `listen` out of the profile
 /// of every such service: a `listen` on a socket that was never bound takes
 /// a free port, which Landlock's bind right does not cover (#272).
 pub(crate) fn refused() -> [Call; 4] {

@@ -645,7 +645,8 @@ fn child(
     }
     // Give each child's process group a fresh core-scheduling cookie so
     // sibling slots (e.g. two VMs) and host services never share an SMT core
-    // (T56, #347). Kernels without CONFIG_SCHED_CORE return EINVAL/ENOSYS.
+    // (T56, #347). Kernels without CONFIG_SCHED_CORE return EINVAL/ENOSYS, and
+    // kernels with CONFIG_SCHED_CORE on non-SMT CPUs return ENODEV.
     if let Err(e) = sys::sched_core_create() {
         let err = io(e);
         if !super::sched_core_unsupported(err) {

@@ -17,7 +17,8 @@ pub(crate) enum Step {
     Signals,
     Setsid,
     /// Per-child core-scheduling cookie (`PR_SCHED_CORE_CREATE`), skipped when
-    /// the kernel lacks `CONFIG_SCHED_CORE` (`EINVAL`/`ENOSYS`).
+    /// the kernel lacks `CONFIG_SCHED_CORE` (`EINVAL`/`ENOSYS`) or the machine
+    /// has no SMT threads (`ENODEV`, Linux `sched_core_share_pid`).
     SchedCore,
     /// stderr a copy of stdout, the service's output pipe.
     Stdio,
@@ -53,10 +54,14 @@ impl Step {
 }
 
 /// Whether an errno from `prctl(PR_SCHED_CORE, PR_SCHED_CORE_CREATE, ...)`
-/// means the kernel was built without `CONFIG_SCHED_CORE`, so the child should
-/// continue without a core-scheduling cookie instead of refusing the start.
+/// means core scheduling does not apply on this kernel or hardware, so the
+/// child should continue without a cookie instead of refusing the start:
+/// - `EINVAL` / `ENOSYS`: kernel built without `CONFIG_SCHED_CORE`
+/// - `ENODEV`: kernel has `CONFIG_SCHED_CORE`, but `sched_smt_present` is
+///   false (no SMT threads on this machine, e.g. QEMU `-smp N`, Apple Silicon,
+///   or `nosmt`), so sibling slots cannot share an SMT core anyway
 pub(crate) fn sched_core_unsupported(errno: i32) -> bool {
-    matches!(errno, libc::EINVAL | libc::ENOSYS)
+    matches!(errno, libc::EINVAL | libc::ENOSYS | libc::ENODEV)
 }
 
 /// The record a child writes to its close-on-exec pipe when a step fails:

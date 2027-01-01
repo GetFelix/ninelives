@@ -1345,7 +1345,9 @@ const PR_SCHED_CORE_CREATE: libc::c_ulong = 1;
 const PR_SCHED_CORE_SCOPE_PROCESS_GROUP: libc::c_ulong = 2;
 
 /// Creates a fresh core-scheduling cookie for the caller's process group.
-/// Returns `EINVAL` or `ENOSYS` on kernels built without `CONFIG_SCHED_CORE`.
+/// Returns `EINVAL` or `ENOSYS` on kernels built without `CONFIG_SCHED_CORE`,
+/// and `ENODEV` when `CONFIG_SCHED_CORE` is enabled on a CPU without SMT
+/// (`!sched_smt_present`).
 pub(crate) fn sched_core_create() -> io::Result<()> {
     // SAFETY: `PR_SCHED_CORE` with `PR_SCHED_CORE_CREATE`, pid `0`, scope
     // `PR_SCHED_CORE_SCOPE_PROCESS_GROUP`, and `uaddr` `0` takes integer

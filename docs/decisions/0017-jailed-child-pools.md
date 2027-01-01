@@ -321,7 +321,10 @@ Landlock rules on `/sys/fs/cgroup`.
   not allow `PR_SCHED_CORE`, the child cannot clear or alter its cookie
   after `execve`. On kernels built without `CONFIG_SCHED_CORE`, `EINVAL`
   and `ENOSYS` are treated as unsupported so non-compute kernels and unit
-  tests proceed without failing the start.
+  tests proceed without failing the start; on machines without SMT
+  (`!sched_smt_present`, such as virtualized CPUs without SMT topology,
+  non-SMT ARM64, or `nosmt`), `sched_core_share_pid` returns `ENODEV`,
+  which is likewise ignored because no two tasks can share an SMT core.
 - **`/dev/kvm` via `group_devices`, not fd passing (#345).** #345
   originally sketched `nl-vm-driver` passing `/dev/kvm` as an fd alongside
   disks and taps, while also requiring that the driver not hold `kvm`

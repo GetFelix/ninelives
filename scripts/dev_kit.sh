@@ -37,11 +37,11 @@ out=$(cd "$out" && pwd)
 work=$(mktemp -d)
 
 # felixd's release: the pins of the Linux builds are images/components.toml's.
-felixd=v0.2.0-preview.7
+felixd=v0.2.0-preview.8
 case $(uname -sm) in
-  "Darwin arm64") target=aarch64-apple-darwin felixd_sha=4526a63535c629cdbd6af1d75f2dba3b3f79064ba4665451e0c9d50e77dd98dd ;;
-  "Linux x86_64") target=x86_64-unknown-linux-gnu felixd_sha=3f2faf742261468980abf8474b9799b04a7fce9ab505d01bf9339c8faaa7b8b0 ;;
-  "Linux aarch64") target=aarch64-unknown-linux-gnu felixd_sha=7359d609c506469d74477f8bf9b717efcf7aef71668fb70f524b821278dc82e8 ;;
+  "Darwin arm64") target=aarch64-apple-darwin felixd_sha=8ba1f167aacdca905ed25a35a29b423cb046fff43ee719d44368cbdd6b5b9348 ;;
+  "Linux x86_64") target=x86_64-unknown-linux-gnu felixd_sha=5ad786947645001e79e580441364dbbae06ff834709d34ea01f788eabf6653c4 ;;
+  "Linux aarch64") target=aarch64-unknown-linux-gnu felixd_sha=878f2906ae5ff6b600dbf7daa1a558926d61192e2c53c7d181e965b5416c028a ;;
   *) echo "no kit for $(uname -sm)" >&2; exit 1 ;;
 esac
 # The releases whose modules library/entries/ names, each by its SHA-256.

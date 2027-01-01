@@ -959,20 +959,35 @@ def _broker_matches(pattern: str, value: str) -> bool:
 
 
 def system_rbac_errors(policies: list[dict], groupings: list[dict],
-                       tenant: str = CLUSTER, issuer: str = ISSUER_NAME) -> list[str]:
+                       tenant: str = CLUSTER, issuer: str = ISSUER_NAME,
+                       *, require_system_roles: bool = False) -> list[str]:
     """0019 (#273): only core machines' `felixd-system` principal joins
     `system` as a node (`role:felixd.system.node`) or admission
     (`role:felixd.system.admission`), and no worker/storage principal holds
-    writes on `leases`, `epochs`, `nodes` or `wl.*.out` in `system`."""
+    writes on `leases`, `epochs`, `nodes` or `wl.*.out` in `system`.
+
+    Felix's `GET /rbac/groupings` only returns assignments for roles that
+    currently have at least one visible policy rule (`visible_roles`).
+    Before `felixd init --namespace system` writes policies for
+    `role:felixd.system.*`, Felix omits those groupings even though the
+    bootstrap seed installed them. When `require_system_roles` is False,
+    an empty holder list is allowed only if the role has no policies yet
+    (unexpected holders are always rejected, and once a role appears in
+    `policies` its exact core holder is required). After `fx cluster init
+    --namespace system`, pass `require_system_roles=True`."""
     errors = []
+    policy_subjects = {rule.get("subject") for rule in policies}
     core_node = f"group:{issuer}#felixd-core"
     core_admission = f"group:{issuer}#felixd-system"
-    node_holders = [g.get("user") for g in groupings if g.get("role") == SYSTEM_NODE_ROLE]
-    if node_holders != [core_node]:
-        errors.append(f"{SYSTEM_NODE_ROLE} holders are {node_holders!r}, not {[core_node]!r}")
-    admission_holders = [g.get("user") for g in groupings if g.get("role") == SYSTEM_ADMISSION_ROLE]
-    if admission_holders != [core_admission]:
-        errors.append(f"{SYSTEM_ADMISSION_ROLE} holders are {admission_holders!r}, not {[core_admission]!r}")
+    for role, expected in ((SYSTEM_NODE_ROLE, core_node), (SYSTEM_ADMISSION_ROLE, core_admission)):
+        holders = [g.get("user") for g in groupings if g.get("role") == role]
+        if require_system_roles or role in policy_subjects:
+            if holders != [expected]:
+                errors.append(f"{role} holders are {holders!r}, not {[expected]!r}")
+        else:
+            unexpected = [u for u in holders if u != expected]
+            if unexpected:
+                errors.append(f"{role} has unexpected holders {unexpected!r}")
 
     protected = [
         ("cache.write", f"cache:{tenant}/system/leases"),

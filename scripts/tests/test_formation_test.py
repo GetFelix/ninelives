@@ -585,6 +585,8 @@ class SystemNamespaceIsolation(unittest.TestCase):
              "action": "cache.write"},
             {"subject": "role:felixd.system.node", "object": f"stream:{ft.CLUSTER}/system/wl.*",
              "action": "stream.publish"},
+            {"subject": "role:felixd.system.admission", "object": f"stream:{ft.CLUSTER}/system.sys/sys.specs",
+             "action": "stream.publish"},
         ]
         groupings = [
             {"user": f"group:{iss}#felixd", "role": "role:felixd.default.node"},
@@ -598,11 +600,38 @@ class SystemNamespaceIsolation(unittest.TestCase):
     def test_clean_seed_rbac_passes(self):
         policies, groupings = self.good_rbac()
         self.assertEqual(ft.system_rbac_errors(policies, groupings), [])
+        self.assertEqual(ft.system_rbac_errors(policies, groupings, require_system_roles=True), [])
+
+    def test_pre_system_init_omitted_system_groupings_pass_unless_required(self):
+        # Before `felixd init --namespace system`, Felix's GET /rbac/groupings
+        # omits roles that have no policies yet (visible_roles filter).
+        policies, groupings = self.good_rbac()
+        policies = [p for p in policies if not p["subject"].startswith("role:felixd.system.")]
+        groupings = [g for g in groupings if not g["role"].startswith("role:felixd.system.")]
+        self.assertEqual(ft.system_rbac_errors(policies, groupings), [])
+        errors = ft.system_rbac_errors(policies, groupings, require_system_roles=True)
+        self.assertEqual(len(errors), 2, errors)
+        self.assertTrue(any("role:felixd.system.node holders" in e for e in errors), errors)
+        self.assertTrue(any("role:felixd.system.admission holders" in e for e in errors), errors)
+
+    def test_missing_holder_fails_once_system_role_has_policy(self):
+        policies, groupings = self.good_rbac()
+        groupings = [g for g in groupings if g["role"] != ft.SYSTEM_NODE_ROLE]
+        errors = ft.system_rbac_errors(policies, groupings)
+        self.assertTrue(any("role:felixd.system.node holders" in e for e in errors), errors)
+
+    def test_unexpected_system_role_holder_fails_even_before_system_init(self):
+        policies, groupings = self.good_rbac()
+        policies = [p for p in policies if not p["subject"].startswith("role:felixd.system.")]
+        groupings = [g for g in groupings if not g["role"].startswith("role:felixd.system.")]
+        groupings.append({"user": f"group:{ft.ISSUER_NAME}#felixd", "role": ft.SYSTEM_NODE_ROLE})
+        errors = ft.system_rbac_errors(policies, groupings)
+        self.assertTrue(any("unexpected holders" in e for e in errors), errors)
 
     def test_worker_or_tenant_felixd_holding_system_node_role_fails(self):
         policies, groupings = self.good_rbac()
         groupings.append({"user": f"group:{ft.ISSUER_NAME}#felixd", "role": ft.SYSTEM_NODE_ROLE})
-        errors = ft.system_rbac_errors(policies, groupings)
+        errors = ft.system_rbac_errors(policies, groupings, require_system_roles=True)
         self.assertTrue(any("role:felixd.system.node holders" in e for e in errors), errors)
         self.assertTrue(any("group:" in e and "system/leases" in e for e in errors), errors)
         self.assertTrue(any("system/epochs" in e for e in errors), errors)

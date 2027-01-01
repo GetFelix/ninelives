@@ -45,6 +45,7 @@ the system does. These files say why it is built the way it is.
 | [0036](0036-one-admission-for-every-namespace.md) | One admission, in `system`, decides for every namespace, and each workload it accepts names the namespace it runs in | Accepted | When a tenant has to decide for itself what runs in its namespace, or admission's rate holds a cluster back |
 | [0037](0037-encryption-at-rest.md) | Disks are encrypted from the first boot (AES-XTS over keyed checksums), and the key is sealed to the machine's TPM once verified boot is built | Accepted | When a real disk shows synced writes much slower than twice, or the kernel refuses every offline change without a journal |
 | [0038](0038-init-scope-and-boundaries.md) | Keep our own Rust init, acknowledge its actual pre-drop scope, and freeze new runtime scope behind a PID 1 vs. helper-service boundary | Accepted | M5, or until core production `init/src/` passes 35k lines or gains scope a helper service can hold |
+| [0039](0039-actuation-and-signed-responses.md) | Isolated per-kind executor services act as fenced targets with workload-derived idempotency keys, spec-bound credentials, and node-signed responses; controllers replay, drivers are audited | Accepted | Until Felix lease tokens carry felixd's epoch directly, hardware attestation binds image measurements, or a target supports neither fencing nor deduplication |
 
 Decisions are measured against the
 [security and networking requirements](../requirements.md).

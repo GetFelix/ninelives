@@ -27,6 +27,7 @@ const MS_NODEV: c_ulong = 4;
 const MS_NOEXEC: c_ulong = 8;
 const MS_REMOUNT: c_ulong = 32;
 const MS_BIND: c_ulong = 4096;
+const MS_MOVE: c_ulong = 8192;
 const MS_REC: c_ulong = 16384;
 const MS_PRIVATE: c_ulong = 1 << 18;
 const MNT_DETACH: c_int = 2;
@@ -134,6 +135,8 @@ unsafe extern "C" {
     fn setgid(gid: u32) -> c_int;
     fn setuid(uid: u32) -> c_int;
     fn chdir(path: *const c_char) -> c_int;
+    fn chroot(path: *const c_char) -> c_int;
+    fn write(fd: c_int, buf: *const c_void, count: usize) -> isize;
     fn sethostname(name: *const c_char, len: usize) -> c_int;
     fn execve(
         filename: *const c_char,
@@ -673,6 +676,15 @@ pub(crate) fn spawn_container(
         let _ = fs::write(format!("{etc}/resolv.conf"), resolv_conf);
     }
 
+    // Ensure /tmp exists and is world-writable with sticky bit so non-root
+    // containers (such as OpenBao running as 100:1000) can create temp files.
+    let tmp_dir = format!("{}/tmp", launch.root);
+    let _ = fs::create_dir_all(&tmp_dir);
+    if let Ok(c_tmp) = cstr(&tmp_dir) {
+        // SAFETY: c_tmp is a valid NUL-terminated path under the container overlay root.
+        let _ = unsafe { chmod(c_tmp.as_ptr(), 0o1777) };
+    }
+
     // Prepare bind targets inside the container root before forking.
     for bind in &launch.binds {
         let dst = format!("{}{}", launch.root, bind.to);
@@ -763,6 +775,27 @@ pub(crate) fn spawn_container(
     })
 }
 
+fn write_all_fd(fd: c_int, bytes: &[u8]) {
+    // SAFETY: bytes points to bytes.len() valid readable bytes; best-effort diagnostic write.
+    let _ = unsafe { write(fd, bytes.as_ptr().cast::<c_void>(), bytes.len()) };
+}
+
+fn fail_with_errno(step: &str, errno: Option<i32>, code: c_int) -> ! {
+    use std::io::Write as _;
+    let mut buf = [0u8; 160];
+    let mut cursor = io::Cursor::new(buf.as_mut_slice());
+    let _ = match errno {
+        Some(e) => writeln!(cursor, "nl-runner: container setup failed at {step} (errno {e})"),
+        None => writeln!(cursor, "nl-runner: container setup failed at {step}"),
+    };
+    let n = usize::try_from(cursor.position()).unwrap_or(0).min(buf.len());
+    if let Some(msg) = buf.get(..n) {
+        write_all_fd(2, msg);
+    }
+    // SAFETY: Exiting failed child immediately without running parent destructors.
+    unsafe { _exit(code) }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn child_setup_and_exec(
     root_str: &str,
@@ -776,28 +809,23 @@ fn child_setup_and_exec(
     out_fd: c_int,
     err_fd: c_int,
 ) -> ! {
-    let fail = || -> ! {
-        // SAFETY: Exiting failed child immediately without running parent destructors.
-        unsafe { _exit(126) }
-    };
-
     // SAFETY: dup2 redirects stdout (1) to container log pipe.
     if unsafe { dup2(out_fd, 1) } < 0 {
-        fail();
+        fail_with_errno("dup2(stdout)", io::Error::last_os_error().raw_os_error(), 126);
     }
     // SAFETY: dup2 redirects stderr (2) to container log pipe.
     if unsafe { dup2(err_fd, 2) } < 0 {
-        fail();
+        fail_with_errno("dup2(stderr)", io::Error::last_os_error().raw_os_error(), 126);
     }
     // SAFETY: unshare isolates mount, PID, IPC, and UTS namespaces (shared netns).
     if unsafe { unshare(CLONE_NEWNS | CLONE_NEWPID | CLONE_NEWIPC | CLONE_NEWUTS) } != 0 {
-        fail();
+        fail_with_errno("unshare", io::Error::last_os_error().raw_os_error(), 126);
     }
     // Double-fork so the container process becomes PID 1 inside its own PID namespace.
     // SAFETY: Second fork enters the new PID namespace created by unshare(CLONE_NEWPID).
     let inner = unsafe { fork() };
     if inner < 0 {
-        fail();
+        fail_with_errno("fork(pidns)", io::Error::last_os_error().raw_os_error(), 126);
     }
     if inner > 0 {
         // Wait for inner PID 1 and exit with its code.
@@ -815,16 +843,14 @@ fn child_setup_and_exec(
     // Mount minimal /dev tmpfs inside container root with ONLY plan::DEVICES (R8).
     let dev_dir = format!("{root_str}/dev");
     let _ = fs::create_dir_all(&dev_dir);
-    if mount_fs(
+    if let Err(err) = mount_fs(
         Some("tmpfs"),
         &dev_dir,
         Some("tmpfs"),
         MS_NOSUID | MS_NOEXEC,
         Some("mode=0755,size=64k"),
-    )
-    .is_err()
-    {
-        fail();
+    ) {
+        fail_with_errno("mount(/dev)", err.raw_os_error(), 126);
     }
     for dev in DEVICES {
         if let Some((maj, min)) = device_numbers(dev) {
@@ -848,26 +874,50 @@ fn child_setup_and_exec(
         Some("mode=1777,size=64m"),
     );
 
-    // pivot_root into container root.
+    // Switch root into the container's overlayfs mount.
+    // On a block rootfs, pivot_root(2) detaches the old root cleanly. When
+    // nl-runner boots from an initramfs (rootfs, rdinit=/init), Linux's
+    // pivot_root(2) returns EINVAL because rootfs has no parent mount; fall
+    // back to the standard switch_root/runc sequence: MS_MOVE onto "/"
+    // followed by chroot(".") and chdir("/").
     let put_old = format!("{root_str}/.old_root");
     let _ = fs::create_dir_all(&put_old);
     // SAFETY: c_root is a valid NUL-terminated path.
     if unsafe { chdir(c_root.as_ptr()) } != 0 {
-        fail();
+        fail_with_errno("chdir(root)", io::Error::last_os_error().raw_os_error(), 126);
     }
-    let Ok(c_dot) = cstr(".") else { fail() };
-    let Ok(c_old) = cstr(".old_root") else { fail() };
+    let Ok(c_dot) = cstr(".") else {
+        fail_with_errno("cstr(.)", None, 126);
+    };
+    let Ok(c_old) = cstr(".old_root") else {
+        fail_with_errno("cstr(.old_root)", None, 126);
+    };
+    let Ok(c_slash) = cstr("/") else {
+        fail_with_errno("cstr(/)", None, 126);
+    };
     // SAFETY: pivot_root syscall with two valid NUL-terminated directory paths.
-    if unsafe { syscall(SYS_PIVOT_ROOT, c_dot.as_ptr(), c_old.as_ptr()) } != 0 {
-        fail();
+    let pivot_rc = unsafe { syscall(SYS_PIVOT_ROOT, c_dot.as_ptr(), c_old.as_ptr()) };
+    if pivot_rc == 0 {
+        // SAFETY: chdir to new root "/".
+        if unsafe { chdir(c_slash.as_ptr()) } != 0 {
+            fail_with_errno("chdir(/)", io::Error::last_os_error().raw_os_error(), 126);
+        }
+        let _ = umount_lazy("/.old_root");
+        let _ = fs::remove_dir("/.old_root");
+    } else {
+        let _ = fs::remove_dir(".old_root");
+        if let Err(err) = mount_fs(Some("."), "/", None, MS_MOVE, None) {
+            fail_with_errno("mount(MS_MOVE, /)", err.raw_os_error(), 126);
+        }
+        // SAFETY: c_dot is a valid NUL-terminated path (".").
+        if unsafe { chroot(c_dot.as_ptr()) } != 0 {
+            fail_with_errno("chroot(.)", io::Error::last_os_error().raw_os_error(), 126);
+        }
+        // SAFETY: chdir to new root "/".
+        if unsafe { chdir(c_slash.as_ptr()) } != 0 {
+            fail_with_errno("chdir(/)", io::Error::last_os_error().raw_os_error(), 126);
+        }
     }
-    let Ok(c_slash) = cstr("/") else { fail() };
-    // SAFETY: chdir to new root "/".
-    if unsafe { chdir(c_slash.as_ptr()) } != 0 {
-        fail();
-    }
-    let _ = umount_lazy("/.old_root");
-    let _ = fs::remove_dir("/.old_root");
 
     // Mount private /proc and /sys inside the container.
     let _ = fs::create_dir_all("/proc");
@@ -943,7 +993,7 @@ fn child_setup_and_exec(
 
     // Resolve executable path (absolute or via standard PATH).
     let Some(first_arg) = c_args.first() else {
-        fail();
+        fail_with_errno("empty argv", None, 126);
     };
     let prog = resolve_executable(first_arg);
     let mut argv: Vec<*const c_char> = c_args.iter().map(|s| s.as_ptr()).collect();
@@ -953,8 +1003,7 @@ fn child_setup_and_exec(
 
     // SAFETY: prog, argv, and envp are valid NUL-terminated C string arrays.
     let _ = unsafe { execve(prog.as_ptr(), argv.as_ptr(), envp.as_ptr()) };
-    // SAFETY: execve failed; exit with 127.
-    unsafe { _exit(127) }
+    fail_with_errno("execve", io::Error::last_os_error().raw_os_error(), 127);
 }
 
 fn resolve_executable(cmd: &CString) -> CString {

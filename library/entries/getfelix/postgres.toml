@@ -28,6 +28,7 @@ dir = "/var/lib/postgresql/data"
 volumes = { data = "/var/lib/postgresql/data" }
 
 [program.container.env]
+PATH = "/usr/lib/postgresql/17/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 POSTGRES_DB = "${database}"
 POSTGRES_USER = "${user}"
 POSTGRES_PASSWORD_FILE = "/run/secrets/superuser-password"

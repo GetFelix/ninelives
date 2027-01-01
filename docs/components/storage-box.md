@@ -56,7 +56,9 @@ ports, not addresses. The daemon would also bring libnfs and libiscsi, two parse
 what a box sends. NFS version 3 for a raw file is a dozen calls, and iSCSI for one disk
 three commands and a sign-in. Written in safe Rust, the service connects to the addresses
 in its entries and knows no other way to connect. Ceph is another matter: its protocol is
-too large to write again. It waits for a way to hold a daemon.
+too large to write again, so it runs in jailed `qemu-storage-daemon` and `nl-ceph-ctl`
+slots confined by phase-0 cgroup-connect eBPF
+([0040](../decisions/0040-ceph-rbd-storage.md), [storage-ceph.md](storage-ceph.md)).
 
 ### What it is told
 

@@ -373,7 +373,9 @@ applies, and a VM can start again elsewhere with its disk.
 Nothing is mounted and no kernel driver is added. A service of ours speaks NFS and iSCSI
 and gives the VM's QEMU a socket, as storage-replicated does (0022). It is
 [storage-box.md](storage-box.md), which also says why it isn't a QEMU storage daemon, as
-planned first. Ceph would need one and comes later. How a password reaches the service is
+planned first. Ceph uses jailed `qemu-storage-daemon` and `nl-ceph-ctl` slots confined by
+phase-0 cgroup-connect eBPF ([0040](../decisions/0040-ceph-rbd-storage.md),
+[storage-ceph.md](storage-ceph.md)). How a password reaches the service is
 in [credentials.md](credentials.md#the-first-user-a-storage-box).
 
 A box can't tell an old holder from a new one as a file on our own machine can. So a VM

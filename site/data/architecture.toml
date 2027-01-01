@@ -139,7 +139,7 @@ backup-store = { is = "built", since = 2026-12-24, see = ["plugins/vm-backup/src
 links = { is = "built", since = 2026-12-26, see = ["system/links", "docs/components/vm-images.md", "docs/components/vm-backup.md"] }
 iscsi = { is = "decided", since = 2026-12-25, see = ["docs/components/volumes-and-networks.md", "0032"] }
 nfs = { is = "decided", since = 2026-12-25, see = ["docs/components/volumes-and-networks.md", "0032"] }
-ceph = { is = "decided", since = 2026-12-25, see = ["docs/components/volumes-and-networks.md", "0032"] }
+ceph = { is = "decided", since = 2027-01-01, see = ["docs/components/storage-ceph.md", "0040", "0032"] }
 # Networks
 vm-card = { is = "runs", since = 2026-12-26, see = ["scripts/vm_cluster_test.py", "plugins/net-bridge/src/taps.rs", "docs/components/guest-network.md"] }
 bridge = { is = "runs", since = 2026-12-26, see = ["scripts/vm_cluster_test.py", "plugins/net-bridge/src"] }
@@ -601,10 +601,12 @@ id = "storage"
 at = "one-copy"
 lane = "do"
 today = "In our tests, a VM on a cluster boots from a volume and finds its files again after a stop and a start. The second copy, snapshots, the image library, backups and the password keeper are built, and those tests don’t use them yet. Disks on a storage box are designed."
-records = ["0021", "0022", "0029", "0032", "0033", "0034", "0035", "0037"]
+records = ["0021", "0022", "0029", "0032", "0033", "0034", "0035", "0037", "0040"]
 read = [
   { name = "Volumes and networks", file = "docs/components/volumes-and-networks.md" },
   { name = "Disks on two machines", file = "docs/components/storage-replicated.md" },
+  { name = "Disks on a storage box", file = "docs/components/storage-box.md" },
+  { name = "Disks on Ceph", file = "docs/components/storage-ceph.md" },
   { name = "VM images", file = "docs/components/vm-images.md" },
   { name = "Backups", file = "docs/components/vm-backup.md" },
   { name = "Passwords", file = "docs/components/credentials.md" },
@@ -649,7 +651,7 @@ rows = [
     { id = "ceph", tone = "out", name = "Ceph" },
   ] },
 ]
-after = "Through one jailed QEMU storage process per volume. Nothing is mounted."
+after = "NFS and iSCSI through our own service; Ceph through one jailed QEMU storage process per volume. Nothing is mounted."
 
 [[parts]]
 id = "networks"

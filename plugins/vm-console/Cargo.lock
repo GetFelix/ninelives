@@ -550,6 +550,8 @@ dependencies = [
  "anyhow",
  "felix-client",
  "rustix",
+ "rustls",
+ "rustls-pki-types",
  "tokio",
 ]
 

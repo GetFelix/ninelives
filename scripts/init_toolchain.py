@@ -57,7 +57,7 @@ CRATES = ("init", "issuer", "join", "network")
 # (image_common.PROGRAMS), vendored by `vendor`.
 PLUGINS = ("system/credentials-service", "system/links", "system/figures-service", "plugins/net-bridge", "plugins/guest-dhcp", "plugins/vm-driver",
            "plugins/storage-local-driver", "plugins/storage-replicated-driver", "plugins/storage-box-driver", "plugins/vm-backup", "system/tunnel",
-           "plugins/vm-guest")
+           "plugins/vm-guest", "plugins/vm-console")
 VENDOR_PLUGINS = "vendor-plugins"
 
 

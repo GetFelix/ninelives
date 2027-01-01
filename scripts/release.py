@@ -95,11 +95,11 @@ ARTIFACTS = (*(i.artifact for i in IMAGES), TOOLS, SOURCE)
 PART = "release-part-"
 # What `fx cluster init --programs` takes: tools/fx/src/cluster/programs.rs,
 # admission and names. A unit test holds this list to that file.
-PROGRAMS = ("admission", "images", "ipam", "names", "tunnel", "vm-backup", "vm-ha", "vm-placement", "volume-copies")
+PROGRAMS = ("admission", "alerts", "figures", "images", "ipam", "names", "tunnel", "vm-backup", "vm-ha", "vm-placement", "volume-copies")
 # A pull-request dry run tests this script against main's latest green CI run,
 # which predates a program added in the same PR. Preview and nightly releases
 # strictly require every entry of PROGRAMS and KIT_FILES.
-DRY_RUN_OPTIONAL_PROGRAMS = ("names",)
+DRY_RUN_OPTIONAL_PROGRAMS = ("alerts", "figures", "names")
 FX = ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin")
 # The development kit (scripts/dev_kit.sh), by the kind of computer: which
 # images it holds, and what a program on that computer begins with. Its names

@@ -116,11 +116,14 @@ pub enum TokenService {
     StorageBox,
     /// The broker token of what owns app VMs' guest channels (app-runner.md).
     VmGuest,
+    /// The same service's token for the control plane, where it makes per-VM
+    /// `plg.vm.app.<vm>.{state,log}` streams.
+    VmGuestControl,
 }
 
 impl TokenService {
     /// Every one of them.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::Felixd,
         Self::Broker,
         Self::Credentials,
@@ -139,6 +142,7 @@ impl TokenService {
         Self::StorageReplicated,
         Self::StorageBox,
         Self::VmGuest,
+        Self::VmGuestControl,
     ];
 
     /// Those that a machine of `role` may hold tokens for, whether or not its
@@ -151,7 +155,7 @@ impl TokenService {
 
     /// The Felix tokens of the service named on the command line: none, one, or
     /// two, since a refresh token is for one audience and `credentials`,
-    /// `felixd-system` and `vm-console` reach both.
+    /// `felixd-system`, `vm-console` and `vm-guest` reach both.
     pub fn from_name(name: &str) -> impl Iterator<Item = Self> {
         Self::ALL.into_iter().filter(move |s| s.dir() == name)
     }
@@ -174,7 +178,7 @@ impl TokenService {
             Self::Apps => "apps",
             Self::StorageReplicated => "storage-replicated",
             Self::StorageBox => "storage-box",
-            Self::VmGuest => "vm-guest",
+            Self::VmGuest | Self::VmGuestControl => "vm-guest",
         }
     }
 
@@ -184,7 +188,9 @@ impl TokenService {
         match self {
             Self::Broker => "node.jwt",
             Self::FelixdSystemControlPlane => "controlplane.jwt",
-            Self::CredentialsControl | Self::VmConsoleControl => "control.jwt",
+            Self::CredentialsControl | Self::VmConsoleControl | Self::VmGuestControl => {
+                "control.jwt"
+            }
             _ => "token.jwt",
         }
     }
@@ -195,7 +201,9 @@ impl TokenService {
         match self {
             Self::Broker => "node-refresh.jwt",
             Self::FelixdSystemControlPlane => "controlplane-refresh.jwt",
-            Self::CredentialsControl | Self::VmConsoleControl => "control-refresh.jwt",
+            Self::CredentialsControl | Self::VmConsoleControl | Self::VmGuestControl => {
+                "control-refresh.jwt"
+            }
             _ => "refresh.jwt",
         }
     }
@@ -207,7 +215,8 @@ impl TokenService {
             Self::Broker
             | Self::CredentialsControl
             | Self::FelixdSystemControlPlane
-            | Self::VmConsoleControl => "felix-controlplane",
+            | Self::VmConsoleControl
+            | Self::VmGuestControl => "felix-controlplane",
             _ => "felix-broker",
         }
     }
@@ -231,7 +240,7 @@ impl TokenService {
             Self::Apps => Kind::AppsClient,
             Self::StorageReplicated => Kind::StorageReplicatedClient,
             Self::StorageBox => Kind::StorageBoxClient,
-            Self::VmGuest => Kind::VmGuestClient,
+            Self::VmGuest | Self::VmGuestControl => Kind::VmGuestClient,
         }
     }
 

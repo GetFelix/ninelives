@@ -134,6 +134,23 @@ connect = ["tcp/7443", "tcp/8443"]
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
 
+[[service]]
+name = "renew-vm-console"
+roles = ["worker"]
+phase = 3
+kind = "long-running"
+renews = "vm-console"
+on_launcher_loss = "reboot"
+exec = ["/usr/lib/ninelives/nl-renew", "vm-console", "--data", "/var/lib/ninelives"]
+uid = 1323
+gid = 1323
+join_env = ["FELIX_AUTH_TENANT", "FELIX_CONTROLPLANE_URL", "NINELIVES_ATTESTED", "NINELIVES_ISSUERS", "NINELIVES_ISSUER_NAME"]
+seccomp = "/usr/lib/ninelives/seccomp/renew.bpf"
+landlock = { read = ["/var/lib/ninelives/trust"], execute = ["/usr"], write = ["/var/lib/ninelives/credentials/vm-console"] }
+connect = ["tcp/7443", "tcp/8443"]
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
+
 # net-bridge's helper (net-bridge.md): the bridges, the VLANs, the tunnel's
 # port and each VM's taps, on its socket in /run/ninelives/net-bridge,
 # whose group lets in the VM driver, the responder and the tunnel's list; it
@@ -354,7 +371,7 @@ name = "vm-qemu"
 roles = ["worker"]
 phase = 6
 kind = "long-running"
-exec = ["/usr/lib/ninelives/nl-vm-driver", "--state", "/var/lib/ninelives/vm-qemu", "--slots", "64", "--children", "/sys/fs/cgroup/ninelives/system/vm-qemu/children", "--run", "/run/ninelives/vm-qemu", "--storage", "/run/ninelives/storage-local/attach", "--taps", "/run/ninelives/net-bridge/taps", "--io-device", "auto", "--app-peer", "1321", "--metrics", "127.0.0.1:9102"]
+exec = ["/usr/lib/ninelives/nl-vm-driver", "--state", "/var/lib/ninelives/vm-qemu", "--slots", "64", "--children", "/sys/fs/cgroup/ninelives/system/vm-qemu/children", "--run", "/run/ninelives/vm-qemu", "--storage", "/run/ninelives/storage-local/attach", "--taps", "/run/ninelives/net-bridge/taps", "--io-device", "auto", "--console-proxy", "1323", "--app-peer", "1321", "--metrics", "127.0.0.1:9102"]
 uid = 1304
 gid = 1304
 groups = [1302, 1307, 1314, 1320]
@@ -394,8 +411,9 @@ oom_score_adj = 500
 ceiling = { memory_max = "1024G", cpu_weight = 100, pids_max = 16384 }
 
 # nl-guest (app-runner.md): connects to the VM driver's app socket, receives
-# each running app VM's virtio-serial channel descriptor over SCM_RIGHTS, and
-# publishes states, figures and rate-limited logs to Felix.
+# each running app VM's virtio-serial channel descriptor over SCM_RIGHTS, ensures
+# per-VM state/log streams on the control plane, and publishes states, figures
+# and rate-limited logs to Felix.
 [[service]]
 name = "vm-guest"
 roles = ["worker"]
@@ -405,12 +423,34 @@ exec = ["/usr/lib/ninelives/nl-guest"]
 uid = 1321
 gid = 1321
 groups = [1322]
-env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CA_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_AUTH_TOKEN_FILE = "/var/lib/ninelives/credentials/vm-guest/token.jwt", FELIX_CLIENT_CERT_FILE = "/var/lib/ninelives/credentials/vm-guest/client.pem", FELIX_CLIENT_KEY_FILE = "/var/lib/ninelives/credentials/vm-guest/client.key", NL_APP_SOCKET = "/run/ninelives/vm-qemu/app", NL_APP_NAMESPACE = "system" }
-join_env = ["FELIXD_NODE_ID", "FELIX_AUTH_TENANT", "FELIX_BROKERS", "FELIX_SERVER_NAME"]
+env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CA_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_AUTH_TOKEN_FILE = "/var/lib/ninelives/credentials/vm-guest/token.jwt", FELIX_CONTROL_TOKEN_FILE = "/var/lib/ninelives/credentials/vm-guest/control.jwt", FELIX_CLIENT_CERT_FILE = "/var/lib/ninelives/credentials/vm-guest/client.pem", FELIX_CLIENT_KEY_FILE = "/var/lib/ninelives/credentials/vm-guest/client.key", NL_APP_SOCKET = "/run/ninelives/vm-qemu/app", NL_APP_NAMESPACE = "system" }
+join_env = ["FELIXD_NODE_ID", "FELIX_AUTH_TENANT", "FELIX_BROKERS", "FELIX_CONTROLPLANE_URL", "FELIX_SERVER_NAME"]
 brokers_file = "/var/lib/ninelives/credentials/vm-guest/brokers"
 seccomp = "/usr/lib/ninelives/seccomp/vm-guest.bpf"
 landlock = { execute = ["/usr/lib"], read = ["/etc/ld.so.cache", "/var/lib/ninelives/trust", "/var/lib/ninelives/credentials/vm-guest"] }
-connect = ["udp/5000"]
+connect = ["udp/5000", "tcp/8443"]
+stop_timeout_s = 10
+rlimits = { nofile = 2048 }
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "32M", memory_max = "256M", io_weight = 100, pids_max = 128 }
+
+# nl-vm-console (vm-console.md, #332): connects to the VM driver's console
+# socket, ensures console session streams in system-consoles via the control
+# plane, and proxies serial & VNC consoles over Felix with no listening port.
+[[service]]
+name = "vm-console"
+roles = ["worker"]
+phase = 7
+kind = "long-running"
+exec = ["/usr/lib/ninelives/nl-vm-console", "--driver", "/run/ninelives/vm-qemu/console"]
+uid = 1323
+gid = 1323
+groups = [1322]
+env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CA_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_AUTH_TOKEN_FILE = "/var/lib/ninelives/credentials/vm-console/token.jwt", FELIX_CONTROL_TOKEN_FILE = "/var/lib/ninelives/credentials/vm-console/control.jwt", FELIX_CLIENT_CERT_FILE = "/var/lib/ninelives/credentials/vm-console/client.pem", FELIX_CLIENT_KEY_FILE = "/var/lib/ninelives/credentials/vm-console/client.key", FELIX_NAMESPACE = "system-consoles" }
+join_env = ["FELIXD_NODE_ID", "FELIX_AUTH_TENANT", "FELIX_BROKERS", "FELIX_CONTROLPLANE_URL", "FELIX_SERVER_NAME"]
+brokers_file = "/var/lib/ninelives/credentials/vm-console/brokers"
+seccomp = "/usr/lib/ninelives/seccomp/vm-console.bpf"
+landlock = { execute = ["/usr/lib"], read = ["/etc/ld.so.cache", "/var/lib/ninelives/trust", "/var/lib/ninelives/credentials/vm-console"] }
+connect = ["udp/5000", "tcp/8443"]
 stop_timeout_s = 10
 rlimits = { nofile = 2048 }
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "32M", memory_max = "256M", io_weight = 100, pids_max = 128 }

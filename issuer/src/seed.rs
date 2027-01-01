@@ -289,7 +289,9 @@ const SERVICES: [(Service, &[Rule]); 13] = [
     (
         Service::VmGuest,
         &[
+            ("stream", "plg.vm.app.*.state", "stream.create"),
             ("stream", "plg.vm.app.*.state", "stream.publish"),
+            ("stream", "plg.vm.app.*.log", "stream.create"),
             ("stream", "plg.vm.app.*.log", "stream.publish"),
         ],
     ),

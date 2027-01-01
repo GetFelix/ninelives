@@ -9,6 +9,7 @@ use felix_client::{AckMode, Client};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+use crate::control::ControlPlane;
 use crate::service::{Bus, Event};
 use crate::session::{Out, Record};
 
@@ -17,6 +18,9 @@ pub const SESSIONS: &str = "plg.vm.console.sessions";
 
 /// How long a watch waits before subscribing again after Felix dropped it.
 const RESUBSCRIBE: Duration = Duration::from_secs(1);
+
+/// Retention of in-memory console `in` and `out` streams (vm-console.md).
+const EPHEMERAL_RETENTION_SECS: u64 = 300;
 
 /// Records read a page.
 const PAGE: u32 = 1000;
@@ -36,9 +40,22 @@ pub struct FelixBus {
     pub client: Arc<Client>,
     pub tenant: String,
     pub namespace: String,
+    pub control: Option<ControlPlane>,
 }
 
 impl FelixBus {
+    /// Ensures the durable `plg.vm.console.sessions` stream exists via the
+    /// control plane when configured.
+    pub async fn ensure_sessions(&self) -> anyhow::Result<()> {
+        let Some(control) = self.control.clone() else {
+            return Ok(());
+        };
+        let namespace = self.namespace.clone();
+        tokio::task::spawn_blocking(move || control.ensure_stream(&namespace, SESSIONS, true, None))
+            .await
+            .map_err(|e| anyhow::anyhow!("ensure sessions join: {e}"))?
+    }
+
     /// Every record on the sessions stream, oldest first: what a starting
     /// proxy reads for the sessions its machine left open.
     pub async fn sessions(&self) -> anyhow::Result<Vec<Vec<u8>>> {
@@ -63,11 +80,27 @@ impl Bus for FelixBus {
         let client = Arc::clone(&self.client);
         let tenant = self.tenant.clone();
         let namespace = self.namespace.clone();
+        let control = self.control.clone();
         let stream = in_stream(&vm);
+        let out_name = out_stream(&vm);
         tokio::spawn(async move {
+            let mut ensured = false;
             // From the tail each time: `in` is in memory, and a person's
             // client sends `alive` and opens again after a gap.
             loop {
+                if !ensured && let Some(cp) = control.clone() {
+                    let ns = namespace.clone();
+                    let s_in = stream.clone();
+                    let s_out = out_name.clone();
+                    let res = tokio::task::spawn_blocking(move || {
+                        cp.ensure_stream(&ns, &s_in, false, Some(EPHEMERAL_RETENTION_SECS))?;
+                        cp.ensure_stream(&ns, &s_out, false, Some(EPHEMERAL_RETENTION_SECS))
+                    })
+                    .await;
+                    if matches!(res, Ok(Ok(()))) {
+                        ensured = true;
+                    }
+                }
                 if let Ok(mut sub) = client.subscribe(&tenant, &namespace, &stream).await {
                     while let Ok(Some(event)) = sub.next_event().await {
                         let input = Event::Input {

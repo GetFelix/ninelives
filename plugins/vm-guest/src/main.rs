@@ -20,6 +20,7 @@ use std::time::Duration;
 use felix_client::Client;
 use felix_wire::AckMode;
 use nl_driver_host::felix::Felix;
+use nl_vm_console::control::ControlPlane;
 use nl_vm_console::driver::{APP_SOCKET, ask, running};
 use nl_vm_console::wire::Which;
 use nl_vm_guest::channel::{
@@ -28,6 +29,8 @@ use nl_vm_guest::channel::{
 
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 const RECONNECT_RETRY: Duration = Duration::from_secs(3);
+/// Retention for per-VM app state and log streams (24 hours).
+const APP_STREAM_RETENTION_SECS: u64 = 24 * 3600;
 
 fn say(msg: &str) {
     let _ = io::stderr().write_all(b"nl-guest: ");
@@ -40,6 +43,8 @@ struct FelixSink {
     client: Arc<Client>,
     tenant: String,
     namespace: String,
+    control: Option<ControlPlane>,
+    ensured: Mutex<BTreeSet<String>>,
 }
 
 impl Sink for FelixSink {
@@ -57,19 +62,63 @@ impl Sink for FelixSink {
 }
 
 impl FelixSink {
+    fn ensure_stream(&self, stream: &str) {
+        let Some(control) = self.control.as_ref() else {
+            return;
+        };
+        let already = self
+            .ensured
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(stream);
+        if already {
+            return;
+        }
+        match control.ensure_stream(
+            &self.namespace,
+            stream,
+            true,
+            Some(APP_STREAM_RETENTION_SECS),
+        ) {
+            Ok(()) => {
+                self.ensured
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(stream.to_owned());
+            }
+            Err(e) => say(&format!("ensure stream {stream}: {e:#}")),
+        }
+    }
+
     fn publish(&self, stream: &str, payload: Vec<u8>) -> io::Result<()> {
+        self.ensure_stream(stream);
         let client = self.client.clone();
         let tenant = self.tenant.clone();
         let namespace = self.namespace.clone();
-        let stream = stream.to_owned();
-        self.rt
+        let stream_name = stream.to_owned();
+        let res = self
+            .rt
             .block_on(async move {
                 client
-                    .publish(&tenant, &namespace, &stream, payload, AckMode::PerMessage)
+                    .publish(
+                        &tenant,
+                        &namespace,
+                        &stream_name,
+                        payload,
+                        AckMode::PerMessage,
+                    )
                     .await
             })
             .map(|_| ())
-            .map_err(|e| io::Error::other(e.to_string()))
+            .map_err(|e| io::Error::other(e.to_string()));
+        if res.is_err() {
+            // Re-check stream existence on the next publish attempt.
+            self.ensured
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(stream);
+        }
+        res
     }
 }
 
@@ -82,6 +131,13 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let control = ControlPlane::from_env(
+        env,
+        &felix.tenant,
+        &felix.token_file,
+        &felix.ca_file,
+        felix.identity.clone(),
+    );
     let socket = std::env::var("NL_APP_SOCKET")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from(APP_SOCKET));
@@ -115,6 +171,8 @@ fn main() -> ExitCode {
         client,
         tenant: felix.tenant,
         namespace,
+        control,
+        ensured: Mutex::new(BTreeSet::new()),
     });
     let active: Arc<Mutex<BTreeSet<String>>> = Arc::new(Mutex::new(BTreeSet::new()));
     let conn_seq = Arc::new(AtomicU64::new(1));

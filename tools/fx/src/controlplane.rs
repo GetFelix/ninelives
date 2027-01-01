@@ -233,6 +233,11 @@ pub(crate) trait Setup {
     /// Turns the fleet feature `feature` on for the whole fleet, for good
     /// (Felix docs/control-plane.md). One that is on already stays on.
     fn finalize(&mut self, feature: &str) -> Result<(), String>;
+    /// Makes `namespace` in the tenant if it isn't there yet.
+    fn ensure_namespace(&mut self, namespace: &str) -> Result<(), String> {
+        let _ = namespace;
+        Ok(())
+    }
     /// Makes `name` in `namespace`, on as many storage machines as `felixd
     /// init` put its own on, if it isn't there.
     fn make(&mut self, namespace: &str, name: &str, what: What) -> Result<(), String>;
@@ -503,6 +508,23 @@ impl Setup for Https {
         finalized(feature, status, &answer)
     }
 
+    fn ensure_namespace(&mut self, namespace: &str) -> Result<(), String> {
+        let path = format!("/v1/tenants/{}/namespaces", self.conn.tenant);
+        let body =
+            serde_json::json!({ "namespace": namespace, "display_name": namespace }).to_string();
+        let (status, answer) = self.request("POST", &path, &body)?;
+        match status {
+            200..=299 | 409 => Ok(()),
+            _ => {
+                let shown = answer.get(..answer.len().min(200)).unwrap_or_default();
+                Err(format!(
+                    "the control plane didn't make namespace {namespace} ({status}): {}",
+                    escape(shown)
+                ))
+            }
+        }
+    }
+
     fn make(&mut self, namespace: &str, name: &str, what: What) -> Result<(), String> {
         let like = match what {
             What::Stream(_) => LIKE_STREAM,
@@ -645,7 +667,7 @@ impl NodeGrant {
     /// `nl-vm-console` on `node`, in the issuer's group for the two.
     fn console(iss: &str, tenant: &str, node: &str) -> NodeGrant {
         let role = format!("role:{CONSOLE}-node-{node}");
-        let own = format!("stream:{tenant}/{CONSOLES}/plg.vm.console.{node}");
+        let own = format!("stream:{tenant}/{CONSOLES}/plg.vm.console");
         let rule = |stream: &str, action: &str| Policy {
             subject: role.clone(),
             object: format!("{own}.{stream}"),
@@ -653,7 +675,7 @@ impl NodeGrant {
         };
         NodeGrant {
             rules: vec![
-                // A VM's name has no dot, and neither has a machine's.
+                // Matches vm-console.md, tools/start, and Mission Control.
                 rule("*.in", "stream.subscribe"),
                 rule("*.out", "stream.publish"),
                 rule("sessions", "stream.publish"),
@@ -729,7 +751,7 @@ pub(crate) fn driver_plugins() -> impl Iterator<Item = &'static str> {
 /// The service that carries the consoles of a worker's VMs, and the namespace
 /// that their streams are in (vm-console.md).
 const CONSOLE: &str = "vm-console";
-const CONSOLES: &str = "system-consoles";
+pub(crate) const CONSOLES: &str = "system-consoles";
 /// The namespace that a machine's felixd is a node of, which NineLives leaves
 /// at felixd's own (felixd-contract.md).
 const FELIXD_NAMESPACE: &str = "default";

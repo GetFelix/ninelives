@@ -1,0 +1,70 @@
+# The seccomp profile of the VM console proxy service (docs/components/vm-console.md,
+# #332; docs/components/init.md, "Service profiles"), for the compute profile's
+# `vm-console` service (images/profiles/compute/production/init.toml).
+# scripts/image_seccomp.py compiles it at image build into
+# /usr/lib/ninelives/seccomp/vm-console.bpf for each architecture; a call not listed here
+# is refused with EKEYREJECTED.
+#
+# Modeled on vm-guest.toml: it connects to the VM driver's /run/ninelives/vm-qemu/console
+# Unix SEQPACKET socket, receives per-VM serial/screen descriptors via SCM_RIGHTS (recvmsg),
+# ensures console streams on Felix's control plane over TLS/TCP (8443), and streams console
+# traffic over Felix QUIC (UDP 5000). It holds no listening socket.
+
+program = "/usr/lib/ninelives/nl-vm-console"
+
+[[allow]]
+why = "Files: its broker and control tokens, certificate and CA, read again on each connection"
+calls = ["openat", "open", "close", "statx", "newfstatat", "fstat", "lseek", "pread64", "access", "faccessat",
+         "faccessat2"]
+
+[[allow]]
+why = "The VM driver's console socket: AF_UNIX SEQPACKET connections that return VM console fds over SCM_RIGHTS"
+calls = ["socket"]
+args = [{ arg = 0, in = [1] }]   # AF_UNIX
+
+[[allow]]
+why = "Felix QUIC (UDP), control-plane HTTPS (TCP), tokio epoll/futex wakeups, and SCM_RIGHTS recvmsg/read/write on VM console fds"
+calls = ["futex", "epoll_wait", "epoll_pwait", "epoll_create1", "epoll_ctl", "eventfd2", "recvmmsg", "sendmmsg",
+         "sendmsg", "recvmsg", "read", "write", "writev", "recvfrom", "sendto", "poll", "ppoll", "connect", "bind",
+         "getsockname", "getpeername", "getsockopt", "setsockopt", "shutdown", "fcntl"]
+
+[[allow]]
+why = "IPv4 and IPv6 for Felix QUIC (UDP) and Felix control-plane HTTPS (TCP); nftables connect restricts ports to udp/5000 and tcp/8443 and listen is empty"
+calls = ["socket"]
+args = [{ arg = 0, in = [2, 10] }, { arg = 1, mask = 0xf, in = [1, 2] }]   # AF_INET, AF_INET6; SOCK_STREAM, SOCK_DGRAM
+
+[[allow]]
+why = "std's set_nonblocking"
+calls = ["ioctl"]
+args = [{ arg = 1, in = [0x5421] }]   # FIONBIO
+
+[[allow]]
+why = "Threads: tokio's runtime and blocking stream-create tasks, glibc's pthread_create (clone3 only)"
+calls = ["clone3", "sched_getaffinity", "sched_yield"]
+
+[[allow]]
+why = "Thread names and glibc's named mappings"
+calls = ["prctl"]
+args = [{ arg = 0, in = [15, 0x53564d41] }]   # PR_SET_NAME, PR_SET_VMA
+
+[[allow]]
+why = "tokio's runtime wakeup pair"
+calls = ["socketpair"]
+args = [{ arg = 0, in = [1] }]   # AF_UNIX
+
+[[allow]]
+why = "Memory: glibc's allocator"
+calls = ["mmap", "munmap", "mprotect", "madvise", "mremap", "brk"]
+
+[[allow]]
+why = "Signals: std's and tokio's handlers, abort"
+calls = ["rt_sigaction", "rt_sigprocmask", "rt_sigreturn", "sigaltstack", "tgkill", "restart_syscall"]
+
+[[allow]]
+why = "Time and randomness: clock_gettime and gettimeofday only when the clock source has no vDSO"
+calls = ["clock_gettime", "gettimeofday", "clock_nanosleep", "nanosleep", "getrandom"]
+
+[[allow]]
+why = "Start and exit: the dynamic loader, std's runtime setup, the launcher's execve"
+calls = ["execve", "arch_prctl", "set_tid_address", "set_robust_list", "rseq", "prlimit64", "getpid", "gettid",
+         "uname", "exit", "exit_group"]

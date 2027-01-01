@@ -656,7 +656,11 @@ dependencies = [
 name = "nl-vm-console"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "felix-client",
  "rustix",
+ "rustls",
+ "rustls-pki-types",
  "tokio",
 ]
 

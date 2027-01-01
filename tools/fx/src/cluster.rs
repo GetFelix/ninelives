@@ -628,6 +628,7 @@ pub(crate) fn init<L: Link + crate::tokens::Issuer>(
     if init.namespace == SYSTEM && ended.exit == Exit::Code(0) {
         let held = tokens(link)?;
         let mut felix = open(&held.controlplane)?;
+        felix.ensure_namespace(crate::controlplane::CONSOLES)?;
         for (name, what) in logs::OF_SERVICES {
             felix.make(&init.namespace, name, what)?;
         }

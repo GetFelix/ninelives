@@ -95,9 +95,10 @@ PROGRAMS = {
     "nl-backup": "plugins/vm-backup",
     "nl-tunnel": "system/tunnel",
     "nl-guest": "plugins/vm-guest",
+    "nl-vm-console": "plugins/vm-console",
 }
 # The features of its crate that a program is built with.
-PROGRAM_FEATURES = {"nl-backup": "host", "nl-guest": "felix"}
+PROGRAM_FEATURES = {"nl-backup": "host", "nl-guest": "felix", "nl-vm-console": "felix"}
 # What a joined machine runs in every profile, and nothing else does: the
 # production variant's (images/production/), since only that one joins.
 PRODUCTION_PROGRAMS = ("nl-credentials", "nl-links", "nl-figures")
@@ -426,6 +427,19 @@ def variant_init_config(variant: str, images: pathlib.Path = IMAGES, profile: di
         raise ValueError(f"a {variant} image may have no `console` service, not {consoles}")
     if variant == "development" and len(consoles) != 1:
         raise ValueError(f"a development image has exactly one `console` service, not {consoles}")
+    # PID 1 refuses init.toml files larger than 65536 bytes (init/src/config.rs
+    # MAX_BYTES). Source TOML files carry extensive documentation comments, so
+    # drop comment-only lines when an assembled profile exceeds that cap and
+    # verify the parsed config is unchanged.
+    if len(config) > 65536:
+        before = tomllib.loads(config.decode("utf-8"))
+        compact = b"\n".join(
+            line for line in config.split(b"\n")
+            if line.strip() and not line.lstrip().startswith(b"#")
+        ) + b"\n"
+        if tomllib.loads(compact.decode("utf-8")) != before:
+            raise ValueError("stripping comments changed the parsed init.toml")
+        config = compact
     return config
 
 

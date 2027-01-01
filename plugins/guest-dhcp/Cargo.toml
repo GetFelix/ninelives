@@ -23,7 +23,7 @@ serde_json = { version = "1.0.157", default-features = false, features = ["std"]
 # connects as they do.
 [target.'cfg(target_os = "linux")'.dependencies]
 anyhow = "1.0.104"
-felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "8317470b4f2438b673e471954b91fd9d3d8e2dd4" }
+felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "7022055dc943366487f0a197a3c0a955d8ae59d8" }
 nl-driver-host = { path = "../driver-host" }
 tokio = { version = "1.54.1", features = ["macros", "rt", "sync", "time"] }
 nl-net-bridge = { path = "../net-bridge" }

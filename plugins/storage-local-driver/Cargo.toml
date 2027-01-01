@@ -14,7 +14,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1.0.104"
 # felixd's driver runtime, at the commit the VM driver pins.
-felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "8317470b4f2438b673e471954b91fd9d3d8e2dd4" }
+felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "7022055dc943366487f0a197a3c0a955d8ae59d8" }
 # The volume store whose steps the driver takes.
 nl-storage-local = { path = "../storage-local" }
 # The host loop, shared with the VM driver.
@@ -30,7 +30,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 # The service: the host loop's runtime and its connection, its log lines, and
 # the size of the filesystem the store is on.
-felixd-core = { git = "https://github.com/GetFelix/felixd", rev = "8317470b4f2438b673e471954b91fd9d3d8e2dd4" }
+felixd-core = { git = "https://github.com/GetFelix/felixd", rev = "7022055dc943366487f0a197a3c0a955d8ae59d8" }
 rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "net"] }
 tokio = { version = "1.54.1", features = ["macros", "net", "rt", "sync", "time"] }
 tracing-subscriber = { version = "0.3.20", default-features = false, features = ["fmt", "std"] }

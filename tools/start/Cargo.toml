@@ -16,8 +16,8 @@ workspace = "../fx"
 anyhow = "1.0.100"
 # At the version ninelives-reader uses.
 felix-client = "=0.8.1"
-# The commit of felixd's tag v0.2.0-preview.7. A tag can be moved.
-felixd-core = { version = "=0.2.0-preview.7", git = "https://github.com/GetFelix/felixd", rev = "8317470b4f2438b673e471954b91fd9d3d8e2dd4" }
+# The commit of felixd's tag v0.2.0-preview.8. A tag can be moved.
+felixd-core = { version = "=0.2.0-preview.8", git = "https://github.com/GetFelix/felixd", rev = "7022055dc943366487f0a197a3c0a955d8ae59d8" }
 ninelives-reader = { path = "../reader", features = ["write"] }
 # The library's entries, and the request that starts one.
 nl-library = { path = "../../library" }

@@ -1,5 +1,5 @@
 //! Prints the records the reader is tested against, as written by this
-//! felixd-core. Run from a checkout of felixd at v0.2.0-preview.7:
+//! felixd-core. Run from a checkout of felixd at v0.2.0-preview.8:
 //! `cargo run --locked -p felixd-core --example fx_vectors`.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -316,7 +316,7 @@ fn main() {
     v.push(("spec-record-several-inputs", several.encode()));
     v.push(("spec-record-effects", effects.encode()));
     v.push(("workloads-value", spec(&["sensors.temp"], "wl.stats.out", vec![]).encode()));
-    println!("# Records written by felixd-core v0.2.0-preview.7, for the reader's tests.");
+    println!("# Records written by felixd-core v0.2.0-preview.8, for the reader's tests.");
     println!("# Regenerate with tools/reader/tests/fixtures/fx_vectors.rs (see the README there).");
     for (name, bytes) in v {
         println!("{name} {}", hex(&bytes));

@@ -1321,9 +1321,9 @@ fn may_ship(pinned: &str) -> bool {
 #[test]
 fn i9_the_images_are_at_most_one_felixd_behind_fx() {
     assert!(may_ship(LINKED));
-    assert!(may_ship("0.2.0-preview.6"));
-    assert!(!may_ship("0.2.0-preview.5"));
-    assert!(!may_ship("0.2.0-preview.8"));
+    assert!(may_ship("0.2.0-preview.7"));
+    assert!(!may_ship("0.2.0-preview.6"));
+    assert!(!may_ship("0.2.0-preview.9"));
 }
 
 #[test]

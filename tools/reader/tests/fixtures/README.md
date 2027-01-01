@@ -16,6 +16,7 @@ records of several releases, is read whole
 | `felixd-0.2.0-preview.5.txt` | felixd v0.2.0-preview.5 | `fx_vectors-0.2.0-preview.5.rs` |
 | `felixd-0.2.0-preview.6.txt` | felixd v0.2.0-preview.6 | `fx_vectors-0.2.0-preview.6.rs` |
 | `felixd-0.2.0-preview.7.txt` | felixd v0.2.0-preview.7 | `fx_vectors.rs` |
+| `felixd-0.2.0-preview.8.txt` | felixd v0.2.0-preview.8 | `fx_vectors.rs` |
 
 The 0.2.0-preview.1 file holds every record the 0.1.0 one does, byte for
 byte, and the kinds that release added: effect requests (kinds 10 and 12),

@@ -14,7 +14,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1.0.104"
 # felixd's driver runtime, at the commit the VM driver pins.
-felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "8317470b4f2438b673e471954b91fd9d3d8e2dd4" }
+felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "7022055dc943366487f0a197a3c0a955d8ae59d8" }
 # The boxes' protocols and the disk that waits for one, and the NBD server.
 nl-storage-box = { path = "../storage-box" }
 nl-storage-replicated = { path = "../storage-replicated" }
@@ -27,7 +27,7 @@ felix-client = "0.8.1"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 # The service: the host loop's runtime and its connection, and its log lines.
-felixd-core = { git = "https://github.com/GetFelix/felixd", rev = "8317470b4f2438b673e471954b91fd9d3d8e2dd4" }
+felixd-core = { git = "https://github.com/GetFelix/felixd", rev = "7022055dc943366487f0a197a3c0a955d8ae59d8" }
 tokio = { version = "1.54.1", features = ["macros", "rt", "sync", "time"] }
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.20", default-features = false, features = ["fmt", "std"] }

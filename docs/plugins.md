@@ -601,14 +601,17 @@ party may build a `storage-zfs` plugin and a profile with its own kernel,
 with a decision record of their own reopening 0007 for that profile. The
 interface means `vm-qemu` would work with it unchanged.
 
-**Ceph (`ninelives:storage-ceph`, later).** A client plugin against an
-existing Ceph cluster first: QEMU opens RBD through librbd, so the host part
-needs no kernel RBD and only outbound access to the Ceph monitors and OSDs.
-`shared = "any"`, which turns on HA restart with the disk and live migration
-(#337) on every machine that reaches the cluster. The fence is RBD's exclusive lock with the token in the lock cookie,
-and blocklisting the old client, as felixd's driver design describes.
-Running Ceph's own daemons on NineLives storage machines is a separate,
-larger plugin with its own profile.
+**Ceph (`ninelives:storage-ceph`, designed in [0040](decisions/0040-ceph-rbd-storage.md)
+and [storage-ceph.md](components/storage-ceph.md)).** A client plugin against an
+existing Ceph cluster: `nl-storage-ceph` runs per-volume jailed
+`qemu-storage-daemon` slots (and short-lived `nl-ceph-ctl` slots) linking
+`librbd1`/`librados2` behind `ceph-relay`, confined to the cluster's monitors
+and `osd_cidrs` by a phase-0 cgroup-connect eBPF map so neither kernel RBD nor
+guest-QEMU network/key access is needed. `shared = "any"`, which turns on HA
+restart with the disk and live migration (#337) on every machine that reaches
+the cluster. The fence is an atomic RADOS omap epoch CAS (`ninelives.start`)
+paired with `osd blocklist add` and RBD's exclusive lock. Running Ceph's own
+daemons on NineLives storage machines is out of scope.
 
 ## Worked example: DNS
 

@@ -323,9 +323,10 @@ usage: fx why <path>@<offset> [--json] [settings]
              [control plane settings]
        fx cluster token --audience controlplane|broker [--json]
              [--token-dir <dir>] issuer settings control plane settings
-       fx cluster init --felixd <path> --admission <path> --brokers <list>
-             --server-name <name> [--namespace <ns>] [--replication-factor <n>]
-             [--yes] [--token-dir <dir>] issuer settings control plane settings
+       fx cluster init --felixd <path> --admission <path> [--names <path>]
+             [--programs <dir>] --brokers <list> --server-name <name>
+             [--namespace <ns>] [--replication-factor <n>] [--yes]
+             [--token-dir <dir>] issuer settings control plane settings
        fx grant <principal|role:name> <grant> <name-pattern> [--yes] [--json]
              control plane settings
        fx grant list [<principal|role:name>] [--json] control plane settings

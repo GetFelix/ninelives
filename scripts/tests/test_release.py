@@ -79,10 +79,10 @@ def kit(folder: pathlib.Path, kind: str, ci: pathlib.Path, over: dict[str, bytes
             tar.addfile(to)
 
 
-def parts(folder: pathlib.Path) -> None:
+def parts(folder: pathlib.Path, version: str = VERSION) -> None:
     """Everything that `assemble` takes."""
     ci_artifacts(folder / "ci")
-    release.images(VERSION, COMMIT, folder / "ci", folder / "parts" / "release-part-images")
+    release.images(version, COMMIT, folder / "ci", folder / "parts" / "release-part-images")
     p = folder / "parts"
     write(p / release.TOOLS / "fx", b"\x7fELF linux")
     write(p / release.TOOLS / "felixd", b"\x7fELF felixd")
@@ -266,6 +266,44 @@ class Checking(Made):
             with self.assertRaisesRegex(release.ReleaseError, "not the file its SHA256SUMS lists"), contextlib.redirect_stdout(io.StringIO()):
                 release.images(VERSION, COMMIT, t / "ci", t / "out")
 
+    def test_dry_run_tolerates_pre_merge_missing_names_while_releases_require_it(self):
+        dry_version = f"dryrun-7-{COMMIT[:12]}"
+        old_kit_files = tuple(f for f in release.KIT_FILES if f not in release.DRY_RUN_OPTIONAL_KIT_FILES)
+
+        def make_parts(folder: pathlib.Path, version: str) -> None:
+            parts(folder, version)
+            (folder / "parts" / release.TOOLS / "programs" / "names.wasm").unlink()
+            with mock.patch.object(release, "KIT_FILES", old_kit_files):
+                for kind in release.KITS:
+                    kit(folder / "parts" / f"ninelives-dev-kit-{kind}", kind, folder / "ci")
+
+        with tempfile.TemporaryDirectory(dir=self.tmp) as t, contextlib.redirect_stdout(io.StringIO()):
+            base = pathlib.Path(t)
+            with (mock.patch.object(release, "commit_time", return_value=1798000000),
+                  mock.patch.object(release, "runner_images", return_value=[RUNNER])):
+                # Preview and nightly releases strictly require names.wasm.
+                for kind, ver in (("preview", VERSION), ("nightly", f"nightly-20261227-{COMMIT[:12]}")):
+                    work = base / kind
+                    make_parts(work, ver)
+                    with self.assertRaisesRegex(release.ReleaseError, "the programs are"):
+                        release.assemble(ver, COMMIT, kind, 7, work / "parts", work / "release")
+                # A dry run against pre-merge main artifacts passes assemble and deep check.
+                dry = base / "dry"
+                make_parts(dry, dry_version)
+                release.assemble(dry_version, COMMIT, "dry-run", 7, dry / "parts", dry / "release")
+                release.check(dry / "release", dry_version, COMMIT, deep=True, signed=False)
+                # A dry run still fails if another required program is missing.
+                bad_dry = base / "bad-dry"
+                make_parts(bad_dry, dry_version)
+                (bad_dry / "parts" / release.TOOLS / "programs" / "ipam.wasm").unlink()
+                with self.assertRaisesRegex(release.ReleaseError, "the programs are"):
+                    release.assemble(dry_version, COMMIT, "dry-run", 7, bad_dry / "parts", bad_dry / "release")
+            # A preview release still fails deep check if a kit lacks wasm/names.wasm.
+            with mock.patch.object(release, "KIT_FILES", old_kit_files):
+                kit(self.dir, "linux-x86_64", self.tmp / "ci")
+            self.again()
+            self.assertRefused("lacks wasm/names.wasm")
+
 
 class FakeGitHub:
     """What publish and prune ask of GitHub, kept in memory."""
@@ -420,8 +458,10 @@ class Lists(unittest.TestCase):
     def test_the_programs_are_the_ones_fx_starts(self):
         text = (release.ROOT / "tools/fx/src/cluster/programs.rs").read_text()
         ids = re.findall(r'^        id: "([a-z-]+)",$', text, re.M)
+        names = re.search(r'^pub\(crate\) const NAMES_ID: &str = "([a-z-]+)";$', text, re.M)
         self.assertTrue(ids)
-        self.assertEqual(sorted([*ids, "admission"]), list(release.PROGRAMS))
+        self.assertIsNotNone(names)
+        self.assertEqual(sorted([*ids, "admission", names.group(1)]), list(release.PROGRAMS))
 
     def test_the_kits_are_the_ones_the_start_command_fetches(self):
         import dev_cluster

@@ -74,8 +74,8 @@ WORKER_MIB = 4096
 # With --failover each of the two workers has a volume more to hold, and less
 # memory, so that all five machines fit a CI runner.
 PAIR_DISK_GIB, PAIR_WORKER_MIB = 16, 3072
-MODULES = ("admission.wasm", "vm-placement.wasm", "ipam.wasm", "images.wasm", "tunnel.wasm", "volume-copies.wasm",
-           "vm-ha.wasm", "vm-backup.wasm")
+MODULES = ("admission.wasm", "names.wasm", "vm-placement.wasm", "ipam.wasm", "images.wasm", "tunnel.wasm",
+           "volume-copies.wasm", "vm-ha.wasm", "vm-backup.wasm")
 GRANTS = ("network.create", "network.vlan", "network.attach", "network.delete",
           "volume.create", "volume.attach", "volume.delete",
           "vm.create", "vm.reconfigure", "vm.start", "vm.stop", "vm.delete")

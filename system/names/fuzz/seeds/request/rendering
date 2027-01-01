@@ -1,0 +1,1 @@
+{"format":1,"entries":{"root:/svc/orders":{"target":{"stream":"orders"},"bound_by":"p:operator","request":0}}}

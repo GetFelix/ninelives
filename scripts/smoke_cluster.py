@@ -89,6 +89,12 @@ UIDS = {CONTROLPLANE: 1931, BROKER: 1932, FELIXD: 1933}
 API_PORT, RAFT_PORT, CLIENT_PORT, PEER_PORT = 8443, 9444, 5000, 5001
 STREAM = "in"
 WORKLOAD = "counter"
+# The name service (names.md): system workload reading sys.names.in in
+# default.sys; client.jwt is p:dev, whose own view key prefix is u:p_3adev.
+NAMES_WORKLOAD = "names"
+NAMES_STREAM = "sys.names.in"
+NAMES_NAMESPACE = "default.sys"
+NAMES_VIEW = "u:p_3adev"
 # felixd's lease: short, so a failover takes seconds, as compose-failover.sh's.
 LEASE_TTL_MS = 4000
 # Each producer batch is a new felixctl: a long-lived `felixctl pub`
@@ -214,12 +220,35 @@ def fleet_ready(f: dict | None) -> bool:
     return reported and f.get("serving_nodes", 0) >= len(MACHINES)
 
 
-def holder(ps: str) -> str | None:
-    """The agent holding the workload's lease in `felixd ps` output, or None."""
+def holder(ps: str, workload: str = WORKLOAD) -> str | None:
+    """The agent holding `workload`'s lease in `felixd ps` output, or None."""
     for line in ps.splitlines():
         cells = line.split()
-        if len(cells) >= 3 and cells[0] == WORKLOAD and cells[2] != "-":
+        if len(cells) >= 3 and cells[0] == workload and cells[2] != "-":
             return cells[2]
+    return None
+
+
+def bind_request(path: str, **target: str) -> str:
+    """A bind request in the client's own view, as `sys.names.in` takes it."""
+    return json.dumps(
+        {"format": 1, "op": "bind", "view": "own", "path": path, "target": target},
+        separators=(",", ":"),
+    )
+
+
+def names_entries(rendered: str) -> dict[str, dict] | None:
+    """The `entries` map from `felixd at --id names --last` output, or None."""
+    for line in reversed(rendered.splitlines()):
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            doc = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(doc, dict) and doc.get("format") == 1 and isinstance(doc.get("entries"), dict):
+            return doc["entries"]
     return None
 
 
@@ -665,6 +694,35 @@ class Run:
         # the latest snapshot, which would make the count go down.
         return records(self.felixd("check", "--id", WORKLOAD, "--from-start")[1])
 
+    def publish_names(self, *requests: str) -> bool:
+        """Publish JSON requests onto `sys.names.in` in `default.sys`."""
+        image = self.args.felixctl
+        home = self.work / "felixctl-home"
+        home.mkdir(exist_ok=True)
+        home.chmod(0o777)
+        env = self.client_env(self.alive()[0])
+        env.update({"HOME": "/home/felixctl", "FELIX_NAMESPACE": NAMES_NAMESPACE,
+                    "FELIX_AUTH_TOKEN_FILE": "/smoke/tokens/client.jwt",
+                    "FELIX_CA_FILE": "/smoke/pki/ca.pem",
+                    "FELIX_CONTROLPLANE_TOKEN_FILE": "/smoke/tokens/controlplane.jwt"})
+        env.pop("PATH")
+        name = f"{self.container}-names-{time.monotonic_ns()}"
+        lines = "".join(f"{r}\n" for r in requests)
+        cmd = ["docker", "run", "--rm", "-i", "--name", name, "--network", "host",
+               "-v", f"{self.tokens}:/smoke/tokens:ro", "-v", f"{self.pki}:/smoke/pki:ro",
+               "-v", f"{home}:/home/felixctl", *[x for k, v in env.items() for x in ("-e", f"{k}={v}")],
+               image, "pub", NAMES_STREAM]
+        try:
+            p = subprocess.run(cmd, input=lines, text=True, capture_output=True, timeout=BATCH_TIMEOUT)
+            return p.returncode == 0
+        except subprocess.TimeoutExpired:
+            sh("docker", "kill", name, check=False, capture_output=True)
+            return False
+
+    def names_tree(self) -> dict[str, dict] | None:
+        code, out = self.felixd("at", "--id", NAMES_WORKLOAD, "--last")
+        return names_entries(out) if code == 0 else None
+
     # the test
 
     def setup_cluster(self, vms: subprocess.Popen) -> str | None:
@@ -726,12 +784,33 @@ class Run:
                                 "--snapshot-every", "25", str(self.args.counter))
         if code != 0:
             return f"felixd run: {out}"
+        if self.args.names is not None:
+            code, out = self.felixd("run", "--id", NAMES_WORKLOAD, "--input", NAMES_STREAM,
+                                    "--replication-factor", "3", "--snapshot-every", "1",
+                                    "--render", "--view", "entry", str(self.args.names))
+            if code != 0:
+                return f"felixd run names: {out}"
         # felixd's own caches, nodes and leases among them, come with the
         # first submission, so the agents can only show up after it.
         nodes = lambda: nodes_up(self.felixd("ps")[1]) >= {f"node-{n}" for n in MACHINES}  # noqa: E731
         if not within(180, nodes, every=3):
             return "not every felixd agent showed up in `felixd ps`:\n" + self.felixd("ps")[1]
         log("counter submitted, three agents up")
+        if self.args.names is not None:
+            names_holder = within(CLAIM_TIMEOUT, lambda: machine_of(holder(self.felixd("ps")[1], NAMES_WORKLOAD)), every=2)
+            if not names_holder:
+                return "no agent claimed names:\n" + self.felixd("ps")[1]
+            if not within(CLAIM_TIMEOUT, lambda: self.publish_names(bind_request("/svc/before", stream=STREAM)), every=2):
+                return "could not publish initial bind request to sys.names.in"
+            before_key = f"{NAMES_VIEW}:/svc/before"
+            resolved = within(
+                CLAIM_TIMEOUT,
+                lambda: (self.names_tree() or {}).get(before_key, {}).get("target") == {"stream": STREAM},
+                every=2,
+            )
+            if not resolved:
+                return f"names did not resolve {before_key} before failover: {self.felixd('at', '--id', NAMES_WORKLOAD, '--last')[1]}"
+            log(f"names held by node-{names_holder} and resolved /svc/before -> stream:{STREAM}")
         self.producing.set()
         producer = threading.Thread(target=self.produce, daemon=True)
         producer.start()
@@ -756,6 +835,27 @@ class Run:
             self.producing.clear()
             producer.join(BATCH_TIMEOUT + 5)
         log(f"producer stopped: {self.batches['ok']} batches published, {self.batches['failed']} failed")
+        if self.args.names is not None:
+            after_holder = within(
+                CLAIM_TIMEOUT,
+                lambda: (lambda m: m if m and m != first else None)(
+                    machine_of(holder(self.felixd("ps")[1], NAMES_WORKLOAD))),
+                every=2,
+            )
+            if not after_holder:
+                return "no surviving agent holds names after failover:\n" + self.felixd("ps")[1]
+            if not within(CLAIM_TIMEOUT, lambda: self.publish_names(bind_request("/svc/after", workload=WORKLOAD)), every=2):
+                return "could not publish post-failover bind request to sys.names.in"
+            before_key, after_key = f"{NAMES_VIEW}:/svc/before", f"{NAMES_VIEW}:/svc/after"
+
+            def both_resolved() -> bool:
+                tree = self.names_tree() or {}
+                return (tree.get(before_key, {}).get("target") == {"stream": STREAM}
+                        and tree.get(after_key, {}).get("target") == {"workload": WORKLOAD})
+
+            if not within(CLAIM_TIMEOUT, both_resolved, every=2):
+                return f"names did not resolve both binds after failover: {self.felixd('at', '--id', NAMES_WORKLOAD, '--last')[1]}"
+            log(f"names held by node-{after_holder} and resolved both /svc/before and /svc/after after failover")
         last = ""
 
         def complete() -> bool:
@@ -827,6 +927,8 @@ def main() -> int:
     r.add_argument("--image", type=pathlib.Path, required=True)
     r.add_argument("--components", type=pathlib.Path, required=True)
     r.add_argument("--counter", type=pathlib.Path, required=True)
+    r.add_argument("--names", type=pathlib.Path,
+                   help="the name service component (names.wasm); when given, binds before and after failover")
     r.add_argument("--felixctl", default=pins()["felixctl"], help="default: images/tools.toml's [smoke] felixctl")
     r.add_argument("--out", type=pathlib.Path, required=True)
     r.add_argument("--work", type=pathlib.Path)
@@ -853,6 +955,8 @@ def main() -> int:
         raise SystemExit("--felixctl must be pinned by digest")
     args.out = args.out.resolve()
     args.counter = args.counter.resolve()
+    if args.names is not None:
+        args.names = args.names.resolve()
     args.image = args.image.resolve()
     args.components = args.components.resolve()
     if args.felixd is not None:

@@ -1,0 +1,55 @@
+[package]
+name = "nl-names-fuzz"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.97"
+license = "MIT"
+description = "Fuzz targets for nl-names principal encoding and request parsing (docs/components/names.md)"
+publish = false
+
+# How cargo-fuzz knows the crate.
+[package.metadata]
+cargo-fuzz = true
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+nl-names = { path = ".." }
+libfuzzer-sys = "0.4.13"
+serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
+
+[[bin]]
+name = "principal"
+path = "fuzz_targets/principal.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "request"
+path = "fuzz_targets/request.rs"
+test = false
+doc = false
+bench = false
+
+[lints]
+workspace = true
+
+# A workspace of its own, so nothing here reaches system/names/Cargo.lock or a shipped build.
+[workspace]
+members = ["."]
+resolver = "3"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+# Panics are how a target reports a finding, so nl-names's own panic lints are not repeated.
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+
+[profile.release]
+debug = 1
+overflow-checks = true

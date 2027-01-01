@@ -35,7 +35,7 @@ WASM = ("wasm32-unknown-unknown",)
 # scripts/image_common.py.
 OURS = {
     "init": TARGETS[:2], "issuer": TARGETS[:2], "join": TARGETS[:2], "network": TARGETS[:2],
-    "system/admission": WASM, "system/controllers": WASM,
+    "system/admission": WASM, "system/controllers": WASM, "system/names": WASM,
     "tools/fx": TARGETS, "tools/mission-control": TARGETS,
 }
 TEXT = re.compile(r"(licen[cs]e|copying|copyright|notice|unlicense)([-_. ].*)?", re.I)

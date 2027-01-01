@@ -46,10 +46,11 @@ const PUBLISHERS: &str = "publisher_principal";
 
 /// fx's own settings for `fx cluster`, beside the issuer's and the control
 /// plane's.
-pub(crate) const SETTINGS: [(&str, &str); 7] = [
+pub(crate) const SETTINGS: [(&str, &str); 8] = [
     ("--token-dir", "FX_TOKEN_DIR"),
     ("--felixd", "FX_FELIXD"),
     ("--admission", "FX_ADMISSION"),
+    ("--names", "FX_NAMES"),
     ("--programs", "FX_PROGRAMS"),
     ("--brokers", "FX_BROKERS"),
     ("--server-name", "FX_SERVER_NAME"),
@@ -72,6 +73,9 @@ pub(crate) struct Init {
     pub(crate) felixd: PathBuf,
     /// The admission workload: NineLives' own in `system`.
     pub(crate) admission: PathBuf,
+    /// The name service workload (`names.wasm`), started beside admission in
+    /// the namespace. Defaults to `<programs>/names.wasm` with `--programs`.
+    pub(crate) names: Option<PathBuf>,
     /// The directory of NineLives' programs, to start them in `system`.
     pub(crate) programs: Option<PathBuf>,
     /// The brokers, `host:port`, comma separated, as felixd takes them.
@@ -186,6 +190,7 @@ pub(crate) fn parse(
     let init_flags = [
         "--felixd",
         "--admission",
+        "--names",
         "--programs",
         "--brokers",
         "--server-name",
@@ -225,9 +230,15 @@ pub(crate) fn parse(
                 (None, Some(dir)) => dir.join("admission.wasm"),
                 (None, None) => return Err("--admission is required".to_owned()),
             };
+            let names = match (get("--names"), &programs) {
+                (Some(file), _) => Some(absolute("--names", &file)?),
+                (None, Some(dir)) => Some(dir.join("names.wasm")),
+                (None, None) => None,
+            };
             Ask::Init(Box::new(Init {
                 felixd: absolute("--felixd", &need("--felixd")?)?,
                 admission,
+                names,
                 programs,
                 brokers: brokers(&need("--brokers")?)?,
                 server_name: server_name(&need("--server-name")?)?,
@@ -473,6 +484,15 @@ pub(crate) fn preview(c: &Cluster, init: &Init) -> Result<String, String> {
             names.join(", ")
         );
     }
+    if let Some(names_module) = &init.names {
+        let _ = writeln!(
+            text,
+            "Then it starts the name service ({}) from {}, by {} run.",
+            programs::NAMES_ID,
+            shown(names_module),
+            shown(&init.felixd)
+        );
+    }
     if init.programs.is_some() {
         let ids: Vec<&str> = programs::PROGRAMS.iter().map(|p| p.id).collect();
         let _ = writeln!(
@@ -495,6 +515,14 @@ pub(crate) fn preview(c: &Cluster, init: &Init) -> Result<String, String> {
         file_sha256(&init.felixd)?,
         file_sha256(&init.admission)?,
     );
+    if let Some(names_module) = &init.names {
+        let _ = writeln!(
+            text,
+            "{} sha256 {}",
+            programs::NAMES_ID,
+            file_sha256(names_module)?
+        );
+    }
     if let Some(dir) = &init.programs {
         for program in &programs::PROGRAMS {
             let _ = writeln!(
@@ -556,10 +584,10 @@ pub(crate) struct Kept<'a> {
 pub(crate) type Open<'a> = &'a mut dyn FnMut(&Path) -> Result<Box<dyn Setup>, String>;
 
 /// `fx cluster init --yes`: both tokens, the publishers' feature, `felixd
-/// init` once and then a `felixd run` for each program, until one fails. Each
-/// step can be repeated, so the whole can. The tokens are made good for
-/// [`crate::tokens::MARGIN`] before each of felixd's runs, which read them as
-/// they go.
+/// init` once and then a `felixd run` for `names` (when given) and each
+/// program, until one fails. Each step can be repeated, so the whole can. The
+/// tokens are made good for [`crate::tokens::MARGIN`] before each of felixd's
+/// runs, which read them as they go.
 pub(crate) fn init<L: Link + crate::tokens::Issuer>(
     c: &Cluster,
     init: &Init,
@@ -597,6 +625,16 @@ pub(crate) fn init<L: Link + crate::tokens::Issuer>(
         for (name, what) in logs::OF_SERVICES {
             felix.make(&init.namespace, name, what)?;
         }
+    }
+    if let Some(names_module) = &init.names
+        && ended.exit == Exit::Code(0)
+    {
+        let held = tokens(link)?;
+        let args = programs::names_run_args(c, init, &held, names_module);
+        ended = Ended {
+            last: format!("felixd run for {}", programs::NAMES_ID),
+            exit: runner.run(&init.felixd, &args)?,
+        };
     }
     let Some(dir) = &init.programs else {
         return Ok(ended);

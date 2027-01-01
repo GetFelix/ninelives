@@ -247,6 +247,7 @@ fn an_init(dir: &Path) -> Init {
     Init {
         felixd,
         admission,
+        names: None,
         programs: None,
         brokers: "10.0.0.21:5000,10.0.0.22:5000".to_owned(),
         server_name: "broker.issuer.cluster.example".to_owned(),
@@ -360,6 +361,7 @@ fn a_system_init(dir: &Path) -> Init {
     std::fs::create_dir_all(&programs).unwrap();
     for file in [
         "admission.wasm",
+        "names.wasm",
         "ipam.wasm",
         "volume-copies.wasm",
         "vm-ha.wasm",
@@ -372,6 +374,7 @@ fn a_system_init(dir: &Path) -> Init {
     }
     Init {
         admission: programs.join("admission.wasm"),
+        names: Some(programs.join("names.wasm")),
         programs: Some(programs),
         namespace: "system".to_owned(),
         ..an_init(dir)
@@ -436,7 +439,9 @@ fn a_system_init_names_the_copiers_and_starts_the_programs() {
         "inputs.guest-dhcp in system Stream(ForGood)"
     );
     let commands: Vec<_> = runner.ran.iter().map(|(_, args)| args[0].clone()).collect();
-    let runs = programs::PROGRAMS.iter().map(|_| "run");
+    let runs = ["run"]
+        .into_iter()
+        .chain(programs::PROGRAMS.iter().map(|_| "run"));
     let all: Vec<_> = ["init"].into_iter().chain(runs).collect();
     assert_eq!(commands, all);
 
@@ -452,7 +457,19 @@ fn a_system_init_names_the_copiers_and_starts_the_programs() {
     );
     assert_eq!(values(started, "--namespace"), ["system"]);
 
-    let ipam = &runner.ran[1].1;
+    let names = &runner.ran[1].1;
+    assert_eq!(values(names, "--id"), ["names"]);
+    assert_eq!(values(names, "--input"), ["sys.names.in"]);
+    assert!(names.iter().any(|a| a == "--render"));
+    assert_eq!(values(names, "--view"), ["entry"]);
+    assert_eq!(values(names, "--namespace"), ["system"]);
+    assert_eq!(values(names, "--replication-factor"), ["1"]);
+    assert_eq!(
+        names.last().unwrap(),
+        &dir.join("programs/names.wasm").into_os_string()
+    );
+
+    let ipam = &runner.ran[2].1;
     assert_eq!(values(ipam, "--id"), ["ipam"]);
     assert_eq!(
         values(ipam, "--input"),
@@ -467,7 +484,7 @@ fn a_system_init_names_the_copiers_and_starts_the_programs() {
     assert_eq!(values(ipam, "--view"), ["out"]);
     assert_eq!(values(ipam, "--namespace"), ["system"]);
     assert_eq!(values(ipam, "--replication-factor"), ["1"]);
-    let placement = &runner.ran[2].1;
+    let placement = &runner.ran[3].1;
     assert_eq!(values(placement, "--id"), ["vm-placement"]);
     assert_eq!(values(placement, "--set"), [format!("issuer={ISS}")]);
     assert_eq!(values(placement, "--view"), ["desired"]);
@@ -562,9 +579,79 @@ fn programs_are_for_system_and_bring_admission() {
         theirs.admission,
         PathBuf::from("/opt/programs/admission.wasm")
     );
-    let given = ["--namespace", "system", "--admission", "/opt/mine.wasm"];
+    assert_eq!(
+        theirs.names,
+        Some(PathBuf::from("/opt/programs/names.wasm"))
+    );
+    let given = [
+        "--namespace",
+        "system",
+        "--admission",
+        "/opt/mine.wasm",
+        "--names",
+        "/opt/my-names.wasm",
+    ];
     let given = init(words(&given).unwrap());
     assert_eq!(given.admission, PathBuf::from("/opt/mine.wasm"));
+    assert_eq!(given.names, Some(PathBuf::from("/opt/my-names.wasm")));
+}
+
+#[test]
+fn default_init_with_names_starts_the_name_service() {
+    assert!(
+        parse_words(&[
+            "token",
+            "--audience",
+            "broker",
+            "--names",
+            "/opt/names.wasm"
+        ])
+        .unwrap_err()
+        .contains("fx cluster init")
+    );
+    let parsed = parse_words(&init_words(&["--names", "/opt/names.wasm"])).unwrap();
+    let Ask::Init(parsed_init) = &parsed.ask else {
+        panic!("not init")
+    };
+    assert_eq!(parsed_init.namespace, "default");
+    assert_eq!(parsed_init.names, Some(PathBuf::from("/opt/names.wasm")));
+
+    let dir = scratch("init-default-names");
+    std::fs::create_dir_all(&dir).unwrap();
+    let names_path = dir.join("names.wasm");
+    std::fs::write(&names_path, b"\0asm names").unwrap();
+    let init = Init {
+        names: Some(names_path.clone()),
+        ..an_init(&dir)
+    };
+    let (c, init) = cluster(init);
+    let text = preview(&c, &init).unwrap();
+    assert!(text.contains("starts the name service (names)"), "{text}");
+    assert!(
+        text.contains(&format!(
+            "names sha256 {}",
+            crate::issuer::sha256_hex(b"\0asm names")
+        )),
+        "{text}"
+    );
+
+    let store = crate::tokens::Store::open(&dir.join("tokens"), "cluster").unwrap();
+    let mut issuer = both(Vec::new());
+    let mut felix = two_tokens();
+    let mut runner = FakeRunner::default();
+    let (ended, _) = run_init(&c, &init, &store, &mut issuer, &mut felix, &mut runner);
+    let ended = ended.unwrap();
+    assert_eq!(ended.exit, Exit::Code(0));
+    assert_eq!(ended.last, "felixd run for names");
+    assert_eq!(runner.ran.len(), 2);
+    let names = &runner.ran[1].1;
+    assert_eq!(names[0], "run");
+    assert_eq!(values(names, "--namespace"), ["default"]);
+    assert_eq!(values(names, "--id"), ["names"]);
+    assert_eq!(values(names, "--input"), ["sys.names.in"]);
+    assert!(names.iter().any(|a| a == "--render"));
+    assert_eq!(values(names, "--view"), ["entry"]);
+    assert_eq!(names.last().unwrap(), &names_path.into_os_string());
 }
 
 #[test]
@@ -575,11 +662,13 @@ fn a_system_preview_names_each_program_and_its_hash() {
     let text = preview(&c, &init).unwrap();
     assert!(text.contains("publisher_principal"), "{text}");
     assert!(text.contains("felixd-system"), "{text}");
+    assert!(text.contains("starts the name service (names)"), "{text}");
     assert!(
         text.contains("write to for them: inputs.guest-dhcp, inputs.tunnel."),
         "{text}"
     );
     for program in [
+        "names",
         "ipam",
         "vm-placement",
         "volume-copies",

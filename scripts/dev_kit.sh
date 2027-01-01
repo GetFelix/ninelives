@@ -93,10 +93,15 @@ cargo install wasm-tools --locked --version "$wasm_tools" --root "$work/wasm-too
   cargo build --release --locked --target wasm32-unknown-unknown)
 "$work/wasm-tools/bin/wasm-tools" component new \
   "$repo/system/admission/target/wasm32-unknown-unknown/release/nl_admission.wasm" -o "$out/wasm/admission.wasm"
+(cd "$repo/system/names" && rustup toolchain install && rustup target add wasm32-unknown-unknown &&
+  cargo build --release --locked --target wasm32-unknown-unknown --lib)
+"$work/wasm-tools/bin/wasm-tools" component new \
+  "$repo/system/names/target/wasm32-unknown-unknown/release/nl_names.wasm" -o "$out/wasm/names.wasm"
 
 if [[ -n $compute ]]; then
   mkdir -p "$out/wasm/programs"
   cp "$out/wasm/admission.wasm" "$out/wasm/programs/admission.wasm"
+  cp "$out/wasm/names.wasm" "$out/wasm/programs/names.wasm"
   (cd "$repo/system/controllers" && rustup toolchain install && rustup target add wasm32-unknown-unknown &&
     cargo build --release --locked --target wasm32-unknown-unknown \
       -p nl-ipam-workload -p nl-vm-placement-workload -p nl-images-workload -p nl-tunnel-workload \

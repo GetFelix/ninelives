@@ -189,3 +189,22 @@ gid = 1319
 [[group]]
 name = "box-relay-attach"
 gid = 1320
+
+# nl-guest, the host-side app-runner channel service (app-runner.md).
+[[user]]
+name = "vm-guest"
+uid = 1321
+gid = 1321
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "S24, T96: owns app VMs' virtio-serial guest channels, under a uid of its own"
+
+[[group]]
+name = "vm-guest"
+gid = 1321
+
+# The group of /run/ninelives/vm-qemu, where the driver's app socket is:
+# vm-guest is in it; per-VM directories beneath it remain 0700 to vm-qemu.
+[[group]]
+name = "vm-qemu-app"
+gid = 1322

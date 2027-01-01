@@ -36,6 +36,7 @@ pub fn starts_from_them(service: Service) -> bool {
         | Service::StorageLocal
         | Service::StorageReplicated
         | Service::StorageBox
+        | Service::VmGuest
         | Service::GuestDhcp
         | Service::VmConsole
         | Service::Links

@@ -358,6 +358,7 @@ fn a_service_that_the_image_is_without_gets_no_files() {
             "storage-local",
             "guest-dhcp",
             "vm-console",
+            "vm-guest",
         ],
         ..Disk::default()
     };

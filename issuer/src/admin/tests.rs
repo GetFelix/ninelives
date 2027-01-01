@@ -727,7 +727,7 @@ fn list_shows_each_token_where_it_stands() {
     lab.commit(&token_made(1, Role::Worker, "node-1"));
     lab.commit(&joined(1, Role::Worker, "node-1", 10, 20));
     lab.commit(&token_made(2, Role::Core, "core-1"));
-    lab.commit(&held(2, Role::Core, 30));
+    lab.commit(&held(2, Role::Core, 40));
     lab.commit(&token_made(3, Role::Storage, "node-3"));
     lab.commit(&Entry::TokenRevoked {
         token: id(3),
@@ -802,7 +802,7 @@ fn list_shows_nodes_by_id_with_their_last_certificate_s_end() {
     let mut lab = Lab::new();
     for (n, node) in [(1, "node-b"), (2, "node-a"), (3, "node-c")] {
         lab.commit(&token_made(n, Role::Worker, node));
-        lab.commit(&joined(n, Role::Worker, node, n * 10, n * 10));
+        lab.commit(&joined(n, Role::Worker, node, n * 20, n * 20));
     }
     lab.commit(&Entry::NodeRevoked {
         node: "node-c".into(),
@@ -826,9 +826,9 @@ fn list_shows_nodes_by_id_with_their_last_certificate_s_end() {
     assert_eq!(
         shown,
         [
-            ("node-a", Role::Worker, id(1_000_020), NOW + DAY, false),
-            ("node-b", Role::Worker, id(1_000_010), NOW + DAY, false),
-            ("node-c", Role::Worker, id(1_000_030), NOW + DAY, true),
+            ("node-a", Role::Worker, id(1_000_040), NOW + DAY, false),
+            ("node-b", Role::Worker, id(1_000_020), NOW + DAY, false),
+            ("node-c", Role::Worker, id(1_000_060), NOW + DAY, true),
         ]
     );
     // A cursor need not name a node that exists.

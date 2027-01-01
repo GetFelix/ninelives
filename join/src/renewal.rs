@@ -62,6 +62,8 @@ pub enum Service {
     Apps,
     /// What opens volumes on storage boxes.
     StorageBox,
+    /// What owns app VMs' guest channels (app-runner.md).
+    VmGuest,
 }
 
 impl Service {
@@ -85,6 +87,7 @@ impl Service {
             "links" => Some(Self::Links),
             "apps" => Some(Self::Apps),
             "storage-box" => Some(Self::StorageBox),
+            "vm-guest" => Some(Self::VmGuest),
             _ => None,
         }
     }
@@ -108,6 +111,7 @@ impl Service {
             Self::Links => "links",
             Self::Apps => "apps",
             Self::StorageBox => "storage-box",
+            Self::VmGuest => "vm-guest",
         }
     }
 
@@ -134,6 +138,7 @@ impl Service {
             Self::Links => &[Kind::LinksClient],
             Self::Apps => &[Kind::AppsClient],
             Self::StorageBox => &[Kind::StorageBoxClient],
+            Self::VmGuest => &[Kind::VmGuestClient],
         }
     }
 
@@ -157,6 +162,7 @@ impl Service {
             Self::Links => Kind::LinksClient,
             Self::Apps => Kind::AppsClient,
             Self::StorageBox => Kind::StorageBoxClient,
+            Self::VmGuest => Kind::VmGuestClient,
         }
     }
 

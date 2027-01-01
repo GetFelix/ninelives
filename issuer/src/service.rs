@@ -41,11 +41,13 @@ pub enum Service {
     Apps,
     /// What opens volumes on storage boxes, on worker machines.
     StorageBox,
+    /// What owns app VMs' guest channels, on worker machines (app-runner.md).
+    VmGuest,
 }
 
 impl Service {
     /// Every service.
-    pub const ALL: [Service; 15] = [
+    pub const ALL: [Service; 16] = [
         Service::Felixd,
         Service::Broker,
         Service::ControlPlane,
@@ -61,6 +63,7 @@ impl Service {
         Service::Links,
         Service::Apps,
         Service::StorageBox,
+        Service::VmGuest,
     ];
 
     /// The kinds this service holds, in wire order.
@@ -86,6 +89,7 @@ impl Service {
             Service::Links => &[Kind::LinksClient],
             Service::Apps => &[Kind::AppsClient],
             Service::StorageBox => &[Kind::StorageBoxClient],
+            Service::VmGuest => &[Kind::VmGuestClient],
         }
     }
 
@@ -107,7 +111,8 @@ impl Service {
             | Kind::LinksClient
             | Kind::AppsClient
             | Kind::StorageReplicatedClient
-            | Kind::StorageBoxClient => Some(Service::of(kind)),
+            | Kind::StorageBoxClient
+            | Kind::VmGuestClient => Some(Service::of(kind)),
             Kind::BrokerTls
             | Kind::BrokerInternal
             | Kind::ControlPlaneApi
@@ -138,6 +143,7 @@ impl Service {
             Kind::LinksClient => Service::Links,
             Kind::AppsClient => Service::Apps,
             Kind::StorageBoxClient => Service::StorageBox,
+            Kind::VmGuestClient => Service::VmGuest,
         }
     }
 
@@ -163,7 +169,8 @@ impl Service {
             | Service::GuestDhcp
             | Service::FelixdSystem
             | Service::Links
-            | Service::Apps => None,
+            | Service::Apps
+            | Service::VmGuest => None,
         }
     }
 
@@ -200,6 +207,7 @@ impl Service {
             Service::Links => "links",
             Service::Apps => "apps",
             Service::StorageBox => "storage-box",
+            Service::VmGuest => "vm-guest",
         }
     }
 }

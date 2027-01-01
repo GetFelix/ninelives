@@ -390,13 +390,15 @@ fn values(args: &[OsString], flag: &str) -> Vec<String> {
 }
 
 /// A service may write only what is there, so whatever the seed lets one
-/// write or read in `system` as `plg.` is made for it.
+/// write or read in `system` as a fixed `plg.` stream is made for it at
+/// cluster init. Wildcard patterns (`plg.vm.app.*.{state,log}`) are per-VM
+/// streams created with each app VM rather than at cluster init.
 #[test]
 fn what_the_seed_lets_the_services_use_is_made() {
     let seed = include_str!("../../../../issuer/src/seed.rs");
     let mut named: Vec<&str> = seed
         .split('"')
-        .filter(|word| word.starts_with("plg.") && !word.contains([' ', '{']))
+        .filter(|word| word.starts_with("plg.") && !word.contains([' ', '{', '*']))
         .collect();
     named.push("credentials");
     named.sort_unstable();

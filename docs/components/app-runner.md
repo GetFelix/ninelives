@@ -363,8 +363,17 @@ answers.
 *Built:* step 1's flattener, in `nl-vm-images` (feature `flat`): the same disk
 from one image on every run, mounted by Linux 6.18 and read by erofs-utils; the
 library CI's check of the entry's `disk` comes with the library's container
-entries. Step 3, with image disks opened read-only from storage-local's
-cache.
+entries. Step 2's `guest` kernel profile (`kernel/profiles/guest.toml`) and
+deterministic `nl-runner` boot image (`scripts/runner_image.py`, built and
+checksum-verified for x86_64 and aarch64 in CI). Step 3, with image disks opened
+read-only from storage-local's cache and per-VM directories kept mode `0700`
+while `/run/ninelives/vm-qemu/app` is exposed to `vm-guest`'s group alone.
+Step 4's `nl-guest` packaged in the compute profile (`vm-guest` uid 1321,
+`renew-vm-guest`, minimal seccomp profile `images/seccomp/vm-guest.toml` with
+`AF_UNIX` + UDP QUIC only, and least-privilege `plg.vm.app.*.{state,log}`
+publish rights). Step 6's `nl-door` workload and end-to-end channel resilience,
+mid-flight kill (`unknown`), and multi-container description tests in
+`plugins/vm-guest`, `plugins/vm-door`, and `plugins/vm-runner`.
 
 ## Open questions
 

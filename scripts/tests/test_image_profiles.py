@@ -73,7 +73,7 @@ class Profiles(unittest.TestCase):
                              "arch": ["x86_64", "aarch64"],
                              "programs": ["nl-net-bridge", "nl-guest-dhcp", "nl-vm-driver", "nl-storage-local",
                                           "nl-storage-replicated", "nl-disk-relay", "nl-storage-box",
-                                          "nl-backup", "nl-tunnel"]})
+                                          "nl-backup", "nl-tunnel", "nl-guest"]})
         for arch in ("x86_64", "aarch64"):
             self.assertTrue(ic.kernel_resolved(arch, p).exists(), arch)
         self.assertEqual(ic.kernel_resolved("x86_64", ic.BASE_PROFILE).name, "qemu-x86_64.config")
@@ -196,9 +196,9 @@ class ProfileLists(unittest.TestCase):
                          {e["path"] for e in ic.variant_executables("production", self.target, profile=ic.BASE_PROFILE)})
 
     def test_the_compute_services_are_the_production_images_only(self):
-        # [guest] in every variant; the five services and their users only
+        # [guest] in every variant; the compute services and their users only
         # where a join gives them a role and Felix's settings.
-        services = ("net-bridge", "storage-local", "guest-dhcp", "tunnel", "vm-qemu")
+        services = ("net-bridge", "storage-local", "guest-dhcp", "tunnel", "vm-qemu", "vm-guest")
         for variant in ("production", "test", "development"):
             config = ic.tomllib.loads(ic.variant_init_config(variant, profile=self.compute).decode())
             names = {s["name"] for s in config["service"]}
@@ -213,6 +213,31 @@ class ProfileLists(unittest.TestCase):
                 self.assertFalse(set(services) & users, variant)
         base = ic.tomllib.loads(ic.variant_init_config("production", profile=ic.BASE_PROFILE).decode())
         self.assertNotIn("guest", base)
+
+    def test_vm_guest_reaches_only_vm_qemus_app_socket_and_felix(self):
+        config = ic.tomllib.loads(ic.variant_init_config("production", profile=self.compute).decode())
+        services = {s["name"]: s for s in config["service"]}
+        qemu, guest, renew = services["vm-qemu"], services["vm-guest"], services["renew-vm-guest"]
+        at = qemu["exec"].index("--app-peer")
+        self.assertEqual(int(qemu["exec"][at + 1]), guest["uid"])
+        self.assertEqual(qemu["run_dir"]["mode"], 0o750)
+        self.assertIn(qemu["run_dir"]["gid"], guest["groups"])
+        self.assertEqual(
+            [s["name"] for s in config["service"] if qemu["run_dir"]["gid"] in s.get("groups", [])],
+            ["vm-guest"],
+        )
+        self.assertEqual(guest["env"]["NL_APP_SOCKET"], "/run/ninelives/vm-qemu/app")
+        self.assertEqual(guest["connect"], ["udp/5000"])
+        self.assertNotIn("listen", guest)
+        self.assertNotIn("listen_local", guest)
+        self.assertEqual(guest["seccomp"], "/usr/lib/ninelives/seccomp/vm-guest.bpf")
+        self.assertEqual(renew["renews"], "vm-guest")
+        self.assertEqual(renew["uid"], guest["uid"])
+        self.assertEqual(renew["gid"], guest["gid"])
+        self.assertIn("/var/lib/ninelives/credentials/vm-guest", renew["landlock"]["write"])
+        self.assertIn("/var/lib/ninelives/credentials/vm-guest", guest["landlock"]["read"])
+        self.assertNotIn("write", guest["landlock"])
+        self.assertGreater(guest["phase"], qemu["phase"])
 
     def test_the_pool_takes_the_longest_command_line_vm_qemu_writes(self):
         # vm-qemu checks every command line it writes against MAX_ARGS, and

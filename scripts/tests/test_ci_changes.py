@@ -23,6 +23,8 @@ CRATES = [
     "vm_images",
     "vm_import",
     "vm_runner",
+    "vm_guest",
+    "vm_door",
     "vm_console",
     "net_bridge",
     "guest_dhcp",
@@ -97,7 +99,9 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "plugins/vm-images/src/lib.rs"), {"vm_images", "vm_backup", "storage_local", "vm_driver", "storage_local_driver", "controllers", "admission", "links", "fx_cluster", "fx"})
         # fx reads backups with it.
         self.assertEqual(ran("pull_request", "plugins/vm-import/src/vma.rs"), {"vm_import", "fx"})
-        self.assertEqual(ran("pull_request", "plugins/vm-console/src/lib.rs"), {"vm_console", "vm_driver"})
+        self.assertEqual(ran("pull_request", "plugins/vm-console/src/lib.rs"), {"vm_console", "vm_driver", "vm_guest"})
+        self.assertEqual(ran("pull_request", "plugins/vm-guest/src/channel.rs"), {"vm_guest"})
+        self.assertEqual(ran("pull_request", "plugins/vm-door/src/lib.rs"), {"vm_door"})
         self.assertEqual(ran("pull_request", "ops/src/journal.rs"), {"ops", "admission"})
         self.assertEqual(ran("pull_request", "plugins/vm-backup/src/retention.rs"), {"vm_backup", "links", "storage_local_driver", "vm_driver", "admission", "controllers", "fx"})
         self.assertEqual(ran("pull_request", "plugins/ipam/src/lib.rs"), {"ipam", "controllers", "admission", "fx", "fx_cluster"})
@@ -152,7 +156,7 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "security-relay/src/relay.rs"), {"security_relay"})
         self.assertEqual(ran("pull_request", "plugins/vm-driver/src/act.rs"), {"vm_driver"})
         # The VM driver runs on the shared host loop.
-        self.assertEqual(ran("pull_request", "plugins/driver-host/src/lib.rs"), {"driver_host", "vm_driver", "storage_local_driver", "guest_dhcp", "storage_replicated_driver", "storage_box_driver"})
+        self.assertEqual(ran("pull_request", "plugins/driver-host/src/lib.rs"), {"driver_host", "vm_driver", "vm_guest", "storage_local_driver", "guest_dhcp", "storage_replicated_driver", "storage_box_driver"})
         self.assertEqual(ran("pull_request", "plugins/storage-local-driver/src/plugin.rs"), {"storage_local_driver", "vm_driver"})
         self.assertEqual(ran("pull_request", "plugins/storage-replicated-driver/src/plugin.rs"), {"storage_replicated_driver"})
         self.assertEqual(ran("pull_request", "scripts/replicated_kill_test.py"), {"storage_replicated_driver"})
@@ -295,9 +299,9 @@ class Compute(unittest.TestCase):
                   "kernel/resolved/qemu-compute-x86_64.config", "scripts/volumes_templates.py", "init/src/volumes.rs",
                   "init/src/volumes/tests.rs", "scripts/image-build.sh", "scripts/check_image.py", "tools/image.sh",
                   "images/tools.toml", "images/budget.toml", "images/debian.lock", "images/profiles/compute/packages.toml",
-                  "plugins/vm-driver/Cargo.lock", "plugins/vm-backup/Cargo.lock", "plugins/net-bridge/rust-toolchain.toml", "system/tunnel/Cargo.lock", "scripts/init_toolchain.py",
+                  "plugins/vm-driver/Cargo.lock", "plugins/vm-guest/Cargo.lock", "plugins/vm-backup/Cargo.lock", "plugins/net-bridge/rust-toolchain.toml", "system/tunnel/Cargo.lock", "scripts/init_toolchain.py",
                   "scripts/init-build.sh", "scripts/image_inventory.py", "images/seccomp/qemu.toml",
-                  "images/seccomp/vm-qemu.toml", "images/profiles/compute/production/init.toml", ".github/workflows/ci.yml"):
+                  "images/seccomp/vm-qemu.toml", "images/seccomp/vm-guest.toml", "images/profiles/compute/production/init.toml", ".github/workflows/ci.yml"):
             self.assertTrue({"run", "compute"} <= ran("pull_request", f), f)
 
     def test_the_vm_cluster_test_runs_whole_when_it_changes(self):

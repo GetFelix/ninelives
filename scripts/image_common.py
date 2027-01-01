@@ -93,9 +93,10 @@ PROGRAMS = {
     "nl-storage-box": "plugins/storage-box-driver",
     "nl-backup": "plugins/vm-backup",
     "nl-tunnel": "system/tunnel",
+    "nl-guest": "plugins/vm-guest",
 }
 # The features of its crate that a program is built with.
-PROGRAM_FEATURES = {"nl-backup": "host"}
+PROGRAM_FEATURES = {"nl-backup": "host", "nl-guest": "felix"}
 # What a joined machine runs in every profile, and nothing else does: the
 # production variant's (images/production/), since only that one joins.
 PRODUCTION_PROGRAMS = ("nl-credentials", "nl-links", "nl-figures")

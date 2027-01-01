@@ -178,6 +178,35 @@ class TestDevForward(unittest.TestCase):
         tun = fwd.parse_ipam_records(records, "tunnel-only")
         self.assertTrue(tun.is_tunnel)
 
+        # Real `fx cat /proc/ipam --json` encodes both `key` and `payload` as {text, hex, len}.
+        def bjson(s: str) -> dict:
+            raw = s.encode("utf-8")
+            return {"text": s, "hex": raw.hex(), "len": len(raw)}
+
+        fx_records = [
+            {
+                "kind": "output",
+                "name": "out",
+                "key": bjson("network/app-net"),
+                "payload": bjson(json.dumps({
+                    "format": 1, "kind": "private", "vlan": 120, "subnet": "10.20.0.0/24",
+                    "gateway": "10.20.0.1", "pool": ["10.20.0.10", "10.20.0.50"],
+                })),
+            },
+            {
+                "kind": "output",
+                "name": "out",
+                "key": bjson("lease/openbao-vault/0"),
+                "payload": bjson(json.dumps({
+                    "format": 1, "network": "app-net", "address": "10.20.0.10", "mac": "02:4e:00:00:00:00",
+                })),
+            },
+        ]
+        ep2 = fwd.parse_ipam_records(fx_records, "openbao-vault")
+        self.assertEqual(ep2.ip, "10.20.0.10")
+        self.assertEqual(ep2.wire_vlan, 120)
+        self.assertEqual(ep2.gateway, "10.20.0.1")
+
     def test_end_to_end_vlan_arp_icmp_and_large_tcp_over_dev_switch(self):
         with tempfile.TemporaryDirectory() as tmp:
             sock_path = pathlib.Path(tmp) / "switch.sock"

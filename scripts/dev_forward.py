@@ -161,16 +161,34 @@ def pick_local_ip(subnet_str: str, target_ip: str, gateway: str | None) -> str:
     raise ValueError(f"no free host address in {subnet_str} besides {target_ip}")
 
 
+def _decode_bytes_field(val: object) -> str:
+    """Decode a plain string or an `fx cat --json` bytes object (`{text, hex, len}`)."""
+    if isinstance(val, str):
+        return val
+    if isinstance(val, dict):
+        hex_str = val.get("hex")
+        if isinstance(hex_str, str):
+            try:
+                return bytes.fromhex(hex_str).decode("utf-8", "replace")
+            except ValueError:
+                pass
+        text = val.get("text")
+        if isinstance(text, str):
+            return text
+    return ""
+
+
 def parse_ipam_records(records: Iterable[dict], vm_name: str) -> VmEndpoint:
     """Fold `fx cat /proc/ipam --json` records to resolve VM IP, MAC, and network."""
     networks: dict[str, dict] = {}
     leases: dict[tuple[str, str], dict] = {}
     for rec in records:
-        key = rec.get("key")
+        if not isinstance(rec, dict):
+            continue
+        key = _decode_bytes_field(rec.get("key"))
         if not key:
             continue
-        payload = rec.get("payload")
-        text = payload.get("text", "") if isinstance(payload, dict) else (payload or "")
+        text = _decode_bytes_field(rec.get("payload"))
         if not text:
             if key.startswith("network/"):
                 networks.pop(key[len("network/"):], None)

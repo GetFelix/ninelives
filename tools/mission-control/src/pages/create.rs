@@ -364,12 +364,70 @@ fn vm_create_preview(
     }
 }
 
+/// Built-in operating system VM templates advertised in the Library.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct OsVmTemplate {
+    pub(crate) id: &'static str,
+    pub(crate) name: &'static str,
+    pub(crate) badge: &'static str,
+    pub(crate) image: &'static str,
+    pub(crate) default_name: &'static str,
+    pub(crate) user: &'static str,
+    pub(crate) vcpus: &'static str,
+    pub(crate) memory_mib: &'static str,
+    pub(crate) size_gib: &'static str,
+    pub(crate) summary: &'static str,
+}
+
+pub(crate) const OS_VM_TEMPLATES: [OsVmTemplate; 3] = [
+    OsVmTemplate {
+        id: "debian-13",
+        name: "Debian 13 (Trixie)",
+        badge: "DE",
+        image: "default/debian-13",
+        default_name: "debian-vm",
+        user: "debian",
+        vcpus: "2",
+        memory_mib: "2048",
+        size_gib: "20",
+        summary: "Minimal Debian 13 cloud server VM with virtio-net, cloud-init SSH, and persistent XFS boot disk.",
+    },
+    OsVmTemplate {
+        id: "ubuntu-24.04",
+        name: "Ubuntu 24.04 LTS (Noble)",
+        badge: "UB",
+        image: "default/ubuntu-24.04",
+        default_name: "ubuntu-vm",
+        user: "ubuntu",
+        vcpus: "2",
+        memory_mib: "2048",
+        size_gib: "20",
+        summary: "Ubuntu 24.04 LTS Server cloud VM with cloud-init SSH, systemd, and persistent XFS boot disk.",
+    },
+    OsVmTemplate {
+        id: "fedora-41",
+        name: "Fedora 41 Cloud",
+        badge: "FE",
+        image: "default/fedora-41",
+        default_name: "fedora-vm",
+        user: "fedora",
+        vcpus: "2",
+        memory_mib: "2048",
+        size_gib: "20",
+        summary: "Fedora 41 Cloud Base VM with SELinux enforcing, cloud-init SSH, and persistent XFS boot disk.",
+    },
+];
+
+pub(crate) fn os_vm_template(id: &str) -> Option<&'static OsVmTemplate> {
+    OS_VM_TEMPLATES.iter().find(|t| t.id == id)
+}
+
 #[component]
 pub(crate) fn Create(noun: String) -> Element {
     let feed = use_context::<Feed>();
     if !feed.whole {
         match noun.as_str() {
-            "vm" => return rsx! { LiveCreateVm {} },
+            "vm" => return rsx! { LiveCreateVm { template: None } },
             "volume" => return rsx! { LiveCreateVolume {} },
             "network" => return rsx! { LiveCreateNetwork {} },
             _ => {}
@@ -378,26 +436,57 @@ pub(crate) fn Create(noun: String) -> Element {
     rsx! { SampleCreate { noun } }
 }
 
+/// Pre-filled Create VM wizard launched from an OS VM entry in the Library.
+#[component]
+pub(crate) fn CreateVmTemplate(template: String) -> Element {
+    let feed = use_context::<Feed>();
+    if !feed.whole {
+        return rsx! { LiveCreateVm { template: Some(template) } };
+    }
+    rsx! { SampleCreate { noun: "vm".to_string() } }
+}
+
 /// Live VM creation form submitting `ninelives:vm/create@1` through `VmActor`.
 #[component]
-fn LiveCreateVm() -> Element {
+fn LiveCreateVm(#[props(default)] template: Option<String>) -> Element {
     let feed = use_context::<Feed>();
     let place = use_context::<Place>();
     let actor = use_context::<VmActor>();
     let first = use_context::<connect::First>();
     let can_send = first.cluster.read().is_some();
 
-    let mut name = use_signal(|| "app-vm".to_string());
-    let mut vcpus = use_signal(|| "2".to_string());
-    let mut memory_mib = use_signal(|| "1024".to_string());
+    let preset = template.as_deref().and_then(os_vm_template);
+    let mut name = use_signal(|| {
+        preset
+            .map(|t| t.default_name.to_string())
+            .unwrap_or_else(|| "app-vm".to_string())
+    });
+    let mut vcpus = use_signal(|| {
+        preset
+            .map(|t| t.vcpus.to_string())
+            .unwrap_or_else(|| "2".to_string())
+    });
+    let mut memory_mib = use_signal(|| {
+        preset
+            .map(|t| t.memory_mib.to_string())
+            .unwrap_or_else(|| "1024".to_string())
+    });
     let mut disk_mode = use_signal(|| "new".to_string());
-    let mut size_gib = use_signal(|| "10".to_string());
-    let mut image = use_signal(String::new);
+    let mut size_gib = use_signal(|| {
+        preset
+            .map(|t| t.size_gib.to_string())
+            .unwrap_or_else(|| "10".to_string())
+    });
+    let mut image = use_signal(|| preset.map(|t| t.image.to_string()).unwrap_or_default());
     let mut vol_name = use_signal(String::new);
     let mut existing_vol = use_signal(String::new);
     let mut network = use_signal(String::new);
     let mut address = use_signal(String::new);
-    let mut user = use_signal(|| "ops".to_string());
+    let mut user = use_signal(|| {
+        preset
+            .map(|t| t.user.to_string())
+            .unwrap_or_else(|| "ops".to_string())
+    });
     let mut ssh_key = use_signal(String::new);
     let mut machine = use_signal(String::new);
     let mut priority = use_signal(|| "normal".to_string());

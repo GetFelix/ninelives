@@ -10,6 +10,7 @@ use super::shared::{Led, Machines, OnMachine, WhyByFx, size};
 use crate::Route;
 use crate::chart;
 use crate::connect;
+use crate::copy::CodeBlock;
 use crate::data::thousands;
 use crate::feed::{Feed, Notice, Place, short_principal};
 use crate::networks::Lease;
@@ -534,7 +535,10 @@ pub(super) fn One(name: String) -> Element {
                         Cards { vm: vm.clone() }
                     },
                     VmTab::App => rsx! {
-                        AppRuntimePanel { vm_name: vm.name.clone() }
+                        AppRuntimePanel {
+                            vm_name: vm.name.clone(),
+                            is_app_runner: is_app_runner_vm(vm),
+                        }
                     },
                     VmTab::Snapshots => rsx! {
                         SnapshotsPanel { vm: vm.clone() }
@@ -543,7 +547,10 @@ pub(super) fn One(name: String) -> Element {
                         MetricsPanel { vm: vm.clone() }
                     },
                     VmTab::Console => rsx! {
-                        ConsolePanel { vm_name: vm.name.clone() }
+                        ConsolePanel {
+                            vm_name: vm.name.clone(),
+                            is_app_runner: is_app_runner_vm(vm),
+                        }
                     },
                     VmTab::History => rsx! {
                         HistoryPanel { vm_name: vm.name.clone() }
@@ -1008,7 +1015,7 @@ enum ConsoleMode {
 /// Interactive VM serial console, graphical VNC/RFB screen (`Which::Screen`),
 /// and zero-static-key short-lived certificate SSH access panel.
 #[component]
-fn ConsolePanel(vm_name: String) -> Element {
+fn ConsolePanel(vm_name: String, is_app_runner: bool) -> Element {
     let mut mode = use_signal(|| ConsoleMode::Serial);
     rsx! {
         div { class: "actions", style: "margin-bottom:var(--space-3)",
@@ -1028,7 +1035,7 @@ fn ConsolePanel(vm_name: String) -> Element {
         match mode() {
             ConsoleMode::Serial => rsx! { SerialConsoleView { vm_name } },
             ConsoleMode::Screen => rsx! { GraphicalScreenView { vm_name } },
-            ConsoleMode::Ssh => rsx! { ShortLivedSshView { vm_name } },
+            ConsoleMode::Ssh => rsx! { ShortLivedSshView { vm_name, is_app_runner } },
         }
     }
 }
@@ -1306,13 +1313,222 @@ fn GraphicalScreenView(vm_name: String) -> Element {
     }
 }
 
+/// Whether a VM boots the `nl-runner` container runtime (`serial runner` boot disk).
+fn is_app_runner_vm(vm: &Vm) -> bool {
+    wants(vm).is_some_and(|w| {
+        w.disks
+            .iter()
+            .any(|d| d.serial.as_deref() == Some("runner"))
+    })
+}
+
+/// Known service endpoint hint for advertised Library container apps.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct AppEndpointHint {
+    label: &'static str,
+    remote_port: u16,
+    local_port: u16,
+    url: &'static str,
+}
+
+fn app_endpoints(vm_name: &str) -> &'static [AppEndpointHint] {
+    let low = vm_name.to_ascii_lowercase();
+    if low.contains("openbao") || low.contains("vault") {
+        &[AppEndpointHint {
+            label: "OpenBao HTTP API & Web UI",
+            remote_port: 8200,
+            local_port: 8200,
+            url: "http://127.0.0.1:8200/ui/",
+        }]
+    } else if low.contains("forgejo") {
+        &[AppEndpointHint {
+            label: "Forgejo Web UI & Git HTTP",
+            remote_port: 3000,
+            local_port: 3000,
+            url: "http://127.0.0.1:3000/",
+        }]
+    } else if low.contains("postgres") {
+        &[AppEndpointHint {
+            label: "PostgreSQL SQL",
+            remote_port: 5432,
+            local_port: 5432,
+            url: "postgresql://postgres@127.0.0.1:5432/",
+        }]
+    } else if low.contains("caddy") {
+        &[
+            AppEndpointHint {
+                label: "Caddy HTTP",
+                remote_port: 80,
+                local_port: 8080,
+                url: "http://127.0.0.1:8080/",
+            },
+            AppEndpointHint {
+                label: "Caddy Admin API",
+                remote_port: 2019,
+                local_port: 2019,
+                url: "http://127.0.0.1:2019/config/",
+            },
+        ]
+    } else {
+        &[]
+    }
+}
+
+/// Connection details & localhost port-forwarder command for an app VM.
+#[component]
+fn AppConnectPanel(vm_name: String, spec: Option<vm_ops::VmSpecView>) -> Element {
+    let feed = use_context::<Feed>();
+    let lease_info = feed.networks.read().value().and_then(|nets| {
+        let lease = nets.of(&vm_name).next()?;
+        let net_name = lease.network.clone();
+        let ip = lease.address().to_string();
+        let vlan = nets.networks.iter().find_map(|e| {
+            if e.name == net_name {
+                e.record.as_ref().ok().map(|n| (n.kind.clone(), n.vlan))
+            } else {
+                None
+            }
+        });
+        Some((net_name, ip, vlan))
+    });
+    let mut endpoints: Vec<(String, u16, u16, String)> = Vec::new();
+    let known = app_endpoints(&vm_name);
+    if let Some(sp) = &spec {
+        for c in &sp.containers {
+            if let Some(port) = c.check_port {
+                let matched = known.iter().find(|h| h.remote_port == port);
+                let local = matched.map_or(if port < 1024 { 8080 } else { port }, |h| h.local_port);
+                let label = matched.map_or_else(
+                    || {
+                        format!(
+                            "{} ({})",
+                            c.name,
+                            c.check_kind.as_deref().unwrap_or("tcp").to_uppercase()
+                        )
+                    },
+                    |h| h.label.to_string(),
+                );
+                let url = matched.map_or_else(
+                    || {
+                        if c.check_kind.as_deref() == Some("http") {
+                            format!("http://127.0.0.1:{local}/")
+                        } else {
+                            format!("127.0.0.1:{local}")
+                        }
+                    },
+                    |h| h.url.to_string(),
+                );
+                if !endpoints.iter().any(|(_, r, _, _)| *r == port) {
+                    endpoints.push((label, port, local, url));
+                }
+            }
+        }
+    }
+    for h in known {
+        if !endpoints.iter().any(|(_, r, _, _)| *r == h.remote_port) {
+            endpoints.push((
+                h.label.to_string(),
+                h.remote_port,
+                h.local_port,
+                h.url.to_string(),
+            ));
+        }
+    }
+    let port_args = if endpoints.is_empty() {
+        "<port>".to_string()
+    } else {
+        endpoints
+            .iter()
+            .map(|(_, remote, local, _)| {
+                if remote == local {
+                    remote.to_string()
+                } else {
+                    format!("{remote}:{local}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let forward_cmd = format!("tools/cluster.sh forward {vm_name} {port_args}");
+
+    rsx! {
+        Panel {
+            title: "Connect to App".to_string(),
+            meta: "Dev-cluster localhost VLAN forwarder".to_string(),
+            div { class: "kpis", style: "margin-bottom:var(--space-3)",
+                if let Some((net_name, ip, vlan)) = &lease_info {
+                    div { class: "kpi",
+                        span { class: "k-l", "VM Address" }
+                        span { class: "k-v mono", "{ip}" }
+                        span { class: "k-s muted",
+                            match vlan {
+                                Some((kind, v)) if kind == "private" && *v >= 4096 => format!("{net_name} · private tunnel (vlan {v})"),
+                                Some((_, v)) if *v > 0 => format!("{net_name} · VLAN {v}"),
+                                _ => net_name.clone(),
+                            }
+                        }
+                    }
+                } else {
+                    div { class: "kpi",
+                        span { class: "k-l", "VM Address" }
+                        span { class: "k-v muted", "No NIC" }
+                        span { class: "k-s muted", "Attach a VLAN network on Summary & Hardware" }
+                    }
+                }
+                if endpoints.is_empty() {
+                    div { class: "kpi",
+                        span { class: "k-l", "Listening port" }
+                        span { class: "k-v mono", "container port" }
+                        span { class: "k-s muted", "Pass the container's TCP port to forward" }
+                    }
+                } else {
+                    for (label, remote, _, url) in endpoints.iter() {
+                        div { key: "{remote}", class: "kpi",
+                            span { class: "k-l", "{label}" }
+                            span { class: "k-v mono", ":{remote}" }
+                            span { class: "k-s mono xs", "{url}" }
+                        }
+                    }
+                }
+            }
+            if let Some((net_name, _, Some((kind, v)))) = &lease_info
+                && kind == "private"
+                && *v >= 4096
+            {
+                div { class: "callout warn", style: "margin-bottom:var(--space-3)",
+                    "Network “{net_name}” is an encrypted private tunnel (VLAN {v}) isolated between compute nodes. Attach a VLAN network (for example VLAN 120) to reach this app from your computer with "
+                    span { class: "mono", "tools/cluster.sh forward" }
+                    "."
+                }
+            }
+            p { class: "xs muted", style: "margin:0 0 var(--space-2)",
+                "Run this in a terminal on your computer to forward the app's port over the dev cluster switch to 127.0.0.1:"
+            }
+            CodeBlock {
+                code: forward_cmd,
+                aria_label: Some(format!("Copy forward command for {vm_name}")),
+            }
+        }
+    }
+}
+
 /// Zero-static-key short-lived OpenSSH certificate access guide for one VM.
 #[component]
-fn ShortLivedSshView(vm_name: String) -> Element {
+fn ShortLivedSshView(vm_name: String, is_app_runner: bool) -> Element {
     let feed = use_context::<Feed>();
     let mut principal = use_signal(|| "debian".to_string());
     let mut ttl_mins = use_signal(|| "60".to_string());
     let mut ca_name = use_signal(|| format!("ssh-ca-{vm_name}"));
+
+    if is_app_runner {
+        return rsx! {
+            div { class: "callout calm", style: "margin-bottom:var(--space-3)",
+                span { class: "chip", "nl-runner" }
+                " “{vm_name}” is a container-app VM managed by nl-runner and does not run an SSH server (port 22). Connect to the app's service port below, or inspect container logs and granted specification under the App & Containers tab."
+            }
+            AppConnectPanel { vm_name, spec: None }
+        };
+    }
 
     let vm_ip = feed
         .networks
@@ -1371,7 +1587,10 @@ fn ShortLivedSshView(vm_name: String) -> Element {
                     }
                 }
             }
-            pre { class: "code", "{provision_cmd}" }
+            CodeBlock {
+                code: provision_cmd,
+                aria_label: Some(format!("Copy SSH commands for {vm_name}")),
+            }
         }
     }
 }
@@ -1690,10 +1909,130 @@ fn HistoryPanel(vm_name: String) -> Element {
     }
 }
 
+/// Granted VM and container-app specification from `wl.admission.out`
+/// (matching `fx vm describe <vm>`): containers, commands, health checks,
+/// volume mounts, environment variables, disks, NICs, and raw JSON.
+#[component]
+fn VmSpecPanel(vm_name: String, spec: vm_ops::VmSpecView) -> Element {
+    rsx! {
+        Panel {
+            title: "Granted Specification".to_string(),
+            meta: format!("wl.admission.out:{} · seen @{}", spec.decision, spec.seen),
+            if !spec.containers.is_empty() {
+                for c in spec.containers.iter() {
+                    div {
+                        key: "{c.name}",
+                        class: "callout calm",
+                        style: "margin-bottom:var(--space-3)",
+                        div {
+                            class: "actions",
+                            style: "justify-content:space-between;margin-bottom:var(--space-2)",
+                            span {
+                                span { class: "chip ok", "container" }
+                                " "
+                                strong { class: "mono", "{c.name}" }
+                                if let Some(disk) = &c.disk {
+                                    span { class: "xs muted mono", " · disk {disk}" }
+                                }
+                            }
+                            if let Some(port) = c.check_port {
+                                span { class: "chip mono",
+                                    {format!(
+                                        "{} :{port}{}{}",
+                                        c.check_kind.as_deref().unwrap_or("tcp").to_uppercase(),
+                                        c.check_path.as_deref().unwrap_or(""),
+                                        c.check_every_s
+                                            .map(|s| format!(" · every {s}s"))
+                                            .unwrap_or_default()
+                                    )}
+                                }
+                            }
+                        }
+                        dl { class: "facts",
+                            if !c.args.is_empty() {
+                                dt { "Command" }
+                                dd { class: "mono xs", "{c.args.join(\" \")}" }
+                            }
+                            if let Some(dir) = &c.dir {
+                                dt { "Working dir" }
+                                dd { class: "mono xs", "{dir}" }
+                            }
+                            if let Some(user) = &c.user {
+                                dt { "User" }
+                                dd { class: "mono xs", "{user}" }
+                            }
+                            if !c.volumes.is_empty() {
+                                dt { "Mounts" }
+                                dd { class: "mono xs",
+                                    {c.volumes
+                                        .iter()
+                                        .map(|(k, v)| format!("{k} -> {v}"))
+                                        .collect::<Vec<_>>()
+                                        .join(", ")}
+                                }
+                            }
+                            if !c.env.is_empty() {
+                                dt { "Environment" }
+                                dd {
+                                    ul { class: "plain mono xs", style: "margin:0",
+                                        for (k, v) in c.env.iter() {
+                                            li { key: "{k}", "{k}={v}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            dl { class: "facts", style: "margin-bottom:var(--space-3)",
+                if let (Some(vcpus), Some(mem)) = (spec.vcpus, spec.memory_mib) {
+                    dt { "Sizing" }
+                    dd { class: "mono xs", "{vcpus} vCPU · {mem} MiB RAM" }
+                }
+                if !spec.nics.is_empty() {
+                    dt { "Networks" }
+                    dd { class: "mono xs", "{spec.nics.join(\", \")}" }
+                }
+                if !spec.disks.is_empty() {
+                    dt { "Disks" }
+                    dd {
+                        ul { class: "plain mono xs", style: "margin:0",
+                            for d in spec.disks.iter() {
+                                li { key: "{d.source}",
+                                    {format!(
+                                        "{}: {} ({}{}{})",
+                                        d.serial.as_deref().unwrap_or("disk"),
+                                        d.source,
+                                        if d.is_image { "image" } else { "volume" },
+                                        if d.boot { ", boot" } else { "" },
+                                        if d.read_only { ", read-only" } else { "" }
+                                    )}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            details {
+                summary { class: "xs muted", style: "cursor:pointer",
+                    "Raw specification JSON (fx vm describe {vm_name})"
+                }
+                div { style: "margin-top:var(--space-2)",
+                    CodeBlock {
+                        code: spec.pretty_json.clone(),
+                        aria_label: Some(format!("Copy specification JSON for {vm_name}")),
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Live `nl-runner` channel status, container health cards, in-guest volume
 /// usage, and container log viewer (`plg.vm.app.<vm>.{state,log}`).
 #[component]
-fn AppRuntimePanel(vm_name: String) -> Element {
+fn AppRuntimePanel(vm_name: String, is_app_runner: bool) -> Element {
     let first = use_context::<connect::First>();
     let mut tick = use_signal(|| 0u32);
     let mut filter = use_signal(String::new);
@@ -1718,7 +2057,27 @@ fn AppRuntimePanel(vm_name: String) -> Element {
         });
     });
 
+    let loaded_spec = match &*runtime.read() {
+        AppRuntimeState::Ready(snap) => snap.spec.as_deref().cloned(),
+        _ => None,
+    };
+
     rsx! {
+        if is_app_runner
+            || !app_endpoints(&vm_name).is_empty()
+            || loaded_spec.as_ref().is_some_and(|s| !s.containers.is_empty())
+        {
+            AppConnectPanel {
+                vm_name: vm_name.clone(),
+                spec: loaded_spec.clone(),
+            }
+        }
+        if let Some(spec) = loaded_spec {
+            VmSpecPanel {
+                vm_name: vm_name.clone(),
+                spec,
+            }
+        }
         Panel {
             title: "nl-runner App Runtime".to_string(),
             meta: format!("plg.vm.app.{vm_name}.{{state,log}}"),

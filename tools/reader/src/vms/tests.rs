@@ -393,3 +393,59 @@ fn provenance_reads_from_field_and_formats_summary() {
         ovf.summary()
     );
 }
+
+#[test]
+fn spec_extracts_openbao_containers_and_health_check() {
+    let d = Described {
+        body: json!({
+            "app": {
+                "containers": [
+                    {
+                        "args": ["bao", "server", "-config=/bao/config"],
+                        "check": {
+                            "every_s": 10,
+                            "http": 8200,
+                            "path": "/v1/sys/seal-status"
+                        },
+                        "dir": "/bao/data",
+                        "disk": "c0",
+                        "env": { "BAO_UI": "true" },
+                        "name": "openbao",
+                        "user": "100:1000",
+                        "volumes": { "data": "/bao/data" }
+                    }
+                ],
+                "format": 1
+            },
+            "disks": [
+                { "boot": true, "image": "system/nl-runner", "read_only": true, "serial": "runner" },
+                { "image": "system/app-openbao", "read_only": true, "serial": "c0" },
+                { "serial": "v-data", "volume": "openbao-vault-data" }
+            ],
+            "memory_mib": 1024,
+            "nics": [{ "network": "app-net" }],
+            "vcpus": 2
+        }),
+        decision: 37,
+        seen: 40,
+    };
+    let s = spec(&d);
+    assert_eq!(s.decision, 37);
+    assert_eq!(s.seen, 40);
+    assert_eq!(s.vcpus, Some(2));
+    assert_eq!(s.memory_mib, Some(1024));
+    assert_eq!(s.nics, vec!["app-net"]);
+    assert_eq!(s.disks.len(), 3);
+    assert_eq!(s.containers.len(), 1);
+    let c = &s.containers[0];
+    assert_eq!(c.name, "openbao");
+    assert_eq!(c.check_kind.as_deref(), Some("http"));
+    assert_eq!(c.check_port, Some(8200));
+    assert_eq!(c.check_path.as_deref(), Some("/v1/sys/seal-status"));
+    assert_eq!(c.check_every_s, Some(10));
+    assert_eq!(
+        c.volumes,
+        vec![("data".to_string(), "/bao/data".to_string())]
+    );
+    assert!(s.pretty_json.contains("\"openbao\""));
+}

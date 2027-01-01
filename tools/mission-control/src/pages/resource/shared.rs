@@ -81,10 +81,18 @@ pub(super) fn WhyByFx(from: String) -> Element {
     if why_reads(&use_context::<Place>()) {
         return rsx! {};
     }
+    let cmd = format!("fx why {from} --namespace {NAMESPACE}");
     rsx! {
         p { class: "note",
             "In a terminal, this follows the decision that made it: "
-            code { class: "mono", "fx why {from} --namespace {NAMESPACE}" }
+            span { class: "fx-inline",
+                code { class: "mono", "{cmd}" }
+                crate::copy::CopyButton {
+                    text: cmd,
+                    compact: true,
+                    aria_label: Some("Copy fx why command".to_string()),
+                }
+            }
         }
     }
 }

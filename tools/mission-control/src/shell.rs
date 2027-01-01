@@ -107,6 +107,204 @@ fn machine_link(id: &str) -> Route {
     Route::Node { id: id.to_string() }
 }
 
+/// What picking an item in the Command Palette (`Ctrl+K` / `/`) does.
+#[derive(Clone, PartialEq, Debug)]
+enum PaletteTarget {
+    Go(Route),
+    Program(String),
+    ToggleTheme,
+}
+
+/// One row shown inside the frosted-glass Command Palette.
+#[derive(Clone, PartialEq)]
+struct PaletteItem {
+    group: &'static str,
+    kind: &'static str,
+    label: String,
+    sub: String,
+    target: PaletteTarget,
+}
+
+/// Builds the filtered Command Palette items for query `raw_query`.
+/// When empty, shows Quick Actions; when non-empty, ranks matching cluster
+/// resources ahead of matching Quick Actions so pressing Enter on a resource
+/// name jumps straight to it.
+fn build_palette(
+    raw_query: &str,
+    workloads: &[data::Workload],
+    machines: &[Host],
+    vms: &[Thing],
+    volumes: &[String],
+    networks: &[String],
+    light_theme: bool,
+) -> Vec<PaletteItem> {
+    let q = raw_query.trim().to_lowercase();
+    let actions = vec![
+        PaletteItem {
+            group: "Quick actions",
+            kind: "Action",
+            label: "Create VM".to_string(),
+            sub: "Launch a new virtual machine".to_string(),
+            target: PaletteTarget::Go(Route::Create {
+                noun: "vm".to_string(),
+            }),
+        },
+        PaletteItem {
+            group: "Quick actions",
+            kind: "Action",
+            label: "Start an app from Library".to_string(),
+            sub: "Browse ready-to-run apps and programs".to_string(),
+            target: PaletteTarget::Go(Route::Library {
+                find: Default::default(),
+            }),
+        },
+        PaletteItem {
+            group: "Quick actions",
+            kind: "Action",
+            label: "Run a Wasm program".to_string(),
+            sub: "Submit a custom deterministic module".to_string(),
+            target: PaletteTarget::Go(Route::Run {}),
+        },
+        PaletteItem {
+            group: "Quick actions",
+            kind: "Action",
+            label: "Cluster & Telemetry Stats".to_string(),
+            sub: "Metrics, input lag, and admission stats".to_string(),
+            target: PaletteTarget::Go(Route::Stats {}),
+        },
+        PaletteItem {
+            group: "Quick actions",
+            kind: "Action",
+            label: "Activity & Audit".to_string(),
+            sub: "Request log and admission history".to_string(),
+            target: PaletteTarget::Go(Route::Audit {}),
+        },
+        PaletteItem {
+            group: "Quick actions",
+            kind: "Theme",
+            label: if light_theme {
+                "Switch to dark theme".to_string()
+            } else {
+                "Switch to light theme".to_string()
+            },
+            sub: "Toggle dark / light appearance".to_string(),
+            target: PaletteTarget::ToggleTheme,
+        },
+    ];
+    if q.is_empty() {
+        return actions;
+    }
+
+    let mut out = Vec::new();
+    const MAX_RESOURCES: usize = 10;
+    for w in workloads {
+        if out.len() >= MAX_RESOURCES {
+            break;
+        }
+        if w.name.to_lowercase().contains(&q) {
+            out.push(PaletteItem {
+                group: "Resources",
+                kind: "Program",
+                label: w.name.clone(),
+                sub: format!("{} · {}", w.state, w.holder),
+                target: PaletteTarget::Program(w.name.clone()),
+            });
+        }
+    }
+    for m in machines {
+        if out.len() >= MAX_RESOURCES {
+            break;
+        }
+        if m.id.to_lowercase().contains(&q) {
+            out.push(PaletteItem {
+                group: "Resources",
+                kind: "Machine",
+                label: m.id.clone(),
+                sub: if m.lost {
+                    "stopped reporting".to_string()
+                } else {
+                    m.word.clone()
+                },
+                target: PaletteTarget::Go(machine_link(&m.id)),
+            });
+        }
+    }
+    for vm in vms {
+        if out.len() >= MAX_RESOURCES {
+            break;
+        }
+        if !vm.id.is_empty() && vm.id.to_lowercase().contains(&q) {
+            out.push(PaletteItem {
+                group: "Resources",
+                kind: "VM",
+                label: vm.id.clone(),
+                sub: vm.says.clone(),
+                target: PaletteTarget::Go(Route::Resource {
+                    noun: "vm".to_string(),
+                    name: vm.id.clone(),
+                }),
+            });
+        }
+    }
+    for vol in volumes {
+        if out.len() >= MAX_RESOURCES {
+            break;
+        }
+        if vol.to_lowercase().contains(&q) {
+            out.push(PaletteItem {
+                group: "Resources",
+                kind: "Volume",
+                label: vol.clone(),
+                sub: "block volume".to_string(),
+                target: PaletteTarget::Go(Route::Resource {
+                    noun: "volume".to_string(),
+                    name: vol.clone(),
+                }),
+            });
+        }
+    }
+    for net in networks {
+        if out.len() >= MAX_RESOURCES {
+            break;
+        }
+        if net.to_lowercase().contains(&q) {
+            out.push(PaletteItem {
+                group: "Resources",
+                kind: "Network",
+                label: net.clone(),
+                sub: "virtual network".to_string(),
+                target: PaletteTarget::Go(Route::Resource {
+                    noun: "network".to_string(),
+                    name: net.clone(),
+                }),
+            });
+        }
+    }
+    for entry in library::sample() {
+        if out.len() >= MAX_RESOURCES {
+            break;
+        }
+        if entry.name.to_lowercase().contains(&q)
+            || entry.id.name.to_lowercase().contains(&q)
+            || entry.summary.to_lowercase().contains(&q)
+        {
+            out.push(PaletteItem {
+                group: "Library",
+                kind: "Library",
+                label: entry.name.clone(),
+                sub: entry.summary.clone(),
+                target: PaletteTarget::Go(library::page(&entry)),
+            });
+        }
+    }
+    for a in actions {
+        if a.label.to_lowercase().contains(&q) || a.sub.to_lowercase().contains(&q) {
+            out.push(a);
+        }
+    }
+    out
+}
+
 /// How the resource tree groups what it shows.
 #[derive(Clone, Copy, PartialEq)]
 enum TreeBy {
@@ -516,6 +714,10 @@ pub(crate) fn Shell() -> Element {
     let mut resizing = use_signal(|| false);
     let mut strip = use_signal(|| Strip::Auto);
     let mut search_open = use_signal(|| false);
+    let mut palette_open = use_signal(|| false);
+    let mut palette_idx = use_signal(|| 0usize);
+    let mut suppress_palette = use_signal(|| false);
+    let mut light_theme = use_signal(|| false);
     use_context_provider(|| TreeOpen(tree_open));
     let opened = use_signal(String::new);
     use_context_provider(|| Opened(opened));
@@ -757,6 +959,57 @@ pub(crate) fn Shell() -> Element {
         .filter(|e| e.outcome == Outcome::Refused)
         .count();
 
+    let vol_names: Vec<String> = feed
+        .volumes
+        .read()
+        .value()
+        .map(|k| k.volumes.iter().map(|v| v.name.clone()).collect())
+        .unwrap_or_default();
+    let net_names: Vec<String> = feed
+        .networks
+        .read()
+        .value()
+        .map(|k| k.networks.iter().map(|n| n.name.clone()).collect())
+        .unwrap_or_default();
+    let palette_items = build_palette(
+        &query.read(),
+        &workloads,
+        &machines,
+        &vm_things,
+        &vol_names,
+        &net_names,
+        light_theme(),
+    );
+    let palette_len = palette_items.len();
+    let active_palette_idx = if palette_len == 0 {
+        0
+    } else {
+        palette_idx().min(palette_len.saturating_sub(1))
+    };
+    let mut apply_palette = move |target: PaletteTarget| {
+        match target {
+            PaletteTarget::Go(dest) => {
+                go.push(dest);
+            }
+            PaletteTarget::Program(id) => {
+                moment.workload.set(Some(id.clone()));
+                go.push(Route::Program { name: id });
+            }
+            PaletteTarget::ToggleTheme => {
+                let next = !*light_theme.peek();
+                light_theme.set(next);
+                crate::page::set_theme(next);
+            }
+        }
+        palette_open.set(false);
+        palette_idx.set(0);
+        suppress_palette.set(true);
+        query.set(String::new());
+        let n = *searches.peek();
+        searches.set(n.wrapping_add(1));
+        miss.set(false);
+    };
+
     let jumps_to = "Jump to anything by name: a program, machine, page, path or library entry";
     let tabs = nav::tabs(&route);
     let waits = if feed.whole {
@@ -767,6 +1020,7 @@ pub(crate) fn Shell() -> Element {
     rsx! {
         div {
             class: "console",
+            "data-theme": if light_theme() { Some("light") } else { None },
             style: format!(
                 "--sidebar-width:{}px;{}",
                 sidebar_w(),
@@ -872,15 +1126,77 @@ pub(crate) fn Shell() -> Element {
                                     let _ = e.set_focus(true).await;
                                 }
                             },
-                            placeholder: "Jump to anything by name",
+                            placeholder: "Jump or run a command…",
                             "aria-label": jumps_to,
+                            "aria-expanded": palette_open(),
+                            onfocus: move |_| {
+                                if *suppress_palette.peek() {
+                                    suppress_palette.set(false);
+                                } else {
+                                    palette_open.set(true);
+                                    palette_idx.set(0);
+                                }
+                            },
+                            onclick: move |_| {
+                                suppress_palette.set(false);
+                                palette_open.set(true);
+                            },
+                            onblur: move |_| {
+                                palette_open.set(false);
+                            },
                             oninput: move |e| {
                                 query.set(e.value());
                                 miss.set(false);
+                                suppress_palette.set(false);
+                                palette_open.set(true);
+                                palette_idx.set(0);
                             },
-                            onkeydown: move |e| {
-                                if e.key() == Key::Enter {
-                                    jump(());
+                            onkeydown: {
+                                let palette_items = palette_items.clone();
+                                move |e| match e.key() {
+                                    Key::ArrowDown if !palette_items.is_empty() => {
+                                        e.prevent_default();
+                                        palette_open.set(true);
+                                        let next = active_palette_idx
+                                            .saturating_add(1)
+                                            .checked_rem(palette_items.len())
+                                            .unwrap_or(0);
+                                        palette_idx.set(next);
+                                    }
+                                    Key::ArrowUp if !palette_items.is_empty() => {
+                                        e.prevent_default();
+                                        palette_open.set(true);
+                                        let next = active_palette_idx
+                                            .checked_sub(1)
+                                            .unwrap_or(palette_items.len().saturating_sub(1));
+                                        palette_idx.set(next);
+                                    }
+                                    Key::Escape => {
+                                        palette_open.set(false);
+                                    }
+                                    Key::Enter => {
+                                        let empty_q = query.peek().trim().is_empty();
+                                        let explicit_pick = *palette_open.peek()
+                                            && (active_palette_idx > 0 || empty_q);
+                                        if explicit_pick
+                                            && let Some(item) = palette_items.get(active_palette_idx)
+                                        {
+                                            e.prevent_default();
+                                            apply_palette(item.target.clone());
+                                            return;
+                                        }
+                                        if !empty_q {
+                                            suppress_palette.set(true);
+                                            palette_open.set(false);
+                                            jump(());
+                                            if *miss.peek()
+                                                && let Some(first_item) = palette_items.first()
+                                            {
+                                                apply_palette(first_item.target.clone());
+                                            }
+                                        }
+                                    }
+                                    _ => {}
                                 }
                             },
                         }
@@ -1012,6 +1328,72 @@ pub(crate) fn Shell() -> Element {
                         path { d: "M4 7h16M4 12h16M4 17h16" }
                     }
                     span { class: "tree-toggle-text", "Menu" }
+                }
+            }
+            if palette_open() {
+                div {
+                    class: "palette-backdrop",
+                    "aria-hidden": "true",
+                    onmousedown: move |e| {
+                        e.prevent_default();
+                        palette_open.set(false);
+                    },
+                }
+                div {
+                    class: "palette-panel",
+                    role: "dialog",
+                    "aria-label": "Command palette",
+                    div { class: "palette-list", role: "listbox", "aria-label": "Jump targets and quick actions",
+                        if palette_items.is_empty() {
+                            div { class: "t-note", "No matching resource or command." }
+                        } else {
+                            for (idx , item) in palette_items.iter().enumerate() {
+                                {
+                                    let show_group = idx == 0
+                                        || palette_items
+                                            .get(idx.saturating_sub(1))
+                                            .is_none_or(|prev| prev.group != item.group);
+                                    let target = item.target.clone();
+                                    let is_active = idx == active_palette_idx;
+                                    rsx! {
+                                        Fragment { key: "pal-{item.kind}-{item.label}-{idx}",
+                                            if show_group {
+                                                div { class: "palette-group", "{item.group}" }
+                                            }
+                                            button {
+                                                r#type: "button",
+                                                role: "option",
+                                                "aria-selected": is_active,
+                                                class: if is_active { "palette-item active" } else { "palette-item" },
+                                                onmouseenter: move |_| palette_idx.set(idx),
+                                                onmousedown: move |e| {
+                                                    // Keep focus clean while handling mouse pick.
+                                                    e.prevent_default();
+                                                    apply_palette(target.clone());
+                                                },
+                                                span { class: "chip", "{item.kind}" }
+                                                span { class: "palette-label mono", "{item.label}" }
+                                                span { class: "palette-sub", "{item.sub}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    div { class: "palette-foot",
+                        span {
+                            kbd { "↑" }
+                            " "
+                            kbd { "↓" }
+                            " navigate · "
+                            kbd { "↵" }
+                            " open · "
+                            kbd { "Esc" }
+                            " close"
+                        }
+                        span { class: "mono xs", "/ or Ctrl K" }
+                    }
                 }
             }
             if tree_open() {
@@ -1872,5 +2254,40 @@ mod tests {
         let no_dc = by_tag(&hosts, &vms, &workloads, false);
         assert!(no_dc.iter().all(|g| g.hosts.is_empty()));
         assert!(no_dc.iter().any(|g| !g.workloads.is_empty()));
+    }
+
+    #[test]
+    fn command_palette_lists_quick_actions_and_ranks_resources_first() {
+        let hosts = data::hosts();
+        let vms = crate::plugins::vms();
+        let workloads = data::workloads();
+        let vols = vec!["pgdata".to_string()];
+        let nets = vec!["lab".to_string()];
+
+        // Empty query shows all 6 Quick Actions including Theme toggle.
+        let empty = build_palette("", &workloads, &hosts, &vms, &vols, &nets, false);
+        assert_eq!(empty.len(), 6);
+        assert!(empty.iter().any(|i| i.label == "Create VM"));
+        assert!(empty.iter().any(|i| i.target == PaletteTarget::ToggleTheme));
+
+        // Resource query ranks matching resources first.
+        let matches = build_palette("worker-1", &workloads, &hosts, &vms, &vols, &nets, false);
+        assert_eq!(
+            matches.first().map(|i| (i.kind, i.label.as_str())),
+            Some(("Machine", "worker-1"))
+        );
+
+        let vol_hit = build_palette("pgdata", &workloads, &hosts, &vms, &vols, &nets, false);
+        assert_eq!(
+            vol_hit.first().map(|i| (i.kind, i.label.as_str())),
+            Some(("Volume", "pgdata"))
+        );
+
+        let theme_hit = build_palette("theme", &workloads, &hosts, &vms, &vols, &nets, true);
+        assert_eq!(
+            theme_hit.first().map(|i| &i.target),
+            Some(&PaletteTarget::ToggleTheme)
+        );
+        assert!(theme_hit.first().is_some_and(|i| i.label.contains("dark")));
     }
 }

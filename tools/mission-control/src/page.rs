@@ -7,7 +7,7 @@
 //! mobile builds draw in the system's web view and reach it only through a
 //! script.
 
-pub(crate) use imp::{asked_state, on_key, save};
+pub(crate) use imp::{asked_state, on_key, save, set_theme};
 
 /// Names the window, or the browser's tab, after the page in it.
 pub(crate) fn name(page: &str) {
@@ -95,6 +95,15 @@ mod imp {
                 .and_then(|t| t.dyn_into::<Element>().ok())
                 .and_then(|t| t.closest("input, textarea, select").ok().flatten())
                 .is_some();
+            if !typing && !command && !e.alt_key() && e.key() == "/" {
+                e.prevent_default();
+                let search = page.get_element_by_id("jump");
+                if let Some(s) = search.and_then(|s| s.dyn_into::<HtmlInputElement>().ok()) {
+                    let _ = s.focus();
+                    s.select();
+                }
+                return;
+            }
             if !typing && !command && !e.alt_key() && super::is_step(&e.key()) {
                 runtime.in_scope(scope, || act(&e.key()));
             }
@@ -103,6 +112,20 @@ mod imp {
             document.add_event_listener_with_callback("keydown", listener.as_ref().unchecked_ref());
         if added.is_ok() {
             listener.forget();
+        }
+    }
+
+    /// Sets or clears `:root[data-theme='light']` on the web document root.
+    pub(crate) fn set_theme(light: bool) {
+        if let Some(root) = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.document_element())
+        {
+            if light {
+                let _ = root.set_attribute("data-theme", "light");
+            } else {
+                let _ = root.remove_attribute("data-theme");
+            }
         }
     }
 
@@ -163,7 +186,7 @@ mod imp {
             let mut keys = document::eval(
                 r#"document.addEventListener('keydown', (e) => {
                     const typing = e.target && e.target.closest && e.target.closest('input, textarea, select');
-                    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+                    if (((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') || (!typing && !e.ctrlKey && !e.metaKey && !e.altKey && e.key === '/')) {
                         e.preventDefault();
                         const s = document.getElementById('jump');
                         if (s) { s.focus(); s.select(); }
@@ -179,6 +202,8 @@ mod imp {
             }
         });
     }
+
+    pub(crate) fn set_theme(_light: bool) {}
 
     /// Only the web build has an address to ask with.
     pub(crate) fn asked_state() -> Option<String> {

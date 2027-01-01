@@ -732,10 +732,22 @@ fn LiveCreateVm() -> Element {
                     }
                 }
                 dt { "Same as" }
-                dd { class: "mono xs", style: "overflow-wrap:anywhere", "{preview.command}" }
+                dd {
+                    div { class: "fx-inline",
+                        code { class: "mono xs", style: "overflow-wrap:anywhere", "{preview.command}" }
+                        crate::copy::CopyButton {
+                            text: preview.command.clone(),
+                            compact: true,
+                            aria_label: Some("Copy fx vm create command".to_string()),
+                        }
+                    }
+                }
                 dt { "Request" }
                 dd {
-                    pre { class: "code", "{preview.request_json}" }
+                    crate::copy::CodeBlock {
+                        code: preview.request_json.clone(),
+                        aria_label: Some("Copy admission request JSON".to_string()),
+                    }
                 }
             }
             if !preview.blockers.is_empty() {

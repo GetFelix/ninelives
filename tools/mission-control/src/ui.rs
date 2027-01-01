@@ -28,16 +28,35 @@ pub(crate) fn Kpi(
             }
             span { class: "kpi-sub", {children} }
             if let Some(values) = spark.filter(|v| !v.is_empty()) {
-                svg {
-                    view_box: "0 0 100 32",
-                    preserve_aspect_ratio: "none",
-                    "aria-hidden": "true",
-                    polyline {
-                        points: chart::spark(&values),
-                        fill: "none",
-                        style: "stroke:var(--series-1)",
-                        stroke_width: "1.5",
-                        vector_effect: "non-scaling-stroke",
+                {
+                    let end = chart::spark_end(&values);
+                    rsx! {
+                        svg {
+                            view_box: "0 0 100 32",
+                            preserve_aspect_ratio: "none",
+                            "aria-hidden": "true",
+                            polygon {
+                                points: chart::spark_area(&values),
+                                style: "fill:var(--series-1);fill-opacity:0.12",
+                            }
+                            polyline {
+                                points: chart::spark(&values),
+                                fill: "none",
+                                style: "stroke:var(--series-1)",
+                                stroke_width: "1.6",
+                                stroke_linecap: "round",
+                                stroke_linejoin: "round",
+                                vector_effect: "non-scaling-stroke",
+                            }
+                            if let Some((ex, ey)) = end {
+                                circle {
+                                    cx: "{ex:.1}",
+                                    cy: "{ey:.1}",
+                                    r: "2.2",
+                                    style: "fill:var(--series-1)",
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -249,6 +268,7 @@ pub(crate) fn AreaChart(
     const H: f64 = 160.0;
     // Room above the plot for the Max label.
     const TOP: f64 = 38.0;
+    let mut hover = use_signal(|| None::<usize>);
     let w = chart::span(values.len(), slots, W);
     let line = chart::smooth(&values, w, H, lo, hi);
     let fill = chart::smooth_area(&values, w, H, lo, hi);
@@ -259,85 +279,192 @@ pub(crate) fn AreaChart(
             (x, y, lx, format!("Max {v:.1} {unit}"))
         })
     });
+    let terminal = values
+        .len()
+        .checked_sub(1)
+        .and_then(|last| chart::point(&values, last, w, H, lo, hi));
+    let hovered = hover().and_then(|i| {
+        let (x, y, v) = chart::point(&values, i, w, H, lo, hi)?;
+        let unit = peak_unit.unwrap_or("");
+        let label = if unit.is_empty() {
+            format!("{v:.1}")
+        } else {
+            format!("{v:.1} {unit}")
+        };
+        let slot_label = if x_labels.len() >= 2 && values.len() > 1 {
+            let frac = i as f64 / values.len().saturating_sub(1) as f64;
+            if frac <= 0.15 {
+                x_labels.first().copied().unwrap_or("")
+            } else if frac >= 0.85 {
+                x_labels.last().copied().unwrap_or("")
+            } else if x_labels.len() >= 3 && (0.35..=0.65).contains(&frac) {
+                x_labels.get(1).copied().unwrap_or("")
+            } else {
+                ""
+            }
+        } else {
+            ""
+        };
+        Some((i, x, y, label, slot_label))
+    });
+    let slice_count = values.len().max(1);
+    let slice_w = w / slice_count as f64;
     let glow = format!("{id}-glow");
     rsx! {
-        svg {
-            view_box: "0 0 600 198",
-            style: "width:100%;height:auto;display:block;overflow:visible",
-            role: "img",
-            "aria-label": "Chart",
-            defs {
-                linearGradient { id, x1: "0", x2: "0", y1: "0", y2: "1",
-                    stop { offset: "0", style: "stop-color:{color};stop-opacity:.35" }
-                    stop { offset: "1", style: "stop-color:{color};stop-opacity:0" }
-                }
-                filter { id: "{glow}",
-                    feGaussianBlur { std_deviation: "3" }
+        div { class: "chart-wrap",
+            div { class: "chart-readout",
+                if let Some((idx, _, _, val_label, slot_label)) = &hovered {
+                    span { class: "chip mono",
+                        if slot_label.is_empty() {
+                            {format!("#{} · {val_label}", idx.saturating_add(1))}
+                        } else {
+                            "{slot_label} · {val_label}"
+                        }
+                    }
+                } else if let Some((_, _, v)) = terminal {
+                    span { class: "mono xs muted",
+                        match peak_unit {
+                            Some(unit) => format!("latest {v:.1} {unit}"),
+                            None => format!("latest {v:.1}"),
+                        }
+                    }
                 }
             }
-            g { transform: "translate(0 {TOP})",
-                for y in ["10", "57", "103", "150"] {
-                    line {
-                        key: "{y}",
-                        x1: "0",
-                        x2: "600",
-                        y1: y,
-                        y2: y,
-                        style: "stroke:var(--grid)",
-                        stroke_width: "1",
+            svg {
+                view_box: "0 0 600 198",
+                style: "width:100%;height:auto;display:block;overflow:visible",
+                role: "img",
+                "aria-label": "Chart",
+                onmouseleave: move |_| hover.set(None),
+                defs {
+                    linearGradient { id, x1: "0", x2: "0", y1: "0", y2: "1",
+                        stop { offset: "0", style: "stop-color:{color};stop-opacity:var(--area-top)" }
+                        stop { offset: "1", style: "stop-color:{color};stop-opacity:0" }
+                    }
+                    filter { id: "{glow}",
+                        feGaussianBlur { std_deviation: "3" }
                     }
                 }
-                path { d: fill, fill: "url(#{id})" }
-                path {
-                    d: line,
-                    fill: "none",
-                    style: "stroke:{color}",
-                    stroke_width: "2",
-                    stroke_linecap: "round",
-                }
-                if let Some((x, y, lx, label)) = peak {
-                    circle {
-                        cx: "{x:.1}",
-                        cy: "{y:.1}",
-                        r: "9",
-                        opacity: ".5",
-                        style: "fill:{color}",
-                        filter: "url(#{glow})",
+                g { transform: "translate(0 {TOP})",
+                    for y in ["10", "57", "103", "150"] {
+                        line {
+                            key: "{y}",
+                            x1: "0",
+                            x2: "600",
+                            y1: y,
+                            y2: y,
+                            style: "stroke:var(--grid)",
+                            stroke_width: "1",
+                        }
                     }
-                    circle {
-                        cx: "{x:.1}",
-                        cy: "{y:.1}",
-                        r: "5",
-                        style: "fill:var(--card);stroke:{color}",
-                        stroke_width: "3",
-                    }
-                    rect {
-                        x: "{lx - 42.0:.1}",
-                        y: "{y - 38.0:.1}",
-                        width: "84",
-                        height: "24",
-                        rx: "6",
-                        style: "fill:var(--accent)",
-                    }
+                    path { d: fill, fill: "url(#{id})" }
                     path {
-                        d: "M{x - 5.0:.1} {y - 14.0:.1} l5 6 l5 -6z",
-                        style: "fill:var(--accent)",
+                        d: line,
+                        fill: "none",
+                        style: "stroke:{color}",
+                        stroke_width: "2",
+                        stroke_linecap: "round",
                     }
-                    text {
-                        x: "{lx:.1}",
-                        y: "{y - 21.5:.1}",
-                        text_anchor: "middle",
-                        style: "fill:var(--on-accent);font:var(--weight-bold) 12px var(--font-sans)",
-                        {label}
+                    if let Some((tx, ty, _)) = terminal {
+                        circle {
+                            cx: "{tx:.1}",
+                            cy: "{ty:.1}",
+                            r: "6",
+                            opacity: ".35",
+                            style: "fill:{color}",
+                            filter: "url(#{glow})",
+                        }
+                        circle {
+                            cx: "{tx:.1}",
+                            cy: "{ty:.1}",
+                            r: "3",
+                            style: "fill:{color}",
+                        }
+                    }
+                    if let Some((x, y, lx, label)) = peak {
+                        circle {
+                            cx: "{x:.1}",
+                            cy: "{y:.1}",
+                            r: "9",
+                            opacity: ".5",
+                            style: "fill:{color}",
+                            filter: "url(#{glow})",
+                        }
+                        circle {
+                            cx: "{x:.1}",
+                            cy: "{y:.1}",
+                            r: "5",
+                            style: "fill:var(--card);stroke:{color}",
+                            stroke_width: "3",
+                        }
+                        rect {
+                            x: "{lx - 42.0:.1}",
+                            y: "{y - 38.0:.1}",
+                            width: "84",
+                            height: "24",
+                            rx: "6",
+                            style: "fill:var(--accent)",
+                        }
+                        path {
+                            d: "M{x - 5.0:.1} {y - 14.0:.1} l5 6 l5 -6z",
+                            style: "fill:var(--accent)",
+                        }
+                        text {
+                            x: "{lx:.1}",
+                            y: "{y - 21.5:.1}",
+                            text_anchor: "middle",
+                            style: "fill:var(--on-accent);font:var(--weight-bold) 12px var(--font-sans)",
+                            {label}
+                        }
+                    }
+                    if let Some((_, hx, hy, _, _)) = &hovered {
+                        line {
+                            x1: "{hx:.1}",
+                            y1: "4",
+                            x2: "{hx:.1}",
+                            y2: "156",
+                            style: "stroke:var(--accent-ink)",
+                            stroke_width: "1",
+                            stroke_dasharray: "3 3",
+                            pointer_events: "none",
+                        }
+                        circle {
+                            cx: "{hx:.1}",
+                            cy: "{hy:.1}",
+                            r: "7",
+                            opacity: ".45",
+                            style: "fill:{color}",
+                            filter: "url(#{glow})",
+                            pointer_events: "none",
+                        }
+                        circle {
+                            cx: "{hx:.1}",
+                            cy: "{hy:.1}",
+                            r: "4",
+                            style: "fill:var(--card);stroke:{color}",
+                            stroke_width: "2.5",
+                            pointer_events: "none",
+                        }
+                    }
+                    for i in 0..values.len() {
+                        rect {
+                            key: "hit-{i}",
+                            x: "{i as f64 * slice_w:.1}",
+                            y: "0",
+                            width: "{slice_w.max(2.0):.1}",
+                            height: "{H:.1}",
+                            fill: "transparent",
+                            onmouseenter: move |_| hover.set(Some(i)),
+                        }
                     }
                 }
             }
-        }
-        div {
-            class: "xs muted",
-            style: "display:flex;justify-content:space-between;margin-top:var(--space-1)",
-            for l in x_labels.iter().copied() {
-                span { {l} }
+            div {
+                class: "xs muted",
+                style: "display:flex;justify-content:space-between;margin-top:var(--space-1)",
+                for l in x_labels.iter().copied() {
+                    span { {l} }
+                }
             }
         }
     }

@@ -140,6 +140,10 @@ def collect(source: pathlib.Path, programs: dict[str, tuple[pathlib.Path, tuple[
     covers[rust_text(source)].add("the Rust standard library")
     font = ROOT / "tools" / "mission-control" / "assets" / "OFL.txt"
     covers[font.read_text(encoding="utf-8").strip()].add("Inter, the font in mission control")
+    mono_font = ROOT / "tools" / "mission-control" / "assets" / "OFL-JetBrainsMono.txt"
+    covers[mono_font.read_text(encoding="utf-8").strip()].add(
+        "JetBrains Mono, the monospace font in mission control"
+    )
     out = ["The programs of this release, and the crates each workspace builds:", "", *ours, "",
            "NineLives and felixd are under the MIT licence, Felix under AGPL-3.0-only.",
            "The source archive beside this file holds Felix's and felixd's source and that",

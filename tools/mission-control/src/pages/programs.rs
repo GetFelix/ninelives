@@ -1194,6 +1194,7 @@ pub(crate) fn Program(name: String) -> Element {
         if let Some(from) = w.written.clone() {
             Link { class: "btn", to: Route::Why { from }, "Why its last output" }
         }
+        crate::copy::PathPill { path: format!("/proc/{}", w.name) }
         Link { class: "btn", to: Route::Programs {}, "All programs" }
     };
 
@@ -1261,13 +1262,14 @@ pub(crate) fn Program(name: String) -> Element {
                         ),
                     }
                 }
-                pre {
-                    class: "code",
-                    style: "margin:var(--space-2) 0",
-                    match action {
-                        Action::Stop => format!("fx stop /proc/{}", w.name),
-                        Action::Start => format!("fx start /proc/{}", w.name),
-                        Action::Remove => format!("fx rm /proc/{}", w.name),
+                div { style: "margin:var(--space-2) 0",
+                    crate::copy::CodeBlock {
+                        code: match action {
+                            Action::Stop => format!("fx stop /proc/{}", w.name),
+                            Action::Start => format!("fx start /proc/{}", w.name),
+                            Action::Remove => format!("fx rm /proc/{}", w.name),
+                        },
+                        aria_label: Some("Copy fx command".to_string()),
                     }
                 }
                 div { class: "actions",
@@ -1306,7 +1308,7 @@ pub(crate) fn Program(name: String) -> Element {
             }
         }
 
-        div { class: "kpis",
+        div { class: "kpis compact-kpis",
             Kpi {
                 label: "State",
                 value: w.state.clone(),

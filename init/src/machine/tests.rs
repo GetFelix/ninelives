@@ -1610,6 +1610,40 @@ mod with_services {
     }
 
     #[test]
+    fn t69_bare_metal_first_boot_step_outside_bounds_reboots() {
+        let build = Duration::from_secs(1_800_000_000);
+        let mut m = running();
+        m.set_clock_bounds(build, clock_watch::MAX_FORWARD_FROM_BUILD);
+        m.handle(T0, Event::Ledger(ledger([None; 2], Duration::ZERO, true)));
+        let s = |boot_s: i64, real_s: i64| clock_watch::Sample {
+            boot_ns: i128::from(boot_s) * 1_000_000_000,
+            real_ns: i128::from(real_s) * 1_000_000_000,
+            mono_ns: i128::from(boot_s) * 1_000_000_000,
+            raw_ns: i128::from(boot_s) * 1_000_000_000,
+            synced: false,
+        };
+        assert!(
+            m.handle(
+                T0,
+                Event::ClockRead {
+                    sample: s(1, 0),
+                    hourly: false,
+                }
+            )
+            .is_empty()
+        );
+        // Attacker jumps the clock 10 years ahead past build_time + MAX_FORWARD_FROM_BUILD.
+        let far = 1_800_000_000 + 10 * 365 * 86_400;
+        let actions = m.handle(secs(10), Event::ClockSet(s(2, far)));
+        assert_eq!(
+            clock_records(&actions)[0].result,
+            Some("step past forward bound")
+        );
+        assert_eq!(loss_records(&actions)[0].service, Some("time"));
+        assert!(actions.contains(&Action::SyncRecords));
+    }
+
+    #[test]
     fn a_pools_children_go_once_their_service_is_stopped_or_failed() {
         let felixd = Spec {
             children: true,

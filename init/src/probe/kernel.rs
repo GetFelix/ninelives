@@ -207,8 +207,9 @@ pub(crate) fn core_pattern_problem(open: Result<(), i32>) -> Option<String> {
 
 /// One line for each file of `/sys/devices/system/cpu/vulnerabilities`,
 /// sorted by name, and how many of them start with `Vulnerable`, which the
-/// cloud boot test will fail on (K11). A file's text is cut at its first
-/// line and at 200 bytes, since it comes from the kernel but is printed.
+/// hardened/cloud boot test fails on (K11, S17, #61). A file's text is cut at
+/// its first line and at 200 bytes, since it comes from the kernel but is
+/// printed.
 pub(crate) fn vulnerability_report(files: &[(String, String)]) -> (Vec<String>, usize) {
     let mut sorted: Vec<&(String, String)> = files.iter().collect();
     sorted.sort_by(|a, b| a.0.cmp(&b.0));
@@ -225,6 +226,120 @@ pub(crate) fn vulnerability_report(files: &[(String, String)]) -> (Vec<String>, 
         })
         .collect();
     (lines, vulnerable)
+}
+
+/// Problems found in `/sys/devices/system/cpu/vulnerabilities/*` on hardened
+/// targets (S17, K11, #61): an empty directory, an empty vulnerability file,
+/// any entry reporting `Vulnerable`, or any entry reporting missing microcode
+/// (`no microcode`).
+pub(crate) fn vulnerability_problems(files: &[(String, String)]) -> Vec<String> {
+    if files.is_empty() {
+        return vec![
+            "/sys/devices/system/cpu/vulnerabilities is empty: kernel reports no CPU mitigations (S17)"
+                .to_owned(),
+        ];
+    }
+    let mut sorted: Vec<&(String, String)> = files.iter().collect();
+    sorted.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut problems = Vec::new();
+    for (name, text) in sorted {
+        let first = text.lines().next().unwrap_or("").trim();
+        let shown: String = first.chars().take(200).collect();
+        if shown.is_empty() {
+            problems.push(format!("cpu vulnerability {name}: empty report"));
+        } else if shown.starts_with("Vulnerable")
+            || shown.to_ascii_lowercase().contains("no microcode")
+        {
+            problems.push(format!("cpu vulnerability {name}: {shown}"));
+        }
+    }
+    problems
+}
+
+/// Reads every vulnerability file in `dir` (normally
+/// `/sys/devices/system/cpu/vulnerabilities`), returning sorted `(name, text)`
+/// pairs. Factored out so unit tests can run over synthetic directories (#61).
+pub(crate) fn read_vulnerabilities(dir: &std::path::Path) -> Result<Vec<(String, String)>, String> {
+    let entries = std::fs::read_dir(dir).map_err(|e| format!("reading {}: {e}", dir.display()))?;
+    let mut files = Vec::new();
+    for entry in entries {
+        let entry =
+            entry.map_err(|e| format!("reading {}: an entry failed: {e}", dir.display()))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let text = std::fs::read_to_string(entry.path())
+            .map_err(|e| format!("reading {}/{name}: {e}", dir.display()))?;
+        files.push((name, text));
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(files)
+}
+
+/// Extracts the `microcode` revision reported for each processor stanza in
+/// `/proc/cpuinfo` (`Some(rev)` if present, `None` if a stanza omits it).
+pub(crate) fn microcode_revisions(cpuinfo: &str) -> Vec<Option<String>> {
+    let mut out = Vec::new();
+    let mut in_processor = false;
+    let mut current: Option<String> = None;
+    for line in cpuinfo.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            if in_processor {
+                out.push(current.take());
+                in_processor = false;
+            }
+            continue;
+        }
+        if let Some((key, value)) = trimmed.split_once(':') {
+            let key = key.trim();
+            let value = value.trim();
+            if key == "processor" {
+                if in_processor {
+                    out.push(current.take());
+                }
+                in_processor = true;
+            } else if key == "microcode" && in_processor {
+                current = Some(value.to_owned());
+            }
+        }
+    }
+    if in_processor {
+        out.push(current);
+    }
+    out
+}
+
+/// Checks `/proc/cpuinfo` microcode revisions on hardened targets (S17, #61).
+/// When `require_microcode` is true (x86_64 bare-metal/hardened targets), every
+/// listed CPU must report a non-zero hexadecimal microcode revision; aarch64
+/// has no OS-loaded microcode and passes `false`.
+pub(crate) fn microcode_problem(require_microcode: bool, cpuinfo: &str) -> Option<String> {
+    if !require_microcode {
+        return None;
+    }
+    let revisions = microcode_revisions(cpuinfo);
+    if revisions.is_empty() {
+        return Some(
+            "/proc/cpuinfo lists no processor stanzas for microcode check (S17)".to_owned(),
+        );
+    }
+    for (idx, rev) in revisions.iter().enumerate() {
+        let Some(text) = rev.as_deref() else {
+            return Some(format!(
+                "cpu {idx}: /proc/cpuinfo reports no microcode revision (S17)"
+            ));
+        };
+        let hex = text
+            .strip_prefix("0x")
+            .or_else(|| text.strip_prefix("0X"))
+            .unwrap_or(text);
+        let parsed = u64::from_str_radix(hex, 16).ok();
+        if parsed.is_none_or(|v| v == 0) {
+            return Some(format!(
+                "cpu {idx}: invalid or zero microcode revision {text:?} (S17)"
+            ));
+        }
+    }
+    None
 }
 
 /// Where the test image keeps the reviewed config,

@@ -183,6 +183,18 @@ pub(crate) const METADATA_PORT: Port = Port {
     number: 80,
 };
 
+/// NTS Key Establishment (RFC 8915, section 4): TLS over TCP/4460 (S15, #59).
+pub(crate) const NTS_KE_PORT: Port = Port {
+    proto: Proto::Tcp,
+    number: 4460,
+};
+
+/// NTP time exchange (RFC 5905 / RFC 8915): UDP/123 (S15, #59).
+pub(crate) const NTP_PORT: Port = Port {
+    proto: Proto::Udp,
+    number: 123,
+};
+
 /// A memory value as cgroup v2 takes it: bytes, or no limit.
 /// Ordered: any number of bytes is below `Max`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -219,6 +231,11 @@ pub(crate) struct Machine {
     /// has none. Only the service with `metadata = true` reaches them
     /// (S18).
     pub(crate) metadata: Vec<IpAddr>,
+    /// Bare-metal NTS (RFC 8915) server addresses (S15, #59); empty where
+    /// the platform has a hypervisor clock. Only the `time` service with
+    /// `nts = true` reaches them, on TCP/4460 (NTS-KE) and UDP/123
+    /// (authenticated NTP).
+    pub(crate) nts_servers: Vec<IpAddr>,
     /// `role`: the machine's role when the image fixes it, so PID 1 never
     /// reads `$DATA/join/role` and runs no join. Only `issuer` (issuer.md,
     /// "Where it runs"); `None` on a machine the join gives its role.
@@ -426,6 +443,9 @@ pub(crate) struct Service {
     pub(crate) connect_local: Vec<Port>,
     /// Whether it may reach `machine.metadata`.
     pub(crate) metadata: bool,
+    /// Whether the `time` service may reach `machine.nts_servers` on
+    /// TCP/4460 (NTS-KE) and UDP/123 (authenticated NTP) (S15, #59).
+    pub(crate) nts: bool,
     /// `on_launcher_loss = "reboot"`: a lost launcher reboots the machine,
     /// within I23's limit, instead of leaving the service `failed`.
     pub(crate) reboot_on_loss: bool,
@@ -752,6 +772,7 @@ fn parse_machine(t: &Table, p: &mut Problems) -> Option<Machine> {
             "watchdog_s",
             "shutdown_budget_s",
             "metadata",
+            "nts_servers",
             "role",
         ],
         p,
@@ -767,6 +788,7 @@ fn parse_machine(t: &Table, p: &mut Problems) -> Option<Machine> {
     let watchdog_s = f.int("watchdog_s", true, p);
     let shutdown_budget_s = f.int("shutdown_budget_s", true, p);
     let metadata = parse_addresses(&f, "metadata", p);
+    let nts_servers = parse_addresses(&f, "nts_servers", p);
     let role = match f.string("role", false, p).as_deref() {
         None => Some(None),
         Some("issuer") => Some(Some(Role::Issuer)),
@@ -789,6 +811,7 @@ fn parse_machine(t: &Table, p: &mut Problems) -> Option<Machine> {
         watchdog_s: watchdog_s?,
         shutdown_budget_s: shutdown_budget_s?,
         metadata: metadata?,
+        nts_servers: nts_servers?,
         role: role?,
     })
 }
@@ -845,7 +868,7 @@ fn parse_mount(t: &Table, i: usize, p: &mut Problems) -> Option<MountEntry> {
     })
 }
 
-const SERVICE_KEYS: [&str; 40] = [
+const SERVICE_KEYS: [&str; 41] = [
     "name",
     "roles",
     "phase",
@@ -878,6 +901,7 @@ const SERVICE_KEYS: [&str; 40] = [
     "listen_local",
     "connect_local",
     "metadata",
+    "nts",
     "on_launcher_loss",
     "console",
     "children",
@@ -949,6 +973,7 @@ fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
     let listen_local = parse_ports(&f, "listen_local", p);
     let connect_local = parse_ports(&f, "connect_local", p);
     let metadata = f.boolean("metadata", p).unwrap_or(false);
+    let nts = f.boolean("nts", p).unwrap_or(false);
     let console = f.boolean("console", p).unwrap_or(false);
     let children = f
         .table("children", false, p)
@@ -1005,6 +1030,7 @@ fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
         listen_local: listen_local?,
         connect_local: connect_local?,
         metadata,
+        nts,
         reboot_on_loss,
         console,
         children,
@@ -1395,13 +1421,18 @@ fn is_net_bridge(s: &Service) -> bool {
 /// The packet filter's inputs (firewall.md): who connects where (S18), what
 /// is open to other machines (S7), and who reaches cloud metadata.
 fn check_network(c: &Config, p: &mut Problems) {
-    for a in &c.machine.metadata {
-        let mapped = matches!(a, IpAddr::V6(v6) if v6.to_ipv4_mapped().is_some());
-        if a.is_unspecified() || a.is_loopback() || a.is_multicast() || mapped {
-            p.add(
-                "machine.metadata",
-                format!("`{a}` is not a unicast address on the network"),
-            );
+    for (field, addrs) in [
+        ("machine.metadata", &c.machine.metadata),
+        ("machine.nts_servers", &c.machine.nts_servers),
+    ] {
+        for a in addrs {
+            let mapped = matches!(a, IpAddr::V6(v6) if v6.to_ipv4_mapped().is_some());
+            if a.is_unspecified() || a.is_loopback() || a.is_multicast() || mapped {
+                p.add(
+                    field,
+                    format!("`{a}` is not a unicast address on the network"),
+                );
+            }
         }
     }
     if let Some(guest) = &c.guest {
@@ -1460,10 +1491,10 @@ fn check_network(c: &Config, p: &mut Problems) {
         // filter itself is phase 0: nothing there has a network to use.
         let listens = !s.listen.is_empty() || !s.listen_local.is_empty();
         let connects = !s.connect.is_empty() || !s.connect_local.is_empty();
-        if s.phase == 0 && (connects || listens || s.metadata) {
+        if s.phase == 0 && (connects || listens || s.metadata || s.nts) {
             p.add(
                 &at,
-                "a phase 0 service has no `connect`, `connect_local`, `listen`, `listen_local` or `metadata`",
+                "a phase 0 service has no `connect`, `connect_local`, `listen`, `listen_local`, `metadata` or `nts`",
             );
         }
         // Landlock's connect right is TCP's alone, so it could not hold a
@@ -1516,6 +1547,23 @@ fn check_network(c: &Config, p: &mut Problems) {
                 p.add(
                     &at,
                     "`metadata` is true but `machine.metadata` lists no address",
+                );
+            }
+        }
+        if s.nts {
+            if s.name != crate::ptp::SERVICE {
+                p.add(&at, "only the `time` service may enable `nts`");
+            }
+            if c.machine.nts_servers.is_empty() {
+                p.add(
+                    &at,
+                    "`nts` is true but `machine.nts_servers` lists no address",
+                );
+            }
+            if s.connect.contains(&NTP_PORT) {
+                p.add(
+                    &at,
+                    "`nts` pins udp/123 to `machine.nts_servers`; do not also list udp/123 in `connect`",
                 );
             }
         }

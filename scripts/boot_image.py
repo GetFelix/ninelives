@@ -1488,6 +1488,34 @@ def time_service(log: str) -> tuple[bool, list[str]]:
                   if r["state"] in ("exited", "backoff", "failed") and r.get("machine") != "stopping"][:1]
 
 
+CPU_VULN_PREFIX = "init probe inspect: cpu vulnerability "
+
+
+def cpu_vulnerability_errors(log: str) -> list[str]:
+    """Why a hardened/cloud boot fails S17 (#61): no CPU vulnerability lines
+    were reported by the inspector, or any vulnerability reports `Vulnerable`,
+    `no microcode`, or an `S17 failure`."""
+    errors: list[str] = []
+    reported = 0
+    for line in lines(log):
+        if "init probe inspect: S17 failure:" in line:
+            errors.append(line.strip())
+            continue
+        if CPU_VULN_PREFIX not in line:
+            continue
+        reported += 1
+        entry = line.split(CPU_VULN_PREFIX, 1)[1].strip()
+        name, _, status = entry.partition(":")
+        status = status.strip()
+        if not status:
+            errors.append(f"S17 cpu vulnerability {name}: empty report")
+        elif status.startswith("Vulnerable") or "no microcode" in status.lower():
+            errors.append(f"S17 cpu vulnerability {name}: {status}")
+    if reported == 0:
+        errors.append("S17: no CPU vulnerability report lines from nl-inspect")
+    return errors
+
+
 # The production image's join (images/production/init.toml; join.md, #5).
 # These boots write no config partition, so it reads all zeros, which on an
 # image that is not a cloud's is a partition that does not parse: the join
@@ -1981,6 +2009,9 @@ def main() -> int:
     ap.add_argument("--rogue-ntp", action="store_true",
                     help="with --services: a NIC on the test network, where an NTP server an hour off must not move "
                          "the guest's clock and must never be asked (#59); needs to bind udp/123")
+    ap.add_argument("--strict-cpu", action="store_true",
+                    help="with --services: fail if /sys/devices/system/cpu/vulnerabilities reports Vulnerable "
+                         "or missing microcode (S17, #61)")
     ap.add_argument("--host-clock", action="store_true",
                     help="with --issuer: vouch for the RTC with a disk, so the clock is the host's where there is no "
                          "KVM clock, and provisioning must get past it")
@@ -1999,6 +2030,8 @@ def main() -> int:
         raise SystemExit("--splash is x86_64 only: aarch64's virt machine has no VGA")
     if args.rogue_ntp and not args.services:
         raise SystemExit("--rogue-ntp is part of the test image's --services boot")
+    if args.strict_cpu and not args.services:
+        raise SystemExit("--strict-cpu is part of the test image's --services boot")
     if args.host_clock and not args.issuer:
         raise SystemExit("--host-clock is part of the issuer image's --issuer boot")
     if args.offset_differs_from and not args.corrupt:
@@ -2071,6 +2104,8 @@ def main() -> int:
         # serial log has the same lines.
         shot_errors += [f"on screen too, maybe: {l}" for l in lines(text) if "EFI stub:" in l or "EFI:" in l][:5]
     errors = verdict(text, expect, args.arch, other) + shot_errors
+    if args.strict_cpu:
+        errors += cpu_vulnerability_errors(text)
     ntp = None
     if rogue is not None:
         capture = None

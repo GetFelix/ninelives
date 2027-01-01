@@ -11,7 +11,7 @@
 
 #![cfg_attr(not(test), allow(dead_code))]
 
-use crate::config::{Landlock, METADATA_PORT, Port, Proto, Service};
+use crate::config::{Landlock, METADATA_PORT, NTS_KE_PORT, Port, Proto, Service};
 
 /// The Landlock ABI the launcher needs: 6 (Linux 6.12) adds the signal and
 /// abstract unix socket scopes, without which a service could signal its
@@ -109,6 +109,9 @@ pub(crate) fn ports(service: &Service) -> Vec<(u16, u64)> {
     }
     if service.metadata {
         *out.entry(METADATA_PORT.number).or_default() |= CONNECT_TCP;
+    }
+    if service.nts {
+        *out.entry(NTS_KE_PORT.number).or_default() |= CONNECT_TCP;
     }
     out.into_iter().collect()
 }

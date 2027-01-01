@@ -361,6 +361,20 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
                 ..Record::new(MachineState::Booting)
             });
         }
+        // On bare metal with no hypervisor clock or host voucher, use NTS if
+        // configured (`machine.nts_servers` and a `time` service with `nts = true`).
+        if clock == ptp::Clock::None
+            && let Some(c) = config
+            && !c.machine.nts_servers.is_empty()
+            && c.services.iter().any(|s| s.nts)
+        {
+            clock = ptp::Clock::Nts;
+            ops.record(&Record {
+                step: Some(ptp::NTS_STEP),
+                result: Some("configured"),
+                ..Record::new(MachineState::Booting)
+            });
+        }
     }
     // Step 5, with or without the data partition: the devices services and
     // pools are given (`devices`), each recorded with its path. It never

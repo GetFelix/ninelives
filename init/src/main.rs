@@ -131,6 +131,7 @@ fn entry() -> ! {
     }
     let now = event_loop::Os::now(&os);
     let (mut machine, first) = machine::Machine::with_services(outcome, phases, now);
+    machine.set_clock_bounds(clock_watch::BUILD_TIME, clock_watch::MAX_FORWARD_FROM_BUILD);
     event_loop::run(&mut os, &mut machine, first)
 }
 

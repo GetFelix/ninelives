@@ -289,6 +289,11 @@ impl Machine {
         (machine, actions)
     }
 
+    /// Sets bare-metal first-boot NTS bounds on PID 1's clock watch (#270).
+    pub(crate) fn set_clock_bounds(&mut self, build_time: Duration, max_forward: Duration) {
+        self.clock = clock_watch::Watch::with_bounds(build_time, max_forward);
+    }
+
     pub(crate) fn handle(&mut self, now: Duration, event: Event) -> Vec<Action> {
         let mut actions = Vec::new();
         match event {

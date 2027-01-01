@@ -479,3 +479,105 @@ class Profiles(unittest.TestCase):
             policy = ckc.load_policy(ckc.KERNEL / "policy.toml", arch)
             self.assertIn("CONFIG_KVM", policy.unset)
             self.assertNotIn("kvm.nx_huge_pages=force", policy.required)
+
+
+class MicrocodeAndMitigations(unittest.TestCase):
+    """S17 (#61): built-in bare-metal microcode, AMD SHA table check, and cmdline mitigations."""
+
+    BASE_X86 = {
+        "CONFIG_CPU_MITIGATIONS": "y",
+        "CONFIG_MICROCODE": "y",
+        "CONFIG_MICROCODE_LATE_LOADING": ckc.UNSET,
+        "CONFIG_FW_LOADER": "y",
+        "CONFIG_EXTRA_FIRMWARE_DIR": '"firmware"',
+        "CONFIG_EXTRA_FIRMWARE": '"amd-ucode/microcode_amd_fam19h.bin intel-ucode/06-8f-08"',
+    }
+
+    def test_bare_metal_fragments_include_microcode_fragment_and_lint_clean(self):
+        names = [p.name for p in ckc.fragment_paths(ckc.KERNEL / "fragments", "x86_64", "bare-metal")]
+        self.assertEqual(names, ["common.config", "x86_64.config", "bare-metal-x86_64.config"])
+        self.assertEqual(ckc.lint_fragment(ckc.KERNEL / "fragments" / "bare-metal-x86_64.config"), [])
+        parsed = ckc.parse_config((ckc.KERNEL / "fragments" / "bare-metal-x86_64.config").read_text(), "bm")
+        resolved = {**self.BASE_X86, **parsed}
+        self.assertEqual(ckc.check_microcode(resolved, "x86_64", "bare-metal"), [])
+
+    def test_bare_metal_microcode_checks_blobs_and_amd_sha_table(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            fw = root / "firmware"
+            (fw / "amd-ucode").mkdir(parents=True)
+            (fw / "intel-ucode").mkdir(parents=True)
+            amd_bytes = b"fake-amd-microcode-container"
+            (fw / "amd-ucode" / "microcode_amd_fam19h.bin").write_bytes(amd_bytes)
+            (fw / "intel-ucode" / "06-8f-08").write_bytes(b"fake-intel-microcode")
+            sha = hashlib.sha256(amd_bytes).hexdigest()
+            shas_c = root / "amd_shas.c"
+            shas_c.write_text(f'static const char *shas[] = {{ "{sha}" }};\n')
+            self.assertEqual(
+                ckc.check_microcode(self.BASE_X86, "x86_64", "bare-metal", fw, shas_c),
+                [],
+            )
+            # An unapproved AMD microcode digest fails CI check 6.
+            shas_c.write_text('static const char *shas[] = { "' + ("0" * 64) + '" };\n')
+            errors = ckc.check_microcode(self.BASE_X86, "x86_64", "bare-metal", fw, shas_c)
+            self.assertTrue(any("not in the pinned kernel's amd_shas.c table" in e for e in errors), errors)
+            # Missing blob fails.
+            (fw / "intel-ucode" / "06-8f-08").unlink()
+            errors = ckc.check_microcode(self.BASE_X86, "x86_64", "bare-metal", fw)
+            self.assertTrue(any("missing built-in firmware blob" in e for e in errors), errors)
+
+    def test_bare_metal_microcode_rejects_empty_late_loading_or_traversal(self):
+        self.assertTrue(ckc.check_microcode({**self.BASE_X86, "CONFIG_EXTRA_FIRMWARE": '""'}, "x86_64", "bare-metal"))
+        self.assertTrue(ckc.check_microcode({**self.BASE_X86, "CONFIG_MICROCODE_LATE_LOADING": "y"}, "x86_64", "bare-metal"))
+        self.assertTrue(ckc.check_microcode({**self.BASE_X86, "CONFIG_EXTRA_FIRMWARE": '"amd-ucode/a.bin"'}, "x86_64", "bare-metal"))
+        self.assertTrue(ckc.check_microcode({**self.BASE_X86, "CONFIG_EXTRA_FIRMWARE": '"intel-ucode/a"'}, "x86_64", "bare-metal"))
+        bad_path = {**self.BASE_X86, "CONFIG_EXTRA_FIRMWARE": '"amd-ucode/../evil intel-ucode/06-8f-08"'}
+        errors = ckc.check_microcode(bad_path, "x86_64", "bare-metal")
+        self.assertTrue(any("relative path without '..'" in e for e in errors), errors)
+
+    def test_aarch64_microcode_check_verifies_arm64_mitigations_without_extra_firmware(self):
+        good_arm = {
+            "CONFIG_CPU_MITIGATIONS": "y",
+            "CONFIG_UNMAP_KERNEL_AT_EL0": "y",
+            "CONFIG_MITIGATE_SPECTRE_BRANCH_HISTORY": "y",
+        }
+        self.assertEqual(ckc.check_microcode(good_arm, "aarch64", "bare-metal"), [])
+        self.assertTrue(ckc.check_microcode({**good_arm, "CONFIG_UNMAP_KERNEL_AT_EL0": ckc.UNSET}, "aarch64", "bare-metal"))
+
+    def test_cmdline_rejects_all_s17_mitigation_and_microcode_disablers(self):
+        policy = ckc.load_policy(ckc.KERNEL / "policy.toml", "x86_64")
+        base = ('root=/dev/dm-0 rootfstype=erofs init=/usr/lib/ninelives/init console=ttyS0 '
+                + " ".join(policy.required))
+        self.assertEqual(ckc.check_cmdline(base, policy), [])
+        for bad in (
+            "dis_ucode_ldr",
+            "mitigations=off",
+            "pti=off",
+            "nopti",
+            "nospectre_v1",
+            "nospectre_v2",
+            "l1tf=off",
+            "mds=off",
+            "tsx=on",
+            "spectre_bhi=off",
+            "retbleed=off",
+            "spec_store_bypass_disable=off",
+            "gather_data_sampling=off",
+            "reg_file_data_sampling=off",
+            "tsa=off",
+        ):
+            with self.subTest(bad=bad):
+                self.assertNotEqual(ckc.check_cmdline(base + " " + bad, policy), [])
+
+    def test_cli_microcode_subcommand(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = pathlib.Path(d) / ".config"
+            cfg.write_text("\n".join(f"{k}={v}" for k, v in self.BASE_X86.items() if v is not None) + "\n")
+            r = run("microcode", "--arch", "x86_64", "--target", "bare-metal", "--config", str(cfg))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            cfg.write_text("CONFIG_CPU_MITIGATIONS=y\nCONFIG_MICROCODE=y\nCONFIG_FW_LOADER=y\nCONFIG_EXTRA_FIRMWARE=\"\"\n")
+            r = run("microcode", "--arch", "x86_64", "--target", "bare-metal", "--config", str(cfg))
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("CONFIG_EXTRA_FIRMWARE", r.stderr)
+

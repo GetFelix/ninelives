@@ -434,3 +434,61 @@ fn a_batch_file_reaches_only_the_ninelives_table() {
     let last = *starts.last().unwrap();
     assert_eq!(edited(last + 18, &9u16.to_be_bytes()), None);
 }
+
+#[test]
+fn nts_servers_pin_tcp_4460_and_udp_123_to_the_time_service_only() {
+    let text = VALID
+        .replacen(
+            "metadata = [\"169.254.169.254\", \"fd00:ec2::254\"]\n",
+            "metadata = [\"169.254.169.254\", \"fd00:ec2::254\"]\nnts_servers = [\"162.159.200.1\", \"2606:4700:f1::1\"]\n",
+            1,
+        )
+        .replacen("connect = [\"udp/123\"]\n", "nts = true\n", 1);
+    let c = config::load(text.as_bytes()).unwrap_or_else(|p| panic!("{p:#?}"));
+    for scope in [
+        Scope::FirstBoot,
+        Scope::Role(Role::Core),
+        Scope::Role(Role::Worker),
+    ] {
+        let r = compile(&c, scope);
+        let rendered = render(&r);
+        assert!(
+            rendered.contains("\t\tmeta skuid 1002 ip daddr 162.159.200.1 tcp dport 4460 accept\n"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("\t\tmeta skuid 1002 ip daddr 162.159.200.1 udp dport 123 accept\n"),
+            "{rendered}"
+        );
+        assert!(
+            rendered
+                .contains("\t\tmeta skuid 1002 ip6 daddr 2606:4700:f1::1 tcp dport 4460 accept\n"),
+            "{rendered}"
+        );
+        assert!(
+            rendered
+                .contains("\t\tmeta skuid 1002 ip6 daddr 2606:4700:f1::1 udp dport 123 accept\n"),
+            "{rendered}"
+        );
+        // No wildcard udp/123 or tcp/4460 rule is emitted.
+        assert!(
+            !rendered.contains("\t\tmeta skuid 1002 udp dport 123 accept\n"),
+            "{rendered}"
+        );
+        assert!(
+            !rendered.contains("\t\tmeta skuid 1002 tcp dport 4460 accept\n"),
+            "{rendered}"
+        );
+        // The batch encodes and round-trips through read_batch.
+        let batch = encode(&r, 1).expect("NTS ruleset encodes");
+        assert!(read_batch(&batch.bytes).is_some());
+    }
+    // Landlock allows TCP connect to 4460 for the `time` service.
+    let time = c.services.iter().find(|s| s.name == "time").unwrap();
+    let ports = crate::sandbox::ports(time);
+    assert!(
+        ports
+            .iter()
+            .any(|&(port, rights)| port == 4460 && rights == crate::sandbox::CONNECT_TCP)
+    );
+}

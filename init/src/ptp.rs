@@ -66,6 +66,8 @@ pub(crate) const NOT_STARTED: &str = "not forked: no hypervisor clock";
 
 /// The record of the look for the host's voucher.
 pub(crate) const HOST_STEP: &str = "host clock";
+/// The record of the bare-metal NTS configuration check (#59, S15).
+pub(crate) const NTS_STEP: &str = "nts clock";
 /// The serial of the disk a host attaches to vouch for the RTC it gives.
 pub(crate) const VOUCHER_SERIAL: &str = "ninelives-host-clock";
 /// The service that runs where the host vouched, in [`SERVICE`]'s place.
@@ -87,6 +89,9 @@ pub(crate) enum Clock {
     Kvm,
     /// The hypervisor's RTC, on the host's word, kept by [`HOST_SERVICE`].
     Host,
+    /// Bare-metal NTS (RFC 8915, #59): no hypervisor clock, `time` runs with
+    /// `nts = true` against `machine.nts_servers`.
+    Nts,
 }
 
 impl Clock {
@@ -96,6 +101,8 @@ impl Clock {
             Some(NOT_STARTED)
         } else if service.name == HOST_SERVICE && self != Clock::Host {
             Some(NOT_VOUCHED)
+        } else if service.name == SERVICE && service.nts && self == Clock::Host {
+            Some(NOT_STARTED)
         } else {
             None
         }

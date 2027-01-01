@@ -22,6 +22,7 @@ pub struct Files {
     certificates: PathBuf,
     trust: PathBuf,
     state: PathBuf,
+    initial_book: Option<PathBuf>,
 }
 
 /// The certificate that this machine signs with, and the roots. The files'
@@ -38,6 +39,7 @@ impl Files {
             certificates: config.certificates.clone(),
             trust: config.trust.clone(),
             state: config.state.clone(),
+            initial_book: config.initial_book.clone(),
         }
     }
 
@@ -86,6 +88,16 @@ impl Files {
 
     pub fn book(&self) -> Result<Option<Vec<u8>>> {
         read(&self.state.join(BOOK))
+    }
+
+    /// The operator-signed initial book given via `--initial-book`, if any.
+    pub fn initial_book(&self) -> Result<Option<Vec<u8>>> {
+        match &self.initial_book {
+            Some(path) => std::fs::read(path)
+                .map(Some)
+                .with_context(|| format!("read {}", path.display())),
+            None => Ok(None),
+        }
     }
 
     /// Is on the disk when this returns.

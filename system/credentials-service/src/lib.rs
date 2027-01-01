@@ -22,6 +22,7 @@ pub mod felix;
 pub mod files;
 pub mod keeper;
 pub mod rules;
+pub mod secret_file;
 pub mod work;
 
 /// What goes wrong is said there.

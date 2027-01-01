@@ -311,6 +311,23 @@ impl Sealed {
         Secret::new(plain.to_vec()).ok_or(Closed)
     }
 
+    /// Opens the data key from `entry` with `using` (for example the offline
+    /// recovery key when replacing a sole core machine) and seals it to `to`,
+    /// checking that the data key matches and opens this sealed value.
+    pub fn reseal(
+        &self,
+        entry: &KeyEntry,
+        using: &SealingKey,
+        to: &PublicKey,
+    ) -> Result<KeyEntry, Closed> {
+        if entry.value != self.hash() {
+            return Err(Closed);
+        }
+        let key = entry.open(using)?;
+        let _ = self.open(&key)?;
+        key.seal_to(to, self)
+    }
+
     /// What its entries, the request and the books call it.
     pub fn hash(&self) -> Hash {
         sha256(&self.encode())

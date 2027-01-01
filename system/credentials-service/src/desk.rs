@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use felixd_core::output;
 use nl_credentials::ask::{Answer, Ask, Given, Use, Why, may_have};
-use nl_credentials::book::{BookId, Entry, Make, Refused};
+use nl_credentials::book::{BookId, Entry, Make, Refused, Rights, SignedBook};
 use nl_credentials::cert::{Root, Signer, Untrusted};
 use nl_credentials::machine::{Machine, NotTaken};
 use nl_credentials::name::Name;
@@ -140,6 +140,22 @@ impl Desk {
                     says: u64::from_be_bytes(*says),
                 };
                 (Machine::decode(machine, cores).ok()?, read)
+            }
+            Begin::Signed { book, now_s } => {
+                let signed = SignedBook::decode(&book).ok()?;
+                let checked = signed.check(&roots.people, now_s).ok()?;
+                let operator = rules.is_operator(&checked.by)
+                    && checked
+                        .lines
+                        .iter()
+                        .all(|line| rules.rights(&checked.by, &line.name).operator);
+                let rights = Rights {
+                    operator,
+                    ..Rights::default()
+                };
+                let (machine, _) =
+                    Machine::begin_signed(&place.node, cores, &checked, rights, now_s).ok()?;
+                (machine, Read::default())
             }
         };
         let mut desk = Desk {
@@ -624,6 +640,10 @@ pub enum Begin {
     Anew { book: BookId, now_s: u64 },
     /// With what [`Desk::state`] gave.
     With(Vec<u8>),
+    /// For a replaced sole core machine, with an operator-signed book
+    /// (`SignedBook::encode`). Checked against the People root and the
+    /// control plane's operator rights before taking effect.
+    Signed { book: Vec<u8>, now_s: u64 },
 }
 
 enum Request {

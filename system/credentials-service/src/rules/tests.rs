@@ -62,4 +62,9 @@ fn a_grant_is_for_its_name_alone() {
     assert_eq!(of("a11ce", "x"), (false, false, true));
     assert_eq!(of("b0b", "nas"), (true, true, true));
     assert_eq!(of("c4rol", "nas"), (false, false, false));
+    // Cluster-wide operator grant required for signing an initial book;
+    // single-credential `credential.cluster=x` does not suffice.
+    assert!(!rules.is_operator("a11ce"));
+    assert!(rules.is_operator("b0b"));
+    assert!(!rules.is_operator("c4rol"));
 }

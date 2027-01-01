@@ -93,6 +93,19 @@ impl Rules {
             operator: holds("credential.cluster"),
         }
     }
+
+    /// Whether `principal` holds cluster-wide operator rights
+    /// (`credential.cluster`), as needed to sign a replaced sole core
+    /// machine's initial book.
+    pub fn is_operator(&self, principal: &str) -> bool {
+        let on = object(
+            &self.all.tenant,
+            &self.all.namespace,
+            "credential.cluster",
+            "initial-book",
+        );
+        self.all.holds(principal, ASK, &on)
+    }
 }
 
 /// A node's id, and no pattern.

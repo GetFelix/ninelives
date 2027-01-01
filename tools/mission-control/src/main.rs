@@ -11,6 +11,7 @@ mod audit;
 mod auditing;
 mod chart;
 mod connect;
+mod copy;
 mod data;
 mod feed;
 #[cfg(all(feature = "desktop", unix))]
@@ -71,6 +72,7 @@ use view::View;
 const TOKENS: Asset = asset!("/assets/tokens.css");
 const APP_CSS: Asset = asset!("/assets/app.css");
 const INTER: Asset = asset!("/assets/inter-latin.woff2");
+const JETBRAINS_MONO: Asset = asset!("/assets/jetbrains-mono-regular.woff2");
 /// The brand's horizontal lockup, the 9 mark and the "ninelives" wordmark,
 /// copied from docs/brand: one for dark themes, one for light.
 pub(crate) const LOGO_DARK: Asset = asset!("/assets/logo-dark.svg");
@@ -263,7 +265,8 @@ fn App() -> Element {
     let vm_actor = vm_ops::use_vm_actor(cluster);
     use_context_provider(|| vm_actor);
     let font = format!(
-        "@font-face{{font-family:'Inter';font-style:normal;font-weight:100 900;font-display:swap;src:url('{INTER}') format('woff2')}}"
+        "@font-face{{font-family:'Inter';font-style:normal;font-weight:100 900;font-display:swap;src:url('{INTER}') format('woff2')}}\
+         @font-face{{font-family:'JetBrains Mono';font-style:normal;font-weight:400 700;font-display:swap;src:url('{JETBRAINS_MONO}') format('woff2')}}"
     );
     rsx! {
         document::Stylesheet { href: TOKENS }

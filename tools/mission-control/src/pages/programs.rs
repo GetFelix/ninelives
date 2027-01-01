@@ -1152,6 +1152,7 @@ pub(crate) fn Program(name: String) -> Element {
     };
 
     let actions = rsx! {
+        crate::copy::PathPill { path: format!("/proc/{}", w.name) }
         if can_stop {
             button {
                 class: if waits { "btn off" } else { "btn" },
@@ -1261,13 +1262,14 @@ pub(crate) fn Program(name: String) -> Element {
                         ),
                     }
                 }
-                pre {
-                    class: "code",
-                    style: "margin:var(--space-2) 0",
-                    match action {
-                        Action::Stop => format!("fx stop /proc/{}", w.name),
-                        Action::Start => format!("fx start /proc/{}", w.name),
-                        Action::Remove => format!("fx rm /proc/{}", w.name),
+                div { style: "margin:var(--space-2) 0",
+                    crate::copy::CodeBlock {
+                        code: match action {
+                            Action::Stop => format!("fx stop /proc/{}", w.name),
+                            Action::Start => format!("fx start /proc/{}", w.name),
+                            Action::Remove => format!("fx rm /proc/{}", w.name),
+                        },
+                        aria_label: Some("Copy fx command".to_string()),
                     }
                 }
                 div { class: "actions",
@@ -1306,7 +1308,7 @@ pub(crate) fn Program(name: String) -> Element {
             }
         }
 
-        div { class: "kpis",
+        div { class: "kpis compact-kpis",
             Kpi {
                 label: "State",
                 value: w.state.clone(),

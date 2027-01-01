@@ -20,6 +20,27 @@ pub(crate) fn spark(values: &[f64]) -> String {
         .join(" ")
 }
 
+/// Polygon points closing [`spark`] along the bottom edge (`y = 32`) for soft
+/// gradient area fills.
+pub(crate) fn spark_area(values: &[f64]) -> String {
+    if values.is_empty() {
+        return String::new();
+    }
+    let pts = spark(values);
+    let end_x = if values.len() <= 1 { 0.0 } else { 100.0 };
+    format!("0.0,32.0 {pts} {end_x:.1},32.0")
+}
+
+/// Terminal `(x, y)` coordinate of [`spark`] for the glowing end dot.
+pub(crate) fn spark_end(values: &[f64]) -> Option<(f64, f64)> {
+    let last_val = *values.last()?;
+    let (lo, hi) = bounds(values);
+    let span = if hi > lo { hi - lo } else { 1.0 };
+    let x = if values.len() <= 1 { 0.0 } else { 100.0 };
+    let y = 28.0 - (last_val - lo) / span * 24.0;
+    Some((x, y))
+}
+
 /// The width a series of `len` readings takes on an axis of `slots`
 /// readings that is `w` wide: all of it when the series fills the axis, the
 /// share up to its last reading when it stops short.
@@ -47,6 +68,42 @@ fn coords(values: &[f64], w: f64, h: f64, lo: f64, hi: f64) -> Vec<(f64, f64)> {
             )
         })
         .collect()
+}
+
+/// Coordinate `(x, y, value)` for a single reading at `idx`, for hover
+/// crosshairs and glowing terminal points.
+pub(crate) fn point(
+    values: &[f64],
+    idx: usize,
+    w: f64,
+    h: f64,
+    lo: f64,
+    hi: f64,
+) -> Option<(f64, f64, f64)> {
+    let v = *values.get(idx)?;
+    let span = if hi > lo { hi - lo } else { 1.0 };
+    let last = values.len().saturating_sub(1).max(1) as f64;
+    let x = idx as f64 * w / last;
+    let y = (h - 10.0) - (v - lo) / span * (h - 20.0);
+    Some((x, y, v))
+}
+
+/// Coordinate `(x, y)` for a reading at `idx` inside an `Option<f64>` series,
+/// matching [`segments`] clamping and layout.
+pub(crate) fn opt_point(
+    values: &[Option<f64>],
+    idx: usize,
+    w: f64,
+    h: f64,
+    lo: f64,
+    hi: f64,
+) -> Option<(f64, f64)> {
+    let v = (*values.get(idx)?)?;
+    let span_y = if hi > lo { hi - lo } else { 1.0 };
+    let last = values.len().saturating_sub(1).max(1) as f64;
+    let x = idx as f64 * w / last;
+    let y = (h - 10.0) - ((v - lo) / span_y).clamp(0.0, 1.0) * (h - 20.0);
+    Some((x, y))
 }
 
 /// That line as a smooth path, the way the specimen draws its charts.

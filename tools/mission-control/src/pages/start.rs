@@ -190,7 +190,10 @@ fn Fill(entry: Entry, from: String, like: String) -> Element {
                     p { class: "muted",
                         "One request to admission, sent as you. This command sends the same:"
                     }
-                    pre { class: "code", {filled.command(&entry)} }
+                    crate::copy::CodeBlock {
+                        code: filled.command(&entry),
+                        aria_label: Some("Copy fx command".to_string()),
+                    }
                     if let Some(last) = last {
                         Answer { last, place }
                     }
@@ -436,6 +439,54 @@ fn Streams(
     }
 }
 
+/// Whether a setting behaves as a boolean flag (`true` / `false` choices or
+/// default on a text knob) and should render as an accessible toggle switch.
+fn is_boolean_setting(s: &Setting) -> bool {
+    if !matches!(s.kind, Kind::Text) {
+        return false;
+    }
+    let bool_choices = s.choices.len() == 2
+        && s.choices
+            .iter()
+            .all(|c| c.eq_ignore_ascii_case("true") || c.eq_ignore_ascii_case("false"));
+    let bool_default = s
+        .default
+        .as_deref()
+        .is_some_and(|d| d.eq_ignore_ascii_case("true") || d.eq_ignore_ascii_case("false"));
+    bool_choices || bool_default
+}
+
+/// Compact scalar settings that pair cleanly in a responsive 2-column grid.
+fn is_compact_setting(s: &Setting) -> bool {
+    matches!(s.kind, Kind::Number { .. } | Kind::Duration { .. }) || is_boolean_setting(s)
+}
+
+/// Groups consecutive compact settings (runs of 2+) into 2-column grids while
+/// preserving manifest declaration order.
+fn setting_groups(settings: &[Setting]) -> Vec<(bool, Vec<Setting>)> {
+    let mut out: Vec<(bool, Vec<Setting>)> = Vec::new();
+    let mut compact_run: Vec<Setting> = Vec::new();
+    let flush = |run: &mut Vec<Setting>, dst: &mut Vec<(bool, Vec<Setting>)>| {
+        if run.len() >= 2 {
+            dst.push((true, std::mem::take(run)));
+        } else {
+            for item in run.drain(..) {
+                dst.push((false, vec![item]));
+            }
+        }
+    };
+    for s in settings {
+        if is_compact_setting(s) {
+            compact_run.push(s.clone());
+        } else {
+            flush(&mut compact_run, &mut out);
+            out.push((false, vec![s.clone()]));
+        }
+    }
+    flush(&mut compact_run, &mut out);
+    out
+}
+
 /// The settings of one program.
 #[component]
 fn Settings(
@@ -451,6 +502,7 @@ fn Settings(
         format!("Settings · {}", program.name)
     };
     let filled = form.read();
+    let groups = setting_groups(&program.settings);
     rsx! {
         Panel { title,
             if let Some(why) = problems.get(&form::program(&program)) {
@@ -459,17 +511,37 @@ fn Settings(
             for line in library::needed(&program) {
                 p { class: "muted", "{line}" }
             }
-            for s in program.settings.iter() {
-                SettingField {
-                    key: "{s.id}",
-                    place: form::setting(&program, &s.id),
-                    setting: s.clone(),
-                    one_of: program.one_of.iter().any(|ids| ids.contains(&s.id)),
-                    fault: filled
-                        .said(&problems, &form::setting(&program, &s.id))
-                        .map(str::to_string),
-                    form,
-                    newest,
+            for (gi, (grid, items)) in groups.into_iter().enumerate() {
+                if grid {
+                    div { key: "g-{gi}", class: "setting-grid",
+                        for s in items {
+                            SettingField {
+                                key: "{s.id}",
+                                place: form::setting(&program, &s.id),
+                                setting: s.clone(),
+                                one_of: program.one_of.iter().any(|ids| ids.contains(&s.id)),
+                                fault: filled
+                                    .said(&problems, &form::setting(&program, &s.id))
+                                    .map(str::to_string),
+                                form,
+                                newest,
+                            }
+                        }
+                    }
+                } else {
+                    for s in items {
+                        SettingField {
+                            key: "{s.id}",
+                            place: form::setting(&program, &s.id),
+                            setting: s.clone(),
+                            one_of: program.one_of.iter().any(|ids| ids.contains(&s.id)),
+                            fault: filled
+                                .said(&problems, &form::setting(&program, &s.id))
+                                .map(str::to_string),
+                            form,
+                            newest,
+                        }
+                    }
                 }
             }
         }
@@ -504,6 +576,52 @@ fn SettingField(
         .flatten()
         .map(|part| format!("{}.", part.trim_end_matches('.')))
         .collect();
+    if is_boolean_setting(&setting) {
+        let current = value
+            .as_deref()
+            .filter(|v| !v.is_empty())
+            .or(setting.default.as_deref())
+            .unwrap_or("false");
+        let on = current.eq_ignore_ascii_case("true");
+        let id = place.replace('.', "-");
+        let about = if fault.is_some() {
+            format!("{id}-hint {id}-fault")
+        } else {
+            format!("{id}-hint")
+        };
+        let needed = setting.required || one_of;
+        return rsx! {
+            div { class: "setting-with",
+                div { class: "setting",
+                    div { class: "switch-row",
+                        label { r#for: "{id}",
+                            {setting.label.clone()}
+                            if !needed {
+                                span { class: "muted", " (optional)" }
+                            }
+                        }
+                        button {
+                            id: "{id}",
+                            r#type: "button",
+                            role: "switch",
+                            class: if on { "switch on" } else { "switch" },
+                            "aria-checked": if on { "true" } else { "false" },
+                            "aria-describedby": about,
+                            onclick: move |_| {
+                                let next = if on { "false" } else { "true" };
+                                form.write().settings.insert(at.clone(), next.to_string());
+                                see(form, &left);
+                            },
+                        }
+                    }
+                    span { class: "hint", id: "{id}-hint", {hint.join(" ")} }
+                    if let Some(why) = &fault {
+                        span { class: "fault", id: "{id}-fault", {form::fault(why)} }
+                    }
+                }
+            }
+        };
+    }
     let picks = matches!(setting.kind, Kind::Field | Kind::Fields);
     let (put, many) = (place.clone(), setting.kind == Kind::Fields);
     let said = value.clone().unwrap_or_default();
@@ -614,5 +732,75 @@ pub(crate) fn Input(
                 span { class: "fault", id: "{id}-fault", {form::fault(why)} }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk(id: &str, kind: Kind, default: Option<&str>) -> Setting {
+        Setting {
+            id: id.to_string(),
+            label: id.to_string(),
+            help: None,
+            kind,
+            default: default.map(str::to_string),
+            required: false,
+            least: None,
+            choices: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn detects_boolean_and_compact_settings() {
+        let flag_on = mk("tls", Kind::Text, Some("true"));
+        let flag_off = mk("debug", Kind::Text, Some("FALSE"));
+        let mut flag_choices = mk("audit", Kind::Text, None);
+        flag_choices.choices = vec!["true".to_string(), "false".to_string()];
+        let text = mk("host", Kind::Text, Some("localhost"));
+        let num = mk(
+            "vcpus",
+            Kind::Number {
+                min: Some(1.0),
+                max: Some(16.0),
+                whole: true,
+            },
+            Some("2"),
+        );
+        let dur = mk("window", Kind::Duration { min: None }, Some("5m"));
+
+        assert!(is_boolean_setting(&flag_on));
+        assert!(is_boolean_setting(&flag_off));
+        assert!(is_boolean_setting(&flag_choices));
+        assert!(!is_boolean_setting(&text));
+        assert!(!is_boolean_setting(&num));
+        assert!(is_compact_setting(&flag_on));
+        assert!(is_compact_setting(&num));
+        assert!(is_compact_setting(&dur));
+        assert!(!is_compact_setting(&text));
+    }
+
+    #[test]
+    fn groups_adjacent_compact_settings_preserving_order() {
+        let settings = vec![
+            mk("name", Kind::Text, None),
+            mk(
+                "vcpus",
+                Kind::Number {
+                    min: None,
+                    max: None,
+                    whole: true,
+                },
+                Some("2"),
+            ),
+            mk("window", Kind::Duration { min: None }, Some("1m")),
+            mk("tls", Kind::Text, Some("true")),
+            mk("extra", Kind::Json, None),
+            mk("alone", Kind::Duration { min: None }, Some("30s")),
+        ];
+        let groups = setting_groups(&settings);
+        let summary: Vec<(bool, usize)> = groups.iter().map(|(g, v)| (*g, v.len())).collect();
+        assert_eq!(summary, vec![(false, 1), (true, 3), (false, 1), (false, 1)]);
     }
 }

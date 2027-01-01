@@ -364,10 +364,17 @@ fn Own() -> Element {
                 Panel { title: "What will be asked for",
                     if let Some(request) = request {
                         p { class: "muted", "One request to admission, sent as you:" }
-                        pre { class: "code", tabindex: "0", {request} }
+                        crate::copy::CodeBlock {
+                            code: request,
+                            tabindex: Some("0"),
+                            aria_label: Some("Copy admission request JSON".to_string()),
+                        }
                     }
                     p { class: "muted", "In a terminal, this asks the same:" }
-                    pre { class: "code", {filled.command()} }
+                    crate::copy::CodeBlock {
+                        code: filled.command(),
+                        aria_label: Some("Copy fx run command".to_string()),
+                    }
                     if let Some(note) = filled.beyond_fx() {
                         p { class: "muted", {note} }
                     }

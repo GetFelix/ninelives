@@ -403,6 +403,7 @@ pub(super) fn One(name: String) -> Element {
     let mut tab = use_signal(|| VmTab::Overview);
 
     let back = rsx! {
+        crate::copy::PathPill { path: format!("/vm/{name}") }
         Link { class: "btn", to: Route::Resources { noun: "vm".to_string() }, "All virtual machines" }
     };
     let all = look.vms.clone().unwrap_or_default();
@@ -413,6 +414,10 @@ pub(super) fn One(name: String) -> Element {
         .value()
         .map(|h| h.iter().map(|m| m.id.clone()).collect())
         .unwrap_or_default();
+    let first_ip = feed.networks.read().value().and_then(|k| {
+        k.of(&name)
+            .find_map(|l| l.leased.as_ref().map(|(_, ip)| ip.to_string()))
+    });
 
     rsx! {
         PageHead { title: name.clone(), lede: "Virtual machine lifecycle, snapshots, clones, live telemetry, console, and audit history.".to_string(), actions: back }
@@ -435,10 +440,65 @@ pub(super) fn One(name: String) -> Element {
                     }
                 }
             },
-            Some(vm) => rsx! {
+            Some(vm) => {
+                let vm_stand = stand(vm, look.runs, &look.machines);
+                let host_sub = vm
+                    .host()
+                    .map_or_else(|| "unplaced".to_string(), str::to_string);
+                let (cpu_val, mem_sub) = match wants(vm) {
+                    Some(w) => (format!("{} vCPU", w.vcpus), memory(w.memory_mib)),
+                    None => ("–".to_string(), "spec pending".to_string()),
+                };
+                let (io_val, io_sub) = match wants(vm) {
+                    Some(w) => {
+                        let d = w.disks.len();
+                        let n = w.cards.len();
+                        let val = format!(
+                            "{d} {} · {n} {}",
+                            if d == 1 { "disk" } else { "disks" },
+                            if n == 1 { "NIC" } else { "NICs" }
+                        );
+                        let sub = first_ip
+                            .clone()
+                            .unwrap_or_else(|| "no IP lease".to_string());
+                        (val, sub)
+                    }
+                    None => ("–".to_string(), "no devices".to_string()),
+                };
+                let (dec_val, owner_sub) = match vm.record() {
+                    Some(r) => (
+                        format!("@{}", r.made),
+                        short_principal(&r.owner).to_string(),
+                    ),
+                    None => ("pending".to_string(), "admission record".to_string()),
+                };
+                rsx! {
+                div { class: "kpis compact-kpis",
+                    Kpi {
+                        label: "State",
+                        value: vm_stand.word.to_string(),
+                        hero: "primary",
+                        "{host_sub}"
+                    }
+                    Kpi {
+                        label: "Compute",
+                        value: cpu_val,
+                        "{mem_sub}"
+                    }
+                    Kpi {
+                        label: "Storage & Network",
+                        value: io_val,
+                        "{io_sub}"
+                    }
+                    Kpi {
+                        label: "Decision",
+                        value: dec_val,
+                        "{owner_sub}"
+                    }
+                }
                 VmActionBar {
                     vm: vm.clone(),
-                    stand: stand(vm, look.runs, &look.machines),
+                    stand: vm_stand,
                     hosts: peer_hosts,
                 }
                 nav { class: "tabbar", "aria-label": "Virtual machine views",
@@ -489,7 +549,8 @@ pub(super) fn One(name: String) -> Element {
                         HistoryPanel { vm_name: vm.name.clone() }
                     },
                 }
-            },
+                }
+            }
         }
         Notes {
             left_out: look.left_out.clone(),
@@ -838,22 +899,48 @@ fn MetricChart(
     fixed_max: Option<f64>,
     stroke: &'static str,
 ) -> Element {
+    let mut hover: Signal<Option<usize>> = use_signal(|| None);
     let max_seen = values.iter().flatten().copied().fold(0.0f64, f64::max);
     let hi = fixed_max.unwrap_or(if max_seen > 0.0 {
         max_seen * 1.15
     } else {
         10.0
     });
-    let last_val = values.iter().rev().flatten().next().copied();
+    let last_idx = values.iter().rposition(Option::is_some);
+    let last_val = last_idx.and_then(|i| values.get(i).copied().flatten());
     let segs = chart::segments(&values, 420.0, 120.0, 0.0, hi);
+    let grad_id = format!(
+        "vm-grad-{}",
+        title
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .collect::<String>()
+            .to_ascii_lowercase()
+    );
+    let total = values.len();
+    let hovered = hover().and_then(|idx| {
+        let val = values.get(idx).copied().flatten()?;
+        let (x, y) = chart::opt_point(&values, idx, 420.0, 120.0, 0.0, hi)?;
+        Some((idx, val, x, y))
+    });
+    let last_pt = last_idx.and_then(|idx| chart::opt_point(&values, idx, 420.0, 120.0, 0.0, hi));
+    let slice_w = if total > 0 {
+        420.0 / total as f64
+    } else {
+        420.0
+    };
     rsx! {
         div { class: "vm-chart",
             div { class: "vm-chart-head",
                 span { class: "strong", "{title}" }
-                span { class: "mono xs muted",
-                    match last_val {
-                        Some(v) => format!("{v:.1} {unit} · peak {max_seen:.1} {unit}"),
-                        None => "no samples".to_string(),
+                if let Some((idx, val, _, _)) = hovered {
+                    span { class: "chip", "sample {idx.saturating_add(1)}/{total} · {val:.1} {unit}" }
+                } else {
+                    span { class: "mono xs muted",
+                        match last_val {
+                            Some(v) => format!("{v:.1} {unit} · peak {max_seen:.1} {unit}"),
+                            None => "no samples".to_string(),
+                        }
                     }
                 }
             }
@@ -861,13 +948,48 @@ fn MetricChart(
                 class: "vm-chart-svg",
                 view_box: "0 0 420 120",
                 preserve_aspect_ratio: "none",
+                onmouseleave: move |_| hover.set(None),
+                defs {
+                    linearGradient { id: "{grad_id}", x1: "0", y1: "0", x2: "0", y2: "1",
+                        stop { offset: "0%", stop_color: "{stroke}", stop_opacity: "0.32" }
+                        stop { offset: "100%", stop_color: "{stroke}", stop_opacity: "0" }
+                    }
+                }
                 line { x1: "0", y1: "10", x2: "420", y2: "10", stroke: "var(--line)", stroke_width: "1", stroke_dasharray: "3 4" }
                 line { x1: "0", y1: "60", x2: "420", y2: "60", stroke: "var(--line)", stroke_width: "1", stroke_dasharray: "3 4" }
                 line { x1: "0", y1: "110", x2: "420", y2: "110", stroke: "var(--line)", stroke_width: "1" }
                 for (i, (line_d, area_d)) in segs.iter().enumerate() {
                     g { key: "{i}",
-                        path { d: "{area_d}", fill: "{stroke}", fill_opacity: "0.14" }
+                        path { d: "{area_d}", fill: "url(#{grad_id})" }
                         path { d: "{line_d}", fill: "none", stroke: "{stroke}", stroke_width: "2", stroke_linecap: "round" }
+                    }
+                }
+                if let Some((lx, ly)) = last_pt {
+                    circle { cx: "{lx:.1}", cy: "{ly:.1}", r: "6", fill: "{stroke}", fill_opacity: "0.22" }
+                    circle { cx: "{lx:.1}", cy: "{ly:.1}", r: "2.8", fill: "{stroke}" }
+                }
+                if let Some((_, _, hx, hy)) = hovered {
+                    line {
+                        x1: "{hx:.1}",
+                        y1: "0",
+                        x2: "{hx:.1}",
+                        y2: "120",
+                        stroke: "var(--accent-ink)",
+                        stroke_width: "1",
+                        stroke_dasharray: "3 3",
+                    }
+                    circle { cx: "{hx:.1}", cy: "{hy:.1}", r: "6.5", fill: "{stroke}", fill_opacity: "0.28" }
+                    circle { cx: "{hx:.1}", cy: "{hy:.1}", r: "3.2", fill: "{stroke}", stroke: "var(--surface)", stroke_width: "1.5" }
+                }
+                for idx in 0..total {
+                    rect {
+                        key: "h-{idx}",
+                        x: "{idx as f64 * slice_w:.2}",
+                        y: "0",
+                        width: "{slice_w:.2}",
+                        height: "120",
+                        fill: "transparent",
+                        onmouseenter: move |_| hover.set(Some(idx)),
                     }
                 }
             }

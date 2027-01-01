@@ -1659,11 +1659,16 @@ class Run:
         got = within(ISSUER_TIMEOUT, serving)
         if got is not True:
             raise RuntimeError(f"the issuer is not serving ({got or 'timed out'})")
-        if getattr(self.args, "attested", False) and self.args.uki_hash and self.args.pcr11:
-            allow_args = ["allow-image", "--uki", self.args.uki_hash, "--pcr11", self.args.pcr11,
-                          "--name", self.args.image_name]
-            if self.args.kernel_hash:
-                allow_args += ["--kernel", self.args.kernel_hash]
+        uki_hash = getattr(self.args, "uki_hash", None)
+        pcr11 = getattr(self.args, "pcr11", None)
+        if getattr(self.args, "attested", False) and uki_hash and pcr11:
+            allow_args = [
+                "allow-image", "--uki", uki_hash, "--pcr11", pcr11,
+                "--name", getattr(self.args, "image_name", "ci-production"),
+            ]
+            kernel_hash = getattr(self.args, "kernel_hash", None)
+            if kernel_hash:
+                allow_args += ["--kernel", kernel_hash]
             log(self.admin(*allow_args))
         log("issuer and nl-people provisioned and serving")
 

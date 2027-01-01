@@ -31,9 +31,9 @@ calls = ["futex", "epoll_wait", "epoll_pwait", "epoll_create1", "epoll_ctl", "ev
          "getsockname", "getpeername", "getsockopt", "setsockopt", "shutdown", "fcntl"]
 
 [[allow]]
-why = "IPv4 and IPv6 for QUIC only: datagram sockets, which cannot listen on a port"
+why = "IPv4 and IPv6 for Felix QUIC (UDP) and Felix control-plane HTTPS stream creation (TCP); nftables connect restricts ports to udp/5000 and tcp/8443"
 calls = ["socket"]
-args = [{ arg = 0, in = [2, 10] }, { arg = 1, mask = 0xf, in = [2] }]   # AF_INET, AF_INET6; SOCK_DGRAM
+args = [{ arg = 0, in = [2, 10] }, { arg = 1, mask = 0xf, in = [1, 2] }]   # AF_INET, AF_INET6; SOCK_STREAM, SOCK_DGRAM
 
 [[allow]]
 why = "std's set_nonblocking"

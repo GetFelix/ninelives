@@ -24,7 +24,14 @@ nl-driver-host = { path = "../driver-host", optional = true }
 tokio = { version = "1.54.1", default-features = false, features = ["rt", "sync", "time"], optional = true }
 
 [features]
-felix = ["dep:anyhow", "dep:felix-client", "dep:felix-wire", "dep:nl-driver-host", "dep:tokio"]
+felix = [
+    "dep:anyhow",
+    "dep:felix-client",
+    "dep:felix-wire",
+    "dep:nl-driver-host",
+    "dep:tokio",
+    "nl-vm-console/felix",
+]
 
 [lints]
 workspace = true

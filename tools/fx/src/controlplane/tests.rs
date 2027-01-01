@@ -273,8 +273,8 @@ fn a_workers_services_get_their_own_machine_and_no_other() {
         assert_eq!(said, own);
         assert!(g.rules.iter().all(|r| r.subject == role));
     }
-    // And the streams of its own VMs' consoles.
-    let of = |stream: &str| format!("stream:cluster/system-consoles/plg.vm.console.w1.{stream}");
+    // And the streams of its VMs' consoles (vm-console.md).
+    let of = |stream: &str| format!("stream:cluster/system-consoles/plg.vm.console.{stream}");
     let said = console
         .rules
         .iter()

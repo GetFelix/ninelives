@@ -203,8 +203,22 @@ requirement = "S24, T96: owns app VMs' virtio-serial guest channels, under a uid
 name = "vm-guest"
 gid = 1321
 
-# The group of /run/ninelives/vm-qemu, where the driver's app socket is:
-# vm-guest is in it; per-VM directories beneath it remain 0700 to vm-qemu.
+# The group of /run/ninelives/vm-qemu, where the driver's app and console
+# sockets are: vm-guest and vm-console are in it; per-VM directories beneath
+# it remain 0700 to vm-qemu and each socket enforces its peer uid via SO_PEERCRED.
 [[group]]
 name = "vm-qemu-app"
 gid = 1322
+
+# nl-vm-console, the host-side serial/VNC console proxy (vm-console.md, #332).
+[[user]]
+name = "vm-console"
+uid = 1323
+gid = 1323
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "S24, C4: proxies guest serial and VNC consoles over Felix under a uid of its own"
+
+[[group]]
+name = "vm-console"
+gid = 1323

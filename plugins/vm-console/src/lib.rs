@@ -14,6 +14,8 @@
 
 #![deny(unsafe_code)]
 
+#[cfg(feature = "felix")]
+pub mod control;
 pub mod driver;
 #[cfg(feature = "felix")]
 pub mod felix;

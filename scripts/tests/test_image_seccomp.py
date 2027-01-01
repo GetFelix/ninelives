@@ -68,7 +68,7 @@ class Profiles(unittest.TestCase):
         names = sp.profile_names()
         self.assertEqual(names, ["backup", "credentials", "disk-relay", "felix-broker", "felix-controlplane", "felixd", "figures", "form", "guest-dhcp", "join", "links", "net-bridge",
                                  "network", "network-parse", "qemu", "renew", "storage-box", "storage-local", "storage-replicated", "tpm", "tunnel",
-                                 "vm-escape", "vm-guest", "vm-qemu"])
+                                 "vm-console", "vm-escape", "vm-guest", "vm-qemu"])
         for name in names:
             for arch in sp.ARCHES:
                 data = sp.compile_profile(name, arch)
@@ -238,22 +238,25 @@ class Profiles(unittest.TestCase):
 
     def test_vm_guest(self):
         SOCK_SEQPACKET = 5
-        for arch in sp.ARCHES:
-            t = sp.load_tables()[arch]
-            data = sp.compile_profile("vm-guest", arch)
-            sock = t["socket"]
-            # Unix SEQPACKET to vm-qemu's app socket and UDP to Felix brokers only.
-            self.assertEqual(run(data, sock, (AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC)), ALLOW, arch)
-            self.assertEqual(run(data, sock, (AF_INET, SOCK_DGRAM | SOCK_CLOEXEC)), ALLOW, arch)
-            self.assertEqual(run(data, sock, (AF_INET6, SOCK_DGRAM | SOCK_CLOEXEC)), ALLOW, arch)
-            for family, kind in ((AF_INET, SOCK_STREAM), (AF_INET6, SOCK_STREAM), (AF_NETLINK, SOCK_DGRAM)):
-                self.assertEqual(run(data, sock, (family, kind)), DENY, (arch, family, kind))
-            self.assertEqual(run(data, t["recvmsg"]), ALLOW, arch)
-            self.assertEqual(run(data, t["ioctl"], (0, FIONBIO)), ALLOW, arch)
-            self.assertEqual(run(data, t["ioctl"], (0, TIOCGWINSZ)), DENY, arch)
-            # Never listens, never spawns processes, never writes/creates files on disk.
-            for call in ("listen", "accept4", "clone", "execveat", "mkdirat", "unlinkat", "renameat", "mount", "unshare"):
-                self.assertEqual(run(data, t[call]), DENY, (arch, call))
+        for profile in ("vm-guest", "vm-console"):
+            for arch in sp.ARCHES:
+                t = sp.load_tables()[arch]
+                data = sp.compile_profile(profile, arch)
+                sock = t["socket"]
+                # Unix SEQPACKET to vm-qemu, UDP to Felix brokers, and TCP to Felix controlplane only.
+                self.assertEqual(run(data, sock, (AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC)), ALLOW, (profile, arch))
+                self.assertEqual(run(data, sock, (AF_INET, SOCK_DGRAM | SOCK_CLOEXEC)), ALLOW, (profile, arch))
+                self.assertEqual(run(data, sock, (AF_INET6, SOCK_DGRAM | SOCK_CLOEXEC)), ALLOW, (profile, arch))
+                self.assertEqual(run(data, sock, (AF_INET, SOCK_STREAM | SOCK_CLOEXEC)), ALLOW, (profile, arch))
+                self.assertEqual(run(data, sock, (AF_INET6, SOCK_STREAM | SOCK_CLOEXEC)), ALLOW, (profile, arch))
+                for family, kind in ((AF_NETLINK, SOCK_DGRAM), (AF_INET, SOCK_SEQPACKET)):
+                    self.assertEqual(run(data, sock, (family, kind)), DENY, (profile, arch, family, kind))
+                self.assertEqual(run(data, t["recvmsg"]), ALLOW, (profile, arch))
+                self.assertEqual(run(data, t["ioctl"], (0, FIONBIO)), ALLOW, (profile, arch))
+                self.assertEqual(run(data, t["ioctl"], (0, TIOCGWINSZ)), DENY, (profile, arch))
+                # Never listens, never spawns processes, never writes/creates files on disk.
+                for call in ("listen", "accept4", "clone", "execveat", "mkdirat", "unlinkat", "renameat", "mount", "unshare"):
+                    self.assertEqual(run(data, t[call]), DENY, (profile, arch, call))
 
 
 class Checks(unittest.TestCase):

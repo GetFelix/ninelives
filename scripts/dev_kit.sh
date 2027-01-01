@@ -106,17 +106,22 @@ if [[ -n $compute ]]; then
     cargo build --release --locked --target wasm32-unknown-unknown \
       -p nl-ipam-workload -p nl-vm-placement-workload -p nl-images-workload -p nl-tunnel-workload \
       -p nl-volume-copies-workload -p nl-vm-ha-workload -p nl-vm-backup-workload)
+  (cd "$repo/system/figures-workloads" && rustup toolchain install && rustup target add wasm32-unknown-unknown &&
+    cargo build --release --locked --target wasm32-unknown-unknown \
+      -p nl-figures-workload -p nl-alerts-workload)
   wrap() {
     "$work/wasm-tools/bin/wasm-tools" component new \
-      "$repo/system/controllers/target/wasm32-unknown-unknown/release/$1.wasm" -o "$out/wasm/programs/$2.wasm"
+      "$repo/system/$1/target/wasm32-unknown-unknown/release/$2.wasm" -o "$out/wasm/programs/$3.wasm"
   }
-  wrap nl_ipam_workload ipam
-  wrap nl_vm_placement_workload vm-placement
-  wrap nl_images_workload images
-  wrap nl_vm_backup_workload vm-backup
-  wrap nl_tunnel_workload tunnel
-  wrap nl_volume_copies_workload volume-copies
-  wrap nl_vm_ha_workload vm-ha
+  wrap controllers nl_ipam_workload ipam
+  wrap controllers nl_vm_placement_workload vm-placement
+  wrap controllers nl_images_workload images
+  wrap controllers nl_vm_backup_workload vm-backup
+  wrap controllers nl_tunnel_workload tunnel
+  wrap controllers nl_volume_copies_workload volume-copies
+  wrap controllers nl_vm_ha_workload vm-ha
+  wrap figures-workloads nl_figures_workload figures
+  wrap figures-workloads nl_alerts_workload alerts
   cp "$compute" "$out/images/compute.raw"
 fi
 

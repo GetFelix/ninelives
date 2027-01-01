@@ -4054,6 +4054,8 @@ jobs:
           (cd system/controllers && cargo build --release --locked --target wasm32-unknown-unknown \
             -p nl-ipam-workload -p nl-vm-placement-workload -p nl-images-workload -p nl-tunnel-workload \
             -p nl-volume-copies-workload -p nl-vm-ha-workload -p nl-vm-backup-workload)
+          (cd system/figures-workloads && cargo build --release --locked --target wasm32-unknown-unknown \
+            -p nl-figures-workload -p nl-alerts-workload)
           mkdir -p "$RUNNER_TEMP/tools/out/programs"
           wrap() {
             "$RUNNER_TEMP/tools/wasm-tools/bin/wasm-tools" component new \
@@ -4068,6 +4070,8 @@ jobs:
           wrap controllers nl_tunnel_workload tunnel
           wrap controllers nl_volume_copies_workload volume-copies
           wrap controllers nl_vm_ha_workload vm-ha
+          wrap figures-workloads nl_figures_workload figures
+          wrap figures-workloads nl_alerts_workload alerts
       - name: Gather
         run: |
           cp tools/fx/target/release/fx "$RUNNER_TEMP/tools/out/fx"

@@ -433,8 +433,9 @@ pub(crate) fn send_rtnl(msg: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-/// Brings up loopback (`127.0.0.1/8`) and attempts DHCPv4 on the first
-/// non-loopback network interface, returning the generated `/etc/resolv.conf`.
+/// Brings up loopback (`127.0.0.1/8`) and attempts DHCPv4 on every
+/// non-loopback network interface (`eth0`, `eth1`, ...), returning the
+/// generated `/etc/resolv.conf`.
 pub(crate) fn bring_up_network() -> String {
     let mut seq = 1u32;
     if let Some(lo_idx) = read_ifindex("lo") {
@@ -444,35 +445,55 @@ pub(crate) fn bring_up_network() -> String {
         seq = seq.saturating_add(1);
     }
 
-    let Some(ifname) = first_guest_nic() else {
+    let nics = guest_nics();
+    if nics.is_empty() {
         return String::new();
-    };
-    let Some(ifindex) = read_ifindex(&ifname) else {
-        return String::new();
-    };
-    let _ = send_rtnl(&dhcp::rtnl_link_up(ifindex, seq));
-    seq = seq.saturating_add(1);
-
-    let mac_text =
-        fs::read_to_string(format!("/sys/class/net/{ifname}/address")).unwrap_or_default();
-    let Some(mac) = dhcp::parse_mac(&mac_text) else {
-        return String::new();
-    };
-
-    let Some(lease) = run_dhcp(&ifname, mac, Duration::from_secs(8)) else {
-        return String::new();
-    };
-    let _ = send_rtnl(&dhcp::rtnl_add_addr(
-        ifindex,
-        lease.address,
-        lease.prefix_len,
-        seq,
-    ));
-    seq = seq.saturating_add(1);
-    if let Some(gw) = lease.router {
-        let _ = send_rtnl(&dhcp::rtnl_default_route(ifindex, gw, seq));
     }
-    let resolv = dhcp::format_resolv_conf(&lease.dns);
+
+    let budget = if nics.len() == 1 {
+        Duration::from_secs(8)
+    } else {
+        Duration::from_secs(6)
+    };
+    let mut default_route_set = false;
+    let mut dns_servers: Vec<Ipv4Addr> = Vec::new();
+
+    for ifname in nics {
+        let Some(ifindex) = read_ifindex(&ifname) else {
+            continue;
+        };
+        let _ = send_rtnl(&dhcp::rtnl_link_up(ifindex, seq));
+        seq = seq.saturating_add(1);
+
+        let mac_text =
+            fs::read_to_string(format!("/sys/class/net/{ifname}/address")).unwrap_or_default();
+        let Some(mac) = dhcp::parse_mac(&mac_text) else {
+            continue;
+        };
+
+        let Some(lease) = run_dhcp(&ifname, mac, budget) else {
+            continue;
+        };
+        let _ = send_rtnl(&dhcp::rtnl_add_addr(
+            ifindex,
+            lease.address,
+            lease.prefix_len,
+            seq,
+        ));
+        seq = seq.saturating_add(1);
+        if !default_route_set && let Some(gw) = lease.router {
+            let _ = send_rtnl(&dhcp::rtnl_default_route(ifindex, gw, seq));
+            seq = seq.saturating_add(1);
+            default_route_set = true;
+        }
+        for dns in lease.dns {
+            if !dns_servers.contains(&dns) {
+                dns_servers.push(dns);
+            }
+        }
+    }
+
+    let resolv = dhcp::format_resolv_conf(&dns_servers);
     if !resolv.is_empty() {
         let _ = fs::write("/etc/resolv.conf", &resolv);
     }
@@ -487,15 +508,17 @@ fn read_ifindex(ifname: &str) -> Option<i32> {
         .ok()
 }
 
-fn first_guest_nic() -> Option<String> {
-    let mut names: Vec<String> = fs::read_dir("/sys/class/net")
-        .ok()?
+fn guest_nics() -> Vec<String> {
+    let Ok(entries) = fs::read_dir("/sys/class/net") else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|n| n != "lo")
         .collect();
     names.sort();
-    names.into_iter().next()
+    names
 }
 
 fn run_dhcp(ifname: &str, mac: [u8; 6], budget: Duration) -> Option<Lease> {

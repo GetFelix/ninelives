@@ -19,6 +19,7 @@ use felix_client::{
     Client, ClientConfig, ClientIdentity, ReconnectPolicy, Seed, TokenFuture, TokenProvider,
     quic_client_config, quic_client_config_with_identity, root_store_from_pem_file,
 };
+use nl_vm_console::control::ControlPlane;
 use nl_vm_console::driver::SOCKET;
 use nl_vm_console::felix::FelixBus;
 use nl_vm_console::service::{Driver, POLL, Service};
@@ -40,7 +41,8 @@ usage: nl-vm-console --driver <socket> [--machine <id>] [--namespace <ns>] [--po
 Environment:
   FELIX_BROKERS, FELIX_SERVER_NAME, FELIX_AUTH_TENANT, FELIX_AUTH_TOKEN_FILE,
   FELIX_CA_FILE, FELIX_CLIENT_CERT_FILE, FELIX_CLIENT_KEY_FILE,
-  FELIX_NAMESPACE (default: system-consoles), FELIX_NODE_ID (fallback for --machine)";
+  FELIX_CONTROLPLANE_URL, FELIX_CONTROL_TOKEN_FILE,
+  FELIX_NAMESPACE (default: system-consoles), FELIXD_NODE_ID / FELIX_NODE_ID (fallback for --machine)";
 
 /// Parsed CLI configuration for `nl-vm-console`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,8 +115,9 @@ impl Args {
 
         let driver = driver.unwrap_or_else(|| PathBuf::from(SOCKET));
         let machine = machine
+            .or_else(|| env("FELIXD_NODE_ID"))
             .or_else(|| env("FELIX_NODE_ID"))
-            .ok_or("--machine or FELIX_NODE_ID is required")?;
+            .ok_or("--machine, FELIXD_NODE_ID, or FELIX_NODE_ID is required")?;
         let namespace = namespace
             .or_else(|| env("FELIX_NAMESPACE"))
             .unwrap_or_else(|| DEFAULT_NAMESPACE.to_owned());
@@ -276,11 +279,22 @@ async fn main() -> ExitCode {
         }
     };
 
+    let control = ControlPlane::from_env(
+        env,
+        &felix.tenant,
+        &felix.token_file,
+        &felix.ca_file,
+        felix.identity.clone(),
+    );
     let bus = Arc::new(FelixBus {
         client,
         tenant: felix.tenant,
         namespace: args.namespace.clone(),
+        control,
     });
+    if let Err(why) = bus.ensure_sessions().await {
+        log(&format!("ensure sessions stream: {why:#}"));
+    }
     let consoles = Arc::new(Driver(args.driver.clone()));
     let (mut service, rx) =
         Service::new(Arc::clone(&bus), consoles, &args.machine, Box::new(now_ms));

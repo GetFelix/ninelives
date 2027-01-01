@@ -839,4 +839,267 @@ kbd{
   .setting-grid{grid-template-columns:minmax(0,1fr)}
 }
 
+/* ---- Mission Control v2 — Cloud Console UX Overhaul ---- */
+
+/* 1. Decluttered GCP-style Top Bar (Logo stays untouched at top-left) */
+.gcp-products-btn{
+  border-color:transparent;
+  background:transparent;
+  color:var(--muted);
+}
+.gcp-products-btn:hover{
+  background:var(--hover);
+  border-color:var(--line);
+  color:var(--text);
+}
+.scope-pill{
+  display:inline-flex;align-items:center;gap:6px;
+  height:var(--control-sm);padding:0 var(--space-2) 0 var(--space-3);
+  border-radius:var(--radius-md);
+  border:1px solid var(--line);
+  background:var(--inset);
+  font-size:var(--text-xs);
+  white-space:nowrap;
+}
+.scope-cluster{color:var(--text);font-weight:var(--weight-medium)}
+.scope-sep{color:var(--subtle)}
+.scope-tenant{color:var(--muted)}
+.scope-select-wrap{display:inline-flex;align-items:center}
+.scope-select{
+  height:22px;padding:0 var(--space-1);
+  border:0;border-radius:var(--radius-sm);
+  background:transparent;color:var(--accent-ink);
+  font:var(--weight-medium) var(--text-xs)/1 var(--font-sans);
+  cursor:pointer;
+}
+.scope-select:hover{background:var(--hover)}
+.scope-select option{background:var(--panel);color:var(--text)}
+
+.icon-btn.quiet{
+  border-color:transparent;
+  background:transparent;
+  color:var(--muted);
+}
+.icon-btn.quiet:hover{
+  background:var(--hover);
+  border-color:var(--line);
+  color:var(--text);
+}
+.gcp-bell-badge{
+  position:absolute;top:-3px;right:-4px;
+  min-width:16px;height:16px;padding:0 4px;
+  display:inline-flex;align-items:center;justify-content:center;
+  border-radius:var(--radius-pill);
+  background:var(--raised);border:1px solid var(--line-strong);
+  color:var(--text);font:var(--weight-bold) 10px/1 var(--font-mono);
+}
+.gcp-bell-badge.danger{
+  background:#b91c1c;border-color:transparent;color:#ffffff;
+}
+:root[data-theme='light'] .gcp-bell-badge.danger,
+.console[data-theme='light'] .gcp-bell-badge.danger{
+  background:#c5221f;color:#ffffff;
+}
+.chip.quiet-chip{
+  height:24px;padding:0 var(--space-2);
+  border-color:transparent;
+  font-size:11px;
+}
+.pos{
+  border-color:transparent;
+  background:transparent;
+  padding:0 var(--space-2);
+}
+.pos:hover{
+  background:var(--hover);
+  border-color:var(--line);
+}
+.gcp-user-btn{
+  display:inline-flex;align-items:center;gap:var(--space-2);
+  height:var(--control-sm);padding:0 var(--space-2) 0 2px;
+  border:1px solid transparent;border-radius:var(--radius-pill);
+  background:transparent;color:var(--text);cursor:pointer;
+}
+.gcp-user-btn:hover{background:var(--hover);border-color:var(--line)}
+
+/* 2. Grouped Left Product Rail & Collapsible Explorer */
+.tree{padding:var(--space-2) var(--space-3)}
+.nav{padding:3px 0;border-bottom:1px solid var(--card-line)}
+.nav:first-of-type{padding-top:0}
+.nav-group-label{
+  padding:4px var(--space-3) 2px;
+  font:var(--weight-bold) 10px/1.2 var(--font-sans);
+  text-transform:uppercase;letter-spacing:0.08em;
+  color:var(--muted);
+}
+.nav a{
+  min-height:28px;
+  padding:0 var(--space-3);
+  gap:var(--space-2);
+  font-size:var(--text-sm);
+}
+.explorer-head{
+  flex:none;
+  padding-top:var(--space-2);
+}
+.explorer-toggle{
+  display:flex;align-items:center;justify-content:space-between;
+  width:100%;min-height:28px;padding:0 var(--space-3);
+  border:0;border-radius:var(--radius-md);
+  background:transparent;color:var(--muted);
+  font:var(--weight-bold) 11px/1 var(--font-sans);
+  text-transform:uppercase;letter-spacing:0.07em;
+  cursor:pointer;
+}
+.explorer-toggle:hover{background:var(--hover);color:var(--text)}
+.explorer-narrow{display:none}
+.explorer-chev{font-size:12px;line-height:1}
+.explorer-body{
+  display:flex;flex-direction:column;flex:1 1 0;min-height:0;
+}
+.explorer-body>.scroll{
+  flex:1 1 0;min-height:calc(4*(var(--row-height) - var(--space-2)));overflow-y:auto;
+}
+.explorer-body>.scroll:focus-visible,.explorer-body>.scroll :focus-visible{outline-offset:-2px}
+.me{margin-top:auto}
+
+/* 3. Sleek 34px Collapsed-by-Default Bottom Requests Status Tray */
+.reqs{
+  grid-area:strip;
+  background:var(--panel);
+  border-top:1px solid var(--line);
+  max-height:34vh;
+  overflow-y:auto;
+}
+.reqs-head{
+  min-height:34px;
+  padding:0 var(--space-4);
+  gap:var(--space-2);
+}
+.reqs-toggle{
+  height:24px;min-height:24px;padding:0 var(--space-2);
+  font-size:var(--text-xs);
+  border-color:var(--line);
+  background:var(--inset);
+}
+.reqs-toggle:hover{background:var(--hover);border-color:var(--line-strong)}
+@keyframes reqs-reveal{
+  from{opacity:0;transform:translateY(4px)}
+  to{opacity:1;transform:none}
+}
+@media (prefers-reduced-motion:no-preference){
+  .reqs-body{animation:reqs-reveal var(--speed) var(--ease-fade)}
+}
+
+/* 4. Cohesive Midnight Sky KPI Cards (1px/2px top accent hairline, no loud gradient billboards) */
+.kpi,.kpi.hero,.kpi.hero[data-hero="primary"],.kpi.hero[data-hero="secondary"]{
+  background:var(--card-fill);
+  border:1px solid var(--card-line);
+  color:var(--text);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,0.04),var(--card-shadow);
+}
+.kpi::before{
+  content:"";
+  position:absolute;top:0;left:0;right:0;height:1px;
+  background:linear-gradient(90deg,rgba(148,174,214,0.26),rgba(148,174,214,0.06));
+  pointer-events:none;
+}
+.kpi[data-hero="primary"]::before{
+  height:2px;
+  background:linear-gradient(90deg,var(--accent-ink),var(--series-2));
+}
+.kpi[data-hero="secondary"]::before{
+  height:2px;
+  background:linear-gradient(90deg,var(--series-3),var(--accent-2-ink));
+}
+.kpi[data-tone="ok"]::before{height:2px;background:var(--ok)}
+.kpi[data-tone="warn"]::before{height:2px;background:var(--warn)}
+.kpi[data-tone="danger"]::before{height:2px;background:var(--danger)}
+.kpi[data-hero="primary"]{
+  background:radial-gradient(ellipse 90% 55% at 50% 0%,rgba(56,189,248,0.07),transparent 72%),var(--card-fill);
+}
+.kpi[data-tone="danger"]{
+  background:radial-gradient(ellipse 90% 55% at 50% 0%,rgba(248,113,113,0.07),transparent 72%),var(--card-fill);
+}
+:root[data-theme='light'] .kpi,.console[data-theme='light'] .kpi,
+:root[data-theme='light'] .kpi.hero,.console[data-theme='light'] .kpi.hero{
+  background:var(--card);
+  border-color:var(--card-line);
+  box-shadow:var(--card-shadow);
+}
+:root[data-theme='light'] .kpi::before,.console[data-theme='light'] .kpi::before{
+  background:#e0e3e7;
+}
+:root[data-theme='light'] .kpi[data-hero="primary"]::before,.console[data-theme='light'] .kpi[data-hero="primary"]::before{
+  background:var(--accent);
+}
+:root[data-theme='light'] .kpi[data-hero="secondary"]::before,.console[data-theme='light'] .kpi[data-hero="secondary"]::before{
+  background:var(--accent-2);
+}
+:root[data-theme='light'] .kpi[data-tone="ok"]::before,.console[data-theme='light'] .kpi[data-tone="ok"]::before{
+  background:var(--ok);
+}
+:root[data-theme='light'] .kpi[data-tone="warn"]::before,.console[data-theme='light'] .kpi[data-tone="warn"]::before{
+  background:var(--warn);
+}
+:root[data-theme='light'] .kpi[data-tone="danger"]::before,.console[data-theme='light'] .kpi[data-tone="danger"]::before{
+  background:var(--danger);
+}
+.kpi.hero .label,.kpi.hero .kpi-sub{color:var(--muted)}
+.kpi.hero .stat-value{color:var(--text);font-size:var(--text-3xl);font-variant-numeric:tabular-nums}
+.kpi .stat-value{font-variant-numeric:tabular-nums}
+.kpi.hero .stat-value small{color:var(--subtle)}
+
+/* 5. Inline Canonical Path Pill on PageHead & Sticky GCP Action Toolbar */
+.page-title-head{
+  display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-3);
+}
+.page-title-head .path-pill{height:28px;margin-top:2px}
+.gcp-action-bar.sticky-bar{
+  position:sticky;top:0;z-index:3;
+  background:rgba(14,20,34,0.94);
+  -webkit-backdrop-filter:blur(10px);
+  backdrop-filter:blur(10px);
+}
+:root[data-theme='light'] .gcp-action-bar.sticky-bar,
+.console[data-theme='light'] .gcp-action-bar.sticky-bar{
+  background:rgba(255,255,255,0.96);
+}
+
+/* 6. Auto-Discovered Local Dev Cluster One-Click Connect Card & Collapsible Manual Form */
+.connect-discovered-list{display:grid;gap:var(--space-3);margin-bottom:var(--space-4)}
+.connect-discovered{
+  position:relative;overflow:hidden;margin-bottom:0;
+  border-color:rgba(56,189,248,0.34);
+  background:radial-gradient(ellipse 90% 60% at 15% 0%,rgba(56,189,248,0.09),transparent 70%),var(--card-fill);
+}
+.connect-discovered::before{
+  content:"";position:absolute;top:0;left:0;right:0;height:2px;
+  background:linear-gradient(90deg,var(--ok),var(--accent-ink));
+}
+.connect-discovered-head{display:flex;align-items:center;gap:var(--space-2);font-size:var(--text-md)}
+.connect-manual{
+  border:1px solid var(--card-line);
+  border-radius:var(--radius-xl);
+  padding:var(--space-3) var(--space-4);
+  background:var(--card-fill);
+}
+.connect-manual>summary{
+  cursor:pointer;font-weight:var(--weight-medium);color:var(--text);
+  min-height:var(--control-sm);display:flex;align-items:center;
+}
+.connect-manual[open]>summary{margin-bottom:var(--space-4)}
+
+@media (max-width:900px){
+  .explorer-wide{display:none}
+  .explorer-narrow{display:flex}
+  .console[data-explorer=auto] .explorer-body{display:none}
+}
+@media (max-width:720px){
+  .gcp-products-btn{display:none}
+  .reqs-head{padding:0 var(--space-3)}
+  .reqs-all{display:none}
+}
+
+
 

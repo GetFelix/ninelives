@@ -205,7 +205,12 @@ pub(super) fn One(name: String) -> Element {
         Link { class: "btn", to: Route::Resources { noun: "network".to_string() }, "All networks" }
     };
     rsx! {
-        PageHead { title: name.clone(), lede: "One network.".to_string(), actions: back }
+        PageHead {
+            title: name.clone(),
+            path: Some(format!("/net/{name}")),
+            lede: "One network.".to_string(),
+            actions: back,
+        }
         if let Some(last) = &last {
             if last.is_of(&place, &name) {
                 match &last.outcome {

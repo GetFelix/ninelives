@@ -33,12 +33,11 @@ pub(crate) enum Item {
     Access,
 }
 
-/// The sidebar's groups: a name, for a screen reader, and the entries. A line
-/// parts them on screen, where the name would only repeat the first entry.
+/// The sidebar's groups: a section header name and its entries.
 pub(crate) const GROUPS: [(&str, &[Item]); 5] = [
     ("Overview", &[Item::Overview]),
     (
-        "Programs",
+        "Workloads & Apps",
         &[
             Item::Programs,
             Item::Apps,
@@ -47,9 +46,9 @@ pub(crate) const GROUPS: [(&str, &[Item]); 5] = [
             Item::Run,
         ],
     ),
-    ("Machines", &[Item::Machines]),
-    ("Activity", &[Item::Activity, Item::Stats]),
-    ("Access", &[Item::Access]),
+    ("Infrastructure", &[Item::Machines]),
+    ("Observability", &[Item::Activity, Item::Stats]),
+    ("Security", &[Item::Access]),
 ];
 
 impl Item {
@@ -101,7 +100,7 @@ impl Item {
         Some(match route {
             Route::Overview {} => Item::Overview,
             Route::Programs {} | Route::Program { .. } => Item::Programs,
-            Route::Apps {} => Item::Apps,
+            Route::Apps {} | Route::AppDetail { .. } => Item::Apps,
             Route::Connections { .. } => Item::Connections,
             Route::Library { .. } | Route::Entry { .. } | Route::Start { .. } => Item::Library,
             Route::Run {} | Route::Create { .. } | Route::CreateVmTemplate { .. } => Item::Run,
@@ -350,6 +349,9 @@ mod tests {
         }
         assert!(Item::Run.holds(&Route::Create {
             noun: "vm".to_string()
+        }));
+        assert!(Item::Apps.holds(&Route::AppDetail {
+            name: "vault".to_string()
         }));
     }
 

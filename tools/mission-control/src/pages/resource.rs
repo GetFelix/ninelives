@@ -155,12 +155,41 @@ pub(crate) fn Resource(noun: String, name: String) -> Element {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SampleVmFilter {
+    All,
+    Running,
+    Stopped,
+    Attention,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SampleVmTab {
+    Overview,
+    Monitoring,
+    ConsoleAccess,
+    StorageNetwork,
+    Spec,
+    Why,
+}
+
+/// Parses `"16 GiB"` -> `16` for sample VM summary KPIs.
+fn sample_gib(mem: &str) -> u64 {
+    mem.split_whitespace()
+        .next()
+        .and_then(|n| n.parse::<u64>().ok())
+        .unwrap_or(0)
+}
+
 #[component]
 fn SampleList(noun: String) -> Element {
     let all = plugins::sample();
     let Some((plugin, kind)) = plugins::by_noun(&all, &noun) else {
         return unknown(&noun);
     };
+    if kind.noun == "vm" {
+        return rsx! { SampleVmList { plugin: plugin.clone(), kind: kind.clone() } };
+    }
     let objects = plugins::objects();
     let rows: Vec<&Object> = objects.iter().filter(|o| o.kind == kind.kind).collect();
     let create = kind.action("create").is_some();
@@ -170,7 +199,7 @@ fn SampleList(noun: String) -> Element {
             lede: format!("{}, from {} {}.", plugin.summary, plugin.id, plugin.version),
             actions: rsx! {
                 if create {
-                    Link { class: "btn", to: Route::Create { noun: kind.noun.to_string() }, "Create…" }
+                    Link { class: "btn primary", to: Route::Create { noun: kind.noun.to_string() }, "+ Create" }
                 }
             },
         }
@@ -190,6 +219,412 @@ fn SampleList(noun: String) -> Element {
                             tr { key: "{o.name}",
                                 for c in kind.columns {
                                     td { key: "{c}", {cell(o, kind.noun, c)} }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn SampleVmList(plugin: Plugin, kind: Kind) -> Element {
+    let mut filter_text = use_signal(String::new);
+    let mut filter_kind = use_signal(|| SampleVmFilter::All);
+    let mut info_open = use_signal(|| true);
+    let mut selected_vm = use_signal(|| None::<String>);
+    let mut checked = use_signal(std::collections::BTreeSet::<String>::new);
+    let mut preview = use_signal(|| None::<(String, Vec<String>)>);
+
+    let objects = plugins::objects();
+    let all_vms: Vec<Object> = objects
+        .into_iter()
+        .filter(|o| o.kind == kind.kind)
+        .collect();
+
+    let running_count = all_vms.iter().filter(|v| v.state == "running").count();
+    let attention_count = all_vms
+        .iter()
+        .filter(|v| matches!(dot(v.state), "bad" | "warn"))
+        .count();
+    let total_vcpus: u64 = all_vms
+        .iter()
+        .filter_map(|v| v.field("vcpus").and_then(|n| n.parse::<u64>().ok()))
+        .fold(0u64, u64::saturating_add);
+    let total_gib: u64 = all_vms
+        .iter()
+        .filter_map(|v| v.field("memory").map(sample_gib))
+        .fold(0u64, u64::saturating_add);
+
+    let needle = filter_text().trim().to_ascii_lowercase();
+    let fk = filter_kind();
+    let shown: Vec<Object> = all_vms
+        .iter()
+        .filter(|v| {
+            let kind_ok = match fk {
+                SampleVmFilter::All => true,
+                SampleVmFilter::Running => v.state == "running",
+                SampleVmFilter::Stopped => v.state != "running",
+                SampleVmFilter::Attention => matches!(dot(v.state), "bad" | "warn"),
+            };
+            if !kind_ok {
+                return false;
+            }
+            if needle.is_empty() {
+                return true;
+            }
+            let host = v.host.as_deref().unwrap_or_default().to_ascii_lowercase();
+            v.name.to_ascii_lowercase().contains(&needle)
+                || host.contains(&needle)
+                || v.state.to_ascii_lowercase().contains(&needle)
+        })
+        .cloned()
+        .collect();
+
+    let active_vm: Option<Object> = selected_vm()
+        .and_then(|n| shown.iter().find(|v| v.name == n).cloned())
+        .or_else(|| shown.first().cloned());
+
+    let checked_names: Vec<String> = checked()
+        .iter()
+        .filter(|n| all_vms.iter().any(|v| &v.name == *n))
+        .cloned()
+        .collect();
+    let checked_count = checked_names.len();
+    let all_shown_checked =
+        !shown.is_empty() && shown.iter().all(|v| checked.read().contains(&v.name));
+
+    rsx! {
+        PageHead {
+            title: kind.plural.to_string(),
+            lede: format!("{}, from {} {}.", plugin.summary, plugin.id, plugin.version),
+            actions: rsx! {
+                Link { class: "btn primary", to: Route::Create { noun: "vm".to_string() }, "+ Create VM" }
+                Link { class: "btn", to: Route::Library { find: Default::default() }, "App & OS Library" }
+            },
+        }
+        Served { plugin: plugin.clone() }
+        div { class: "gcp-action-bar sticky-bar", role: "toolbar", "aria-label": "VM instance actions",
+            Link { class: "btn primary", to: Route::Create { noun: "vm".to_string() }, "+ Create" }
+            span { class: "gcp-action-sep", "aria-hidden": "true" }
+            button {
+                r#type: "button",
+                class: "btn",
+                disabled: checked_count == 0,
+                onclick: {
+                    let names = checked_names.clone();
+                    move |_| {
+                        preview.set(Some(("start".to_string(), names.clone())));
+                    }
+                },
+                "▶ Start"
+            }
+            button {
+                r#type: "button",
+                class: "btn",
+                disabled: checked_count == 0,
+                onclick: {
+                    let names = checked_names.clone();
+                    move |_| {
+                        preview.set(Some(("stop".to_string(), names.clone())));
+                    }
+                },
+                "■ Stop"
+            }
+            button {
+                r#type: "button",
+                class: "btn",
+                disabled: checked_count == 0,
+                onclick: {
+                    let names = checked_names.clone();
+                    move |_| {
+                        preview.set(Some(("restart".to_string(), names.clone())));
+                    }
+                },
+                "↻ Restart"
+            }
+            if checked_count > 0 {
+                span { class: "xs muted", "{checked_count} selected" }
+            }
+            div { class: "gcp-action-end",
+                button {
+                    r#type: "button",
+                    class: if info_open() { "btn on" } else { "btn" },
+                    onclick: move |_| info_open.toggle(),
+                    if info_open() { "Hide info panel" } else { "Show info panel" }
+                }
+            }
+        }
+        if let Some((verb, targets)) = preview() {
+            {
+                let cmds = targets
+                    .iter()
+                    .map(|n| format!("fx vm {verb} {n}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                rsx! {
+                    div { class: "callout calm", role: "status", style: "margin-bottom:var(--space-3)",
+                        div { style: "display:flex;justify-content:space-between;align-items:center;gap:var(--space-2);margin-bottom:var(--space-2)",
+                            span { class: "strong", "Sample preview · {verb} ({targets.len()})" }
+                            button {
+                                r#type: "button",
+                                class: "btn",
+                                onclick: move |_| preview.set(None),
+                                "Dismiss"
+                            }
+                        }
+                        crate::copy::CodeBlock {
+                            code: cmds,
+                            aria_label: Some(format!("Copy fx vm {verb} commands")),
+                        }
+                        p { class: "note", style: "margin-bottom:0",
+                            "Sample mode previews the exact CLI and sys.intake request without sending."
+                        }
+                    }
+                }
+            }
+        }
+        div { class: "kpis compact-kpis",
+            crate::ui::Kpi {
+                label: "Running".to_string(),
+                value: format!("{running_count} / {}", all_vms.len()),
+                hero: "primary",
+                tone: Some("ok"),
+                "active guest instances"
+            }
+            crate::ui::Kpi {
+                label: "Attention".to_string(),
+                value: attention_count.to_string(),
+                tone: if attention_count > 0 { Some("danger") } else { Some("ok") },
+                if attention_count > 0 { "Needs attention" } else { "All healthy" }
+            }
+            crate::ui::Kpi {
+                label: "Allocated vCPUs".to_string(),
+                value: total_vcpus.to_string(),
+                "across sample fleet"
+            }
+            crate::ui::Kpi {
+                label: "Allocated memory".to_string(),
+                value: format!("{total_gib} GiB"),
+                "guest RAM reserved"
+            }
+        }
+        div { class: if info_open() { "gcp-split" } else { "gcp-split solo" },
+            section { class: "panel flush",
+                div { class: "gcp-filter-bar",
+                    input {
+                        class: "input",
+                        r#type: "search",
+                        placeholder: "Filter instances by name, node, or state…",
+                        "aria-label": "Filter virtual machines",
+                        value: "{filter_text}",
+                        oninput: move |e| filter_text.set(e.value()),
+                    }
+                    div { class: "gcp-chip-row", role: "group", "aria-label": "Filter by state",
+                        for (fk_item , lbl) in [
+                            (SampleVmFilter::All, "All"),
+                            (SampleVmFilter::Running, "Running"),
+                            (SampleVmFilter::Stopped, "Stopped"),
+                            (SampleVmFilter::Attention, "Attention"),
+                        ] {
+                            button {
+                                key: "{lbl}",
+                                r#type: "button",
+                                class: if fk == fk_item { "gcp-chip-btn on" } else { "gcp-chip-btn" },
+                                onclick: move |_| filter_kind.set(fk_item),
+                                "{lbl}"
+                            }
+                        }
+                    }
+                }
+                Scroll { label: "Virtual machines".to_string(),
+                    table { class: "table dense sticky",
+                        thead {
+                            tr {
+                                th { class: "check",
+                                    input {
+                                        r#type: "checkbox",
+                                        "aria-label": "Select all visible virtual machines",
+                                        checked: all_shown_checked,
+                                        onchange: {
+                                            let shown_names: Vec<String> = shown.iter().map(|v| v.name.clone()).collect();
+                                            move |_| {
+                                                let mut set = checked.write();
+                                                if all_shown_checked {
+                                                    set.clear();
+                                                } else {
+                                                    for n in &shown_names {
+                                                        set.insert(n.clone());
+                                                    }
+                                                }
+                                            }
+                                        },
+                                    }
+                                }
+                                th { "State" }
+                                th { "Name" }
+                                th { "Machine" }
+                                th { "vCPUs" }
+                                th { "Memory" }
+                                th { class: "opt", "Disks" }
+                                th { "Actions" }
+                            }
+                        }
+                        tbody {
+                            if shown.is_empty() {
+                                tr {
+                                    td { colspan: "8", class: "muted", "No virtual machines match this filter." }
+                                }
+                            }
+                            for o in shown.iter() {
+                                {
+                                    let is_selected = active_vm.as_ref().is_some_and(|a| a.name == o.name);
+                                    let is_checked = checked.read().contains(&o.name);
+                                    let is_on = o.state == "running";
+                                    let name_chk = o.name.clone();
+                                    let name_row = o.name.clone();
+                                    let name_inspect = o.name.clone();
+                                    let name_act = o.name.clone();
+                                    rsx! {
+                                        tr {
+                                            key: "{o.name}",
+                                            class: if is_selected { "gcp-row-selected" } else { "" },
+                                            onclick: move |_| selected_vm.set(Some(name_row.clone())),
+                                            td { class: "check",
+                                                onclick: move |e| e.stop_propagation(),
+                                                input {
+                                                    r#type: "checkbox",
+                                                    "aria-label": "Select {o.name}",
+                                                    checked: is_checked,
+                                                    onchange: move |_| {
+                                                        let mut set = checked.write();
+                                                        if set.contains(&name_chk) {
+                                                            set.remove(&name_chk);
+                                                        } else {
+                                                            set.insert(name_chk.clone());
+                                                        }
+                                                    },
+                                                }
+                                            }
+                                            td {
+                                                span { class: "t-dot {dot(o.state)}" }
+                                                " {o.state}"
+                                            }
+                                            td {
+                                                Link { class: "mono strong", to: link("vm", &o.name), "{o.name}" }
+                                            }
+                                            td {
+                                                if let Some(h) = &o.host {
+                                                    Link { class: "mono", to: Route::Node { id: h.clone() }, "{h}" }
+                                                } else {
+                                                    "–"
+                                                }
+                                            }
+                                            td { class: "mono", {o.field("vcpus").unwrap_or("–")} }
+                                            td { class: "mono", {o.field("memory").unwrap_or("–")} }
+                                            td { class: "opt mono", {o.field("disks").unwrap_or("–")} }
+                                            td {
+                                                onclick: move |e| e.stop_propagation(),
+                                                div { class: "vm-row-actions",
+                                                    button {
+                                                        r#type: "button",
+                                                        class: if is_on { "btn" } else { "btn primary" },
+                                                        onclick: move |_| {
+                                                            let verb = if is_on { "stop" } else { "start" };
+                                                            preview.set(Some((verb.to_string(), vec![name_act.clone()])));
+                                                        },
+                                                        if is_on { "Stop" } else { "Start" }
+                                                    }
+                                                    button {
+                                                        r#type: "button",
+                                                        class: if is_selected && info_open() { "btn on" } else { "btn" },
+                                                        "aria-label": "Inspect {o.name}",
+                                                        onclick: move |_| {
+                                                            selected_vm.set(Some(name_inspect.clone()));
+                                                            info_open.set(true);
+                                                        },
+                                                        "Inspect"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if info_open() {
+                if let Some(sel) = active_vm.clone() {
+                    {
+                        let sel_name = sel.name.clone();
+                        let sel_on = sel.state == "running";
+                        let sel_act = sel.name.clone();
+                        let sel_restart = sel.name.clone();
+                        let describe_cmd = format!("fx vm describe {sel_name}");
+                        rsx! {
+                            aside { class: "gcp-info-panel", "aria-label": "Selected VM quick inspector",
+                                div { class: "gcp-info-head",
+                                    div {
+                                        div { class: "xs muted", "Selected instance" }
+                                        div { class: "strong mono", "{sel_name}" }
+                                    }
+                                    Link { class: "btn", to: link("vm", &sel_name), "Open details →" }
+                                }
+                                div { class: "gcp-info-body",
+                                    crate::copy::PathPill { path: format!("/vm/{sel_name}") }
+                                    dl { class: "kv",
+                                        dt { "State" }
+                                        dd {
+                                            span { class: "t-dot {dot(sel.state)}" }
+                                            " {sel.state}"
+                                        }
+                                        dt { "Machine" }
+                                        dd { class: "mono",
+                                            if let Some(h) = &sel.host {
+                                                Link { class: "mono", to: Route::Node { id: h.clone() }, "{h}" }
+                                            } else {
+                                                "unplaced"
+                                            }
+                                        }
+                                        dt { "Shape" }
+                                        dd { class: "mono",
+                                            "{sel.field(\"vcpus\").unwrap_or(\"–\")} vCPU · {sel.field(\"memory\").unwrap_or(\"–\")}"
+                                        }
+                                        dt { "Image" }
+                                        dd { class: "mono", {sel.field("image").unwrap_or("–")} }
+                                        dt { "Firmware" }
+                                        dd { class: "mono", {sel.field("firmware").unwrap_or("–")} }
+                                    }
+                                    div { class: "acts",
+                                        button {
+                                            r#type: "button",
+                                            class: if sel_on { "btn" } else { "btn primary" },
+                                            onclick: move |_| {
+                                                let verb = if sel_on { "stop" } else { "start" };
+                                                preview.set(Some((verb.to_string(), vec![sel_act.clone()])));
+                                            },
+                                            if sel_on { "■ Stop" } else { "▶ Start" }
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: "btn",
+                                            onclick: move |_| {
+                                                preview.set(Some(("restart".to_string(), vec![sel_restart.clone()])));
+                                            },
+                                            "↻ Restart"
+                                        }
+                                    }
+                                    div {
+                                        div { class: "xs muted", style: "margin-bottom:4px", "Inspect full spec & ports via CLI" }
+                                        crate::copy::CodeBlock {
+                                            code: describe_cmd,
+                                            aria_label: Some(format!("Copy fx vm describe {sel_name}")),
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -228,7 +663,11 @@ fn SampleOne(noun: String, name: String) -> Element {
         .cloned()
     else {
         return rsx! {
-            PageHead { title: name.clone(), lede: kind.plural.to_string() }
+            PageHead {
+                title: name.clone(),
+                path: Some(format!("/{}/{name}", kind.noun)),
+                lede: kind.plural.to_string(),
+            }
             Panel { title: "Not found".to_string(), p { "No {noun} called “{name}”." } }
         };
     };
@@ -237,6 +676,16 @@ fn SampleOne(noun: String, name: String) -> Element {
         .into_iter()
         .cloned()
         .collect();
+    if kind.noun == "vm" {
+        return rsx! {
+            SampleVmDetail {
+                plugin: plugin.clone(),
+                kind: kind.clone(),
+                o,
+                offered,
+            }
+        };
+    }
     let s = session.read().clone();
     // The router reuses this component between resources, so a pick is
     // kept only for the resource it was made on, and only while the action
@@ -252,6 +701,7 @@ fn SampleOne(noun: String, name: String) -> Element {
     rsx! {
         PageHead {
             title: o.name.to_string(),
+            path: Some(format!("/{}/{}", kind.noun, o.name)),
             lede: format!("{} · {}", kind.plural, plugin.id),
             actions: rsx! {
                 for a in offered.iter().cloned() {
@@ -301,6 +751,305 @@ fn SampleOne(noun: String, name: String) -> Element {
         }
         for sec in kind.sections.iter().cloned() {
             SectionView { key: "{sec.title}", title: sec.title.to_string(), widget: sec.widget, fields: sec.fields.iter().map(|f| f.to_string()).collect::<Vec<_>>(), o: o.clone(), kind: kind.clone() }
+        }
+    }
+}
+
+#[component]
+fn SampleVmDetail(plugin: Plugin, kind: Kind, o: Object, offered: Vec<Verb>) -> Element {
+    let session = use_context::<Signal<Session>>();
+    let mut tab = use_signal(|| SampleVmTab::Overview);
+    let mut picked = use_signal(|| None::<(String, &'static str)>);
+    let mut open_ui_note = use_signal(|| false);
+
+    let s = session.read().clone();
+    let here = format!("vm:{}", o.name);
+    let chosen = picked()
+        .filter(|(on, _)| *on == here)
+        .and_then(|(_, id)| offered.iter().find(|a| a.id == id).cloned());
+
+    let is_on = o.state == "running";
+    let state_tone = match dot(o.state) {
+        "ok" => Some("ok"),
+        "bad" => Some("danger"),
+        "warn" => Some("warn"),
+        _ => None,
+    };
+    let vcpus = o.field("vcpus").unwrap_or("–").to_string();
+    let mem = o.field("memory").unwrap_or("–").to_string();
+    let disks = o.field("disks").unwrap_or("0").to_string();
+    let host_label = o.host.clone().unwrap_or_else(|| "unplaced".to_string());
+    let has_verb = |id: &str| offered.iter().any(|a| a.id == id);
+
+    let fx_spec_cmds = format!(
+        "fx vm describe {name}\nfx vm console {name}\nfx vm snapshot create {name}",
+        name = o.name
+    );
+
+    rsx! {
+        PageHead {
+            title: o.name.clone(),
+            path: Some(format!("/vm/{}", o.name)),
+            lede: format!("Virtual machine · {} {}", plugin.id, plugin.version),
+            actions: rsx! {
+                Link { class: "btn", to: Route::Resources { noun: "vm".to_string() }, "All virtual machines" }
+            },
+        }
+        Served { plugin: plugin.clone() }
+        div { class: "kpis compact-kpis",
+            crate::ui::Kpi {
+                label: "State".to_string(),
+                value: o.state.to_string(),
+                hero: "primary",
+                tone: state_tone,
+                "{host_label}"
+            }
+            crate::ui::Kpi {
+                label: "Compute".to_string(),
+                value: format!("{vcpus} vCPU"),
+                "{mem}"
+            }
+            crate::ui::Kpi {
+                label: "Storage".to_string(),
+                value: format!("{disks} disk{}", if disks == "1" { "" } else { "s" }),
+                {o.field("firmware").unwrap_or("uefi").to_string()}
+            }
+            crate::ui::Kpi {
+                label: "Image".to_string(),
+                value: o.field("image").unwrap_or("–").to_string(),
+                {o.field("cpu_type").unwrap_or("host").to_string()}
+            }
+        }
+        div { class: "gcp-action-bar sticky-bar", role: "toolbar", "aria-label": "Virtual machine actions",
+            if !is_on {
+                button {
+                    r#type: "button",
+                    class: "btn primary",
+                    disabled: !has_verb("start"),
+                    onclick: {
+                        let here = here.clone();
+                        move |_| picked.set(Some((here.clone(), "start")))
+                    },
+                    "▶ Start"
+                }
+            } else {
+                button {
+                    r#type: "button",
+                    class: "btn",
+                    disabled: !has_verb("stop"),
+                    onclick: {
+                        let here = here.clone();
+                        move |_| picked.set(Some((here.clone(), "stop")))
+                    },
+                    "■ Stop"
+                }
+            }
+            button {
+                r#type: "button",
+                class: "btn",
+                disabled: !has_verb("restart") && !has_verb("start"),
+                onclick: {
+                    let here = here.clone();
+                    let verb = if has_verb("restart") { "restart" } else { "start" };
+                    move |_| picked.set(Some((here.clone(), verb)))
+                },
+                "↻ Restart"
+            }
+            span { class: "gcp-action-sep", "aria-hidden": "true" }
+            button {
+                r#type: "button",
+                class: if open_ui_note() { "btn on" } else { "btn" },
+                onclick: move |_| {
+                    open_ui_note.toggle();
+                    tab.set(SampleVmTab::ConsoleAccess);
+                },
+                "↗ Open UI"
+            }
+            button {
+                r#type: "button",
+                class: if tab() == SampleVmTab::ConsoleAccess { "btn on" } else { "btn" },
+                onclick: move |_| tab.set(SampleVmTab::ConsoleAccess),
+                ">_ Console"
+            }
+            button {
+                r#type: "button",
+                class: if tab() == SampleVmTab::StorageNetwork { "btn on" } else { "btn" },
+                onclick: move |_| tab.set(SampleVmTab::StorageNetwork),
+                "◎ Snapshot"
+            }
+        }
+        if let Some(a) = chosen {
+            ActionPlan {
+                a: a.clone(),
+                o: o.clone(),
+                noun: "vm".to_string(),
+                may: s.may(&Act::Plugin {
+                    grant: a.grant.to_string(),
+                    object: format!("vm:{}", o.name),
+                }),
+                on_close: move |_| picked.set(None),
+            }
+        }
+        nav { class: "tabbar", "aria-label": "Virtual machine views",
+            for (t , lbl) in [
+                (SampleVmTab::Overview, "Overview"),
+                (SampleVmTab::Monitoring, "Monitoring"),
+                (SampleVmTab::ConsoleAccess, "Console & Access"),
+                (SampleVmTab::StorageNetwork, "Storage & Network"),
+                (SampleVmTab::Spec, "Spec"),
+                (SampleVmTab::Why, "Why"),
+            ] {
+                a {
+                    key: "{lbl}",
+                    href: "#",
+                    class: if tab() == t { "on" } else { "" },
+                    onclick: move |e| {
+                        e.prevent_default();
+                        tab.set(t);
+                    },
+                    "{lbl}"
+                }
+            }
+        }
+        match tab() {
+            SampleVmTab::Overview => rsx! {
+                Panel { title: "Instance summary".to_string(),
+                    span { class: "t-dot {dot(o.state)}" }
+                    span { class: "strong", " {o.state}" }
+                    if let Some(h) = &o.host {
+                        span { class: "muted", " on " }
+                        Link {
+                            class: "mono",
+                            to: Route::Machines { view: View { filter: h.clone(), ..View::default() } },
+                            "{h}"
+                        }
+                    }
+                    if !o.means.is_empty() {
+                        p { style: "margin:var(--space-2) 0 0", "{o.means}" }
+                    }
+                    for note in o.notes.iter() {
+                        p { key: "{note}", class: "note", "{note}" }
+                    }
+                }
+                SectionView {
+                    title: "Hardware".to_string(),
+                    widget: Widget::Fields,
+                    fields: vec![
+                        "vcpus".to_string(),
+                        "cpu_type".to_string(),
+                        "memory".to_string(),
+                        "firmware".to_string(),
+                        "image".to_string(),
+                    ],
+                    o: o.clone(),
+                    kind: kind.clone(),
+                }
+            },
+            SampleVmTab::Monitoring => rsx! {
+                div { class: "cols-even",
+                    Panel { title: "Guest CPU %".to_string(), meta: "sample · 1h".to_string(),
+                        crate::ui::AreaChart {
+                            values: vec![18.0, 21.0, 24.0, 22.0, 29.0, 34.0, 31.0, 27.0, 26.0, 28.0, 25.0, 24.0],
+                            lo: 0.0,
+                            hi: 100.0,
+                            x_labels: vec!["13:05", "13:35", "14:05"],
+                            id: "svm-cpu",
+                            peak_unit: "%",
+                        }
+                    }
+                    Panel { title: "Guest Memory %".to_string(), meta: "sample · 1h".to_string(),
+                        crate::ui::AreaChart {
+                            values: vec![42.0, 44.0, 45.0, 46.0, 48.0, 51.0, 50.0, 49.0, 50.0, 52.0, 51.0, 51.0],
+                            lo: 0.0,
+                            hi: 100.0,
+                            x_labels: vec!["13:05", "13:35", "14:05"],
+                            id: "svm-mem",
+                            color: "var(--series-2)",
+                            peak_unit: "%",
+                        }
+                    }
+                }
+            },
+            SampleVmTab::ConsoleAccess => rsx! {
+                if open_ui_note() {
+                    div { class: "callout calm", role: "status", style: "margin-bottom:var(--space-3)",
+                        span { class: "strong", "Open UI · " }
+                        "On a live dev cluster, Mission Control starts a local VLAN port-forward over ~/.ninelives-dev/run/switch.sock and opens the guest web UI in your browser."
+                    }
+                }
+                Panel { title: "Serial console & SSH access".to_string(), meta: "mTLS · vm.console".to_string(),
+                    p { class: "note", style: "margin-top:0",
+                        "The console streams directly through the plugin's proxy, checking your vm.console grant over mutual TLS (#332). Connect to a live cluster to open an interactive session."
+                    }
+                    crate::copy::CodeBlock {
+                        code: format!("fx vm console {}", o.name),
+                        aria_label: Some(format!("Copy console command for {}", o.name)),
+                    }
+                }
+            },
+            SampleVmTab::StorageNetwork => rsx! {
+                SectionView {
+                    title: "Disks".to_string(),
+                    widget: Widget::Table,
+                    fields: vec![plugins::VOLUME.to_string()],
+                    o: o.clone(),
+                    kind: kind.clone(),
+                }
+                SectionView {
+                    title: "Network cards".to_string(),
+                    widget: Widget::Rows,
+                    fields: Vec::new(),
+                    o: o.clone(),
+                    kind: kind.clone(),
+                }
+                Panel { title: "Snapshots".to_string(), meta: "CLI".to_string(),
+                    p { class: "note", style: "margin-top:0",
+                        "Create crash-consistent or live volume snapshots and clone new instances from any point in time."
+                    }
+                    crate::copy::CodeBlock {
+                        code: format!("fx vm snapshot create {}", o.name),
+                        aria_label: Some(format!("Copy snapshot command for {}", o.name)),
+                    }
+                }
+            },
+            SampleVmTab::Spec => rsx! {
+                SectionView {
+                    title: "Declared specification".to_string(),
+                    widget: Widget::Fields,
+                    fields: vec![
+                        "vcpus".to_string(),
+                        "cpu_type".to_string(),
+                        "memory".to_string(),
+                        "firmware".to_string(),
+                        "image".to_string(),
+                        "disks".to_string(),
+                    ],
+                    o: o.clone(),
+                    kind: kind.clone(),
+                }
+                Panel { title: "Equivalent fx commands".to_string(), meta: "CLI".to_string(),
+                    crate::copy::CodeBlock {
+                        code: fx_spec_cmds,
+                        aria_label: Some(format!("Copy fx vm commands for {}", o.name)),
+                    }
+                }
+            },
+            SampleVmTab::Why => rsx! {
+                SectionView {
+                    title: "History".to_string(),
+                    widget: Widget::History,
+                    fields: Vec::new(),
+                    o: o.clone(),
+                    kind: kind.clone(),
+                }
+                SectionView {
+                    title: "Why".to_string(),
+                    widget: Widget::Why,
+                    fields: Vec::new(),
+                    o: o.clone(),
+                    kind: kind.clone(),
+                }
+            },
         }
     }
 }

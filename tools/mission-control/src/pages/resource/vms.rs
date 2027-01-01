@@ -318,67 +318,68 @@ pub(super) fn Vms() -> Element {
             ReadNotice { key: "{notice.title}", notice: Some(notice.clone()) }
         }
         if !all.is_empty() {
-            div { class: "gcp-action-bar", role: "toolbar", "aria-label": "VM instance actions",
-                if can_act {
-                    button {
-                        r#type: "button",
-                        class: "btn",
-                        disabled: asking || checked_count == 0,
-                        onclick: {
-                            let names = checked_names.clone();
-                            move |_| {
-                                for n in &names {
-                                    actor.send.call(VmAsk::Lifecycle {
-                                        name: n.clone(),
-                                        verb: VmVerb::Start,
-                                    });
-                                }
-                                checked.write().clear();
+            div { class: "gcp-action-bar sticky-bar", role: "toolbar", "aria-label": "VM instance actions",
+                Link { class: "btn primary", to: Route::Create { noun: "vm".to_string() }, "+ Create" }
+                span { class: "gcp-action-sep", "aria-hidden": "true" }
+                button {
+                    r#type: "button",
+                    class: "btn",
+                    disabled: !can_act || asking || checked_count == 0,
+                    title: if can_act { "Start selected VMs" } else { "Connect to a live cluster to start VMs" },
+                    onclick: {
+                        let names = checked_names.clone();
+                        move |_| {
+                            for n in &names {
+                                actor.send.call(VmAsk::Lifecycle {
+                                    name: n.clone(),
+                                    verb: VmVerb::Start,
+                                });
                             }
-                        },
-                        "▶ Start"
-                    }
-                    button {
-                        r#type: "button",
-                        class: "btn",
-                        disabled: asking || checked_count == 0,
-                        onclick: {
-                            let names = checked_names.clone();
-                            move |_| {
-                                for n in &names {
-                                    actor.send.call(VmAsk::Lifecycle {
-                                        name: n.clone(),
-                                        verb: VmVerb::Stop { forced: false },
-                                    });
-                                }
-                                checked.write().clear();
+                            checked.write().clear();
+                        }
+                    },
+                    "▶ Start"
+                }
+                button {
+                    r#type: "button",
+                    class: "btn",
+                    disabled: !can_act || asking || checked_count == 0,
+                    title: if can_act { "Stop selected VMs" } else { "Connect to a live cluster to stop VMs" },
+                    onclick: {
+                        let names = checked_names.clone();
+                        move |_| {
+                            for n in &names {
+                                actor.send.call(VmAsk::Lifecycle {
+                                    name: n.clone(),
+                                    verb: VmVerb::Stop { forced: false },
+                                });
                             }
-                        },
-                        "■ Stop"
-                    }
-                    button {
-                        r#type: "button",
-                        class: "btn",
-                        disabled: asking || checked_count == 0,
-                        onclick: {
-                            let names = checked_names.clone();
-                            move |_| {
-                                for n in &names {
-                                    actor.send.call(VmAsk::Lifecycle {
-                                        name: n.clone(),
-                                        verb: VmVerb::Restart { forced: false },
-                                    });
-                                }
-                                checked.write().clear();
+                            checked.write().clear();
+                        }
+                    },
+                    "■ Stop"
+                }
+                button {
+                    r#type: "button",
+                    class: "btn",
+                    disabled: !can_act || asking || checked_count == 0,
+                    title: if can_act { "Restart selected VMs" } else { "Connect to a live cluster to restart VMs" },
+                    onclick: {
+                        let names = checked_names.clone();
+                        move |_| {
+                            for n in &names {
+                                actor.send.call(VmAsk::Lifecycle {
+                                    name: n.clone(),
+                                    verb: VmVerb::Restart { forced: false },
+                                });
                             }
-                        },
-                        "↻ Restart"
-                    }
-                    if checked_count > 0 {
-                        span { class: "xs muted", "{checked_count} selected" }
-                    }
-                } else {
-                    span { class: "xs muted", "Connect to a cluster to control VM lifecycle." }
+                            checked.write().clear();
+                        }
+                    },
+                    "↻ Restart"
+                }
+                if checked_count > 0 {
+                    span { class: "xs muted", "{checked_count} selected" }
                 }
                 div { class: "gcp-action-end",
                     button {
@@ -390,10 +391,16 @@ pub(super) fn Vms() -> Element {
                 }
             }
             div { class: "kpis compact-kpis",
-                Kpi { label: "Running".to_string(), value: format!("{running_count} / {}", all.len()) }
+                Kpi {
+                    label: "Running".to_string(),
+                    value: format!("{running_count} / {}", all.len()),
+                    hero: "primary",
+                    tone: Some("ok"),
+                }
                 Kpi {
                     label: "Attention".to_string(),
                     value: attention_count.to_string(),
+                    tone: if attention_count > 0 { Some("danger") } else { Some("ok") },
                     if attention_count > 0 { "Needs attention" } else { "All healthy" }
                 }
                 Kpi { label: "Allocated vCPUs".to_string(), value: total_vcpus.to_string() }
@@ -447,26 +454,24 @@ pub(super) fn Vms() -> Element {
                         table { class: "table fitted sticky",
                             thead {
                                 tr {
-                                    if can_act {
-                                        th {
-                                            input {
-                                                r#type: "checkbox",
-                                                "aria-label": "Select all visible virtual machines",
-                                                checked: all_shown_checked,
-                                                onchange: {
-                                                    let shown_names: Vec<String> = shown.iter().map(|v| v.name.clone()).collect();
-                                                    move |_| {
-                                                        let mut set = checked.write();
-                                                        if all_shown_checked {
-                                                            set.clear();
-                                                        } else {
-                                                            for n in &shown_names {
-                                                                set.insert(n.clone());
-                                                            }
+                                    th { class: "check",
+                                        input {
+                                            r#type: "checkbox",
+                                            "aria-label": "Select all visible virtual machines",
+                                            checked: all_shown_checked,
+                                            onchange: {
+                                                let shown_names: Vec<String> = shown.iter().map(|v| v.name.clone()).collect();
+                                                move |_| {
+                                                    let mut set = checked.write();
+                                                    if all_shown_checked {
+                                                        set.clear();
+                                                    } else {
+                                                        for n in &shown_names {
+                                                            set.insert(n.clone());
                                                         }
                                                     }
-                                                },
-                                            }
+                                                }
+                                            },
                                         }
                                     }
                                     th { "State" }
@@ -478,15 +483,13 @@ pub(super) fn Vms() -> Element {
                                     if problems {
                                         th { class: "rest", "Problem" }
                                     }
-                                    if can_act {
-                                        th { "Actions" }
-                                    }
+                                    th { "Actions" }
                                 }
                             }
                             tbody {
                                 if shown.is_empty() {
                                     tr {
-                                        td { colspan: "8", class: "muted", "No virtual machines match this filter." }
+                                        td { colspan: "9", class: "muted", "No virtual machines match this filter." }
                                     }
                                 }
                                 for v in shown.iter() {
@@ -497,6 +500,7 @@ pub(super) fn Vms() -> Element {
                                         let is_checked = checked.read().contains(&v.name);
                                         let vname_row = v.name.clone();
                                         let vname_chk = v.name.clone();
+                                        let vname_inspect = v.name.clone();
                                         let vname_start = v.name.clone();
                                         let vname_stop = v.name.clone();
                                         rsx! {
@@ -504,22 +508,20 @@ pub(super) fn Vms() -> Element {
                                                 key: "{v.name}",
                                                 class: if is_selected { "gcp-row-selected" } else { "" },
                                                 onclick: move |_| selected_vm.set(Some(vname_row.clone())),
-                                                if can_act {
-                                                    td {
-                                                        onclick: move |e| e.stop_propagation(),
-                                                        input {
-                                                            r#type: "checkbox",
-                                                            "aria-label": "Select {v.name}",
-                                                            checked: is_checked,
-                                                            onchange: move |_| {
-                                                                let mut set = checked.write();
-                                                                if set.contains(&vname_chk) {
-                                                                    set.remove(&vname_chk);
-                                                                } else {
-                                                                    set.insert(vname_chk.clone());
-                                                                }
-                                                            },
-                                                        }
+                                                td { class: "check",
+                                                    onclick: move |e| e.stop_propagation(),
+                                                    input {
+                                                        r#type: "checkbox",
+                                                        "aria-label": "Select {v.name}",
+                                                        checked: is_checked,
+                                                        onchange: move |_| {
+                                                            let mut set = checked.write();
+                                                            if set.contains(&vname_chk) {
+                                                                set.remove(&vname_chk);
+                                                            } else {
+                                                                set.insert(vname_chk.clone());
+                                                            }
+                                                        },
                                                     }
                                                 }
                                                 td {
@@ -549,31 +551,43 @@ pub(super) fn Vms() -> Element {
                                                 if problems {
                                                     td { class: "rest", {problem(v).unwrap_or_default()} }
                                                 }
-                                                if can_act {
-                                                    td {
-                                                        onclick: move |e| e.stop_propagation(),
-                                                        div { class: "vm-row-actions",
-                                                            if is_on {
-                                                                button {
-                                                                    class: "btn",
-                                                                    disabled: asking,
-                                                                    onclick: move |_| actor.send.call(VmAsk::Lifecycle {
-                                                                        name: vname_stop.clone(),
-                                                                        verb: VmVerb::Stop { forced: false },
-                                                                    }),
-                                                                    "Stop"
-                                                                }
-                                                            } else {
-                                                                button {
-                                                                    class: "btn primary",
-                                                                    disabled: asking,
-                                                                    onclick: move |_| actor.send.call(VmAsk::Lifecycle {
-                                                                        name: vname_start.clone(),
-                                                                        verb: VmVerb::Start,
-                                                                    }),
-                                                                    "Start"
-                                                                }
+                                                td {
+                                                    onclick: move |e| e.stop_propagation(),
+                                                    div { class: "vm-row-actions",
+                                                        if is_on {
+                                                            button {
+                                                                r#type: "button",
+                                                                class: if can_act && !asking { "btn" } else { "btn off" },
+                                                                disabled: !can_act || asking,
+                                                                title: if can_act { "Stop this VM" } else { "Connect to a live cluster to stop VMs" },
+                                                                onclick: move |_| actor.send.call(VmAsk::Lifecycle {
+                                                                    name: vname_stop.clone(),
+                                                                    verb: VmVerb::Stop { forced: false },
+                                                                }),
+                                                                "Stop"
                                                             }
+                                                        } else {
+                                                            button {
+                                                                r#type: "button",
+                                                                class: if can_act && !asking { "btn primary" } else { "btn off" },
+                                                                disabled: !can_act || asking,
+                                                                title: if can_act { "Start this VM" } else { "Connect to a live cluster to start VMs" },
+                                                                onclick: move |_| actor.send.call(VmAsk::Lifecycle {
+                                                                    name: vname_start.clone(),
+                                                                    verb: VmVerb::Start,
+                                                                }),
+                                                                "Start"
+                                                            }
+                                                        }
+                                                        button {
+                                                            r#type: "button",
+                                                            class: if is_selected && info_open() { "btn on" } else { "btn" },
+                                                            "aria-label": "Inspect {v.name}",
+                                                            onclick: move |_| {
+                                                                selected_vm.set(Some(vname_inspect.clone()));
+                                                                info_open.set(true);
+                                                            },
+                                                            "Inspect"
                                                         }
                                                     }
                                                 }
@@ -604,6 +618,7 @@ pub(super) fn Vms() -> Element {
                                         Link { class: "btn", to: link("vm", &sel_name), "Open details →" }
                                     }
                                     div { class: "gcp-info-body",
+                                        crate::copy::PathPill { path: format!("/vm/{sel_name}") }
                                         dl { class: "kv",
                                             dt { "State" }
                                             dd { State { stand: sel_st, stale } }
@@ -627,41 +642,39 @@ pub(super) fn Vms() -> Element {
                                         if let Some(err) = problem(&sel) {
                                             p { class: "callout", style: "margin:0", "{err}" }
                                         }
-                                        if can_act {
-                                            div { class: "acts",
-                                                if sel_on {
-                                                    button {
-                                                        r#type: "button",
-                                                        class: "btn",
-                                                        disabled: asking,
-                                                        onclick: move |_| actor.send.call(VmAsk::Lifecycle {
-                                                            name: sel_name_act.clone(),
-                                                            verb: VmVerb::Stop { forced: false },
-                                                        }),
-                                                        "■ Stop"
-                                                    }
-                                                } else {
-                                                    button {
-                                                        r#type: "button",
-                                                        class: "btn primary",
-                                                        disabled: asking,
-                                                        onclick: move |_| actor.send.call(VmAsk::Lifecycle {
-                                                            name: sel_name_act.clone(),
-                                                            verb: VmVerb::Start,
-                                                        }),
-                                                        "▶ Start"
-                                                    }
-                                                }
+                                        div { class: "acts",
+                                            if sel_on {
                                                 button {
                                                     r#type: "button",
-                                                    class: "btn",
-                                                    disabled: asking,
+                                                    class: if can_act && !asking { "btn" } else { "btn off" },
+                                                    disabled: !can_act || asking,
                                                     onclick: move |_| actor.send.call(VmAsk::Lifecycle {
-                                                        name: sel_name_restart.clone(),
-                                                        verb: VmVerb::Restart { forced: false },
+                                                        name: sel_name_act.clone(),
+                                                        verb: VmVerb::Stop { forced: false },
                                                     }),
-                                                    "↻ Restart"
+                                                    "■ Stop"
                                                 }
+                                            } else {
+                                                button {
+                                                    r#type: "button",
+                                                    class: if can_act && !asking { "btn primary" } else { "btn off" },
+                                                    disabled: !can_act || asking,
+                                                    onclick: move |_| actor.send.call(VmAsk::Lifecycle {
+                                                        name: sel_name_act.clone(),
+                                                        verb: VmVerb::Start,
+                                                    }),
+                                                    "▶ Start"
+                                                }
+                                            }
+                                            button {
+                                                r#type: "button",
+                                                class: if can_act && !asking { "btn" } else { "btn off" },
+                                                disabled: !can_act || asking,
+                                                onclick: move |_| actor.send.call(VmAsk::Lifecycle {
+                                                    name: sel_name_restart.clone(),
+                                                    verb: VmVerb::Restart { forced: false },
+                                                }),
+                                                "↻ Restart"
                                             }
                                         }
                                         div {
@@ -687,11 +700,11 @@ pub(super) fn Vms() -> Element {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum VmTab {
     Overview,
-    App,
-    Snapshots,
-    Metrics,
-    Console,
-    History,
+    Monitoring,
+    ConsoleAccess,
+    StorageNetwork,
+    Spec,
+    Why,
 }
 
 #[component]
@@ -702,7 +715,6 @@ pub(super) fn One(name: String) -> Element {
     let mut tab = use_signal(|| VmTab::Overview);
 
     let back = rsx! {
-        crate::copy::PathPill { path: format!("/vm/{name}") }
         Link { class: "btn", to: Route::Resources { noun: "vm".to_string() }, "All virtual machines" }
     };
     let all = look.vms.clone().unwrap_or_default();
@@ -719,7 +731,12 @@ pub(super) fn One(name: String) -> Element {
     });
 
     rsx! {
-        PageHead { title: name.clone(), lede: "Virtual machine lifecycle, snapshots, clones, live telemetry, console, and audit history.".to_string(), actions: back }
+        PageHead {
+            title: name.clone(),
+            path: Some(format!("/vm/{name}")),
+            lede: "Virtual machine lifecycle, live monitoring, console access, storage & networking, and audit provenance.".to_string(),
+            actions: back,
+        }
         ActionResult { place, vm_filter: Some(name.clone()) }
         for notice in look.notices.iter() {
             ReadNotice { key: "{notice.title}", notice: Some(notice.clone()) }
@@ -741,6 +758,12 @@ pub(super) fn One(name: String) -> Element {
             },
             Some(vm) => {
                 let vm_stand = stand(vm, look.runs, &look.machines);
+                let state_tone = match vm_stand.dot {
+                    "ok" => Some("ok"),
+                    "bad" => Some("danger"),
+                    "warn" => Some("warn"),
+                    _ => None,
+                };
                 let host_sub = vm
                     .host()
                     .map_or_else(|| "unplaced".to_string(), str::to_string);
@@ -771,12 +794,14 @@ pub(super) fn One(name: String) -> Element {
                     ),
                     None => ("pending".to_string(), "admission record".to_string()),
                 };
+                let is_app = is_app_runner_vm(vm);
                 rsx! {
                 div { class: "kpis compact-kpis",
                     Kpi {
                         label: "State",
                         value: vm_stand.word.to_string(),
                         hero: "primary",
+                        tone: state_tone,
                         "{host_sub}"
                     }
                     Kpi {
@@ -799,15 +824,16 @@ pub(super) fn One(name: String) -> Element {
                     vm: vm.clone(),
                     stand: vm_stand,
                     hosts: peer_hosts,
+                    tab,
                 }
                 nav { class: "tabbar", "aria-label": "Virtual machine views",
                     for (t, label) in [
-                        (VmTab::Overview, "Summary & Hardware"),
-                        (VmTab::App, "App & Containers"),
-                        (VmTab::Snapshots, "Snapshots & Clones"),
-                        (VmTab::Metrics, "Metrics & Graphs"),
-                        (VmTab::Console, "Console & Access"),
-                        (VmTab::History, "History & Audit"),
+                        (VmTab::Overview, "Overview"),
+                        (VmTab::Monitoring, "Monitoring"),
+                        (VmTab::ConsoleAccess, "Console & Access"),
+                        (VmTab::StorageNetwork, "Storage & Network"),
+                        (VmTab::Spec, "Spec"),
+                        (VmTab::Why, "Why"),
                     ] {
                         a {
                             key: "{label}",
@@ -829,29 +855,57 @@ pub(super) fn One(name: String) -> Element {
                             stale: look.stale,
                             unlisted: look.machines.unlisted(vm.host()),
                         }
-                        Disks { vm: vm.clone() }
-                        Cards { vm: vm.clone() }
-                    },
-                    VmTab::App => rsx! {
-                        AppRuntimePanel {
-                            vm_name: vm.name.clone(),
-                            is_app_runner: is_app_runner_vm(vm),
+                        if is_app {
+                            AppRuntimePanel {
+                                vm_name: vm.name.clone(),
+                                is_app_runner: true,
+                            }
                         }
                     },
-                    VmTab::Snapshots => rsx! {
-                        SnapshotsPanel { vm: vm.clone() }
-                    },
-                    VmTab::Metrics => rsx! {
+                    VmTab::Monitoring => rsx! {
                         MetricsPanel { vm: vm.clone() }
                     },
-                    VmTab::Console => rsx! {
+                    VmTab::ConsoleAccess => rsx! {
                         ConsolePanel {
                             vm_name: vm.name.clone(),
-                            is_app_runner: is_app_runner_vm(vm),
+                            is_app_runner: is_app,
+                        }
+                        if !is_app {
+                            AppRuntimePanel {
+                                vm_name: vm.name.clone(),
+                                is_app_runner: false,
+                            }
                         }
                     },
-                    VmTab::History => rsx! {
+                    VmTab::StorageNetwork => rsx! {
+                        Disks { vm: vm.clone() }
+                        Cards { vm: vm.clone() }
+                        SnapshotsPanel { vm: vm.clone() }
+                    },
+                    VmTab::Spec => rsx! {
+                        VmDeclaredSpecPanel { vm: vm.clone() }
+                    },
+                    VmTab::Why => rsx! {
                         HistoryPanel { vm_name: vm.name.clone() }
+                        Panel { title: "Admission provenance".to_string(), meta: "fx why".to_string(),
+                            if let Some(rec) = vm.record() {
+                                {
+                                    let decision_ref = format!("/proc/admission@{}", rec.made);
+                                    rsx! {
+                                        p { style: "margin:0 0 var(--space-3)",
+                                            "Created by "
+                                            span { class: "mono", "{rec.owner}" }
+                                            " via admission decision "
+                                            Link { class: "mono", to: Route::Why { from: decision_ref.clone() }, "{decision_ref}" }
+                                            "."
+                                        }
+                                        WhyByFx { from: decision_ref }
+                                    }
+                                }
+                            } else {
+                                p { class: "note", style: "margin:0", "Admission decision record is not yet available." }
+                            }
+                        }
                     },
                 }
                 }
@@ -860,6 +914,47 @@ pub(super) fn One(name: String) -> Element {
         Notes {
             left_out: look.left_out.clone(),
             machines_read: look.machines.read || found.as_ref().is_none_or(|v| v.host().is_none()),
+        }
+    }
+}
+
+/// Declared specification and equivalent `fx vm` CLI commands for one VM.
+#[component]
+fn VmDeclaredSpecPanel(vm: Vm) -> Element {
+    let fx_cmds = format!(
+        "fx vm describe {name}\nfx vm console {name}\nfx vm snapshot create {name}",
+        name = vm.name
+    );
+    rsx! {
+        Panel { title: "Declared specification".to_string(), meta: format!("/vm/{}", vm.name),
+            if let Some(w) = wants(&vm) {
+                dl { class: "kv",
+                    dt { "vCPUs" }
+                    dd { class: "mono", "{w.vcpus}" }
+                    dt { "Memory" }
+                    dd { class: "mono", "{memory(w.memory_mib)}" }
+                    dt { "Desired power" }
+                    dd { class: "mono", if w.on { "running" } else { "stopped" } }
+                    dt { "Attached disks" }
+                    dd { class: "mono", "{w.disks.len()}" }
+                    dt { "Network cards" }
+                    dd { class: "mono", "{w.cards.len()}" }
+                    if let Some(rec) = vm.record() {
+                        dt { "Owner" }
+                        dd { class: "mono", "{rec.owner}" }
+                        dt { "Admission offset" }
+                        dd { class: "mono", "@{rec.made}" }
+                    }
+                }
+            } else {
+                p { class: "note", style: "margin:0", "Desired specification is not yet available for this virtual machine." }
+            }
+        }
+        Panel { title: "Equivalent fx commands".to_string(), meta: "CLI".to_string(),
+            CodeBlock {
+                code: fx_cmds,
+                aria_label: Some(format!("Copy fx vm commands for {}", vm.name)),
+            }
         }
     }
 }
@@ -873,9 +968,10 @@ enum ConfirmMode {
     Delete,
 }
 
-/// Start / Stop / Force Stop / Restart / Migrate / Delete controls for one VM.
+/// Sticky GCP-style Start / Stop / Restart / Open UI / Console / Snapshot /
+/// Migrate / Delete action toolbar for one VM.
 #[component]
-fn VmActionBar(vm: Vm, stand: Stand, hosts: Vec<String>) -> Element {
+fn VmActionBar(vm: Vm, stand: Stand, hosts: Vec<String>, mut tab: Signal<VmTab>) -> Element {
     let actor = use_context::<VmActor>();
     let first = use_context::<connect::First>();
     let can_act = first.cluster.read().is_some();
@@ -885,6 +981,7 @@ fn VmActionBar(vm: Vm, stand: Stand, hosts: Vec<String>) -> Element {
     let mut delete_vols = use_signal(|| false);
 
     let is_on = wants(&vm).is_some_and(|w| w.on) || stand.word == "running";
+    let is_app = is_app_runner_vm(&vm);
     let current_host = vm.host().map(str::to_string);
     let name_start = vm.name.clone();
     let name_stop = vm.name.clone();
@@ -893,16 +990,14 @@ fn VmActionBar(vm: Vm, stand: Stand, hosts: Vec<String>) -> Element {
     let name_mig = vm.name.clone();
     let name_del = vm.name.clone();
 
-    if !can_act {
-        return rsx! {};
-    }
-
     rsx! {
-        div { class: "vm-action-bar",
+        div { class: "gcp-action-bar sticky-bar", role: "toolbar", "aria-label": "Virtual machine actions",
             if !is_on {
                 button {
-                    class: "btn primary",
-                    disabled: asking,
+                    r#type: "button",
+                    class: if can_act && !asking { "btn primary" } else { "btn off" },
+                    disabled: !can_act || asking,
+                    title: if can_act { "Start this VM" } else { "Connect to a live cluster to start VMs" },
                     onclick: move |_| {
                         confirm.set(ConfirmMode::None);
                         actor.send.call(VmAsk::Lifecycle {
@@ -910,12 +1005,14 @@ fn VmActionBar(vm: Vm, stand: Stand, hosts: Vec<String>) -> Element {
                             verb: VmVerb::Start,
                         });
                     },
-                    "Start"
+                    "▶ Start"
                 }
             } else {
                 button {
-                    class: "btn",
-                    disabled: asking,
+                    r#type: "button",
+                    class: if can_act && !asking { "btn" } else { "btn off" },
+                    disabled: !can_act || asking,
+                    title: if can_act { "Gracefully stop this VM" } else { "Connect to a live cluster to stop VMs" },
                     onclick: move |_| {
                         confirm.set(ConfirmMode::None);
                         actor.send.call(VmAsk::Lifecycle {
@@ -923,38 +1020,77 @@ fn VmActionBar(vm: Vm, stand: Stand, hosts: Vec<String>) -> Element {
                             verb: VmVerb::Stop { forced: false },
                         });
                     },
-                    "Stop"
-                }
-                button {
-                    class: "btn",
-                    disabled: asking,
-                    onclick: move |_| {
-                        confirm.set(ConfirmMode::None);
-                        actor.send.call(VmAsk::Lifecycle {
-                            name: name_restart.clone(),
-                            verb: VmVerb::Restart { forced: false },
-                        });
-                    },
-                    "Restart"
-                }
-                button {
-                    class: "btn",
-                    disabled: asking,
-                    onclick: move |_| confirm.set(ConfirmMode::ForceStop),
-                    "Force stop"
+                    "■ Stop"
                 }
             }
             button {
+                r#type: "button",
+                class: if can_act && !asking { "btn" } else { "btn off" },
+                disabled: !can_act || asking,
+                title: if can_act { "Restart this VM" } else { "Connect to a live cluster to restart VMs" },
+                onclick: move |_| {
+                    confirm.set(ConfirmMode::None);
+                    actor.send.call(VmAsk::Lifecycle {
+                        name: name_restart.clone(),
+                        verb: VmVerb::Restart { forced: false },
+                    });
+                },
+                "↻ Restart"
+            }
+            span { class: "gcp-action-sep", "aria-hidden": "true" }
+            button {
+                r#type: "button",
                 class: "btn",
-                disabled: asking,
-                onclick: move |_| confirm.set(ConfirmMode::Migrate),
-                "Live migrate…"
+                title: "Open guest web UI or localhost port-forward",
+                onclick: move |_| {
+                    if is_app {
+                        tab.set(VmTab::Overview);
+                    } else {
+                        tab.set(VmTab::ConsoleAccess);
+                    }
+                },
+                "↗ Open UI"
             }
             button {
-                class: "btn",
-                disabled: asking,
-                onclick: move |_| confirm.set(ConfirmMode::Delete),
-                "Delete…"
+                r#type: "button",
+                class: if tab() == VmTab::ConsoleAccess { "btn on" } else { "btn" },
+                title: "Open serial console and SSH access",
+                onclick: move |_| tab.set(VmTab::ConsoleAccess),
+                ">_ Console"
+            }
+            button {
+                r#type: "button",
+                class: if tab() == VmTab::StorageNetwork { "btn on" } else { "btn" },
+                title: "Manage snapshots, clones, disks, and networks",
+                onclick: move |_| tab.set(VmTab::StorageNetwork),
+                "◎ Snapshot"
+            }
+            if can_act {
+                div { class: "gcp-action-end",
+                    if is_on {
+                        button {
+                            r#type: "button",
+                            class: "btn",
+                            disabled: asking,
+                            onclick: move |_| confirm.set(ConfirmMode::ForceStop),
+                            "Force stop"
+                        }
+                    }
+                    button {
+                        r#type: "button",
+                        class: "btn",
+                        disabled: asking,
+                        onclick: move |_| confirm.set(ConfirmMode::Migrate),
+                        "Live migrate…"
+                    }
+                    button {
+                        r#type: "button",
+                        class: "btn",
+                        disabled: asking,
+                        onclick: move |_| confirm.set(ConfirmMode::Delete),
+                        "Delete…"
+                    }
+                }
             }
         }
         match confirm() {

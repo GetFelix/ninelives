@@ -539,6 +539,7 @@ pub(crate) fn Node(id: String) -> Element {
     rsx! {
         PageHead {
             title: m.id.clone(),
+            path: Some(format!("/node/{}", m.id)),
             lede: format!("{role_label}. Each operation shows the exact request and quorum impact before sending."),
             actions: back,
         }

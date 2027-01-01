@@ -165,6 +165,13 @@ pub(crate) enum VmAsk {
         vm: String,
         network: String,
     },
+    NodeDrain {
+        id: String,
+        returning: bool,
+    },
+    NodeUndrain {
+        id: String,
+    },
     NodeReboot {
         id: String,
         boot: String,
@@ -199,7 +206,9 @@ impl VmAsk {
             VmAsk::VolumeGrow { name, .. } | VmAsk::VolumeDelete { name } => name,
             VmAsk::NetworkCreate(form) => &form.name,
             VmAsk::NetworkDelete { name } => name,
-            VmAsk::NodeReboot { id, .. }
+            VmAsk::NodeDrain { id, .. }
+            | VmAsk::NodeUndrain { id }
+            | VmAsk::NodeReboot { id, .. }
             | VmAsk::NodePoweroff { id, .. }
             | VmAsk::NodeForget { id } => id,
         }

@@ -363,7 +363,7 @@ fn entry_json(e: &Entry) -> String {
 
 /// A JSON string literal. Records carry text a hostile workload or caller
 /// chose, so every control character is escaped, not only quotes.
-fn json_str(s: &str) -> String {
+pub(crate) fn json_str(s: &str) -> String {
     let mut out = String::with_capacity(s.len().saturating_add(2));
     out.push('"');
     for c in s.chars() {

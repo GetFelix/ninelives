@@ -116,6 +116,7 @@ PAGES = [
     ("/run/:noun", "/run/vm", "run-vm"),
     ("/run/:noun", "/run/volume", "run-volume"),
     ("/run/:noun", "/run/network", "run-network"),
+    ("/run/:noun", "/run/vm?state=ready", "run-vm-ready"),
     ("/run/:noun", "/run/volume?state=ready", "run-volume-ready"),
     ("/run/:noun", "/run/network?state=ready", "run-network-ready"),
     ("/activity", "/activity", "activity"),

@@ -704,6 +704,12 @@ pub(crate) async fn vm_action(
             let change = ninelives_start::vm::Change::DetachNetwork(network);
             return vm_reconfigure_action(&conn, &vm, &label, change).await;
         }
+        VmAsk::NodeDrain { id, returning } => {
+            return node_drain_action(&conn, &id, Some(returning)).await;
+        }
+        VmAsk::NodeUndrain { id } => {
+            return node_drain_action(&conn, &id, None).await;
+        }
         VmAsk::NodeReboot { id, boot } => {
             let label = format!("reboot machine {id}");
             let now_s = std::time::SystemTime::now()
@@ -755,6 +761,99 @@ pub(crate) async fn vm_action(
         }
     };
     send_typed_request(&conn, &label, &req).await
+}
+
+/// Writes or deletes a felixd drain mark in the namespace where `id` reports
+/// (`conn.namespace`, or `"default"` when connected to `"system"` and `id` is a
+/// worker/compute/storage node reporting in `"default"`).
+async fn node_drain_action(
+    conn: &Conn,
+    id: &str,
+    mark_returning: Option<bool>,
+) -> crate::vm_ops::VmOutcome {
+    use ninelives_reader::cluster::Caches as _;
+    use ninelives_reader::walk::ReadError;
+    use ninelives_start::writes::WriteError;
+
+    let (felix, submitter) = match ninelives_start::connect(conn).await {
+        Ok(pair) => pair,
+        Err(e) => {
+            return crate::vm_ops::VmOutcome::Error {
+                title: format!("Could not connect to update drain mark for {id}."),
+                detail: cut(&format!("{e:#}"), MOST),
+            };
+        }
+    };
+
+    let mut target_ns: Option<&str> = None;
+    let in_conn_ns = felix
+        .entries("nodes")
+        .await
+        .map(|m| m.contains_key(id))
+        .unwrap_or(false);
+    if !in_conn_ns && conn.namespace == ninelives_reader::volumes::NAMESPACE {
+        let in_default = felix
+            .beside("default")
+            .entries("nodes")
+            .await
+            .map(|m| m.contains_key(id))
+            .unwrap_or(false);
+        if in_default {
+            target_ns = Some("default");
+        }
+    }
+    let ns_label = target_ns.unwrap_or(conn.namespace.as_str());
+
+    let result = match mark_returning {
+        Some(returning) => {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos() as u64;
+            let nonce = (nanos ^ (u64::from(std::process::id()) << 32)) | 1;
+            ninelives_start::drain::mark(&submitter, target_ns, id, nonce, returning).await
+        }
+        None => ninelives_start::drain::lift(&submitter, target_ns, id).await,
+    };
+
+    match result {
+        Ok(()) => match mark_returning {
+            Some(true) => crate::vm_ops::VmOutcome::Done {
+                title: format!("Drain mark set for {id} (with return)."),
+                detail: format!(
+                    "Wrote drains/{id} in namespace {ns_label}. felixd stops claiming new work and releases its leases; when undrained, the scheduler can return its workloads."
+                ),
+                decision: None,
+            },
+            Some(false) => crate::vm_ops::VmOutcome::Done {
+                title: format!("Drain mark set for {id}."),
+                detail: format!(
+                    "Wrote drains/{id} in namespace {ns_label}. felixd stops claiming new work and releases its leases."
+                ),
+                decision: None,
+            },
+            None => crate::vm_ops::VmOutcome::Done {
+                title: format!("Drain mark lifted for {id}."),
+                detail: format!(
+                    "Deleted drains/{id} in namespace {ns_label}. {id} may claim work again."
+                ),
+                decision: None,
+            },
+        },
+        Err(WriteError::NotWritten(ReadError::Refused(why))) => crate::vm_ops::VmOutcome::Refused {
+            title: format!("Drain update refused for {id}."),
+            detail: cut(&why, MOST),
+            decision: None,
+        },
+        Err(WriteError::NotWritten(err)) => crate::vm_ops::VmOutcome::Error {
+            title: format!("Could not update drain mark for {id}."),
+            detail: cut(&format!("{err:?}"), MOST),
+        },
+        Err(WriteError::Unknown(why)) => crate::vm_ops::VmOutcome::Error {
+            title: format!("Drain update for {id} did not finish cleanly."),
+            detail: cut(&why, MOST),
+        },
+    }
 }
 
 /// Reads the VM's latest accepted description and volume mapping, builds a

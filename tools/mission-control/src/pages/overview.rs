@@ -41,7 +41,7 @@ fn sections(tally: Option<&Tally>) -> [Section; 6] {
                 ("Machines", "8 of 9 reporting".to_string()),
                 (
                     "Programs",
-                    known(|t| format!("{} running, {}", t.running, t.needing("you"))),
+                    known(|t| format!("{} running, {}", t.running, t.needing("an operator"))),
                 ),
                 ("Last move", "temp-stats, 13:52:19".to_string()),
             ],
@@ -995,5 +995,15 @@ mod tests {
             assert!(n.items.is_empty());
             assert!(!n.sure);
         }
+    }
+
+    #[test]
+    fn sample_cluster_card_matches_operator_wording() {
+        let tally = Tally::of(&data::workloads());
+        let cards = sections(Some(&tally));
+        let cluster = cards.iter().find(|s| s.name == "Cluster").unwrap();
+        let programs = cluster.kv.iter().find(|(k, _)| *k == "Programs").unwrap();
+        assert_eq!(programs.1, "9 running, 1 needs an operator");
+        assert_eq!(sample_needs().len(), 4);
     }
 }

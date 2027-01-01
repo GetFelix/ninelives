@@ -733,6 +733,22 @@ fn report(m: &Machine) -> Report {
         return Report::Gone { seen };
     }
     let facts = facts(m.id);
+    let mut labels = vec![
+        "arch=x86_64".to_string(),
+        format!("role={}", m.role.join_role()),
+        format!(
+            "pool={}",
+            match m.role {
+                Role::Core => "core",
+                Role::Storage => "storage",
+                Role::Worker => "workers",
+                Role::Executor => "gpu",
+            }
+        ),
+    ];
+    if m.role == Role::Executor {
+        labels.push("gpu=l40s".to_string());
+    }
     Report::Read(Box::new(Says {
         version: "0.2.0".to_string(),
         max: m.slots.and_then(|n| usize::try_from(n).ok()).unwrap_or(0),
@@ -740,7 +756,7 @@ fn report(m: &Machine) -> Report {
         blocked: false,
         acked_drain: facts.drained,
         claims: "all",
-        labels: vec!["arch=x86_64".to_string()],
+        labels,
         serves: Vec::new(),
         abi: None,
         reads: 14,

@@ -32,6 +32,7 @@ mod ask;
 pub mod console;
 pub mod contract;
 pub mod credential;
+pub mod drain;
 pub mod expect;
 pub mod library;
 mod ready;

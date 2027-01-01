@@ -1374,22 +1374,58 @@ fn app_endpoints(vm_name: &str) -> &'static [AppEndpointHint] {
     }
 }
 
-/// Connection details & localhost port-forwarder command for an app VM.
+/// Connection details, one-click desktop Open in Browser, and CLI localhost
+/// port-forwarder command for an app VM.
 #[component]
 fn AppConnectPanel(vm_name: String, spec: Option<vm_ops::VmSpecView>) -> Element {
     let feed = use_context::<Feed>();
+    let mut fwd_msg = use_signal(|| None::<(bool, String)>);
+    let mut fwd_tick = use_signal(|| 0u32);
+    let _refresh_fwd = fwd_tick();
+
+    type NetMeta = (String, u64, String, Option<String>);
+    type LeaseChoice = (String, String, Option<String>, Option<NetMeta>);
+
+    // Pick the best lease for host reachability: prefer a VLAN (1..=4094) or LAN
+    // lease over an isolated private tunnel (vlan >= 4096) when a VM has multiple NICs.
     let lease_info = feed.networks.read().value().and_then(|nets| {
-        let lease = nets.of(&vm_name).next()?;
-        let net_name = lease.network.clone();
-        let ip = lease.address().to_string();
-        let vlan = nets.networks.iter().find_map(|e| {
-            if e.name == net_name {
-                e.record.as_ref().ok().map(|n| (n.kind.clone(), n.vlan))
-            } else {
-                None
+        let mut best: Option<LeaseChoice> = None;
+        for lease in nets.of(&vm_name) {
+            let net_name = lease.network.clone();
+            let ip = lease.address();
+            let mac = lease.leased.as_ref().map(|(m, _)| m.clone());
+            let net_meta = nets.networks.iter().find_map(|e| {
+                if e.name == net_name {
+                    e.record.as_ref().ok().map(|n| {
+                        (
+                            n.kind.clone(),
+                            n.vlan,
+                            n.subnet.clone(),
+                            n.gateway.map(|g| g.to_string()),
+                        )
+                    })
+                } else {
+                    None
+                }
+            });
+            let is_tunnel = net_meta
+                .as_ref()
+                .is_some_and(|(k, v, _, _)| k == "private" && *v >= 4096);
+            let candidate = (net_name, ip, mac, net_meta);
+            let replace = match &best {
+                None => true,
+                Some((_, _, _, prev)) => {
+                    let prev_tunnel = prev
+                        .as_ref()
+                        .is_some_and(|(k, v, _, _)| k == "private" && *v >= 4096);
+                    prev_tunnel && !is_tunnel
+                }
+            };
+            if replace {
+                best = Some(candidate);
             }
-        });
-        Some((net_name, ip, vlan))
+        }
+        best
     });
     let mut endpoints: Vec<(String, u16, u16, String)> = Vec::new();
     let known = app_endpoints(&vm_name);
@@ -1450,20 +1486,34 @@ fn AppConnectPanel(vm_name: String, spec: Option<vm_ops::VmSpecView>) -> Element
             .join(" ")
     };
     let forward_cmd = format!("tools/cluster.sh forward {vm_name} {port_args}");
+    let is_tunnel_only = lease_info
+        .as_ref()
+        .and_then(|(_, _, _, m)| m.as_ref())
+        .is_some_and(|(k, v, _, _)| k == "private" && *v >= 4096);
+    let can_one_click = crate::forward::dev_switch_available()
+        && !is_tunnel_only
+        && lease_info
+            .as_ref()
+            .is_some_and(|(_, ip, _, _)| ip.parse::<std::net::Ipv4Addr>().is_ok())
+        && !endpoints.is_empty();
 
     rsx! {
         Panel {
             title: "Connect to App".to_string(),
-            meta: "Dev-cluster localhost VLAN forwarder".to_string(),
+            meta: if can_one_click {
+                "One-click localhost VLAN forwarder".to_string()
+            } else {
+                "Dev-cluster localhost VLAN forwarder".to_string()
+            },
             div { class: "kpis", style: "margin-bottom:var(--space-3)",
-                if let Some((net_name, ip, vlan)) = &lease_info {
+                if let Some((net_name, ip, _, meta)) = &lease_info {
                     div { class: "kpi",
                         span { class: "k-l", "VM Address" }
                         span { class: "k-v mono", "{ip}" }
                         span { class: "k-s muted",
-                            match vlan {
-                                Some((kind, v)) if kind == "private" && *v >= 4096 => format!("{net_name} · private tunnel (vlan {v})"),
-                                Some((_, v)) if *v > 0 => format!("{net_name} · VLAN {v}"),
+                            match meta {
+                                Some((kind, v, _, _)) if kind == "private" && *v >= 4096 => format!("{net_name} · private tunnel (vlan {v})"),
+                                Some((_, v, _, _)) if *v > 0 => format!("{net_name} · VLAN {v}"),
                                 _ => net_name.clone(),
                             }
                         }
@@ -1491,18 +1541,114 @@ fn AppConnectPanel(vm_name: String, spec: Option<vm_ops::VmSpecView>) -> Element
                     }
                 }
             }
-            if let Some((net_name, _, Some((kind, v)))) = &lease_info
+            if can_one_click {
+                if let Some((_, ip, mac, meta)) = &lease_info {
+                    div { class: "acts", style: "margin-bottom:var(--space-3)",
+                        for (label, remote, local, url) in endpoints.iter() {
+                            {
+                                let active = crate::forward::active_url(&vm_name, *remote);
+                                let vlan = meta.as_ref().and_then(|(k, v, _, _)| {
+                                    if k == "lan" || *v == 0 {
+                                        None
+                                    } else {
+                                        u16::try_from(*v).ok()
+                                    }
+                                });
+                                let gw = meta
+                                    .as_ref()
+                                    .and_then(|(_, _, _, g)| g.clone())
+                                    .unwrap_or_else(|| {
+                                        // Default to .1 on the guest's /24 when gateway is unset.
+                                        let mut parts: Vec<&str> = ip.split('.').collect();
+                                        if let Some(last) = (parts.len() == 4)
+                                            .then(|| parts.get_mut(3))
+                                            .flatten()
+                                        {
+                                            *last = if *last == "1" { "2" } else { "1" };
+                                            parts.join(".")
+                                        } else {
+                                            "10.20.0.1".to_string()
+                                        }
+                                    });
+                                let target = crate::forward::ForwardTarget {
+                                    vm: vm_name.clone(),
+                                    target_ip: ip.clone(),
+                                    gateway_ip: gw,
+                                    vlan,
+                                    target_mac: mac.clone(),
+                                    remote_port: *remote,
+                                    local_port: *local,
+                                    url: url.clone(),
+                                };
+                                let vm_stop = vm_name.clone();
+                                let rem = *remote;
+                                let is_http = url.starts_with("http://") || url.starts_with("https://");
+                                let btn_text = if active.is_some() {
+                                    if is_http {
+                                        format!("Open {label} again (:{local})")
+                                    } else {
+                                        format!("Forwarding {label} on 127.0.0.1:{local}")
+                                    }
+                                } else if is_http {
+                                    format!("Open {label} in Browser")
+                                } else {
+                                    format!("Forward {label} to 127.0.0.1:{local}")
+                                };
+                                rsx! {
+                                    button {
+                                        key: "open-{remote}",
+                                        class: "btn primary",
+                                        onclick: move |_| {
+                                            match crate::forward::start_and_open(&target) {
+                                                Ok(opened) => {
+                                                    fwd_msg.set(Some((true, format!("Forwarding active at {opened}"))));
+                                                    fwd_tick.set(fwd_tick().wrapping_add(1));
+                                                }
+                                                Err(err) => {
+                                                    fwd_msg.set(Some((false, err)));
+                                                }
+                                            }
+                                        },
+                                        "{btn_text}"
+                                    }
+                                    if active.is_some() {
+                                        button {
+                                            key: "stop-{remote}",
+                                            class: "btn",
+                                            onclick: move |_| {
+                                                crate::forward::stop(&vm_stop, rem);
+                                                fwd_msg.set(Some((true, format!("Stopped forwarding :{rem}"))));
+                                                fwd_tick.set(fwd_tick().wrapping_add(1));
+                                            },
+                                            "Stop forward"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some((ok, msg)) = fwd_msg.read().clone() {
+                div {
+                    class: if ok { "callout calm" } else { "callout warn" },
+                    style: "margin-bottom:var(--space-3)",
+                    "{msg}"
+                }
+            }
+            if let Some((net_name, _, _, Some((kind, v, _, _)))) = &lease_info
                 && kind == "private"
                 && *v >= 4096
             {
                 div { class: "callout warn", style: "margin-bottom:var(--space-3)",
-                    "Network “{net_name}” is an encrypted private tunnel (VLAN {v}) isolated between compute nodes. Attach a VLAN network (for example VLAN 120) to reach this app from your computer with "
-                    span { class: "mono", "tools/cluster.sh forward" }
-                    "."
+                    span { class: "strong", "Isolated private tunnel: " }
+                    "Network “{net_name}” is a cluster-internal tunnel (VLAN {v}) that cannot be reached from your computer. "
+                    Link { class: "mono", to: Route::Create { noun: "network".to_string() }, "Create a VLAN network" }
+                    " (for example VLAN 120), attach it to {vm_name}, detach {net_name}, and restart the VM."
                 }
             }
             p { class: "xs muted", style: "margin:0 0 var(--space-2)",
-                "Run this in a terminal on your computer to forward the app's port over the dev cluster switch to 127.0.0.1:"
+                "Or run this in a terminal on your computer:"
             }
             CodeBlock {
                 code: forward_cmd,

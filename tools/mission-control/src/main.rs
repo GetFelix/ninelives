@@ -16,6 +16,7 @@ mod data;
 mod feed;
 #[cfg(all(feature = "desktop", unix))]
 mod follow;
+mod forward;
 mod ha_sim;
 mod inputs;
 mod library;

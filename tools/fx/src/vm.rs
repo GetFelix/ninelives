@@ -49,7 +49,7 @@ const MAX_VOLUME_NAME: usize = 64;
 const MAX_FILE: u64 = 64 << 10;
 
 /// The fields of a description, and of one of its disks.
-const FIELDS: [&str; 14] = [
+const FIELDS: [&str; 15] = [
     "vcpus",
     "memory_mib",
     "disks",
@@ -64,6 +64,7 @@ const FIELDS: [&str; 14] = [
     "start",
     "from",
     "undo",
+    "app",
 ];
 /// Longest `spread`, as `vm-placement` takes it.
 const MAX_SPREAD: usize = 32;
@@ -1030,7 +1031,9 @@ pub(crate) fn check(body: &Value) -> Result<(), String> {
     {
         return Err("start is true or false".to_owned());
     }
-    if fields.get("from").is_some_and(|f| !f.is_null()) {
+    if fields.get("from").is_some_and(|f| !f.is_null())
+        || fields.get("app").is_some_and(|a| !a.is_null())
+    {
         nl_vm_placement::body::vm(&Value::Object(fields.clone())).map_err(|e| e.to_string())?;
     }
     if fields.get("undo").is_some() {

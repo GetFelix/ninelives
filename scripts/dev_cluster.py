@@ -1210,6 +1210,7 @@ class Cluster:
             self.grant_operator_dev_rights()
             self.s3_up()
             self.setup_dev_bucket()
+            self.ensure_default_app_network()
             self.save(bucket_ready=True)
         if compute and getattr(self, "_seed_apps_on_form", True):
             say("    seeding container app images (nl-runner + advertised Library apps)")
@@ -1219,6 +1220,26 @@ class Cluster:
                 say(f"    app image seeding skipped ({e}); run `tools/cluster.sh seed-apps` when online")
         say("7/7 a sample shop sends its orders to a fraud check, one a second for a minute")
         self.open_shop()
+
+    def ensure_default_app_network(self) -> None:
+        """Create a default VLAN 120 network (`app-net`) so container apps and OS VMs
+        launched from Mission Control are immediately reachable via localhost forwarding."""
+        self.token("broker")
+        try:
+            self.fx(
+                "network", "create", "app-net",
+                "--subnet", "10.20.0.0/24",
+                "--pool", "10.20.0.10-10.20.0.50",
+                "--gateway", "10.20.0.1",
+                "--vlan", "120",
+                "--wait-secs", "30",
+                timeout=45,
+            )
+            say("    default VLAN 120 network 'app-net' (10.20.0.0/24) ready")
+        except (Stop, subprocess.TimeoutExpired) as e:
+            # Already exists, overlapping subnet, or VLAN already in use — leave operator networks alone.
+            if "already" not in str(e).lower() and "taken" not in str(e).lower() and "overlap" not in str(e).lower():
+                say(f"    default network 'app-net' skipped ({e})")
 
     def grant_operator_dev_rights(self) -> None:
         """Grant the local dev operator full app/VM/volume/network/image/credential

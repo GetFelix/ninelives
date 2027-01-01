@@ -22,15 +22,22 @@ memory = "2GiB"
 [[program.container]]
 name = "forgejo"
 image = "codeberg.org/forgejo/forgejo@sha256:6b2c66d8e1a12e8f53f0c41e193a8c8b6f3d4f0c5b6e7a8d9c0b1a2f3e4d5c6b"
-args = ["/usr/bin/s6-svscan", "/etc/s6"]
+args = ["/bin/sh", "-c", "mkdir -p /data/gitea/conf /data/git && exec /usr/local/bin/forgejo web"]
 user = "1000:1000"
 dir = "/data"
 volumes = { data = "/data" }
 check = { http = 3000, path = "/api/healthz", every_s = 10 }
 
 [program.container.env]
+GITEA_WORK_DIR = "/data/gitea"
+FORGEJO_WORK_DIR = "/data/gitea"
+HOME = "/data/git"
+USER = "git"
+FORGEJO__database__DB_TYPE = "sqlite3"
+FORGEJO__database__PATH = "/data/gitea/forgejo.db"
 FORGEJO__server__DOMAIN = "${domain}"
 FORGEJO__server__ROOT_URL = "https://${domain}/"
+FORGEJO__server__HTTP_ADDR = "0.0.0.0"
 FORGEJO__server__HTTP_PORT = "3000"
 FORGEJO__server__SSH_PORT = "${ssh-port}"
 FORGEJO__security__INSTALL_LOCK = "true"

@@ -22,7 +22,7 @@ memory = "1GiB"
 [[program.container]]
 name = "openbao"
 image = "ghcr.io/openbao/openbao@sha256:3d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e"
-args = ["bao", "server", "-config=/bao/config"]
+args = ["/bin/sh", "-c", "mkdir -p /tmp/bao-cfg && printf %s \"$BAO_LOCAL_CONFIG\" > /tmp/bao-cfg/local.json && exec bao server -config=/tmp/bao-cfg/local.json"]
 user = "100:1000"
 dir = "/bao/data"
 volumes = { data = "/bao/data" }
@@ -31,7 +31,7 @@ check = { http = 8200, path = "/v1/sys/seal-status", every_s = 10 }
 [program.container.env]
 BAO_API_ADDR = "http://${domain}:8200"
 BAO_UI = "${enable-ui}"
-BAO_LOCAL_CONFIG = '{"storage":{"file":{"path":"/bao/data"}},"listener":[{"tcp":{"address":"0.0.0.0:8200","tls_disable":true}}],"api_addr":"http://${domain}:8200","ui":${enable-ui}}'
+BAO_LOCAL_CONFIG = '{"disable_mlock":true,"storage":{"file":{"path":"/bao/data"}},"listener":[{"tcp":{"address":"0.0.0.0:8200","tls_disable":true}}],"api_addr":"http://${domain}:8200","ui":${enable-ui}}'
 
 [program.volume.data]
 size = "10GiB"
@@ -41,7 +41,7 @@ id = "domain"
 type = "text"
 label = "Vault hostname"
 help = "Hostname advertised as OpenBao API address, such as vault.internal."
-required = true
+default = "vault.internal"
 min = 3
 
 [[program.setting]]

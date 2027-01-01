@@ -282,3 +282,690 @@ fn a_failed_drop_stays_the_reported_failure_when_the_load_then_fails() {
     assert_eq!(record.result, Some("not loaded"));
     assert_eq!(record.error, Some(13));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn kernel_loads_and_enforces_own_filter() {
+    use crate::sys::{KernelSeccompResult, ProbeVerdict, SeccompProbe, run_seccomp_in_kernel};
+
+    let program = program().unwrap();
+    let bad_fd = (-1i64) as u64;
+    let bogus_pid = i32::MAX as u64;
+    let high = 1u64 << 32;
+
+    // Each case: (label, probe, expect_allowed_by_seccomp, expect_ok)
+    // When `expect_allowed_by_seccomp` is true, the kernel must NOT return
+    // `EKEYREJECTED` (and if `expect_ok`, must return `AllowedOk`).
+    // When false, seccomp itself must return `EKEYREJECTED`.
+    let mut cases: Vec<(&str, SeccompProbe, bool, bool)> = vec![
+        // Allowed Check::Any calls that succeed directly.
+        (
+            "getpid",
+            SeccompProbe {
+                nr: libc::SYS_getpid,
+                args: [0; 6],
+            },
+            true,
+            true,
+        ),
+        (
+            "gettid",
+            SeccompProbe {
+                nr: libc::SYS_gettid,
+                args: [0; 6],
+            },
+            true,
+            true,
+        ),
+        (
+            "sched_yield",
+            SeccompProbe {
+                nr: libc::SYS_sched_yield,
+                args: [0; 6],
+            },
+            true,
+            true,
+        ),
+        // Allowed Check::Any calls that pass seccomp and fail in the kernel (EBADF/EFAULT).
+        (
+            "read(-1)",
+            SeccompProbe {
+                nr: libc::SYS_read,
+                args: [bad_fd, 0, 0, 0, 0, 0],
+            },
+            true,
+            false,
+        ),
+        (
+            "close(-1)",
+            SeccompProbe {
+                nr: libc::SYS_close,
+                args: [bad_fd, 0, 0, 0, 0, 0],
+            },
+            true,
+            false,
+        ),
+        (
+            "fstat(-1)",
+            SeccompProbe {
+                nr: libc::SYS_fstat,
+                args: [bad_fd, 0, 0, 0, 0, 0],
+            },
+            true,
+            false,
+        ),
+        (
+            "fsync(-1)",
+            SeccompProbe {
+                nr: libc::SYS_fsync,
+                args: [bad_fd, 0, 0, 0, 0, 0],
+            },
+            true,
+            false,
+        ),
+        (
+            "syncfs(-1)",
+            SeccompProbe {
+                nr: libc::SYS_syncfs,
+                args: [bad_fd, 0, 0, 0, 0, 0],
+            },
+            true,
+            false,
+        ),
+        (
+            "openat(-1,0)",
+            SeccompProbe {
+                nr: libc::SYS_openat,
+                args: [bad_fd, 0, 0, 0, 0, 0],
+            },
+            true,
+            false,
+        ),
+        (
+            "capget(0,0)",
+            SeccompProbe {
+                nr: libc::SYS_capget,
+                args: [0; 6],
+            },
+            true,
+            false,
+        ),
+        (
+            "recvmsg(-1)",
+            SeccompProbe {
+                nr: libc::SYS_recvmsg,
+                args: [bad_fd, 0, 0, 0, 0, 0],
+            },
+            true,
+            false,
+        ),
+        (
+            "sendto(-1)",
+            SeccompProbe {
+                nr: libc::SYS_sendto,
+                args: [bad_fd, 0, 0, 0, 0, 0],
+            },
+            true,
+            false,
+        ),
+        (
+            "timerfd_settime(-1)",
+            SeccompProbe {
+                nr: libc::SYS_timerfd_settime,
+                args: [bad_fd, 0, 0, 0, 0, 0],
+            },
+            true,
+            false,
+        ),
+        // Check::OneOf — fcntl(F_GETFD only, low 32 bits).
+        (
+            "fcntl(F_GETFD)",
+            SeccompProbe {
+                nr: libc::SYS_fcntl,
+                args: [bad_fd, u64::from(F_GETFD), 0, 0, 0, 0],
+            },
+            true,
+            false,
+        ),
+        (
+            "fcntl(high|F_GETFD)",
+            SeccompProbe {
+                nr: libc::SYS_fcntl,
+                args: [bad_fd, high | u64::from(F_GETFD), 0, 0, 0, 0],
+            },
+            true,
+            false,
+        ),
+        (
+            "fcntl(F_DUPFD)",
+            SeccompProbe {
+                nr: libc::SYS_fcntl,
+                args: [bad_fd, 0, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "fcntl(F_SETFD)",
+            SeccompProbe {
+                nr: libc::SYS_fcntl,
+                args: [bad_fd, 2, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "fcntl(F_SETFL)",
+            SeccompProbe {
+                nr: libc::SYS_fcntl,
+                args: [bad_fd, 4, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        // Check::OneOf — kill(SIGKILL only).
+        (
+            "kill(SIGKILL)",
+            SeccompProbe {
+                nr: libc::SYS_kill,
+                args: [bogus_pid, u64::from(SIGKILL), 0, 0, 0, 0],
+            },
+            true,
+            false,
+        ),
+        (
+            "kill(high|SIGKILL)",
+            SeccompProbe {
+                nr: libc::SYS_kill,
+                args: [bogus_pid, high | u64::from(SIGKILL), 0, 0, 0, 0],
+            },
+            true,
+            false,
+        ),
+        (
+            "kill(SIGTERM)",
+            SeccompProbe {
+                nr: libc::SYS_kill,
+                args: [bogus_pid, u64::from(SIGTERM), 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "kill(0)",
+            SeccompProbe {
+                nr: libc::SYS_kill,
+                args: [bogus_pid, 0, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        // Check::OneOf — pidfd_send_signal(SIGTERM only).
+        (
+            "pidfd_send_signal(SIGTERM)",
+            SeccompProbe {
+                nr: libc::SYS_pidfd_send_signal,
+                args: [bad_fd, u64::from(SIGTERM), 0, 0, 0, 0],
+            },
+            true,
+            false,
+        ),
+        (
+            "pidfd_send_signal(SIGKILL)",
+            SeccompProbe {
+                nr: libc::SYS_pidfd_send_signal,
+                args: [bad_fd, u64::from(SIGKILL), 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "pidfd_send_signal(0)",
+            SeccompProbe {
+                nr: libc::SYS_pidfd_send_signal,
+                args: [bad_fd, 0, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        // Check::OneOf — reboot(RESTART | POWER_OFF only; magic=0 so kernel returns EINVAL/EPERM safely).
+        (
+            "reboot(RESTART)",
+            SeccompProbe {
+                nr: libc::SYS_reboot,
+                args: [0, 0, u64::from(RESTART), 0, 0, 0],
+            },
+            true,
+            false,
+        ),
+        (
+            "reboot(POWER_OFF)",
+            SeccompProbe {
+                nr: libc::SYS_reboot,
+                args: [0, 0, u64::from(POWER_OFF), 0, 0, 0],
+            },
+            true,
+            false,
+        ),
+        (
+            "reboot(HALT)",
+            SeccompProbe {
+                nr: libc::SYS_reboot,
+                args: [0, 0, 0xcdef_0123, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "reboot(KEXEC)",
+            SeccompProbe {
+                nr: libc::SYS_reboot,
+                args: [0, 0, 0x4558_4543, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        // Check::OneOf — prctl(PR_SET_NAME only).
+        (
+            "prctl(PR_SET_NAME)",
+            SeccompProbe {
+                nr: libc::SYS_prctl,
+                args: [u64::from(PR_SET_NAME), 0, 0, 0, 0, 0],
+            },
+            true,
+            false,
+        ),
+        (
+            "prctl(PR_GET_NAME)",
+            SeccompProbe {
+                nr: libc::SYS_prctl,
+                args: [16, 0, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "prctl(PR_SET_DUMPABLE)",
+            SeccompProbe {
+                nr: libc::SYS_prctl,
+                args: [4, 1, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "prctl(PR_SET_SECUREBITS)",
+            SeccompProbe {
+                nr: libc::SYS_prctl,
+                args: [28, 0, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        // Check::OneOf — tgkill(SIGABRT only).
+        (
+            "tgkill(SIGABRT)",
+            SeccompProbe {
+                nr: libc::SYS_tgkill,
+                args: [bogus_pid, bogus_pid, u64::from(SIGABRT), 0, 0, 0],
+            },
+            true,
+            false,
+        ),
+        (
+            "tgkill(SIGKILL)",
+            SeccompProbe {
+                nr: libc::SYS_tgkill,
+                args: [bogus_pid, bogus_pid, u64::from(SIGKILL), 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "tgkill(0)",
+            SeccompProbe {
+                nr: libc::SYS_tgkill,
+                args: [bogus_pid, bogus_pid, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        // Check::NoneOf — mmap / mprotect without PROT_EXEC.
+        (
+            "mmap(RW)",
+            SeccompProbe {
+                nr: libc::SYS_mmap,
+                args: [0, 0, 3, 0x22, bad_fd, 0],
+            },
+            true,
+            false,
+        ),
+        (
+            "mmap(RX)",
+            SeccompProbe {
+                nr: libc::SYS_mmap,
+                args: [0, 4096, 5, 0x22, bad_fd, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "mmap(X)",
+            SeccompProbe {
+                nr: libc::SYS_mmap,
+                args: [0, 4096, u64::from(PROT_EXEC), 0x22, bad_fd, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "mprotect(RW)",
+            SeccompProbe {
+                nr: libc::SYS_mprotect,
+                args: [0, 4096, 3, 0, 0, 0],
+            },
+            true,
+            false,
+        ),
+        (
+            "mprotect(RX)",
+            SeccompProbe {
+                nr: libc::SYS_mprotect,
+                args: [0, 4096, 5, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "mprotect(X)",
+            SeccompProbe {
+                nr: libc::SYS_mprotect,
+                args: [0, 4096, u64::from(PROT_EXEC), 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        // Denied syscalls: must fail with EKEYREJECTED before reaching the kernel.
+        (
+            "setuid",
+            SeccompProbe {
+                nr: libc::SYS_setuid,
+                args: [u64::from(u32::MAX), 0, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "setgid",
+            SeccompProbe {
+                nr: libc::SYS_setgid,
+                args: [u64::from(u32::MAX), 0, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "setresuid",
+            SeccompProbe {
+                nr: libc::SYS_setresuid,
+                args: [
+                    u64::from(u32::MAX),
+                    u64::from(u32::MAX),
+                    u64::from(u32::MAX),
+                    0,
+                    0,
+                    0,
+                ],
+            },
+            false,
+            false,
+        ),
+        (
+            "mount",
+            SeccompProbe {
+                nr: libc::SYS_mount,
+                args: [0; 6],
+            },
+            false,
+            false,
+        ),
+        (
+            "ptrace",
+            SeccompProbe {
+                nr: libc::SYS_ptrace,
+                args: [0; 6],
+            },
+            false,
+            false,
+        ),
+        (
+            "bpf",
+            SeccompProbe {
+                nr: libc::SYS_bpf,
+                args: [0; 6],
+            },
+            false,
+            false,
+        ),
+        (
+            "kexec_load",
+            SeccompProbe {
+                nr: libc::SYS_kexec_load,
+                args: [0; 6],
+            },
+            false,
+            false,
+        ),
+        (
+            "init_module",
+            SeccompProbe {
+                nr: libc::SYS_init_module,
+                args: [0; 6],
+            },
+            false,
+            false,
+        ),
+        (
+            "socket",
+            SeccompProbe {
+                nr: libc::SYS_socket,
+                args: [libc::AF_INET as u64, libc::SOCK_STREAM as u64, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "socketpair",
+            SeccompProbe {
+                nr: libc::SYS_socketpair,
+                args: [libc::AF_UNIX as u64, libc::SOCK_STREAM as u64, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "ioctl",
+            SeccompProbe {
+                nr: libc::SYS_ioctl,
+                args: [bad_fd, 0, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "unshare",
+            SeccompProbe {
+                nr: libc::SYS_unshare,
+                args: [0; 6],
+            },
+            false,
+            false,
+        ),
+        (
+            "setns",
+            SeccompProbe {
+                nr: libc::SYS_setns,
+                args: [bad_fd, 0, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "seccomp",
+            SeccompProbe {
+                nr: libc::SYS_seccomp,
+                args: [1, 0, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "prlimit64",
+            SeccompProbe {
+                nr: libc::SYS_prlimit64,
+                args: [0; 6],
+            },
+            false,
+            false,
+        ),
+        (
+            "sethostname",
+            SeccompProbe {
+                nr: libc::SYS_sethostname,
+                args: [0; 6],
+            },
+            false,
+            false,
+        ),
+        (
+            "mkdirat",
+            SeccompProbe {
+                nr: libc::SYS_mkdirat,
+                args: [bad_fd, 0, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "unlinkat",
+            SeccompProbe {
+                nr: libc::SYS_unlinkat,
+                args: [bad_fd, 0, 0, 0, 0, 0],
+            },
+            false,
+            false,
+        ),
+        (
+            "execve",
+            SeccompProbe {
+                nr: libc::SYS_execve,
+                args: [0; 6],
+            },
+            false,
+            false,
+        ),
+        (
+            "clone3",
+            SeccompProbe {
+                nr: libc::SYS_clone3,
+                args: [0; 6],
+            },
+            false,
+            false,
+        ),
+        (
+            "io_uring_setup",
+            SeccompProbe {
+                nr: libc::SYS_io_uring_setup,
+                args: [0; 6],
+            },
+            false,
+            false,
+        ),
+        (
+            "landlock_create_ruleset",
+            SeccompProbe {
+                nr: libc::SYS_landlock_create_ruleset,
+                args: [0; 6],
+            },
+            false,
+            false,
+        ),
+        (
+            "keyctl",
+            SeccompProbe {
+                nr: libc::SYS_keyctl,
+                args: [0; 6],
+            },
+            false,
+            false,
+        ),
+    ];
+    #[cfg(target_arch = "x86_64")]
+    cases.push((
+        "x32 getpid",
+        SeccompProbe {
+            nr: libc::SYS_getpid | 0x4000_0000,
+            args: [0; 6],
+        },
+        false,
+        false,
+    ));
+
+    let probes: Vec<SeccompProbe> = cases.iter().map(|(_, p, _, _)| *p).collect();
+    let KernelSeccompResult::Probed(verdicts) = run_seccomp_in_kernel(&program, &probes).unwrap()
+    else {
+        panic!("expected kernel to load own_filter and complete all probes");
+    };
+    for ((label, _, expect_allowed, expect_ok), verdict) in cases.iter().zip(verdicts) {
+        if *expect_ok {
+            assert_eq!(verdict, ProbeVerdict::AllowedOk, "{label}");
+        } else if *expect_allowed {
+            assert_ne!(
+                verdict,
+                ProbeVerdict::Errno(libc::EKEYREJECTED),
+                "{label} was unexpectedly denied by seccomp"
+            );
+        } else {
+            assert_eq!(
+                verdict,
+                ProbeVerdict::Errno(libc::EKEYREJECTED),
+                "{label} should be denied with EKEYREJECTED"
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn kernel_verifier_rejects_broken_filter_and_kill_signals_sigsys() {
+    use crate::sys::{KernelSeccompResult, SeccompProbe, run_seccomp_in_kernel};
+
+    // Out-of-bounds jump must be rejected by the real kernel BPF verifier with EINVAL.
+    let broken = [
+        insn(LD_ABS, 0, 0, NR),
+        insn(JEQ, 5, 0, libc::SYS_getpid as u32),
+        insn(RET, 0, 0, RET_ALLOW),
+    ];
+    assert_eq!(
+        run_seccomp_in_kernel(&broken, &[]).unwrap(),
+        KernelSeccompResult::LoadFailed(libc::EINVAL)
+    );
+
+    // SECCOMP_RET_KILL_PROCESS on `getpid` must kill the child with SIGSYS.
+    let kill_getpid = [
+        insn(LD_ABS, 0, 0, NR),
+        insn(JEQ, 0, 1, libc::SYS_getpid as u32),
+        insn(RET, 0, 0, 0x8000_0000),
+        insn(RET, 0, 0, RET_ALLOW),
+    ];
+    let res = run_seccomp_in_kernel(
+        &kill_getpid,
+        &[SeccompProbe {
+            nr: libc::SYS_getpid,
+            args: [0; 6],
+        }],
+    )
+    .unwrap();
+    assert_eq!(res, KernelSeccompResult::Signaled(libc::SIGSYS));
+}

@@ -8,7 +8,7 @@ the system does. These files say why it is built the way it is.
 | # | Decision | Status | Holds through |
 |---|---|---|---|
 | [0001](0001-linux-kernel.md) | The kernel is stock Linux | Accepted | M2, then reviewed |
-| [0002](0002-our-own-init.md) | PID 1 is our own init, written in Rust | Accepted | M2, then reviewed at M5 |
+| [0002](0002-our-own-init.md) | PID 1 is our own init, written in Rust | Superseded by [0038](0038-init-scope-and-boundaries.md) | Re-decided 2026-12-31 |
 | [0003](0003-mkosi-image-build.md) | Images are built with mkosi, in CI | Accepted | M2 |
 | [0004](0004-components-from-pinned-releases.md) | Felix and felixd ship from pinned, verified releases, not a submodule | Accepted | Open-ended |
 | [0005](0005-rust-and-unsafe.md) | System code is Rust, and `unsafe` lives in one place | Accepted | Open-ended |
@@ -44,6 +44,7 @@ the system does. These files say why it is built the way it is.
 | [0035](0035-a-copy-is-promised-no-room.md) | A copy made for a try is promised no room; storage-local deletes it when the free room falls under a line, so every other promise holds | Accepted | When real guests on real disks fill the room faster than a delete gives it back, or XFS counts shared blocks once |
 | [0036](0036-one-admission-for-every-namespace.md) | One admission, in `system`, decides for every namespace, and each workload it accepts names the namespace it runs in | Accepted | When a tenant has to decide for itself what runs in its namespace, or admission's rate holds a cluster back |
 | [0037](0037-encryption-at-rest.md) | Disks are encrypted from the first boot (AES-XTS over keyed checksums), and the key is sealed to the machine's TPM once verified boot is built | Accepted | When a real disk shows synced writes much slower than twice, or the kernel refuses every offline change without a journal |
+| [0038](0038-init-scope-and-boundaries.md) | Keep our own Rust init, acknowledge its actual pre-drop scope, and freeze new runtime scope behind a PID 1 vs. helper-service boundary | Accepted | M5, or until core production `init/src/` passes 35k lines or gains scope a helper service can hold |
 
 Decisions are measured against the
 [security and networking requirements](../requirements.md).

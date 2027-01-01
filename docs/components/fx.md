@@ -1570,13 +1570,13 @@ the namespace connected to, and says nothing of labels, which are
 
 ### `fx undo`
 
-What putting a VM, a network or a volume back as it was at a moment would
-change, and what it can't ([copies-and-undo.md](copies-and-undo.md#putting-back),
-step 1 of its order of building). It reads only.
+Puts a VM or a network back as it was at a moment, or shows what putting a VM,
+a network or a volume back would change and what it can't with `--dry-run`
+([copies-and-undo.md](copies-and-undo.md#putting-back)).
 
 ```
-fx undo /vm/db --to 2026-12-26T14:00:00Z --dry-run
-fx undo /net/lab --to 4711 --dry-run
+fx undo /vm/db --to 2026-12-26T14:00:00Z [--dry-run]
+fx undo /net/lab --to 4711 [--dry-run]
 fx undo /vol/pgdata --to last --dry-run [--json] [--max-inputs <n>]
 ```
 
@@ -1608,24 +1608,24 @@ state of now, so a refusal is shown before anyone sends. A volume says only
 whether it is there as it was: a deleted one can't come back from the log, and
 what is on a disk is its snapshots' and backups' business.
 
+**Sending.** Without `--dry-run`, `fx undo` sends the exact request shown by
+`--dry-run` with `if` set to the latest granted request compared (`seen`) and
+`undo: {"to": <request>}` (or `{"time": "<rfc3339>"}`) in the body, waiting up
+to `--wait-secs` for admission's decision and the controller's answer. When
+nothing changed or the local comparison already knows the controller would
+refuse the request, nothing is published.
+
 **Output.** Text: the path, the controller's step that is now, the moment;
 each change, "Not put back" with each thing that isn't, the one request with
-its type, key, the `if` it would name (the latest granted request about it)
-and its body, whether the controller would refuse it now, and "Nothing was
-sent". `--json`: one object with `path`, `controller`, `namespace`, `to`,
-`decision`, `step`, `now`, `nothing`, `changes`, `left`, `request` (`type`,
-`key`, `if`, `body`), `refused` (`word`, `reason`) and `sent`, always false.
-Everything from the log is escaped. Exit status: 0 when it compared; 1 when
-the controller, the moment or a replay can't be read; 2 for a usage or
-connection error.
-
-**Not yet: sending.** The design's undo is an ordinary request that says what
-it undoes, `undo: {"to": 4711}`, so history reads who put what back and an
-undo can be undone in turn. No request has a place for that: felixd's typed
-request is `{"format", "type", "key", "if", "body"}`, and `vm-placement`'s and
-the address controller's bodies refuse a field they don't know. So without
-`--dry-run` fx says so and sends nothing. Once the place is decided, the send
-is the request shown here through `fx vm`'s typed-request sending, with `if`.
+its type, key, the `if` it names and its body (including `undo`), whether the
+controller would refuse it now, and either "Nothing was sent (--dry-run)." or
+the admission decision and controller answer. `--json`: one object with `path`,
+`controller`, `namespace`, `to`, `decision`, `step`, `now`, `nothing`,
+`changes`, `left`, `request` (`type`, `key`, `if`, `body`), `refused`
+(`word`, `reason`), `sent`, and (when sent) `sent_request`, `sent_decision`,
+`outcome`, and `answer` or `admission_refusal`. Everything from the log is
+escaped. Exit status: 0 when it compared (dry-run) or succeeded (live); 1 on
+refusal, timeout, or read error; 2 for a usage or connection error.
 `/app/<name>` waits for `apps`' own going back.
 
 ### The `why` walk

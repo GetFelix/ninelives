@@ -292,7 +292,7 @@ impl Controller {
         if let Ok(Action::StorageAdd(_, files)) = &mut action {
             *files = short(&settings.issuer);
         }
-        if let Ok(Action::Snapshot(_, live)) = &mut action {
+        if let Ok(Action::Snapshot(_, live) | Action::VmSnapshot(_, live)) = &mut action {
             *live = settings.live_snapshots;
         }
         let (Some(name), Some(by)) = (decision.key, decision.requester) else {

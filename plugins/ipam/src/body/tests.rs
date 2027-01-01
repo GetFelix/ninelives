@@ -84,3 +84,55 @@ fn what_is_wrong_with_a_body_by_itself_is_refused() {
     lan["kind"] = json!("lan");
     assert_eq!(create(&lan), Err(BodyError::LanVlan));
 }
+
+#[test]
+fn undo_metadata_is_validated_on_create_and_change() {
+    let mut created = office();
+    created["undo"] = json!({"to": 4711});
+    let (kind, ask) = create(&created).unwrap();
+    assert_eq!(kind, Kind::Private);
+    assert_eq!(ask.vlan, Some(30));
+    assert_eq!(
+        undo_meta(&created).unwrap(),
+        Some(UndoMeta {
+            to: Some(4711),
+            time: None,
+        })
+    );
+
+    let mut changed = office();
+    changed.as_object_mut().unwrap().remove("kind");
+    changed["undo"] = json!({"to": 42, "time": "2026-12-26T14:00:00Z"});
+    assert_eq!(change(&changed).unwrap().prefix, 24);
+    assert_eq!(
+        undo_meta(&changed).unwrap(),
+        Some(UndoMeta {
+            to: Some(42),
+            time: Some("2026-12-26T14:00:00Z".to_owned()),
+        })
+    );
+
+    // Time-only undo metadata is accepted when reverting to a timestamp.
+    changed["undo"] = json!({"time": "2026-12-26T14:00:00Z"});
+    assert!(change(&changed).is_ok());
+
+    // Invalid undo shapes are refused strictly.
+    for bad in [
+        json!(4711),
+        json!({}),
+        json!({"to": -1}),
+        json!({"to": "4711"}),
+        json!({"to": 4711, "extra": true}),
+        json!({"time": ""}),
+        json!({"time": "bad\nline"}),
+        json!({"time": "a".repeat(65)}),
+    ] {
+        let mut c = office();
+        c["undo"] = bad.clone();
+        assert!(matches!(create(&c), Err(BodyError::Shape(_))), "{bad}");
+        c.as_object_mut().unwrap().remove("kind");
+        assert!(matches!(change(&c), Err(BodyError::Shape(_))), "{bad}");
+    }
+    // network/copy@1 does not carry undo metadata.
+    assert!(copy(&json!({"of": "office", "copy": "try", "undo": {"to": 1}})).is_err());
+}

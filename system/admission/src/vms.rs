@@ -15,6 +15,7 @@ pub(crate) const START: &str = "ninelives:vm/start@1";
 pub(crate) const STOP: &str = "ninelives:vm/stop@1";
 pub(crate) const RESTART: &str = "ninelives:vm/restart@1";
 pub(crate) const MIGRATE: &str = "ninelives:vm/migrate@1";
+pub(crate) const SNAPSHOT: &str = "ninelives:vm/snapshot@1";
 
 /// Grant required on the VM's key when choosing explicit NIC MAC addresses
 /// (vm-import.md, "The request", invariant N5).
@@ -112,6 +113,12 @@ pub(crate) fn migrate(asked: &Asked) -> Result<Allowed, Refusal> {
     named(asked)?;
     body::migrate(&asked.request.body).map_err(invalid)?;
     trust::check_vm_migrate(asked)?;
+    changed()
+}
+
+pub(crate) fn snapshot(asked: &Asked) -> Result<Allowed, Refusal> {
+    named(asked)?;
+    body::snapshot(&asked.request.body).map_err(invalid)?;
     changed()
 }
 

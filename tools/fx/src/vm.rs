@@ -49,7 +49,7 @@ const MAX_VOLUME_NAME: usize = 64;
 const MAX_FILE: u64 = 64 << 10;
 
 /// The fields of a description, and of one of its disks.
-const FIELDS: [&str; 13] = [
+const FIELDS: [&str; 14] = [
     "vcpus",
     "memory_mib",
     "disks",
@@ -63,6 +63,7 @@ const FIELDS: [&str; 13] = [
     "firmware",
     "start",
     "from",
+    "undo",
 ];
 /// Longest `spread`, as `vm-placement` takes it.
 const MAX_SPREAD: usize = 32;
@@ -207,10 +208,14 @@ pub(crate) fn parse(
             word => words.push(word),
         }
     }
-    let usage = "give fx vm create|start|stop|restart|migrate|delete|reconfigure|describe <name>, \
-                 or fx vm import <file> [--dry-run]";
-    let (word, name) = match words.as_slice() {
-        [word, name] => (*word, vm_name(name)?),
+    let usage = "give fx vm create|start|stop|restart|migrate|snapshot|delete|reconfigure|describe \
+                 <name>, or fx vm import <file> [--dry-run]";
+    let (word, name, snap) = match words.as_slice() {
+        ["snapshot", name, snap] => ("snapshot", vm_name(name)?, Some(snapshot_name(snap)?)),
+        [word, name] if *word != "snapshot" => (*word, vm_name(name)?, None),
+        ["snapshot", ..] => {
+            return Err("give fx vm snapshot <vm> <snapshot>".to_owned());
+        }
         _ => return Err(usage.to_owned()),
     };
     // What each word takes beside --json and the settings.
@@ -244,7 +249,7 @@ pub(crate) fn parse(
         "migrate" => &["--to"],
         "delete" => &["--volumes"],
         "stop" | "restart" => &["--force", "--within"],
-        "start" | "describe" => &[],
+        "start" | "describe" | "snapshot" => &[],
         _ => return Err(usage.to_owned()),
     };
     if let Some(flag) = flags.given().into_iter().find(|f| !takes.contains(f)) {
@@ -280,6 +285,10 @@ pub(crate) fn parse(
             let to = flags.to.as_deref().map(vm_name).transpose()?;
             Ask::VmMigrate { name, to }
         }
+        "snapshot" => Ask::VmSnapshot {
+            vm: name,
+            name: snap.unwrap_or_default(),
+        },
         _ => Ask::VmDelete {
             volumes: match flags.volumes.as_deref() {
                 Some("keep") => AfterDelete::Keep,
@@ -827,6 +836,16 @@ fn vm_name(name: &str) -> Result<String, String> {
     }
 }
 
+fn snapshot_name(name: &str) -> Result<String, String> {
+    match nl_vm_placement::body::volume_name_ok(name) {
+        true => Ok(name.to_owned()),
+        false => Err(format!(
+            "{} is not a snapshot's name: 1 to {MAX_VOLUME_NAME} of a-z, 0-9 and '-'",
+            escape(name.as_bytes())
+        )),
+    }
+}
+
 fn volume_name_ok(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= MAX_VOLUME_NAME
@@ -1013,6 +1032,10 @@ pub(crate) fn check(body: &Value) -> Result<(), String> {
     }
     if fields.get("from").is_some_and(|f| !f.is_null()) {
         nl_vm_placement::body::vm(&Value::Object(fields.clone())).map_err(|e| e.to_string())?;
+    }
+    if fields.get("undo").is_some() {
+        nl_vm_placement::body::undo_meta(&Value::Object(fields.clone()))
+            .map_err(|e| e.to_string())?;
     }
     if let Some(on) = fields.get("on") {
         let on = on.as_array().ok_or("on is not a list of labels")?;

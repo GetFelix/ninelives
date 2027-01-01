@@ -21,7 +21,7 @@ pub(in crate::placement) fn whole(
         }
         for snap in &v.rare.past.snaps {
             assert!(snap.copies.is_empty() || snap.stage == Stage::Kept);
-            if let Stage::Live { host, .. } = &snap.stage {
+            if let Stage::Live { host, .. } | Stage::VmLive { host, .. } = &snap.stage {
                 let l = lists.entry(host.clone()).or_default();
                 l.copies.insert(format!("{}.{host}", snap.id));
             }
@@ -720,4 +720,292 @@ fn deleting_one_that_is_being_taken_takes_its_machines_entry_back() {
         run.copy_entry(),
         (format!("vm-qemu.copy.{id}.node-1"), None)
     );
+}
+
+impl Run {
+    /// A VM-wide snapshot asked for with `live_snapshots` on or off.
+    fn ask_vm_snap(&mut self, vm: &str, name: &str, live: bool) -> Vec<Outcome> {
+        self.offset += 1;
+        let kind = "ninelives:vm/snapshot@1";
+        self.step(Input::Decision {
+            cause: Cause {
+                stream: "wl.admission.out".to_owned(),
+                offset: self.offset,
+                request: self.offset,
+            },
+            by: "ann".to_owned(),
+            of: Of::kind(kind),
+            name: vm.to_owned(),
+            action: Ok(crate::placement::Action::VmSnapshot(name.to_owned(), live)),
+        })
+    }
+}
+
+fn multi_disk_run() -> Run {
+    let mut run = Run {
+        p: Placement::new(),
+        offset: 0x10,
+        told: Vec::new(),
+        power: None,
+        volumes: Vec::new(),
+    };
+    run.p.step(Input::Machine {
+        host: "node-1".to_owned(),
+        facts: Some(crate::pick::Machine {
+            vcpus: 16,
+            memory_mib: 16_384,
+            pool_bytes: 100 << 30,
+            labels: BTreeSet::new(),
+            plugins: crate::pick::PLUGINS
+                .iter()
+                .map(|p| (*p).to_owned())
+                .collect(),
+            heard: std::collections::BTreeMap::new(),
+            arm: false,
+            stops_ms: 0,
+        }),
+    });
+    let said = run.ask(
+        "vm/create",
+        "db",
+        vm(json!([
+            {"size_gib": 10, "boot": true, "name": "root"},
+            {"size_gib": 15, "name": "wal"},
+            {"size_gib": 20, "name": "data"}
+        ])),
+    );
+    assert_eq!(said.len(), 1);
+    run.drive();
+    run
+}
+
+#[test]
+fn vm_snapshot_offline_snapshots_all_disks_and_answers_once() {
+    let mut run = multi_disk_run();
+    // 10 + 15 + 20 = 45 GiB, 3 data disks + 1 vars = 4 files.
+    assert_eq!(run.room(), (45, 4));
+    assert_eq!(
+        run.ask("vm/snapshot", "db", named("before-upgrade")),
+        [Outcome::Taking]
+    );
+    let id = format!("snap-{:x}", run.offset);
+    // Room is reserved for all 3 disks at once (45 -> 90 GiB, 4 -> 7 files).
+    assert_eq!(run.room(), (90, 7));
+    for vol in ["root", "wal", "data"] {
+        let vid = run.p.vols[vol].id.clone();
+        assert_eq!(run.entry(&vid)["snapshots"], json!([id]));
+    }
+    // Partial progress: first two disks settling emit no Taken yet; third emits one Taken.
+    let pending = mem::take(&mut run.told);
+    let vol_entries: Vec<_> = pending
+        .into_iter()
+        .filter(|(k, _)| k.starts_with("storage-local.volume."))
+        .collect();
+    assert_eq!(vol_entries.len(), 3);
+    for (idx, (key, val)) in vol_entries.into_iter().enumerate() {
+        let v = val.unwrap();
+        let vid = key.strip_prefix("storage-local.volume.").unwrap();
+        let said = run.step(Input::Volume {
+            host: "node-1".to_owned(),
+            id: vid.to_owned(),
+            length: v["length"].as_u64(),
+            owner: v["owner"].as_str().map(str::to_owned),
+            has: Has {
+                open: false,
+                snapshots: serde_json::from_value(v["snapshots"].clone()).unwrap_or_default(),
+                rolled: 0,
+            },
+            why: None,
+        });
+        if idx < 2 {
+            assert_eq!(said, []);
+        } else {
+            assert_eq!(said, [Outcome::Taken]);
+        }
+    }
+    for vol in ["root", "wal", "data"] {
+        let snaps = &run.p.vols[vol].rare.past.snaps;
+        assert_eq!(snaps.len(), 1);
+        assert_eq!(snaps[0].name, "before-upgrade");
+        assert_eq!(snaps[0].id, id);
+        assert_eq!(snaps[0].stage, Stage::Kept);
+    }
+}
+
+#[test]
+fn vm_snapshot_is_all_or_nothing_on_refusal() {
+    let mut run = multi_disk_run();
+    // Pre-existing snapshot on the 3rd disk alone blocks the entire VM snapshot.
+    assert_eq!(
+        run.ask("volume/snapshot", "data", named("dup")),
+        [Outcome::Taking]
+    );
+    assert_eq!(run.drive(), [Outcome::Taken]);
+    let before_room = run.room();
+    assert_eq!(
+        run.refused("vm/snapshot", "db", named("dup")),
+        "snapshot_exists"
+    );
+    assert_eq!(run.room(), before_room);
+    assert!(run.p.vols["root"].rare.past.snaps.is_empty());
+    assert!(run.p.vols["wal"].rare.past.snaps.is_empty());
+    assert_eq!(run.p.vols["data"].rare.past.snaps.len(), 1);
+
+    // Room check sums all disks: 45 + 20 = 65 GiB already used on a 100 GiB pool,
+    // so another 45 GiB (110 GiB total) must be refused without touching any disk.
+    assert_eq!(
+        run.refused("vm/snapshot", "db", named("too-big")),
+        "no_room_on"
+    );
+    assert_eq!(run.room(), before_room);
+    assert!(run.p.vols["root"].rare.past.snaps.is_empty());
+    assert!(run.p.vols["wal"].rare.past.snaps.is_empty());
+
+    // Running VM without live_snapshots is refused cleanly.
+    run.ask("vm/start", "db", json!({}));
+    run.drive();
+    assert_eq!(
+        run.refused("vm/snapshot", "db", named("while-on")),
+        "running"
+    );
+}
+
+#[test]
+fn vm_snapshot_live_writes_one_copy_entry_for_all_disks_and_handles_give_up() {
+    let mut run = multi_disk_run();
+    run.ask("vm/start", "db", json!({}));
+    run.drive();
+    assert_eq!(run.power.as_deref(), Some("on"));
+
+    assert_eq!(run.ask_vm_snap("db", "noon", true), [Outcome::Taking]);
+    let id = format!("snap-{:x}", run.offset);
+    let (key, entry) = run.copy_entry();
+    assert_eq!(key, format!("vm-qemu.copy.{id}.node-1"));
+    let root_id = run.p.vols["root"].id.clone();
+    let wal_id = run.p.vols["wal"].id.clone();
+    let data_id = run.p.vols["data"].id.clone();
+    assert_eq!(
+        entry.unwrap(),
+        json!({
+            "format": 1,
+            "copy": id,
+            "ends": 0,
+            "do": "snapshot",
+            "vms": [{
+                "vm": "db",
+                "as": "db",
+                "volumes": [
+                    [root_id, id],
+                    [wal_id, id],
+                    [data_id, id],
+                ]
+            }]
+        })
+    );
+    assert!(
+        run.p.lists["node-1"]
+            .copies
+            .contains(&format!("{id}.node-1"))
+    );
+
+    // Driver finishes: storage-local reports all 3 volumes one by one.
+    run.told.clear();
+    assert_eq!(run.machine_said(&id, Said::Done(8)), []);
+    for (idx, (vol, gib)) in [("root", 10u64), ("wal", 15), ("data", 20)]
+        .into_iter()
+        .enumerate()
+    {
+        let vid = run.p.vols[vol].id.clone();
+        let said = run.step(Input::Volume {
+            host: "node-1".to_owned(),
+            id: vid,
+            length: Some(gib << 30),
+            owner: Some("db".to_owned()),
+            has: Has {
+                open: true,
+                snapshots: vec![id.clone()],
+                rolled: 0,
+            },
+            why: None,
+        });
+        if idx < 2 {
+            assert_eq!(said, []);
+            // Copy entry stays until every disk has settled.
+            assert!(
+                run.p.lists["node-1"]
+                    .copies
+                    .contains(&format!("{id}.node-1"))
+            );
+        } else {
+            assert_eq!(said, [Outcome::Taken]);
+        }
+    }
+    assert!(
+        !run.p.lists["node-1"]
+            .copies
+            .contains(&format!("{id}.node-1"))
+    );
+
+    // Now test Said::GaveUp during a live multi-disk snapshot: all disks clean up,
+    // one SnapshotGivenUp answer is emitted, and the copy entry is retracted.
+    // First delete the previous snapshots so there is room again.
+    for vol in ["root", "wal", "data"] {
+        run.ask("volume/delete-snapshot", vol, named("noon"));
+    }
+    run.driven(true);
+    assert_eq!(run.room(), (45, 4));
+
+    assert_eq!(run.ask_vm_snap("db", "retry", true), [Outcome::Taking]);
+    let id2 = format!("snap-{:x}", run.offset);
+    let said = run.machine_said(&id2, Said::GaveUp("wal: too many pieces".to_owned()));
+    match &said[..] {
+        [Outcome::Refused(why)] => assert_eq!(why.word(), "snapshot_given_up"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        run.copy_entry(),
+        (format!("vm-qemu.copy.{id2}.node-1"), None)
+    );
+    for vol in ["root", "wal", "data"] {
+        assert!(run.p.vols[vol].rare.past.snaps.is_empty());
+    }
+    assert_eq!(run.room(), (45, 4));
+}
+
+#[test]
+fn vm_snapshot_under_load_hundred_cycles_keeps_room_and_state_exact() {
+    let mut run = multi_disk_run();
+    run.ask("vm/start", "db", json!({}));
+    run.drive();
+    for i in 0..100u32 {
+        let name = format!("snap-{i}");
+        assert_eq!(run.ask_vm_snap("db", &name, true), [Outcome::Taking]);
+        let id = format!("snap-{:x}", run.offset);
+        assert_eq!(run.room(), (90, 7));
+        if i % 5 == 0 {
+            let said = run.machine_said(&id, Said::GaveUp("simulated refusal".to_owned()));
+            assert_eq!(said.len(), 1);
+            assert_eq!(run.room(), (45, 4));
+            continue;
+        }
+        assert_eq!(run.machine_said(&id, Said::Done(5)), []);
+        for (vol, gib) in [("root", 10u64), ("wal", 15), ("data", 20)] {
+            let vid = run.p.vols[vol].id.clone();
+            run.told.push((
+                format!("storage-local.volume.{vid}"),
+                Some(json!({"length": gib << 30, "owner": "db", "snapshots": [id]})),
+            ));
+        }
+        assert_eq!(run.driven(true), [Outcome::Taken]);
+        assert_eq!(run.room(), (90, 7));
+        for vol in ["root", "wal", "data"] {
+            run.ask("volume/delete-snapshot", vol, named(&name));
+        }
+        run.driven(true);
+        assert_eq!(run.room(), (45, 4));
+    }
+    assert!(run.p.lists["node-1"].copies.is_empty());
+    for vol in ["root", "wal", "data"] {
+        assert!(run.p.vols[vol].rare.past.snaps.is_empty());
+    }
 }

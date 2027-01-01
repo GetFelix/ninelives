@@ -183,6 +183,11 @@ pub(crate) enum Ask {
         name: String,
         to: Option<String>,
     },
+    /// `ninelives:vm/snapshot@1`: atomic multi-disk snapshot of VM `vm` named `name`.
+    VmSnapshot {
+        vm: String,
+        name: String,
+    },
     VmDelete {
         name: String,
         /// Whether its volumes go too.
@@ -292,6 +297,7 @@ impl Ask {
             Ask::VmStop { .. } => "vm stop",
             Ask::VmRestart { .. } => "vm restart",
             Ask::VmMigrate { .. } => "vm migrate",
+            Ask::VmSnapshot { .. } => "vm snapshot",
             Ask::VmDelete { .. } => "vm delete",
             Ask::QuotaSet { .. } => "quota set",
             Ask::QuotaDelete { .. } => "quota delete",
@@ -410,6 +416,7 @@ impl Ask {
                 }
                 request("vm/migrate", name, body)
             }
+            Ask::VmSnapshot { vm, name } => request("vm/snapshot", vm, json!({"name": name})),
             Ask::VmDelete { name, volumes } => {
                 let volumes = match volumes {
                     AfterDelete::Keep => "keep",

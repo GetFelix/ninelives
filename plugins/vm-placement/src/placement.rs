@@ -65,6 +65,9 @@ pub enum Action {
     /// Take a snapshot of this name; while its VM runs if `live_snapshots` is
     /// on, which the controller sets.
     Snapshot(String, bool),
+    /// Take an atomic snapshot of this name across every disk of a VM (#584);
+    /// while the VM runs if `live_snapshots` is on, which the controller sets.
+    VmSnapshot(String, bool),
     /// Make the volume what the snapshot of this name holds.
     RollBack(String),
     DeleteSnapshot(String),
@@ -116,14 +119,18 @@ impl Of {
 /// Planned live migration of a VM to another machine (`#337`).
 pub const MIGRATE: &str = "ninelives:vm/migrate@1";
 
+/// Atomic multi-disk snapshot of a VM (`#584`).
+pub const VM_SNAPSHOT: &str = "ninelives:vm/snapshot@1";
+
 /// The request types this controller acts on.
-pub const TYPES: [&str; 19] = [
+pub const TYPES: [&str; 20] = [
     "ninelives:vm/create@1",
     "ninelives:vm/reconfigure@1",
     "ninelives:vm/start@1",
     "ninelives:vm/stop@1",
     "ninelives:vm/restart@1",
     MIGRATE,
+    VM_SNAPSHOT,
     "ninelives:vm/delete@1",
     "ninelives:volume/create@1",
     "ninelives:volume/grow@1",
@@ -162,6 +169,7 @@ pub fn action(kind: &str, body: &serde_json::Value) -> Option<Result<Action, Bod
         "ninelives:vm/stop@1" => body::stop(body).map(Action::Stop),
         "ninelives:vm/restart@1" => body::stop(body).map(Action::Restart),
         MIGRATE => body::migrate(body).map(Action::Migrate),
+        VM_SNAPSHOT => body::snapshot(body).map(|s| Action::VmSnapshot(s.name, false)),
         "ninelives:vm/delete@1" => body::delete(body).map(|d| Action::Delete(d.volumes)),
         "ninelives:volume/create@1" => body::volume(body).map(Action::VolumeCreate),
         "ninelives:volume/grow@1" => body::grow(body).map(|g| Action::VolumeGrow(g.size_gib)),
@@ -1836,6 +1844,7 @@ impl Placement {
                 Ok(Outcome::Changed)
             }
             Action::Migrate(ask) => return self.vm_migrate(cause, &name, ask, step),
+            Action::VmSnapshot(snap, live) => self.vm_snapshot(&cause, &name, snap, live, step),
             Action::Delete(volumes) => {
                 let needed = self.needed(&name).filter(|_| volumes == Volumes::Delete);
                 match needed {

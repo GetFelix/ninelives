@@ -58,6 +58,15 @@ pub(crate) fn start(asked: &Asked) -> Result<Allowed, Refusal> {
 pub(crate) const RUN: &str = "workload.run";
 /// What starting and updating an app also need.
 pub(crate) const ALSO: &[&str] = &[RUN];
+/// Synthetic owner for Wasm workloads started inside an app copy. Distinct from
+/// the original app's owner so felixd's `NotReader` check isolates copied
+/// workloads from the original's outputs while allowing intra-copy sibling
+/// reads (invariant K1), and listed in `Policy::seeders` only while deciding
+/// app-copy requests.
+pub(crate) const COPY_SEEDER: &str = "nl/app-copy";
+pub(crate) const COPY_SEEDERS: &[&str] = &[COPY_SEEDER];
+/// Grants needed alongside `app.copy` when a copy includes Wasm programs.
+pub(crate) const COPY_ALSO: &[&str] = &[COPY, RUN];
 
 /// Refuses a felixd workload that whoever asks may not run here, or whose
 /// placement violates their trust class (#348).
@@ -77,7 +86,7 @@ fn run(asked: &Asked, before: &Apps, item: Item) -> Result<Vec<Decided>, Refusal
     let key = &asked.request.key;
     let mut had = before.programs_of(key);
     if before.get(key).is_some_and(|kept| kept.copy.is_some()) {
-        return again(had.find(|(n, _)| *n == name), item);
+        return again(asked, had.find(|(n, _)| *n == name), item);
     }
     Ok(match (had.find(|(n, _)| *n == name), &item) {
         // A workload or a VM that somebody started by itself would be
@@ -88,7 +97,15 @@ fn run(asked: &Asked, before: &Apps, item: Item) -> Result<Vec<Decided>, Refusal
                 format!("{name} is there already, and isn't of this app"),
             ));
         }
-        (_, Item::Workload { request, .. }) => vec![Decided::workload(request.clone())],
+        (_, Item::Workload { id, request }) => {
+            let decided = Decided::workload(request.clone());
+            let decided = if asked.workload_owner(id) == Some(COPY_SEEDER) {
+                decided.as_requester(COPY_SEEDER)
+            } else {
+                decided
+            };
+            vec![decided]
+        }
         (None, Item::Resource { kind, key, body }) => {
             vec![Decided::typed(kind, key, body.clone())]
         }
@@ -113,10 +130,19 @@ fn run(asked: &Asked, before: &Apps, item: Item) -> Result<Vec<Decided>, Refusal
 /// What starts `item` of an app's copy, which `had` it. It is never made again: a
 /// new VM of its description would have empty disks, be on the app's own networks,
 /// and stay when the copy goes.
-fn again(had: Option<(&str, &Item)>, item: Item) -> Result<Vec<Decided>, Refusal> {
+fn again(asked: &Asked, had: Option<(&str, &Item)>, item: Item) -> Result<Vec<Decided>, Refusal> {
     match (had, &item) {
         (Some((_, was)), Item::Resource { key, .. }) if *was == item => {
             Ok(vec![Decided::typed(vms::START, key, json!({}))])
+        }
+        (Some((_, was)), Item::Workload { id, request }) if same_copied_workload(was, &item) => {
+            let decided = Decided::workload(request.clone());
+            let decided = if asked.workload_owner(id) == Some(COPY_SEEDER) {
+                decided.as_requester(COPY_SEEDER)
+            } else {
+                decided
+            };
+            Ok(vec![decided])
         }
         _ => {
             let what = format!("a new or changed {} in a copy", item.name());
@@ -125,13 +151,49 @@ fn again(had: Option<(&str, &Item)>, item: Item) -> Result<Vec<Decided>, Refusal
     }
 }
 
+/// Whether a workload item being started again in a copy matches what the copy
+/// previously held, allowing `spec.state` to transition from `"stopped"` to
+/// `"running"`.
+fn same_copied_workload(was: &Item, next: &Item) -> bool {
+    let (
+        Item::Workload {
+            id: w_id,
+            request: w_req,
+        },
+        Item::Workload {
+            id: n_id,
+            request: n_req,
+        },
+    ) = (was, next)
+    else {
+        return false;
+    };
+    if w_id != n_id {
+        return false;
+    }
+    let mut w = w_req.clone();
+    let mut n = n_req.clone();
+    if let Some(s) = w.get_mut("spec").and_then(Value::as_object_mut) {
+        s.remove("state");
+    }
+    if let Some(s) = n.get_mut("spec").and_then(Value::as_object_mut) {
+        s.remove("state");
+    }
+    w == n
+}
+
 /// What stops `item`. Its streams and volumes stay.
-fn halt(item: Item) -> Option<Decided> {
+fn halt(asked: &Asked, item: Item) -> Option<Decided> {
     match item {
-        Item::Workload { mut request, .. } => {
+        Item::Workload { id, mut request } => {
             let spec = request.get_mut("spec")?.as_object_mut()?;
             spec.insert("state".to_owned(), "stopped".into());
-            Some(Decided::workload(request))
+            let decided = Decided::workload(request);
+            Some(if asked.workload_owner(&id) == Some(COPY_SEEDER) {
+                decided.as_requester(COPY_SEEDER)
+            } else {
+                decided
+            })
         }
         Item::Resource { key, .. } => {
             Some(Decided::typed(vms::STOP, &key, json!({"how": "clean"})))
@@ -156,7 +218,7 @@ pub(crate) fn stop(asked: &Asked) -> Result<Allowed, Refusal> {
         .stop(asked.offset, asked.requester, &request.key, &request.body)
         .map_err(refused)?;
     let stopped = acts.into_iter().filter_map(|act| match act {
-        Act::Stop(item) => halt(item),
+        Act::Stop(item) => halt(asked, item),
         _ => None,
     });
     let stopped = stopped.collect();
@@ -182,7 +244,7 @@ pub(crate) fn update(asked: &Asked) -> Result<Allowed, Refusal> {
                     tried.extend(run(asked, &before, item)?);
                 }
             }
-            Differs::Gone => tried.extend(item(&runs).and_then(halt)),
+            Differs::Gone => tried.extend(item(&runs).and_then(|item| halt(asked, item))),
             // felixd takes no request to change a workload that runs, and
             // nothing makes the backup that a VM's change needs first.
             Differs::Changed(fields) => {
@@ -219,12 +281,28 @@ pub(crate) fn step(asked: &Asked) -> Result<Allowed, Refusal> {
     for act in acts {
         match act {
             Act::Run(item) => {
+                let copy_owned = matches!(&item, Item::Workload { id, .. } if asked.workload_owner(id) == Some(COPY_SEEDER));
                 if let Item::Workload { request, .. } = &item {
                     trust::check_workload_value(asked.resources, by, request)?;
                 }
-                items.extend(run(asked, &before, item)?);
+                for decided in run(asked, &before, item)? {
+                    items.push(if copy_owned {
+                        decided.as_requester(COPY_SEEDER)
+                    } else {
+                        decided.as_requester(by)
+                    });
+                }
             }
-            Act::Stop(item) => items.extend(halt(item)),
+            Act::Stop(item) => {
+                let copy_owned = matches!(&item, Item::Workload { id, .. } if asked.workload_owner(id) == Some(COPY_SEEDER));
+                if let Some(decided) = halt(asked, item) {
+                    items.push(if copy_owned {
+                        decided.as_requester(COPY_SEEDER)
+                    } else {
+                        decided.as_requester(by)
+                    });
+                }
+            }
             // Only a request for one of them has it.
             Act::Copy(_) | Act::Keep | Act::End => {}
             // No update that has one is accepted.
@@ -237,10 +315,6 @@ pub(crate) fn step(asked: &Asked) -> Result<Allowed, Refusal> {
             }
         }
     }
-    let items = items
-        .into_iter()
-        .map(|item| item.as_requester(by))
-        .collect();
     keep(asked, &apps, items)
 }
 
@@ -255,7 +329,8 @@ pub(crate) const KEEP_VMS: &str = "ninelives:vm/keep@1";
 pub(crate) const END_VMS: &str = "ninelives:vm/end@1";
 
 /// A copy of an app, to try something on ([copies-and-undo.md]): its VMs from one
-/// moment, and each private network they are on a second time.
+/// moment, each private network they are on a second time, and its Wasm programs
+/// started from their `start_from` seeds on copy-private streams.
 ///
 /// [copies-and-undo.md]: ../../../docs/components/copies-and-undo.md
 pub(crate) fn copy(asked: &Asked) -> Result<Allowed, Refusal> {
@@ -278,62 +353,109 @@ pub(crate) fn copy(asked: &Asked) -> Result<Allowed, Refusal> {
     keep(asked, &apps, items)
 }
 
-/// What makes the networks and the VMs of `copying`. Whether another has one of
-/// their names is for `vm-placement` to say.
+/// What makes the networks, VMs, and Wasm programs of `copying`. Whether another
+/// has one of the VM names is for `vm-placement` to say; copied workloads are
+/// validated and checked for conflicts and valid `start_from` seeds here.
 fn copied(asked: &Asked, copying: Copying) -> Result<Vec<Decided>, Refusal> {
     let copy = &asked.request.key;
     let mut items = Vec::new();
-    let mut networks = Map::new();
-    for of in copying.networks {
-        // Its card has the cable out, as on any network that isn't copied.
-        if networks::is_lan(asked, &of) {
-            continue;
-        }
-        let name = format!("{copy}-{of}");
-        if !nl_ipam::alloc::name_ok(&name) {
-            return Err(invalid(format!(
-                "the copy's network would be {name}, and a network's name has at most 32 \
-                 characters: a shorter name for the copy would do"
-            )));
-        }
-        let body = json!({"of": of, "copy": copy});
-        items.push(Decided::typed(COPY_NETWORK, &name, body));
-        networks.insert(of, name.into());
-    }
-    let mut vms = Map::new();
-    for (name, vm) in copying.vms {
-        let mut body = json!({"of": vm.of});
-        let less = [("vcpus", vm.less.vcpus), ("memory_mib", vm.less.memory_mib)];
-        for (field, less) in less {
-            if let (Some(less), Some(body)) = (less, body.as_object_mut()) {
-                body.insert(field.to_owned(), less.into());
+    if !copying.vms.is_empty() {
+        let mut networks = Map::new();
+        for of in copying.networks {
+            // Its card has the cable out, as on any network that isn't copied.
+            if networks::is_lan(asked, &of) {
+                continue;
             }
+            let name = format!("{copy}-{of}");
+            if !nl_ipam::alloc::name_ok(&name) {
+                return Err(invalid(format!(
+                    "the copy's network would be {name}, and a network's name has at most 32 \
+                     characters: a shorter name for the copy would do"
+                )));
+            }
+            let body = json!({"of": of, "copy": copy});
+            items.push(Decided::typed(COPY_NETWORK, &name, body));
+            networks.insert(of, name.into());
         }
-        vms.insert(name, body);
+        let mut vms = Map::new();
+        for (name, vm) in copying.vms {
+            let mut body = json!({"of": vm.of});
+            let less = [("vcpus", vm.less.vcpus), ("memory_mib", vm.less.memory_mib)];
+            for (field, less) in less {
+                if let (Some(less), Some(body)) = (less, body.as_object_mut()) {
+                    body.insert(field.to_owned(), less.into());
+                }
+            }
+            vms.insert(name, body);
+        }
+        let now = asked.timestamp_micros / 1_000_000;
+        let ends = now.saturating_add(copying.hours.saturating_mul(3600));
+        let body = json!({"ends": ends, "vms": vms, "networks": networks});
+        items.push(Decided::typed(COPY_VMS, copy, body));
     }
-    let now = asked.timestamp_micros / 1_000_000;
-    let ends = now.saturating_add(copying.hours.saturating_mul(3600));
-    let body = json!({"ends": ends, "vms": vms, "networks": networks});
-    items.push(Decided::typed(COPY_VMS, copy, body));
+    for wl in copying.workloads {
+        let item = Item::Workload {
+            id: wl.id.clone(),
+            request: wl.request.clone(),
+        };
+        may_run(asked, &item)?;
+        if taken(asked, &item) {
+            return Err(Refusal::new(
+                "exists",
+                format!("{} is there already, and isn't of this copy", wl.id),
+            ));
+        }
+        if let Some(seed_val) = wl.request.pointer("/spec/start_from") {
+            let seed: felixd_core::seed::Seed =
+                serde_json::from_value(seed_val.clone()).map_err(invalid)?;
+            if seed.workload != wl.of {
+                return Err(invalid(format!(
+                    "seed for {} is of workload {}, not {}",
+                    wl.id, seed.workload, wl.of
+                )));
+            }
+            let module = wl
+                .request
+                .pointer("/spec/module")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            seed.validate(module).map_err(invalid)?;
+        }
+        items.push(Decided::workload(wl.request).as_requester(COPY_SEEDER));
+    }
     Ok(items)
 }
 
 pub(crate) fn keep_copy(asked: &Asked) -> Result<Allowed, Refusal> {
-    let apps = apps(asked)?;
+    let mut apps = apps(asked)?;
     let Asked { request, .. } = asked;
-    apps.keep_copy(&request.key, &request.body)
+    let acts = apps
+        .keep_copy(&request.key, &request.body)
         .map_err(refused)?;
-    let item = Decided::typed(KEEP_VMS, &request.key, json!({}));
-    keep(asked, &apps, vec![item])
+    let mut items = Vec::new();
+    for act in acts {
+        if act == Act::Keep {
+            items.push(Decided::typed(KEEP_VMS, &request.key, json!({})));
+        }
+    }
+    keep(asked, &apps, items)
 }
 
 pub(crate) fn end_copy(asked: &Asked) -> Result<Allowed, Refusal> {
-    let apps = apps(asked)?;
+    let mut apps = apps(asked)?;
     let Asked { request, .. } = asked;
-    apps.end_copy(&request.key, &request.body)
+    let acts = apps
+        .end_copy(&request.key, &request.body)
         .map_err(refused)?;
-    let item = Decided::typed(END_VMS, &request.key, json!({}));
-    keep(asked, &apps, vec![item])
+    let mut items = Vec::new();
+    for act in acts {
+        match act {
+            Act::Stop(item) => items.extend(halt(asked, item)),
+            Act::End => items.push(Decided::typed(END_VMS, &request.key, json!({}))),
+            _ => {}
+        }
+    }
+    keep(asked, &apps, items)
 }
 
 /// Refuses what is no item of the request about the copy `copy` that is being

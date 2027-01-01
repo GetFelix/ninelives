@@ -17,7 +17,7 @@
 //! the entry is taken back once storage-local has the snapshot, or once the
 //! machine gave up, which is told to whoever asked.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 
 use nl_quota::Used;
@@ -92,6 +92,18 @@ enum Stage {
         cause: Cause,
         host: String,
     },
+    /// Asked for by `vm/snapshot@1` across all disks of `vm` while it is off.
+    VmTaking {
+        cause: Cause,
+        vm: String,
+    },
+    /// Asked for by `vm/snapshot@1` across all disks of `vm` while it runs on
+    /// `host`, whose vm-qemu pauses `vm` and snapshots all its volumes at once.
+    VmLive {
+        cause: Cause,
+        vm: String,
+        host: String,
+    },
 }
 
 /// What a volume has of snapshots. Most have nothing.
@@ -137,7 +149,10 @@ impl Snap {
             bytes: self.bytes,
             made: self.made,
             state: match self.stage {
-                Stage::Taking(_) | Stage::Live { .. } => Some("taking"),
+                Stage::Taking(_)
+                | Stage::Live { .. }
+                | Stage::VmTaking { .. }
+                | Stage::VmLive { .. } => Some("taking"),
                 Stage::Kept => None,
                 Stage::Going(_) => Some("deleting"),
             },
@@ -197,13 +212,13 @@ impl Few for ToldPast {
 impl Vol {
     /// A snapshot is being taken of it or put in its place.
     pub(super) fn busy(&self) -> bool {
-        let taking = |s: &Snap| matches!(s.stage, Stage::Taking(_));
+        let taking = |s: &Snap| matches!(s.stage, Stage::Taking(_) | Stage::VmTaking { .. });
         self.restoring().is_some() || self.rare.past.snaps.iter().any(taking)
     }
 
     /// A snapshot is being taken of it while its VM runs.
     pub(super) fn taking_live(&self) -> bool {
-        let live = |s: &Snap| matches!(s.stage, Stage::Live { .. });
+        let live = |s: &Snap| matches!(s.stage, Stage::Live { .. } | Stage::VmLive { .. });
         self.rare.past.snaps.iter().any(live)
     }
 
@@ -317,6 +332,107 @@ impl Placement {
         Ok(Outcome::Taking)
     }
 
+    /// Takes an atomic snapshot `name` across every volume attached to `vm_name`
+    /// (`ninelives:vm/snapshot@1`, #584). Every disk is checked before any is
+    /// mutated; when the VM is running (and `live` is on), one copy entry asks
+    /// `vm-qemu` to pause the VM once and snapshot all its volumes together.
+    pub(super) fn vm_snapshot(
+        &mut self,
+        cause: &Cause,
+        vm_name: &str,
+        name: String,
+        live: bool,
+        step: &mut Step,
+    ) -> Result<Outcome, Refusal> {
+        let vm = self.vms.get(vm_name).ok_or(Refusal::NoSuchVm)?;
+        if vm.of_try().is_some() {
+            return Err(Refusal::NotOffered("a snapshot of a VM in a copy"));
+        }
+        if self.being_copied(vm_name).is_some() {
+            return Err(Refusal::NotReady(vm_name.to_owned()));
+        }
+        if vm.disks.is_empty() {
+            return Err(Refusal::NoDisk(vm_name.to_owned()));
+        }
+        let host = vm.host.clone();
+        if self.is_closed(&host) {
+            return Err(Refusal::MachineDown(host));
+        }
+        let disks = vm.disks.clone();
+        let vm_on = vm.on;
+
+        // Validate every disk before mutating any state (all-or-nothing).
+        let mut total_need = Need::default();
+        let mut by_owner: BTreeMap<String, Used> = BTreeMap::new();
+        let mut file_ids = Vec::with_capacity(disks.len());
+        let mut any_live = false;
+        for disk in &disks {
+            let (v, vol_host, is_live) = match self.still(disk) {
+                Ok((v, h)) => (v, h, false),
+                Err(Refusal::Running { vm: holder, .. }) if live && vm_on && holder == vm_name => {
+                    let (v, h) = self.running(disk, vm_name)?;
+                    (v, h, true)
+                }
+                Err(e) => return Err(e),
+            };
+            if vol_host != host {
+                return Err(Refusal::Apart(host, vol_host.to_owned()));
+            }
+            if v.rare.past.snaps.iter().any(|s| s.name == name) {
+                return Err(Refusal::SnapshotExists(name));
+            }
+            if v.rare.past.snaps.len() >= MAX_SNAPSHOTS {
+                return Err(Refusal::TooManySnapshots);
+            }
+            total_need = total_need.plus(Need::volume(v.bytes));
+            let entry = by_owner.entry(v.by.clone()).or_default();
+            *entry = entry.plus(&quota::room(v.bytes));
+            file_ids.push(v.id.clone());
+            any_live |= is_live;
+        }
+        for (by, added) in &by_owner {
+            self.within(by, &Used::default(), added)?;
+        }
+        self.fits_on(&host, Need::default(), total_need, &BTreeSet::new())?;
+
+        let id = format!("{ID}{:x}", cause.offset);
+        let pairs: Vec<(String, String)> = file_ids
+            .into_iter()
+            .map(|vol_id| (vol_id, id.clone()))
+            .collect();
+        for disk in &disks {
+            let Some(v) = self.vol_mut(step, disk) else {
+                continue;
+            };
+            let stage = if any_live {
+                Stage::VmLive {
+                    cause: cause.clone(),
+                    vm: vm_name.to_owned(),
+                    host: host.clone(),
+                }
+            } else {
+                Stage::VmTaking {
+                    cause: cause.clone(),
+                    vm: vm_name.to_owned(),
+                }
+            };
+            v.rare.past.snaps.push(Snap {
+                name: name.clone(),
+                id: id.clone(),
+                bytes: v.bytes,
+                made: cause.offset,
+                stage,
+                copies: BTreeSet::new(),
+            });
+        }
+        if any_live {
+            let entry = json!({"format": 1, "copy": id, "ends": 0, "do": "snapshot",
+                "vms": [{"vm": vm_name, "as": vm_name, "volumes": pairs}]});
+            live_entry(step, &host, &id, Some(entry.to_string().into_bytes()));
+        }
+        Ok(Outcome::Taking)
+    }
+
     /// The volume `name` that the VM `vm` has open and runs with, if a snapshot
     /// may be taken of it while it runs: on its own machine, not being grown,
     /// rolled back or snapshotted, and as it was asked for.
@@ -350,34 +466,92 @@ impl Placement {
     /// VM. Done: storage-local says the rest. Given up: the snapshot is gone, and
     /// whoever asked is told why.
     pub(super) fn live_said(&mut self, step: &mut Step, host: &str, id: &str, said: Said) {
-        let found = self.vols.iter().find_map(|(name, v)| {
-            let snap = v.rare.past.snaps.iter().find(|s| s.id == id)?;
-            match &snap.stage {
-                Stage::Live { host: h, .. } if h == host => Some(name.clone()),
-                _ => None,
-            }
-        });
-        let Some(name) = found else {
+        let found: Vec<String> = self
+            .vols
+            .iter()
+            .filter_map(|(name, v)| {
+                let snap = v.rare.past.snaps.iter().find(|s| s.id == id)?;
+                match &snap.stage {
+                    Stage::Live { host: h, .. } | Stage::VmLive { host: h, .. } if h == host => {
+                        Some(name.clone())
+                    }
+                    _ => None,
+                }
+            })
+            .collect();
+        if found.is_empty() {
             return;
-        };
+        }
         match said {
             Said::Done(_) => {
                 // Looked at again with what storage-local said last.
-                let _ = self.vol_mut(step, &name);
+                for name in found {
+                    let _ = self.vol_mut(step, &name);
+                }
             }
             Said::GaveUp(why) => {
-                if let Some(v) = self.vol_mut(step, &name)
-                    && let Some(at) = v.rare.past.snaps.iter().position(|s| s.id == id)
-                {
-                    let snap = v.rare.past.snaps.remove(at);
-                    if let Stage::Live { cause, .. } = snap.stage {
-                        let refusal = Refusal::SnapshotGivenUp(why);
-                        tell(step, &name, cause, Outcome::Refused(refusal));
+                let mut answered_vm = false;
+                for name in found {
+                    if let Some(v) = self.vol_mut(step, &name)
+                        && let Some(at) = v.rare.past.snaps.iter().position(|s| s.id == id)
+                    {
+                        let snap = v.rare.past.snaps.remove(at);
+                        match snap.stage {
+                            Stage::Live { cause, .. } => {
+                                let refusal = Refusal::SnapshotGivenUp(why.clone());
+                                tell(step, &name, cause, Outcome::Refused(refusal));
+                            }
+                            Stage::VmLive { cause, vm, .. } if !answered_vm => {
+                                answered_vm = true;
+                                let refusal = Refusal::SnapshotGivenUp(why.clone());
+                                tell_vm(step, &vm, cause, Outcome::Refused(refusal));
+                            }
+                            _ => {}
+                        }
                     }
                 }
                 live_entry(step, host, id, None);
             }
             _ => {}
+        }
+    }
+
+    /// Whether any volume other than `skip` still has snapshot `id` pending
+    /// for a VM snapshot.
+    fn vm_snapshot_pending(&self, id: &str, skip: Option<&str>) -> bool {
+        self.vols.iter().any(|(name, v)| {
+            skip.is_none_or(|s| s != name.as_str())
+                && v.rare.past.snaps.iter().any(|s| {
+                    s.id == id && matches!(s.stage, Stage::VmTaking { .. } | Stage::VmLive { .. })
+                })
+        })
+    }
+
+    /// Cancels any remaining sibling `VmLive` entries for snapshot `id` when
+    /// one volume's live VM snapshot is deleted or given up.
+    fn cancel_vm_live_siblings(&mut self, id: &str, skip: &str, step: &mut Step) {
+        let siblings: Vec<String> = self
+            .vols
+            .iter()
+            .filter_map(|(name, v)| {
+                if name == skip {
+                    return None;
+                }
+                v.rare
+                    .past
+                    .snaps
+                    .iter()
+                    .any(|s| s.id == id && matches!(s.stage, Stage::VmLive { .. }))
+                    .then(|| name.clone())
+            })
+            .collect();
+        for sibling in siblings {
+            if let Some(v) = self.vol_mut(step, &sibling) {
+                v.rare
+                    .past
+                    .snaps
+                    .retain(|s| !(s.id == id && matches!(s.stage, Stage::VmLive { .. })));
+            }
         }
     }
 
@@ -447,6 +621,8 @@ impl Placement {
         {
             return Err(Refusal::NotReady(volume.to_owned()));
         }
+        let mut cancel_vm_live: Option<(String, String, Cause, String)> = None;
+        let mut vm_taking_gone: Option<(String, Cause, String)> = None;
         let snaps = self.vol_mut(step, volume).map(|v| &mut v.rare.past.snaps);
         if let Some(snap) = snaps.zip(at).and_then(|(snaps, at)| snaps.get_mut(at)) {
             let was = mem::replace(&mut snap.stage, Stage::Going(cause.clone()));
@@ -457,8 +633,28 @@ impl Placement {
                     tell(step, volume, asked, Outcome::Deleted);
                     live_entry(step, &host, &id, None);
                 }
+                Stage::VmTaking { cause: asked, vm } => {
+                    vm_taking_gone = Some((id, asked, vm));
+                }
+                Stage::VmLive {
+                    cause: asked,
+                    vm,
+                    host,
+                } => {
+                    cancel_vm_live = Some((id, host, asked, vm));
+                }
                 Stage::Kept | Stage::Going(_) => {}
             }
+        }
+        if let Some((id, asked, vm)) = vm_taking_gone
+            && !self.vm_snapshot_pending(&id, None)
+        {
+            tell_vm(step, &vm, asked, Outcome::Deleted);
+        }
+        if let Some((id, host, asked, vm)) = cancel_vm_live {
+            self.cancel_vm_live_siblings(&id, volume, step);
+            live_entry(step, &host, &id, None);
+            tell_vm(step, &vm, asked, Outcome::Deleted);
         }
         Ok(Outcome::Deleting)
     }
@@ -485,7 +681,10 @@ impl Placement {
         let snap = snap.ok_or_else(none)?;
         match snap.stage {
             Stage::Kept => {}
-            Stage::Taking(_) | Stage::Live { .. } => {
+            Stage::Taking(_)
+            | Stage::Live { .. }
+            | Stage::VmTaking { .. }
+            | Stage::VmLive { .. } => {
                 return Err(Refusal::NotReady(from.to_owned()));
             }
             Stage::Going(_) => return Err(none()),
@@ -620,6 +819,7 @@ impl Placement {
     /// said last of each.
     pub(super) fn settle_snapshots(&mut self, step: &mut Step) {
         let touched: Vec<String> = step.vols.keys().cloned().collect();
+        let mut vm_done: BTreeMap<String, (Cause, String, Option<String>)> = BTreeMap::new();
         for name in touched {
             let Some(v) = self
                 .vols
@@ -648,6 +848,18 @@ impl Placement {
                         live_entry(step, host, &snap.id, None);
                         snap.stage = Stage::Kept;
                     }
+                    (Stage::VmTaking { cause, vm }, true) => {
+                        vm_done
+                            .entry(snap.id.clone())
+                            .or_insert_with(|| (cause.clone(), vm.clone(), None));
+                        snap.stage = Stage::Kept;
+                    }
+                    (Stage::VmLive { cause, vm, host }, true) => {
+                        vm_done
+                            .entry(snap.id.clone())
+                            .or_insert_with(|| (cause.clone(), vm.clone(), Some(host.clone())));
+                        snap.stage = Stage::Kept;
+                    }
                     _ => {}
                 }
                 true
@@ -658,6 +870,14 @@ impl Placement {
                 tell(step, &name, cause, Outcome::Restored);
             }
             self.let_go(&name, step);
+        }
+        for (id, (cause, vm, host)) in vm_done {
+            if !self.vm_snapshot_pending(&id, None) {
+                tell_vm(step, &vm, cause, Outcome::Taken);
+                if let Some(host) = host {
+                    live_entry(step, &host, &id, None);
+                }
+            }
         }
     }
 
@@ -682,23 +902,43 @@ impl Placement {
     /// The volume `name` is being deleted, and its snapshots go with it: whoever
     /// waits for one is told so.
     pub(super) fn give_up_snapshots(&mut self, name: &str, step: &mut Step) {
-        let Some(v) = self.vols.get_mut(name) else {
-            return;
-        };
-        for snap in &mut v.rare.past.snaps {
-            match mem::replace(&mut snap.stage, Stage::Kept) {
-                Stage::Taking(cause) | Stage::Going(cause) => {
-                    tell(step, name, cause, Outcome::Deleted);
+        let mut vm_taking_gone: Vec<(String, Cause, String)> = Vec::new();
+        let mut vm_live_gone: Vec<(String, String, Cause, String)> = Vec::new();
+        {
+            let Some(v) = self.vols.get_mut(name) else {
+                return;
+            };
+            for snap in &mut v.rare.past.snaps {
+                match mem::replace(&mut snap.stage, Stage::Kept) {
+                    Stage::Taking(cause) | Stage::Going(cause) => {
+                        tell(step, name, cause, Outcome::Deleted);
+                    }
+                    Stage::Live { cause, host } => {
+                        tell(step, name, cause, Outcome::Deleted);
+                        live_entry(step, &host, &snap.id, None);
+                    }
+                    Stage::VmTaking { cause, vm } => {
+                        vm_taking_gone.push((snap.id.clone(), cause, vm));
+                    }
+                    Stage::VmLive { cause, vm, host } => {
+                        vm_live_gone.push((snap.id.clone(), host, cause, vm));
+                    }
+                    Stage::Kept => {}
                 }
-                Stage::Live { cause, host } => {
-                    tell(step, name, cause, Outcome::Deleted);
-                    live_entry(step, &host, &snap.id, None);
-                }
-                Stage::Kept => {}
+            }
+            if let Some(cause) = v.rare.past.back.as_mut().and_then(|b| b.asked.take()) {
+                tell(step, name, cause, Outcome::Deleted);
             }
         }
-        if let Some(cause) = v.rare.past.back.as_mut().and_then(|b| b.asked.take()) {
-            tell(step, name, cause, Outcome::Deleted);
+        for (id, cause, vm) in vm_taking_gone {
+            if !self.vm_snapshot_pending(&id, Some(name)) {
+                tell_vm(step, &vm, cause, Outcome::Deleted);
+            }
+        }
+        for (id, host, cause, vm) in vm_live_gone {
+            self.cancel_vm_live_siblings(&id, name, step);
+            live_entry(step, &host, &id, None);
+            tell_vm(step, &vm, cause, Outcome::Deleted);
         }
         self.let_go(name, step);
     }
@@ -721,6 +961,16 @@ fn tell(step: &mut Step, volume: &str, cause: Cause, outcome: Outcome) {
         cause,
         of: Of::Volume,
         name: volume.to_owned(),
+        outcome,
+        passed: Vec::new(),
+    }));
+}
+
+fn tell_vm(step: &mut Step, vm: &str, cause: Cause, outcome: Outcome) {
+    step.out.push(Output::Answer(Answer {
+        cause,
+        of: Of::Vm,
+        name: vm.to_owned(),
         outcome,
         passed: Vec::new(),
     }));

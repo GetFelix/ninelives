@@ -659,3 +659,101 @@ fn what_differs_is_what_was_listed() {
         "{sent} sent, {partial} in part, {refused} refused"
     );
 }
+
+#[test]
+fn placement_and_ha_field_changes_are_listed_and_undone() {
+    let mut c = Cluster::new(&["n1", "n2"]);
+    let made = c.ask(
+        "app",
+        CREATE,
+        json!({
+            "vcpus": 2,
+            "memory_mib": 2048,
+            "disks": [{"size_gib": 10, "boot": true, "name": "app-root"}],
+            "nics": [{"network": "office"}],
+            "spread": "web",
+            "priority": "high",
+            "grace_s": 45
+        }),
+    );
+    assert!(matches!(made, Outcome::Placed { .. }), "{made:?}");
+    let then = c.p.clone();
+    let changed = c.ask(
+        "app",
+        CHANGE,
+        json!({
+            "vcpus": 2,
+            "memory_mib": 2048,
+            "disks": [{"volume": "app-root", "boot": true}],
+            "nics": [{"network": "office"}],
+            "priority": "low",
+            "grace_s": 90
+        }),
+    );
+    assert_eq!(changed, Outcome::Changed);
+    let u = undo(&then, &c.p, "app");
+    assert_eq!(
+        u.changes,
+        [
+            Change::Spread {
+                now: None,
+                then: Some("web".to_owned())
+            },
+            Change::Priority {
+                now: crate::body::Priority::Low,
+                then: crate::body::Priority::High,
+            },
+            Change::GraceS {
+                now: Some(90),
+                then: Some(45),
+            },
+        ]
+    );
+    assert_eq!(c.send(&u), Outcome::Changed);
+    assert_eq!(described(&c.p.vms["app"]), described(&then.vms["app"]));
+    assert_eq!(undo(&then, &c.p, "app").request, None);
+
+    // Pinned machine change is also detected and undone.
+    let made_pin = c.ask(
+        "pinned",
+        CREATE,
+        json!({
+            "vcpus": 2,
+            "memory_mib": 2048,
+            "disks": [{"size_gib": 10, "boot": true, "name": "pin-root"}],
+            "nics": [{"network": "office"}],
+            "machine": "n1"
+        }),
+    );
+    assert_eq!(
+        made_pin,
+        Outcome::Placed {
+            host: "n1".to_owned()
+        }
+    );
+    let then_pin = c.p.clone();
+    let unpinned = c.ask(
+        "pinned",
+        CHANGE,
+        json!({
+            "vcpus": 2,
+            "memory_mib": 2048,
+            "disks": [{"volume": "pin-root", "boot": true}],
+            "nics": [{"network": "office"}]
+        }),
+    );
+    assert_eq!(unpinned, Outcome::Changed);
+    let u_pin = undo(&then_pin, &c.p, "pinned");
+    assert_eq!(
+        u_pin.changes,
+        [Change::Machine {
+            now: None,
+            then: Some("n1".to_owned())
+        }]
+    );
+    assert_eq!(c.send(&u_pin), Outcome::Changed);
+    assert_eq!(
+        described(&c.p.vms["pinned"]),
+        described(&then_pin.vms["pinned"])
+    );
+}

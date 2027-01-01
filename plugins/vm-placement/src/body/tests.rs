@@ -303,3 +303,48 @@ fn mac_and_from_provenance() {
         assert!(vm(&b).is_err(), "{bad_from}");
     }
 }
+
+#[test]
+fn undo_metadata_is_validated_on_create_and_reconfigure() {
+    let mut create = web();
+    create["undo"] = json!({"to": 42});
+    let parsed = vm(&create).unwrap();
+    assert_eq!(parsed, vm(&web()).unwrap());
+    assert_eq!(
+        undo_meta(&create).unwrap(),
+        Some(UndoMeta {
+            to: Some(42),
+            time: None,
+        })
+    );
+
+    let mut change = web();
+    change["undo"] = json!({"time": "2026-04-12T10:15:30Z"});
+    let parsed = reconfigure(&change).unwrap();
+    assert_eq!(parsed, reconfigure(&web()).unwrap());
+    assert_eq!(
+        undo_meta(&change).unwrap(),
+        Some(UndoMeta {
+            to: None,
+            time: Some("2026-04-12T10:15:30Z".to_owned()),
+        })
+    );
+
+    let mut both = web();
+    both["undo"] = json!({"to": 17, "time": "2026-04-12T10:15:30Z"});
+    assert!(reconfigure(&both).is_ok());
+
+    for bad in [
+        json!({}),
+        json!("42"),
+        json!({"to": -1}),
+        json!({"time": ""}),
+        json!({"time": "bad\ntime"}),
+        json!({"to": 42, "extra": true}),
+    ] {
+        let mut b = web();
+        b["undo"] = bad.clone();
+        assert!(vm(&b).is_err(), "{bad}");
+        assert!(reconfigure(&b).is_err(), "{bad}");
+    }
+}

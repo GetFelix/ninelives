@@ -163,12 +163,19 @@ pub fn read(bytes: &[u8]) -> Result<Ask> {
                 part.of_copy
             );
         }
-        let volumes = part.volumes.iter();
-        let volumes = volumes.map(|(from, to)| Ok((volume(from)?, volume(to)?)));
+        let mut seen = std::collections::BTreeSet::new();
+        let mut volumes = Vec::with_capacity(part.volumes.len());
+        for (from, to) in &part.volumes {
+            let from = volume(from)?;
+            if !seen.insert(from.clone()) {
+                bail!("{}: volume {from} listed twice", part.vm);
+            }
+            volumes.push((from, volume(to)?));
+        }
         vms.push(Part {
             vm: vm(&part.vm)?,
             of_copy: vm(&part.of_copy)?,
-            volumes: volumes.collect::<Result<_>>()?,
+            volumes,
         });
     }
     Ok(Ask {

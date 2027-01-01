@@ -729,3 +729,29 @@ fn import_fields_are_checked_by_fx_vm() {
     bad_from["from"]["file"] = json!("../escape");
     assert!(check(&bad_from).is_err());
 }
+
+#[test]
+fn vm_snapshot_command_and_undo_field_are_parsed_and_checked() {
+    let g = given(&["snapshot", "db", "before-upgrade"]).unwrap();
+    assert_eq!(
+        g.ask,
+        Ask::VmSnapshot {
+            vm: "db".to_owned(),
+            name: "before-upgrade".to_owned(),
+        }
+    );
+    let req = g.ask.request().unwrap();
+    assert_eq!(req.kind, "ninelives:vm/snapshot@1");
+    assert_eq!(req.key, "db");
+    assert_eq!(req.body, json!({"name": "before-upgrade"}));
+
+    assert!(given(&["snapshot", "db"]).is_err());
+    assert!(given(&["snapshot", "db", "bad/snap"]).is_err());
+    assert!(given(&["snapshot", "db", "ok", "--force"]).is_err());
+
+    let mut body = placements();
+    body["undo"] = json!({"to": 42});
+    assert!(check(&body).is_ok());
+    body["undo"] = json!({});
+    assert!(check(&body).is_err());
+}

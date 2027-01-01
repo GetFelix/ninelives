@@ -251,6 +251,8 @@ pub(super) struct FakeVolumes {
     pub(super) at_clone: Mutex<Option<Box<dyn Fn() + Send>>>,
     /// The VMs that have to stand still for want of room.
     pub(super) low: Mutex<Vec<VmId>>,
+    /// The exact `(source, snapshot)` volume pairs sent in each `snapshot()` call.
+    pub(super) snap_pairs: Mutex<Vec<Vec<(String, String)>>>,
 }
 
 fn null() -> OwnedFd {
@@ -322,6 +324,12 @@ impl Volumes for FakeVolumes {
         if let Some(at) = &*self.at_clone.lock().unwrap() {
             at();
         }
+        let pairs = snaps
+            .volumes
+            .iter()
+            .map(|(from, to)| (from.as_str().to_owned(), to.as_str().to_owned()))
+            .collect();
+        self.snap_pairs.lock().unwrap().push(pairs);
         let asked = format!("snapshot {}@{}", snaps.vm, snaps.epoch);
         let no = self.no.lock().unwrap().clone();
         self.copied.lock().unwrap().push(asked.clone());

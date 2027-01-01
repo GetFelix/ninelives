@@ -37,10 +37,13 @@ use crate::walk::{self, Log, ReadError, Rec};
 /// (0019; admission.md, "Requests").
 pub const NAMESPACE: &str = crate::resources::SYSTEM;
 
-/// The request types that make, change and stop an app.
+/// The request types that make, change, stop and copy an app.
 pub const START: &str = "ninelives:app/start@1";
 pub const UPDATE: &str = "ninelives:app/update@1";
 pub const STOP: &str = "ninelives:app/stop@1";
+pub const COPY: &str = "ninelives:app/copy@1";
+pub const KEEP: &str = "ninelives:app/keep@1";
+pub const END: &str = "ninelives:app/end@1";
 
 /// The resource type of an app's VM, whose path is `/vm/<key>`.
 pub const VM_CREATE: &str = "ninelives:vm/create@1";

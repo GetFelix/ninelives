@@ -908,3 +908,62 @@ fn describe_shows_the_app_and_its_latest_update() {
         "admission in system has granted no app web"
     );
 }
+
+#[test]
+fn app_copy_keep_and_end_build_and_send_requests() {
+    let system = running(Admission::Grants);
+    let seed_file =
+        std::env::temp_dir().join(format!("fx-app-copy-seed-{}.json", std::process::id()));
+    let seed_json = json!({
+        "workload": "boiler-alert",
+        "at": 5,
+        "module": "1".repeat(64),
+        "chunks": [{"sha256": "a".repeat(64), "address": "b".repeat(64)}]
+    });
+    std::fs::write(&seed_file, seed_json.to_string()).unwrap();
+
+    let done = sent(
+        &system,
+        &[
+            "copy",
+            "boiler",
+            "boiler-try",
+            "--hours",
+            "6",
+            "--without",
+            "boiler-extra",
+            "--less",
+            "boiler-db=2v,4GiB",
+            "--seed",
+            &format!("boiler-alert={}", seed_file.display()),
+            "--seed",
+            "boiler-aux=null",
+        ],
+    )
+    .unwrap();
+    std::fs::remove_file(&seed_file).unwrap();
+    assert_eq!(done.code(), 0);
+    let req = system.intake.borrow()[2].clone();
+    assert_eq!(req["type"], "ninelives:app/copy@1");
+    assert_eq!(req["key"], "boiler-try");
+    assert_eq!(req["body"]["of"], "boiler");
+    assert_eq!(req["body"]["hours"], 6);
+    assert_eq!(req["body"]["without"], json!(["boiler-extra"]));
+    assert_eq!(
+        req["body"]["less"],
+        json!({"boiler-db": {"vcpus": 2, "memory_mib": 4096}})
+    );
+    assert_eq!(req["body"]["seeds"]["boiler-alert"], seed_json);
+    assert_eq!(req["body"]["seeds"]["boiler-aux"], Value::Null);
+
+    // Keep and end send empty bodies under the copy's key.
+    let kept = sent(&system, &["keep", "boiler-try"]).unwrap();
+    assert_eq!(kept.code(), 0);
+    assert_eq!(system.intake.borrow()[3]["type"], "ninelives:app/keep@1");
+    assert_eq!(system.intake.borrow()[3]["key"], "boiler-try");
+
+    let ended = sent(&system, &["end", "boiler-try"]).unwrap();
+    assert_eq!(ended.code(), 0);
+    assert_eq!(system.intake.borrow()[4]["type"], "ninelives:app/end@1");
+    assert_eq!(system.intake.borrow()[4]["key"], "boiler-try");
+}

@@ -836,3 +836,97 @@ fn labels_an_operator_sets_are_on_the_output_and_place_vms() {
     let bad = answer(&mut run, "machine/labels", "a", json!({"labels": {}}));
     assert_eq!(bad["word"], "body");
 }
+
+#[test]
+fn vm_snapshot_and_undo_metadata_through_controller() {
+    let mut run = cluster();
+    let live_settings = Settings::read([("issuer", ISSUER), ("live_snapshots", "true")]).unwrap();
+    let multi = json!({
+        "vcpus": 1,
+        "memory_mib": 1024,
+        "disks": [
+            {"size_gib": 1, "boot": true, "name": "d-root"},
+            {"size_gib": 2, "name": "d-data"}
+        ],
+        "nics": [{"network": "prod"}],
+        "on": ["ssd"]
+    });
+    let out = run.asked("vm/create", "db", multi);
+    let made = run.offset;
+    let host = on(&out, To::Answers)[0].1["host"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let vars = format!("storage-local.volume.v{made:x}-vars");
+    let d0 = format!("storage-local.volume.v{made:x}-d0");
+    let d1 = format!("storage-local.volume.v{made:x}-d1");
+    let there = |length: u64| json!({"state": "present", "length": length, "owner": "db"});
+    run.said(VOLUMES, &host, &vars, there(crate::VARS_BYTES));
+    run.said(VOLUMES, &host, &d0, there(1 << 30));
+    run.said(VOLUMES, &host, &d1, there(2 << 30));
+    run.said(VMS, &host, "vm-qemu.vm.db", json!({"here": true}));
+
+    // Without live_snapshots, vm/snapshot@1 on a running VM is refused with "running".
+    let refused = answer(&mut run, "vm/snapshot", "db", json!({"name": "noon"}));
+    assert_eq!(
+        (&refused["vm"], &refused["word"]),
+        (&json!("db"), &json!("running"))
+    );
+
+    // With live_snapshots=true, vm/snapshot@1 emits a single copy entry for both disks.
+    run.offset += 1;
+    let snap_req = 900 + run.offset;
+    let decision = json!({
+        "format": 1, "request": snap_req, "id": "db",
+        "requester": "p:ann", "reads": 14, "outcome": "granted",
+        "type": "ninelives:vm/snapshot@1", "key": "db", "body": {"name": "noon"}
+    });
+    let payload = decision.to_string();
+    let out: Out = run
+        .c
+        .step(
+            &live_settings,
+            Read {
+                stream: DECISIONS,
+                offset: run.offset,
+                key: b"db",
+                payload: payload.as_bytes(),
+                publisher: None,
+                at_ms: run.at_ms,
+            },
+        )
+        .unwrap()
+        .into_iter()
+        .map(|w| {
+            let v = w
+                .value
+                .map_or(Value::Null, |b| serde_json::from_slice(&b).unwrap());
+            (w.to, w.key, v)
+        })
+        .collect();
+    assert_eq!(on(&out, To::Answers)[0].1["outcome"], "taking");
+    let snap_id = format!("snap-{:x}", run.offset);
+    let copy_key = format!("vm-qemu.copy.{snap_id}.{host}");
+    let desired = on(&out, To::Desired);
+    let entry = desired.iter().find(|(k, _)| *k == copy_key).unwrap().1;
+    assert_eq!(entry["do"], "snapshot");
+    assert_eq!(entry["vms"][0]["volumes"].as_array().unwrap().len(), 2);
+
+    // A vm/reconfigure@1 carrying `undo` metadata is accepted and leaves the VM changed.
+    let out = run.asked(
+        "vm/reconfigure",
+        "db",
+        json!({
+            "vcpus": 2,
+            "memory_mib": 1024,
+            "disks": [
+                {"volume": "d-root", "boot": true},
+                {"volume": "d-data"}
+            ],
+            "nics": [{"network": "prod"}],
+            "on": ["ssd"],
+            "undo": {"to": made}
+        }),
+    );
+    assert_eq!(on(&out, To::Answers)[0].1["outcome"], "changed");
+}

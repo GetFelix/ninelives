@@ -79,6 +79,21 @@ pub trait Console {
     async fn publish_console(&self, vm: &str, payload: Vec<u8>) -> Result<(), WriteError>;
 }
 
+/// What draining or undraining a machine writes, and nothing else.
+#[allow(async_fn_in_trait)] // As the reader's `Log`.
+pub trait Drains {
+    /// Stores a drain mark under `node` in felixd's `drains` cache (with no TTL).
+    async fn put_drain(
+        &self,
+        namespace: Option<&str>,
+        node: &str,
+        value: Vec<u8>,
+    ) -> Result<(), WriteError>;
+
+    /// Removes `node`'s drain mark from felixd's `drains` cache.
+    async fn delete_drain(&self, namespace: Option<&str>, node: &str) -> Result<(), WriteError>;
+}
+
 /// How long a sealed value waits for its request.
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
@@ -188,6 +203,39 @@ impl Console for Submitter {
     }
 }
 
+impl Drains for Submitter {
+    async fn put_drain(
+        &self,
+        namespace: Option<&str>,
+        node: &str,
+        value: Vec<u8>,
+    ) -> Result<(), WriteError> {
+        if !valid_id(node) {
+            return Err(WriteError::NotWritten(ReadError::Refused(
+                "not a valid machine id".to_owned(),
+            )));
+        }
+        let ns = namespace.unwrap_or(&self.namespace);
+        let put = self
+            .client
+            .cache_put(&self.tenant, ns, names::DRAINS, node, value.into(), None);
+        within(self.timeout, put).await
+    }
+
+    async fn delete_drain(&self, namespace: Option<&str>, node: &str) -> Result<(), WriteError> {
+        if !valid_id(node) {
+            return Err(WriteError::NotWritten(ReadError::Refused(
+                "not a valid machine id".to_owned(),
+            )));
+        }
+        let ns = namespace.unwrap_or(&self.namespace);
+        let del = self
+            .client
+            .cache_delete(&self.tenant, ns, names::DRAINS, node);
+        within(self.timeout, del).await.map(|_| ())
+    }
+}
+
 impl From<ConditionalWrite> for Published {
     fn from(write: ConditionalWrite) -> Self {
         match write {
@@ -230,9 +278,9 @@ mod tests {
     }
 
     #[test]
-    fn i13_it_writes_only_modules_sealed_values_intake_requests_and_vm_console() {
+    fn i13_it_writes_only_modules_sealed_values_intake_requests_vm_console_and_drains() {
         let code = code(include_str!("writes.rs"));
-        // The only calls on the client are these five, each to its one place.
+        // The only calls on the client are these seven, each to its one place.
         let calls: Vec<&str> = code
             .match_indices("self.client.")
             .map(|(i, _)| {
@@ -247,7 +295,9 @@ mod tests {
                 "publish_if",
                 "publish_if",
                 "cache_put",
-                "publish"
+                "publish",
+                "cache_put",
+                "cache_delete",
             ]
         );
         // Nor does it go round `self.client`: `connect` makes the client and
@@ -264,15 +314,18 @@ mod tests {
         assert!(
             code.contains("&self.tenant,CONSOLE_NAMESPACE,&stream,payload,AckMode::PerMessage,")
         );
+        assert!(code.contains(".cache_put(&self.tenant,ns,names::DRAINS,node,value.into(),None)"));
+        assert!(code.contains(".cache_delete(&self.tenant,ns,names::DRAINS,node)"));
         assert_eq!(
             (
                 crate::typed::CONTROL,
                 super::CACHE,
-                super::CONSOLE_NAMESPACE
+                super::CONSOLE_NAMESPACE,
+                felixd_core::names::DRAINS,
             ),
-            ("system", "credentials", "system-consoles")
+            ("system", "credentials", "system-consoles", "drains")
         );
-        for other in ["publish_batch", "commit", "cache_delete", "trim", "lease"] {
+        for other in ["publish_batch", "commit", "trim", "lease"] {
             assert!(!code.contains(other), "writes.rs names {other}");
         }
     }
@@ -299,8 +352,8 @@ mod tests {
                 assert!(!code.contains(name), "{file} names {name}");
             }
             // One file asks for a workload, one sends a typed request, one
-            // puts a sealed value, and one writes console input frames; the
-            // check before a start can do none.
+            // puts a sealed value, one writes console input frames, and one
+            // writes/deletes drain marks; the check before a start can do none.
             for write in [".put_module(", ".publish_request("] {
                 assert!(
                     file == "ask.rs" || !code.contains(write),
@@ -311,6 +364,8 @@ mod tests {
                 (".publish_typed(", "typed.rs"),
                 (".put_sealed(", "credential.rs"),
                 (".publish_console(", "console.rs"),
+                (".put_drain(", "drain.rs"),
+                (".delete_drain(", "drain.rs"),
             ] {
                 assert!(file == by || !code.contains(write), "{file} calls {write}");
             }
@@ -329,6 +384,7 @@ mod tests {
                 "console.rs",
                 "contract.rs",
                 "credential.rs",
+                "drain.rs",
                 "expect.rs",
                 "lib.rs",
                 "library.rs",

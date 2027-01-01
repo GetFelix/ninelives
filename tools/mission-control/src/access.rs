@@ -406,14 +406,15 @@ pub(crate) fn templates(scope: &Scope) -> Vec<Template> {
     ];
     let mut operator = viewer.clone();
     operator.push(f("stream.publish", scope.stream("sys.intake")));
-    let machine_operator = vec![
+    let mut machine_operator = viewer.clone();
+    machine_operator.extend([
         f("node.view", CLUSTER.to_string()),
         f("cache.write", scope.cache("drains")),
         f("stream.publish", scope.stream("sys.nodeops")),
         Grant::new(Source::Admission, "node.reboot", "node:*"),
         Grant::new(Source::Admission, "node.poweroff", "node:*"),
         Grant::new(Source::Admission, "node.power", "node:*"),
-    ];
+    ]);
     // The sample's enabled VM plugin declares these grant names; a plugin
     // adds names, and a tenant admin gives them to a role like any other.
     let mut vm_operator = operator.clone();
@@ -457,7 +458,7 @@ pub(crate) fn templates(scope: &Scope) -> Vec<Template> {
         Template {
             id: "machine-operator",
             name: "Machine operator",
-            about: "Drain, reboot and power machines, in the operator tenant",
+            about: "Viewer, plus drain, reboot and power machines, in the operator tenant",
             grants: machine_operator,
         },
         Template {
@@ -630,6 +631,7 @@ mod tests {
 
         let machines = template("machine-operator");
         for act in [
+            Act::Watch,
             Act::Drain(w()),
             Act::Reboot(w()),
             Act::PowerOff(w()),
@@ -641,6 +643,8 @@ mod tests {
             );
         }
         assert!(!may(&machines, Act::Submit));
+        assert!(!may(&machines, Act::Stop));
+        assert!(!may(&machines, Act::ControlPlaneAudit));
         // Never Felix's broker-membership action.
         assert!(
             !machines

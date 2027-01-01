@@ -1,14 +1,17 @@
 //! Create a plugin's resource: a live Create VM form when connected to a real
 //! cluster, and the schema wizard on the sample.
 
+use std::net::Ipv4Addr;
+
 use dioxus::prelude::*;
 
 use super::PageHead;
 use crate::Route;
 use crate::access::Act;
+use crate::audit::json_str;
 use crate::connect;
 use crate::data;
-use crate::feed::{Feed, Place};
+use crate::feed::{Feed, Host, Place, Report};
 use crate::plugins;
 use crate::teams::Session;
 use crate::ui::{Panel, Scroll, capitalize};
@@ -16,6 +19,350 @@ use crate::vm_ops::{
     CreateDiskSpec, CreateNetworkForm, CreateVmForm, CreateVolumeForm, VmActor, VmAsk, VmOutcome,
 };
 use crate::wizard::{self, Input};
+
+fn valid_id(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Raw inputs for [`vm_create_preview`].
+struct VmCreateDraft<'a> {
+    name: &'a str,
+    vcpus: &'a str,
+    memory_mib: &'a str,
+    disk_mode: &'a str,
+    size_gib: &'a str,
+    image: &'a str,
+    vol_name: &'a str,
+    existing_vol: &'a str,
+    network: &'a str,
+    address: &'a str,
+    user: &'a str,
+    ssh_key: &'a str,
+    machine: &'a str,
+    priority: &'a str,
+    grace_s: &'a str,
+    start: bool,
+}
+
+/// Pre-submit review & admission pre-flight preview for `ninelives:vm/create@1`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct VmCreatePreview {
+    blockers: Vec<String>,
+    warnings: Vec<String>,
+    command: String,
+    request_json: String,
+    form: Option<CreateVmForm>,
+}
+
+fn vm_create_preview(
+    d: &VmCreateDraft<'_>,
+    hosts: &[Host],
+    existing_vms: &[String],
+    attached_volumes: &[(String, String)],
+) -> VmCreatePreview {
+    let mut blockers = Vec::new();
+    let mut warnings = Vec::new();
+
+    let name = d.name.trim();
+    if !valid_id(name) {
+        blockers.push(
+            "VM name must be 1 to 64 lowercase letters, digits, or hyphens (no leading/trailing hyphen).".to_string(),
+        );
+    } else if existing_vms.iter().any(|vm| vm == name) {
+        blockers.push(format!(
+            "A virtual machine named “{name}” already exists on this cluster."
+        ));
+    }
+
+    let parsed_vcpus = match d.vcpus.trim().parse::<u16>() {
+        Ok(v) if (1..=64).contains(&v) => Some(v),
+        _ => {
+            blockers.push("vCPUs must be a whole number between 1 and 64.".to_string());
+            None
+        }
+    };
+
+    let parsed_mem = match d.memory_mib.trim().parse::<u32>() {
+        Ok(m) if (128..=1_048_576).contains(&m) && m.is_multiple_of(2) => Some(m),
+        _ => {
+            blockers
+                .push("Memory must be an even number of MiB between 128 and 1048576.".to_string());
+            None
+        }
+    };
+
+    let disk = if d.disk_mode == "existing" {
+        let vol = d.existing_vol.trim();
+        if !valid_id(vol) {
+            blockers.push("Select a valid existing volume to boot from.".to_string());
+            None
+        } else {
+            if let Some((_, owner_vm)) = attached_volumes.iter().find(|(v, _)| v == vol) {
+                blockers.push(format!(
+                    "Volume “{vol}” is currently attached to “{owner_vm}”."
+                ));
+            }
+            Some(CreateDiskSpec::Existing {
+                volume: vol.to_string(),
+            })
+        }
+    } else {
+        let gib = match d.size_gib.trim().parse::<u64>() {
+            Ok(g) if (1..=16_384).contains(&g) => Some(g),
+            _ => {
+                blockers.push("Disk size must be between 1 and 16384 GiB.".to_string());
+                None
+            }
+        };
+        let vname = d.vol_name.trim();
+        if !vname.is_empty() && !valid_id(vname) {
+            blockers.push(
+                "Volume name must be 1 to 64 lowercase letters, digits, or hyphens.".to_string(),
+            );
+        }
+        let img = d.image.trim();
+        gib.map(|size_gib| CreateDiskSpec::New {
+            size_gib,
+            image: (!img.is_empty()).then(|| img.to_string()),
+            name: (!vname.is_empty()).then(|| vname.to_string()),
+        })
+    };
+
+    let net = d.network.trim();
+    let addr = d.address.trim();
+    if !addr.is_empty() {
+        if net.is_empty() {
+            blockers.push("Select a network before setting a static IPv4 address.".to_string());
+        } else if addr.parse::<Ipv4Addr>().is_err() {
+            blockers.push(format!("Static IP “{addr}” is not a valid IPv4 address."));
+        }
+    }
+
+    let prio = d.priority.trim();
+    if !prio.is_empty() && !matches!(prio, "critical" | "high" | "normal" | "low") {
+        blockers.push("HA priority must be critical, high, normal, or low.".to_string());
+    }
+
+    let pinned = (!d.machine.trim().is_empty()).then(|| d.machine.trim().to_string());
+    let parsed_grace = if pinned.is_some() || d.grace_s.trim().is_empty() {
+        None
+    } else {
+        match d.grace_s.trim().parse::<u32>() {
+            Ok(g) if g <= 86_400 => Some(g),
+            _ => {
+                blockers.push(
+                    "Failover grace must be a whole number between 0 and 86400 seconds."
+                        .to_string(),
+                );
+                None
+            }
+        }
+    };
+
+    // Cluster pre-flight checks against live hosts when known.
+    if !hosts.is_empty() {
+        if let Some(target) = &pinned {
+            match hosts.iter().find(|h| h.id == *target) {
+                None => warnings.push(format!(
+                    "Placement host “{target}” is not in the current machine list."
+                )),
+                Some(h) if h.lost => blockers.push(format!(
+                    "Placement host “{target}” stopped reporting and cannot start a VM."
+                )),
+                Some(h) => {
+                    if h.draining {
+                        warnings.push(format!(
+                            "Placement host “{target}” is marked to drain; admission or placement may refuse it."
+                        ));
+                    }
+                    if let Report::Read(says) = &h.report {
+                        if let (Some(need), Some(have)) = (parsed_vcpus, says.cores)
+                            && u32::from(need) > have
+                        {
+                            warnings.push(format!(
+                                "Requested {need} vCPUs exceeds {target}'s {have} reported cores."
+                            ));
+                        }
+                        if let (Some(need_mib), Some(have_bytes)) = (parsed_mem, says.memory_bytes)
+                            && u64::from(need_mib).saturating_mul(1024 * 1024) > have_bytes
+                        {
+                            warnings.push(format!(
+                                "Requested {need_mib} MiB exceeds {target}'s reported memory."
+                            ));
+                        }
+                    }
+                }
+            }
+        } else {
+            let eligible = hosts.iter().filter(|h| !h.lost && !h.draining).count();
+            if eligible == 0 {
+                warnings.push(
+                    "No active, non-draining machines are reporting; placement will wait or refuse until a host is available."
+                        .to_string(),
+                );
+            }
+        }
+    }
+
+    let user = (!d.user.trim().is_empty()).then(|| d.user.trim().to_string());
+    let ssh_key = (!d.ssh_key.trim().is_empty()).then(|| d.ssh_key.trim().to_string());
+
+    // Build equivalent `fx vm create` CLI command.
+    let mut cmd = vec![
+        "fx".to_string(),
+        "vm".to_string(),
+        "create".to_string(),
+        if name.is_empty() {
+            "<name>".to_string()
+        } else {
+            name.to_string()
+        },
+        format!("--vcpus {}", parsed_vcpus.unwrap_or(0)),
+        format!("--memory {}", parsed_mem.unwrap_or(0)),
+    ];
+    match &disk {
+        Some(CreateDiskSpec::New {
+            size_gib,
+            image,
+            name: vname,
+        }) => {
+            cmd.push(format!("--disk-gib {size_gib}"));
+            if let Some(img) = image {
+                cmd.push(format!("--image {img}"));
+            }
+            if let Some(v) = vname {
+                cmd.push(format!("--volume-name {v}"));
+            }
+        }
+        Some(CreateDiskSpec::Existing { volume }) => {
+            cmd.push(format!("--volume {volume}"));
+        }
+        None => {}
+    }
+    if !net.is_empty() {
+        cmd.push(format!("--network {net}"));
+        if !addr.is_empty() {
+            cmd.push(format!("--address {addr}"));
+        }
+    }
+    if let Some(u) = &user {
+        cmd.push(format!("--user {u}"));
+    }
+    if ssh_key.is_some() {
+        cmd.push("--ssh-key <key>".to_string());
+    }
+    if let Some(m) = &pinned {
+        cmd.push(format!("--machine {m}"));
+    }
+    if !prio.is_empty() && prio != "normal" {
+        cmd.push(format!("--priority {prio}"));
+    }
+    if let Some(g) = parsed_grace {
+        cmd.push(format!("--grace-s {g}"));
+    }
+    if !d.start {
+        cmd.push("--no-start".to_string());
+    }
+
+    // Build exact `ninelives:vm/create@1` JSON request preview.
+    let mut disk_fields = Vec::new();
+    match &disk {
+        Some(CreateDiskSpec::New {
+            size_gib,
+            image,
+            name: vname,
+        }) => {
+            disk_fields.push(format!("\"size_gib\": {size_gib}"));
+            if let Some(img) = image {
+                disk_fields.push(format!("\"image\": {}", json_str(img)));
+            }
+            if let Some(v) = vname {
+                disk_fields.push(format!("\"name\": {}", json_str(v)));
+            }
+        }
+        Some(CreateDiskSpec::Existing { volume }) => {
+            disk_fields.push(format!("\"volume\": {}", json_str(volume)));
+        }
+        None => {
+            disk_fields.push("\"invalid\": true".to_string());
+        }
+    }
+    disk_fields.push("\"boot\": true".to_string());
+
+    let mut body_fields = vec![
+        format!("    \"vcpus\": {}", parsed_vcpus.unwrap_or(0)),
+        format!("    \"memory_mib\": {}", parsed_mem.unwrap_or(0)),
+        format!("    \"disks\": [{{ {} }}]", disk_fields.join(", ")),
+    ];
+    if !net.is_empty() {
+        let mut nic_fields = vec![format!("\"network\": {}", json_str(net))];
+        if !addr.is_empty() {
+            nic_fields.push(format!("\"address\": {}", json_str(addr)));
+        }
+        body_fields.push(format!("    \"nics\": [{{ {} }}]", nic_fields.join(", ")));
+    }
+    if user.is_some() || ssh_key.is_some() {
+        let mut ci = vec![format!("\"host_name\": {}", json_str(name))];
+        if let Some(u) = &user {
+            ci.push(format!("\"user\": {}", json_str(u)));
+        }
+        if let Some(k) = &ssh_key {
+            ci.push(format!("\"ssh_keys\": [{}]", json_str(k)));
+        }
+        body_fields.push(format!("    \"cloud_init\": {{ {} }}", ci.join(", ")));
+    }
+    if let Some(m) = &pinned {
+        body_fields.push(format!("    \"machine\": {}", json_str(m)));
+    }
+    if !prio.is_empty() {
+        body_fields.push(format!("    \"priority\": {}", json_str(prio)));
+    }
+    if let Some(g) = parsed_grace {
+        body_fields.push(format!("    \"grace_s\": {g}"));
+    }
+    body_fields.push(format!("    \"start\": {}", d.start));
+
+    let request_json = format!(
+        "{{\n  \"type\": \"ninelives:vm/create@1\",\n  \"key\": {},\n  \"body\": {{\n{}\n  }}\n}}",
+        json_str(name),
+        body_fields.join(",\n")
+    );
+
+    let form = if blockers.is_empty()
+        && let (Some(vcpus), Some(memory_mib), Some(disk)) = (parsed_vcpus, parsed_mem, disk)
+    {
+        Some(CreateVmForm {
+            name: name.to_string(),
+            vcpus,
+            memory_mib,
+            disk,
+            network: (!net.is_empty()).then(|| net.to_string()),
+            address: (!addr.is_empty()).then(|| addr.to_string()),
+            user,
+            ssh_key,
+            machine: pinned,
+            priority: (!prio.is_empty()).then(|| prio.to_string()),
+            grace_s: parsed_grace,
+            start: d.start,
+        })
+    } else {
+        None
+    };
+
+    VmCreatePreview {
+        blockers,
+        warnings,
+        command: cmd.join(" "),
+        request_json,
+        form,
+    }
+}
 
 #[component]
 pub(crate) fn Create(noun: String) -> Element {
@@ -58,11 +405,23 @@ fn LiveCreateVm() -> Element {
     let mut start_now = use_signal(|| true);
     let mut form_err = use_signal(|| None::<String>);
 
-    let volumes: Vec<String> = feed
+    let (volumes, attached_volumes): (Vec<String>, Vec<(String, String)>) = feed
         .volumes
         .read()
         .value()
-        .map(|k| k.volumes.iter().map(|v| v.name.clone()).collect())
+        .map(|k| {
+            let names = k.volumes.iter().map(|v| v.name.clone()).collect();
+            let attached = k
+                .volumes
+                .iter()
+                .filter_map(|v| {
+                    let rec = v.record.as_ref().ok()?;
+                    let vm = rec.vm.as_ref()?;
+                    Some((v.name.clone(), vm.clone()))
+                })
+                .collect();
+            (names, attached)
+        })
         .unwrap_or_default();
     let networks: Vec<String> = feed
         .networks
@@ -70,76 +429,55 @@ fn LiveCreateVm() -> Element {
         .value()
         .map(|k| k.networks.iter().map(|n| n.name.clone()).collect())
         .unwrap_or_default();
-    let machines: Vec<String> = feed
-        .machines
-        .read()
-        .value()
-        .map(|h| h.iter().map(|m| m.id.clone()).collect())
-        .unwrap_or_default();
+    let hosts: Vec<Host> = feed.machines.read().value().cloned().unwrap_or_default();
+    let machines: Vec<String> = hosts.iter().map(|m| m.id.clone()).collect();
+    let existing_vms: Vec<String> = {
+        let p = feed.placed.read();
+        let r = feed.runs.read();
+        crate::vms::joined(p.value(), r.value())
+            .into_iter()
+            .map(|vm| vm.name)
+            .collect()
+    };
+
+    let preview = vm_create_preview(
+        &VmCreateDraft {
+            name: &name.read(),
+            vcpus: &vcpus.read(),
+            memory_mib: &memory_mib.read(),
+            disk_mode: &disk_mode.read(),
+            size_gib: &size_gib.read(),
+            image: &image.read(),
+            vol_name: &vol_name.read(),
+            existing_vol: &existing_vol.read(),
+            network: &network.read(),
+            address: &address.read(),
+            user: &user.read(),
+            ssh_key: &ssh_key.read(),
+            machine: &machine.read(),
+            priority: &priority.read(),
+            grace_s: &grace_s.read(),
+            start: *start_now.read(),
+        },
+        &hosts,
+        &existing_vms,
+        &attached_volumes,
+    );
 
     let last = actor.last.read().clone();
     let vm_name_trimmed = name.read().trim().to_string();
     let asking = actor.asking();
+    let ready_form = preview.form.clone();
+    let first_blocker = preview.blockers.first().cloned();
+    let can_submit = can_send && !asking && ready_form.is_some();
 
     let submit = move |_| {
-        let Ok(parsed_vcpus) = vcpus.read().trim().parse::<u16>() else {
-            form_err.set(Some("vCPUs must be a whole number (1–64).".to_string()));
+        let Some(form) = ready_form.clone() else {
+            form_err.set(first_blocker.clone());
             return;
         };
-        let Ok(parsed_mem) = memory_mib.read().trim().parse::<u32>() else {
-            form_err.set(Some(
-                "Memory must be an even number of MiB (128–1048576).".to_string(),
-            ));
-            return;
-        };
-        let disk = if *disk_mode.read() == "existing" {
-            let chosen = existing_vol.read().trim().to_string();
-            if chosen.is_empty() {
-                form_err.set(Some("Pick an existing volume to boot from.".to_string()));
-                return;
-            }
-            CreateDiskSpec::Existing { volume: chosen }
-        } else {
-            let Ok(gib) = size_gib.read().trim().parse::<u64>() else {
-                form_err.set(Some("Disk size must be a whole number of GiB.".to_string()));
-                return;
-            };
-            CreateDiskSpec::New {
-                size_gib: gib,
-                image: (!image.read().trim().is_empty()).then(|| image.read().trim().to_string()),
-                name: (!vol_name.read().trim().is_empty())
-                    .then(|| vol_name.read().trim().to_string()),
-            }
-        };
-        let parsed_grace = if grace_s.read().trim().is_empty() {
-            None
-        } else {
-            match grace_s.read().trim().parse::<u32>() {
-                Ok(g) => Some(g),
-                Err(_) => {
-                    form_err.set(Some(
-                        "Failover grace must be a whole number of seconds.".to_string(),
-                    ));
-                    return;
-                }
-            }
-        };
-        let pinned = (!machine.read().trim().is_empty()).then(|| machine.read().trim().to_string());
         form_err.set(None);
-        actor.send.call(VmAsk::Create(CreateVmForm {
-            name: name.read().trim().to_string(),
-            vcpus: parsed_vcpus,
-            memory_mib: parsed_mem,
-            disk,
-            network: (!network.read().trim().is_empty()).then(|| network.read().trim().to_string()),
-            address: (!address.read().trim().is_empty()).then(|| address.read().trim().to_string()),
-            user: (!user.read().trim().is_empty()).then(|| user.read().trim().to_string()),
-            ssh_key: (!ssh_key.read().trim().is_empty()).then(|| ssh_key.read().trim().to_string()),
-            machine: pinned.clone(),
-            priority: Some(priority.read().clone()),
-            grace_s: if pinned.is_some() { None } else { parsed_grace },
-            start: *start_now.read(),
-        }));
+        actor.send.call(VmAsk::Create(form));
     };
 
     rsx! {
@@ -374,13 +712,55 @@ fn LiveCreateVm() -> Element {
                         onchange: move |e| start_now.set(e.checked()),
                     }
                 }
-                div { class: "actions", style: "margin-top:var(--space-3)",
-                    button {
-                        class: if can_send && !asking { "btn primary" } else { "btn off" },
-                        disabled: !can_send || asking,
-                        onclick: submit,
-                        if asking { "Submitting…" } else { "Create virtual machine" }
+            }
+        }
+        Panel {
+            title: "Review & admission preview".to_string(),
+            meta: "ninelives:vm/create@1".to_string(),
+            dl { class: "kv",
+                dt { "Pre-flight verdict" }
+                dd {
+                    if !preview.blockers.is_empty() {
+                        span { class: "chip danger", "would be refused" }
+                        span { class: "xs muted", " Fix the issues below before submitting." }
+                    } else if !preview.warnings.is_empty() {
+                        span { class: "chip warn", "review warnings" }
+                        span { class: "xs muted", " Valid request; check placement warnings below. Admission decides on the cluster." }
+                    } else {
+                        span { class: "chip ok", "ready to submit" }
+                        span { class: "xs muted", " Passes client-side and cluster pre-flight checks. Admission and vm-placement decide on the cluster." }
                     }
+                }
+                dt { "Same as" }
+                dd { class: "mono xs", style: "overflow-wrap:anywhere", "{preview.command}" }
+                dt { "Request" }
+                dd {
+                    pre { class: "code", "{preview.request_json}" }
+                }
+            }
+            if !preview.blockers.is_empty() {
+                ul { class: "plain", style: "margin-top:var(--space-3)",
+                    for issue in preview.blockers.iter() {
+                        li { key: "b-{issue}", class: "xs bad", "• {issue}" }
+                    }
+                }
+            }
+            if !preview.warnings.is_empty() {
+                ul { class: "plain", style: "margin-top:var(--space-2)",
+                    for note in preview.warnings.iter() {
+                        li { key: "w-{note}", class: "xs warn", "• {note}" }
+                    }
+                }
+            }
+            div { class: "actions", style: "margin-top:var(--space-3)",
+                button {
+                    class: if can_submit { "btn primary" } else { "btn off" },
+                    disabled: !can_submit,
+                    onclick: submit,
+                    if asking { "Submitting…" } else { "Create virtual machine" }
+                }
+                if !can_send {
+                    span { class: "xs muted", "Connect to a cluster in the desktop app to submit." }
                 }
             }
         }
@@ -1040,5 +1420,82 @@ fn set(values: &mut Signal<wizard::Values>, name: &'static str, v: String) {
     let mut w = values.write();
     if let Some(slot) = w.iter_mut().find(|(k, _)| *k == name) {
         slot.1 = v;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn draft() -> VmCreateDraft<'static> {
+        VmCreateDraft {
+            name: "web-1",
+            vcpus: "2",
+            memory_mib: "2048",
+            disk_mode: "new",
+            size_gib: "20",
+            image: "default/debian-13",
+            vol_name: "",
+            existing_vol: "",
+            network: "lab",
+            address: "10.20.0.10",
+            user: "ops",
+            ssh_key: "",
+            machine: "",
+            priority: "high",
+            grace_s: "60",
+            start: true,
+        }
+    }
+
+    #[test]
+    fn valid_vm_create_preview_renders_json_and_cli() {
+        let p = vm_create_preview(&draft(), &data::hosts(), &[], &[]);
+        assert!(p.blockers.is_empty(), "{:?}", p.blockers);
+        assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+        assert!(p.form.is_some());
+        assert!(
+            p.request_json
+                .contains("\"type\": \"ninelives:vm/create@1\"")
+        );
+        assert!(p.request_json.contains("\"key\": \"web-1\""));
+        assert!(p.request_json.contains("\"size_gib\": 20"));
+        assert!(p.request_json.contains("\"image\": \"default/debian-13\""));
+        assert!(p.request_json.contains("\"address\": \"10.20.0.10\""));
+        assert!(
+            p.command
+                .starts_with("fx vm create web-1 --vcpus 2 --memory 2048")
+        );
+        assert!(p.command.contains("--network lab --address 10.20.0.10"));
+    }
+
+    #[test]
+    fn duplicate_name_and_attached_volume_are_blockers() {
+        let mut d = draft();
+        d.disk_mode = "existing";
+        d.existing_vol = "pgdata";
+        let p = vm_create_preview(
+            &d,
+            &data::hosts(),
+            &["web-1".to_string()],
+            &[("pgdata".to_string(), "pg-replica".to_string())],
+        );
+        assert!(p.form.is_none());
+        assert!(p.blockers.iter().any(|b| b.contains("already exists")));
+        assert!(p.blockers.iter().any(|b| b.contains("attached to")));
+    }
+
+    #[test]
+    fn pinned_lost_host_blocks_and_invalid_fields_report_reasons() {
+        let mut d = draft();
+        d.machine = "worker-2"; // lost in sample hosts
+        d.memory_mib = "1025"; // odd MiB
+        d.network = "";
+        d.address = "10.20.0.10";
+        let p = vm_create_preview(&d, &data::hosts(), &[], &[]);
+        assert!(p.form.is_none());
+        assert!(p.blockers.iter().any(|b| b.contains("stopped reporting")));
+        assert!(p.blockers.iter().any(|b| b.contains("even number")));
+        assert!(p.blockers.iter().any(|b| b.contains("Select a network")));
     }
 }

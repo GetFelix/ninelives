@@ -11,7 +11,7 @@ use crate::access::{self, Act};
 use crate::audit::Outcome;
 use crate::connect;
 use crate::data::{self, Stand};
-use crate::feed::{Feed, Host, Place};
+use crate::feed::{Feed, Host, Place, Report};
 use crate::library;
 use crate::names::{self, Known, Nothing, Row, Thing};
 use crate::nav::{self, Found, Item};
@@ -114,6 +114,8 @@ enum TreeBy {
     Name,
     Machine,
     State,
+    Pool,
+    Tag,
     Tenant,
 }
 
@@ -209,6 +211,208 @@ fn groups(hosts: &[Host]) -> Vec<String> {
         }
     }
     all
+}
+
+/// The pool a machine belongs to: its explicit `pool=` label if reported, else
+/// its role/group heading, else inferred from what it claims or serves.
+fn pool_of_host(host: &Host) -> String {
+    if let Report::Read(says) = &host.report {
+        for label in &says.labels {
+            if let Some(pool) = label.strip_prefix("pool=").map(str::trim)
+                && !pool.is_empty()
+            {
+                return pool.to_string();
+            }
+        }
+        if !host.group.is_empty() && host.group != "Machines" {
+            return host.group.clone();
+        }
+        for label in &says.labels {
+            if let Some(role) = label.strip_prefix("role=").map(str::trim)
+                && !role.is_empty()
+            {
+                return role.to_string();
+            }
+        }
+        if says.claims == "system" {
+            return "core".to_string();
+        }
+        if says.serves.iter().any(|s| s.contains("vm/driver")) {
+            return "compute".to_string();
+        }
+        if says.serves.iter().any(|s| s.contains("volume/provider")) {
+            return "storage".to_string();
+        }
+    } else if !host.group.is_empty() && host.group != "Machines" {
+        return host.group.clone();
+    }
+    "default".to_string()
+}
+
+/// Items grouped under one pool heading in the resource tree.
+struct PoolGroup<'a> {
+    name: String,
+    hosts: Vec<&'a Host>,
+    vms: Vec<&'a Thing>,
+    workloads: Vec<&'a data::Workload>,
+}
+
+fn pool_entry<'a, 'b>(
+    groups: &'b mut BTreeMap<String, PoolGroup<'a>>,
+    pool: String,
+) -> &'b mut PoolGroup<'a> {
+    groups.entry(pool.clone()).or_insert_with(|| PoolGroup {
+        name: pool,
+        hosts: Vec::new(),
+        vms: Vec::new(),
+        workloads: Vec::new(),
+    })
+}
+
+/// Groups machines, VMs, and programs by pool, with unplaced items last.
+fn pools_of<'a>(
+    hosts: &'a [Host],
+    vms: &'a [Thing],
+    workloads: &'a [data::Workload],
+    datacenter: bool,
+) -> Vec<PoolGroup<'a>> {
+    let mut host_pool: BTreeMap<&str, String> = BTreeMap::new();
+    let mut groups: BTreeMap<String, PoolGroup<'a>> = BTreeMap::new();
+    for h in hosts {
+        let pool = pool_of_host(h);
+        host_pool.insert(h.id.as_str(), pool.clone());
+        if datacenter {
+            pool_entry(&mut groups, pool).hosts.push(h);
+        }
+    }
+    for vm in vms.iter().filter(|v| !v.id.is_empty()) {
+        let pool = vm
+            .host
+            .as_deref()
+            .and_then(|id| host_pool.get(id))
+            .cloned()
+            .unwrap_or_else(|| "Unplaced".to_string());
+        pool_entry(&mut groups, pool).vms.push(vm);
+    }
+    for w in workloads {
+        let pool = host_pool
+            .get(w.holder.as_str())
+            .cloned()
+            .unwrap_or_else(|| "Unplaced".to_string());
+        pool_entry(&mut groups, pool).workloads.push(w);
+    }
+    let unplaced = groups.remove("Unplaced");
+    let mut out: Vec<PoolGroup<'a>> = groups.into_values().collect();
+    if let Some(u) = unplaced {
+        out.push(u);
+    }
+    out
+}
+
+/// Tags carried by a machine (its reported `key=value` labels, sorted and unique).
+fn tags_of_host(host: &Host) -> Vec<String> {
+    let Report::Read(says) = &host.report else {
+        return Vec::new();
+    };
+    let mut tags: Vec<String> = says
+        .labels
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    tags.sort();
+    tags.dedup();
+    tags
+}
+
+/// Tags carried by a program (`system` for system workloads, `app=<entry>` for
+/// library-started programs).
+fn tags_of_workload(w: &data::Workload) -> Vec<String> {
+    let mut tags = Vec::new();
+    if w.system {
+        tags.push("system".to_string());
+    }
+    if let Some(entry) = &w.ties.entry {
+        tags.push(format!("app={entry}"));
+    }
+    tags
+}
+
+/// Items grouped under one tag heading in the resource tree.
+struct TagGroup<'a> {
+    tag: String,
+    hosts: Vec<&'a Host>,
+    vms: Vec<&'a Thing>,
+    workloads: Vec<&'a data::Workload>,
+}
+
+fn tag_entry<'a, 'b>(
+    groups: &'b mut BTreeMap<String, TagGroup<'a>>,
+    tag: String,
+) -> &'b mut TagGroup<'a> {
+    groups.entry(tag.clone()).or_insert_with(|| TagGroup {
+        tag,
+        hosts: Vec::new(),
+        vms: Vec::new(),
+        workloads: Vec::new(),
+    })
+}
+
+/// Groups machines, VMs, and programs by tag, with `"Untagged"` last.
+fn by_tag<'a>(
+    hosts: &'a [Host],
+    vms: &'a [Thing],
+    workloads: &'a [data::Workload],
+    datacenter: bool,
+) -> Vec<TagGroup<'a>> {
+    let mut host_tags: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    let mut groups: BTreeMap<String, TagGroup<'a>> = BTreeMap::new();
+    for h in hosts {
+        let tags = tags_of_host(h);
+        host_tags.insert(h.id.as_str(), tags.clone());
+        if datacenter {
+            if tags.is_empty() {
+                tag_entry(&mut groups, "Untagged".to_string()).hosts.push(h);
+            } else {
+                for tag in tags {
+                    tag_entry(&mut groups, tag).hosts.push(h);
+                }
+            }
+        }
+    }
+    for vm in vms.iter().filter(|v| !v.id.is_empty()) {
+        let tags = vm
+            .host
+            .as_deref()
+            .and_then(|id| host_tags.get(id))
+            .cloned()
+            .unwrap_or_default();
+        if tags.is_empty() {
+            tag_entry(&mut groups, "Untagged".to_string()).vms.push(vm);
+        } else {
+            for tag in tags {
+                tag_entry(&mut groups, tag).vms.push(vm);
+            }
+        }
+    }
+    for w in workloads {
+        let tags = tags_of_workload(w);
+        if tags.is_empty() {
+            tag_entry(&mut groups, "Untagged".to_string())
+                .workloads
+                .push(w);
+        } else {
+            for tag in tags {
+                tag_entry(&mut groups, tag).workloads.push(w);
+            }
+        }
+    }
+    let untagged = groups.remove("Untagged");
+    let mut out: Vec<TagGroup<'a>> = groups.into_values().collect();
+    if let Some(u) = untagged {
+        out.push(u);
+    }
+    out
 }
 
 /// What the button in the top bar says of the moment on screen.
@@ -474,15 +678,16 @@ pub(crate) fn Shell() -> Element {
     } else {
         "chip needs"
     };
+    let needs_verb = if needs_you == 1 { "needs" } else { "need" };
     let (needs_title, needs_label) = if needs.sure {
         (
             "What needs you, listed on Overview",
-            format!("{needs_you} need you"),
+            format!("{needs_you} {needs_verb} you"),
         )
     } else {
         (
             "This count may be wrong: not everything is read or current",
-            format!("{needs_you} need you, but this may be wrong"),
+            format!("{needs_you} {needs_verb} you, but this may be wrong"),
         )
     };
     let needs_count = match (needs_you, needs.sure) {
@@ -511,10 +716,13 @@ pub(crate) fn Shell() -> Element {
         (TreeBy::Name, "Name"),
         (TreeBy::Machine, "Machine"),
         (TreeBy::State, "State"),
+        (TreeBy::Pool, "Pool"),
+        (TreeBy::Tag, "Tag"),
         (TreeBy::Tenant, "Tenant"),
     ]
     .into_iter()
     .filter(|(by, _)| place.sample() || *by != TreeBy::Tenant);
+    let vm_things: Vec<Thing> = feed.vms.read().value().cloned().unwrap_or_default();
     let named = {
         let (vms, bound) = (feed.vms.read(), feed.names.read());
         let known = Known {
@@ -702,7 +910,7 @@ pub(crate) fn Shell() -> Element {
                         span {
                             {needs_count}
                         }
-                        span { class: "needs-word", " need you" }
+                        span { class: "needs-word", " {needs_verb} you" }
                     }
                     if !place.sample() {
                         button {
@@ -1104,6 +1312,150 @@ pub(crate) fn Shell() -> Element {
                                     }
                                 }
                             },
+                            TreeBy::Pool => {
+                                let pools = pools_of(&machines, &vm_things, &workloads, datacenter);
+                                rsx! {
+                                    if pools.is_empty() {
+                                        li { class: "t-note", "No pools to show yet." }
+                                    }
+                                    for pool in pools {
+                                        {
+                                            let (shown_hosts, left_hosts) = drawn_under(
+                                                pool.hosts.into_iter(),
+                                                names::MOST,
+                                                |m| m.lost || m.draining,
+                                            );
+                                            let vm_budget = names::MOST.saturating_sub(shown_hosts.len());
+                                            let (shown_vms, left_vms) = drawn_under(
+                                                pool.vms.into_iter(),
+                                                vm_budget,
+                                                |v| v.dot == "bad" || v.dot == "warn",
+                                            );
+                                            let wl_budget = vm_budget.saturating_sub(shown_vms.len());
+                                            let (shown_ws, left_ws) = drawn_under(
+                                                pool.workloads.into_iter(),
+                                                wl_budget,
+                                                |w| attention(w),
+                                            );
+                                            let left = left_hosts
+                                                .saturating_add(left_vms)
+                                                .saturating_add(left_ws);
+                                            rsx! {
+                                                li { key: "pool-h-{pool.name}", class: "t-h", "{pool.name}" }
+                                                for m in shown_hosts {
+                                                    li { key: "pool-{pool.name}-m-{m.id}", class: "t1",
+                                                        Link {
+                                                            class: "t-row",
+                                                            to: machine_link(&m.id),
+                                                            onclick: move |_| tree_open.set(false),
+                                                            span { class: if m.lost { "t-dot bad" } else { "t-dot {healthy}" } }
+                                                            span { class: "t-name", "{m.id}" }
+                                                            span { class: if m.lost { "t-word bad" } else { "t-word" }, "{m.word}" }
+                                                        }
+                                                    }
+                                                }
+                                                for vm in shown_vms {
+                                                    li { key: "pool-{pool.name}-vm-{vm.id}", class: "t1",
+                                                        Link {
+                                                            class: "t-row",
+                                                            to: Route::Resource { noun: "vm".to_string(), name: vm.id.clone() },
+                                                            onclick: move |_| tree_open.set(false),
+                                                            span { class: "t-dot {vm.dot}" }
+                                                            span { class: "t-name", "{vm.id}" }
+                                                            span { class: "t-word {vm.dot}", title: "vm, {vm.says}", "vm" }
+                                                        }
+                                                    }
+                                                }
+                                                for w in shown_ws {
+                                                    WorkloadRow {
+                                                        key: "pool-{pool.name}-w-{w.name}",
+                                                        name: w.name.to_string(),
+                                                        state: seen_as(w),
+                                                        depth: 1,
+                                                    }
+                                                }
+                                                MoreRow {
+                                                    left,
+                                                    depth: 1,
+                                                    to: Route::Machines { view: View::default() },
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            TreeBy::Tag => {
+                                let tagged = by_tag(&machines, &vm_things, &workloads, datacenter);
+                                rsx! {
+                                    if tagged.is_empty() {
+                                        li { class: "t-note", "No tags to show yet." }
+                                    }
+                                    for group in tagged {
+                                        {
+                                            let (shown_hosts, left_hosts) = drawn_under(
+                                                group.hosts.into_iter(),
+                                                names::MOST,
+                                                |m| m.lost || m.draining,
+                                            );
+                                            let vm_budget = names::MOST.saturating_sub(shown_hosts.len());
+                                            let (shown_vms, left_vms) = drawn_under(
+                                                group.vms.into_iter(),
+                                                vm_budget,
+                                                |v| v.dot == "bad" || v.dot == "warn",
+                                            );
+                                            let wl_budget = vm_budget.saturating_sub(shown_vms.len());
+                                            let (shown_ws, left_ws) = drawn_under(
+                                                group.workloads.into_iter(),
+                                                wl_budget,
+                                                |w| attention(w),
+                                            );
+                                            let left = left_hosts
+                                                .saturating_add(left_vms)
+                                                .saturating_add(left_ws);
+                                            rsx! {
+                                                li { key: "tag-h-{group.tag}", class: "t-h", "{group.tag}" }
+                                                for m in shown_hosts {
+                                                    li { key: "tag-{group.tag}-m-{m.id}", class: "t1",
+                                                        Link {
+                                                            class: "t-row",
+                                                            to: machine_link(&m.id),
+                                                            onclick: move |_| tree_open.set(false),
+                                                            span { class: if m.lost { "t-dot bad" } else { "t-dot {healthy}" } }
+                                                            span { class: "t-name", "{m.id}" }
+                                                            span { class: if m.lost { "t-word bad" } else { "t-word" }, "{m.word}" }
+                                                        }
+                                                    }
+                                                }
+                                                for vm in shown_vms {
+                                                    li { key: "tag-{group.tag}-vm-{vm.id}", class: "t1",
+                                                        Link {
+                                                            class: "t-row",
+                                                            to: Route::Resource { noun: "vm".to_string(), name: vm.id.clone() },
+                                                            onclick: move |_| tree_open.set(false),
+                                                            span { class: "t-dot {vm.dot}" }
+                                                            span { class: "t-name", "{vm.id}" }
+                                                            span { class: "t-word {vm.dot}", title: "vm, {vm.says}", "vm" }
+                                                        }
+                                                    }
+                                                }
+                                                for w in shown_ws {
+                                                    WorkloadRow {
+                                                        key: "tag-{group.tag}-w-{w.name}",
+                                                        name: w.name.to_string(),
+                                                        state: seen_as(w),
+                                                        depth: 1,
+                                                    }
+                                                }
+                                                MoreRow {
+                                                    left,
+                                                    depth: 1,
+                                                    to: Route::Programs {},
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             TreeBy::Tenant => rsx! {
                                 // What other tenants have is the sample's alone.
                                 for t in tenants.iter().filter(|t| whole || t.id == s.tenant) {
@@ -1485,5 +1837,40 @@ mod tests {
         );
         assert_eq!(names::left_out(70).as_deref(), Some("70 more"));
         assert_eq!(names::left_out(0), None);
+    }
+
+    #[test]
+    fn pools_group_machines_vms_and_workloads_with_unplaced_last() {
+        let hosts = data::hosts();
+        let vms = crate::plugins::vms();
+        let workloads = data::workloads();
+        let pools = pools_of(&hosts, &vms, &workloads, true);
+        let names: Vec<&str> = pools.iter().map(|p| p.name.as_str()).collect();
+        assert!(names.contains(&"core"), "{names:?}");
+        assert!(names.contains(&"workers"), "{names:?}");
+        assert!(names.contains(&"gpu"), "{names:?}");
+        // cam-dedupe has holder "none" so Unplaced appears last.
+        assert_eq!(names.last().copied(), Some("Unplaced"));
+        let workers = pools.iter().find(|p| p.name == "workers").unwrap();
+        assert!(workers.vms.iter().any(|v| v.id == "build-runner"));
+        assert!(workers.workloads.iter().any(|w| w.name == "temp-stats"));
+    }
+
+    #[test]
+    fn tags_group_by_labels_and_put_untagged_last() {
+        let hosts = data::hosts();
+        let vms = crate::plugins::vms();
+        let workloads = data::workloads();
+        let tagged = by_tag(&hosts, &vms, &workloads, true);
+        let tags: Vec<&str> = tagged.iter().map(|g| g.tag.as_str()).collect();
+        assert!(tags.contains(&"arch=x86_64"), "{tags:?}");
+        assert!(tags.contains(&"gpu=l40s"), "{tags:?}");
+        assert!(tags.contains(&"system"), "{tags:?}");
+        assert!(tags.contains(&"app=getfelix/rolling-summary"), "{tags:?}");
+        assert_eq!(tags.last().copied(), Some("Untagged"));
+        // Without datacenter access, machines are omitted while programs remain.
+        let no_dc = by_tag(&hosts, &vms, &workloads, false);
+        assert!(no_dc.iter().all(|g| g.hosts.is_empty()));
+        assert!(no_dc.iter().any(|g| !g.workloads.is_empty()));
     }
 }

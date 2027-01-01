@@ -452,4 +452,19 @@ mod tests {
         assert_eq!(gaps.len(), 1);
         assert_eq!(gaps[0].source, Source::ControlPlane);
     }
+
+    #[test]
+    fn default_session_can_watch_and_see_tenant_audit_records() {
+        use access::Act;
+        let s = Session::new();
+        assert!(s.may(&Act::Watch).is_ok());
+        assert!(s.may(&Act::Datacenter).is_ok());
+        assert!(s.may(&Act::ControlPlaneAudit).is_err());
+        let (_, entries) = audit();
+        let visible = entries
+            .iter()
+            .filter(|e| e.source != Source::ControlPlane)
+            .count();
+        assert!(visible > 0);
+    }
 }

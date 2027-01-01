@@ -5,6 +5,7 @@ with gpgv against the keys pinned in images/keys/debian/. Standard library
 only: the fetch phase runs before anything else is trusted.
 """
 import hashlib
+import ipaddress
 import os
 import pathlib
 import posixpath
@@ -236,6 +237,49 @@ def target_profile() -> dict:
     return profile
 
 
+def parse_lan_guests(raw: str) -> list[str]:
+    """Parse comma-separated IPv4 CIDRs for [lan].guests (off when empty).
+
+    Matches init/src/config.rs (`Net::read` and `parse_nets`): canonical IPv4
+    networks of /8 to /32 with no host bits set and no duplicates.
+    """
+    text = raw.strip()
+    if not text:
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for part in text.split(","):
+        item = part.strip()
+        if not item:
+            raise ValueError("empty entry in guest LAN CIDR list")
+        if "/" not in item:
+            raise ValueError(f"`{item}` is not an IPv4 network of /8 to /32 with no bits after its prefix")
+        _, prefix_str = item.split("/", 1)
+        if not prefix_str.isascii() or not prefix_str.isdigit() or (len(prefix_str) > 1 and prefix_str.startswith("0")):
+            raise ValueError(f"`{item}` is not an IPv4 network of /8 to /32 with no bits after its prefix")
+        try:
+            net = ipaddress.IPv4Network(item, strict=True)
+        except ValueError:
+            raise ValueError(
+                f"`{item}` is not an IPv4 network of /8 to /32 with no bits after its prefix"
+            ) from None
+        if not (8 <= net.prefixlen <= 32) or str(net) != item:
+            raise ValueError(f"`{item}` is not an IPv4 network of /8 to /32 with no bits after its prefix")
+        if item in seen:
+            raise ValueError(f"`{item}` listed twice")
+        seen.add(item)
+        out.append(item)
+    return out
+
+
+def target_lan_guests() -> list[str]:
+    """Optional guest LAN ranges from NL_LAN_GUESTS (off/empty by default, #583)."""
+    try:
+        return parse_lan_guests(os.environ.get("NL_LAN_GUESTS", ""))
+    except ValueError as e:
+        raise SystemExit(f"NL_LAN_GUESTS: {e}") from None
+
+
 def volumes_sizes(target: dict) -> tuple[int, int]:
     """The volumes partition and the empty one after it, in MiB: the target's
     volumes_mib, at least 512 (the smallest template), and 1% of it rounded
@@ -309,15 +353,41 @@ def fix_issuer_role(config: bytes) -> bytes:
 FIRMWARE_DIRS = {"x86_64": "/usr/share/OVMF", "aarch64": "/usr/share/AAVMF"}
 
 
+def with_lan_guests(config: bytes, guests: list[str]) -> bytes:
+    """Append `[lan]` with `guests` to an init config when enabled (#583).
+
+    Returns `config` unchanged when `guests` is empty (off by default). When
+    `[guest]` is also present, every range must lie inside `guest.machines`,
+    matching init/src/config.rs (`check_network`).
+    """
+    if not guests:
+        return config
+    parsed_guests = parse_lan_guests(",".join(guests))
+    doc = tomllib.loads(config.decode("utf-8"))
+    if "lan" in doc:
+        raise ValueError("init config already has a [lan] table")
+    guest = doc.get("guest")
+    if isinstance(guest, dict) and "machines" in guest:
+        machines = [ipaddress.IPv4Network(m, strict=True) for m in guest["machines"]]
+        for item in parsed_guests:
+            net = ipaddress.IPv4Network(item, strict=True)
+            if not any(net.subnet_of(m) for m in machines):
+                raise ValueError(f"{item} is no part of a network that `guest.machines` lists")
+    items = ", ".join(f'"{g}"' for g in parsed_guests)
+    block = f"\n# Guests on the machines' own network (volumes-and-networks.md, \"LAN: how\").\n[lan]\nguests = [{items}]\n".encode()
+    return config.rstrip(b"\n") + b"\n" + block
+
+
 def variant_init_config(variant: str, images: pathlib.Path = IMAGES, profile: dict | None = None,
-                        arch: str | None = None) -> bytes:
+                        arch: str | None = None, lan_guests: list[str] | None = None) -> bytes:
     """The init's config for a variant: images/init.toml, and for the test,
     development and issuer variants their own init.toml after it, which may
     hold only services. Then the profile's (NL_PROFILE's if None), which may
     hold services and the guests' [guest] table, and for the production
     variant its production/init.toml. Only the development variant may have a `console`
     service, and it must have exactly one. The issuer variant's machine
-    also has the fixed role `issuer`."""
+    also has the fixed role `issuer`. When `lan_guests` (or `NL_LAN_GUESTS`
+    when None) is non-empty, appends `[lan].guests` (off by default, #583)."""
     arch = arch or target_arch()
     extra_dir = variant_dir(variant, images)
     config = (images / "init.toml").read_bytes()
@@ -347,6 +417,7 @@ def variant_init_config(variant: str, images: pathlib.Path = IMAGES, profile: di
         names = [s.get("name") for s in tomllib.loads(extra.decode("utf-8")).get("service", [])]
         config = without_services(config, [n for n in names if n is not None])
         config = config.rstrip(b"\n") + b"\n\n" + extra
+    config = with_lan_guests(config, target_lan_guests() if lan_guests is None else lan_guests)
     config = with_join_env(config)
     consoles = [s.get("name") for s in tomllib.loads(config.decode("utf-8")).get("service", [])
                 if s.get("console", False) is not False]

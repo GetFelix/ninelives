@@ -617,5 +617,58 @@ class RealTemplates(unittest.TestCase):
             shutil.rmtree(work)
 
 
+class LanGuests(unittest.TestCase):
+    """Optional [lan].guests toggle via NL_LAN_GUESTS (#583; off by default)."""
+
+    def setUp(self):
+        self.compute = ic.load_profile("compute")
+        self.old = os.environ.pop("NL_LAN_GUESTS", None)
+
+    def tearDown(self):
+        os.environ.pop("NL_LAN_GUESTS", None)
+        if self.old is not None:
+            os.environ["NL_LAN_GUESTS"] = self.old
+
+    def test_off_by_default_leaves_all_images_without_lan(self):
+        for variant, profile in (("production", ic.BASE_PROFILE), ("issuer", ic.BASE_PROFILE), ("production", self.compute)):
+            raw = ic.variant_init_config(variant, profile=profile)
+            self.assertEqual(raw, ic.variant_init_config(variant, profile=profile, lan_guests=[]))
+            self.assertNotIn("lan", ic.tomllib.loads(raw.decode()), (variant, profile["profile"]))
+
+    def test_nl_lan_guests_adds_lan_table_to_base_issuer_and_compute(self):
+        os.environ["NL_LAN_GUESTS"] = "10.77.0.192/26, 10.77.12.0/24"
+        for variant, profile in (("production", ic.BASE_PROFILE), ("issuer", ic.BASE_PROFILE), ("production", self.compute)):
+            cfg = ic.tomllib.loads(ic.variant_init_config(variant, profile=profile).decode())
+            self.assertEqual(cfg["lan"], {"guests": ["10.77.0.192/26", "10.77.12.0/24"]}, (variant, profile["profile"]))
+        compute_cfg = ic.tomllib.loads(ic.variant_init_config("production", profile=self.compute).decode())
+        self.assertIn("guest", compute_cfg)
+
+    def test_invalid_or_duplicate_cidrs_are_refused(self):
+        for bad in (
+            "10.77.0.1/24",        # host bits set
+            "10.0.0.0/7",          # prefix < 8
+            "10.0.0.0/33",         # prefix > 32
+            "10.77.0.0/08",        # leading zero in prefix
+            "10.77.0.192",         # missing prefix
+            "fd00::/64",           # IPv6 not allowed
+            "10.77.0.192/26,",     # empty trailing item
+            ",10.77.0.192/26",     # empty leading item
+            "10.77.0.192/26,10.77.0.192/26",  # duplicate
+        ):
+            with self.assertRaises(ValueError, msg=bad):
+                ic.parse_lan_guests(bad)
+        os.environ["NL_LAN_GUESTS"] = "10.77.0.1/24"
+        with self.assertRaises(SystemExit):
+            ic.target_lan_guests()
+
+    def test_compute_refuses_lan_range_outside_guest_machines(self):
+        with self.assertRaises(ValueError):
+            ic.variant_init_config("production", profile=self.compute, lan_guests=["192.168.100.0/24"])
+
+    def test_image_sh_forwards_nl_lan_guests(self):
+        text = (ic.ROOT / "tools" / "image.sh").read_text(encoding="utf-8")
+        self.assertIn("NL_LAN_GUESTS", text)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -70,7 +70,7 @@ COMPUTE = re.compile(
     r"(plugins/(net-bridge|guest-dhcp|vm-backup|vm-driver|vm-guest|storage-local-driver|storage-replicated-driver|storage-box-driver)|system/tunnel)/(Cargo\.lock|rust-toolchain\.toml)$|"
     r"scripts/(init-build\.sh|init_toolchain\.py|image_inventory\.py|image_sbom\.py)$|"
     r"kernel/(profiles/compute\.toml|fragments/profile-compute[-a-z0-9_]*\.config|resolved/qemu-compute-(x86_64|aarch64)\.config|policy\.toml)$|"
-    r"init/src/volumes|scripts/(volumes_templates|image_assemble|image_stage|image_common|check_image|image_hardening|vm_cluster_test)\.py$|"
+    r"init/src/volumes|scripts/(volumes_templates|image_assemble|image_stage|image_common|check_image|image_hardening|vm_cluster_test|vm_network_security_test)\.py$|"
     r"scripts/(image-build|kernel_build)\.sh$|tools/image\.sh$|\.github/workflows/ci\.yml$)")
 
 # A pin, anything aarch64, or the workflows: the change can break what only

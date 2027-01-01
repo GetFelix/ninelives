@@ -95,6 +95,10 @@ PART = "release-part-"
 # What `fx cluster init --programs` takes: tools/fx/src/cluster/programs.rs,
 # admission and names. A unit test holds this list to that file.
 PROGRAMS = ("admission", "images", "ipam", "names", "tunnel", "vm-backup", "vm-ha", "vm-placement", "volume-copies")
+# A pull-request dry run tests this script against main's latest green CI run,
+# which predates a program added in the same PR. Preview and nightly releases
+# strictly require every entry of PROGRAMS and KIT_FILES.
+DRY_RUN_OPTIONAL_PROGRAMS = ("names",)
 FX = ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin")
 # The development kit (scripts/dev_kit.sh), by the kind of computer: which
 # images it holds, and what a program on that computer begins with. Its names
@@ -103,6 +107,7 @@ KITS = {"macos-aarch64": ("aarch64", b"\xcf\xfa\xed\xfe"), "linux-x86_64": ("x86
 # What the start command can't do without. A kit may hold more programs.
 KIT_FILES = ("COMMIT", "SHA256SUMS", "images/ninelives.raw", "images/issuer.raw", "bin/fx", "bin/felixd", "bin/felixctl",
              "bin/nl-test-ceremony", "wasm/admission.wasm", "wasm/names.wasm", "licenses/felix-LICENSE", "licenses/felixd-LICENSE", "licenses/ninelives-LICENSE")
+DRY_RUN_OPTIONAL_KIT_FILES = ("wasm/names.wasm",)
 # What of an image's records goes in the records archive. The disk image holds
 # the root, its hash tree and the kernel image, so those aren't shipped apart.
 RECORDS = ("inventory.json", "files.json", "origins.json", "roothash")
@@ -371,7 +376,9 @@ def assemble(version: str, commit: str, kind: str, run: int, parts: pathlib.Path
             add(tar, f"{top}/LICENSE", license_text, epoch)
     top = f"ninelives-{version}-programs"
     got = sorted(p.name for p in (parts / TOOLS / "programs").iterdir())
-    if got != [f"{p}.wasm" for p in PROGRAMS]:
+    want = [f"{p}.wasm" for p in PROGRAMS]
+    optional = {f"{p}.wasm" for p in DRY_RUN_OPTIONAL_PROGRAMS} if kind == "dry-run" else set()
+    if not (set(want) - optional <= set(got) <= set(want)):
         fail(f"the programs are {got}, not {list(PROGRAMS)}")
     with tar_gz(out / f"{top}.tar.gz", epoch) as tar:
         for name in got:
@@ -476,7 +483,11 @@ def check_deep(folder: pathlib.Path, version: str, about: dict) -> None:
     top = f"ninelives-{version}-programs"
     got = {m.name: data[:8] for m, data in members(folder / f"{top}.tar.gz")}
     # A component, not a plain module: felixd runs no other.
-    if {n for n, head in got.items() if head == b"\0asm\x0d\0\x01\0"} != {f"{top}/{p}.wasm" for p in PROGRAMS}:
+    wasm = {n for n in got if n.endswith(".wasm")}
+    components = {n for n, head in got.items() if head == b"\0asm\x0d\0\x01\0"}
+    want = {f"{top}/{p}.wasm" for p in PROGRAMS}
+    optional = {f"{top}/{p}.wasm" for p in DRY_RUN_OPTIONAL_PROGRAMS} if about.get("kind") == "dry-run" else set()
+    if components != wasm or not (want - optional <= components <= want):
         fail(f"{top}.tar.gz doesn't hold every program as a component")
     for kit in KITS:
         check_kit(folder / f"ninelives-dev-kit-{kit}.tar.gz", kit, about)
@@ -522,7 +533,8 @@ def check_kit(path: pathlib.Path, kit: str, about: dict) -> None:
                 small[name] = head.decode()
             if name.startswith("bin/") and (head[:4] != magic or not m.mode & 0o100):
                 fail(f"{name} in {path.name} is no program for {kit}")
-    if missing := [f for f in KIT_FILES if f not in digests]:
+    required_kit = [f for f in KIT_FILES if about.get("kind") != "dry-run" or f not in DRY_RUN_OPTIONAL_KIT_FILES]
+    if missing := [f for f in required_kit if f not in digests]:
         fail(f"{path.name} lacks {', '.join(missing)}")
     if small["COMMIT"].strip() != about["commit"]:
         fail(f"{path.name} is of commit {small['COMMIT'].strip()}")

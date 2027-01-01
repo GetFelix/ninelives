@@ -122,6 +122,21 @@ requirement = "S24: nl-figures, and its renewal helper, under a uid of their own
 name = "figures"
 gid = 1110
 
+# What copies the issuer's signed registry mirror to security.registry and its
+# signed head to security.head (security-log.md, #269): on core machines only,
+# holding a read-only Log operator certificate and publish-only Felix grants.
+[[user]]
+name = "security-relay"
+uid = 1111
+gid = 1111
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "S24: nl-security-relay copies the issuer's signed registry mirror to security.registry and security.head under a uid of its own (#269)"
+
+[[group]]
+name = "security-relay"
+gid = 1111
+
 # nl-tpm (attested-join.md, "Who opens the TPM"), the only process that
 # opens the TPM after the join.
 [[user]]

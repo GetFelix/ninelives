@@ -386,6 +386,7 @@ pub(crate) fn entry(asked: Asked) -> Entry {
         outcome,
         detail,
         why: Some(why),
+        verification: None,
     }
 }
 

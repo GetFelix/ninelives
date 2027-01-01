@@ -294,7 +294,7 @@ class Variants(unittest.TestCase):
     # felixd, their renewal helpers and nl-tpm.
     PRODUCTION = ["join", "nl-tpm", "renew-controlplane", "renew-broker", "renew-felixd",
                   "renew-felixd-system", "renew-credentials", "renew-links", "renew-figures", "control-plane", "form", "broker", "broker-storage", "felixd",
-                  "felixd-core", "felixd-system", "credentials", "links", "figures", "figures-core", "figures-storage"]
+                  "felixd-core", "felixd-system", "credentials", "links", "figures", "figures-core", "figures-storage", "security-relay"]
 
     def test_production_adds_the_join_and_felix(self):
         config = ic.tomllib.loads(ic.variant_init_config("production").decode())
@@ -318,7 +318,7 @@ class Variants(unittest.TestCase):
         for s in config["service"]:
             owner = s.get("renews", s.get("role_variant_of", s["name"]))
             self.assertIn((owner, s["uid"], s["gid"]), users, s["name"])
-        programs = ["join", "tpm", "renew", "felix-controlplane", "form", "felix-broker", "felixd", "credentials", "links", "figures"]
+        programs = ["join", "tpm", "renew", "felix-controlplane", "form", "felix-broker", "felixd", "credentials", "links", "figures", "security-relay"]
         self.assertEqual(ic.variant_files("production"),
                          {**self.EVERY, **self.network(),
                           **{f"/usr/lib/ninelives/seccomp/{p}.bpf": ic.image_seccomp.compile_profile(p, ic.target_arch())

@@ -3,7 +3,7 @@
 //! Audit page reads. Like `data`, all of it is made up and the shell says so.
 
 use crate::access::{self, Scope, Template};
-use crate::audit::{Entry, Outcome, Read, Source};
+use crate::audit::{ChainBadge, Entry, Outcome, Read, Source, StreamIntegrity, Verification};
 
 /// The identity provider the sample tenants trust.
 pub(crate) const ISSUER: &str = "https://login.getfelix.dev";
@@ -210,7 +210,8 @@ pub(crate) fn audit() -> (Vec<Read>, Vec<Entry>) {
         read(Source::Intake, 1_038, 0, 1_038, 1_044),
         read(Source::NodeOps, 1, 0, 1, 3),
         read(Source::Plugins, 1, 0, 1, 4),
-        read(Source::Issuer, 1, 0, 1, 58),
+        read(Source::Issuer, 0, 0, 0, 58),
+        read(Source::Boots, 0, 0, 0, 12),
     ];
     let x = |source, seq, s, who: &str, what: &str, object: &str, outcome, detail: &str| Entry {
         source,
@@ -222,10 +223,24 @@ pub(crate) fn audit() -> (Vec<Read>, Vec<Entry>) {
         outcome,
         detail: detail.to_string(),
         why: None,
+        verification: match source {
+            Source::Issuer | Source::Boots => Some(Verification::Verified),
+            _ => None,
+        },
     };
     use Outcome::*;
     use Source::*;
     let entries = vec![
+        x(
+            Boots,
+            12,
+            1_500,
+            "core-1",
+            "boot conformance",
+            "core-1",
+            Done,
+            "image 0.1.0-preview.4 · 11 filters · privilege drop ok · ptrace=2 · chained",
+        ),
         x(
             ControlPlane,
             10_402,
@@ -244,7 +259,7 @@ pub(crate) fn audit() -> (Vec<Read>, Vec<Entry>) {
             "issue join token",
             "role worker",
             Done,
-            "expires in 1 h, single use",
+            "expires in 1 h, single use · secret hash redacted (L2)",
         ),
         x(
             Plugins,
@@ -378,6 +393,26 @@ pub(crate) fn audit() -> (Vec<Read>, Vec<Entry>) {
         ),
     ];
     (reads, crate::audit::merge(entries))
+}
+
+/// Sample stream-level verification summaries for the signed security streams.
+pub(crate) fn audit_integrity() -> Vec<StreamIntegrity> {
+    vec![
+        StreamIntegrity {
+            source: Source::Issuer,
+            stream: "security.registry".to_string(),
+            badge: ChainBadge::Verified,
+            summary: "59 verified · head current at #58".to_string(),
+            alerts: Vec::new(),
+        },
+        StreamIntegrity {
+            source: Source::Boots,
+            stream: "security.boots".to_string(),
+            badge: ChainBadge::Verified,
+            summary: "13 boot records verified".to_string(),
+            alerts: Vec::new(),
+        },
+    ]
 }
 
 /// The page's clock for an audit time, as `HH:MM:SS` in UTC.

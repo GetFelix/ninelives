@@ -49,3 +49,19 @@ origin = "nl-figures-service (this commit)"
 arches = ["aarch64"]
 requirement = "S1, S4"
 needed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6"]
+
+# What copies the issuer's signed registry mirror and head to security.registry
+# and security.head (security-log.md, #269), on core machines.
+[[executable]]
+path = "/usr/lib/ninelives/nl-security-relay"
+origin = "nl-security-relay (this commit)"
+arches = ["x86_64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6", "{ld_so}"]
+
+[[executable]]
+path = "/usr/lib/ninelives/nl-security-relay"
+origin = "nl-security-relay (this commit)"
+arches = ["aarch64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6"]

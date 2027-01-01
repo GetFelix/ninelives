@@ -35,6 +35,18 @@ impl<L> Until<L> {
     }
 }
 
+impl Until<Felix> {
+    /// A reader of another namespace in the same tenant, sharing the same
+    /// connection and overall timeout deadline.
+    pub(crate) fn beside(&self, namespace: &str) -> Until<Felix> {
+        Until {
+            log: self.log.beside(namespace),
+            end: self.end,
+            within: self.within,
+        }
+    }
+}
+
 impl<L: Log> Log for Until<L> {
     async fn page(&self, stream: &StreamRef, from: u64, end: u64) -> Result<Page, ReadError> {
         self.read(self.log.page(stream, from, end)).await

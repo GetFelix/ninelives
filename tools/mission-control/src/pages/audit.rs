@@ -215,26 +215,6 @@ fn Records(timeline: Timeline) -> Element {
         .collect();
 
     rsx! {
-        for item in chain_alerts.iter() {
-            div { key: "alert-{item.stream}", class: "callout", role: "alert",
-                p { style: "margin:0",
-                    span { class: "{item.badge.chip_class()}", style: "margin-right:var(--space-2)", "{item.badge.label()}" }
-                    span { class: "strong", "{item.stream}: {item.summary}" }
-                }
-                for detail in item.alerts.iter() {
-                    p { key: "{detail}", class: "xs", style: "margin:var(--space-1) 0 0", "{detail}" }
-                }
-            }
-        }
-        if !integrity.is_empty() {
-            div { class: "actions", style: "margin:var(--space-3) 0;flex-wrap:wrap;gap:var(--space-2)",
-                for item in integrity.iter() {
-                    span { key: "badge-{item.stream}", class: "{item.badge.chip_class()}", title: "{item.summary}",
-                        "{item.stream}: {item.badge.label()} · {item.summary}"
-                    }
-                }
-            }
-        }
         for (src , (from , to)) in gaps.iter() {
             p { key: "{src.name()}", class: "callout", role: "status",
                 span { class: "strong", "{src.name()}: records {from} to {to} were trimmed before this read. " }
@@ -286,6 +266,26 @@ fn Records(timeline: Timeline) -> Element {
             div { class: "actions", style: "margin-left:auto",
                 button { class: "btn", onclick: move |_| open(Some(Format::Csv)), "Export CSV" }
                 button { class: "btn", onclick: move |_| open(Some(Format::JsonLines)), "Export JSON Lines" }
+            }
+        }
+        for item in chain_alerts.iter() {
+            div { key: "alert-{item.stream}", class: "callout", role: "alert",
+                p { style: "margin:0",
+                    span { class: "{item.badge.chip_class()}", style: "margin-right:var(--space-2)", "{item.badge.label()}" }
+                    span { class: "strong", "{item.stream}: {item.summary}" }
+                }
+                for detail in item.alerts.iter() {
+                    p { key: "{detail}", class: "xs", style: "margin:var(--space-1) 0 0", "{detail}" }
+                }
+            }
+        }
+        if !integrity.is_empty() {
+            div { class: "actions", style: "margin:var(--space-3) 0;flex-wrap:wrap;gap:var(--space-2)",
+                for item in integrity.iter() {
+                    span { key: "badge-{item.stream}", class: "{item.badge.chip_class()}", title: "{item.summary}",
+                        "{item.stream}: {item.badge.label()} · {item.summary}"
+                    }
+                }
             }
         }
         if let Some((f, body)) = body {

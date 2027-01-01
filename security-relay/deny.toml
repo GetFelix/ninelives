@@ -31,6 +31,12 @@ wildcards = "deny"
 # The join crate, by path. Both are publish = false, so this is a path inside the repo, not a
 # registry dependency without a version.
 allow-wildcard-paths = true
+skip = [
+    # ring 0.17 and the join take getrandom 0.2; felix-client's ahash and quinn's rand use 0.4.
+    { crate = "getrandom@0.2.17", reason = "ring 0.17 and the join, beside ahash's and rand's 0.4" },
+    # Build-time proc-macro dependency alongside syn 3.
+    { crate = "syn@2.0.119", reason = "proc-macro dependencies beside syn 3" },
+]
 
 [sources]
 unknown-registry = "deny"

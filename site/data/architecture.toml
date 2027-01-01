@@ -698,7 +698,7 @@ id = "plugins"
 at = "driver"
 lane = "do"
 today = "The first drivers run on a cluster in our tests, as part of the compute image. The bundle that carries and installs a plugin isn’t built."
-records = ["0013", "0015"]
+records = ["0013", "0015", "0039"]
 read = [
   { name = "Plugins", file = "docs/plugins.md" },
 ]

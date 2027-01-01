@@ -78,7 +78,7 @@ MODULES = ("admission.wasm", "names.wasm", "vm-placement.wasm", "ipam.wasm", "im
            "volume-copies.wasm", "vm-ha.wasm", "vm-backup.wasm")
 GRANTS = ("network.create", "network.vlan", "network.attach", "network.delete",
           "volume.create", "volume.attach", "volume.delete",
-          "vm.create", "vm.import", "vm.reconfigure", "vm.start", "vm.stop", "vm.delete")
+          "vm.create", "vm.import", "vm.reconfigure", "vm.start", "vm.stop", "vm.delete", "vm.backup")
 # The VLAN: the host is its gateway, and the VM has the first of the pool.
 VLAN, SUBNET, GATEWAY, ADDRESS, LAST = 120, "10.20.0.0/24", "10.20.0.1", "10.20.0.10", "10.20.0.19"
 # Private networks for cross-worker reachability and isolation checks (#582).
@@ -183,6 +183,43 @@ def with_network(body: dict, network: str, attach: bool) -> dict:
         nics.append({"network": network})
     updated["nics"] = nics
     return updated
+
+
+def backup_schedule_active(listing: str, vm: str) -> bool:
+    """Whether `fx backup list` shows an active retention schedule for `vm`."""
+    prefix = f"{vm}  "
+    for line in listing.splitlines():
+        if line.startswith(prefix):
+            rest = line[len(prefix):]
+            return rest.startswith("every ") and ", keeps " in rest
+    return False
+
+
+def backup_ids(listing: str, vm: str) -> list[str]:
+    """Backup IDs listed under `vm` in `fx backup list` output."""
+    ids: list[str] = []
+    in_vm = False
+    for line in listing.splitlines():
+        if not line.startswith("  "):
+            in_vm = line.startswith(f"{vm}  ")
+            continue
+        if not in_vm:
+            continue
+        trimmed = line.strip()
+        if trimmed.startswith(("under way:", "the last one,", "record unreadable:")):
+            continue
+        parts = trimmed.split("  ", 1)
+        if len(parts) == 2 and parts[0]:
+            ids.append(parts[0])
+    return ids
+
+
+def restore_preview_ok(output: str, source_vm: str, target_vm: str, backup_id: str) -> bool:
+    """Whether `fx backup restore --dry-run` printed a complete restore preview."""
+    header = f"backup restore preview: {source_vm} backup {backup_id} "
+    return (header in output and f"-> {target_vm} " in output and "what changes:" in output
+            and "ninelives:volume/create@1" in output and f"ninelives:vm/create@1 {target_vm}" in output
+            and "dry run: nothing was sent" in output)
 
 
 def untagged(frame: bytes) -> bytes | None:
@@ -685,6 +722,28 @@ class Run(ft.Run):
             raise RuntimeError(f"fx says the VM is still on {on}, which has no power")
         self.step(f"{on} lost its power, and {time.monotonic() - cut:.0f} s later its VM was on {now} with its file")
 
+    def backup_scheduled_and_restored(self) -> None:
+        """Schedule backups with retention, preview restore, and restore to a new VM (#336)."""
+        self.until(ASK_WAIT, "backup schedule", lambda: self.at_broker(
+            "backup", "schedule", "web", "--every", "1h", "--keep-last", "2"), every=10)
+        self.until(ASK_WAIT, "schedule visible", lambda: backup_schedule_active(
+            self.at_broker("backup", "list", "web"), "web"), every=5)
+        self.until(ASK_WAIT, "backup now", lambda: self.at_broker("backup", "now", "web"), every=10)
+        ids = self.until(COPY_WAIT, "a completed backup", lambda: backup_ids(
+            self.at_broker("backup", "list", "web"), "web") or None, every=5)
+        backup_id = ids[-1]
+        preview = self.at_broker("backup", "restore", "web", backup_id, "--as", "web-restored", "--dry-run")
+        if not restore_preview_ok(preview, "web", "web-restored", backup_id):
+            raise RuntimeError(f"restore preview did not describe expected changes:\n{preview}")
+        self.at_broker("backup", "restore", "web", backup_id, "--as", "web-restored")
+        self.until(VM_WAIT, "the restored VM runs", lambda: is_running(self.vm("web-restored")))
+        given = self.until(ASK_WAIT, "the restored VM's address", lambda: lease_address(
+            self.at_broker("ls", "/net/office/leases"), "web-restored"))
+        got = self.until(SSH_WAIT, "a login to the restored VM", lambda: self.ssh(f"cat {KEPT}", given), every=5)
+        if not got.startswith("kept-"):
+            raise RuntimeError(f"restored VM's file reads {got!r}, expected kept-*")
+        self.step(f"scheduled backup {backup_id} previewed and restored to new VM web-restored at {given}")
+
     def power_cut(self, machine: ft.Machine) -> None:
         """Ends the machine's QEMU at once, as when its plug is pulled."""
         disk = str(self.disk(machine).name)
@@ -753,6 +812,8 @@ class Run(ft.Run):
                 self.step("a cluster of a core and a storage machine")
                 steps = [self.programs_started, self.worker_joined, self.system_rbac_checked,
                          self.vm_made, self.guest_written, self.guest_used, self.lease_traced]
+                if self.args.backup_restore:
+                    steps.append(self.backup_scheduled_and_restored)
                 if self.args.failover or self.args.volumes_and_networks:
                     steps.append(self.second_joined)
                 if self.args.volumes_and_networks:
@@ -806,6 +867,8 @@ def main() -> int:
     r.add_argument("--failover", action="store_true", help="also: a volume on two machines, and one of them is lost")
     r.add_argument("--volumes-and-networks", action="store_true",
                    help="also: standalone volume move, cross-worker private network isolation, and VLAN probe check (#582)")
+    r.add_argument("--backup-restore", action="store_true",
+                   help="also: schedule a backup, preview restore, and restore to a new VM (#336)")
     r.add_argument("--keep", action="store_true", help="after a failure leave the machines up until Enter")
     args = parser.parse_args()
     if os.geteuid() != 0:

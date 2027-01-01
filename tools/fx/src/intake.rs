@@ -155,6 +155,7 @@ mod tests {
             // Nor another part of that crate that asks.
             let asks = [
                 "ask.rs",
+                "backup.rs",
                 "bind.rs",
                 "run.rs",
                 "stop.rs",
@@ -175,10 +176,10 @@ mod tests {
         }
         // main.rs makes a writer for these commands alone: fx run, fx stop,
         // fx expect, fx library start, fx node drain, the typed requests,
-        // fx image, fx credential, fx app, and fx vm import.
+        // fx image, fx credential, fx app, fx vm import, and fx backup restore.
         let main = code(include_str!("main.rs"));
-        assert_eq!(main.matches("ninelives_start").count(), 11);
-        assert_eq!(main.matches("ninelives_start::connect(").count(), 10);
+        assert_eq!(main.matches("ninelives_start").count(), 12);
+        assert_eq!(main.matches("ninelives_start::connect(").count(), 11);
         assert_eq!(main.matches("Submitter::over").count(), 1);
         assert_eq!(main.matches("felix::client(").count(), 1);
         let part = |start: &str, end: &str| {
@@ -212,6 +213,9 @@ mod tests {
         let credential = part("fncredential_command(", "///");
         assert!(credential.contains("ninelives_start::connect("));
         assert!(credential.contains("ninelives_start::credential::send("));
+        // And for fx backup restore: typed volume/create and vm/* requests.
+        assert!(part("fnbackup_restore(", "///").contains("ninelives_start::connect("));
+        assert_eq!(main.matches("backup_restore(").count(), 2);
         assert_eq!(main.matches("credential_command(").count(), 2);
         // And for fx app, whose one write is a typed request about an app.
         assert!(part("fnapp_command(", "///").contains("ninelives_start::connect("));

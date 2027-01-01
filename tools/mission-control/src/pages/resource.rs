@@ -7,6 +7,7 @@
 //! These draw the sample. A cluster's virtual machines, volumes and networks
 //! have pages of their own, one module each.
 
+mod backup_restore;
 mod networks;
 mod shared;
 mod vms;

@@ -132,6 +132,13 @@ pub(crate) enum VmAsk {
     BackupDisable {
         vm: String,
     },
+    BackupRestore {
+        source_vm: String,
+        backup_id: String,
+        target_vm: Option<String>,
+        machine: Option<String>,
+        start: bool,
+    },
     AppStop {
         app: String,
     },
@@ -200,7 +207,7 @@ impl VmAsk {
             | VmAsk::VmDetachVolume { vm, .. }
             | VmAsk::VmAttachNetwork { vm, .. }
             | VmAsk::VmDetachNetwork { vm, .. } => vm,
-            VmAsk::VmCopy { source_vm, .. } => source_vm,
+            VmAsk::VmCopy { source_vm, .. } | VmAsk::BackupRestore { source_vm, .. } => source_vm,
             VmAsk::AppStop { app } => app,
             VmAsk::VolumeCreate(form) => &form.name,
             VmAsk::VolumeGrow { name, .. } | VmAsk::VolumeDelete { name } => name,
@@ -653,8 +660,50 @@ pub(crate) enum AppRuntimeState {
     Unavailable(String),
 }
 
+/// One recorded backup point for a VM from `wl.vm-backup.out` (#336).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct BackupPointView {
+    pub(crate) id: String,
+    pub(crate) time_s: i64,
+    pub(crate) offset: u64,
+}
+
+/// A VM's backup retention schedule from `wl.vm-backup.out`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct BackupScheduleView {
+    pub(crate) every_s: i64,
+    pub(crate) last: u32,
+    pub(crate) daily: u32,
+    pub(crate) weekly: u32,
+    pub(crate) monthly: u32,
+}
+
+/// Last missed backup notice for a VM, if any.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct BackupMissedView {
+    pub(crate) backup: String,
+    pub(crate) at_s: i64,
+    pub(crate) why: String,
+}
+
+/// Snapshot of a VM's backup schedule, recorded points, and missed notice.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct VmBackupsSnapshot {
+    pub(crate) schedule: Option<BackupScheduleView>,
+    pub(crate) backups: Vec<BackupPointView>,
+    pub(crate) missed: Option<BackupMissedView>,
+}
+
+/// Loaded backup inventory state for one VM.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum VmBackupsState {
+    Loading,
+    Ready(VmBackupsSnapshot),
+    Unavailable(String),
+}
+
 #[cfg(all(feature = "desktop", unix))]
-pub(crate) use crate::starting::{vm_action, vm_app_runtime, vm_history, vm_metrics};
+pub(crate) use crate::starting::{vm_action, vm_app_runtime, vm_backups, vm_history, vm_metrics};
 
 #[cfg(not(all(feature = "desktop", unix)))]
 pub(crate) async fn vm_action(_: connect::Form, _: VmAsk) -> VmOutcome {
@@ -686,6 +735,14 @@ pub(crate) async fn vm_history(_: connect::Form, _: String) -> VmHistoryState {
 pub(crate) async fn vm_app_runtime(_: connect::Form, _: String) -> AppRuntimeState {
     AppRuntimeState::Unavailable(
         "Live container runtime state and logs are available in the desktop app.".to_string(),
+    )
+}
+
+#[cfg(not(all(feature = "desktop", unix)))]
+pub(crate) async fn vm_backups(_: connect::Form, _: String) -> VmBackupsState {
+    VmBackupsState::Unavailable(
+        "Live backup points are read in the desktop app; preview below uses manual backup IDs."
+            .to_string(),
     )
 }
 

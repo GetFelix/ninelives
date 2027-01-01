@@ -29,6 +29,8 @@
 # then be the kernel built with the profile's kernel profile. A profile with
 # volumes gets the volumes partition's templates, made here on a tmpfs of
 # its own (scripts/volumes_templates.py).
+# NL_LAN_GUESTS is an optional comma-separated list of IPv4 CIDRs for
+# [lan].guests (volumes-and-networks.md, "LAN: how"; #583). Unset/off by default.
 # COMMIT and SOURCE_DATE_EPOCH come from the environment (the container has no git).
 # NL_FAKETIME_DAYS=N runs the build phase N days ahead of the real clock.
 # NL_BUILD_UID=N is the unprivileged user's id (default 1000).

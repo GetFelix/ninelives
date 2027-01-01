@@ -27,8 +27,10 @@
 # Passed through when set: NL_VARIANT (production, test, development or
 # issuer; the test variant needs the test image's init, the issuer variant
 # --issuer), NL_PROFILE (base if unset, or a profile in images/profiles/, whose
-# kernel --kernel must be), NL_FAKETIME_DAYS, NL_BUILD_UID, TZ, USER,
-# LOGNAME, HOME. NL_CPUS=0 pins the container to that CPU list (docker --cpuset-cpus).
+# kernel --kernel must be), NL_LAN_GUESTS (optional comma-separated IPv4 CIDRs
+# for [lan].guests; unset/off by default, #583), NL_FAKETIME_DAYS,
+# NL_BUILD_UID, TZ, USER, LOGNAME, HOME. NL_CPUS=0 pins the container to that
+# CPU list (docker --cpuset-cpus).
 #
 # --issuer FILE (the issuer variant, which needs it): FILE is nl-issuer,
 # built from this commit with the init's pins (scripts/init-build.sh build
@@ -103,7 +105,7 @@ case $engine in
   *) proc_opt=systempaths=unconfined ;;
 esac
 env_args=(-e COMMIT="$commit" -e SOURCE_DATE_EPOCH="$epoch" -e NL_ARCH="${NL_ARCH:-x86_64}")
-for v in NL_VARIANT NL_PROFILE NL_FAKETIME_DAYS NL_BUILD_UID TZ USER LOGNAME HOME; do
+for v in NL_VARIANT NL_PROFILE NL_LAN_GUESTS NL_FAKETIME_DAYS NL_BUILD_UID TZ USER LOGNAME HOME; do
   [[ -z ${!v:-} ]] || env_args+=(-e "$v=${!v}")
 done
 cpu_args=()

@@ -304,6 +304,12 @@ class Compute(unittest.TestCase):
         self.assertTrue({"run", "compute", "failover"} <= ran("pull_request", "scripts/vm_cluster_test.py"))
         self.assertNotIn("failover", ran("pull_request", "images/profiles/compute.toml"))
 
+    def test_the_network_security_test_runs_compute_and_has_a_workflow_job(self):
+        self.assertTrue({"run", "compute"} <= ran("pull_request", "scripts/vm_network_security_test.py"))
+        ci = (SCRIPTS.parent / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn("  vm-network-security:\n", ci)
+        self.assertIn("scripts/vm_network_security_test.py", ci)
+
     def test_others_do_not(self):
         # Anything under kernel/ moves a pin and runs everything (`full`).
         for f in ("init/src/main.rs", "images/init.toml", "images/test/init.toml", "rootfs/prune.toml",

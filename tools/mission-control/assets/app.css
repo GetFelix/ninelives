@@ -91,7 +91,7 @@ button,input{font:inherit;color:inherit}
 a.chip,button.chip{cursor:pointer}
 .chip:hover{text-decoration:none}a.chip:hover{background:var(--hover)}
 .table .chip{height:20px;border-radius:var(--radius-sm);padding:0 var(--space-2)}
-.chip.ok{background:var(--ok-soft);color:var(--ok);border-color:transparent}.chip.danger{background:var(--danger-soft);color:var(--danger);border-color:transparent}
+.chip.ok{background:var(--ok-soft);color:var(--ok);border-color:transparent}.chip.warn{background:var(--warn-soft);color:var(--warn);border-color:transparent}.chip.danger{background:var(--danger-soft);color:var(--danger);border-color:transparent}
 .chip.new{background:var(--accent-soft);color:var(--magenta);border-color:transparent}
 /* the request strip (class reqs; .strip is the Cluster timeline): Proxmox's task log, with admission's answer and a way to Why */
 .reqs{grid-area:strip;background:var(--panel);border-top:1px solid var(--line);max-height:32vh;overflow-y:auto}

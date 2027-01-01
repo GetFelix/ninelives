@@ -185,11 +185,23 @@ impl Alerts {
         self.newest = self.newest.max(at_ms);
         let ended = report.ended(at_ms);
         let mut out = Vec::new();
-        let node = (place::node(&report.machine), &report.node);
-        let vms = report.vms.iter().map(|(name, f)| (about_vm(name), f));
-        for (about, figures) in std::iter::once(node).chain(vms) {
+        let node = (
+            place::node(&report.machine),
+            &report.node,
+            Some(&report.services),
+        );
+        let vms = report.vms.iter().map(|(name, f)| (about_vm(name), f, None));
+        for (about, figures, services) in std::iter::once(node).chain(vms) {
             self.hear(&about, ended, at_ms, &mut out);
-            self.hold(&about, figures, report.span_ms, ended, at_ms, &mut out);
+            self.hold(
+                &about,
+                figures,
+                services,
+                report.span_ms,
+                ended,
+                at_ms,
+                &mut out,
+            );
         }
         Ok(self.set_alarm(out))
     }
@@ -285,24 +297,34 @@ impl Alerts {
         }
     }
 
-    /// Holds the rules about figures against a report.
+    /// Holds the rules about figures and service metrics against a report.
+    #[allow(clippy::too_many_arguments)]
     fn hold(
         &mut self,
         about: &str,
         figures: &Figures,
+        services: Option<&BTreeMap<String, BTreeMap<String, u64>>>,
         span_ms: u64,
         ended_ms: u64,
         now_ms: u64,
         out: &mut Vec<Out>,
     ) {
         for (name, set) in &mut self.rules {
-            let Watch::Figure(figure) = set.rule.watch else {
-                continue;
+            let value = match set.rule.watch {
+                Watch::Figure(figure) => {
+                    if !covers(set, about, &self.vms) {
+                        continue;
+                    }
+                    figures.get(figure)
+                }
+                Watch::Service(service_figure) => {
+                    if !covers(set, about, &self.vms) {
+                        continue;
+                    }
+                    services.and_then(|s| service_figure.extract(s))
+                }
+                Watch::Quiet => continue,
             };
-            if !covers(set, about, &self.vms) {
-                continue;
-            }
-            let value = figures.get(figure);
             let state = set.states.entry(about.to_owned()).or_default();
             if let Some(event) = state.report(&set.rule, ended_ms, span_ms, value) {
                 let said = Said::new(name, &set.owner, &set.rule, about, value, now_ms);
@@ -419,9 +441,14 @@ impl<'a> Said<'a> {
             match self.rule.watch {
                 Watch::Figure(figure) => Figure::name(figure).into(),
                 Watch::Quiet => "quiet".into(),
+                Watch::Service(sf) => sf.name().into(),
             },
         );
-        put("above", self.rule.above.into());
+        if self.rule.below {
+            put("below", self.rule.above.into());
+        } else {
+            put("above", self.rule.above.into());
+        }
         put("since", since.into());
         if let Some(until) = until {
             put("until", until.into());

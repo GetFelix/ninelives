@@ -473,8 +473,9 @@ pub(crate) fn preview(c: &Cluster, init: &Init) -> Result<String, String> {
             names.join(", ")
         );
     }
-    if init.programs.is_some() {
-        let ids: Vec<&str> = programs::PROGRAMS.iter().map(|p| p.id).collect();
+    if let Some(dir) = &init.programs {
+        let chosen = programs::selected(dir);
+        let ids: Vec<&str> = chosen.iter().map(|p| p.id).collect();
         let _ = writeln!(
             text,
             "Then it asks admission for {}, by {} run, in your name. The first answer can \
@@ -482,11 +483,16 @@ pub(crate) fn preview(c: &Cluster, init: &Init) -> Result<String, String> {
             ids.join(", "),
             shown(&init.felixd)
         );
-        let streams = programs::PROGRAMS.iter().flat_map(|p| p.said_by_machines());
+        let mut streams: Vec<&str> = Vec::new();
+        for stream in chosen.iter().flat_map(|p| p.said_by_machines()) {
+            if !streams.contains(&stream) {
+                streams.push(stream);
+            }
+        }
         let _ = writeln!(
             text,
             "It makes the streams that the machines' services write to for them: {}.",
-            streams.collect::<Vec<_>>().join(", ")
+            streams.join(", ")
         );
     }
     let _ = writeln!(
@@ -496,7 +502,7 @@ pub(crate) fn preview(c: &Cluster, init: &Init) -> Result<String, String> {
         file_sha256(&init.admission)?,
     );
     if let Some(dir) = &init.programs {
-        for program in &programs::PROGRAMS {
+        for program in programs::selected(dir) {
             let _ = writeln!(
                 text,
                 "{} sha256 {}",
@@ -601,17 +607,21 @@ pub(crate) fn init<L: Link + crate::tokens::Issuer>(
     let Some(dir) = &init.programs else {
         return Ok(ended);
     };
-    for program in &programs::PROGRAMS {
+    let mut made_streams: Vec<&'static str> = Vec::new();
+    for program in programs::selected(dir) {
         if ended.exit != Exit::Code(0) {
             break;
         }
         let held = tokens(link)?;
         for stream in program.said_by_machines() {
-            open(&held.controlplane)?.make(
-                &init.namespace,
-                stream,
-                logs::What::Stream(logs::Kept::ForGood),
-            )?;
+            if !made_streams.contains(&stream) {
+                open(&held.controlplane)?.make(
+                    &init.namespace,
+                    stream,
+                    logs::What::Stream(logs::Kept::ForGood),
+                )?;
+                made_streams.push(stream);
+            }
         }
         let args = programs::run_args(c, init, dir, &held, program);
         ended = Ended {

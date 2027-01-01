@@ -1023,8 +1023,10 @@ fn Live() -> Element {
             }
         }
 
+        crate::telemetry::ClusterTelemetrySection { compact: true }
+
         p { class: "note",
-            "Live view from this cluster's nodes cache, workloads cache, VM placement and request log. Historical lease replay is only available in the sample cluster."
+            "Live view from this cluster's nodes cache, workloads cache, VM placement, request log, and figures Prometheus telemetry. Historical lease replay is only available in the sample cluster."
         }
     }
 }

@@ -321,6 +321,33 @@ pub struct FelixdClusterTotals {
     pub effect_queue: u64,
 }
 
+/// Workload and output name `alerts` writes active firings under in `views`.
+const ALERTS_WORKLOAD: &str = "alerts";
+const ALERTS_FIRING: &str = "firing";
+
+/// One active alert read from `alerts/firing/...` in the `views` cache.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FiringAlert {
+    /// View key (`<owner>/<rule>/<of>`).
+    pub key: String,
+    /// Rule name.
+    pub rule: String,
+    /// Subject (`node/<machine>` or `vm/<name>`).
+    pub of: String,
+    /// Metric or service figure name (`cpu`, `quiet`, `controlplane.without_majority`, etc.).
+    pub figure: String,
+    /// Configured threshold (`above` or `below`).
+    pub threshold: Option<u64>,
+    /// True when the rule triggers below `threshold` (e.g., expiring credentials).
+    pub below: bool,
+    /// Latest reading that triggered the alert, if present.
+    pub value: Option<u64>,
+    /// Unix milliseconds when the condition started.
+    pub since_ms: u64,
+    /// Unix milliseconds when the alert record was emitted.
+    pub at_ms: u64,
+}
+
 /// Live telemetry, rolled-up series, and cluster-wide service health totals
 /// across all machines reporting to `figures`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -527,6 +554,64 @@ pub async fn read_cluster_telemetry<C: Log + Caches>(
     })
 }
 
+/// Reads all currently firing alerts from the `alerts` workload's `firing` view
+/// in `control` (`system`). Returns an empty list if `alerts` has not written
+/// any firing entries yet.
+pub async fn read_firing_alerts<C: Log + Caches>(
+    control: &C,
+) -> Result<Vec<FiringAlert>, ReadError> {
+    let entries = control.entries(names::VIEWS).await?;
+    let prefix = views::entry_key(ALERTS_WORKLOAD, ALERTS_FIRING, "");
+    let mut out = Vec::new();
+    for (cache_key, raw) in &entries {
+        let Some(view_key) = cache_key.strip_prefix(&prefix) else {
+            continue;
+        };
+        if view_key.is_empty() {
+            continue;
+        }
+        let Some(payload) =
+            decode_view_entry_for(control, ALERTS_WORKLOAD, ALERTS_FIRING, view_key, raw).await?
+        else {
+            continue;
+        };
+        if let Some(alert) = decode_firing_alert(view_key, &payload) {
+            out.push(alert);
+        }
+    }
+    out.sort_by(|a, b| {
+        b.since_ms
+            .cmp(&a.since_ms)
+            .then_with(|| a.rule.cmp(&b.rule))
+            .then_with(|| a.of.cmp(&b.of))
+    });
+    Ok(out)
+}
+
+fn decode_firing_alert(view_key: &str, bytes: &[u8]) -> Option<FiringAlert> {
+    let v: Value = serde_json::from_slice(bytes).ok()?;
+    if v.get("format").and_then(Value::as_u64) != Some(1) {
+        return None;
+    }
+    let text = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
+    let num = |k: &str| v.get(k).and_then(Value::as_u64);
+    let (threshold, below) = match (num("below"), num("above")) {
+        (Some(b), _) => (Some(b), true),
+        (None, a) => (a, false),
+    };
+    Some(FiringAlert {
+        key: view_key.to_owned(),
+        rule: text("rule")?,
+        of: text("of")?,
+        figure: text("figure").unwrap_or_default(),
+        threshold,
+        below,
+        value: num("value"),
+        since_ms: num("since").unwrap_or(0),
+        at_ms: num("at").unwrap_or(0),
+    })
+}
+
 fn empty_node_series(step_ms: u64, slots: usize, now_ms: u64) -> NodeSeries {
     let end_slot = now_ms.checked_div(step_ms).unwrap_or(0);
     let start_slot = end_slot.saturating_sub(u64::try_from(slots.saturating_sub(1)).unwrap_or(0));
@@ -561,6 +646,16 @@ async fn decode_view_entry<C: Log>(
     key: &str,
     bytes: &[u8],
 ) -> Result<Option<Vec<u8>>, ReadError> {
+    decode_view_entry_for(control, WORKLOAD, OUTPUT, key, bytes).await
+}
+
+async fn decode_view_entry_for<C: Log>(
+    control: &C,
+    workload: &str,
+    output_name: &str,
+    key: &str,
+    bytes: &[u8],
+) -> Result<Option<Vec<u8>>, ReadError> {
     let Ok(entry) = ViewEntry::decode(bytes) else {
         return Ok(None);
     };
@@ -568,7 +663,7 @@ async fn decode_view_entry<C: Log>(
         ViewValue::Payload(v) if !v.is_empty() => Ok(Some(v)),
         ViewValue::Payload(_) | ViewValue::Deleted => Ok(None),
         ViewValue::Elsewhere => {
-            let stream = StreamRef::named(&names::output_stream(WORKLOAD));
+            let stream = StreamRef::named(&names::output_stream(workload));
             let records =
                 match walk::read(control, &stream, entry.at, entry.at.saturating_add(1)).await {
                     Ok(records) => records,
@@ -579,7 +674,7 @@ async fn decode_view_entry<C: Log>(
                 let OutRecord::Output(_, addressed) = output::decode(&rec.payload).ok()? else {
                     return None;
                 };
-                (addressed.name == OUTPUT && addressed.key == Some(key.as_bytes()))
+                (addressed.name == output_name && addressed.key == Some(key.as_bytes()))
                     .then(|| addressed.payload.to_vec())
             });
             Ok(found)
@@ -1630,6 +1725,65 @@ mod tests {
             assert_eq!(cluster.felixd.output_records, 430);
             assert_eq!(cluster.felixd.input_lag, 14);
             assert_eq!(cluster.felixd.effect_queue, 4);
+        });
+    }
+
+    #[test]
+    fn read_firing_alerts_decodes_above_below_and_ignores_deleted() {
+        let mut log = MemLog::default();
+        let k1 = views::entry_key(ALERTS_WORKLOAD, ALERTS_FIRING, "op/no-majority/node/core-1");
+        let k2 = views::entry_key(
+            ALERTS_WORKLOAD,
+            ALERTS_FIRING,
+            "op/cert-expiring/node/core-2",
+        );
+        let k3 = views::entry_key(ALERTS_WORKLOAD, ALERTS_FIRING, "op/cleared/node/core-3");
+        log.caches.insert(
+            (names::VIEWS.to_owned(), k1),
+            ViewEntry {
+                at: 10,
+                value: ViewValue::Payload(
+                    br#"{"format":1,"event":"start","rule":"no-majority","of":"node/core-1","figure":"controlplane.without_majority","above":0,"value":2,"since":1000,"at":1000}"#
+                        .to_vec(),
+                ),
+            }
+            .encode(),
+        );
+        log.caches.insert(
+            (names::VIEWS.to_owned(), k2),
+            ViewEntry {
+                at: 11,
+                value: ViewValue::Payload(
+                    br#"{"format":1,"event":"start","rule":"cert-expiring","of":"node/core-2","figure":"broker.credential_s","below":86400,"value":1800,"since":2000,"at":2000}"#
+                        .to_vec(),
+                ),
+            }
+            .encode(),
+        );
+        log.caches.insert(
+            (names::VIEWS.to_owned(), k3),
+            ViewEntry {
+                at: 12,
+                value: ViewValue::Deleted,
+            }
+            .encode(),
+        );
+
+        run(async {
+            let alerts = read_firing_alerts(&log).await.unwrap();
+            assert_eq!(alerts.len(), 2);
+            // Sorted newest `since_ms` first
+            assert_eq!(alerts[0].rule, "cert-expiring");
+            assert_eq!(alerts[0].of, "node/core-2");
+            assert!(alerts[0].below);
+            assert_eq!(alerts[0].threshold, Some(86_400));
+            assert_eq!(alerts[0].value, Some(1_800));
+
+            assert_eq!(alerts[1].rule, "no-majority");
+            assert_eq!(alerts[1].of, "node/core-1");
+            assert!(!alerts[1].below);
+            assert_eq!(alerts[1].threshold, Some(0));
+            assert_eq!(alerts[1].value, Some(2));
         });
     }
 }

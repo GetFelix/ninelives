@@ -381,6 +381,7 @@ mod tests {
             seen,
             [
                 "ask.rs",
+                "backup.rs",
                 "console.rs",
                 "contract.rs",
                 "credential.rs",

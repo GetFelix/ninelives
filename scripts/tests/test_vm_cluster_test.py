@@ -101,6 +101,36 @@ class Listings(unittest.TestCase):
         without_priv = t.with_network(with_priv, "priv-a", False)
         self.assertEqual(without_priv["nics"], [{"network": "office"}])
 
+    def test_backup_list_schedule_and_ids(self):
+        listing = """backups, from the backup controller's records on wl.vm-backup.out in system, offsets 0 to 12
+web  every 1h, keeps last 2 (wl.vm-backup.out:1)
+  b-0001  2026-04-10T00:00:00Z (wl.vm-backup.out:5)
+  b-0002  2026-04-10T01:00:00Z (wl.vm-backup.out:9)
+  the last one, b-0003, was not taken at 2026-04-10T02:00:00Z: busy (wl.vm-backup.out:10)
+  under way: s-1  backup b-0004 on worker-1, asked, not started yet, within 1h (wl.vm-backup.out:11)
+db  no schedule, 0 backups
+"""
+        self.assertTrue(t.backup_schedule_active(listing, "web"))
+        self.assertFalse(t.backup_schedule_active(listing, "db"))
+        self.assertFalse(t.backup_schedule_active(listing, "other"))
+        self.assertEqual(t.backup_ids(listing, "web"), ["b-0001", "b-0002"])
+        self.assertEqual(t.backup_ids(listing, "db"), [])
+        self.assertIn("vm.backup", t.GRANTS)
+
+    def test_restore_preview_parser(self):
+        preview = """backup restore preview: web backup b-0002 (2026-04-10T01:00:00Z) -> web-restored [new VM]
+what changes:
+  target VM: (none) -> create new VM web-restored
+  disk 0 (boot): (new volume) -> web-restored-r-b-0002-d0 (4 GiB, 1 copy, from backup web/b-0002)
+requests (2):
+  1. ninelives:volume/create@1 web-restored-r-b-0002-d0 — create restored volume
+  2. ninelives:vm/create@1 web-restored — create restored VM
+dry run: nothing was sent (fx backup restore web b-0002 --as web-restored)
+"""
+        self.assertTrue(t.restore_preview_ok(preview, "web", "web-restored", "b-0002"))
+        self.assertFalse(t.restore_preview_ok(preview, "web", "other-vm", "b-0002"))
+        self.assertFalse(t.restore_preview_ok(preview, "web", "web-restored", "b-9999"))
+
 
 class Arguments(unittest.TestCase):
     def test_every_argument_the_formation_run_reads_is_here(self):

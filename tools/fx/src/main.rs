@@ -637,6 +637,7 @@ fn run(command: Command) -> ExitCode {
         Command::Expect(ask) => expect_command(&ask),
         Command::VolumeSnapshots(ask) => volume_snapshots(&ask),
         Command::BackupList(list) => backup_list(&list),
+        Command::BackupRestore(ask) => backup_restore(&ask),
         Command::StorageList(ask) => storage_list(&ask),
         Command::MachineLabels(ask) => machine_labels(&ask),
         Command::Undo(given) => undo_dry_run(&given),
@@ -1905,6 +1906,67 @@ fn backup_list(list: &backup::List) -> ExitCode {
                 out(&text, ExitCode::SUCCESS)
             }
             Err(error) => stopped("backup list", &error, list.json),
+        }
+    })
+}
+
+fn backup_restore(ask: &backup::Restore) -> ExitCode {
+    if let Err(error) = conn::check_files(&ask.conn) {
+        return fail(&error);
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(&format!("start: {error}")),
+    };
+    runtime.block_on(async {
+        if ask.dry_run {
+            let felix = match felix::Felix::connect(&ask.conn).await {
+                Ok(felix) => felix,
+                Err(error) => return fail(&format!("{error:#}")),
+            };
+            let control = typed::control(&felix);
+            return match backup::plan_from_log(&control, ask).await {
+                Ok(plan) => {
+                    let text = if ask.json {
+                        backup::restore_json(&plan, true, None)
+                    } else {
+                        backup::restore_preview_text(&plan, true)
+                    };
+                    out(&text, ExitCode::SUCCESS)
+                }
+                Err(error) => stopped("backup restore", &error, ask.json),
+            };
+        }
+        let (felix, intake) = match ninelives_start::connect(&ask.conn).await {
+            Ok(connected) => connected,
+            Err(error) => return fail(&format!("{error:#}")),
+        };
+        let control = typed::control(&felix);
+        let plan = match backup::plan_from_log(&control, ask).await {
+            Ok(plan) => plan,
+            Err(error) => return stopped("backup restore", &error, ask.json),
+        };
+        match backup::execute_restore(&control, &intake, &plan, ask.wait).await {
+            Ok(done) => {
+                let ok = done.len() == plan.steps.len() && done.iter().all(|s| s.ok);
+                let text = if ask.json {
+                    backup::restore_json(&plan, false, Some(&done))
+                } else {
+                    backup::restore_done_text(&plan, &done)
+                };
+                out(
+                    &text,
+                    if ok {
+                        ExitCode::SUCCESS
+                    } else {
+                        ExitCode::from(1)
+                    },
+                )
+            }
+            Err(error) => stopped("backup restore", &error, ask.json),
         }
     })
 }

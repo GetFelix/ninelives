@@ -29,6 +29,7 @@
 #![deny(unsafe_code)]
 
 mod ask;
+pub mod backup;
 pub mod console;
 pub mod contract;
 pub mod credential;

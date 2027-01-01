@@ -130,6 +130,8 @@ pub(crate) enum Command {
     VolumeSnapshots(Box<crate::typed::Snapshots>),
     /// `fx backup list [<vm>]`: the backup controller's records, read.
     BackupList(Box<crate::backup::List>),
+    /// `fx backup restore <vm> <backup-id>`: restore a backup point with preview.
+    BackupRestore(Box<crate::backup::Restore>),
     /// `fx storage list`: the storage boxes on record. It reads only.
     StorageList(Box<crate::storage::List>),
     /// `fx machine labels <name>`: a machine's labels, read.
@@ -290,6 +292,9 @@ usage: fx why <path>@<offset> [--json] [settings]
              [--wait-secs <n>] [--json] [settings]
        fx backup schedule <vm> --off [--wait-secs <n>] [--json] [settings]
        fx backup list [<vm>] [--json] [settings]
+       fx backup restore <vm> <backup-id> [--as <new-vm>] [--machine <host>]
+             [--size <GiB>] [--no-start] [--dry-run] [--wait-secs <n>]
+             [--json] [settings]
        fx machine label <machine> <label>[=on|=off|=]... [--wait-secs <n>]
              [--json] [settings]
        fx machine labels <machine> [--json] [settings]

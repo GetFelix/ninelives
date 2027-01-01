@@ -436,6 +436,44 @@ pub async fn described<C: Log>(control: &C, vm: &str) -> Result<Found, ReadError
     }
 }
 
+/// VM `vm`'s latest accepted create/reconfigure description, ignoring any later
+/// `vm/delete@1` so a deleted VM's spec can still be recovered for backup
+/// restore (#336).
+pub async fn last_described<C: Log>(control: &C, vm: &str) -> Result<Found, ReadError> {
+    let mut passed = BTreeSet::new();
+    loop {
+        let mut seen = None;
+        let scanned = scan(control, "vm", vm, |granted, offset| {
+            let seen = *seen.get_or_insert(granted.request);
+            if passed.contains(&offset) {
+                return None;
+            }
+            match granted.kind.as_str() {
+                CREATE | RECONFIGURE => Some(Found::There(Described {
+                    body: granted.body,
+                    decision: offset,
+                    seen,
+                })),
+                _ => None,
+            }
+        })
+        .await?;
+        let found = match scanned {
+            Scanned::Hit(found) => found,
+            Scanned::Never => return Ok(Found::Never),
+            Scanned::Unread { from } => return Ok(Found::Unread { from }),
+        };
+        let decision = match &found {
+            Found::There(Described { decision, .. }) => *decision,
+            _ => return Ok(found),
+        };
+        if !refused(control, decision).await? {
+            return Ok(found);
+        }
+        passed.insert(decision);
+    }
+}
+
 /// The `request` of the latest granted decision about `key` of `resource`,
 /// such as `network`: what a change of it names as `if`. `None` when there
 /// is none in admission's last [`SCAN`] records.

@@ -1599,6 +1599,7 @@ fn SnapshotsPanel(vm: Vm) -> Element {
                 }
             }
         }
+        super::backup_restore::BackupRestorePanel { vm: vm.clone() }
     }
 }
 

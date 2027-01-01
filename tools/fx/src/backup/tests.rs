@@ -583,3 +583,429 @@ fn what_the_log_says_is_escaped() {
     assert_eq!(db["vms"][0]["missed"]["backup"], "b-2-0");
     assert!(!json(&found, &list(None, true)).contains('\u{1b}'));
 }
+
+#[test]
+fn restore_flags_and_arguments_are_parsed() {
+    let Command::BackupRestore(r) =
+        parsed(&["restore", "web", "b-1d-0", "--as", "web-new", "--dry-run"]).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(r.vm, "web");
+    assert_eq!(r.backup, "b-1d-0");
+    assert_eq!(r.target.as_deref(), Some("web-new"));
+    assert!(r.dry_run);
+    assert!(r.start);
+
+    let Command::BackupRestore(r2) = parsed(&[
+        "restore",
+        "web",
+        "b-1d-0",
+        "--to",
+        "web-copy",
+        "--machine",
+        "worker-2",
+        "--size",
+        "32GiB",
+        "--no-start",
+        "--json",
+    ])
+    .unwrap() else {
+        panic!()
+    };
+    assert_eq!(r2.target.as_deref(), Some("web-copy"));
+    assert_eq!(r2.machine.as_deref(), Some("worker-2"));
+    assert_eq!(r2.size_gib, Some(32));
+    assert!(!r2.start);
+    assert!(r2.json);
+
+    // Same-VM restore omits --as / --to.
+    let Command::BackupRestore(same) = parsed(&["restore", "web", "b-1d-0"]).unwrap() else {
+        panic!()
+    };
+    assert_eq!(same.target, None);
+
+    assert!(refused(&["restore", "web", "b-1d-0", "--as", "a", "--to", "b"]).contains("not both"));
+    assert!(refused(&["restore", "web", ".."]).contains("not a backup id"));
+    assert!(refused(&["restore", "web", "b-1d-0", "--off"]).contains("not for fx backup restore"));
+    assert!(refused(&["now", "web", "--dry-run"]).contains("not for fx backup now"));
+    assert!(refused(&["list", "web", "--no-start"]).contains("not for fx backup list"));
+}
+
+#[test]
+fn restore_plan_preview_for_same_vm_new_vm_and_deleted_vm() {
+    let mut log = records();
+    let vm_body = json!({
+        "vcpus": 2,
+        "memory_mib": 2048,
+        "disks": [{"volume": "web-os", "boot": true}],
+        "nics": [{"network": "office", "address": "10.20.0.10"}],
+        "cloud_init": {"user": "ops", "host_name": "web"}
+    });
+    log.put(
+        DECIDED,
+        0,
+        out(
+            "out",
+            "",
+            &json!({
+                "format": 1,
+                "request": 10,
+                "outcome": "granted",
+                "type": "ninelives:vm/create@1",
+                "key": "web",
+                "body": vm_body
+            }),
+        ),
+    );
+    log.put(
+        "wl.vm-placement.out",
+        0,
+        out(
+            "out",
+            "volume/web-os",
+            &json!({
+                "format": 1,
+                "id": "v0-d0",
+                "length": 20_u64 << 30,
+                "copies": 1,
+                "owner": "p:op",
+                "host": "worker-1",
+                "vm": "web",
+                "made": 0
+            }),
+        ),
+    );
+    log.put(
+        "wl.vm-placement.out",
+        1,
+        out(
+            "out",
+            "vm/web",
+            &json!({"format": 1, "host": "worker-1", "owner": "p:op", "made": 0}),
+        ),
+    );
+
+    // 1. Restore to a new VM (--dry-run preview).
+    let Command::BackupRestore(ask_new) = parsed(&[
+        "restore",
+        "web",
+        "b-1d-0",
+        "--as",
+        "web-restored",
+        "--dry-run",
+    ])
+    .unwrap() else {
+        panic!()
+    };
+    let plan_new = run(plan_from_log(&log, &ask_new)).unwrap();
+    assert!(!plan_new.same_vm);
+    assert_eq!(plan_new.steps.len(), 2);
+    assert_eq!(plan_new.steps[0].request.kind, "ninelives:volume/create@1");
+    assert_eq!(plan_new.steps[1].request.kind, "ninelives:vm/create@1");
+    let preview = restore_preview_text(&plan_new, true);
+    assert!(preview.contains("web backup b-1d-0"), "{preview}");
+    assert!(preview.contains("web-restored [new VM]"), "{preview}");
+    assert!(preview.contains("dry run: nothing was sent"), "{preview}");
+    let preview_json: Value = serde_json::from_str(&restore_json(&plan_new, true, None)).unwrap();
+    assert_eq!(preview_json["dry_run"], true);
+    assert_eq!(preview_json["same_vm"], false);
+    assert_eq!(preview_json["target_vm"], "web-restored");
+
+    // 2. Restore in-place to same VM (creates volume, stops, deletes keeping old volumes, recreates).
+    let Command::BackupRestore(ask_same) =
+        parsed(&["restore", "web", "b-1d-0", "--dry-run"]).unwrap()
+    else {
+        panic!()
+    };
+    let plan_same = run(plan_from_log(&log, &ask_same)).unwrap();
+    assert!(plan_same.same_vm);
+    assert_eq!(plan_same.steps.len(), 4);
+    assert_eq!(plan_same.steps[0].request.kind, "ninelives:volume/create@1");
+    assert_eq!(plan_same.steps[1].request.kind, "ninelives:vm/stop@1");
+    assert_eq!(plan_same.steps[2].request.kind, "ninelives:vm/delete@1");
+    assert_eq!(plan_same.steps[2].request.body, json!({"volumes": "keep"}));
+    assert_eq!(plan_same.steps[3].request.kind, "ninelives:vm/create@1");
+
+    // 3. Unknown backup id gives clear error listing available backups.
+    let Command::BackupRestore(ask_missing) =
+        parsed(&["restore", "web", "b-missing", "--dry-run"]).unwrap()
+    else {
+        panic!()
+    };
+    let err = run(plan_from_log(&log, &ask_missing)).unwrap_err();
+    assert!(err.contains("b-1d-0") && err.contains("b-9-0"), "{err}");
+
+    // 4. Deleted VM still restores cleanly by recovering its last accepted spec.
+    log.put(
+        DECIDED,
+        1,
+        out(
+            "out",
+            "",
+            &json!({
+                "format": 1,
+                "request": 11,
+                "outcome": "granted",
+                "type": "ninelives:vm/delete@1",
+                "key": "web",
+                "body": {"volumes": "keep"}
+            }),
+        ),
+    );
+    let plan_deleted = run(plan_from_log(&log, &ask_same)).unwrap();
+    assert!(plan_deleted.same_vm);
+    // Already deleted, so no stop/delete steps needed — only volume create + vm create.
+    assert_eq!(plan_deleted.steps.len(), 2);
+}
+
+/// Issue #336 end-to-end verification: a scheduled backup runs on `nl_vm_backup`,
+/// prunes older backups according to retention policy (`keep-last: 2`,
+/// `keep-daily: 1`), and restores a surviving backup to a new VM through
+/// `plan_restore` + `nl_vm_placement::placement::Placement`.
+#[test]
+fn e2e_scheduled_backup_prunes_by_retention_and_restores_to_new_vm() {
+    use nl_vm_backup::Policy;
+    use nl_vm_backup::controller::{
+        Controller as BackupController, Ended, Input as BackupInput, Output as BackupOutput,
+        Record as BackupRecord, Schedule as BackupSchedule, What as BackupWhat,
+    };
+    use nl_vm_placement::body;
+
+    const DAY: i64 = 86_400;
+    const T0: i64 = 1_800_000_000;
+
+    // 1. Run scheduled backups for VM `web` across 4 days with retention keep_last=2, keep_daily=1.
+    let mut backup_ctrl = BackupController::new();
+    let mut off = 0u64;
+    let mut step = |at_s: i64, input: BackupInput| -> Vec<BackupOutput> {
+        off += 1;
+        backup_ctrl.step(BackupRecord {
+            at_s,
+            offset: off,
+            input,
+        })
+    };
+    step(
+        T0,
+        BackupInput::Schedule {
+            vm: "web".to_owned(),
+            schedule: Some(BackupSchedule {
+                every_s: DAY,
+                keep: Policy {
+                    last: 2,
+                    daily: 1,
+                    weekly: 0,
+                    monthly: 0,
+                },
+            }),
+        },
+    );
+    let mut recorded: Vec<(String, i64)> = Vec::new();
+    let mut pruned: Vec<String> = Vec::new();
+
+    let mut run_due = |at_s: i64, input: BackupInput| {
+        let outs = step(at_s, input);
+        for o in outs {
+            if let BackupOutput::Ask {
+                step: step_id,
+                what: BackupWhat::BackUp { .. },
+                ..
+            } = o
+            {
+                step(
+                    at_s + 10,
+                    BackupInput::Started {
+                        step: step_id.clone(),
+                    },
+                );
+                let after = step(
+                    at_s + 60,
+                    BackupInput::Ended {
+                        step: step_id.clone(),
+                        ended: Ended::BackedUp,
+                    },
+                );
+                for a in after {
+                    match a {
+                        BackupOutput::Recorded { backup, time, .. } => {
+                            recorded.push((backup, time));
+                        }
+                        BackupOutput::Ask {
+                            step: prune_step,
+                            what: BackupWhat::Prune { backups, .. },
+                            ..
+                        } => {
+                            step(
+                                at_s + 70,
+                                BackupInput::Started {
+                                    step: prune_step.clone(),
+                                },
+                            );
+                            let pruned_out = step(
+                                at_s + 80,
+                                BackupInput::Ended {
+                                    step: prune_step,
+                                    ended: Ended::Pruned,
+                                },
+                            );
+                            for p in pruned_out {
+                                if let BackupOutput::Pruned { backups: gone, .. } = p {
+                                    pruned.extend(gone);
+                                }
+                            }
+                            assert!(!backups.is_empty());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    };
+
+    run_due(
+        T0,
+        BackupInput::Placed {
+            vm: "web".to_owned(),
+            host: Some("worker-1".to_owned()),
+        },
+    );
+    for day in 1..=3 {
+        let now = T0 + day * DAY + 120;
+        run_due(now, BackupInput::Tick);
+    }
+
+    assert_eq!(
+        recorded.len(),
+        4,
+        "expected 4 scheduled backups across 4 days"
+    );
+    assert_eq!(
+        pruned.len(),
+        2,
+        "keep_last=2, keep_daily=1 must prune the oldest 2"
+    );
+    let surviving: Vec<(String, i64)> = recorded
+        .into_iter()
+        .filter(|(id, _)| !pruned.contains(id))
+        .collect();
+    assert_eq!(surviving.len(), 2);
+
+    // 2. Materialize the surviving backups, VM description, and volumes in MemLog
+    //    and plan a restore of the newest surviving backup to a brand new VM `web-restored`.
+    let mut log = MemLog::default();
+    for (idx, (id, ts)) in surviving.iter().enumerate() {
+        log.put(
+            BACKUPS,
+            idx as u64,
+            out(
+                "out",
+                &format!("backup/web/{id}"),
+                &json!({"format": 1, "vm": "web", "backup": id, "time": ts}),
+            ),
+        );
+    }
+    let vm_body = json!({
+        "vcpus": 2,
+        "memory_mib": 1024,
+        "disks": [{"volume": "web-os", "boot": true}],
+        "nics": [{"network": "office", "address": "10.20.0.10"}],
+        "cloud_init": {"user": "ops", "host_name": "web"}
+    });
+    log.put(
+        DECIDED,
+        0,
+        out(
+            "out",
+            "",
+            &json!({
+                "format": 1,
+                "request": 1,
+                "outcome": "granted",
+                "type": "ninelives:vm/create@1",
+                "key": "web",
+                "body": vm_body
+            }),
+        ),
+    );
+    log.put(
+        "wl.vm-placement.out",
+        0,
+        out(
+            "out",
+            "volume/web-os",
+            &json!({
+                "format": 1,
+                "id": "v0-d0",
+                "length": 10_u64 << 30,
+                "copies": 1,
+                "owner": "p:op",
+                "host": "worker-1",
+                "vm": "web",
+                "made": 0
+            }),
+        ),
+    );
+    log.put(
+        "wl.vm-placement.out",
+        1,
+        out(
+            "out",
+            "vm/web",
+            &json!({"format": 1, "host": "worker-1", "owner": "p:op", "made": 0}),
+        ),
+    );
+
+    let (chosen_id, chosen_time) = surviving.last().unwrap();
+    let Command::BackupRestore(ask) = parsed(&[
+        "restore",
+        "web",
+        chosen_id,
+        "--as",
+        "web-restored",
+        "--machine",
+        "worker-2",
+    ])
+    .unwrap() else {
+        panic!()
+    };
+    let plan = run(plan_from_log(&log, &ask)).unwrap();
+    assert_eq!(plan.backup_id, *chosen_id);
+    assert_eq!(plan.backup_time_s, *chosen_time);
+    assert_eq!(plan.target_vm, "web-restored");
+    assert_eq!(plan.steps.len(), 2);
+
+    // 3. Validate every planned request body directly with `nl_vm_placement::body`
+    //    (the exact schema parser shared by admission and vm-placement).
+    let vol_req = &plan.steps[0].request;
+    let vol_ask = body::volume(&vol_req.body).unwrap();
+    assert_eq!(vol_ask.size_gib, 10);
+    let b = vol_ask.backup.unwrap();
+    assert_eq!(
+        (b.vm.as_str(), b.id.as_str(), b.disk),
+        ("web", chosen_id.as_str(), 0)
+    );
+
+    let vm_req = &plan.steps[1].request;
+    let vm_ask = body::vm(&vm_req.body).unwrap();
+    assert_eq!(vm_ask.vcpus, 2);
+    assert_eq!(vm_ask.memory_mib, 1024);
+    assert_eq!(vm_ask.disks.len(), 1);
+    assert_eq!(
+        vm_ask.disks[0].volume.as_deref(),
+        Some(vol_req.key.as_str())
+    );
+    assert!(
+        vm_ask.nics[0].address.is_none(),
+        "new VM must not reuse source fixed IP"
+    );
+    assert_eq!(vm_ask.machine.as_deref(), Some("worker-2"));
+
+    // Pruned backup id is no longer restorable from the cluster log.
+    let Command::BackupRestore(ask_pruned) =
+        parsed(&["restore", "web", &pruned[0], "--as", "web-old"]).unwrap()
+    else {
+        panic!()
+    };
+    assert!(run(plan_from_log(&log, &ask_pruned)).is_err());
+}

@@ -563,6 +563,18 @@ pub(crate) async fn vm_action(
                 }
             }
         }
+        VmAsk::BackupRestore {
+            source_vm,
+            backup_id,
+            target_vm,
+            machine,
+            start,
+        } => {
+            return vm_backup_restore_action(
+                &conn, &source_vm, &backup_id, target_vm, machine, start,
+            )
+            .await;
+        }
         VmAsk::AppStop { app } => {
             let label = format!("stop app {app}");
             match ninelives_start::vm::app_stop_request(&app) {
@@ -1167,6 +1179,232 @@ pub(crate) async fn vm_history(on: connect::Form, name: String) -> crate::vm_ops
             VmHistoryState::Ready(rows)
         }
         Err(why) => VmHistoryState::Unavailable(sentence(&format!("{why:?}"))),
+    }
+}
+
+/// Executes a planned backup restore (volume/create@1 per disk, optional
+/// stop+delete keeping old volumes for in-place restore, and vm/create@1)
+/// sequentially through admission and `vm-placement`.
+async fn vm_backup_restore_action(
+    conn: &ninelives_reader::conn::Conn,
+    source_vm: &str,
+    backup_id: &str,
+    target_vm: Option<String>,
+    machine: Option<String>,
+    start: bool,
+) -> crate::vm_ops::VmOutcome {
+    use crate::vm_ops::VmOutcome;
+    use ninelives_start::backup::{RestoreSpec, RestoreTarget, disks_from_described, plan_restore};
+
+    let target_display = target_vm.as_deref().unwrap_or(source_vm);
+    let label = format!("restore {source_vm}/{backup_id} to {target_display}");
+    let (reader, intake) = match ninelives_start::connect(conn).await {
+        Ok(both) => both,
+        Err(why) => {
+            return VmOutcome::Error {
+                title: format!("Could not {label}."),
+                detail: sentence(&format!("{why:#}")),
+            };
+        }
+    };
+    let control = reader.beside(ninelives_start::typed::CONTROL);
+    let backups = match ninelives_reader::backups::Backups::read(&control).await {
+        Ok(b) => b,
+        Err(why) => {
+            return VmOutcome::Error {
+                title: format!("Could not read backups for {source_vm}."),
+                detail: sentence(&format!("{:#}", ninelives_reader::error::said(why))),
+            };
+        }
+    };
+    let Some(found_backup) = backups
+        .of(source_vm)
+        .into_iter()
+        .find_map(|f| f.value.as_ref().ok().filter(|b| b.backup == backup_id))
+    else {
+        return VmOutcome::Refused {
+            title: format!("Cannot {label}."),
+            detail: format!("Backup “{backup_id}” is not recorded for VM “{source_vm}”."),
+            decision: None,
+        };
+    };
+
+    let current = match ninelives_reader::vms::described(&control, source_vm).await {
+        Ok(f) => f,
+        Err(why) => {
+            return VmOutcome::Error {
+                title: format!("Could not read description of {source_vm}."),
+                detail: sentence(&format!("{:#}", ninelives_reader::error::said(why))),
+            };
+        }
+    };
+    let (target_exists, described) = match current {
+        ninelives_reader::vms::Found::There(d) => (true, d),
+        ninelives_reader::vms::Found::Deleted { .. } => {
+            match ninelives_reader::vms::last_described(&control, source_vm).await {
+                Ok(ninelives_reader::vms::Found::There(d)) => (false, d),
+                _ => {
+                    return VmOutcome::Refused {
+                        title: format!("Cannot {label}."),
+                        detail: format!(
+                            "VM “{source_vm}” was deleted and its previous description was not found."
+                        ),
+                        decision: None,
+                    };
+                }
+            }
+        }
+        _ => {
+            return VmOutcome::Refused {
+                title: format!("Cannot {label}."),
+                detail: format!("VM “{source_vm}” has no accepted description in admission."),
+                decision: None,
+            };
+        }
+    };
+    let volumes = match ninelives_reader::volumes::Volumes::read(&control).await {
+        Ok(v) => v,
+        Err(why) => {
+            return VmOutcome::Error {
+                title: format!("Could not read volumes for {source_vm}."),
+                detail: sentence(&format!("{:#}", ninelives_reader::error::said(why))),
+            };
+        }
+    };
+    let disks = match disks_from_described(&described, &volumes, None) {
+        Ok(d) => d,
+        Err(why) => {
+            return VmOutcome::Refused {
+                title: format!("Cannot {label}."),
+                detail: sentence(&why),
+                decision: None,
+            };
+        }
+    };
+    let target = match target_vm {
+        Some(name) if !name.trim().is_empty() => RestoreTarget::NewVm(name),
+        _ => RestoreTarget::SameVm,
+    };
+    let target_running = target_exists && volumes.vms.contains_key(source_vm);
+    let plan = match plan_restore(&RestoreSpec {
+        source_vm: source_vm.to_owned(),
+        backup_id: backup_id.to_owned(),
+        backup_time_s: found_backup.time,
+        target,
+        source_body: described.body,
+        disks,
+        target_exists,
+        target_running,
+        machine,
+        start,
+    }) {
+        Ok(p) => p,
+        Err(why) => {
+            return VmOutcome::Refused {
+                title: format!("Cannot {label}."),
+                detail: sentence(&why),
+                decision: None,
+            };
+        }
+    };
+
+    let mut last_decision = None;
+    let total = plan.steps.len();
+    for (idx, step) in plan.steps.iter().enumerate() {
+        let outcome = settle_typed_request(&control, &intake, &step.label, &step.request).await;
+        match outcome {
+            VmOutcome::Done { decision, .. } => {
+                last_decision = decision;
+            }
+            failed => {
+                let n = idx.saturating_add(1);
+                return match failed {
+                    VmOutcome::Refused {
+                        detail, decision, ..
+                    } => VmOutcome::Refused {
+                        title: format!("Restore stopped at step {n}/{total}: {}.", step.label),
+                        detail,
+                        decision,
+                    },
+                    VmOutcome::Error { detail, .. } => VmOutcome::Error {
+                        title: format!("Restore stopped at step {n}/{total}: {}.", step.label),
+                        detail,
+                    },
+                    other => other,
+                };
+            }
+        }
+    }
+    VmOutcome::Done {
+        title: format!("Restored {source_vm}/{backup_id} to {}.", plan.target_vm),
+        detail: format!(
+            "Completed all {total} steps ({} restored volume{}).",
+            plan.disks.len(),
+            if plan.disks.len() == 1 { "" } else { "s" }
+        ),
+        decision: last_decision,
+    }
+}
+
+/// Reads recorded backup points, schedule, and missed backup notice for one VM
+/// from `wl.vm-backup.out` (#336).
+pub(crate) async fn vm_backups(on: connect::Form, name: String) -> crate::vm_ops::VmBackupsState {
+    use crate::vm_ops::{
+        BackupMissedView, BackupPointView, BackupScheduleView, VmBackupsSnapshot, VmBackupsState,
+    };
+
+    let Ok(conn) = crate::live::conn(&on) else {
+        return VmBackupsState::Unavailable("Connection settings are not complete.".to_string());
+    };
+    let reader = match Felix::connect(&conn).await {
+        Ok(r) => r,
+        Err(why) => return VmBackupsState::Unavailable(sentence(&format!("{why:#}"))),
+    };
+    let control = reader.beside(ninelives_reader::resources::SYSTEM);
+    match ninelives_reader::backups::Backups::read(&control).await {
+        Ok(read) => {
+            let schedule = read
+                .schedules
+                .get(&name)
+                .and_then(|f| f.value.as_ref().ok())
+                .map(|s| BackupScheduleView {
+                    every_s: s.every_s,
+                    last: s.keep.last,
+                    daily: s.keep.daily,
+                    weekly: s.keep.weekly,
+                    monthly: s.keep.monthly,
+                });
+            let mut backups: Vec<BackupPointView> = read
+                .of(&name)
+                .into_iter()
+                .filter_map(|f| {
+                    f.value.as_ref().ok().map(|b| BackupPointView {
+                        id: b.backup.clone(),
+                        time_s: b.time,
+                        offset: f.at,
+                    })
+                })
+                .collect();
+            backups.sort_by(|a, b| b.time_s.cmp(&a.time_s).then_with(|| a.id.cmp(&b.id)));
+            let missed = read
+                .missed
+                .get(&name)
+                .and_then(|f| f.value.as_ref().ok())
+                .map(|m| BackupMissedView {
+                    backup: m.backup.clone(),
+                    at_s: m.at_s,
+                    why: m.why.clone(),
+                });
+            VmBackupsState::Ready(VmBackupsSnapshot {
+                schedule,
+                backups,
+                missed,
+            })
+        }
+        Err(why) => VmBackupsState::Unavailable(sentence(&format!(
+            "{:#}",
+            ninelives_reader::error::said(why)
+        ))),
     }
 }
 

@@ -32,11 +32,13 @@ mod run {
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use felixd_driver::desired::{self, Place, Tracker, Watch};
-    use nl_driver_host::felix::Felix;
+    use nl_driver_host::felix::{Client, Felix};
     use nl_guest_dhcp::leases::Wanted;
     use nl_guest_dhcp::links::LinkWatch;
+    use nl_guest_dhcp::probe::{self, PROBE_EVERY, ProbeReport};
     use nl_guest_dhcp::service::{Service, TAPS_SOCKET, responder_tap};
     use nl_guest_dhcp::source::{Reader, host_key};
+    use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
     use super::say;
 
@@ -109,7 +111,11 @@ mod run {
             return ExitCode::from(2);
         };
         let (tx, rx) = channel();
-        let dhcp = std::thread::spawn(move || serve(&args.taps, args.lease_secs, &rx));
+        let (probe_tx, probe_rx) = unbounded_channel();
+        let serve_host = host.clone();
+        let dhcp = std::thread::spawn(move || {
+            serve(&args.taps, args.lease_secs, serve_host, &rx, probe_tx)
+        });
         let runtime = match tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -120,17 +126,20 @@ mod run {
                 return ExitCode::FAILURE;
             }
         };
-        runtime.block_on(read(felix, host, tx, &dhcp));
+        runtime.block_on(read(felix, host, tx, probe_rx, &dhcp));
         ExitCode::FAILURE
     }
 
     /// Reads what to serve, again after the host's entry changes and every
     /// [`AGAIN`] (or [`SOON`] while something is waited for), and hands each
-    /// new set to the DHCP side. Ends only when the DHCP side has.
+    /// new set to the DHCP side. Also publishes VLAN reachability probe
+    /// reports from the DHCP side to [`probe::STREAM`]. Ends only when the
+    /// DHCP side has.
     async fn read(
         felix: Felix,
         host: String,
         tx: Sender<Wanted>,
+        mut probe_rx: UnboundedReceiver<ProbeReport>,
         dhcp: &std::thread::JoinHandle<()>,
     ) {
         let client = loop {
@@ -158,10 +167,12 @@ mod run {
         );
         let mut watch: Option<Watch> = None;
         let mut last: Option<Wanted> = None;
+        let mut probe_err: Option<String> = None;
         loop {
             if dhcp.is_finished() {
                 return;
             }
+            drain_probes(&felix, &client, &mut probe_rx, &mut probe_err).await;
             let wait = match reader.read().await {
                 Ok(read) => {
                     if last.as_ref() != Some(&read.wanted) {
@@ -192,28 +203,117 @@ mod run {
                     Err(e) => say(&format!("watching the host's entry: {e:#}")),
                 }
             }
-            match watch.as_mut() {
-                Some(w) => {
-                    tokio::select! {
-                        changed = w.next() => if let Err(e) = changed {
-                            say(&format!("watching the host's entry: {e:#}"));
-                            tokio::time::sleep(RETRY).await;
-                        },
-                        () = tokio::time::sleep(wait) => {}
+            let sleep = tokio::time::sleep(wait);
+            tokio::pin!(sleep);
+            loop {
+                match watch.as_mut() {
+                    Some(w) => {
+                        tokio::select! {
+                            changed = w.next() => {
+                                if let Err(e) = changed {
+                                    say(&format!("watching the host's entry: {e:#}"));
+                                    tokio::time::sleep(RETRY).await;
+                                }
+                                break;
+                            }
+                            report = probe_rx.recv() => {
+                                let Some(report) = report else {
+                                    return;
+                                };
+                                publish_latest(&felix, &client, report, &mut probe_rx, &mut probe_err).await;
+                            }
+                            () = &mut sleep => break,
+                        }
+                    }
+                    None => {
+                        tokio::select! {
+                            report = probe_rx.recv() => {
+                                let Some(report) = report else {
+                                    return;
+                                };
+                                publish_latest(&felix, &client, report, &mut probe_rx, &mut probe_err).await;
+                            }
+                            () = &mut sleep => break,
+                        }
                     }
                 }
-                None => tokio::time::sleep(wait).await,
+            }
+        }
+    }
+
+    async fn drain_probes(
+        felix: &Felix,
+        client: &Client,
+        probe_rx: &mut UnboundedReceiver<ProbeReport>,
+        last_err: &mut Option<String>,
+    ) {
+        let mut latest = None;
+        while let Ok(report) = probe_rx.try_recv() {
+            latest = Some(report);
+        }
+        if let Some(report) = latest {
+            publish_report(felix, client, &report, last_err).await;
+        }
+    }
+
+    async fn publish_latest(
+        felix: &Felix,
+        client: &Client,
+        first: ProbeReport,
+        probe_rx: &mut UnboundedReceiver<ProbeReport>,
+        last_err: &mut Option<String>,
+    ) {
+        let mut latest = first;
+        while let Ok(next) = probe_rx.try_recv() {
+            latest = next;
+        }
+        publish_report(felix, client, &latest, last_err).await;
+    }
+
+    async fn publish_report(
+        felix: &Felix,
+        client: &Client,
+        report: &ProbeReport,
+        last_err: &mut Option<String>,
+    ) {
+        let payload = match serde_json::to_vec(report) {
+            Ok(p) => p,
+            Err(e) => {
+                let msg = format!("encoding VLAN probe report: {e}");
+                if last_err.as_deref() != Some(msg.as_str()) {
+                    say(&msg);
+                    *last_err = Some(msg);
+                }
+                return;
+            }
+        };
+        match felix.publish(client, SYSTEM, probe::STREAM, payload).await {
+            Ok(()) => {
+                *last_err = None;
+            }
+            Err(e) => {
+                let msg = format!("publishing VLAN probe report: {e:#}");
+                if last_err.as_deref() != Some(msg.as_str()) {
+                    say(&msg);
+                    *last_err = Some(msg);
+                }
             }
         }
     }
 
     /// The DHCP side: one poll over every VLAN's tap, with each new set from
     /// [`read`] put into it between turns. Returns when the taps' poll fails.
-    fn serve(taps: &Path, lease_secs: u32, rx: &Receiver<Wanted>) {
+    fn serve(
+        taps: &Path,
+        lease_secs: u32,
+        host: String,
+        rx: &Receiver<Wanted>,
+        probe_tx: UnboundedSender<ProbeReport>,
+    ) {
         let seed = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.subsec_nanos() ^ std::process::id());
-        let mut service = Service::new(seed);
+        let mut service = Service::new(seed).with_probe(probe::random_token());
         match LinkWatch::open() {
             Ok(links) => service.watch_links(links),
             // The guests are still announced to every third of the lease.
@@ -224,6 +324,8 @@ mod run {
         let mut done = true;
         let mut tried = Instant::now();
         let mut said: Option<String> = None;
+        let mut last_report: Option<ProbeReport> = None;
+        let mut last_sent = Instant::now();
         loop {
             if let Err(e) = service.turn(Some(TURN), Instant::now) {
                 say(&format!("the taps: {e}"));
@@ -248,6 +350,15 @@ mod run {
                         say(why);
                     }
                     said = failed;
+                }
+            }
+            if let Some(report) = service.probe_report(&host) {
+                let changed = last_report.as_ref() != Some(&report);
+                let heartbeat = !report.vlans.is_empty() && last_sent.elapsed() >= PROBE_EVERY;
+                if (changed && (!report.vlans.is_empty() || last_report.is_some())) || heartbeat {
+                    let _ = probe_tx.send(report.clone());
+                    last_report = Some(report);
+                    last_sent = Instant::now();
                 }
             }
         }

@@ -302,9 +302,16 @@ const fn program(id: &'static str, reads: &'static [&'static str]) -> Program {
 /// before anybody else holds a right in `system`.
 pub const PROGRAMS: &[Program] = &[
     // `wl.vm-ha.out`: where `vm-ha` moved a VM's port.
+    // `inputs.guest-dhcp`: VLAN reachability probe reports from each machine's
+    // `nl-guest-dhcp` (#582).
     program(
         "ipam",
-        &["wl.admission.out", "wl.vm-placement.out", "wl.vm-ha.out"],
+        &[
+            "wl.admission.out",
+            "wl.vm-placement.out",
+            "wl.vm-ha.out",
+            "inputs.guest-dhcp",
+        ],
     ),
     program(
         "vm-placement",
@@ -387,6 +394,7 @@ const READ_BY_PROGRAMS: &[&str] = &[
     "obs.storage-box",
     "obs.storage-replicated",
     "obs.vm-backup",
+    "inputs.guest-dhcp",
     "inputs.library",
     "inputs.figures",
     "inputs.tunnel",

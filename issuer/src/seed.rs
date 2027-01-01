@@ -225,6 +225,7 @@ const SERVICES: [(Service, &[Rule]); 12] = [
             // keys go on with `lease/` and `network/`.
             ("cache", "views/ipam/out/*", "cache.read"),
             ("stream", "wl.ipam.out", "stream.subscribe"),
+            ("stream", "inputs.guest-dhcp", "stream.publish"),
         ],
     ),
     // Everything it does comes from felixd's own roles ([`SYSTEM_NODE_ROLE`],

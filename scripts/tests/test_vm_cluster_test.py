@@ -34,9 +34,72 @@ class Listings(unittest.TestCase):
         self.assertFalse(t.copies_ready("", "pair-os"))
 
     def test_an_address_is_the_vms_own(self):
-        leases = "10.20.0.10  card 0 of VM web, x\n10.20.0.11  card 0 of VM pair, y\n"
+        leases = (
+            "10.20.0.10  card 0 of VM web, x\n"
+            "10.20.0.11  card 0 of VM pair, y\n"
+            "10.30.0.10  card 1 of VM remote, z\n"
+        )
         self.assertEqual(t.lease_address(leases, "pair"), "10.20.0.11")
         self.assertIsNone(t.lease_address(leases, "pai"))
+        self.assertEqual(t.lease_address(leases, "remote", card=1), "10.30.0.10")
+        self.assertIsNone(t.lease_address(leases, "remote", card=0))
+
+    def test_vlan_reachability_parsing(self):
+        healthy = (
+            "/net/  computed: the address controller's networks\n"
+            "office/  private, VLAN 120, 10.20.0.0/24, pool 10.20.0.10 to 10.20.0.18, "
+            "2 cards, made by wl.admission.out@4, VLAN 120 reachable across 2 machines\n"
+        )
+        self.assertTrue(t.vlan_reachable(healthy, "office", machines=2))
+        self.assertFalse(t.vlan_reachable(healthy, "office", machines=3))
+        self.assertEqual(t.vlan_unheard(healthy), [])
+
+        dir_ok = (
+            "/net/office/  computed: network office\n"
+            "leases  2 cards, 2 with an address\n"
+            "reachability  all 2 machines hear each other on VLAN 120\n"
+        )
+        self.assertTrue(t.vlan_reachable(dir_ok, "office", machines=2))
+
+        broken = (
+            "/net/  computed: the address controller's networks\n"
+            "office/  private, VLAN 120, 10.20.0.0/24, pool 10.20.0.10 to 10.20.0.18, "
+            "2 cards, made by wl.admission.out@4; WARNING: node-3 does not hear node-1 "
+            "and node-2 on VLAN 120: allow it on their switch ports\n"
+        )
+        self.assertFalse(t.vlan_reachable(broken, "office", machines=2))
+        self.assertEqual(
+            t.vlan_unheard(broken),
+            ["node-3 does not hear node-1 and node-2 on VLAN 120: allow it on their switch ports"],
+        )
+
+    def test_why_reaches_request_and_reconfigure_helpers(self):
+        why = (
+            "/net/office/leases/10.20.0.10  its record, the address controller's out output lease/web/0\n"
+            "  <- wl.vm-placement.out@12\n"
+            "  <- wl.admission.out@7\n"
+            "  <- sys.intake@4 ninelives:vm/create@1 web\n"
+        )
+        self.assertTrue(t.why_reaches_request(why, "web"))
+        self.assertFalse(t.why_reaches_request(why, "other"))
+        self.assertFalse(t.why_reaches_request("only wl.ipam.out@3 web", "web"))
+
+        body = {
+            "vcpus": 1,
+            "memory_mib": 1024,
+            "disks": [{"volume": "web-os", "boot": True}],
+            "nics": [{"network": "office"}],
+        }
+        attached = t.with_volume(body, "shared-data", True)
+        self.assertEqual(attached["disks"], [{"volume": "web-os", "boot": True}, {"volume": "shared-data"}])
+        self.assertEqual(len(body["disks"]), 1)
+        detached = t.with_volume(attached, "shared-data", False)
+        self.assertEqual(detached["disks"], [{"volume": "web-os", "boot": True}])
+
+        with_priv = t.with_network(body, "priv-a", True)
+        self.assertEqual(with_priv["nics"], [{"network": "office"}, {"network": "priv-a"}])
+        without_priv = t.with_network(with_priv, "priv-a", False)
+        self.assertEqual(without_priv["nics"], [{"network": "office"}])
 
 
 class Arguments(unittest.TestCase):

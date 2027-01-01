@@ -17,6 +17,8 @@ use crate::alloc::{
     Cause, Input, Ipam, MAX_NETWORKS, NetworkRefusal, NetworkRequest, NicAsk, Outcome, Record,
     Refusal,
 };
+use crate::probe::ProbeState;
+pub use crate::probe::{HEARD, PROBES};
 use crate::{Kind, Network, Range, body};
 
 /// Admission's decisions.
@@ -129,6 +131,9 @@ pub struct Controller {
     used: BTreeMap<String, Used>,
     quotas: Quotas,
     copies: Copies,
+    /// Correlated inter-compute VLAN reachability probes (`heard/<network>`).
+    #[serde(default)]
+    probes: ProbeState,
 }
 
 /// The networks of apps' copies, which go when their copy is over. The requests
@@ -162,6 +167,7 @@ impl Default for Controller {
             used: BTreeMap::new(),
             quotas: Quotas::default(),
             copies: Copies::default(),
+            probes: ProbeState::default(),
         }
     }
 }
@@ -225,6 +231,7 @@ impl Controller {
             DECISIONS => self.decided(read),
             PLACEMENT => self.placed(read),
             HA => moved(read),
+            PROBES => self.probes.record(read, self.ipam.networks()),
             other => Err(NotTaken::Input(other.to_owned())),
         }
     }
@@ -332,6 +339,7 @@ impl Controller {
             }
         }
         let counted = self.count(&done, by);
+        let heard = self.probes.sync(self.ipam.networks());
         let first = done.iter().find_map(|o| match o {
             Outcome::NetworkEntry { network, .. } => Some(match network {
                 Some(_) => answer("written", None),
@@ -343,7 +351,7 @@ impl Controller {
             _ => None,
         });
         let written = first.into_iter().chain(Self::written(done));
-        Ok(written.chain(counted).collect())
+        Ok(written.chain(counted).chain(heard).collect())
     }
 
     /// Counts the networks that are there or gone since a request of `by`, and

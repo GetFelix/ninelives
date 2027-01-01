@@ -75,6 +75,8 @@ const MAX_PINS: u32 = 65_536;
 
 const ETH_IP: u16 = 0x0800;
 const ETH_ARP: u16 = 0x0806;
+/// Local-use EtherType for inter-compute VLAN reachability probes (#582).
+const ETH_PROBE: u16 = 0x88b5;
 const DHCP_SERVER: u16 = 67;
 const DHCP_CLIENT: u16 = 68;
 /// Reserved: no packet has it.
@@ -263,6 +265,12 @@ pub(super) fn compile(guest: &Guest, lan: Option<&Lan>) -> Table {
             rule(&[&to_guest[..], &[Ether(ETH_ARP)]].concat(), Accept),
         ]);
     }
+    // VLAN reachability probes (#582): only between the responder tap and the
+    // 802.1Q uplink; never from or to any guest port (`nlt*`, `nla*`) or tunnel.
+    forward.extend([
+        rule(&[From(RESPONDER), To(UPLINK), Ether(ETH_PROBE)], Accept),
+        rule(&[From(UPLINK), To(RESPONDER), Ether(ETH_PROBE)], Accept),
+    ]);
     if let Some(lan) = lan {
         forward.extend(on_the_lan(lan, &guest.machines));
     }
@@ -328,8 +336,9 @@ fn show(rule: &Rule) -> String {
         parts.push(match m {
             Match::From(name) => format!("iifname \"{name}*\""),
             Match::To(name) => format!("oifname \"{name}*\""),
+            Match::Ether(ETH_IP) => "ether type ip".to_owned(),
             Match::Ether(ETH_ARP) => "ether type arp".to_owned(),
-            Match::Ether(_) => "ether type ip".to_owned(),
+            Match::Ether(other) => format!("ether type {other:#06x}"),
             Match::Whole => format!("meta l4proto != {NO_PROTOCOL}"),
             Match::UdpFrom(port) => format!("udp sport {port}"),
             Match::Udp(from, to) => format!("udp sport {from} udp dport {to}"),

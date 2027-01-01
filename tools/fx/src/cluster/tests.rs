@@ -423,12 +423,17 @@ fn a_system_init_names_the_copiers_and_starts_the_programs() {
     assert_eq!(ended.last, "felixd run for tunnel");
     let (_, made) = finalized.last().unwrap();
     assert_eq!(made, "inputs.tunnel in system Stream(ForGood)");
-    // What the services keep is there before the programs, for they need it.
-    let kept = &finalized[1..finalized.len() - 1];
+    // What the services keep is there before the programs, for they need it;
+    // then `inputs.guest-dhcp` for ipam, then `inputs.tunnel` for tunnel.
+    let kept = &finalized[1..finalized.len() - 2];
     assert_eq!(kept.len(), logs::OF_SERVICES.len());
     assert_eq!(
         kept[0].1,
         "plg.credentials.says in system Stream(Seconds(604800))"
+    );
+    assert_eq!(
+        finalized[finalized.len() - 2].1,
+        "inputs.guest-dhcp in system Stream(ForGood)"
     );
     let commands: Vec<_> = runner.ran.iter().map(|(_, args)| args[0].clone()).collect();
     let runs = programs::PROGRAMS.iter().map(|_| "run");
@@ -451,7 +456,12 @@ fn a_system_init_names_the_copiers_and_starts_the_programs() {
     assert_eq!(values(ipam, "--id"), ["ipam"]);
     assert_eq!(
         values(ipam, "--input"),
-        ["wl.admission.out", "wl.vm-placement.out", "wl.vm-ha.out"]
+        [
+            "wl.admission.out",
+            "wl.vm-placement.out",
+            "wl.vm-ha.out",
+            "inputs.guest-dhcp",
+        ]
     );
     assert_eq!(values(ipam, "--set"), ["lease-seconds=3600"]);
     assert_eq!(values(ipam, "--view"), ["out"]);
@@ -565,7 +575,10 @@ fn a_system_preview_names_each_program_and_its_hash() {
     let text = preview(&c, &init).unwrap();
     assert!(text.contains("publisher_principal"), "{text}");
     assert!(text.contains("felixd-system"), "{text}");
-    assert!(text.contains("write to for them: inputs.tunnel."), "{text}");
+    assert!(
+        text.contains("write to for them: inputs.guest-dhcp, inputs.tunnel."),
+        "{text}"
+    );
     for program in [
         "ipam",
         "vm-placement",

@@ -156,3 +156,86 @@ fn names_are_the_controllers() {
         assert!(!valid_name(bad), "{bad}");
     }
 }
+
+#[test]
+fn heard_records_are_folded_and_problems_worded() {
+    let mut log = records();
+    let broken = json!({
+        "format": 1,
+        "vlan": 3000,
+        "machines": {
+            "node-1": { "heard": ["node-2"], "unheard": ["node-3"] },
+            "node-2": { "heard": ["node-1"], "unheard": ["node-3"] },
+            "node-3": { "heard": [], "unheard": ["node-1", "node-2"] }
+        }
+    });
+    log.put(STREAM, 13, out("heard/lab", broken.to_string().as_bytes()));
+    log.put(STREAM, 14, out("heard/gone", broken.to_string().as_bytes()));
+    log.put(STREAM, 15, out("heard/gone", b""));
+    log.put(STREAM, 16, out("heard/bad", br#"{"format": 2}"#));
+
+    let read = run(Networks::read(&log)).unwrap();
+    assert!(!read.heard.contains_key("gone"));
+    assert!(
+        read.heard["bad"]
+            .value
+            .as_ref()
+            .unwrap_err()
+            .contains("format 2")
+    );
+
+    let lab = read.heard["lab"].value.as_ref().unwrap();
+    assert_eq!(lab.vlan, 3000);
+    assert!(!lab.is_healthy());
+    assert_eq!(
+        lab.problems(),
+        vec![
+            "node-1 does not hear node-3 on VLAN 3000: allow it on their switch ports",
+            "node-2 does not hear node-3 on VLAN 3000: allow it on their switch ports",
+            "node-3 does not hear node-1 and node-2 on VLAN 3000: allow it on their switch ports",
+        ]
+    );
+
+    let three = Heard {
+        vlan: 3000,
+        machines: BTreeMap::from([(
+            "node-4".to_owned(),
+            PeerReach {
+                heard: vec![],
+                unheard: vec![
+                    "node-1".to_owned(),
+                    "node-2".to_owned(),
+                    "node-3".to_owned(),
+                ],
+            },
+        )]),
+    };
+    assert_eq!(
+        three.problems(),
+        vec![
+            "node-4 does not hear node-1, node-2 and node-3 on VLAN 3000: allow it on their switch ports"
+        ]
+    );
+
+    let healthy = Heard {
+        vlan: 3000,
+        machines: BTreeMap::from([
+            (
+                "node-1".to_owned(),
+                PeerReach {
+                    heard: vec!["node-2".to_owned()],
+                    unheard: vec![],
+                },
+            ),
+            (
+                "node-2".to_owned(),
+                PeerReach {
+                    heard: vec!["node-1".to_owned()],
+                    unheard: vec![],
+                },
+            ),
+        ]),
+    };
+    assert!(healthy.is_healthy());
+    assert!(healthy.problems().is_empty());
+}

@@ -6,26 +6,115 @@
 //! nl-vm-driver --state DIR --slots N --children DIR
 //!              [--run DIR] [--storage SOCKET] [--taps SOCKET] [--vars-template PATH]
 //!              [--console-proxy UID] [--app-peer UID]
-//!              [--keep-vcpus N] [--keep-memory-mib N] [--label L]... [--namespace NS]
+//!              [--keep-vcpus N] [--keep-memory-mib N]
+//!              [--io-device MAJOR:MINOR|auto|none|PATH] [--io-max-bps N] [--io-max-iops N]
+//!              [--label L]... [--namespace NS] [--metrics ADDR]
 //! ```
 //!
 //! The pool socket is stdin (0017). From the environment: `FELIXD_NODE_ID`,
 //! the machine's name; `NINELIVES_INCARNATION`, its 32 hex digits from the
 //! join; and Felix's settings as `nl_driver_host::felix` reads them.
 
-use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 use crate::machine::Keep;
+use crate::qemu::{DEFAULT_IO_MAX_BPS, DEFAULT_IO_MAX_IOPS, IoLimit};
 
-pub const USAGE: &str = "usage: nl-vm-driver --state DIR --slots N --children DIR [--run DIR] [--storage SOCKET] [--taps SOCKET] [--vars-template PATH] [--console-proxy UID] [--app-peer UID] [--keep-vcpus N] [--keep-memory-mib N] [--io-device MAJOR:MINOR] [--io-max-bps N] [--io-max-iops N] [--label L]... [--namespace NS] [--metrics ADDR]
+pub const USAGE: &str = "usage: nl-vm-driver --state DIR --slots N --children DIR [--run DIR] [--storage SOCKET] [--taps SOCKET] [--vars-template PATH] [--console-proxy UID] [--app-peer UID] [--keep-vcpus N] [--keep-memory-mib N] [--io-device MAJOR:MINOR|auto|none|PATH] [--io-max-bps N] [--io-max-iops N] [--label L]... [--namespace NS] [--metrics ADDR]
 The pool socket is stdin. From the environment: FELIXD_NODE_ID, NINELIVES_INCARNATION, and FELIX_BROKERS, FELIX_SERVER_NAME, FELIX_AUTH_TENANT, FELIX_AUTH_TOKEN_FILE and FELIX_CA_FILE (FELIX_CLIENT_CERT_FILE and FELIX_CLIENT_KEY_FILE together, if given).";
 
 /// The run directory: one directory per VM, and the console and app sockets.
 pub const RUN: &str = "/run/ninelives/vm-driver";
+/// Where the volumes partition is mounted on a compute machine (volumes-partition.md).
+pub const VOLUMES_MOUNT: &str = "/var/lib/ninelives-volumes";
 /// Where the machine's felixd agent is a node: the driver's claims, action
 /// log and observed entries (0019's tenant namespace).
 pub const NAMESPACE: &str = "default";
+
+/// Which block device per-VM cgroup `io.max` ceilings apply to (T91, #345).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IoDevice {
+    /// Auto-detect the whole-disk block device backing the given mount path
+    /// (default: [`VOLUMES_MOUNT`]) from `/proc/self/mountinfo` and
+    /// `/proc/partitions`.
+    Auto(PathBuf),
+    /// Explicit `<major>:<minor>` block device.
+    Explicit(u32, u32),
+    /// Explicitly disable per-VM `io.max` enforcement.
+    None,
+}
+
+/// Per-VM cgroup `io.max` configuration from `--io-device`, `--io-max-bps`,
+/// and `--io-max-iops`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IoPolicy {
+    pub device: IoDevice,
+    pub bps: u64,
+    pub iops: u64,
+}
+
+impl Default for IoPolicy {
+    fn default() -> Self {
+        Self {
+            device: IoDevice::Auto(PathBuf::from(VOLUMES_MOUNT)),
+            bps: DEFAULT_IO_MAX_BPS,
+            iops: DEFAULT_IO_MAX_IOPS,
+        }
+    }
+}
+
+/// The runtime outcome of resolving an [`IoPolicy`] against `/proc`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolvedIo {
+    /// `io.max` will be written on every VM slot with this ceiling.
+    Enabled(IoLimit),
+    /// Disabled by `--io-device none`.
+    Disabled,
+    /// Auto-detection could not find a backing block device; caller logs and
+    /// continues without `io.max`.
+    Unavailable(String),
+}
+
+impl IoPolicy {
+    /// Resolves this policy to a concrete [`IoLimit`] by inspecting
+    /// `/proc/self/mountinfo` and `/proc/partitions` when [`IoDevice::Auto`].
+    #[must_use]
+    pub fn resolve(&self) -> ResolvedIo {
+        match &self.device {
+            IoDevice::None => ResolvedIo::Disabled,
+            IoDevice::Explicit(major, minor) => ResolvedIo::Enabled(IoLimit {
+                major: *major,
+                minor: *minor,
+                rbps: self.bps,
+                wbps: self.bps,
+                riops: self.iops,
+                wiops: self.iops,
+            }),
+            IoDevice::Auto(mount) => {
+                let mountinfo = match std::fs::read_to_string("/proc/self/mountinfo") {
+                    Ok(s) => s,
+                    Err(e) => return ResolvedIo::Unavailable(format!("/proc/self/mountinfo: {e}")),
+                };
+                let partitions = std::fs::read_to_string("/proc/partitions").unwrap_or_default();
+                match detect_block_device(mount, &mountinfo, &partitions) {
+                    Some((major, minor)) => ResolvedIo::Enabled(IoLimit {
+                        major,
+                        minor,
+                        rbps: self.bps,
+                        wbps: self.bps,
+                        riops: self.iops,
+                        wiops: self.iops,
+                    }),
+                    None => ResolvedIo::Unavailable(format!(
+                        "no block device mounted at {}",
+                        mount.display()
+                    )),
+                }
+            }
+        }
+    }
+}
 
 /// The flags.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,8 +129,8 @@ pub struct Args {
     pub console_proxy: Option<u32>,
     pub app_peer: Option<u32>,
     pub keep: Keep,
-    /// Optional per-VM cgroup `io.max` ceiling on a backing block device (T91).
-    pub io_limit: Option<crate::qemu::IoLimit>,
+    /// Per-VM cgroup `io.max` policy on the volumes block device (T91, #345).
+    pub io: IoPolicy,
     pub labels: BTreeSet<String>,
     pub namespace: String,
     /// The metrics port's address on loopback (figures.md); none without it.
@@ -143,29 +232,33 @@ impl Args {
                     .ok_or(format!("--io-max-iops {v}: a positive IOPS limit"))
             })
             .transpose()?;
-        let io_limit = match get("--io-device") {
+        let io_device = match get("--io-device") {
+            None | Some("auto") => IoDevice::Auto(PathBuf::from(VOLUMES_MOUNT)),
+            Some("none" | "off") => {
+                if io_bps.is_some() || io_iops.is_some() {
+                    return Err(
+                        "--io-max-bps and --io-max-iops cannot be used with --io-device none"
+                            .to_owned(),
+                    );
+                }
+                IoDevice::None
+            }
+            Some(dev) if dev.starts_with('/') => IoDevice::Auto(PathBuf::from(dev)),
             Some(dev) => {
                 let (major, minor) = dev
                     .split_once(':')
                     .and_then(|(a, b)| Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?)))
-                    .ok_or(format!("--io-device {dev}: MAJOR:MINOR"))?;
-                let bps = io_bps.unwrap_or(crate::qemu::DEFAULT_IO_MAX_BPS);
-                let iops = io_iops.unwrap_or(crate::qemu::DEFAULT_IO_MAX_IOPS);
-                Some(crate::qemu::IoLimit {
-                    major,
-                    minor,
-                    rbps: bps,
-                    wbps: bps,
-                    riops: iops,
-                    wiops: iops,
-                })
+                    .filter(|(major, _)| *major > 0)
+                    .ok_or(format!(
+                        "--io-device {dev}: MAJOR:MINOR, auto, none, or an absolute mount path"
+                    ))?;
+                IoDevice::Explicit(major, minor)
             }
-            None if io_bps.is_some() || io_iops.is_some() => {
-                return Err(
-                    "--io-max-bps and --io-max-iops need --io-device MAJOR:MINOR".to_owned(),
-                );
-            }
-            None => None,
+        };
+        let io = IoPolicy {
+            device: io_device,
+            bps: io_bps.unwrap_or(DEFAULT_IO_MAX_BPS),
+            iops: io_iops.unwrap_or(DEFAULT_IO_MAX_IOPS),
         };
         // Only nl-figures reads it, and from this machine (S18).
         let metrics = get("--metrics")
@@ -195,12 +288,125 @@ impl Args {
                 vcpus: u32::try_from(number("--keep-vcpus", 0, 1024)?).unwrap_or(0),
                 memory_mib: number("--keep-memory-mib", 0, 1 << 30)?,
             },
-            io_limit,
+            io,
             labels,
             namespace,
             metrics,
         })
     }
+}
+
+/// Resolves the whole-disk `(major, minor)` backing `mount` from the contents
+/// of `/proc/self/mountinfo` and `/proc/partitions`, suitable for cgroup v2
+/// `io.max` (which accepts whole block devices, not partitions).
+///
+/// Returns `None` if `mount` is not mounted or is backed by a non-block
+/// filesystem (`major == 0`, such as `tmpfs` or `overlay`).
+#[must_use]
+pub fn detect_block_device(mount: &Path, mountinfo: &str, partitions: &str) -> Option<(u32, u32)> {
+    let target = normalize_mount(mount.to_str()?);
+    let mut matched: Option<(u32, u32)> = None;
+    for line in mountinfo.lines() {
+        let mut fields = line.split_ascii_whitespace();
+        let _mount_id = fields.next()?;
+        let _parent_id = fields.next()?;
+        let dev = fields.next()?;
+        let _root = fields.next()?;
+        let mount_point = fields.next()?;
+        if normalize_mount(&unescape_mountinfo(mount_point)) != target {
+            continue;
+        }
+        let (maj, min) = dev.split_once(':')?;
+        let major = maj.parse::<u32>().ok()?;
+        let minor = min.parse::<u32>().ok()?;
+        matched = Some((major, minor));
+    }
+    let (major, minor) = matched?;
+    if major == 0 {
+        return None;
+    }
+    Some(whole_disk_dev((major, minor), partitions))
+}
+
+fn normalize_mount(path: &str) -> &str {
+    if path == "/" {
+        "/"
+    } else {
+        path.trim_end_matches('/')
+    }
+}
+
+/// Unescapes `/proc/self/mountinfo` octal escapes (`\040`, `\011`, `\012`, `\134`).
+fn unescape_mountinfo(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while let Some(&b) = bytes.get(i) {
+        if b == b'\\'
+            && let (Some(&d1), Some(&d2), Some(&d3)) = (
+                bytes.get(i.saturating_add(1)),
+                bytes.get(i.saturating_add(2)),
+                bytes.get(i.saturating_add(3)),
+            )
+            && (b'0'..=b'3').contains(&d1)
+            && (b'0'..=b'7').contains(&d2)
+            && (b'0'..=b'7').contains(&d3)
+        {
+            let v = ((d1.saturating_sub(b'0')) << 6)
+                | ((d2.saturating_sub(b'0')) << 3)
+                | (d3.saturating_sub(b'0'));
+            out.push(v);
+            i = i.saturating_add(4);
+            continue;
+        }
+        out.push(b);
+        i = i.saturating_add(1);
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Maps a partition `(major, minor)` to its parent whole-disk `(major, minor)`
+/// using `/proc/partitions`, leaving whole disks (e.g. `vda`, `nvme0n1`, `dm-0`)
+/// unchanged.
+fn whole_disk_dev(dev: (u32, u32), partitions: &str) -> (u32, u32) {
+    let mut by_dev: BTreeMap<(u32, u32), &str> = BTreeMap::new();
+    let mut by_name: BTreeMap<&str, (u32, u32)> = BTreeMap::new();
+    for line in partitions.lines() {
+        let mut fields = line.split_ascii_whitespace();
+        let (Some(maj), Some(min), Some(_blocks), Some(name)) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        let (Ok(major), Ok(minor)) = (maj.parse::<u32>(), min.parse::<u32>()) else {
+            continue;
+        };
+        by_dev.insert((major, minor), name);
+        by_name.insert(name, (major, minor));
+    }
+    let Some(&name) = by_dev.get(&dev) else {
+        return dev;
+    };
+    whole_disk_name(name)
+        .and_then(|parent| by_name.get(parent).copied())
+        .unwrap_or(dev)
+}
+
+/// Candidate parent whole-disk name for a Linux partition name (`vda8` -> `vda`,
+/// `sda12` -> `sda`, `nvme0n1p8` -> `nvme0n1`, `mmcblk0p8` -> `mmcblk0`,
+/// `loop0p8` -> `loop0`). Whole-disk names like `dm-0` produce `dm-` which is
+/// not present in `/proc/partitions`, so callers keep the original device.
+fn whole_disk_name(name: &str) -> Option<&str> {
+    let trimmed = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    if trimmed.len() == name.len() || trimmed.is_empty() {
+        return None;
+    }
+    if let Some(base) = trimmed.strip_suffix('p')
+        && base.as_bytes().last().is_some_and(u8::is_ascii_digit)
+    {
+        return Some(base);
+    }
+    Some(trimmed)
 }
 
 /// The ceiling a cgroup's `memory.max` sets, in bytes: None for `max`.

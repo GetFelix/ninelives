@@ -643,6 +643,15 @@ fn child(
     if let Err(e) = setsid() {
         fail(Step::Setsid, e.raw_os_error());
     }
+    // Give each child's process group a fresh core-scheduling cookie so
+    // sibling slots (e.g. two VMs) and host services never share an SMT core
+    // (T56, #347). Kernels without CONFIG_SCHED_CORE return EINVAL/ENOSYS.
+    if let Err(e) = sys::sched_core_create() {
+        let err = io(e);
+        if !super::sched_core_unsupported(err) {
+            fail(Step::SchedCore, err);
+        }
+    }
     if let Err(e) = sys::dup3(1, 2) {
         fail(Step::Stdio, io(e));
     }

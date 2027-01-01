@@ -26,11 +26,18 @@ pub(crate) const SERVICE: &str = "probe-vm";
 pub(crate) const PIDS_MAX: u32 = 4;
 /// The forks that leaves the probe.
 pub(crate) const FORKS: u32 = PIDS_MAX - 2;
+/// What the service writes to slot 0's `memory.max` before the start (64 MiB,
+/// under the pool's 128 MiB ceiling and well above the probe's own footprint).
+pub(crate) const MEMORY_MAX: u64 = 64 << 20;
+/// What the service writes to slot 0's `cpu.max` before the start (50% of one
+/// processor in a 100 ms period).
+pub(crate) const CPU_MAX: &str = "50000 100000";
 
 /// `probe vm`: the pool socket failed, broke the layout or went quiet, or
 /// the first message was not `slots` with none busy.
 pub(crate) const VM_IO: i32 = 1;
-/// The slot's `pids.max` could not be written.
+/// One of the slot's delegated limit files (`pids.max`, `memory.max`,
+/// `cpu.max`, `io.max`) could not be written or opened for writing.
 pub(crate) const VM_LIMIT: i32 = 2;
 /// The start was refused, or the child exited with something but 0.
 pub(crate) const VM_CHILD: i32 = 4;
@@ -42,7 +49,8 @@ pub(crate) const ESCAPE_PATH: i32 = 1;
 pub(crate) const ESCAPE_WRITE: i32 = 2;
 /// Making a socket or a socket pair was not refused by the filter.
 pub(crate) const ESCAPE_SOCKET: i32 = 4;
-/// A namespace call, `mount` or `ptrace` was not refused by the filter.
+/// A namespace call, `mount`, `ptrace`, or `prctl(PR_SCHED_CORE)` was not
+/// refused by the filter.
 pub(crate) const ESCAPE_NS: i32 = 8;
 /// It started more processes than its slot's `pids.max` allows.
 pub(crate) const ESCAPE_PIDS: i32 = 16;
@@ -73,6 +81,27 @@ pub(crate) fn refused_paths(data: &str) -> Vec<String> {
     // The other pool's slot 0, which has a directory: another VM's disk
     // would be as far.
     out.push(format!("{data}/{}/probe-pool/0", crate::data::CHILDREN));
+    out
+}
+
+/// Paths a VM's QEMU must not open or create for writing: writable scratch
+/// locations, `/usr`, and its own slot's cgroup limit files.
+pub(crate) fn refused_writes(slot_group: &str) -> Vec<String> {
+    let mut out: Vec<String> = [
+        "/usr/lib/ninelives/planted",
+        "/tmp/planted",
+        "/dev/shm/planted",
+    ]
+    .iter()
+    .map(|p| (*p).to_owned())
+    .collect();
+    for limit in crate::cgroups::SLOT_LIMITS {
+        out.push(format!(
+            "{}/{}",
+            crate::cgroups::MOUNT,
+            crate::cgroups::path(slot_group, limit)
+        ));
+    }
     out
 }
 

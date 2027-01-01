@@ -100,7 +100,23 @@ async fn run(args: Args, machine: Node, felix: Felix) -> ExitCode {
         Ok(h) => h,
         Err(e) => return fail("adopting what an earlier driver left", &format!("{e:#}")),
     };
-    let host = host.with_io_limit(args.io_limit);
+    let io_limit = match args.io.resolve() {
+        service::ResolvedIo::Enabled(limit) => {
+            say(&format!("per-VM io.max: {}", limit.to_line()));
+            Some(limit)
+        }
+        service::ResolvedIo::Disabled => {
+            say("per-VM io.max: disabled");
+            None
+        }
+        service::ResolvedIo::Unavailable(why) => {
+            say(&format!(
+                "per-VM io.max unavailable ({why}); continuing without io.max"
+            ));
+            None
+        }
+    };
+    let host = host.with_io_limit(io_limit);
     say(&format!("adopted {} VMs", adopted.len()));
     let plugin = Arc::new(VmPlugin::new(host, has));
     if let Some(uid) = args.console_proxy {

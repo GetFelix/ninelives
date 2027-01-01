@@ -16,6 +16,9 @@ pub(crate) enum Step {
     /// Unblock every signal and reset the handlers.
     Signals,
     Setsid,
+    /// Per-child core-scheduling cookie (`PR_SCHED_CORE_CREATE`), skipped when
+    /// the kernel lacks `CONFIG_SCHED_CORE` (`EINVAL`/`ENOSYS`).
+    SchedCore,
     /// stderr a copy of stdout, the service's output pipe.
     Stdio,
     /// The start's fds onto 0, then 3 upward ([`start_fd`]), in order,
@@ -30,9 +33,10 @@ pub(crate) enum Step {
 }
 
 impl Step {
-    pub(crate) const ALL: [Step; 9] = [
+    pub(crate) const ALL: [Step; 10] = [
         Step::Signals,
         Step::Setsid,
+        Step::SchedCore,
         Step::Stdio,
         Step::Fds,
         Step::CloseRange,
@@ -46,6 +50,13 @@ impl Step {
         let i = Step::ALL.iter().position(|s| *s == self).unwrap_or(0);
         u8::try_from(i).unwrap_or(u8::MAX)
     }
+}
+
+/// Whether an errno from `prctl(PR_SCHED_CORE, PR_SCHED_CORE_CREATE, ...)`
+/// means the kernel was built without `CONFIG_SCHED_CORE`, so the child should
+/// continue without a core-scheduling cookie instead of refusing the start.
+pub(crate) fn sched_core_unsupported(errno: i32) -> bool {
+    matches!(errno, libc::EINVAL | libc::ENOSYS)
 }
 
 /// The record a child writes to its close-on-exec pipe when a step fails:

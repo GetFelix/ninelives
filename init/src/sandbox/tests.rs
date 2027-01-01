@@ -379,6 +379,9 @@ fn a_slot_launcher_adds_reaping_and_its_reset() {
     for call in start_calls().into_iter().chain(slot_calls()) {
         assert_eq!(run(&launcher, call, AUDIT_ARCH, 7), RET_ALLOW, "{call}");
     }
+    // PR_SCHED_CORE (62): allowed in the slot launcher's child before the
+    // pool's seccomp filter takes over and locks the cookie in place (T56, #347).
+    assert_eq!(run(&launcher, libc::SYS_prctl, AUDIT_ARCH, 62), RET_ALLOW);
     for call in [
         libc::SYS_kill,
         libc::SYS_ptrace,

@@ -154,8 +154,33 @@ def vlan_unheard(listing: str) -> list[str]:
 
 
 def why_reaches_request(why_output: str, vm: str) -> bool:
-    """Whether `fx why /net/<name>/leases/<addr>` walked all the way back to
-    the intake request for `vm` (#582)."""
+    """Whether `fx why /net/<name>/leases/<addr>` (text or `--json`) walked
+    all the way back to the intake request for `vm` (#582)."""
+    text = why_output.lstrip()
+    if text.startswith("{"):
+        try:
+            doc = json.loads(text)
+        except ValueError:
+            return False
+        if doc.get("end", {}).get("reached") != "source":
+            return False
+        for hop in doc.get("hops", ()):
+            if "sys.intake" not in str(hop.get("at", "")):
+                continue
+            payload = hop.get("is", {}).get("source", {}).get("payload", {}).get("text", "")
+            try:
+                req = json.loads(payload)
+            except ValueError:
+                req = None
+            if isinstance(req, dict):
+                if req.get("key") == vm and req.get("type") in (
+                    "ninelives:vm/create@1",
+                    "ninelives:vm/reconfigure@1",
+                ):
+                    return True
+            if vm in payload and ("vm/create" in payload or "vm/reconfigure" in payload):
+                return True
+        return False
     return (
         "sys.intake" in why_output
         and vm in why_output
@@ -464,12 +489,14 @@ class Run(ft.Run):
         self.step("a file on its disk is there after a stop and a start")
 
     def lease_traced(self) -> None:
-        """`fx why /net/office/leases/<addr>` walks from the lease address back
-        to the intake request behind the VM (#582)."""
+        """`fx why /net/office/leases/<addr> --json` walks from the lease
+        address back to the intake request behind the VM (#582). `--json`
+        keeps the full source payload (`fx why` text previews only 64 bytes,
+        which cuts off `"key"` and `"type"` after `"body"`)."""
         out = self.until(
             ASK_WAIT,
             "fx why from a lease address to its request",
-            lambda: self.at_broker("why", f"/net/office/leases/{ADDRESS}"),
+            lambda: self.at_broker("why", f"/net/office/leases/{ADDRESS}", "--json"),
             every=5,
         )
         if not why_reaches_request(out, "web"):

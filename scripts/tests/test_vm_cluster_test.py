@@ -1,5 +1,6 @@
 """What scripts/vm_cluster_test.py reads of fx's listings."""
 
+import json
 import pathlib
 import re
 import sys
@@ -83,6 +84,36 @@ class Listings(unittest.TestCase):
         self.assertTrue(t.why_reaches_request(why, "web"))
         self.assertFalse(t.why_reaches_request(why, "other"))
         self.assertFalse(t.why_reaches_request("only wl.ipam.out@3 web", "web"))
+
+        intake_req = json.dumps(
+            {
+                "body": {
+                    "cloud_init": {"host_name": "web", "ssh_authorized_keys": ["ssh-ed25519 " + "A" * 80]},
+                    "disks": [{"boot": True, "volume": "web-os"}],
+                    "memory_mib": 1024,
+                    "nics": [{"network": "office"}],
+                    "vcpus": 1,
+                },
+                "format": 2,
+                "key": "web",
+                "type": "ninelives:vm/create@1",
+            },
+            sort_keys=True,
+        )
+        why_json = json.dumps(
+            {
+                "path": "/net/office/leases/10.20.0.10",
+                "hops": [
+                    {"at": "wl.ipam.out@12", "is": {"step": {}}},
+                    {"at": "sys.intake@4", "is": {"source": {"payload": {"text": intake_req, "len": len(intake_req)}}}},
+                ],
+                "end": {"reached": "source"},
+            }
+        )
+        self.assertTrue(t.why_reaches_request(why_json, "web"))
+        self.assertFalse(t.why_reaches_request(why_json, "other"))
+        stopped_json = json.dumps({"hops": [], "end": {"stopped": "trimmed"}})
+        self.assertFalse(t.why_reaches_request(stopped_json, "web"))
 
         body = {
             "vcpus": 1,

@@ -47,10 +47,10 @@ esp_files = 8233574
 # nl-net-bridge; the first build with them, 267530240 bytes of root and
 # 947933184 raw, plus 20%. The three above and nl-tunnel, 13408888 bytes, came
 # after that build and are added to its sizes, as are nl-storage-replicated,
-# 19837368 bytes, nl-disk-relay, 2029136, nl-backup, 4037496, and
-# nl-storage-box, 21216552.
-root_erofs = 445560250
-raw = 1386567745
+# 19837368 bytes, nl-disk-relay, 2029136, nl-backup, 4037496,
+# nl-storage-box, 21216552, and nl-guest, 12969656.
+root_erofs = 461123837
+raw = 1417694919
 
 # The first aarch64 build's sizes (UKI and ESP files 10970624, raw 490754048)
 # plus 20 percent; root_erofs is above. The UKI is larger than x86_64's because the
@@ -64,9 +64,9 @@ raw = 863863777
 # The compute profile on aarch64: uncompressed arm64 compute kernel (KVM,
 # bridges, XFS), qemu-system-aarch64 (35 MB) and its libraries, AAVMF's 64 MiB
 # code and 64 MiB variable store (128 MiB uncompressed in EROFS, twice in raw),
-# the volumes templates, and the nine compute plugin programs.
+# the volumes templates, and the ten compute plugin programs.
 [aarch64.compute]
 uki = 20000000
 esp_files = 20000000
-root_erofs = 640000000
-raw = 1800000000
+root_erofs = 656000000
+raw = 1832000000

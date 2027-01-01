@@ -112,6 +112,8 @@ const EXPECTED: &str = concat!(
     r#"{"subject":"role:ninelives.links","object":"stream:cluster/system/plg.credentials.answer","action":"stream.subscribe"},"#,
     r#"{"subject":"role:ninelives.links","object":"cache:cluster/system/credentials/state/*","action":"cache.read"},"#,
     r#"{"subject":"role:ninelives.apps","object":"stream:cluster/system/wl.admission.out","action":"stream.subscribe"},"#,
+    r#"{"subject":"role:ninelives.vm-guest","object":"stream:cluster/system/plg.vm.app.*.state","action":"stream.publish"},"#,
+    r#"{"subject":"role:ninelives.vm-guest","object":"stream:cluster/system/plg.vm.app.*.log","action":"stream.publish"},"#,
     r#"{"subject":"role:ninelives.credentials","object":"tenant:cluster","action":"rbac.view"},"#,
     r#"{"subject":"role:node-core-a","object":"node:core-a","action":"node.manage"},"#,
     r#"{"subject":"role:ninelives.machines","object":"stream:cluster/system.sys/ask.machine.core=core-a","action":"stream.publish"},"#,
@@ -142,6 +144,7 @@ const EXPECTED: &str = concat!(
     r#"{"user":"group:issuer.lab.example#apps","role":"role:ninelives.apps"},"#,
     r#"{"user":"group:issuer.lab.example#apps","role":"role:felixd.system.viewer"},"#,
     r#"{"user":"group:issuer.lab.example#apps","role":"role:felixd.default.viewer"},"#,
+    r#"{"user":"group:issuer.lab.example#vm-guest","role":"role:ninelives.vm-guest"},"#,
     r#"{"user":"group:issuer.lab.example#node-core-a","role":"role:node-core-a"},"#,
     r#"{"user":"group:issuer.lab.example#node-core-b","role":"role:node-core-b"}]}"#,
 );

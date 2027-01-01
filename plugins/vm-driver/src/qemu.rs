@@ -1519,6 +1519,8 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
         }
         let dir = self.dir(id);
         std::fs::create_dir_all(&dir).with_context(|| format!("{}", dir.display()))?;
+        std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .with_context(|| format!("{}", dir.display()))?;
         // The taps' names, for the VM's network figures; a driver that
         // restarts reads them back. When one can't be read, the VM starts
         // and has no network figures, rather than a sum without that tap.

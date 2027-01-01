@@ -66,8 +66,8 @@ IMAGE = re.compile(
 # the build that vendors them): a lock that names an unpinned source fails
 # only there. The programs' code has its crates' own jobs.
 COMPUTE = re.compile(
-    r"^(images/(profiles/|qemu-(x86_64|aarch64)/target\.toml$|budget\.toml$|seccomp/(net-bridge|storage-local|storage-replicated|storage-box|disk-relay|backup|guest-dhcp|vm-qemu|qemu|tunnel)\.toml$)|"
-    r"(plugins/(net-bridge|guest-dhcp|vm-backup|vm-driver|storage-local-driver|storage-replicated-driver|storage-box-driver)|system/tunnel)/(Cargo\.lock|rust-toolchain\.toml)$|"
+    r"^(images/(profiles/|qemu-(x86_64|aarch64)/target\.toml$|budget\.toml$|seccomp/(net-bridge|storage-local|storage-replicated|storage-box|disk-relay|backup|guest-dhcp|vm-qemu|vm-guest|qemu|tunnel)\.toml$)|"
+    r"(plugins/(net-bridge|guest-dhcp|vm-backup|vm-driver|vm-guest|storage-local-driver|storage-replicated-driver|storage-box-driver)|system/tunnel)/(Cargo\.lock|rust-toolchain\.toml)$|"
     r"scripts/(init-build\.sh|init_toolchain\.py|image_inventory\.py|image_sbom\.py)$|"
     r"kernel/(profiles/compute\.toml|fragments/profile-compute[-a-z0-9_]*\.config|resolved/qemu-compute-(x86_64|aarch64)\.config|policy\.toml)$|"
     r"init/src/volumes|scripts/(volumes_templates|image_assemble|image_stage|image_common|check_image|image_hardening|vm_cluster_test)\.py$|"
@@ -98,6 +98,8 @@ CRATES = {
     "vm_images": re.compile(r"^plugins/vm-images/"),
     "vm_import": re.compile(r"^plugins/vm-import/"),
     "vm_runner": re.compile(r"^plugins/vm-runner/"),
+    "vm_guest": re.compile(r"^plugins/(vm-guest|vm-runner|vm-console|driver-host)/"),
+    "vm_door": re.compile(r"^plugins/vm-door/"),
     "vm_console": re.compile(r"^plugins/vm-console/"),
     "guest_dhcp": re.compile(r"^plugins/(guest-dhcp|net-bridge|driver-host)/"),
     "net_bridge": re.compile(r"^plugins/net-bridge/"),

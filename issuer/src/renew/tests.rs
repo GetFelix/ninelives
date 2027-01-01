@@ -89,6 +89,7 @@ impl Machine {
             Service::VmConsole => Kind::VmConsoleClient,
             Service::Links => Kind::LinksClient,
             Service::Apps => Kind::AppsClient,
+            Service::VmGuest => Kind::VmGuestClient,
         })
     }
 

@@ -329,13 +329,15 @@ cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "16M", memory_max = 
 # desired state, each QEMU a child in one of its pool's 64 slots, at the
 # slot's own uid, with its disks and taps passed in as fds. It reads what
 # the machine has from /proc/meminfo, the online processors and its pool's
-# memory ceiling, and keeps each VM's sockets in its directory in /run.
+# memory ceiling, detects the volumes partition's backing block device from
+# /proc/self/mountinfo and /proc/partitions for per-VM io.max (--io-device
+# auto), and keeps each VM's sockets in its directory in /run.
 [[service]]
 name = "vm-qemu"
 roles = ["worker"]
 phase = 6
 kind = "long-running"
-exec = ["/usr/lib/ninelives/nl-vm-driver", "--state", "/var/lib/ninelives/vm-qemu", "--slots", "64", "--children", "/sys/fs/cgroup/ninelives/system/vm-qemu/children", "--run", "/run/ninelives/vm-qemu", "--storage", "/run/ninelives/storage-local/attach", "--taps", "/run/ninelives/net-bridge/taps", "--metrics", "127.0.0.1:9102"]
+exec = ["/usr/lib/ninelives/nl-vm-driver", "--state", "/var/lib/ninelives/vm-qemu", "--slots", "64", "--children", "/sys/fs/cgroup/ninelives/system/vm-qemu/children", "--run", "/run/ninelives/vm-qemu", "--storage", "/run/ninelives/storage-local/attach", "--taps", "/run/ninelives/net-bridge/taps", "--io-device", "auto", "--metrics", "127.0.0.1:9102"]
 uid = 1304
 gid = 1304
 groups = [1302, 1307, 1314, 1320]

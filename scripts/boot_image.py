@@ -594,7 +594,7 @@ POOL_BITS = [(1, "its first message was not slots, or listed what it should not"
 # the service's output as "the child ended ..." with its code.
 VM = "probe-vm"
 VM_BITS = [(1, "its pool socket failed, broke the layout or went quiet, or the first message was not slots"),
-           (2, "it could not write slot 0's pids.max"),
+           (2, "it could not write slot 0's limits (pids.max, memory.max, cpu.max, io.max)"),
            (4, "the escape probe's start was refused, or it exited with anything but 0: it opened a path "
                "outside /usr, wrote a file, made a socket, was not stopped by its filter, forked past its "
                "pids.max, or its stdin was not its socket")]

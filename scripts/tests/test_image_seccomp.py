@@ -224,6 +224,18 @@ class Profiles(unittest.TestCase):
         for option in (1, 4, 22, 38):   # PDEATHSIG, DUMPABLE, SECCOMP, NO_NEW_PRIVS
             self.assertEqual(run(data, t["prctl"], (option,)), DENY)
 
+    def test_vm_jail_prctl_denies_sched_core(self):
+        # Slot launchers tag each child process group with PR_SCHED_CORE (62)
+        # before loading the pool's seccomp filter; once loaded, neither QEMU
+        # nor the escape probe may clear or alter its cookie (T56, #345, #347).
+        PR_SCHED_CORE = 62
+        for arch in sp.ARCHES:
+            t = sp.load_tables()[arch]
+            for profile in ("qemu", "vm-escape"):
+                data = sp.compile_profile(profile, arch)
+                self.assertEqual(run(data, t["prctl"], (PR_SCHED_CORE, 1, 0, 2, 0)), DENY, (profile, arch))
+                self.assertEqual(run(data, t["prctl"], (PR_SCHED_CORE, 3, 1, 0, 0)), DENY, (profile, arch))
+
 
 class Checks(unittest.TestCase):
     def insns(self, *prog):

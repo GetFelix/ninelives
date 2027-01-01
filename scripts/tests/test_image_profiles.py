@@ -315,6 +315,8 @@ class ProfileLists(unittest.TestCase):
         port = vm_qemu["exec"][vm_qemu["exec"].index("--metrics") + 1]
         self.assertEqual(f"vm-driver={port}", figures["env"]["NL_FIGURES_PORTS"])
         self.assertEqual(vm_qemu["listen_local"], ["tcp/" + port.rsplit(":", 1)[1]])
+        self.assertEqual(vm_qemu["exec"][vm_qemu["exec"].index("--io-device") + 1], "auto")
+        self.assertIn("/proc", vm_qemu["landlock"]["read"])
 
     def test_without_services_cuts_a_table_and_its_comment_only(self):
         text = (b'[machine]\nrole = "x"\n\n# a\n[[service]]\nname = "a"\n\n'

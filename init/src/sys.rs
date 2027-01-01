@@ -1337,6 +1337,34 @@ pub(crate) fn sched_set_other(call: SchedCall, pid: i32, nice: i32) -> io::Resul
     Ok(())
 }
 
+/// `PR_SCHED_CORE` (`<linux/prctl.h>`, Linux 5.14+): per-process-group core
+/// scheduling cookie so sibling slots and host services never share an SMT
+/// core (T56, #347).
+const PR_SCHED_CORE: libc::c_int = 62;
+const PR_SCHED_CORE_CREATE: libc::c_ulong = 1;
+const PR_SCHED_CORE_SCOPE_PROCESS_GROUP: libc::c_ulong = 2;
+
+/// Creates a fresh core-scheduling cookie for the caller's process group.
+/// Returns `EINVAL` or `ENOSYS` on kernels built without `CONFIG_SCHED_CORE`.
+pub(crate) fn sched_core_create() -> io::Result<()> {
+    // SAFETY: `PR_SCHED_CORE` with `PR_SCHED_CORE_CREATE`, pid `0`, scope
+    // `PR_SCHED_CORE_SCOPE_PROCESS_GROUP`, and `uaddr` `0` takes integer
+    // arguments only (no pointers) and tags only the caller's process group.
+    let rc = unsafe {
+        libc::prctl(
+            PR_SCHED_CORE,
+            PR_SCHED_CORE_CREATE,
+            0 as libc::c_ulong,
+            PR_SCHED_CORE_SCOPE_PROCESS_GROUP,
+            0 as libc::c_ulong,
+        )
+    };
+    if rc < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// `struct file_attr` as `FILE_ATTR_SIZE_VER0` lays it out.
 #[cfg(feature = "test-image")]
 #[repr(C)]

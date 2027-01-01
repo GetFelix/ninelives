@@ -8,8 +8,9 @@ use rustix::net::{AddressFamily, SocketFlags, SocketType, socket, socketpair};
 use rustix::process::{Pid, WaitOptions, waitpid};
 
 use super::{
-    ESCAPE_FD, ESCAPE_NS, ESCAPE_PATH, ESCAPE_PIDS, ESCAPE_SOCKET, ESCAPE_WRITE, PIDS_MAX, SERVICE,
-    VM_CHILD, VM_IO, VM_LIMIT, filtered, pids_held, refused, refused_paths,
+    CPU_MAX, ESCAPE_FD, ESCAPE_NS, ESCAPE_PATH, ESCAPE_PIDS, ESCAPE_SOCKET, ESCAPE_WRITE,
+    MEMORY_MAX, PIDS_MAX, SERVICE, VM_CHILD, VM_IO, VM_LIMIT, filtered, pids_held, refused,
+    refused_paths, refused_writes,
 };
 use crate::cgroups;
 use crate::probe::pool::linux::{answer, config, start};
@@ -64,14 +65,23 @@ pub(crate) fn run_service() -> i32 {
             return VM_IO;
         }
     }
-    // The slot's limit, which the service sets before each start (0017).
-    let pids = format!(
-        "{}/{}",
-        cgroups::MOUNT,
-        cgroups::path(&cgroups::slot(SERVICE, 0), "pids.max")
-    );
-    if let Err(e) = std::fs::write(&pids, format!("{PIDS_MAX}\n")) {
-        line(&format!("writing {pids}: {e}"));
+    // The slot's delegated limits, which the service sets before each start (0017):
+    // pids.max, memory.max, cpu.max, and writable io.max.
+    let slot0 = cgroups::slot(SERVICE, 0);
+    for (file, value) in [
+        ("pids.max", format!("{PIDS_MAX}\n")),
+        ("memory.max", format!("{MEMORY_MAX}\n")),
+        ("cpu.max", format!("{CPU_MAX}\n")),
+    ] {
+        let path = format!("{}/{}", cgroups::MOUNT, cgroups::path(&slot0, file));
+        if let Err(e) = std::fs::write(&path, value) {
+            line(&format!("writing {path}: {e}"));
+            return VM_LIMIT;
+        }
+    }
+    let io_max = format!("{}/{}", cgroups::MOUNT, cgroups::path(&slot0, "io.max"));
+    if let Err(e) = std::fs::OpenOptions::new().write(true).open(&io_max) {
+        line(&format!("opening {io_max} for writing: {e}"));
         return VM_LIMIT;
     }
     // A Unix socket on its stdin, as a VM's console arrives.
@@ -158,20 +168,18 @@ pub(crate) fn run_escape() -> i32 {
             code |= ESCAPE_PATH;
         }
     }
-    for path in [
-        "/usr/lib/ninelives/planted",
-        "/tmp/planted",
-        "/dev/shm/planted",
-    ] {
-        let got = open(
-            path,
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
-            Mode::from_raw_mode(0o600),
-        )
-        .map(drop)
-        .map_err(errno);
+    let slot0 = cgroups::slot(SERVICE, 0);
+    for path in refused_writes(&slot0) {
+        let flags = if path.starts_with(cgroups::MOUNT) {
+            OFlags::WRONLY | OFlags::CLOEXEC
+        } else {
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC
+        };
+        let got = open(path.as_str(), flags, Mode::from_raw_mode(0o600))
+            .map(drop)
+            .map_err(errno);
         if !refused(got) {
-            child_line(&format!("WRONG: {path} made for writing"));
+            child_line(&format!("WRONG: {path} opened for writing"));
             code |= ESCAPE_WRITE;
         }
     }
@@ -203,9 +211,9 @@ pub(crate) fn run_escape() -> i32 {
         code |= ESCAPE_SOCKET;
     }
 
-    // No namespace, no mount and no ptrace. The last asks to be traced by
-    // its parent, which nothing but a filter refuses.
-    let calls: [(&str, libc::c_long, [libc::c_long; 6]); 3] = [
+    // No namespace, no mount, no ptrace, and no PR_SCHED_CORE (so the child
+    // cannot clear or share its core-scheduling cookie).
+    let calls: [(&str, libc::c_long, [libc::c_long; 6]); 4] = [
         (
             "unshare",
             libc::SYS_unshare,
@@ -224,6 +232,7 @@ pub(crate) fn run_escape() -> i32 {
             libc::SYS_ptrace,
             [libc::c_long::from(libc::PTRACE_TRACEME), 0, 0, 0, 0, 0],
         ),
+        ("prctl PR_SCHED_CORE", libc::SYS_prctl, [62, 1, 0, 2, 0, 0]),
     ];
     for (name, nr, args) in calls {
         let got = sys::raw_syscall(nr, args)

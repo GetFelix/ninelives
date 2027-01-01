@@ -73,3 +73,13 @@ fn the_close_on_exec_range_starts_just_past_the_last_fd_placed() {
     assert_eq!(first_unplaced(2), 4);
     assert_eq!(first_unplaced(16), 18);
 }
+
+#[test]
+fn sched_core_only_ignores_missing_kernel_support() {
+    assert!(Step::ALL.contains(&Step::SchedCore));
+    assert!(sched_core_unsupported(libc::EINVAL));
+    assert!(sched_core_unsupported(libc::ENOSYS));
+    for err in [libc::EPERM, libc::ESRCH, libc::EACCES, 129] {
+        assert!(!sched_core_unsupported(err), "{err}");
+    }
+}

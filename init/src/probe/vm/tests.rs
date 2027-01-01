@@ -37,3 +37,19 @@ fn only_the_slots_limit_stopping_the_forks_counts() {
     assert!(!pids_held(0, Err(129)));
     assert!(!pids_held(2, Err(1)));
 }
+
+#[test]
+fn refused_writes_covers_scratch_and_slot_cgroup_limits() {
+    let slot0 = crate::cgroups::slot(SERVICE, 0);
+    let paths = refused_writes(&slot0);
+    assert!(paths.contains(&"/tmp/planted".to_owned()));
+    assert!(paths.contains(&"/dev/shm/planted".to_owned()));
+    for limit in ["memory.max", "cpu.max", "io.max", "pids.max"] {
+        assert!(
+            paths.contains(&format!(
+                "/sys/fs/cgroup/ninelives/system/probe-vm/children/0/{limit}"
+            )),
+            "{limit}"
+        );
+    }
+}

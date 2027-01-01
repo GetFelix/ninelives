@@ -311,6 +311,34 @@ Landlock rules on `/sys/fs/cgroup`.
   Its children share that output, so a child can write the same text:
   nothing reads those lines as the truth of a slot. What happened is in
   the replies on the pool socket.
+- **Core scheduling per slot start (T56, #347).** Right after `setsid()`,
+  and before loading the pool's seccomp filter and calling `execve`, each
+  slot's child calls `prctl(PR_SCHED_CORE, PR_SCHED_CORE_CREATE, 0,
+  PR_SCHED_CORE_SCOPE_PROCESS_GROUP, 0)`. Every child (and all threads it
+  later spawns, including a VM's vCPU and I/O threads) inherits a unique
+  core-scheduling cookie so sibling slots and host services never share an
+  SMT core. Because the pool's filter (`qemu.toml`, `vm-escape.toml`) does
+  not allow `PR_SCHED_CORE`, the child cannot clear or alter its cookie
+  after `execve`. On kernels built without `CONFIG_SCHED_CORE`, `EINVAL`
+  and `ENOSYS` are treated as unsupported so non-compute kernels and unit
+  tests proceed without failing the start.
+- **`/dev/kvm` via `group_devices`, not fd passing (#345).** #345
+  originally sketched `nl-vm-driver` passing `/dev/kvm` as an fd alongside
+  disks and taps, while also requiring that the driver not hold `kvm`
+  access so a compromised driver cannot run VMs. Those two pull against
+  each other: a service without `/dev/kvm` access cannot open `/dev/kvm`
+  to pass it. Instead, `[service.children]` lists `group_devices =
+  ["/dev/kvm"]` (chowned to the pool's group, e.g. `vm-qemu-pool` gid
+  1305) and `landlock.devices = ["/dev/kvm", "/dev/null"]`, so each QEMU
+  child opens `/dev/kvm` directly while `nl-vm-driver` (uid/gid 1304, not
+  in the pool's group and without `/dev/kvm` in its Landlock rules) can
+  never open `/dev/kvm` or start a VM outside its pool.
+- **UID slot reuse and pinning (#345).** A slot keeps its uid for the life
+  of the image, and `nl-vm-driver` enforces #345's rule ("not reused while
+  the VM's disks exist") by pinning each VM to its slot in
+  `<run>/<vm>/slot`, reading pins back on `adopt`, excluding pinned slots
+  from new picks, and releasing a VM's pin only once `drain` removes its
+  disks.
 
 ## Options considered
 

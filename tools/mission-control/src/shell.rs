@@ -183,11 +183,11 @@ fn build_palette(
             group: "Quick actions",
             kind: "Theme",
             label: if light_theme {
-                "Switch to dark theme".to_string()
+                "Switch to Midnight Sky dark theme".to_string()
             } else {
-                "Switch to light theme".to_string()
+                "Switch to Cloud Light theme".to_string()
             },
-            sub: "Toggle dark / light appearance".to_string(),
+            sub: "Toggle Midnight Sky dark / Cloud Light appearance".to_string(),
             target: PaletteTarget::ToggleTheme,
         },
     ];
@@ -718,6 +718,8 @@ pub(crate) fn Shell() -> Element {
     let mut palette_idx = use_signal(|| 0usize);
     let mut suppress_palette = use_signal(|| false);
     let mut light_theme = use_signal(|| false);
+    let mut products_open = use_signal(|| false);
+    let mut bell_open = use_signal(|| false);
     use_context_provider(|| TreeOpen(tree_open));
     let opened = use_signal(String::new);
     use_context_provider(|| Opened(opened));
@@ -1093,6 +1095,28 @@ pub(crate) fn Shell() -> Element {
                         height: "30",
                     }
                 }
+                button {
+                    r#type: "button",
+                    class: "gcp-products-btn",
+                    title: "All NineLives products & services",
+                    "aria-label": "Products menu",
+                    "aria-expanded": products_open(),
+                    onclick: move |_| {
+                        bell_open.set(false);
+                        products_open.toggle();
+                    },
+                    svg {
+                        view_box: "0 0 24 24",
+                        width: "15",
+                        height: "15",
+                        fill: "none",
+                        stroke: "currentColor",
+                        stroke_width: "2",
+                        "aria-hidden": "true",
+                        path { d: "M4 6h16M4 12h16M4 18h16" }
+                    }
+                    span { "Products" }
+                }
                 div { class: "scope",
                     span { class: "chip", title: "Cluster", {place.name()} }
                     if let Place::Cluster { tenant, namespace, .. } = &place {
@@ -1231,6 +1255,72 @@ pub(crate) fn Shell() -> Element {
                     }
                 }
                 div { class: "top-end",
+                    button {
+                        r#type: "button",
+                        class: "icon-btn",
+                        title: if light_theme() {
+                            "Switch to Midnight Sky dark theme"
+                        } else {
+                            "Switch to Cloud Light theme"
+                        },
+                        "aria-label": if light_theme() {
+                            "Switch to Midnight Sky dark theme"
+                        } else {
+                            "Switch to Cloud Light theme"
+                        },
+                        onclick: move |_| light_theme.toggle(),
+                        if light_theme() {
+                            svg {
+                                view_box: "0 0 24 24",
+                                width: "16",
+                                height: "16",
+                                fill: "none",
+                                stroke: "currentColor",
+                                stroke_width: "2",
+                                "aria-hidden": "true",
+                                path { d: "M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" }
+                            }
+                        } else {
+                            svg {
+                                view_box: "0 0 24 24",
+                                width: "16",
+                                height: "16",
+                                fill: "none",
+                                stroke: "currentColor",
+                                stroke_width: "2",
+                                "aria-hidden": "true",
+                                circle { cx: "12", cy: "12", r: "4" }
+                                path { d: "M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" }
+                            }
+                        }
+                    }
+                    div { class: "gcp-bell-wrap",
+                        button {
+                            r#type: "button",
+                            class: "icon-btn",
+                            title: "Recent operations (sys.intake)",
+                            "aria-label": "Recent operations",
+                            "aria-expanded": bell_open(),
+                            onclick: move |_| {
+                                products_open.set(false);
+                                bell_open.toggle();
+                            },
+                            svg {
+                                view_box: "0 0 24 24",
+                                width: "16",
+                                height: "16",
+                                fill: "none",
+                                stroke: "currentColor",
+                                stroke_width: "2",
+                                "aria-hidden": "true",
+                                path { d: "M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" }
+                                path { d: "M13.73 21a2 2 0 0 1-3.46 0" }
+                            }
+                            if !requests.is_empty() {
+                                span { class: "gcp-bell-dot", "aria-hidden": "true" }
+                            }
+                        }
+                    }
                     Link {
                         class: "{needs_class}",
                         to: Route::Overview {},
@@ -1341,6 +1431,170 @@ pub(crate) fn Shell() -> Element {
                         path { d: "M4 7h16M4 12h16M4 17h16" }
                     }
                     span { class: "tree-toggle-text", "Menu" }
+                }
+            }
+            if products_open() {
+                div {
+                    class: "gcp-drawer-scrim",
+                    "aria-hidden": "true",
+                    onclick: move |_| products_open.set(false),
+                }
+                nav {
+                    class: "gcp-drawer",
+                    "aria-label": "All products",
+                    div { class: "gcp-drawer-head",
+                        span { class: "strong", "Products & Services" }
+                        button {
+                            r#type: "button",
+                            class: "icon-btn",
+                            "aria-label": "Close products menu",
+                            onclick: move |_| products_open.set(false),
+                            "✕"
+                        }
+                    }
+                    div { class: "gcp-drawer-body",
+                        div { class: "gcp-drawer-group", "Compute" }
+                        Link {
+                            class: if nav::lists(&route, "vm") { "gcp-drawer-link on" } else { "gcp-drawer-link" },
+                            to: Route::Resources { noun: "vm".to_string() },
+                            onclick: move |_| products_open.set(false),
+                            span { class: "strong", "VM instances" }
+                            span { class: "xs", "Virtual machines, container apps & consoles" }
+                        }
+                        Link {
+                            class: if Item::Machines.holds(&route) { "gcp-drawer-link on" } else { "gcp-drawer-link" },
+                            to: Item::Machines.route(),
+                            onclick: move |_| products_open.set(false),
+                            span { class: "strong", "Machines & Cluster" }
+                            span { class: "xs", "Core & compute nodes, quorum & capacity" }
+                        }
+                        div { class: "gcp-drawer-group", "Apps & Workloads" }
+                        Link {
+                            class: if Item::Library.holds(&route) { "gcp-drawer-link on" } else { "gcp-drawer-link" },
+                            to: Item::Library.route(),
+                            onclick: move |_| products_open.set(false),
+                            span { class: "strong", "App & OS Library" }
+                            span { class: "xs", "One-click OpenBao, Forgejo, Debian, Ubuntu" }
+                        }
+                        Link {
+                            class: if Item::Apps.holds(&route) { "gcp-drawer-link on" } else { "gcp-drawer-link" },
+                            to: Item::Apps.route(),
+                            onclick: move |_| products_open.set(false),
+                            span { class: "strong", "Apps" }
+                            span { class: "xs", "Deployed application groups" }
+                        }
+                        Link {
+                            class: if Item::Programs.holds(&route) { "gcp-drawer-link on" } else { "gcp-drawer-link" },
+                            to: Item::Programs.route(),
+                            onclick: move |_| products_open.set(false),
+                            span { class: "strong", "Wasm Programs" }
+                            span { class: "xs", "Deterministic Felix workloads" }
+                        }
+                        Link {
+                            class: if Item::Run.holds(&route) { "gcp-drawer-link on" } else { "gcp-drawer-link" },
+                            to: Item::Run.route(),
+                            onclick: move |_| products_open.set(false),
+                            span { class: "strong", "Run Module" }
+                            span { class: "xs", "Upload & launch a custom Wasm program" }
+                        }
+                        div { class: "gcp-drawer-group", "Storage & Networking" }
+                        Link {
+                            class: if nav::lists(&route, "network") { "gcp-drawer-link on" } else { "gcp-drawer-link" },
+                            to: Route::Resources { noun: "network".to_string() },
+                            onclick: move |_| products_open.set(false),
+                            span { class: "strong", "VPC / VLAN Networks" }
+                            span { class: "xs", "Host-reachable VLANs, tunnels & LANs" }
+                        }
+                        Link {
+                            class: if nav::lists(&route, "volume") { "gcp-drawer-link on" } else { "gcp-drawer-link" },
+                            to: Route::Resources { noun: "volume".to_string() },
+                            onclick: move |_| products_open.set(false),
+                            span { class: "strong", "Volumes" }
+                            span { class: "xs", "Replicated & local persistent storage" }
+                        }
+                        div { class: "gcp-drawer-group", "Observability & Security" }
+                        Link {
+                            class: if Item::Stats.holds(&route) { "gcp-drawer-link on" } else { "gcp-drawer-link" },
+                            to: Item::Stats.route(),
+                            onclick: move |_| products_open.set(false),
+                            span { class: "strong", "Observability & Metrics" }
+                            span { class: "xs", "Felix Broker, Raft, Host & VM telemetry" }
+                        }
+                        Link {
+                            class: if matches!(route, Route::Audit {}) { "gcp-drawer-link on" } else { "gcp-drawer-link" },
+                            to: Route::Audit {},
+                            onclick: move |_| products_open.set(false),
+                            span { class: "strong", "Audit & Verification" }
+                            span { class: "xs", "Signed hash-chained security streams" }
+                        }
+                        Link {
+                            class: if matches!(route, Route::Activity {} | Route::Why { .. }) { "gcp-drawer-link on" } else { "gcp-drawer-link" },
+                            to: Route::Activity {},
+                            onclick: move |_| products_open.set(false),
+                            span { class: "strong", "Activity & Why Replay" }
+                            span { class: "xs", "Live sys.intake stream & provenance" }
+                        }
+                        Link {
+                            class: if Item::Access.holds(&route) { "gcp-drawer-link on" } else { "gcp-drawer-link" },
+                            to: Item::Access.route(),
+                            onclick: move |_| products_open.set(false),
+                            span { class: "strong", "Access & Identity" }
+                            span { class: "xs", "Roles, grants & SSH CA credentials" }
+                        }
+                        Link {
+                            class: if matches!(route, Route::Names { .. }) { "gcp-drawer-link on" } else { "gcp-drawer-link" },
+                            to: Route::Names { path: Vec::new() },
+                            onclick: move |_| products_open.set(false),
+                            span { class: "strong", "Names Browser (/names)" }
+                            span { class: "xs", "Inspect cluster caches & streams inline" }
+                        }
+                    }
+                    div { class: "gcp-drawer-foot",
+                        span { "NineLives Mission Control" }
+                        span { class: "mono", {place.name()} }
+                    }
+                }
+            }
+            if bell_open() {
+                div {
+                    class: "gcp-drawer-scrim",
+                    "aria-hidden": "true",
+                    onclick: move |_| bell_open.set(false),
+                }
+                div {
+                    class: "gcp-bell-pop",
+                    role: "dialog",
+                    "aria-label": "Recent operations",
+                    div { class: "gcp-bell-head",
+                        span { "Recent Operations (sys.intake)" }
+                        Link {
+                            to: Route::Activity {},
+                            onclick: move |_| bell_open.set(false),
+                            "View all"
+                        }
+                    }
+                    div { class: "gcp-bell-list",
+                        if requests.is_empty() {
+                            div { class: "gcp-bell-item muted", "No recent requests recorded in this namespace." }
+                        } else {
+                            for e in requests.iter().take(6) {
+                                div { key: "bell-{e.seq}", class: "gcp-bell-item",
+                                    div { style: "display:flex;justify-content:space-between;gap:8px",
+                                        span { class: "strong", "{e.what} · {e.object}" }
+                                        span {
+                                            class: match e.outcome {
+                                                Outcome::Refused => "bad",
+                                                Outcome::Done => "good",
+                                                Outcome::Waiting | Outcome::Unknown => "muted",
+                                            },
+                                            "{e.outcome.name()}"
+                                        }
+                                    }
+                                    span { class: "muted", "{e.who} · {e.detail}" }
+                                }
+                            }
+                        }
+                    }
                 }
             }
             if palette_open() {

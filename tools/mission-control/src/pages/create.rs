@@ -492,6 +492,7 @@ fn LiveCreateVm(#[props(default)] template: Option<String>) -> Element {
     let mut priority = use_signal(|| "normal".to_string());
     let mut grace_s = use_signal(|| "60".to_string());
     let mut start_now = use_signal(|| true);
+    let mut show_fx = use_signal(|| false);
     let mut form_err = use_signal(|| None::<String>);
 
     let (volumes, attached_volumes): (Vec<String>, Vec<(String, String)>) = feed
@@ -860,8 +861,57 @@ fn LiveCreateVm(#[props(default)] template: Option<String>) -> Element {
                     onclick: submit,
                     if asking { "Submitting…" } else { "Create virtual machine" }
                 }
+                button {
+                    r#type: "button",
+                    class: if show_fx() { "btn on" } else { "btn" },
+                    onclick: move |_| show_fx.toggle(),
+                    if show_fx() { "Hide fx command" } else { ">_ Equivalent fx command" }
+                }
                 if !can_send {
                     span { class: "xs muted", "Connect to a cluster in the desktop app to submit." }
+                }
+            }
+            if show_fx() {
+                {
+                    let vm_n = if vm_name_trimmed.is_empty() {
+                        "my-vm".to_string()
+                    } else {
+                        vm_name_trimmed.clone()
+                    };
+                    let mut fx_cmd = format!(
+                        "fx vm create {vm_n} --vcpus {} --memory {}",
+                        vcpus.read().trim(),
+                        memory_mib.read().trim(),
+                    );
+                    let net_s = network.read().trim().to_string();
+                    if !net_s.is_empty() {
+                        fx_cmd.push_str(&format!(" --network {net_s}"));
+                    }
+                    let img_s = image.read().trim().to_string();
+                    if !img_s.is_empty() && *disk_mode.read() == "new" {
+                        fx_cmd.push_str(&format!(" --image {img_s} --disk-size {}G", size_gib.read().trim()));
+                    } else if *disk_mode.read() == "existing" {
+                        let ev = existing_vol.read().trim().to_string();
+                        if !ev.is_empty() {
+                            fx_cmd.push_str(&format!(" --volume {ev}"));
+                        }
+                    }
+                    let host_s = machine.read().trim().to_string();
+                    if !host_s.is_empty() {
+                        fx_cmd.push_str(&format!(" --machine {host_s}"));
+                    }
+                    if *start_now.read() {
+                        fx_cmd.push_str(&format!(" && fx vm start {vm_n}"));
+                    }
+                    rsx! {
+                        div { class: "gcp-fx-panel",
+                            div { class: "xs strong", "Equivalent fx CLI command" }
+                            crate::copy::CodeBlock {
+                                code: fx_cmd,
+                                aria_label: Some("Copy equivalent fx vm create command".to_string()),
+                            }
+                        }
+                    }
                 }
             }
         }

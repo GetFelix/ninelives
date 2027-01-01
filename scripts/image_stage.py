@@ -408,7 +408,7 @@ def main() -> int:
         path = f"{ic.JOIN_DIR}/{name}"
         write_file(root, path, data, INSTALL_MODE)
         origins[path] = {"type": "file", "mode": INSTALL_MODE, "sha256": hashlib.sha256(data).hexdigest(),
-                         "origin": "generated", "package": "ninelives-" + ic.PROGRAMS[name].rsplit("/", 1)[1]}
+                         "origin": "generated", "package": "ninelives-" + ic.PROGRAMS[name].rsplit("/", 1)[-1]}
     # The init's config (docs/components/init.md, "The config"). The init
     # refuses to boot without it. The test variant's services follow the
     # image's own (images/test/).

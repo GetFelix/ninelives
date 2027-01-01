@@ -602,7 +602,7 @@ pub async fn read_audit_once(
         .await
         .map_err(ReadError::Failed)?;
     let sec_log = log.beside(SECURITY_NAMESPACE);
-    let sec_within = within.min(Duration::from_secs(2));
+    let sec_within = within.min(Duration::from_secs(1));
     let (intake, security) = tokio::join!(
         requests::read_back(&log, most_requests),
         tokio::time::timeout(

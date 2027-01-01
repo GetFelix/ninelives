@@ -21,7 +21,7 @@ pub(crate) fn Audit() -> Element {
     let cluster = on.peek().is_some();
     let lede = if cluster {
         format!(
-            "What was asked of this cluster (last {} requests) and its verified security streams.",
+            "What was asked of this cluster and what admission answered (last {} requests), plus verified security.registry, security.head, and security.boots streams.",
             thousands(LAST)
         )
     } else {
@@ -230,7 +230,7 @@ fn Records(timeline: Timeline) -> Element {
         div { class: "toolbar",
             input {
                 class: "input filter",
-                style: "flex:0 1 200px",
+                style: "flex:0 1 170px",
                 r#type: "search",
                 placeholder: "Filter: a person, an object, refused…",
                 "aria-label": "Filter the audit",

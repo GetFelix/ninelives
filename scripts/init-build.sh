@@ -132,9 +132,9 @@ case $cmd in
       programs=$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import image_common as ic
 names = sys.argv[2:] or list(ic.PROGRAMS)
 for n in names: print(n, ic.PROGRAMS[n], ic.PROGRAM_FEATURES.get(n, ""))' "$repo/scripts" "${named[@]}")
-      rm -rf /build/system /build/plugins
+      rm -rf /build/system /build/plugins /build/issuer /build/join /build/security-relay
       mkdir -p /build
-      tar -C "$repo" -cf - --exclude=target system plugins | tar -C /build -xf -
+      tar -C "$repo" -cf - --exclude=target --exclude=join/fuzz system plugins issuer join security-relay | tar -C /build -xf -
       while read -r bin dir features; do
         (cd "/build/$dir" && cargo build --release --locked --offline --bin "$bin" --features "$features" \
           --config "$store/vendor-plugins.toml" < /dev/null)

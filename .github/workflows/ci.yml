@@ -2873,7 +2873,7 @@ jobs:
       # The production image's own programs (image_common.PRODUCTION_PROGRAMS),
       # each from its crate's Cargo.lock, in the join's artifact too.
       - name: Build nl-credentials, nl-links and nl-figures
-        run: scripts/init-build.sh build --work /__w/_temp/init --plugins nl-credentials nl-links nl-figures
+        run: scripts/init-build.sh build --work /__w/_temp/init --plugins nl-credentials nl-links nl-figures nl-security-relay
       - id: up
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -2906,6 +2906,7 @@ jobs:
             /__w/_temp/init/out/nl-credentials
             /__w/_temp/init/out/nl-links
             /__w/_temp/init/out/nl-figures
+            /__w/_temp/init/out/nl-security-relay
           if-no-files-found: error
 
   # Build B of the kernel (image.md, "Reproducibility"): the x86_64 kernel again
@@ -3061,7 +3062,7 @@ jobs:
         run: |
           . scripts/faketime.sh
           faketime_on "$(cat "$RUNNER_TEMP/faketime.path")" 400
-          RUSTC="$RUNNER_TEMP/real-clock-rustc" scripts/init-build.sh build --work /__w/_temp/init-other --plugins nl-credentials nl-links nl-figures
+          RUSTC="$RUNNER_TEMP/real-clock-rustc" scripts/init-build.sh build --work /__w/_temp/init-other --plugins nl-credentials nl-links nl-figures nl-security-relay
       - id: up
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -3089,6 +3090,7 @@ jobs:
             /__w/_temp/init-other/out/nl-credentials
             /__w/_temp/init-other/out/nl-links
             /__w/_temp/init-other/out/nl-figures
+            /__w/_temp/init-other/out/nl-security-relay
           if-no-files-found: error
 
   # Builds the x86_64 qemu production image from this commit: fetch and
@@ -3136,7 +3138,7 @@ jobs:
           COMMIT: ${{ github.sha }}
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network" "$RUNNER_TEMP/image/join/nl-credentials" "$RUNNER_TEMP/image/join/nl-links" "$RUNNER_TEMP/image/join/nl-figures"
+          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network" "$RUNNER_TEMP/image/join/nl-credentials" "$RUNNER_TEMP/image/join/nl-links" "$RUNNER_TEMP/image/join/nl-figures" "$RUNNER_TEMP/image/join/nl-security-relay"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work" --base "$RUNNER_TEMP/base"
       - name: Hand the build's files to the runner user
@@ -3374,7 +3376,7 @@ jobs:
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
           NL_PROFILE: compute
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network" "$RUNNER_TEMP/image/join/nl-credentials" "$RUNNER_TEMP/image/join/nl-links" "$RUNNER_TEMP/image/join/nl-figures"
+          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network" "$RUNNER_TEMP/image/join/nl-credentials" "$RUNNER_TEMP/image/join/nl-links" "$RUNNER_TEMP/image/join/nl-figures" "$RUNNER_TEMP/image/join/nl-security-relay"
           chmod +x "$RUNNER_TEMP/image/join/nl-net-bridge" "$RUNNER_TEMP/image/join/nl-guest-dhcp" "$RUNNER_TEMP/image/join/nl-vm-driver" "$RUNNER_TEMP/image/join/nl-storage-local" "$RUNNER_TEMP/image/join/nl-storage-replicated" "$RUNNER_TEMP/image/join/nl-disk-relay" "$RUNNER_TEMP/image/join/nl-storage-box" "$RUNNER_TEMP/image/join/nl-backup" "$RUNNER_TEMP/image/join/nl-tunnel" "$RUNNER_TEMP/image/join/nl-guest" "$RUNNER_TEMP/image/join/nl-vm-console"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work" --base "$RUNNER_TEMP/base"
@@ -3590,7 +3592,7 @@ jobs:
           NL_BUILD_UID: "2345"
         run: |
           export TZ=Pacific/Kiritimati USER=builder LOGNAME=builder HOME=/home/builder
-          chmod +x "$RUNNER_TEMP/rebuild-in/init/init" "$RUNNER_TEMP/rebuild-in/join/nl-join" "$RUNNER_TEMP/rebuild-in/join/nl-tpm" "$RUNNER_TEMP/rebuild-in/join/nl-renew" "$RUNNER_TEMP/rebuild-in/join/nl-form" "$RUNNER_TEMP/rebuild-in/join/nl-network" "$RUNNER_TEMP/rebuild-in/join/nl-credentials" "$RUNNER_TEMP/rebuild-in/join/nl-links" "$RUNNER_TEMP/rebuild-in/join/nl-figures"
+          chmod +x "$RUNNER_TEMP/rebuild-in/init/init" "$RUNNER_TEMP/rebuild-in/join/nl-join" "$RUNNER_TEMP/rebuild-in/join/nl-tpm" "$RUNNER_TEMP/rebuild-in/join/nl-renew" "$RUNNER_TEMP/rebuild-in/join/nl-form" "$RUNNER_TEMP/rebuild-in/join/nl-network" "$RUNNER_TEMP/rebuild-in/join/nl-credentials" "$RUNNER_TEMP/rebuild-in/join/nl-links" "$RUNNER_TEMP/rebuild-in/join/nl-figures" "$RUNNER_TEMP/rebuild-in/join/nl-security-relay"
           # One CPU where the first build had every one the runner has.
           echo "cpus: $(taskset -c 0 nproc), the first build: $(nproc)"
           NL_CPUS=0 rebuild/src/other-checkout/tools/image.sh \
@@ -3825,7 +3827,7 @@ jobs:
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
           NL_VARIANT: test
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init-test" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network" "$RUNNER_TEMP/image/join/nl-credentials" "$RUNNER_TEMP/image/join/nl-links" "$RUNNER_TEMP/image/join/nl-figures"
+          chmod +x "$RUNNER_TEMP/image/init/init-test" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network" "$RUNNER_TEMP/image/join/nl-credentials" "$RUNNER_TEMP/image/join/nl-links" "$RUNNER_TEMP/image/join/nl-figures" "$RUNNER_TEMP/image/join/nl-security-relay"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init-test" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
       - name: Hand the build's files to the runner user
@@ -4421,7 +4423,7 @@ jobs:
           NL_VARIANT: test
           FELIXD_COMMIT: ${{ needs.felixd-main.outputs.commit }}
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init-test" "$RUNNER_TEMP/image/felixd/felixd" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network" "$RUNNER_TEMP/image/join/nl-credentials" "$RUNNER_TEMP/image/join/nl-links" "$RUNNER_TEMP/image/join/nl-figures"
+          chmod +x "$RUNNER_TEMP/image/init/init-test" "$RUNNER_TEMP/image/felixd/felixd" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network" "$RUNNER_TEMP/image/join/nl-credentials" "$RUNNER_TEMP/image/join/nl-links" "$RUNNER_TEMP/image/join/nl-figures" "$RUNNER_TEMP/image/join/nl-security-relay"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init-test" \
             --felixd "$RUNNER_TEMP/image/felixd/felixd" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
@@ -4554,7 +4556,7 @@ jobs:
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
           NL_VARIANT: development
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network" "$RUNNER_TEMP/image/join/nl-credentials" "$RUNNER_TEMP/image/join/nl-links" "$RUNNER_TEMP/image/join/nl-figures"
+          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network" "$RUNNER_TEMP/image/join/nl-credentials" "$RUNNER_TEMP/image/join/nl-links" "$RUNNER_TEMP/image/join/nl-figures" "$RUNNER_TEMP/image/join/nl-security-relay"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
       - name: Hand the build's files to the runner user
@@ -4652,7 +4654,7 @@ jobs:
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
           NL_VARIANT: issuer
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/issuer/nl-issuer" "$RUNNER_TEMP/image/issuer/nl-people" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network" "$RUNNER_TEMP/image/join/nl-credentials" "$RUNNER_TEMP/image/join/nl-links" "$RUNNER_TEMP/image/join/nl-figures"
+          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/issuer/nl-issuer" "$RUNNER_TEMP/image/issuer/nl-people" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network" "$RUNNER_TEMP/image/join/nl-credentials" "$RUNNER_TEMP/image/join/nl-links" "$RUNNER_TEMP/image/join/nl-figures" "$RUNNER_TEMP/image/join/nl-security-relay"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
             --issuer "$RUNNER_TEMP/image/issuer/nl-issuer" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
@@ -4770,7 +4772,7 @@ jobs:
       # The production image's own programs (image_common.PRODUCTION_PROGRAMS),
       # each from its crate's Cargo.lock, in the join's artifact too.
       - name: Build nl-credentials, nl-links and nl-figures
-        run: scripts/init-build.sh build --work /__w/_temp/init --plugins nl-credentials nl-links nl-figures
+        run: scripts/init-build.sh build --work /__w/_temp/init --plugins nl-credentials nl-links nl-figures nl-security-relay
       - id: up
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -4803,6 +4805,7 @@ jobs:
             /__w/_temp/init/out/nl-credentials
             /__w/_temp/init/out/nl-links
             /__w/_temp/init/out/nl-figures
+            /__w/_temp/init/out/nl-security-relay
           if-no-files-found: error
 
   kernel-rebuild-aarch64:
@@ -4948,7 +4951,7 @@ jobs:
         run: |
           . scripts/faketime.sh
           faketime_on "$(cat "$RUNNER_TEMP/faketime.path")" 400
-          RUSTC="$RUNNER_TEMP/real-clock-rustc" scripts/init-build.sh build --work /__w/_temp/init-other --plugins nl-credentials nl-links nl-figures
+          RUSTC="$RUNNER_TEMP/real-clock-rustc" scripts/init-build.sh build --work /__w/_temp/init-other --plugins nl-credentials nl-links nl-figures nl-security-relay
       - id: up
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -4976,6 +4979,7 @@ jobs:
             /__w/_temp/init-other/out/nl-credentials
             /__w/_temp/init-other/out/nl-links
             /__w/_temp/init-other/out/nl-figures
+            /__w/_temp/init-other/out/nl-security-relay
           if-no-files-found: error
 
   image-aarch64:
@@ -5021,7 +5025,7 @@ jobs:
           COMMIT: ${{ github.sha }}
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network" "$RUNNER_TEMP/image/join/nl-credentials" "$RUNNER_TEMP/image/join/nl-links" "$RUNNER_TEMP/image/join/nl-figures"
+          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network" "$RUNNER_TEMP/image/join/nl-credentials" "$RUNNER_TEMP/image/join/nl-links" "$RUNNER_TEMP/image/join/nl-figures" "$RUNNER_TEMP/image/join/nl-security-relay"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work" --base "$RUNNER_TEMP/base"
       - name: Hand the build's files to the runner user
@@ -5157,7 +5161,7 @@ jobs:
           NL_BUILD_UID: "2345"
         run: |
           export TZ=Pacific/Kiritimati USER=builder LOGNAME=builder HOME=/home/builder
-          chmod +x "$RUNNER_TEMP/rebuild-in/init/init" "$RUNNER_TEMP/rebuild-in/join/nl-join" "$RUNNER_TEMP/rebuild-in/join/nl-tpm" "$RUNNER_TEMP/rebuild-in/join/nl-renew" "$RUNNER_TEMP/rebuild-in/join/nl-form" "$RUNNER_TEMP/rebuild-in/join/nl-network" "$RUNNER_TEMP/rebuild-in/join/nl-credentials" "$RUNNER_TEMP/rebuild-in/join/nl-links" "$RUNNER_TEMP/rebuild-in/join/nl-figures"
+          chmod +x "$RUNNER_TEMP/rebuild-in/init/init" "$RUNNER_TEMP/rebuild-in/join/nl-join" "$RUNNER_TEMP/rebuild-in/join/nl-tpm" "$RUNNER_TEMP/rebuild-in/join/nl-renew" "$RUNNER_TEMP/rebuild-in/join/nl-form" "$RUNNER_TEMP/rebuild-in/join/nl-network" "$RUNNER_TEMP/rebuild-in/join/nl-credentials" "$RUNNER_TEMP/rebuild-in/join/nl-links" "$RUNNER_TEMP/rebuild-in/join/nl-figures" "$RUNNER_TEMP/rebuild-in/join/nl-security-relay"
           # One CPU where the first build had every one the runner has.
           echo "cpus: $(taskset -c 0 nproc), the first build: $(nproc)"
           NL_CPUS=0 rebuild/src/other-checkout/tools/image.sh \
@@ -5370,7 +5374,7 @@ jobs:
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
           NL_VARIANT: test
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init-test" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network" "$RUNNER_TEMP/image/join/nl-credentials" "$RUNNER_TEMP/image/join/nl-links" "$RUNNER_TEMP/image/join/nl-figures"
+          chmod +x "$RUNNER_TEMP/image/init/init-test" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network" "$RUNNER_TEMP/image/join/nl-credentials" "$RUNNER_TEMP/image/join/nl-links" "$RUNNER_TEMP/image/join/nl-figures" "$RUNNER_TEMP/image/join/nl-security-relay"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init-test" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
       - name: Hand the build's files to the runner user
@@ -5476,7 +5480,7 @@ jobs:
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
           NL_VARIANT: development
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network" "$RUNNER_TEMP/image/join/nl-credentials" "$RUNNER_TEMP/image/join/nl-links" "$RUNNER_TEMP/image/join/nl-figures"
+          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network" "$RUNNER_TEMP/image/join/nl-credentials" "$RUNNER_TEMP/image/join/nl-links" "$RUNNER_TEMP/image/join/nl-figures" "$RUNNER_TEMP/image/join/nl-security-relay"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
       - name: Hand the build's files to the runner user
@@ -5578,7 +5582,7 @@ jobs:
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
           NL_VARIANT: issuer
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/issuer/nl-issuer" "$RUNNER_TEMP/image/issuer/nl-people" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network" "$RUNNER_TEMP/image/join/nl-credentials" "$RUNNER_TEMP/image/join/nl-links" "$RUNNER_TEMP/image/join/nl-figures"
+          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/issuer/nl-issuer" "$RUNNER_TEMP/image/issuer/nl-people" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network" "$RUNNER_TEMP/image/join/nl-credentials" "$RUNNER_TEMP/image/join/nl-links" "$RUNNER_TEMP/image/join/nl-figures" "$RUNNER_TEMP/image/join/nl-security-relay"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
             --issuer "$RUNNER_TEMP/image/issuer/nl-issuer" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
@@ -5777,7 +5781,7 @@ jobs:
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
           NL_PROFILE: compute
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network" "$RUNNER_TEMP/image/join/nl-credentials" "$RUNNER_TEMP/image/join/nl-links" "$RUNNER_TEMP/image/join/nl-figures"
+          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network" "$RUNNER_TEMP/image/join/nl-credentials" "$RUNNER_TEMP/image/join/nl-links" "$RUNNER_TEMP/image/join/nl-figures" "$RUNNER_TEMP/image/join/nl-security-relay"
           chmod +x "$RUNNER_TEMP/image/join/nl-net-bridge" "$RUNNER_TEMP/image/join/nl-guest-dhcp" "$RUNNER_TEMP/image/join/nl-vm-driver" "$RUNNER_TEMP/image/join/nl-storage-local" "$RUNNER_TEMP/image/join/nl-storage-replicated" "$RUNNER_TEMP/image/join/nl-disk-relay" "$RUNNER_TEMP/image/join/nl-storage-box" "$RUNNER_TEMP/image/join/nl-backup" "$RUNNER_TEMP/image/join/nl-tunnel" "$RUNNER_TEMP/image/join/nl-guest" "$RUNNER_TEMP/image/join/nl-vm-console"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work" --base "$RUNNER_TEMP/base"

@@ -21,11 +21,11 @@ pub(crate) fn Audit() -> Element {
     let cluster = on.peek().is_some();
     let lede = if cluster {
         format!(
-            "What was asked of this cluster (last {} requests) alongside the verified security.registry, security.head, and security.boots streams.",
+            "What was asked of this cluster (last {} requests) and its verified security streams.",
             thousands(LAST)
         )
     } else {
-        "Who did what, from the control plane's audit log, NineLives' own records, and the signed hash-chained security streams, in one timeline. An export holds what you can read and says what is missing.".to_string()
+        "Who did what, from the control plane's audit log, NineLives' own records, and the signed security streams, in one timeline.".to_string()
     };
     rsx! {
         PageHead { title: "Audit".to_string(), lede }
@@ -230,6 +230,7 @@ fn Records(timeline: Timeline) -> Element {
         div { class: "toolbar",
             input {
                 class: "input filter",
+                style: "flex:0 1 200px",
                 r#type: "search",
                 placeholder: "Filter: a person, an object, refused…",
                 "aria-label": "Filter the audit",

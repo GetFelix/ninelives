@@ -29,7 +29,7 @@ use crate::conn::Conn;
 use crate::once;
 use crate::path::StreamRef;
 use crate::requests::{self, ReadBack};
-use crate::walk::{Log, ReadError, Rec, known_tail, read};
+use crate::walk::{Log, ReadError, Rec, read};
 
 /// How the reader obtained the issuer's log public key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -219,7 +219,7 @@ pub async fn read_registry<L: Log>(
     now_ms: u64,
 ) -> Result<RegistryRead, ReadError> {
     let stream = StreamRef::named(STREAM_REGISTRY);
-    let Some(tail) = known_tail(log, &stream).await? else {
+    let Some(tail) = fast_tail(log, &stream).await? else {
         return Err(ReadError::Unassigned);
     };
     let (oldest, first, records) = read_from_start(log, &stream, tail).await?;
@@ -394,7 +394,7 @@ pub async fn read_boots<L: Log>(
     certs: &ReportCertRegistry,
 ) -> Result<BootsRead, ReadError> {
     let stream = StreamRef::named(STREAM_BOOTS);
-    let Some(tail) = known_tail(log, &stream).await? else {
+    let Some(tail) = fast_tail(log, &stream).await? else {
         return Err(ReadError::Unassigned);
     };
     let (oldest, first, records) = read_from_start(log, &stream, tail).await?;
@@ -573,21 +573,23 @@ pub async fn read_boots<L: Log>(
     })
 }
 
-/// Reads both `security.registry` (+ `security.head`) and `security.boots`.
+/// Reads both `security.registry` (+ `security.head`) and `security.boots` in parallel.
 pub async fn read_security<L: Log>(
     log: &L,
     pinned_key: Option<[u8; SPKI_LEN]>,
     certs: &ReportCertRegistry,
     now_ms: u64,
 ) -> SecurityAudit {
-    let registry = read_registry(log, pinned_key, now_ms).await;
-    let boots = read_boots(log, certs).await;
+    let (registry, boots) = tokio::join!(
+        read_registry(log, pinned_key, now_ms),
+        read_boots(log, certs),
+    );
     SecurityAudit { registry, boots }
 }
 
 /// Connects once to Felix, reads `sys.intake` requests in the user's namespace,
 /// and reads `security.registry`, `security.head`, and `security.boots` in
-/// namespace `security` over the same connection.
+/// namespace `security` over the same connection in parallel.
 pub async fn read_audit_once(
     conn: &Conn,
     most_requests: u64,
@@ -599,10 +601,29 @@ pub async fn read_audit_once(
     let log = once::connect(conn, within)
         .await
         .map_err(ReadError::Failed)?;
-    let intake = requests::read_back(&log, most_requests).await?;
     let sec_log = log.beside(SECURITY_NAMESPACE);
-    let security = read_security(&sec_log, pinned_key, certs, now_ms).await;
+    let sec_within = within.min(Duration::from_secs(2));
+    let (intake, security) = tokio::join!(
+        requests::read_back(&log, most_requests),
+        tokio::time::timeout(
+            sec_within,
+            read_security(&sec_log, pinned_key, certs, now_ms),
+        ),
+    );
+    let intake = intake?;
+    let security = security.unwrap_or(SecurityAudit {
+        registry: Err(ReadError::Unassigned),
+        boots: Err(ReadError::Unassigned),
+    });
     Ok((intake, security))
+}
+
+async fn fast_tail<L: Log>(log: &L, stream: &StreamRef) -> Result<Option<u64>, ReadError> {
+    match log.tail(stream).await {
+        Ok(tail) => Ok(Some(tail)),
+        Err(ReadError::NoStream | ReadError::Unassigned) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 async fn read_from_start<L: Log>(
@@ -632,7 +653,7 @@ async fn verify_head<L: Log>(
     broken: &mut bool,
 ) -> HeadStatus {
     let head_stream = StreamRef::named(STREAM_HEAD);
-    let tail = match known_tail(log, &head_stream).await {
+    let tail = match fast_tail(log, &head_stream).await {
         Ok(Some(t)) if t > 0 => t,
         _ => return HeadStatus::Absent,
     };

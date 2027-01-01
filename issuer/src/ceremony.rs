@@ -512,6 +512,24 @@ pub fn make_token(
     node: &str,
     address: Option<IpAddr>,
 ) -> Result<([u8; 16], Zeroizing<Vec<u8>>), CeremonyError> {
+    make_token_with_ek(keys, request, certificate, role, node, address, None)
+}
+
+/// [`make_token`] with an optional 32-byte EK pin for an attested core join
+/// (attested-join.md, #268).
+///
+/// # Errors
+///
+/// See [`CeremonyError`].
+pub fn make_token_with_ek(
+    keys: &Keys,
+    request: &Request,
+    certificate: &[u8],
+    role: Role,
+    node: &str,
+    address: Option<IpAddr>,
+    ek: Option<Hash>,
+) -> Result<([u8; 16], Zeroizing<Vec<u8>>), CeremonyError> {
     let answer = command(
         keys,
         request,
@@ -521,7 +539,7 @@ pub fn make_token(
             node: node.to_owned(),
             lifetime: None,
             source: None,
-            ek: None,
+            ek,
             address,
         },
     )?;
@@ -536,6 +554,119 @@ pub fn make_token(
         _ => return Err(CeremonyError::Protocol),
     };
     Ok((token, padded))
+}
+
+/// The operator's AllowImage: adds an allowed UKI (and optional kernel)
+/// Authenticode hash + expected PCR 11 for attested core joins (#268).
+///
+/// # Errors
+///
+/// See [`CeremonyError`].
+pub fn allow_image(
+    keys: &Keys,
+    request: &Request,
+    certificate: &[u8],
+    uki: Hash,
+    kernel: Option<Hash>,
+    pcr11: Hash,
+    name: &str,
+) -> Result<(), CeremonyError> {
+    command(
+        keys,
+        request,
+        certificate,
+        Command::AllowImage {
+            uki,
+            kernel,
+            pcr11,
+            name: name.to_owned(),
+        },
+    )
+    .map(|_| ())
+}
+
+/// The operator's RevokeNode: revokes `node` and refuses its current serials
+/// (S19, #63).
+///
+/// # Errors
+///
+/// See [`CeremonyError`].
+pub fn revoke_node(
+    keys: &Keys,
+    request: &Request,
+    certificate: &[u8],
+    node: &str,
+) -> Result<(), CeremonyError> {
+    command(
+        keys,
+        request,
+        certificate,
+        Command::RevokeNode {
+            node: node.to_owned(),
+        },
+    )
+    .map(|_| ())
+}
+
+/// A CI/test-only self-signed P-256 EK CA certificate (DER) for attested join
+/// tests with swtpm (#268). Never built into production images.
+///
+/// # Errors
+///
+/// See [`CeremonyError`].
+pub fn ek_ca_certificate(
+    ca_name: &str,
+    ca_key: &Key,
+    now: u64,
+    rng: &dyn SecureRandom,
+) -> Result<Vec<u8>, CeremonyError> {
+    ca_cert(
+        &Ca {
+            subject: ca_name,
+            spki: ca_key.spki(),
+            issuer: ca_name,
+            signer: ca_key,
+            not_before: now.saturating_sub(BACKDATE),
+            not_after: now.saturating_add(ROOT_LIFETIME),
+        },
+        rng,
+    )
+}
+
+/// Signs an end-entity EK certificate (DER) for `ek_spki` under the CI/test
+/// EK CA `ca_key` (#268).
+///
+/// # Errors
+///
+/// See [`CeremonyError`].
+pub fn sign_ek_certificate(
+    ca_name: &str,
+    ca_key: &Key,
+    subject: &str,
+    ek_spki: &[u8],
+    now: u64,
+    rng: &dyn SecureRandom,
+) -> Result<Vec<u8>, CeremonyError> {
+    let exts = [extension(
+        OID_BASIC_CONSTRAINTS,
+        true,
+        BASIC_CONSTRAINTS_LEAF,
+    )?];
+    let exts: Vec<&[u8]> = exts.iter().map(Vec::as_slice).collect();
+    let tbs = der::seq(&[
+        &der::tlv(VERSION, &der::tlv(INTEGER, &[2])?)?,
+        &serial(rng)?,
+        &der::tlv(SEQUENCE, ECDSA_WITH_SHA256)?,
+        &name(ca_name)?,
+        &der::seq(&[
+            &der::time(now.saturating_sub(BACKDATE))?,
+            &der::time(now.saturating_add(ISSUER_LIFETIME))?,
+        ])?,
+        &name(subject)?,
+        ek_spki,
+        &der::tlv(EXTENSIONS, &der::seq(&exts)?)?,
+    ])?;
+    signed(ca_key, &tbs, rng)
 }
 
 /// The operator's Form: the founding core nodes, member 1 first

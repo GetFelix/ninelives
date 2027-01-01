@@ -113,6 +113,7 @@ class Outputs(unittest.TestCase):
             (self.data / "credentials" / service).mkdir(parents=True, exist_ok=True)
             for ext in ("pem", "key"):
                 (self.data / "credentials" / service / f"{stem}.{ext}").write_text("x")
+        (self.data / jt.LEASE_KEYS_FILE).write_text(base64.b64encode(bytes(range(32))).decode() + "\n")
         (self.data / "trust").mkdir()
         for name, key in keys.items():
             (self.data / "trust" / f"{name}.pem").write_text(pem(certificate(key)))
@@ -311,6 +312,161 @@ class StaysOutOfImages(unittest.TestCase):
         self.assertNotIn("test-ceremony", build)
         for listing in self.REPO.glob("images/**/*.toml"):
             self.assertNotIn("test-ceremony", listing.read_text(), listing)
+
+
+class LeaseKeysAndAttestedOutputs(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.data = pathlib.Path(self.tmp.name)
+        keys = {name: spki_for(i) for i, name in enumerate(jt.ROOT_TAGS, 1)}
+        self.config = config({n: hashlib.sha256(k).digest() for n, k in keys.items()})
+        (self.data / "join").mkdir()
+        (self.data / "join" / "role").write_text("core\n")
+        (self.data / "join" / "env").write_text(
+            "FELIXD_NODE_ID=core-1\nNINELIVES_ATTESTED=1\n"
+        )
+        for kind in jt.ROLE_KINDS["core"]:
+            service, stem = jt.KIND_FILES[kind]
+            (self.data / "credentials" / service).mkdir(parents=True, exist_ok=True)
+            for ext in ("pem", "key"):
+                (self.data / "credentials" / service / f"{stem}.{ext}").write_text("x")
+        (self.data / jt.LEASE_KEYS_FILE).write_text(
+            base64.b64encode(bytes(range(32))).decode() + "\n"
+        )
+        (self.data / "trust").mkdir()
+        for name, key in keys.items():
+            (self.data / "trust" / f"{name}.pem").write_text(pem(certificate(key)))
+        (self.data / "trust" / "client-ca.pem").write_text(pem(certificate(keys["cluster"])))
+        (self.data / "tpm").mkdir()
+        (self.data / jt.TPM_CLUSTER_KEY).write_bytes(b"wrapped-cluster-key")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_lease_keys_validation(self):
+        self.assertEqual(jt.lease_keys_errors(self.data, "core"), [])
+        self.assertEqual(jt.lease_keys_errors(self.data, "storage"), [])
+        # Worker must NOT carry lease-keys.
+        self.assertTrue(jt.lease_keys_errors(self.data, "worker"))
+        f = self.data / jt.LEASE_KEYS_FILE
+        # Up to 4 distinct 32-byte keys pass.
+        four = "\n".join(base64.b64encode(bytes([i]) * 32).decode() for i in range(1, 5)) + "\n"
+        f.write_text(four)
+        self.assertEqual(jt.lease_keys_errors(self.data, "core"), [])
+        # 5 keys fails.
+        five = "\n".join(base64.b64encode(bytes([i]) * 32).decode() for i in range(1, 6)) + "\n"
+        f.write_text(five)
+        self.assertTrue(jt.lease_keys_errors(self.data, "core"))
+        # Duplicate seed fails.
+        dup = base64.b64encode(b"\xaa" * 32).decode()
+        f.write_text(f"{dup}\n{dup}\n")
+        self.assertIn("duplicate", jt.lease_keys_errors(self.data, "core")[0])
+        # Wrong length fails.
+        f.write_text(base64.b64encode(b"\xaa" * 16).decode() + "\n")
+        self.assertIn("16 bytes", jt.lease_keys_errors(self.data, "core")[0])
+        # Invalid base64 fails.
+        f.write_text("not!base64!\n")
+        self.assertIn("invalid base64", jt.lease_keys_errors(self.data, "core")[0])
+        # Empty fails.
+        f.write_text("")
+        self.assertIn("0 keys", jt.lease_keys_errors(self.data, "core")[0])
+        # Missing fails for broker roles, passes for worker.
+        f.unlink()
+        self.assertEqual(jt.lease_keys_errors(self.data, "core"), [f"no {jt.LEASE_KEYS_FILE}"])
+        self.assertEqual(jt.lease_keys_errors(self.data, "worker"), [])
+
+    def test_attested_outputs_require_attested_env_and_cluster_key(self):
+        self.assertEqual(jt.attested_output_errors(self.data, self.config, "core", "core-1"), [])
+        (self.data / "join" / "env").write_text("FELIXD_NODE_ID=core-1\nNINELIVES_ATTESTED=0\n")
+        self.assertIn("NINELIVES_ATTESTED=1",
+                      jt.attested_output_errors(self.data, self.config, "core", "core-1")[0])
+        (self.data / "join" / "env").write_text("FELIXD_NODE_ID=core-1\nNINELIVES_ATTESTED=1\n")
+        (self.data / jt.TPM_CLUSTER_KEY).unlink()
+        self.assertEqual(jt.attested_output_errors(self.data, self.config, "core", "core-1"),
+                         [f"no {jt.TPM_CLUSTER_KEY}"])
+
+
+class VtpmAndEkCa(unittest.TestCase):
+    REPO = SCRIPTS.parent
+
+    def test_qemu_vtpm_args_by_architecture(self):
+        sock = pathlib.Path("/tmp/swtpm-sock")
+        self.assertEqual(
+            jt.qemu_vtpm_args(sock, "x86_64"),
+            ["-chardev", "socket,id=chrtpm,path=/tmp/swtpm-sock",
+             "-tpmdev", "emulator,id=tpm0,chardev=chrtpm",
+             "-device", "tpm-crb,tpmdev=tpm0"],
+        )
+        self.assertEqual(
+            jt.qemu_vtpm_args(sock, "aarch64")[-1],
+            "tpm-tis-device,tpmdev=tpm0",
+        )
+        with self.assertRaises(ValueError):
+            jt.qemu_vtpm_args(sock, "riscv64")
+
+    def test_swtpm_and_serve_commands(self):
+        state = pathlib.Path("/tmp/tpm")
+        sock = pathlib.Path("/tmp/tpm.sock")
+        conf = pathlib.Path("/tmp/swtpm_setup.conf")
+        setup = jt.swtpm_setup_command(state, conf)
+        self.assertEqual(setup[:4], ["swtpm_setup", "--tpm2", "--tpmstate", "/tmp/tpm"])
+        self.assertIn("--create-ek-cert", setup)
+        self.assertEqual(setup[-2:], ["--config", "/tmp/swtpm_setup.conf"])
+        cmd = jt.swtpm_command(state, sock, log_file=pathlib.Path("/tmp/swtpm.log"))
+        self.assertEqual(cmd[:2], ["swtpm", "socket"])
+        self.assertIn("--tpm2", cmd)
+        self.assertIn("type=unixio,path=/tmp/tpm.sock", cmd)
+        self.assertIn("file=/tmp/swtpm.log", cmd)
+        tcp = jt.swtpm_tcp_command(state, 2321)
+        self.assertIn("type=tcp,port=2321", tcp)
+        self.assertIn("type=tcp,port=2322", tcp)
+        serve = jt.serve_command(pathlib.Path("/bin/nl-issuer"), pathlib.Path("/data"))
+        self.assertNotIn("--ek-ca", serve)
+        serve_ek = jt.serve_command(pathlib.Path("/bin/nl-issuer"), pathlib.Path("/data"),
+                                    ek_ca=pathlib.Path("/ek/ca.pem"))
+        self.assertEqual(serve_ek[-2:], ["--ek-ca", "/ek/ca.pem"])
+
+    def test_ci_ek_ca_config_and_openssl_generation(self):
+        with tempfile.TemporaryDirectory() as d:
+            ca_dir = pathlib.Path(d) / "ek-ca"
+            cert, key = jt.generate_ci_ek_ca(ca_dir)
+            self.assertTrue(cert.is_file())
+            self.assertTrue(key.is_file())
+            certs = jt.pem_certificates(cert.read_text())
+            self.assertEqual(len(certs), 1)
+            self.assertTrue(jt.spki(certs[0]))
+            setup_conf, localca_conf = jt.write_ci_ek_ca_config(ca_dir, cert, key)
+            self.assertIn(str(localca_conf), setup_conf.read_text())
+            self.assertIn(str(cert), localca_conf.read_text())
+            self.assertIn(str(key), localca_conf.read_text())
+
+    def test_boot_sh_syntax_and_vtpm_requires_swtpm(self):
+        import os
+        import subprocess
+        boot = self.REPO / "tools" / "boot.sh"
+        syntax = subprocess.run(["bash", "-n", str(boot)], capture_output=True, text=True)
+        self.assertEqual(syntax.returncode, 0, syntax.stderr)
+        with tempfile.TemporaryDirectory() as d:
+            fake_bin = pathlib.Path(d) / "bin"
+            fake_bin.mkdir()
+            # Provide a minimal docker stub on PATH without swtpm.
+            docker = fake_bin / "docker"
+            docker.write_text("#!/bin/sh\nexit 0\n")
+            docker.chmod(0o755)
+            for tool in ("bash", "mkdir", "dirname", "basename", "sed", "chmod"):
+                real = subprocess.run(["which", tool], capture_output=True, text=True).stdout.strip()
+                if real:
+                    (fake_bin / tool).symlink_to(real)
+            img = pathlib.Path(d) / "img.raw"
+            img.write_bytes(b"")
+            out = pathlib.Path(d) / "out"
+            env = {**os.environ, "PATH": str(fake_bin)}
+            res = subprocess.run(
+                ["/bin/bash", str(boot), "--image", str(img), "--out", str(out), "--vtpm"],
+                env=env, capture_output=True, text=True,
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("--vtpm needs swtpm", res.stderr)
 
 
 if __name__ == "__main__":

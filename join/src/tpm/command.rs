@@ -18,7 +18,9 @@
 use std::fmt;
 use std::io;
 
-use super::{ALG_ECC, ALG_ECDSA, ALG_NULL, ALG_SHA256, ECC_NIST_P256, Malformed, Public, Reader};
+use super::{
+    ALG_ECC, ALG_ECDSA, ALG_NULL, ALG_RSA, ALG_SHA256, ECC_NIST_P256, Malformed, Public, Reader,
+};
 use super::{MAX_STRUCTURE, MAX_TPM2B, attr};
 
 /// `TPM_ST_NO_SESSIONS`.
@@ -26,6 +28,8 @@ const ST_NO_SESSIONS: u16 = 0x8001;
 /// `TPM_ST_SESSIONS`.
 const ST_SESSIONS: u16 = 0x8002;
 
+/// `TPM_RH_OWNER`.
+pub const RH_OWNER: u32 = 0x4000_0001;
 /// `TPM_RH_ENDORSEMENT`.
 pub const RH_ENDORSEMENT: u32 = 0x4000_000b;
 /// `TPM_RH_NULL`.
@@ -41,14 +45,29 @@ const ALG_CFB: u16 = 0x0043;
 
 const CC_ACTIVATE_CREDENTIAL: u32 = 0x0147;
 const CC_CERTIFY: u32 = 0x0148;
+const CC_NV_READ: u32 = 0x014e;
 const CC_CREATE_PRIMARY: u32 = 0x0131;
 const CC_POLICY_SECRET: u32 = 0x0151;
 const CC_CREATE: u32 = 0x0153;
 const CC_LOAD: u32 = 0x0157;
 const CC_QUOTE: u32 = 0x0158;
 const CC_FLUSH_CONTEXT: u32 = 0x0165;
+const CC_NV_READ_PUBLIC: u32 = 0x0169;
 const CC_START_AUTH_SESSION: u32 = 0x0176;
 const CC_PCR_READ: u32 = 0x017e;
+
+/// Standard TCG EK Credential Profile NV index for the RSA 2048 EK certificate.
+pub const NV_EK_CERT_RSA_2048: u32 = 0x01c0_0002;
+/// Standard TCG EK Credential Profile NV index for the ECC NIST P-256 EK certificate.
+pub const NV_EK_CERT_ECC_P256: u32 = 0x01c0_000a;
+/// `TPMA_NV_OWNERREAD`.
+pub const TPMA_NV_OWNERREAD: u32 = 1 << 17;
+/// `TPMA_NV_AUTHREAD`.
+pub const TPMA_NV_AUTHREAD: u32 = 1 << 18;
+/// Maximum EK certificate length read from NV (matches wire `MAX_EK_CERT`).
+pub const MAX_EK_CERT: usize = crate::wire::MAX_EK_CERT;
+/// Chunk size for `TPM2_NV_Read`: conservative across all hardware TPMs and swtpm.
+const NV_READ_CHUNK: usize = 512;
 
 /// How often a command asked to be sent again is sent again.
 const RETRIES: usize = 3;
@@ -355,6 +374,33 @@ pub fn ek_template() -> Vec<u8> {
     t
 }
 
+/// The RSA EK's template: the TCG's L-1, RSA 2048 (EK Credential Profile 2.0,
+/// B.3.3), as a `TPMT_PUBLIC`.
+#[must_use]
+pub fn ek_rsa_template() -> Vec<u8> {
+    let mut t = Vec::new();
+    t.extend_from_slice(&ALG_RSA.to_be_bytes());
+    t.extend_from_slice(&ALG_SHA256.to_be_bytes());
+    let attributes = attr::FIXED_TPM
+        | attr::FIXED_PARENT
+        | attr::SENSITIVE_DATA_ORIGIN
+        | (1 << 7) // adminWithPolicy
+        | attr::RESTRICTED
+        | attr::DECRYPT;
+    t.extend_from_slice(&attributes.to_be_bytes());
+    t.extend_from_slice(&32u16.to_be_bytes());
+    t.extend_from_slice(&EK_POLICY);
+    // Symmetric: AES-128-CFB; scheme: NULL; keyBits: 2048; exponent: 0 (65537).
+    for v in [ALG_AES, 128, ALG_CFB, ALG_NULL, 2048] {
+        t.extend_from_slice(&v.to_be_bytes());
+    }
+    t.extend_from_slice(&0u32.to_be_bytes());
+    // Unique: 256 zero bytes.
+    t.extend_from_slice(&256u16.to_be_bytes());
+    t.extend_from_slice(&[0u8; 256]);
+    t
+}
+
 /// The AK's template: a restricted ECDSA P-256 signing key with SHA-256,
 /// fixed to the TPM and made by it, used with the empty password
 /// (attested-join.md, step 3).
@@ -459,8 +505,22 @@ fn skip_creation(r: &mut Reader<'_>) -> Result<(), Malformed> {
 ///
 /// See [`Error`].
 pub fn create_ek<T: Transport>(tpm: &mut T) -> Result<Loaded, Error> {
+    create_ek_from(tpm, &ek_template())
+}
+
+/// Makes the RSA 2048 EK under the endorsement hierarchy from
+/// [`ek_rsa_template`].
+///
+/// # Errors
+///
+/// See [`Error`].
+pub fn create_ek_rsa<T: Transport>(tpm: &mut T) -> Result<Loaded, Error> {
+    create_ek_from(tpm, &ek_rsa_template())
+}
+
+fn create_ek_from<T: Transport>(tpm: &mut T, template: &[u8]) -> Result<Loaded, Error> {
     let mut params = EMPTY_SENSITIVE.to_vec();
-    sized(&mut params, &ek_template())?;
+    sized(&mut params, template)?;
     sized(&mut params, &[])?;
     params.extend_from_slice(&0u32.to_be_bytes());
     let command = encode(
@@ -763,6 +823,136 @@ pub fn sign<T: Transport>(tpm: &mut T, key: u32, digest: &[u8; 32]) -> Result<Ve
     let signature = response.params().rest.to_vec();
     super::Signature::parse(&signature)?;
     Ok(signature)
+}
+
+/// Decoded metadata of a TPM NV index from `TPM2_NV_ReadPublic`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NvPublic {
+    /// The NV index handle.
+    pub index: u32,
+    /// The name hash algorithm.
+    pub name_alg: u16,
+    /// `TPMA_NV` attribute flags.
+    pub attributes: u32,
+    /// Total stored byte length of the NV index.
+    pub data_size: u16,
+}
+
+/// Reads an NV index's public area (`TPM2_NV_ReadPublic`).
+///
+/// # Errors
+///
+/// See [`Error`].
+pub fn nv_read_public<T: Transport>(tpm: &mut T, index: u32) -> Result<NvPublic, Error> {
+    let command = encode(CC_NV_READ_PUBLIC, &[index], None, &[])?;
+    let response = call(tpm, &command, 0, false)?;
+    let mut r = response.params();
+    let pub_bytes = r.sized(MAX_STRUCTURE)?;
+    // nvName (TPM2B_NAME), ignored here.
+    r.sized(MAX_TPM2B)?;
+    r.end()?;
+    let mut np = Reader::new(pub_bytes);
+    let nv_index = np.u32()?;
+    let name_alg = np.u16()?;
+    let attributes = np.u32()?;
+    // authPolicy (TPM2B_DIGEST)
+    np.sized(MAX_TPM2B)?;
+    let data_size = np.u16()?;
+    np.end()?;
+    if nv_index != index {
+        return Err(Malformed::Value("NV index").into());
+    }
+    Ok(NvPublic {
+        index: nv_index,
+        name_alg,
+        attributes,
+        data_size,
+    })
+}
+
+/// Reads `size` bytes from NV `index` starting at `offset`, authorized by
+/// `auth_handle` with an empty password (`TPM2_NV_Read`).
+///
+/// # Errors
+///
+/// See [`Error`].
+pub fn nv_read<T: Transport>(
+    tpm: &mut T,
+    auth_handle: u32,
+    index: u32,
+    size: u16,
+    offset: u16,
+) -> Result<Vec<u8>, Error> {
+    let mut params = Vec::with_capacity(4);
+    params.extend_from_slice(&size.to_be_bytes());
+    params.extend_from_slice(&offset.to_be_bytes());
+    let command = encode(
+        CC_NV_READ,
+        &[auth_handle, index],
+        Some(Auth::Password),
+        &params,
+    )?;
+    let response = call(tpm, &command, 0, true)?;
+    let mut r = response.params();
+    let chunk = r.sized(MAX_TPM2B)?.to_vec();
+    r.end()?;
+    Ok(chunk)
+}
+
+/// Whether `rc` means an NV index does not exist or has not been written:
+/// `TPM_RC_HANDLE` (0x8b with optional handle slot in bits 8..10) or
+/// `TPM_RC_NV_UNINITIALIZED` (0x14a).
+fn is_nv_absent(rc: u32) -> bool {
+    rc == 0x014a || ((rc & 0x0000_00ff) == 0x8b && (rc & !0x07ff) == 0)
+}
+
+/// Reads an EK certificate from a standard TCG NV index (such as
+/// [`NV_EK_CERT_ECC_P256`] or [`NV_EK_CERT_RSA_2048`]). Returns `Ok(None)`
+/// when the NV index is absent, empty, uninitialized, or does not allow
+/// owner/auth reads.
+///
+/// # Errors
+///
+/// See [`Error`]; an index larger than [`MAX_EK_CERT`] is [`Malformed::TooLong`].
+pub fn read_ek_certificate<T: Transport>(
+    tpm: &mut T,
+    index: u32,
+) -> Result<Option<Vec<u8>>, Error> {
+    let info = match nv_read_public(tpm, index) {
+        Ok(info) => info,
+        Err(Error::Tpm(rc)) if is_nv_absent(rc) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let total = usize::from(info.data_size);
+    if total == 0 {
+        return Ok(None);
+    }
+    if total > MAX_EK_CERT {
+        return Err(Malformed::TooLong.into());
+    }
+    let auth_handle = if info.attributes & TPMA_NV_OWNERREAD != 0 {
+        RH_OWNER
+    } else if info.attributes & TPMA_NV_AUTHREAD != 0 {
+        index
+    } else {
+        return Ok(None);
+    };
+    let mut cert = Vec::with_capacity(total);
+    while cert.len() < total {
+        let remaining = total.saturating_sub(cert.len());
+        let want = u16::try_from(remaining.min(NV_READ_CHUNK)).map_err(|_| Malformed::TooLong)?;
+        let offset = u16::try_from(cert.len()).map_err(|_| Malformed::TooLong)?;
+        let chunk = match nv_read(tpm, auth_handle, index, want, offset) {
+            Ok(c) => c,
+            Err(Error::Tpm(rc)) if is_nv_absent(rc) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        if chunk.is_empty() || chunk.len() > remaining {
+            return Err(Malformed::Value("NV read length").into());
+        }
+        cert.extend_from_slice(&chunk);
+    }
+    Ok(Some(cert))
 }
 
 /// Flushes a transient object or session.

@@ -48,9 +48,12 @@ use zeroize::Zeroizing;
 
 const USAGE: &str = "usage: nl-test-ceremony request --state DIR --issuer-name NAME --address IP:PORT... [--development [--leaf-lifetime-s N]] [--core-workloads deny|allow] [--broker-port PORT] [--env NAME=VALUE]...
        nl-test-ceremony answer --state DIR --block FILE
-       nl-test-ceremony make-token --state DIR --role core|storage|worker --node ID [--address IP] --out FILE
+       nl-test-ceremony make-token --state DIR --role core|storage|worker --node ID [--address IP] [--ek HEX64] --out FILE
        nl-test-ceremony form --state DIR --node ID...
        nl-test-ceremony approve --state DIR --token HEX --fingerprint HEX
+       nl-test-ceremony allow-image --state DIR --uki HEX64 --pcr11 HEX64 --name NAME [--kernel HEX64]
+       nl-test-ceremony revoke-node --state DIR --node ID
+       nl-test-ceremony ek-ca --out DIR
        nl-test-ceremony people-request --state DIR
        nl-test-ceremony people-answer --state DIR --block FILE
        nl-test-ceremony certify --state DIR --address IP:PORT... --out FILE";
@@ -216,7 +219,7 @@ fn run(args: Vec<String>) -> Result<String, String> {
         }
         "make-token" => {
             let flags = Flags::parse(rest, &[])?;
-            flags.only(&["--state", "--role", "--node", "--address", "--out"])?;
+            flags.only(&["--state", "--role", "--node", "--address", "--ek", "--out"])?;
             let role = flags.one("--role")?;
             let role = Role::from_name(role).ok_or(format!("bad --role {role}"))?;
             // A core machine's fixed address (formation.md).
@@ -228,11 +231,17 @@ fn run(args: Vec<String>) -> Result<String, String> {
                 ),
                 _ => return Err("--address is given twice".to_owned()),
             };
+            let ek = match flags.all("--ek").as_slice() {
+                [] => None,
+                [one] => Some(hex32(one).ok_or("bad --ek: not 64 hex digits")?),
+                _ => return Err("--ek is given twice".to_owned()),
+            };
             make_token(
                 Path::new(flags.one("--state")?),
                 role,
                 flags.one("--node")?,
                 address,
+                ek,
                 &PathBuf::from(flags.one("--out")?),
             )
         }
@@ -253,6 +262,34 @@ fn run(args: Vec<String>) -> Result<String, String> {
             let fingerprint =
                 hex16(flags.one("--fingerprint")?).ok_or("bad --fingerprint: not 32 hex digits")?;
             approve(Path::new(flags.one("--state")?), token, fingerprint)
+        }
+        "allow-image" => {
+            let flags = Flags::parse(rest, &[])?;
+            flags.only(&["--state", "--uki", "--pcr11", "--name", "--kernel"])?;
+            let uki = hex32(flags.one("--uki")?).ok_or("bad --uki: not 64 hex digits")?;
+            let pcr11 = hex32(flags.one("--pcr11")?).ok_or("bad --pcr11: not 64 hex digits")?;
+            let kernel = match flags.all("--kernel").as_slice() {
+                [] => None,
+                [one] => Some(hex32(one).ok_or("bad --kernel: not 64 hex digits")?),
+                _ => return Err("--kernel is given twice".to_owned()),
+            };
+            allow_image(
+                Path::new(flags.one("--state")?),
+                uki,
+                kernel,
+                pcr11,
+                flags.one("--name")?,
+            )
+        }
+        "revoke-node" => {
+            let flags = Flags::parse(rest, &[])?;
+            flags.only(&["--state", "--node"])?;
+            revoke_node(Path::new(flags.one("--state")?), flags.one("--node")?)
+        }
+        "ek-ca" => {
+            let flags = Flags::parse(rest, &[])?;
+            flags.only(&["--out"])?;
+            ek_ca(Path::new(flags.one("--out")?))
         }
         "people-request" => {
             let flags = Flags::parse(rest, &[])?;
@@ -291,6 +328,15 @@ fn run(args: Vec<String>) -> Result<String, String> {
 /// 16 bytes from 32 hex digits, with any spaces between them ignored, as
 /// the console groups a fingerprint.
 fn hex16(text: &str) -> Option<[u8; 16]> {
+    hex_fixed::<16>(text)
+}
+
+/// 32 bytes from 64 hex digits (SHA-256 hash or EK pin).
+fn hex32(text: &str) -> Option<[u8; 32]> {
+    hex_fixed::<32>(text)
+}
+
+fn hex_fixed<const N: usize>(text: &str) -> Option<[u8; N]> {
     let digits: Vec<u8> = text
         .bytes()
         .filter(|b| *b != b' ')
@@ -300,7 +346,7 @@ fn hex16(text: &str) -> Option<[u8; 16]> {
                 .and_then(|d| u8::try_from(d).ok())
         })
         .collect::<Option<_>>()?;
-    let mut out = [0u8; 16];
+    let mut out = [0u8; N];
     if digits.len() != out.len().checked_mul(2)? {
         return None;
     }
@@ -487,6 +533,7 @@ fn make_token(
     role: Role,
     node: &str,
     address: Option<IpAddr>,
+    ek: Option<[u8; 32]>,
     out: &Path,
 ) -> Result<String, String> {
     let keys = load_keys(state)?;
@@ -495,7 +542,7 @@ fn make_token(
     // Made before anything is sent, so a path that is taken stops the
     // command with no token made.
     let mut file = create(out)?;
-    let made = ceremony::make_token(&keys, &request, &certificate, role, node, address);
+    let made = ceremony::make_token_with_ek(&keys, &request, &certificate, role, node, address, ek);
     let (token, config) = match made {
         Ok(made) => made,
         Err(e) => {
@@ -531,6 +578,57 @@ fn approve(state: &Path, token: [u8; 16], fingerprint: [u8; 16]) -> Result<Strin
         .map_err(|e| e.to_string())?;
     let hex: String = token.iter().map(|b| format!("{b:02x}")).collect();
     Ok(format!("approved the join of token {hex}"))
+}
+
+fn allow_image(
+    state: &Path,
+    uki: [u8; 32],
+    kernel: Option<[u8; 32]>,
+    pcr11: [u8; 32],
+    name: &str,
+) -> Result<String, String> {
+    let keys = load_keys(state)?;
+    let request = load_request(state)?;
+    let certificate = read(&state.join(OPERATOR_CERT), 4096)?;
+    ceremony::allow_image(&keys, &request, &certificate, uki, kernel, pcr11, name)
+        .map_err(|e| e.to_string())?;
+    Ok(format!("allowed image {name}"))
+}
+
+fn revoke_node(state: &Path, node: &str) -> Result<String, String> {
+    let keys = load_keys(state)?;
+    let request = load_request(state)?;
+    let certificate = read(&state.join(OPERATOR_CERT), 4096)?;
+    ceremony::revoke_node(&keys, &request, &certificate, node).map_err(|e| e.to_string())?;
+    Ok(format!("revoked node {node}"))
+}
+
+/// Generates a CI/test-only EK CA certificate (`ek-ca.pem`) and PKCS#8 key
+/// (`ek-ca.key`) inside `out` for vTPM attested join tests (#268).
+fn ek_ca(out: &Path) -> Result<String, String> {
+    let rng = SystemRandom::new();
+    let ca_key = Key::generate(&rng).map_err(|e| e.to_string())?;
+    let ca_der = ceremony::ek_ca_certificate("ninelives ci test ek ca", &ca_key, now()?, &rng)
+        .map_err(|e| e.to_string())?;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(out)
+        .map_err(|e| format!("{}: {e}", out.display()))?;
+    let mut cert_pem = Vec::new();
+    ninelives_join::pem::push(&mut cert_pem, ninelives_join::pem::CERTIFICATE, &ca_der);
+    let mut key_pem = Zeroizing::new(Vec::new());
+    ninelives_join::pem::push(
+        &mut key_pem,
+        ninelives_join::pem::PRIVATE_KEY,
+        ca_key.pkcs8(),
+    );
+    write_new(&out.join("ek-ca.pem"), &cert_pem)?;
+    write_new(&out.join("ek-ca.key"), &key_pem)?;
+    Ok(format!(
+        "ci/test ek ca written to {}",
+        out.join("ek-ca.pem").display()
+    ))
 }
 
 fn load_people_request(state: &Path) -> Result<PeopleRequest, String> {

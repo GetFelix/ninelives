@@ -37,6 +37,7 @@ use ninelives_join::attest::qualifying;
 use ninelives_join::tpm::{self, Public, eventlog};
 
 use crate::credential;
+use crate::ekca;
 use crate::entry::{AlertKind, AttestedJoin, Entry, Hash, HeldKey, Id, Joined, JoinedCert, Source};
 use crate::registry::{CommitError, Disk, Registry};
 use crate::seed::{self, SeedKey};
@@ -123,6 +124,7 @@ pub struct Policy {
     cluster: Option<String>,
     core_workloads: CoreWorkloads,
     lease_keys: Option<LeaseKeys>,
+    ek_cas: Vec<Vec<u8>>,
 }
 
 /// Why a [`Policy`] was refused.
@@ -196,6 +198,7 @@ impl Policy {
             cluster,
             core_workloads: CoreWorkloads::Deny,
             lease_keys: None,
+            ek_cas: Vec::new(),
         })
     }
 
@@ -218,6 +221,27 @@ impl Policy {
     pub fn with_lease_keys(mut self, keys: LeaseKeys) -> Self {
         self.lease_keys = Some(keys);
         self
+    }
+
+    /// The brokers' lease keys configured on this issuer, if any.
+    #[must_use]
+    pub fn lease_keys(&self) -> Option<&LeaseKeys> {
+        self.lease_keys.as_ref()
+    }
+
+    /// These settings, with trusted EK CA root certificates (DER). When
+    /// non-empty, attested joins must present a valid NV EK certificate
+    /// binding to the EK public area and chaining to one of these CAs.
+    #[must_use]
+    pub fn with_ek_cas(mut self, roots: Vec<Vec<u8>>) -> Self {
+        self.ek_cas = roots;
+        self
+    }
+
+    /// The configured trusted EK CA root certificates (DER).
+    #[must_use]
+    pub fn ek_cas(&self) -> &[Vec<u8>] {
+        &self.ek_cas
     }
 
     /// The cluster's Felix tenant, `FELIX_AUTH_TENANT`, if the env has one.
@@ -360,6 +384,10 @@ pub enum Why {
     /// The EK is not one this issuer makes credentials for: the token
     /// stays open.
     EkUnsupported,
+    /// The Endorse's EK certificate is missing (when EK CAs are configured),
+    /// does not bind to the EK public area, or does not chain to a configured
+    /// EK CA (alerted; the token stays open).
+    EkCertificate,
     /// An attested join failed this check (0 the AK, 1 to 6 step 6's);
     /// the token is spent and alerted.
     Attestation(u8),
@@ -690,6 +718,7 @@ impl<D: Disk> Joins<'_, D> {
         ch: &mut Challenged,
         ek: &[u8],
         ak: &[u8],
+        ek_certificate: Option<&[u8]>,
         req: &Request,
     ) -> Result<Endorsed, Stop> {
         let close = |why| {
@@ -722,6 +751,23 @@ impl<D: Disk> Joins<'_, D> {
         let Ok(ek) = Public::parse(ek) else {
             return close(Why::EkUnsupported);
         };
+        // When trusted EK CAs are configured, require a valid NV EK certificate
+        // chaining to one of them and matching `ek`. Even without configured EK
+        // CAs, if an EK certificate is sent, verify that it binds to `ek`.
+        if !self.policy.ek_cas.is_empty() {
+            let valid = ek_certificate.is_some_and(|cert| {
+                ekca::verify(&ek, cert, &self.policy.ek_cas, req.now / 1000).is_ok()
+            });
+            if !valid {
+                self.alert(AlertKind::EkMismatch, ch.token.to_vec(), req.now)?;
+                return close(Why::EkCertificate);
+            }
+        } else if let Some(cert) = ek_certificate
+            && ekca::verify_key_match(&ek, cert).is_err()
+        {
+            self.alert(AlertKind::EkMismatch, ch.token.to_vec(), req.now)?;
+            return close(Why::EkCertificate);
+        }
         let ak = match Public::parse(ak) {
             Ok(ak) if tpm::check_ak(&ak).is_ok() => ak,
             _ => {

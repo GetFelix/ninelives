@@ -375,6 +375,7 @@ fn a_certified_key_that_is_not_fixed_to_the_tpm_or_can_decrypt_is_refused() {
         (0, attr::FIXED_PARENT),
         (0, attr::SENSITIVE_DATA_ORIGIN),
         (attr::DECRYPT, 0),
+        (attr::RESTRICTED, 0),
     ] {
         let mut key = good.to_vec();
         key[4..8].copy_from_slice(&((attributes | set) & !clear).to_be_bytes());

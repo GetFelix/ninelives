@@ -316,7 +316,8 @@ impl Public {
     }
 
     /// The uncompressed P-256 point, `04 || x || y`, for an ECC P-256 key.
-    pub(crate) fn p256_point(&self) -> Option<[u8; 65]> {
+    #[must_use]
+    pub fn p256_point(&self) -> Option<[u8; 65]> {
         let Key::Ecc { curve, x, y, .. } = &self.key else {
             return None;
         };
@@ -555,7 +556,7 @@ impl std::error::Error for Refused {}
 
 /// What every key the TPM made and keeps has: `fixedTPM`, `fixedParent`
 /// and `sensitiveDataOrigin`.
-const TPM_MADE: u32 = attr::FIXED_TPM | attr::FIXED_PARENT | attr::SENSITIVE_DATA_ORIGIN;
+pub const TPM_MADE: u32 = attr::FIXED_TPM | attr::FIXED_PARENT | attr::SENSITIVE_DATA_ORIGIN;
 
 /// Checks the AK's public area: restricted, sign, fixed to this TPM and
 /// made by it, not decrypt, and an ECDSA P-256 key with SHA-256, so only
@@ -726,9 +727,9 @@ pub fn check_certify(
     if name.as_slice() != cluster_key.name().as_slice() {
         return Err(Refused::CertifiedName);
     }
-    if !cluster_key.has(TPM_MADE | attr::SIGN, attr::DECRYPT) {
+    if !cluster_key.has(TPM_MADE | attr::SIGN, attr::DECRYPT | attr::RESTRICTED) {
         return Err(Refused::ClusterKey(
-            "not sign, fixedTPM, fixedParent and sensitiveDataOrigin without decrypt",
+            "not unrestricted sign, fixedTPM, fixedParent and sensitiveDataOrigin without decrypt",
         ));
     }
     if cluster_key.p256_point().is_none() {

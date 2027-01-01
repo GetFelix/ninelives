@@ -69,18 +69,106 @@ fn a_credential_has_the_tpm_s_shape_and_is_fresh_each_time() {
 }
 
 #[test]
-fn only_an_ecc_p256_ek_and_a_short_secret_are_taken() {
+fn ecc_p256_and_rsa_2048_eks_and_short_secrets_are_taken() {
     let rng = SystemRandom::new();
     let rsa = Public::parse_sized(EK_RSA).unwrap();
-    assert_eq!(make(&rsa, &[0; 34], &[1; 32], &rng), Err(Unmade::Ek));
+    let rsa_a = make(&rsa, &[0; 34], &[1; 32], &rng).unwrap();
+    let rsa_b = make(&rsa, &[0; 34], &[1; 32], &rng).unwrap();
+    // 2-byte HMAC len + 32-byte HMAC + 2-byte secret len + 32-byte secret.
+    assert_eq!(rsa_a.blob.len(), 2 + 32 + 2 + 32);
+    // 2048-bit RSAES-OAEP ciphertext = 256 bytes.
+    assert_eq!(rsa_a.secret.len(), 256);
+    assert_ne!(rsa_a, rsa_b, "fresh random seed and OAEP salt each time");
+
+    // Non-TPM-made or signing keys are rejected for both ECC and RSA.
     let ecc = Public::parse_sized(EK_ECC).unwrap();
-    // A key that signs is no EK.
-    let mut signer = ecc.clone();
-    signer.attributes |= attr::SIGN;
-    assert_eq!(make(&signer, &[0; 34], &[1; 32], &rng), Err(Unmade::Ek));
+    for base in [&ecc, &rsa] {
+        let mut signer = base.clone();
+        signer.attributes |= attr::SIGN;
+        assert_eq!(make(&signer, &[0; 34], &[1; 32], &rng), Err(Unmade::Ek));
+        let mut not_fixed = base.clone();
+        not_fixed.attributes &= !attr::FIXED_TPM;
+        assert_eq!(make(&not_fixed, &[0; 34], &[1; 32], &rng), Err(Unmade::Ek));
+    }
+    // Wrong RSA key size is rejected.
+    let mut bad_rsa = rsa.clone();
+    if let Key::Rsa { bits, .. } = &mut bad_rsa.key {
+        *bits = 1024;
+    }
+    assert_eq!(make(&bad_rsa, &[0; 34], &[1; 32], &rng), Err(Unmade::Ek));
+
     for bad in [&[][..], &[1; 33][..]] {
         assert_eq!(make(&ecc, &[0; 34], bad, &rng), Err(Unmade::Secret));
+        assert_eq!(make(&rsa, &[0; 34], bad, &rng), Err(Unmade::Secret));
     }
+}
+
+#[test]
+fn oaep_encode_2048_round_trips_and_binds_identity_label() {
+    let seed = [0x42u8; 32];
+    let oaep_seed = [0x7bu8; 32];
+    let mut em = oaep_encode_2048(&seed, &oaep_seed);
+    assert_eq!(em[0], 0x00);
+    // Unmask: seed = maskedSeed ^ MGF1(maskedDB), DB = maskedDB ^ MGF1(seed).
+    let (head, rest) = em.split_at_mut(1);
+    assert_eq!(head, &[0x00]);
+    let (masked_seed, masked_db) = rest.split_at_mut(32);
+    mgf1_sha256_xor(masked_db, masked_seed);
+    assert_eq!(masked_seed, &oaep_seed);
+    mgf1_sha256_xor(masked_seed, masked_db);
+    let expected_lhash = Sha256::digest(b"IDENTITY\0");
+    assert_eq!(&masked_db[..32], expected_lhash.as_slice());
+    assert!(masked_db[32..32 + 158].iter().all(|&b| b == 0));
+    assert_eq!(masked_db[32 + 158], 0x01);
+    assert_eq!(&masked_db[32 + 159..], &seed);
+}
+
+#[test]
+fn rsa_mod_pow_2048_matches_known_identities_and_rsa_ek_modulus() {
+    let rsa = Public::parse_sized(EK_RSA).unwrap();
+    let Key::Rsa { modulus, .. } = &rsa.key else {
+        panic!("not RSA");
+    };
+    let n: [u8; 256] = modulus.as_slice().try_into().unwrap();
+    // 1^65537 mod n == 1
+    let mut one = [0u8; 256];
+    one[255] = 1;
+    assert_eq!(rsa_mod_pow_2048(&one, 65_537, &n), one);
+    // 2^3 mod n == 8
+    let mut two = [0u8; 256];
+    two[255] = 2;
+    let mut eight = [0u8; 256];
+    eight[255] = 8;
+    assert_eq!(rsa_mod_pow_2048(&two, 3, &n), eight);
+    // (n - 1)^65537 mod n == n - 1 (since 65537 is odd, (-1)^odd == -1 mod n).
+    let mut n_minus_1 = n;
+    n_minus_1[255] -= 1; // n is odd, so LSB is 1
+    assert_eq!(rsa_mod_pow_2048(&n_minus_1, 65_537, &n), n_minus_1);
+    // Verify with a real RSA-2048 signature/exponentiation via ring:
+    // Using issuer/src/vectors/idtoken-rsa-2048.der, sign and verify that
+    // sig^e mod n recovers the PKCS#1 v1.5 padded DigestInfo (starts with 00 01 ff ... ff 00).
+    let der = include_bytes!("../vectors/idtoken-rsa-2048.der");
+    let kp = ring::signature::RsaKeyPair::from_der(der).unwrap();
+    let mut sig = vec![0u8; kp.public().modulus_len()];
+    kp.sign(
+        &ring::signature::RSA_PKCS1_SHA256,
+        &SystemRandom::new(),
+        b"ninelives-rsa-modpow-check",
+        &mut sig,
+    )
+    .unwrap();
+    let (n_bytes, _) =
+        crate::ekca::parse_rsa_public_key(ring::signature::KeyPair::public_key(&kp).as_ref())
+            .unwrap();
+    let n_der: [u8; 256] = n_bytes.try_into().unwrap();
+    let sig_arr: [u8; 256] = sig.as_slice().try_into().unwrap();
+    let recovered = rsa_mod_pow_2048(&sig_arr, 65_537, &n_der);
+    // PKCS#1 v1.5 SHA-256 DigestInfo ends with SHA-256(msg).
+    assert_eq!(&recovered[..2], &[0x00, 0x01]);
+    assert_eq!(&recovered[2..204], &[0xff; 202]);
+    assert_eq!(recovered[204], 0x00);
+    let digest = Sha256::digest(b"ninelives-rsa-modpow-check");
+    assert_eq!(&recovered[224..256], digest.as_slice());
 }
 
 #[test]

@@ -65,6 +65,7 @@ mod linux {
         command: Command,
         data: PathBuf,
         listen: SocketAddr,
+        ek_ca: Option<PathBuf>,
     }
 
     /// Reads the arguments after the program name.
@@ -72,15 +73,24 @@ mod linux {
         let command = match it.next().as_deref() {
             Some("provision") => Command::Provision,
             Some("serve") => Command::Serve,
-            _ => return Err("usage: nl-issuer provision|serve --data PATH [--listen ADDR]".into()),
+            _ => {
+                return Err(
+                    "usage: nl-issuer provision|serve --data PATH [--listen ADDR] [--ek-ca PATH]"
+                        .into(),
+                );
+            }
         };
         let mut data = None;
         let mut listen = DEFAULT_LISTEN.to_owned();
+        let mut ek_ca = None;
         while let Some(a) = it.next() {
             match a.as_str() {
                 "--data" => data = it.next(),
                 "--listen" if matches!(command, Command::Serve) => {
                     listen = it.next().ok_or("--listen needs an address")?;
+                }
+                "--ek-ca" if matches!(command, Command::Serve) => {
+                    ek_ca = Some(PathBuf::from(it.next().ok_or("--ek-ca needs a path")?));
                 }
                 other => return Err(format!("unknown argument {other}")),
             }
@@ -91,6 +101,7 @@ mod linux {
             listen: listen
                 .parse()
                 .map_err(|_| format!("bad --listen {listen}"))?,
+            ek_ca,
         })
     }
 
@@ -227,10 +238,16 @@ mod linux {
             .map_err(|e| fail("names", PERMANENT, e))?;
         let assertions = Assertions::new(names, active, keys.next());
         let config = &loaded.config;
-        let policy = Policy::new(!config.development, config.broker_port, config.env.clone())
+        let mut policy = Policy::new(!config.development, config.broker_port, config.env.clone())
             .map_err(|e| fail("config", PERMANENT, e))?
             .with_core_workloads(config.core_workloads)
             .with_lease_keys(loaded.lease_keys.clone());
+        if let Some(ek_ca_path) = &args.ek_ca {
+            let pem_bytes = std::fs::read(ek_ca_path).map_err(|e| fail("EK CA", PERMANENT, e))?;
+            let roots = ninelives_issuer::ekca::load_pem_roots(&pem_bytes)
+                .map_err(|e| fail("EK CA", PERMANENT, e))?;
+            policy = policy.with_ek_cas(roots);
+        }
         let maker =
             Maker::new(config.addresses.clone()).map_err(|e| fail("config", PERMANENT, e))?;
         let chain = loaded
@@ -293,6 +310,9 @@ mod tests {
     fn arguments_take_a_command_and_data_and_listen_only_for_serve() {
         assert!(parse(words("provision --data /d")).is_ok());
         assert!(parse(words("serve --data /d --listen 127.0.0.1:7443")).is_ok());
+        assert!(parse(words("serve --data /d --ek-ca /etc/ek-ca.pem")).is_ok());
+        assert!(parse(words("provision --data /d --ek-ca /etc/ek-ca.pem")).is_err());
+        assert!(parse(words("serve --data /d --ek-ca")).is_err());
         assert!(parse(words("serve --data /d --listen nowhere")).is_err());
         assert!(parse(words("provision --data /d --listen 127.0.0.1:1")).is_err());
         assert!(parse(words("provision")).is_err());

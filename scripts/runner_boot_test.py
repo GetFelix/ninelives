@@ -177,7 +177,7 @@ def build_qemu_cmd(
         "-netdev",
         "user,id=net0",
         "-device",
-        "virtio-net-pci,netdev=net0",
+        "virtio-net-pci,netdev=net0,romfile=",
     ]
     return cmd
 

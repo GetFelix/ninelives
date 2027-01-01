@@ -365,8 +365,7 @@ mod linux_main {
                             });
                         }
                         Next::Failed => {
-                            let reason =
-                                format!("exited 5 times in 10 minutes (last code {code})");
+                            let reason = format!("exited 5 times in 10 minutes (last code {code})");
                             log_console(&format!("{}: failed: {reason}", slot.launch.name));
                             chan.send(&FromGuest::State {
                                 container: slot.launch.name.clone(),

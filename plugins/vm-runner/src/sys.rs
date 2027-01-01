@@ -785,10 +785,15 @@ fn fail_with_errno(step: &str, errno: Option<i32>, code: c_int) -> ! {
     let mut buf = [0u8; 160];
     let mut cursor = io::Cursor::new(buf.as_mut_slice());
     let _ = match errno {
-        Some(e) => writeln!(cursor, "nl-runner: container setup failed at {step} (errno {e})"),
+        Some(e) => writeln!(
+            cursor,
+            "nl-runner: container setup failed at {step} (errno {e})"
+        ),
         None => writeln!(cursor, "nl-runner: container setup failed at {step}"),
     };
-    let n = usize::try_from(cursor.position()).unwrap_or(0).min(buf.len());
+    let n = usize::try_from(cursor.position())
+        .unwrap_or(0)
+        .min(buf.len());
     if let Some(msg) = buf.get(..n) {
         write_all_fd(2, msg);
     }
@@ -811,11 +816,19 @@ fn child_setup_and_exec(
 ) -> ! {
     // SAFETY: dup2 redirects stdout (1) to container log pipe.
     if unsafe { dup2(out_fd, 1) } < 0 {
-        fail_with_errno("dup2(stdout)", io::Error::last_os_error().raw_os_error(), 126);
+        fail_with_errno(
+            "dup2(stdout)",
+            io::Error::last_os_error().raw_os_error(),
+            126,
+        );
     }
     // SAFETY: dup2 redirects stderr (2) to container log pipe.
     if unsafe { dup2(err_fd, 2) } < 0 {
-        fail_with_errno("dup2(stderr)", io::Error::last_os_error().raw_os_error(), 126);
+        fail_with_errno(
+            "dup2(stderr)",
+            io::Error::last_os_error().raw_os_error(),
+            126,
+        );
     }
     // SAFETY: unshare isolates mount, PID, IPC, and UTS namespaces (shared netns).
     if unsafe { unshare(CLONE_NEWNS | CLONE_NEWPID | CLONE_NEWIPC | CLONE_NEWUTS) } != 0 {
@@ -825,7 +838,11 @@ fn child_setup_and_exec(
     // SAFETY: Second fork enters the new PID namespace created by unshare(CLONE_NEWPID).
     let inner = unsafe { fork() };
     if inner < 0 {
-        fail_with_errno("fork(pidns)", io::Error::last_os_error().raw_os_error(), 126);
+        fail_with_errno(
+            "fork(pidns)",
+            io::Error::last_os_error().raw_os_error(),
+            126,
+        );
     }
     if inner > 0 {
         // Wait for inner PID 1 and exit with its code.
@@ -884,7 +901,11 @@ fn child_setup_and_exec(
     let _ = fs::create_dir_all(&put_old);
     // SAFETY: c_root is a valid NUL-terminated path.
     if unsafe { chdir(c_root.as_ptr()) } != 0 {
-        fail_with_errno("chdir(root)", io::Error::last_os_error().raw_os_error(), 126);
+        fail_with_errno(
+            "chdir(root)",
+            io::Error::last_os_error().raw_os_error(),
+            126,
+        );
     }
     let Ok(c_dot) = cstr(".") else {
         fail_with_errno("cstr(.)", None, 126);

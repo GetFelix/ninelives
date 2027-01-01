@@ -3315,7 +3315,7 @@ jobs:
       - name: Build tools, toolchain and the plugins' crates from the pins
         run: scripts/init-build.sh prepare --work /__w/_temp/init --plugins
       - name: Build the compute profile's programs
-        run: scripts/init-build.sh build --work /__w/_temp/init --plugins nl-net-bridge nl-guest-dhcp nl-vm-driver nl-storage-local nl-storage-replicated nl-disk-relay nl-storage-box nl-backup nl-tunnel nl-guest
+        run: scripts/init-build.sh build --work /__w/_temp/init --plugins nl-net-bridge nl-guest-dhcp nl-vm-driver nl-storage-local nl-storage-replicated nl-disk-relay nl-storage-box nl-backup nl-tunnel nl-guest nl-vm-console
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: programs-compute-x86_64
@@ -3330,6 +3330,7 @@ jobs:
             /__w/_temp/init/out/nl-backup
             /__w/_temp/init/out/nl-tunnel
             /__w/_temp/init/out/nl-guest
+            /__w/_temp/init/out/nl-vm-console
           if-no-files-found: error
 
   # The compute image (NL_PROFILE=compute): the production variant with the
@@ -3374,7 +3375,7 @@ jobs:
           NL_PROFILE: compute
         run: |
           chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network" "$RUNNER_TEMP/image/join/nl-credentials" "$RUNNER_TEMP/image/join/nl-links" "$RUNNER_TEMP/image/join/nl-figures"
-          chmod +x "$RUNNER_TEMP/image/join/nl-net-bridge" "$RUNNER_TEMP/image/join/nl-guest-dhcp" "$RUNNER_TEMP/image/join/nl-vm-driver" "$RUNNER_TEMP/image/join/nl-storage-local" "$RUNNER_TEMP/image/join/nl-storage-replicated" "$RUNNER_TEMP/image/join/nl-disk-relay" "$RUNNER_TEMP/image/join/nl-storage-box" "$RUNNER_TEMP/image/join/nl-backup" "$RUNNER_TEMP/image/join/nl-tunnel" "$RUNNER_TEMP/image/join/nl-guest"
+          chmod +x "$RUNNER_TEMP/image/join/nl-net-bridge" "$RUNNER_TEMP/image/join/nl-guest-dhcp" "$RUNNER_TEMP/image/join/nl-vm-driver" "$RUNNER_TEMP/image/join/nl-storage-local" "$RUNNER_TEMP/image/join/nl-storage-replicated" "$RUNNER_TEMP/image/join/nl-disk-relay" "$RUNNER_TEMP/image/join/nl-storage-box" "$RUNNER_TEMP/image/join/nl-backup" "$RUNNER_TEMP/image/join/nl-tunnel" "$RUNNER_TEMP/image/join/nl-guest" "$RUNNER_TEMP/image/join/nl-vm-console"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work" --base "$RUNNER_TEMP/base"
       - name: Hand the build's files to the runner user
@@ -5720,7 +5721,7 @@ jobs:
       - name: Build tools, toolchain and the plugins' crates from the pins
         run: scripts/init-build.sh prepare --work /__w/_temp/init --plugins
       - name: Build the compute profile's programs
-        run: scripts/init-build.sh build --work /__w/_temp/init --plugins nl-net-bridge nl-guest-dhcp nl-vm-driver nl-storage-local nl-storage-replicated nl-disk-relay nl-storage-box nl-backup nl-tunnel nl-guest
+        run: scripts/init-build.sh build --work /__w/_temp/init --plugins nl-net-bridge nl-guest-dhcp nl-vm-driver nl-storage-local nl-storage-replicated nl-disk-relay nl-storage-box nl-backup nl-tunnel nl-guest nl-vm-console
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: programs-compute-aarch64
@@ -5735,6 +5736,7 @@ jobs:
             /__w/_temp/init/out/nl-backup
             /__w/_temp/init/out/nl-tunnel
             /__w/_temp/init/out/nl-guest
+            /__w/_temp/init/out/nl-vm-console
           if-no-files-found: error
 
   # The aarch64 compute image (NL_ARCH=aarch64 NL_PROFILE=compute).
@@ -5776,7 +5778,7 @@ jobs:
           NL_PROFILE: compute
         run: |
           chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network" "$RUNNER_TEMP/image/join/nl-credentials" "$RUNNER_TEMP/image/join/nl-links" "$RUNNER_TEMP/image/join/nl-figures"
-          chmod +x "$RUNNER_TEMP/image/join/nl-net-bridge" "$RUNNER_TEMP/image/join/nl-guest-dhcp" "$RUNNER_TEMP/image/join/nl-vm-driver" "$RUNNER_TEMP/image/join/nl-storage-local" "$RUNNER_TEMP/image/join/nl-storage-replicated" "$RUNNER_TEMP/image/join/nl-disk-relay" "$RUNNER_TEMP/image/join/nl-storage-box" "$RUNNER_TEMP/image/join/nl-backup" "$RUNNER_TEMP/image/join/nl-tunnel" "$RUNNER_TEMP/image/join/nl-guest"
+          chmod +x "$RUNNER_TEMP/image/join/nl-net-bridge" "$RUNNER_TEMP/image/join/nl-guest-dhcp" "$RUNNER_TEMP/image/join/nl-vm-driver" "$RUNNER_TEMP/image/join/nl-storage-local" "$RUNNER_TEMP/image/join/nl-storage-replicated" "$RUNNER_TEMP/image/join/nl-disk-relay" "$RUNNER_TEMP/image/join/nl-storage-box" "$RUNNER_TEMP/image/join/nl-backup" "$RUNNER_TEMP/image/join/nl-tunnel" "$RUNNER_TEMP/image/join/nl-guest" "$RUNNER_TEMP/image/join/nl-vm-console"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work" --base "$RUNNER_TEMP/base"
       - name: Hand the build's files to the runner user

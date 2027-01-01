@@ -14,11 +14,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::cert::{Names, Root, SKEW_S, Signature, Signer, Untrusted};
 use crate::codec::{In, Out, Unreadable};
 use crate::name::Name;
 use crate::request::{Checked, Does};
 use crate::sealed::Hash;
 use crate::target::Targets;
+
+/// Maximum entries in one operator-signed initial book.
+const MAX_INITIAL_LINES: u32 = 4096;
 
 /// How far a version may be past the newest one in the book. A machine that was
 /// off has missed some. Without a bound, one request could use up all numbers.
@@ -474,6 +478,16 @@ impl Book {
         }
         Ok(book)
     }
+
+    /// Builds a book directly from verified lines (used when installing an
+    /// operator-signed initial book for a replaced sole core machine).
+    pub(crate) fn from_lines(lines: &[Line]) -> Book {
+        let mut book = Book::default();
+        for line in lines {
+            book.put(line);
+        }
+        book
+    }
 }
 
 /// Why a version can't be given.
@@ -761,4 +775,149 @@ impl Books {
 /// More than half.
 fn is_most(n: usize, of: usize) -> bool {
     n > of / 2
+}
+
+/// An initial book signed by an operator for a replaced sole core machine
+/// (`credentials.md`, "The core machines' keys").
+///
+/// Bound to the replacement node id and its new [`BookId`] so it cannot be
+/// replayed onto another machine or across a later restart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedBook {
+    node: String,
+    book: BookId,
+    time_s: u64,
+    lines: Vec<Line>,
+    signature: Signature,
+}
+
+/// An operator-signed initial book whose People signature was verified.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckedBook {
+    pub node: String,
+    pub book: BookId,
+    pub time_s: u64,
+    pub lines: Vec<Line>,
+    /// The operator's principal id, as Felix knows it.
+    pub by: String,
+}
+
+impl SignedBook {
+    /// Signs an initial book for `node` under `book` at `time_s`.
+    ///
+    /// Lines are sorted canonically by `(name, version)` before signing; fails
+    /// if `node` is not a valid node id, if `lines` contains duplicate
+    /// `(name, version)` entries, or if `lines.len()` exceeds
+    /// [`MAX_INITIAL_LINES`].
+    pub fn sign(
+        by: &Signer,
+        node: &str,
+        book: BookId,
+        time_s: u64,
+        mut lines: Vec<Line>,
+    ) -> Option<SignedBook> {
+        if !valid_node(node) || lines.len() > usize::try_from(MAX_INITIAL_LINES).ok()? {
+            return None;
+        }
+        lines.sort_by(|a, b| a.name.cmp(&b.name).then(a.version.cmp(&b.version)));
+        if !strictly_increasing(&lines) {
+            return None;
+        }
+        let message = signed_book_message(node, &book, time_s, &lines);
+        let signature = by.sign(&message)?;
+        Some(SignedBook {
+            node: node.to_owned(),
+            book,
+            time_s,
+            lines,
+            signature,
+        })
+    }
+
+    /// Checks the operator's People certificate and signature at `now_s`.
+    ///
+    /// The caller still checks that `checked.by` holds operator rights
+    /// (`credential.cluster`) in the cluster's control plane rules.
+    pub fn check(self, people_root: &Root, now_s: u64) -> Result<CheckedBook, Untrusted> {
+        let message = signed_book_message(&self.node, &self.book, self.time_s, &self.lines);
+        let names = self.signature.check(people_root, &message, now_s)?;
+        let by = Names::principal(&names).ok_or(Untrusted::Name)?.to_owned();
+        if self.time_s > now_s.saturating_add(SKEW_S) {
+            return Err(Untrusted::Time);
+        }
+        Ok(CheckedBook {
+            node: self.node,
+            book: self.book,
+            time_s: self.time_s,
+            lines: self.lines,
+            by,
+        })
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Out::new("operator book");
+        out.bytes(&signed_book_message(
+            &self.node,
+            &self.book,
+            self.time_s,
+            &self.lines,
+        ));
+        self.signature.write(&mut out);
+        out.done()
+    }
+
+    pub fn decode(raw: &[u8]) -> Result<SignedBook, Unreadable> {
+        let mut from = In::long(raw, "operator book")?;
+        let message = from.bytes()?;
+        let signature = Signature::read(&mut from)?;
+        from.end()?;
+        let mut from = In::long(message, "signed book")?;
+        let node = from.text()?.to_owned();
+        if !valid_node(&node) {
+            return Err(Unreadable);
+        }
+        let book = from.fixed()?;
+        let time_s = from.u64()?;
+        let lines = from.list((0, MAX_INITIAL_LINES), Line::read)?;
+        from.end()?;
+        if !strictly_increasing(&lines) {
+            return Err(Unreadable);
+        }
+        Ok(SignedBook {
+            node,
+            book,
+            time_s,
+            lines,
+            signature,
+        })
+    }
+}
+
+fn signed_book_message(node: &str, book: &BookId, time_s: u64, lines: &[Line]) -> Vec<u8> {
+    let mut out = Out::new("signed book");
+    out.text(node).fixed(book).u64(time_s);
+    crate::target::count(&mut out, lines.len());
+    for line in lines {
+        line.write(&mut out);
+    }
+    out.done()
+}
+
+fn strictly_increasing(lines: &[Line]) -> bool {
+    let mut prev: Option<(&Name, u32)> = None;
+    for line in lines {
+        let key = (&line.name, line.version);
+        if prev.is_some_and(|p| p >= key) {
+            return false;
+        }
+        prev = Some(key);
+    }
+    true
+}
+
+fn valid_node(node: &str) -> bool {
+    (1..=63).contains(&node.len())
+        && node
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }

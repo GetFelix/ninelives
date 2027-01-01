@@ -642,6 +642,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -650,6 +651,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "felix-client",
+ "nl-credentials",
+ "rustls-pki-types",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

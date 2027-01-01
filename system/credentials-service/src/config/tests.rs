@@ -28,6 +28,16 @@ fn what_it_is_started_with() {
     assert_eq!(config.incarnation, id);
     assert_eq!(config.control, "10.0.0.1:8443".parse().unwrap());
     assert_eq!(config.state, PathBuf::from("/s"));
+    assert_eq!(config.initial_book, None);
+    let with_book = read(
+        &[ARGS, &["--initial-book", "/b/book.signed"]].concat(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        with_book.initial_book,
+        Some(PathBuf::from("/b/book.signed"))
+    );
     assert!(read(&ARGS[2..], None).is_err());
     assert!(read(&ARGS[..5], None).is_err());
     assert!(read(&[ARGS, &["--help"]].concat(), None).is_err());

@@ -9,12 +9,14 @@ use nl_machine_felix::{ENVIRONMENT, Felix, INCARNATION, incarnation};
 pub fn usage() -> String {
     format!(
         "\
-usage: nl-credentials --certificates DIR --trust DIR --state DIR
+usage: nl-credentials --certificates DIR --trust DIR --state DIR [--initial-book FILE]
 
   --certificates DIR  core.pem and core.key, which it signs with, and
                       control.jwt, its token for the control plane
   --trust DIR         the roots: cluster.pem, client-ca.pem, credentials.pem
   --state DIR         its own, for the book and the sealing key
+  --initial-book FILE optional operator-signed initial book when replacing a
+                      sole core machine (used only if --state has no book yet)
 
 From the environment: FELIXD_NODE_ID, the machine's name, {INCARNATION}, which
 joining of the cluster it is by, NINELIVES_ISSUER_NAME, FELIX_CONTROLPLANE_URL,
@@ -31,6 +33,7 @@ pub struct Config {
     pub certificates: PathBuf,
     pub trust: PathBuf,
     pub state: PathBuf,
+    pub initial_book: Option<PathBuf>,
     pub felix: Felix,
 }
 
@@ -39,7 +42,7 @@ impl Config {
         args: impl IntoIterator<Item = String>,
         env: impl Fn(&str) -> Option<String>,
     ) -> Result<Config, String> {
-        let (mut certificates, mut trust, mut state) = (None, None, None);
+        let (mut certificates, mut trust, mut state, mut initial_book) = (None, None, None, None);
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             let mut value = || args.next().ok_or(format!("{arg} needs a value"));
@@ -47,6 +50,7 @@ impl Config {
                 "--certificates" => certificates = Some(PathBuf::from(value()?)),
                 "--trust" => trust = Some(PathBuf::from(value()?)),
                 "--state" => state = Some(PathBuf::from(value()?)),
+                "--initial-book" => initial_book = Some(PathBuf::from(value()?)),
                 _ => return Err(format!("no argument is called {arg}")),
             }
         }
@@ -67,6 +71,7 @@ impl Config {
             certificates: certificates.ok_or("--certificates is not given")?,
             trust: trust.ok_or("--trust is not given")?,
             state: state.ok_or("--state is not given")?,
+            initial_book,
             felix: Felix::from(env)?,
         })
     }

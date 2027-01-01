@@ -11,6 +11,10 @@ publish = false
 name = "nl-credentials"
 path = "src/main.rs"
 
+[[bin]]
+name = "nl-credential-file"
+path = "src/bin/nl-credential-file.rs"
+
 [dependencies]
 anyhow = "1.0.104"
 bytes = "1.12.1"
@@ -19,7 +23,7 @@ felix-client = "0.8.1"
 # felixd's tag v0.2.0-preview.7. A tag can be moved.
 felixd-core = { version = "=0.2.0-preview.7", git = "https://github.com/GetFelix/felixd", rev = "8317470b4f2438b673e471954b91fd9d3d8e2dd4" }
 nl-credentials = { path = "../credentials" }
-nl-machine-felix = { path = "../machine-felix" }
+nl-machine-felix = { path = "../machine-felix", features = ["credentials"] }
 # One entry of a workload's view: which box a volume is on.
 nl-views = { path = "../views" }
 rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "rand"] }
@@ -28,7 +32,8 @@ rustls = { version = "0.23.49", default-features = false, features = ["aws-lc-rs
 rustls-pki-types = { version = "1.16.0", default-features = false, features = ["std"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
-tokio = { version = "1.54.1", features = ["macros", "rt", "sync", "time"] }
+tokio = { version = "1.54.1", features = ["macros", "rt", "signal", "sync", "time"] }
+zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 # The tests' certificates, which are the library's own.

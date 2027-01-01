@@ -291,3 +291,240 @@ fn only_core_machines_are_heard() {
     };
     assert_eq!(machine.hear(begins), []);
 }
+
+/// Replacing a sole core machine with an operator-signed initial book and the
+/// offline recovery key preserves live versions, keeps ended versions ended,
+/// and rejects non-operators, multi-core clusters, wrong nodes, and bad certs.
+#[test]
+fn sole_core_replacement_uses_operator_signed_book_and_recovery_key() {
+    use crate::book::{NotUsable, SignedBook};
+    use crate::cert::Untrusted;
+    use crate::machine::InitialBookError;
+    use crate::sealed::{Sealed, SealingKey, Secret};
+
+    let cluster = Cluster::new();
+    let operator = cluster.person("09e4a704");
+    let non_operator = cluster.person("a11ce");
+    let recovery = SealingKey::generate().unwrap();
+    let old_core_key = SealingKey::generate().unwrap();
+    let new_core_key = SealingKey::generate().unwrap();
+
+    // Sole core `core-1` had v1 (ended) and v2 (live) sealed to core-1 + recovery.
+    let v1_secret = Secret::new(b"sole-core-v1-secret".to_vec()).unwrap();
+    let (v1_sealed, v1_dk) = Sealed::new(nas(), 1, targets(&[iscsi(BOX)]), &v1_secret).unwrap();
+    let v2_secret = Secret::new(b"sole-core-v2-secret".to_vec()).unwrap();
+    let (v2_sealed, v2_dk) = Sealed::new(nas(), 2, targets(&[iscsi(BOX)]), &v2_secret).unwrap();
+    let v2_recovery_entry = v2_dk.seal_to(&recovery.public(), &v2_sealed).unwrap();
+    let _v1_old_entry = v1_dk.seal_to(&old_core_key.public(), &v1_sealed).unwrap();
+
+    let mut old_core = Machine::begin("core-1", cores(&["core-1"]), [1; 16], NOW);
+    old_core
+        .request(
+            &checked(
+                &nas(),
+                1,
+                Does::Set {
+                    targets: targets(&[iscsi(BOX)]),
+                    sealed: v1_sealed.hash(),
+                    note: String::new(),
+                },
+                "a11ce",
+            ),
+            SETS,
+            &[],
+        )
+        .unwrap();
+    old_core
+        .request(
+            &checked(
+                &nas(),
+                2,
+                Does::Set {
+                    targets: targets(&[iscsi(BOX)]),
+                    sealed: v2_sealed.hash(),
+                    note: String::new(),
+                },
+                "a11ce",
+            ),
+            SETS,
+            &[],
+        )
+        .unwrap();
+    old_core.request(&request(1, Does::End), SETS, &[]).unwrap();
+
+    // Operator signs the replacement sole core `core-2`'s initial book with the
+    // lines carried over from `core-1` (deliberately reversed to test canonical sort).
+    let mut carried: Vec<_> = old_core.book().unwrap().lines().collect();
+    carried.reverse();
+    let signed = SignedBook::sign(&operator, "core-2", [2; 16], NOW, carried.clone()).unwrap();
+    only_whole(&signed.encode(), SignedBook::decode, SignedBook::encode);
+
+    // Duplicate (name, version) and invalid node names are refused at signing.
+    let mut dup = carried.clone();
+    dup.push(carried[0].clone());
+    assert!(SignedBook::sign(&operator, "core-2", [2; 16], NOW, dup).is_none());
+    assert!(SignedBook::sign(&operator, "BAD_NODE", [2; 16], NOW, carried.clone()).is_none());
+
+    // Signature checks: wrong root, machine cert (no principal URI), future time.
+    let rogue = Cluster::new();
+    assert_eq!(
+        signed.clone().check(&rogue.people_root(), NOW),
+        Err(Untrusted::Certificate)
+    );
+    let node_signed = SignedBook::sign(
+        &cluster.core("core-2"),
+        "core-2",
+        [2; 16],
+        NOW,
+        carried.clone(),
+    )
+    .unwrap();
+    assert_eq!(
+        node_signed.check(&cluster.credentials.root(), NOW),
+        Err(Untrusted::Name)
+    );
+    let future =
+        SignedBook::sign(&operator, "core-2", [2; 16], NOW + 400, carried.clone()).unwrap();
+    assert_eq!(
+        future.check(&cluster.people_root(), NOW),
+        Err(Untrusted::Time)
+    );
+
+    let checked_book = signed.check(&cluster.people_root(), NOW).unwrap();
+    assert_eq!(checked_book.by, "09e4a704");
+    let op_rights = Rights {
+        set: true,
+        delete: true,
+        operator: true,
+    };
+
+    // Refused for non-operator, multi-core cluster, or wrong replacement node.
+    let non_op_checked = SignedBook::sign(&non_operator, "core-2", [2; 16], NOW, carried)
+        .unwrap()
+        .check(&cluster.people_root(), NOW)
+        .unwrap();
+    assert_eq!(
+        Machine::begin_signed("core-2", cores(&["core-2"]), &non_op_checked, SETS, NOW)
+            .unwrap_err(),
+        InitialBookError::NotOperator
+    );
+    assert_eq!(
+        Machine::begin_signed(
+            "core-2",
+            cores(&["core-1", "core-2"]),
+            &checked_book,
+            op_rights,
+            NOW,
+        )
+        .unwrap_err(),
+        InitialBookError::NotSoleCore
+    );
+    assert_eq!(
+        Machine::begin_signed("core-3", cores(&["core-3"]), &checked_book, op_rights, NOW)
+            .unwrap_err(),
+        InitialBookError::WrongNode
+    );
+
+    // Accepted for replacement sole core `core-2`.
+    let (mut new_core, says) =
+        Machine::begin_signed("core-2", cores(&["core-2"]), &checked_book, op_rights, NOW).unwrap();
+    assert!(!says.is_empty());
+    assert!(new_core.books().are_enough());
+    let book = new_core.book().unwrap();
+    assert_eq!(
+        book.usable(&nas(), 1, new_core.books()),
+        Err(NotUsable::Ended)
+    );
+    assert_eq!(
+        book.usable(&nas(), 2, new_core.books()).unwrap().hash,
+        v2_sealed.hash()
+    );
+    assert!(new_core.books().not_ended(&nas(), 1).is_empty());
+
+    // Old versions cannot be overwritten; version 3 can be set cleanly.
+    assert_eq!(
+        new_core.request(&value(1, 9), SETS, &[]),
+        Err(NotTaken::Refused(Refused::Version(2)))
+    );
+    assert_eq!(
+        new_core.request(&value(2, 9), SETS, &[]),
+        Err(NotTaken::Refused(Refused::Version(2)))
+    );
+    new_core.request(&value(3, 9), SETS, &[]).unwrap();
+
+    // Persistence roundtrip preserves the signed book.
+    let encoded = new_core.encode();
+    let reopened = Machine::decode(&encoded, cores(&["core-2"])).unwrap();
+    assert_eq!(reopened.encode(), encoded);
+
+    // Recovery key reseals v2's data key to `core-2` without ever revealing it
+    // to any broker, and rejects mismatched values or wrong keys.
+    let resealed = v2_sealed
+        .reseal(&v2_recovery_entry, &recovery, &new_core_key.public())
+        .unwrap();
+    let opened_dk = resealed.open(&new_core_key).unwrap();
+    assert_eq!(v2_sealed.open(&opened_dk).unwrap(), v2_secret);
+    assert!(
+        v1_sealed
+            .reseal(&v2_recovery_entry, &recovery, &new_core_key.public())
+            .is_err()
+    );
+    assert!(
+        v2_sealed
+            .reseal(&v2_recovery_entry, &old_core_key, &new_core_key.public())
+            .is_err()
+    );
+}
+
+/// Zero-touch core join and old-core departure: `core-4` joins, takes over the
+/// book from the existing majority, then `core-1` leaves; remaining cores keep
+/// v1 usable and set v2 while `core-1` is ignored.
+#[test]
+fn core_joins_and_old_core_leaves_without_disruption() {
+    let mut three = Three::new();
+    three.settle();
+    for node in NODES {
+        three.ask(node, &value(1, 5)).unwrap();
+    }
+    three.settle();
+    assert_eq!(three.newest(), [Some((1, 5)); 3]);
+
+    // `core-4` joins the core set.
+    let four = cores(&["core-1", "core-2", "core-3", "core-4"]);
+    for node in NODES {
+        let says = three.cores.get_mut(node).unwrap().set_cores(four.clone());
+        three.say(node, says);
+    }
+    three.time += 1;
+    let core4 = Machine::begin("core-4", four.clone(), [44; 16], three.time);
+    three.say("core-4", core4.all());
+    three.cores.insert("core-4".to_owned(), core4);
+    three.heard.insert("core-4".to_owned(), 0);
+    three.settle();
+    assert!(three.cores["core-4"].book().is_some());
+    assert_eq!(three.newest(), [Some((1, 5)); 4]);
+
+    // `core-1` is removed from the core set.
+    let after = cores(&["core-2", "core-3", "core-4"]);
+    three.off.insert("core-1".to_owned());
+    for node in ["core-2", "core-3", "core-4"] {
+        let says = three.cores.get_mut(node).unwrap().set_cores(after.clone());
+        three.say(node, says);
+    }
+    three.settle();
+
+    // v1 remains usable on all remaining cores, and v2 reaches quorum without `core-1`.
+    for node in ["core-2", "core-3", "core-4"] {
+        let m = &three.cores[node];
+        assert_eq!(
+            m.book().unwrap().usable(&nas(), 1, m.books()).unwrap().hash,
+            [5; 32]
+        );
+        three.ask(node, &value(2, 8)).unwrap();
+    }
+    three.settle();
+    for node in ["core-2", "core-3", "core-4"] {
+        let m = &three.cores[node];
+        assert_eq!(m.book().unwrap().newest(&nas(), m.books()).unwrap().0, 2);
+    }
+}

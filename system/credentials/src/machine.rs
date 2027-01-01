@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::book::{Begun, Book, BookId, Books, Line, Refused, Rights, Wrote};
+use crate::book::{Begun, Book, BookId, Books, CheckedBook, Line, Refused, Rights, Wrote};
 use crate::codec::{In, Out, Unreadable};
 use crate::name::Name;
 use crate::request::Checked;
@@ -39,6 +39,18 @@ pub enum NotTaken {
     NotYet,
 }
 
+/// Why an operator-signed initial book isn't accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InitialBookError {
+    /// The signer does not hold operator rights (`credential.cluster`).
+    NotOperator,
+    /// More than one core machine is configured (or this node isn't the sole
+    /// core); a multi-core cluster takes its book from the other core machines.
+    NotSoleCore,
+    /// The signed book names another node.
+    WrongNode,
+}
+
 impl Machine {
     /// A machine without a book: a new one, or one that lost it. `book` is
     /// drawn for this, and `now_s` is later than its last beginning was.
@@ -57,6 +69,45 @@ impl Machine {
         };
         machine.open();
         machine
+    }
+
+    /// Begins a replaced sole core machine's first book from an operator-signed
+    /// book (`credentials.md`, "The core machines' keys").
+    ///
+    /// Returns the ready machine together with the `Says::Wrote` statements
+    /// that record its initial book on the core machines' stream.
+    pub fn begin_signed(
+        node: &str,
+        cores: BTreeSet<String>,
+        checked: &CheckedBook,
+        rights: Rights,
+        now_s: u64,
+    ) -> Result<(Machine, Vec<Says>), InitialBookError> {
+        if !rights.operator {
+            return Err(InitialBookError::NotOperator);
+        }
+        if cores.len() != 1 || !cores.contains(node) {
+            return Err(InitialBookError::NotSoleCore);
+        }
+        if checked.node != node {
+            return Err(InitialBookError::WrongNode);
+        }
+        let me = Begun {
+            node: node.to_owned(),
+            book: checked.book,
+            since_s: now_s,
+        };
+        let book = Book::from_lines(&checked.lines);
+        let lines: Vec<Line> = book.lines().collect();
+        let mut machine = Machine {
+            books: Books::new(me.clone(), cores, Vec::new()),
+            me,
+            book: Some(book),
+            parts: Parts::new(checked.book),
+            early: BTreeMap::new(),
+        };
+        let says = machine.say_all(lines);
+        Ok((machine, says))
     }
 
     /// The book, once it has one.

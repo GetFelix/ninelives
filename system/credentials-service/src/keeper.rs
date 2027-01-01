@@ -74,13 +74,22 @@ impl<'a> Keeper<'a> {
         rustix::rand::getrandom(&mut book, rustix::rand::GetRandomFlags::empty())?;
         let begin = match files.book()? {
             Some(raw) => Begin::With(raw),
-            None => {
-                LOG.say("begins a new book");
-                Begin::Anew {
-                    book,
-                    now_s: now_s(),
+            None => match files.initial_book()? {
+                Some(book) => {
+                    LOG.say("begins from an operator-signed initial book");
+                    Begin::Signed {
+                        book,
+                        now_s: now_s(),
+                    }
                 }
-            }
+                None => {
+                    LOG.say("begins a new book");
+                    Begin::Anew {
+                        book,
+                        now_s: now_s(),
+                    }
+                }
+            },
         };
         // A book that can't be read is for a person to look at: a new one in
         // its place would forget what this machine said yes to.

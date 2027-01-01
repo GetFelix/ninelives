@@ -113,6 +113,19 @@ pub(crate) const PROGRAMS: [Program; 7] = [
     },
 ];
 
+impl Program {
+    /// Its inputs that the machines' own services write. Nothing of felixd's
+    /// makes those, and a program waits for each of its inputs.
+    pub(crate) fn said_by_machines(&self) -> impl Iterator<Item = &'static str> {
+        let inputs = self.inputs.iter().copied();
+        inputs.filter(|input| input.starts_with("inputs."))
+    }
+
+    pub(crate) fn file(&self, dir: &Path) -> PathBuf {
+        dir.join(format!("{}.wasm", self.id))
+    }
+}
+
 const fn optional(
     id: &'static str,
     inputs: &'static [&'static str],
@@ -159,19 +172,6 @@ pub(crate) fn selected(dir: &Path) -> Vec<&'static Program> {
         }
     }
     out
-}
-
-impl Program {
-    /// Its inputs that the machines' own services write. Nothing of felixd's
-    /// makes those, and a program waits for each of its inputs.
-    pub(crate) fn said_by_machines(&self) -> impl Iterator<Item = &'static str> {
-        let inputs = self.inputs.iter().copied();
-        inputs.filter(|input| input.starts_with("inputs."))
-    }
-
-    pub(crate) fn file(&self, dir: &Path) -> PathBuf {
-        dir.join(format!("{}.wasm", self.id))
-    }
 }
 
 /// `felixd run`'s arguments for `program`, after felixd itself.

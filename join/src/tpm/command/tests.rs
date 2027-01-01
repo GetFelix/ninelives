@@ -153,3 +153,138 @@ fn a_tpm_error_or_a_bad_response_is_an_error_not_a_panic() {
 fn no_tpm_device_is_an_error() {
     assert!(Device::open(std::path::Path::new("/nonexistent/tpmrm0")).is_err());
 }
+
+#[test]
+fn the_rsa_ek_template_is_tcg_l1() {
+    let ek = Public::parse(&ek_rsa_template()).unwrap();
+    assert_eq!(ek.attributes, 0x0003_00b2);
+    assert_eq!(ek.auth_policy, EK_POLICY);
+    match &ek.key {
+        crate::tpm::Key::Rsa {
+            bits,
+            exponent,
+            modulus,
+            ..
+        } => {
+            assert_eq!((*bits, *exponent, modulus.len()), (2048, 0, 256));
+            assert!(modulus.iter().all(|&b| b == 0));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Scripted transport that answers commands with pre-built TPM responses.
+struct Script {
+    commands: Vec<Vec<u8>>,
+    responses: std::collections::VecDeque<Vec<u8>>,
+}
+
+impl Transport for Script {
+    fn exchange(&mut self, command: &[u8]) -> io::Result<Vec<u8>> {
+        self.commands.push(command.to_vec());
+        Ok(self.responses.pop_front().expect("unexpected TPM command"))
+    }
+}
+
+fn tpm_response(tag: u16, rc: u32, body: &[u8]) -> Vec<u8> {
+    let size = (10 + body.len()) as u32;
+    let mut out = Vec::with_capacity(size as usize);
+    out.extend_from_slice(&tag.to_be_bytes());
+    out.extend_from_slice(&size.to_be_bytes());
+    out.extend_from_slice(&rc.to_be_bytes());
+    out.extend_from_slice(body);
+    out
+}
+
+fn nv_public_response(index: u32, attributes: u32, data_size: u16) -> Vec<u8> {
+    let mut nv_pub = Vec::new();
+    nv_pub.extend_from_slice(&index.to_be_bytes());
+    nv_pub.extend_from_slice(&ALG_SHA256.to_be_bytes());
+    nv_pub.extend_from_slice(&attributes.to_be_bytes());
+    nv_pub.extend_from_slice(&0u16.to_be_bytes()); // empty authPolicy
+    nv_pub.extend_from_slice(&data_size.to_be_bytes());
+
+    let mut params = Vec::new();
+    params.extend_from_slice(&(nv_pub.len() as u16).to_be_bytes());
+    params.extend_from_slice(&nv_pub);
+    params.extend_from_slice(&0u16.to_be_bytes()); // empty nvName
+    tpm_response(ST_NO_SESSIONS, 0, &params)
+}
+
+fn nv_read_response(chunk: &[u8]) -> Vec<u8> {
+    let mut params = Vec::new();
+    params.extend_from_slice(&(chunk.len() as u16).to_be_bytes());
+    params.extend_from_slice(chunk);
+
+    let mut body = Vec::new();
+    body.extend_from_slice(&(params.len() as u32).to_be_bytes());
+    body.extend_from_slice(&params);
+    // One empty session ack: nonce(0), attrs(0), hmac(0).
+    body.extend_from_slice(&[0, 0, 0, 0, 0]);
+    tpm_response(ST_SESSIONS, 0, &body)
+}
+
+#[test]
+fn ek_certificate_reads_in_chunks_from_nv_and_handles_absence() {
+    let fake_cert: Vec<u8> = (0..1100).map(|i| (i % 251) as u8).collect();
+    let mut script = Script {
+        commands: Vec::new(),
+        responses: [
+            nv_public_response(
+                NV_EK_CERT_ECC_P256,
+                TPMA_NV_OWNERREAD,
+                fake_cert.len() as u16,
+            ),
+            nv_read_response(&fake_cert[..512]),
+            nv_read_response(&fake_cert[512..1024]),
+            nv_read_response(&fake_cert[1024..]),
+        ]
+        .into(),
+    };
+    let got = read_ek_certificate(&mut script, NV_EK_CERT_ECC_P256)
+        .unwrap()
+        .unwrap();
+    assert_eq!(got, fake_cert);
+    assert_eq!(script.commands.len(), 4);
+    // First NV_Read uses RH_OWNER as authHandle.
+    assert_eq!(
+        u32::from_be_bytes(script.commands[1][10..14].try_into().unwrap()),
+        RH_OWNER
+    );
+
+    // AUTHREAD-only index uses the NV index itself as authHandle.
+    let mut auth_script = Script {
+        commands: Vec::new(),
+        responses: [
+            nv_public_response(NV_EK_CERT_RSA_2048, TPMA_NV_AUTHREAD, 16),
+            nv_read_response(&[0x30; 16]),
+        ]
+        .into(),
+    };
+    assert_eq!(
+        read_ek_certificate(&mut auth_script, NV_EK_CERT_RSA_2048).unwrap(),
+        Some(vec![0x30; 16])
+    );
+    assert_eq!(
+        u32::from_be_bytes(auth_script.commands[1][10..14].try_into().unwrap()),
+        NV_EK_CERT_RSA_2048
+    );
+
+    // Absent index (TPM_RC_HANDLE for handle 1 = 0x18b) returns Ok(None).
+    let mut absent = Answers(tpm_response(ST_NO_SESSIONS, 0x018b, &[]));
+    assert_eq!(
+        read_ek_certificate(&mut absent, NV_EK_CERT_ECC_P256).unwrap(),
+        None
+    );
+
+    // Oversized NV index is rejected.
+    let mut huge = Answers(nv_public_response(
+        NV_EK_CERT_ECC_P256,
+        TPMA_NV_OWNERREAD,
+        (MAX_EK_CERT + 1) as u16,
+    ));
+    assert!(matches!(
+        read_ek_certificate(&mut huge, NV_EK_CERT_ECC_P256),
+        Err(Error::Malformed(Malformed::TooLong))
+    ));
+}

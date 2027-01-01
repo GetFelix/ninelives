@@ -136,6 +136,8 @@ pub struct Tpm<T: Transport> {
     nonce: Box<dyn FnMut() -> Result<[u8; 16], Stop>>,
     /// The firmware's event log, whole.
     event_log: Box<dyn Fn() -> std::io::Result<Vec<u8>>>,
+    /// Whether `endorse` reads the EK certificate from NV (`NV_EK_CERT_ECC_P256`).
+    read_ek_cert: bool,
     handles: Option<Handles>,
 }
 
@@ -143,13 +145,15 @@ impl<T: Transport> fmt::Debug for Tpm<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Tpm")
             .field("loaded", &self.handles.is_some())
+            .field("read_ek_cert", &self.read_ek_cert)
             .finish_non_exhaustive()
     }
 }
 
 impl<T: Transport> Tpm<T> {
-    /// The TPM at `tpm`, with nonces from the system's randomness and the
-    /// event log from `event_log`, [`EVENT_LOG`] beneath `$DATA`.
+    /// The TPM at `tpm`, with nonces from the system's randomness, the
+    /// event log from `event_log`, [`EVENT_LOG`] beneath `$DATA`, and NV EK
+    /// certificate reading enabled.
     #[must_use]
     pub fn new(tpm: T, event_log: std::path::PathBuf) -> Self {
         let rng = SystemRandom::new();
@@ -162,9 +166,12 @@ impl<T: Transport> Tpm<T> {
             }),
             Box::new(move || read_event_log(&event_log)),
         )
+        .with_ek_cert(true)
     }
 
     /// The TPM at `tpm`, with `nonce` and `event_log` as given: for tests.
+    /// Does not query the NV EK certificate index unless [`Tpm::with_ek_cert`]
+    /// enables it.
     #[must_use]
     pub fn with(
         tpm: T,
@@ -175,8 +182,17 @@ impl<T: Transport> Tpm<T> {
             tpm,
             nonce,
             event_log,
+            read_ek_cert: false,
             handles: None,
         }
+    }
+
+    /// Sets whether [`Attester::endorse`] reads the EK certificate from the
+    /// TPM's NV index ([`command::NV_EK_CERT_ECC_P256`]).
+    #[must_use]
+    pub fn with_ek_cert(mut self, read: bool) -> Self {
+        self.read_ek_cert = read;
+        self
     }
 
     /// The AK or the cluster key: loaded from `path` if an earlier run
@@ -234,10 +250,23 @@ impl<T: Transport> Attester for Tpm<T> {
                 return Err(e);
             }
         };
+        let ek_certificate = if self.read_ek_cert {
+            match command::read_ek_certificate(&mut self.tpm, command::NV_EK_CERT_ECC_P256) {
+                Ok(cert) => cert,
+                Err(e) => {
+                    let _ = command::flush(&mut self.tpm, cluster_key.handle);
+                    let _ = command::flush(&mut self.tpm, ak.handle);
+                    let _ = command::flush(&mut self.tpm, ek.handle);
+                    return Err(stop(e));
+                }
+            }
+        } else {
+            None
+        };
         let endorsement = Endorsement {
             ek: ek.public.encoded.clone(),
             ak: ak.public.encoded.clone(),
-            ek_certificate: None,
+            ek_certificate,
         };
         self.handles = Some(Handles {
             ek,

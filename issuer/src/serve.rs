@@ -550,8 +550,12 @@ fn joining<D: Disk>(shared: &Shared<D>, link: &mut impl Link) -> Result<Done, St
         };
     let mut challenged = challenged;
     if challenged.attest() {
-        let (ek, ak) = match link.receive(IO_TIMEOUT) {
-            Ok(Got::Message(Message::Endorse { ek, ak, .. })) => (ek, ak),
+        let (ek, ak, ek_certificate) = match link.receive(IO_TIMEOUT) {
+            Ok(Got::Message(Message::Endorse {
+                ek,
+                ak,
+                ek_certificate,
+            })) => (ek, ak, ek_certificate),
             Ok(Got::Message(_)) => return Ok(turn(link, Refusal::BadRequest, Turned::OutOfTurn)),
             Ok(Got::Unreadable) => return Ok(turn(link, Refusal::BadRequest, Turned::Unreadable)),
             Err(e) => return Ok(Done::Dropped(e.kind())),
@@ -559,7 +563,9 @@ fn joining<D: Disk>(shared: &Shared<D>, link: &mut impl Link) -> Result<Done, St
         let Some(req) = request(shared, link) else {
             return Ok(turn(link, Refusal::Retry(RETRY), Turned::Unsynchronized));
         };
-        match shared.with_joins(|j| j.endorse(&mut challenged, &ek, &ak, &req))? {
+        match shared
+            .with_joins(|j| j.endorse(&mut challenged, &ek, &ak, ek_certificate.as_deref(), &req))?
+        {
             Endorsed::Close(message, note) => return Ok(answer(link, &message, note)),
             Endorsed::Activate(message) => {
                 if let Err(e) = link.send(&message) {

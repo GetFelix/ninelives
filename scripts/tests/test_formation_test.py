@@ -956,3 +956,287 @@ class Renewals(unittest.TestCase):
         without = ft.verdict(self.ms, {}, {}, {}, {}, approved=False)
         self.assertTrue(any(e.startswith(f"{core.name}: its join was not approved") for e in with_approval))
         self.assertFalse(any("was not approved" in e for e in without))
+
+
+class SupervisorVtpm(unittest.TestCase):
+    """#268: vms() starts swtpm beside qemu when `vtpm` is true, appends the
+    QEMU vTPM flags, keeps persistent tpm-<name> state, and stops swtpm on exit."""
+
+    def test_vtpm_boot_passes_qemu_args_and_cleans_up_swtpm(self):
+        with tempfile.TemporaryDirectory() as d:
+            work, out = pathlib.Path(d, "work"), pathlib.Path(d, "out")
+            work.mkdir()
+            qemu_args = pathlib.Path(d, "qemu.args")
+            swtpm_pid = pathlib.Path(d, "swtpm.pid")
+            qemu = pathlib.Path(d, "qemu")
+            qemu.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > {qemu_args}\nexec sleep 600\n")
+            qemu.chmod(0o755)
+            swtpm = pathlib.Path(d, "swtpm")
+            # Create the socket path passed in --ctrl type=unixio,path=... then wait.
+            swtpm.write_text(
+                "#!/bin/sh\n"
+                f"echo $$ > {swtpm_pid}\n"
+                "for arg in \"$@\"; do\n"
+                "  case \"$arg\" in type=unixio,path=*) sock=${arg#type=unixio,path=} ;; esac\n"
+                "done\n"
+                "[ -n \"$sock\" ] && touch \"$sock\"\n"
+                "exec sleep 600\n"
+            )
+            swtpm.chmod(0o755)
+            for f in ("code.fd", "vars.fd"):
+                pathlib.Path(d, f).write_bytes(b"")
+            (work / "disk-core-1.raw").write_bytes(b"")
+            args = mock.Mock(
+                work=work, out=out, qemu=str(qemu), ovmf_code=pathlib.Path(d, "code.fd"),
+                ovmf_vars=pathlib.Path(d, "vars.fd"), arch="x86_64",
+                swtpm=str(swtpm), swtpm_setup="/nonexistent/swtpm_setup",
+            )
+            ctl = work / "ctl"
+            with mock.patch.object(ft, "POWER_OFF_WAIT", 0.5):
+                t = threading.Thread(target=ft.vms, args=(args,), daemon=True)
+                t.start()
+
+                def wait_for(path: pathlib.Path) -> None:
+                    end = time.monotonic() + 20
+                    while not path.exists():
+                        self.assertLess(time.monotonic(), end, f"{path.name} never came")
+                        time.sleep(0.05)
+
+                wait_for(ctl / "ready")
+                req = {"name": "core-1", "disk": "disk-core-1.raw", "tap": "nltap11",
+                       "byte": 11, "memory": 2048, "vtpm": True}
+                (ctl / "boot-core-1-1").write_text(json.dumps(req))
+                wait_for(ctl / "started-core-1-1")
+                wait_for(qemu_args)
+                (ctl / "quit").write_text("")
+                t.join(20)
+                self.assertFalse(t.is_alive())
+                self.assertTrue((ctl / "exited-core-1-1").exists())
+                self.assertTrue((work / "tpm-core-1").is_dir())
+                argv = qemu_args.read_text().splitlines()
+                self.assertIn("tpm-crb,tpmdev=tpm0", argv)
+                self.assertIn(f"socket,id=chrtpm,path={work / 'tpm-core-1.sock'}", argv)
+                self.assertFalse((work / "tpm-core-1.sock").exists())
+                # Verify swtpm process was terminated cleanly.
+                import os
+                pid = int(swtpm_pid.read_text().strip())
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(pid, 0)
+
+
+class AttestedJoin(unittest.TestCase):
+    """#268: attested core join & renewal checks, plus wrong-TPM refusal."""
+
+    def good_data(self, ms):
+        data = {}
+        for m in ms:
+            env = good_env(m, ms)
+            if m.role == "core":
+                env = env.replace("NINELIVES_ATTESTED=0", "NINELIVES_ATTESTED=1")
+            data[m.name] = {
+                "env": env,
+                "cluster_key": m.role == "core",
+                "outputs": {
+                    "nl-tpm": "nl-tpm: serving /run/ninelives/tpm.sock\n",
+                    "renew-broker": "nl-renew broker: renewed\n",
+                },
+            }
+        return data
+
+    def test_attested_core_join_and_wrong_tpm_refusal_pass(self):
+        ms = ft.machines(1, 1)
+        data = self.good_data(ms)
+        log = f"nl-issuer: ::ffff:10.77.0.{ft.WRONG_TPM_BYTE}: Join(Refused(EkMismatch))\n"
+        self.assertEqual(
+            ft.attested_errors(ms, data, renewed=True,
+                               wrong_tpm_log=log, wrong_tpm_address=ft.addr(ft.WRONG_TPM_BYTE)),
+            [],
+        )
+
+    def test_missing_attested_env_cluster_key_or_tpm_errors_fail(self):
+        ms = ft.machines(1, 1)
+        data = self.good_data(ms)
+        data["core-1"]["env"] = good_env(ms[0], ms)  # NINELIVES_ATTESTED=0
+        data["core-1"]["cluster_key"] = False
+        data["core-1"]["outputs"]["nl-tpm"] = "nl-tpm: no TPM device\n"
+        data["core-1"]["outputs"]["renew-broker"] = "nl-renew broker: waiting\n"
+        errors = ft.attested_errors(
+            ms, data, renewed=True,
+            wrong_tpm_log="nl-issuer: ::ffff:10.77.0.45: Join(Issued)\n",
+            wrong_tpm_address="10.77.0.45",
+        )
+        self.assertEqual(len(errors), 5, errors)
+        self.assertTrue(any("NINELIVES_ATTESTED" in e for e in errors))
+        self.assertTrue(any("tpm/cluster-key" in e for e in errors))
+        self.assertTrue(any("nl-tpm logged" in e for e in errors))
+        self.assertTrue(any("renewed under TPM" in e for e in errors))
+        self.assertTrue(any("EkMismatch" in e for e in errors))
+
+
+class UniqueCredentials(unittest.TestCase):
+    """S19 (#63): every machine has its own certs, keys, serials, and principals."""
+
+    def make_cert(self, serial_byte: int, key_byte: int, principal_hex: str) -> bytes:
+        from test_join_test import spki_for, tlv
+        name = tlv(0x30, tlv(0x31, tlv(0x30, tlv(0x06, b"\x55\x04\x03") + tlv(0x0C, b"node"))))
+        alg = tlv(0x30, tlv(0x06, b"\x2a\x86\x48\xce\x3d\x04\x03\x02"))
+        validity = tlv(0x30, tlv(0x17, b"260101000000Z") + tlv(0x17, b"360101000000Z"))
+        san_uri = tlv(0x86, f"felix:principal:{principal_hex}".encode("ascii"))
+        ext = tlv(0x30, tlv(0x06, b"\x55\x1d\x11") + tlv(0x04, tlv(0x30, san_uri)))
+        tbs = tlv(
+            0x30,
+            tlv(0xA0, tlv(0x02, b"\x02"))
+            + tlv(0x02, bytes([serial_byte]))
+            + alg + name + validity + name
+            + spki_for(key_byte)
+            + tlv(0xA3, tlv(0x30, ext)),
+        )
+        return tlv(0x30, tbs + alg + tlv(0x03, b"\x00" + b"\x30" * 70))
+
+    def test_distinct_machines_pass_and_shared_credentials_fail(self):
+        c1 = self.make_cert(1, 1, "11" * 32)
+        c2 = self.make_cert(2, 2, "22" * 32)
+        c3 = self.make_cert(3, 3, "33" * 32)
+        self.assertEqual(ft.cert_serial(c1), b"\x01")
+        self.assertEqual(ft.cert_principal(c1), "11" * 32)
+        good = {
+            "core-1": {ft.MACHINE_CERT: c1},
+            "storage-1": {ft.MACHINE_CERT: c2},
+            "storage-2": {ft.MACHINE_CERT: c3},
+        }
+        self.assertEqual(ft.unique_credentials_errors(good), [])
+        # Shared leaf cert across machines fails.
+        shared_leaf = dict(good, **{"storage-2": {ft.MACHINE_CERT: c2}})
+        self.assertTrue(any("shares a leaf certificate" in e for e in ft.unique_credentials_errors(shared_leaf)))
+        # Shared public key with different serial/principal fails.
+        shared_key = dict(good, **{"storage-2": {ft.MACHINE_CERT: self.make_cert(4, 2, "44" * 32)}})
+        self.assertTrue(any("shares a public key" in e for e in ft.unique_credentials_errors(shared_key)))
+        # Shared serial with different key/principal fails.
+        shared_serial = dict(good, **{"storage-2": {ft.MACHINE_CERT: self.make_cert(2, 5, "55" * 32)}})
+        self.assertTrue(any("shares a certificate serial" in e for e in ft.unique_credentials_errors(shared_serial)))
+        # Shared Felix principal fails.
+        shared_principal = dict(good, **{"storage-2": {ft.MACHINE_CERT: self.make_cert(6, 6, "22" * 32)}})
+        self.assertTrue(any("shares Felix principal" in e for e in ft.unique_credentials_errors(shared_principal)))
+
+
+class StolenTokenWithoutCert(unittest.TestCase):
+    """S19 (#63): a stolen token without its machine's client certificate (or
+    with another machine's certificate) is refused."""
+
+    def test_no_cert_tls_refusal_and_other_cert_401_pass(self):
+        victim = ft.machines(1, 2)[1]
+        calls = []
+
+        class Conn:
+            def __init__(self, host, port, context=None, timeout=None):
+                self.ctx = context
+
+            def request(self, method, path, body=None, headers=None):
+                calls.append((method, path, self.ctx.load_cert_chain.called))
+                if not self.ctx.load_cert_chain.called:
+                    raise ssl.SSLError("TLSV1_ALERT_CERTIFICATE_REQUIRED")
+
+            def getresponse(self):
+                return mock.Mock(status=401, read=lambda: b"unauthorized")
+
+            def close(self):
+                pass
+
+        def make_ctx(*a, **kw):
+            return mock.Mock()
+
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(ft.http.client, "HTTPSConnection", Conn), \
+                mock.patch.object(ft.ssl, "create_default_context", side_effect=make_ctx):
+            got = ft.try_stolen_token(
+                victim, ft.CLUSTER, "https://10.77.0.11:8443", "refresh-tok\n",
+                pathlib.Path(d, "ca"), access_token="access-tok",
+                other_cert=pathlib.Path(d, "other.pem"), other_key=pathlib.Path(d, "other.key"),
+            )
+        self.assertEqual(got, {
+            "no_cert_refresh": "tls-refused",
+            "no_cert_access": "tls-refused",
+            "other_cert_refresh": "401",
+            "other_cert_access": "401",
+        })
+        self.assertEqual(ft.stolen_token_errors(victim, got, checked_other=True, checked_access=True), [])
+
+    def test_accepted_stolen_token_fails(self):
+        victim = ft.machines(1, 1)[1]
+        bad = {"no_cert_refresh": "200", "other_cert_refresh": "200"}
+        errors = ft.stolen_token_errors(victim, bad, checked_other=True)
+        self.assertEqual(len(errors), 2)
+        self.assertIn("no_cert_refresh got '200'", errors[0])
+        self.assertIn("other_cert_refresh got '200'", errors[1])
+        self.assertTrue(ft.stolen_token_errors(victim, {"read": "missing"}))
+
+
+class ThreeMachineRevocation(unittest.TestCase):
+    """S19 (#63): revoke 1 of 3 machines; revoked machine is cut off while
+    the surviving 2 keep working."""
+
+    def test_revocation_target_and_survivors(self):
+        # 1 founder + 2 storage -> revokes storage-2, keeps core-1 + storage-1.
+        ms_1_2 = ft.machines(1, 2)
+        target = ft.revocation_target(ms_1_2)
+        self.assertEqual(target.name, "storage-2")
+        self.assertEqual([m.name for m in ft.surviving_machines(ms_1_2, target)], ["core-1", "storage-1"])
+        # 3 founders + 1 storage -> revokes core-3, keeps quorum (core-1, core-2) + storage-1.
+        ms_3_1 = ft.machines(3, 1)
+        target3 = ft.revocation_target(ms_3_1)
+        self.assertEqual(target3.name, "core-3")
+        self.assertEqual([m.name for m in ft.surviving_machines(ms_3_1, target3)], ["core-1", "core-2", "storage-1"])
+        # < 3 machines is refused.
+        with self.assertRaises(ValueError):
+            ft.revocation_target(ft.machines(1, 1))
+
+    def test_try_revoked_access_and_revocation_errors(self):
+        ms = ft.machines(1, 2)
+        target = ft.revocation_target(ms)
+        survivors = ft.surviving_machines(ms, target)
+
+        class Conn:
+            def __init__(self, host, port, context=None, timeout=None):
+                pass
+
+            def request(self, method, path, body=None, headers=None):
+                self.path = path
+
+            def getresponse(self):
+                return mock.Mock(status=401, read=lambda: b"revoked")
+
+            def close(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(ft.http.client, "HTTPSConnection", Conn), \
+                mock.patch.object(ft.ssl, "create_default_context"):
+            probe = ft.try_revoked_access(
+                target, ft.CLUSTER, "https://10.77.0.11:8443", "refresh\n",
+                pathlib.Path(d, "c"), pathlib.Path(d, "k"), pathlib.Path(d, "ca"),
+            )
+        self.assertEqual(probe, {"revoked_refresh": "401", "revoked_cp_read": "401"})
+
+        good = {
+            "issuer_revoke": "done",
+            "cp_revoke": 200,
+            "revoked_refresh": "401",
+            "revoked_renew": "refused",
+            "survivor_nodes": {"storage-1": 200},
+            "survivor_record": "read back",
+        }
+        self.assertEqual(ft.revocation_errors(target, survivors, good), [])
+
+        bad = {
+            "issuer_revoke": "failed",
+            "cp_revoke": 500,
+            "revoked_refresh": "200",
+            "revoked_renew": "accepted",
+            "survivor_nodes": {"storage-1": 503},
+            "survivor_record": "felixctl pub: exit 1",
+        }
+        errors = ft.revocation_errors(target, survivors, bad)
+        self.assertEqual(len(errors), 6, errors)
+        self.assertTrue(ft.revocation_errors(target, survivors, {}))
+        self.assertTrue(ft.revocation_errors(target, survivors, {"stopped": "boom"}))
+

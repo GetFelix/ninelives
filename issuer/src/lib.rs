@@ -34,6 +34,7 @@ pub mod ceremony;
 pub mod cert;
 pub mod credential;
 mod der;
+pub mod ekca;
 pub mod entry;
 pub mod fetch;
 pub mod install;

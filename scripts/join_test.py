@@ -205,6 +205,45 @@ def pem_certificates(text: str) -> list[bytes]:
 
 # --- the checks ----------------------------------------------------------------
 
+# Broker lease keys file written by join/src/install.rs for roles with a broker.
+LEASE_KEYS_FILE = "credentials/broker/lease-keys"
+LEASE_KEY_LEN, MAX_LEASE_KEYS = 32, 4
+# TPM cluster key left by an attested join for nl-tpm (attested-join.md).
+TPM_CLUSTER_KEY = "tpm/cluster-key"
+# QEMU vTPM device by architecture (x86_64 uses CRB; aarch64 virt uses TIS).
+VTPM_DEVICES = {"x86_64": "tpm-crb", "aarch64": "tpm-tis-device"}
+
+
+def lease_keys_errors(data: pathlib.Path, role: str) -> list[str]:
+    """credentials/broker/lease-keys exists with 1..4 distinct base64 32-byte
+    Ed25519 seeds on roles with a broker (core, storage), and is absent on
+    workers (join.md, "The lease keys"; S19 #63)."""
+    import base64
+
+    has_broker = "broker-tls" in ROLE_KINDS[role]
+    f = data / LEASE_KEYS_FILE
+    if not has_broker:
+        return [f"{LEASE_KEYS_FILE} is there for a {role} machine"] if f.exists() else []
+    if not f.is_file():
+        return [f"no {LEASE_KEYS_FILE}"]
+    raw = f.read_text(errors="replace")
+    lines = [line for line in raw.splitlines() if line]
+    if not 1 <= len(lines) <= MAX_LEASE_KEYS:
+        return [f"{LEASE_KEYS_FILE} has {len(lines)} keys, expected 1 to {MAX_LEASE_KEYS}"]
+    seen: set[bytes] = set()
+    for line in lines:
+        try:
+            seed = base64.b64decode(line, validate=True)
+        except ValueError:
+            return [f"{LEASE_KEYS_FILE} contains invalid base64"]
+        if len(seed) != LEASE_KEY_LEN:
+            return [f"{LEASE_KEYS_FILE} key is {len(seed)} bytes, not {LEASE_KEY_LEN}"]
+        if seed in seen:
+            return [f"{LEASE_KEYS_FILE} contains a duplicate key"]
+        seen.add(seed)
+    return []
+
+
 def output_errors(data: pathlib.Path, config: bytes, role: str, node: str) -> list[str]:
     """Why the machine's $DATA is not what a finished join leaves for
     `role` and `node` with `config`; empty if it is (join.md, "Files the
@@ -237,6 +276,7 @@ def output_errors(data: pathlib.Path, config: bytes, role: str, node: str) -> li
         service, stem = KIND_FILES[kind]
         if (data / "credentials" / service / f"{stem}.pem").exists():
             errors.append(f"credentials/{service}/{stem}.pem is there for a {role} machine")
+    errors += lease_keys_errors(data, role)
     pinned = pins(config)
     for name, fingerprint in pinned.items():
         f = data / "trust" / f"{name}.pem"
@@ -250,6 +290,106 @@ def output_errors(data: pathlib.Path, config: bytes, role: str, node: str) -> li
             errors.append(f"trust/{name}.pem is not the root the config pinned")
     errors += client_ca_errors(data, pinned["cluster"], people_pin(config))
     return errors
+
+
+def attested_output_errors(data: pathlib.Path, config: bytes, role: str, node: str) -> list[str]:
+    """`output_errors` plus the attested join's own outputs (#268,
+    attested-join.md): `NINELIVES_ATTESTED=1` in join/env and the wrapped
+    cluster key in `tpm/cluster-key` for `nl-tpm`."""
+    errors = output_errors(data, config, role, node)
+    env_file = data / "join" / "env"
+    env = env_file.read_text() if env_file.is_file() else ""
+    if "NINELIVES_ATTESTED=1\n" not in env:
+        errors.append("join/env does not set NINELIVES_ATTESTED=1")
+    cluster_key = data / TPM_CLUSTER_KEY
+    if not cluster_key.is_file() or cluster_key.stat().st_size == 0:
+        errors.append(f"no {TPM_CLUSTER_KEY}")
+    return errors
+
+
+# --- vTPM (swtpm) and CI/test-only EK CA (#268) ------------------------------
+
+def qemu_vtpm_args(sock: pathlib.Path, arch: str = "x86_64") -> list[str]:
+    """QEMU arguments wiring a swtpm Unix control socket to a guest TPM 2.0."""
+    device = VTPM_DEVICES.get(arch)
+    if device is None:
+        raise ValueError(f"unsupported vTPM arch {arch!r}")
+    return [
+        "-chardev", f"socket,id=chrtpm,path={sock}",
+        "-tpmdev", "emulator,id=tpm0,chardev=chrtpm",
+        "-device", f"{device},tpmdev=tpm0",
+    ]
+
+
+def swtpm_setup_command(state_dir: pathlib.Path, config_file: pathlib.Path | None = None,
+                        swtpm_setup: str = "swtpm_setup") -> list[str]:
+    """Command to initialize a swtpm TPM 2.0 state directory with an EK cert."""
+    cmd = [swtpm_setup, "--tpm2", "--tpmstate", str(state_dir),
+           "--create-ek-cert", "--create-platform-cert", "--lock-nvram"]
+    if config_file is not None:
+        cmd += ["--config", str(config_file)]
+    return cmd
+
+
+def swtpm_command(state_dir: pathlib.Path, ctrl_sock: pathlib.Path,
+                  swtpm: str = "swtpm", log_file: pathlib.Path | None = None) -> list[str]:
+    """Command to run `swtpm socket` beside QEMU over a Unix control socket."""
+    cmd = [swtpm, "socket", "--tpm2", "--tpmstate", f"dir={state_dir}",
+           "--ctrl", f"type=unixio,path={ctrl_sock}", "--flags", "not-need-init"]
+    if log_file is not None:
+        cmd += ["--log", f"file={log_file}"]
+    return cmd
+
+
+def swtpm_tcp_command(state_dir: pathlib.Path, port: int, swtpm: str = "swtpm") -> list[str]:
+    """Command to run `swtpm socket` over TCP for host-side TPM tests."""
+    return [swtpm, "socket", "--tpm2", "--tpmstate", f"dir={state_dir}",
+            "--server", f"type=tcp,port={port}", "--ctrl", f"type=tcp,port={port + 1}",
+            "--flags", "not-need-init,startup-clear"]
+
+
+def write_ci_ek_ca_config(ca_dir: pathlib.Path, cert_path: pathlib.Path,
+                          key_path: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
+    """Writes swtpm_setup.conf and swtpm-localca.conf pointing swtpm_setup at a
+    CI/test-only EK CA certificate and key (#268)."""
+    ca_dir.mkdir(parents=True, exist_ok=True)
+    statedir = ca_dir / "localca-state"
+    statedir.mkdir(parents=True, exist_ok=True)
+    localca_conf = ca_dir / "swtpm-localca.conf"
+    localca_opts = ca_dir / "swtpm-localca.options"
+    setup_conf = ca_dir / "swtpm_setup.conf"
+    localca_conf.write_text(
+        f"statedir = {statedir}\n"
+        f"signingkey = {key_path}\n"
+        f"issuercert = {cert_path}\n"
+        f"certserial = {statedir / 'certserial'}\n"
+    )
+    localca_opts.write_text("--platform-manufacturer NineLives-CI\n--platform-version 1.0\n--platform-model vTPM\n")
+    setup_conf.write_text(
+        "create_certs_tool = /usr/share/swtpm/swtpm-localca\n"
+        f"create_certs_tool_config = {localca_conf}\n"
+        f"create_certs_tool_options = {localca_opts}\n"
+    )
+    return setup_conf, localca_conf
+
+
+def generate_ci_ek_ca(ca_dir: pathlib.Path,
+                      ceremony_bin: pathlib.Path | None = None) -> tuple[pathlib.Path, pathlib.Path]:
+    """Generates a throwaway CI/test-only P-256 EK CA (`ek-ca.pem`, `ek-ca.key`)
+    inside `ca_dir`, using `nl-test-ceremony ek-ca` when provided or `openssl`."""
+    ca_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(ca_dir, 0o700)
+    cert, key = ca_dir / "ek-ca.pem", ca_dir / "ek-ca.key"
+    if ceremony_bin is not None:
+        sh(str(ceremony_bin), "ek-ca", "--out", str(ca_dir))
+        return cert, key
+    sh("openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(key))
+    os.chmod(key, 0o600)
+    sh("openssl", "req", "-new", "-x509", "-key", str(key), "-out", str(cert),
+       "-days", "30", "-subj", "/CN=ninelives ci test ek ca",
+       "-addext", "basicConstraints=critical,CA:TRUE",
+       "-addext", "keyUsage=critical,keyCertSign,cRLSign")
+    return cert, key
 
 
 def client_ca_errors(data: pathlib.Path, cluster: bytes, people: bytes | None) -> list[str]:
@@ -393,6 +533,16 @@ def wait_serving(log_file: pathlib.Path, timeout: float, proc: subprocess.Popen)
     return False
 
 
+def serve_command(issuer_bin: pathlib.Path, issuer_data: pathlib.Path,
+                  listen: str = f"{ISSUER_ADDR[0]}:{ISSUER_ADDR[1]}",
+                  ek_ca: pathlib.Path | None = None) -> list[str]:
+    """Command to start `nl-issuer serve`, optionally pinning a CI/test EK CA."""
+    cmd = [str(issuer_bin), "serve", "--data", str(issuer_data), "--listen", listen]
+    if ek_ca is not None:
+        cmd += ["--ek-ca", str(ek_ca)]
+    return cmd
+
+
 class Host:
     def __init__(self, args: argparse.Namespace):
         self.a = args
@@ -400,6 +550,7 @@ class Host:
         self.state = self.work / "ceremony"
         self.issuer_data = self.work / "issuer-data"
         self.machine_data = self.work / "machine-data"
+        self.ek_ca: pathlib.Path | None = getattr(args, "ek_ca", None)
 
     def ceremony(self, *argv: str) -> str:
         p = subprocess.run([str(self.a.ceremony_bin), *argv, "--state", str(self.state)],
@@ -466,12 +617,30 @@ class Host:
         self.work.mkdir(parents=True, exist_ok=True)
         errors: list[str] = []
         serve = None
+        vtpm = None
         try:
+            if getattr(self.a, "vtpm", False):
+                if self.ek_ca is None:
+                    ek_ca_dir = self.work / "ek-ca"
+                    cert, key = generate_ci_ek_ca(ek_ca_dir, self.a.ceremony_bin)
+                    setup_conf, _ = write_ci_ek_ca_config(ek_ca_dir, cert, key)
+                    self.ek_ca = cert
+                else:
+                    setup_conf = None
+                tpm_state = self.work / "swtpm-state"
+                tpm_state.mkdir(mode=0o700, exist_ok=True)
+                tpm_sock = self.work / "swtpm-sock"
+                tpm_sock.unlink(missing_ok=True)
+                if subprocess.run(["which", "swtpm_setup"], capture_output=True).returncode == 0:
+                    subprocess.run(swtpm_setup_command(tpm_state, setup_conf), check=False, capture_output=True)
+                vtpm = subprocess.Popen(swtpm_command(tpm_state, tpm_sock, log_file=self.out / "swtpm.log"),
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             why = self.provisioned()
             if why is None:
                 o = (self.out / "issuer-serve.log").open("wb")
-                serve = subprocess.Popen([str(self.a.issuer_bin), "serve", "--data", str(self.issuer_data),
-                                          "--listen", f"{ISSUER_ADDR[0]}:{ISSUER_ADDR[1]}"], stdout=o, stderr=o)
+                serve = subprocess.Popen(
+                    serve_command(self.a.issuer_bin, self.issuer_data, ek_ca=self.ek_ca),
+                    stdout=o, stderr=o)
                 if not wait_serving(self.out / "issuer-serve.log", SERVE_TIMEOUT, serve):
                     why = f"nl-issuer serve is not listening on {ISSUER_ADDR[0]}:{ISSUER_ADDR[1]}: see issuer-serve.log"
             why = why or self.joined()
@@ -480,12 +649,13 @@ class Host:
         except (RuntimeError, OSError, subprocess.SubprocessError) as e:
             errors.append(f"{type(e).__name__}: {e}")
         finally:
-            if serve is not None:
-                serve.terminate()
-                with contextlib.suppress(subprocess.TimeoutExpired):
-                    serve.wait(10)
-                if serve.poll() is None:
-                    serve.kill()
+            for proc in (serve, vtpm):
+                if proc is not None:
+                    proc.terminate()
+                    with contextlib.suppress(subprocess.TimeoutExpired):
+                        proc.wait(10)
+                    if proc.poll() is None:
+                        proc.kill()
         if not errors:
             errors += output_errors(self.machine_data, self.config, ROLE, NODE)
             errors += issued_errors((self.out / "issuer-serve.log").read_text(errors="replace"))
@@ -508,6 +678,8 @@ def main() -> int:
     for flag in ("--issuer-bin", "--join-bin", "--ceremony-bin", "--out"):
         h.add_argument(flag, type=pathlib.Path, required=True)
     h.add_argument("--work", type=pathlib.Path)
+    h.add_argument("--ek-ca", type=pathlib.Path, help="CI/test-only EK CA PEM for nl-issuer serve (#268)")
+    h.add_argument("--vtpm", action="store_true", help="start a swtpm vTPM + CI EK CA alongside the host run (#268)")
     args = parser.parse_args()
     if os.geteuid() != 0:
         raise SystemExit("host needs root: fd 3 must be a block device, so the partitions are loop devices")
@@ -515,6 +687,8 @@ def main() -> int:
         raise SystemExit("the clock is not synchronized: nl-issuer and nl-join would wait for it (exit 75)")
     for flag in ("issuer_bin", "join_bin", "ceremony_bin", "out"):
         setattr(args, flag, getattr(args, flag).resolve())
+    if args.ek_ca is not None:
+        args.ek_ca = args.ek_ca.resolve()
     if args.work is None:
         args.work = pathlib.Path(tempfile.mkdtemp(prefix="ninelives-join-"))
     args.work = args.work.resolve()

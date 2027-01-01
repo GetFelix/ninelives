@@ -1088,11 +1088,285 @@ def try_grants(m: Machine, tenant: str, url: str, refresh: str, cert: pathlib.Pa
     return got
 
 
+# --- #268 attested join & #63 S19 (unique credentials, stolen token, 3-machine revocation) ---
+
+REFUSED_OUTCOMES = ("tls-refused", "401", "403")
+CERT_PRINCIPAL_RE = re.compile(rb"felix:principal:([0-9a-f]{64})")
+WRONG_TPM_BYTE = 45
+# Client credentials checked for per-machine uniqueness (S19 #63).
+UNIQUE_CRED_FILES = (MACHINE_CERT, "credentials/felixd/client.pem")
+# Stream used after revoking 1 of 3 machines to prove the surviving 2 still work.
+SURVIVOR_STREAM = "revocation-survivor"
+
+
+def cert_serial(der: bytes) -> bytes:
+    """A certificate's serialNumber content bytes (X.509 TBSCertificate)."""
+    _, start, _ = jt.der_item(der)        # Certificate
+    _, at, _ = jt.der_item(der, start)    # TBSCertificate
+    tag, _, end = jt.der_item(der, at)
+    if tag == 0xA0:                       # [0] version
+        at = end
+    tag, content_start, content_end = jt.der_item(der, at)
+    if tag != 0x02:
+        raise ValueError("no serialNumber INTEGER")
+    return der[content_start:content_end]
+
+
+def cert_principal(der: bytes) -> str | None:
+    """The 64-hex Felix principal id from a leaf certificate's URI SAN, if present."""
+    m = CERT_PRINCIPAL_RE.search(der)
+    return m.group(1).decode("ascii") if m else None
+
+
+def unique_credentials_errors(machine_certs: dict[str, dict[str, bytes]]) -> list[str]:
+    """S19 (#63): every machine holds its own leaf certificates, keys, serials
+    and Felix principals — none shared with any other machine."""
+    errors = []
+    seen_der: dict[bytes, tuple[str, str]] = {}
+    seen_spki: dict[bytes, tuple[str, str]] = {}
+    seen_serial: dict[bytes, tuple[str, str]] = {}
+    seen_principal: dict[str, tuple[str, str]] = {}
+    for machine, creds in sorted(machine_certs.items()):
+        if not creds:
+            errors.append(f"{machine}: no client certificates gathered for uniqueness check")
+            continue
+        for rel, der in sorted(creds.items()):
+            if not der:
+                errors.append(f"{machine}: empty certificate at {rel}")
+                continue
+            if der in seen_der and seen_der[der][0] != machine:
+                other_m, other_rel = seen_der[der]
+                errors.append(f"{machine} ({rel}) shares a leaf certificate with {other_m} ({other_rel})")
+            else:
+                seen_der[der] = (machine, rel)
+            try:
+                spki = jt.spki(der)
+                serial = cert_serial(der)
+            except (ValueError, IndexError) as e:
+                errors.append(f"{machine} ({rel}): malformed certificate ({e})")
+                continue
+            if spki in seen_spki and seen_spki[spki][0] != machine:
+                other_m, other_rel = seen_spki[spki]
+                errors.append(f"{machine} ({rel}) shares a public key with {other_m} ({other_rel})")
+            else:
+                seen_spki[spki] = (machine, rel)
+            if serial in seen_serial and seen_serial[serial][0] != machine:
+                other_m, other_rel = seen_serial[serial]
+                errors.append(f"{machine} ({rel}) shares a certificate serial with {other_m} ({other_rel})")
+            else:
+                seen_serial[serial] = (machine, rel)
+            principal = cert_principal(der)
+            if principal is not None:
+                if principal in seen_principal and seen_principal[principal][0] != machine:
+                    other_m, other_rel = seen_principal[principal]
+                    errors.append(f"{machine} ({rel}) shares Felix principal {principal[:12]}… with {other_m} ({other_rel})")
+                else:
+                    seen_principal[principal] = (machine, rel)
+    return errors
+
+
+def attested_errors(ms: list[Machine], data: dict[str, dict], *,
+                    renewed: bool = False,
+                    wrong_tpm_log: str | None = None,
+                    wrong_tpm_address: str | None = None) -> list[str]:
+    """#268: core machines in an attested run set NINELIVES_ATTESTED=1,
+    persist `tpm/cluster-key` for `nl-tpm`, keep `nl-tpm` free of errors
+    (including during renewal when `renewed` is True), and a machine whose
+    vTPM EK does not match its token is refused with `Join(Refused(EkMismatch))`."""
+    errors = []
+    for m in ms:
+        if m.role != "core":
+            continue
+        d = data.get(m.name, {})
+        env = env_values(d.get("env") or "")
+        if env.get("NINELIVES_ATTESTED") != "1":
+            errors.append(f"{m.name}: join/env has NINELIVES_ATTESTED={env.get('NINELIVES_ATTESTED')!r}, not '1'")
+        if not d.get("cluster_key"):
+            errors.append(f"{m.name}: no {jt.TPM_CLUSTER_KEY} on data partition")
+        tpm_log = d.get("outputs", {}).get("nl-tpm", "")
+        for bad in ("no tpm", "refused", "failed"):
+            if bad in tpm_log.lower():
+                errors.append(f"{m.name}: nl-tpm logged {bad!r}")
+                break
+        if renewed:
+            renew_logs = [v for k, v in d.get("outputs", {}).items() if k.startswith("renew-")]
+            if not any(re.search(rf"(?m)\b{RENEWED}$", text) for text in renew_logs):
+                errors.append(f"{m.name}: no renewal helper renewed under TPM attestation")
+    if wrong_tpm_address is not None:
+        seen = peer_lines(wrong_tpm_log or "", wrong_tpm_address)
+        joins = [line for line in seen if line.startswith("Join(")]
+        if "Join(Refused(EkMismatch))" not in joins:
+            errors.append(f"wrong-tpm: issuer log from {wrong_tpm_address} is {joins!r}, expected Join(Refused(EkMismatch))")
+    return errors
+
+
+def _probe_http(url: str, method: str, path: str, body: dict | None,
+                headers: dict[str, str], ctx: ssl.SSLContext) -> str:
+    """One HTTPS request for stolen-token / revocation probes: returns the HTTP
+    status as a string, 'tls-refused' when the TLS handshake is rejected, or
+    'error: ...' on unexpected transport failures."""
+    parsed = urllib.parse.urlsplit(url)
+    conn = http.client.HTTPSConnection(parsed.hostname, parsed.port or 443, context=ctx, timeout=30)
+    try:
+        payload = json.dumps(body) if body is not None else None
+        req_headers = dict(headers)
+        if payload is not None:
+            req_headers.setdefault("Content-Type", "application/json")
+        conn.request(method, path, body=payload, headers=req_headers)
+        resp = conn.getresponse()
+        resp.read()
+        return str(resp.status)
+    except (ssl.SSLError, ConnectionResetError, BrokenPipeError, EOFError, http.client.RemoteDisconnected):
+        return "tls-refused"
+    except (OSError, http.client.HTTPException) as e:
+        return f"error: {type(e).__name__}: {e}"
+    finally:
+        conn.close()
+
+
+def try_stolen_token(victim: Machine, tenant: str, url: str, refresh: str, ca: pathlib.Path, *,
+                     access_token: str | None = None,
+                     other_cert: pathlib.Path | None = None,
+                     other_key: pathlib.Path | None = None) -> dict[str, str]:
+    """S19 (#63): try a machine's refresh token (and optionally access token)
+    with NO client certificate, and with ANOTHER machine's client certificate.
+    None of these may succeed: tokens are bound to their machine's client cert."""
+    no_cert_ctx = ssl.create_default_context(ssl.Purpose.SERVER_AUTH, cafile=str(ca))
+    no_cert_ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    refresh_path = f"/v1/tenants/{tenant}/token/refresh"
+    refresh_body = {"refresh_token": refresh.strip(), "audience": "felix-controlplane"}
+    got = {
+        "no_cert_refresh": _probe_http(url, "POST", refresh_path, refresh_body, {}, no_cert_ctx),
+    }
+    if access_token is not None:
+        got["no_cert_access"] = _probe_http(
+            url, "GET", f"/v1/nodes/{victim.name}", None,
+            {"Authorization": f"Bearer {access_token}"}, no_cert_ctx,
+        )
+    if other_cert is not None and other_key is not None:
+        other_ctx = ssl.create_default_context(ssl.Purpose.SERVER_AUTH, cafile=str(ca))
+        other_ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+        other_ctx.load_cert_chain(str(other_cert), str(other_key))
+        got["other_cert_refresh"] = _probe_http(url, "POST", refresh_path, refresh_body, {}, other_ctx)
+        if access_token is not None:
+            got["other_cert_access"] = _probe_http(
+                url, "GET", f"/v1/nodes/{victim.name}", None,
+                {"Authorization": f"Bearer {access_token}"}, other_ctx,
+            )
+    return got
+
+
+def stolen_token_errors(victim: Machine, got: dict[str, str], *,
+                        checked_other: bool = False,
+                        checked_access: bool = False) -> list[str]:
+    """Why the stolen-token probes did not prove tokens are useless without
+    their machine's own client certificate (S19 #63)."""
+    if "read" in got:
+        return [f"{victim.name}: stolen-token check did not run: {got['read']}"]
+    required = ["no_cert_refresh"]
+    if checked_access:
+        required.append("no_cert_access")
+    if checked_other:
+        required.append("other_cert_refresh")
+        if checked_access:
+            required.append("other_cert_access")
+    errors = []
+    for key in required:
+        ans = got.get(key, "not tried")
+        if ans not in REFUSED_OUTCOMES:
+            errors.append(
+                f"{victim.name}: stolen-token probe {key} got {ans!r}, expected refusal ({'/'.join(REFUSED_OUTCOMES)})"
+            )
+    return errors
+
+
+def revocation_target(ms: list[Machine]) -> Machine:
+    """Pick 1 machine to revoke out of a 3+ machine cluster while keeping
+    quorum and at least 1 storage broker alive (#63 S19)."""
+    if len(ms) < 3:
+        raise ValueError(f"3-machine revocation needs at least 3 machines, got {len(ms)}")
+    storage = [m for m in ms if m.role == "storage"]
+    if len(storage) >= 2:
+        return storage[-1]
+    cores = [m for m in ms if m.role == "core"]
+    if len(cores) >= 3:
+        return cores[-1]
+    raise ValueError(f"cannot revoke 1 of {len(ms)} machines while keeping quorum and a storage broker")
+
+
+def surviving_machines(ms: list[Machine], target: Machine) -> list[Machine]:
+    """The machines that must keep working after `target` is revoked."""
+    return [m for m in ms if m != target]
+
+
+def try_revoked_access(target: Machine, tenant: str, url: str, refresh: str,
+                       cert: pathlib.Path, key: pathlib.Path, ca: pathlib.Path) -> dict[str, str]:
+    """After `target` is revoked at the control plane, verify its refresh token
+    and client-cert-only control-plane requests are refused."""
+    ctx = ssl.create_default_context(ssl.Purpose.SERVER_AUTH, cafile=str(ca))
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    ctx.load_cert_chain(str(cert), str(key))
+    refresh_path = f"/v1/tenants/{tenant}/token/refresh"
+    refresh_body = {"refresh_token": refresh.strip(), "audience": "felix-controlplane"}
+    return {
+        "revoked_refresh": _probe_http(url, "POST", refresh_path, refresh_body, {}, ctx),
+        "revoked_cp_read": _probe_http(url, "GET", f"/v1/nodes/{target.name}", None, {}, ctx),
+    }
+
+
+def revocation_errors(target: Machine, survivors: list[Machine], got: dict) -> list[str]:
+    """Why a 3-machine revocation scenario did not satisfy S19 (#63):
+    revoking 1 of 3 machines cuts it off at both issuer and control plane
+    while the surviving 2+ machines keep working."""
+    if not got:
+        return [f"revocation ({target.name}): revocation check did not run"]
+    if "stopped" in got:
+        return [f"revocation ({target.name}): {got['stopped']}"]
+    errors = []
+    if got.get("issuer_revoke") != "done":
+        errors.append(f"revocation ({target.name}): issuer revoke-node did not succeed ({got.get('issuer_revoke')!r})")
+    if got.get("cp_revoke") not in (200, 204):
+        errors.append(f"revocation ({target.name}): control-plane revoke got {got.get('cp_revoke')!r}, not 200/204")
+    if got.get("revoked_refresh") not in REFUSED_OUTCOMES:
+        errors.append(
+            f"revocation ({target.name}): revoked machine refresh got {got.get('revoked_refresh')!r}, expected refusal"
+        )
+    if got.get("revoked_renew") != "refused":
+        errors.append(
+            f"revocation ({target.name}): issuer renewal for revoked machine was {got.get('revoked_renew')!r}, not 'refused'"
+        )
+    survivor_nodes = got.get("survivor_nodes", {})
+    for s in survivors:
+        if s.role == "storage" and survivor_nodes.get(s.name) != 200:
+            errors.append(
+                f"revocation ({target.name}): surviving storage {s.name} answered {survivor_nodes.get(s.name)!r}, not 200"
+            )
+    if got.get("survivor_record") != "read back":
+        errors.append(
+            f"revocation ({target.name}): surviving machines record round-trip was {got.get('survivor_record')!r}, not 'read back'"
+        )
+    return errors
+
+
 # --- vms: the machines, inside the pinned container ------------------------------
+
+def _stop_vtpm(proc: subprocess.Popen | None, sock: pathlib.Path | None) -> None:
+    if proc is not None:
+        if proc.poll() is None:
+            proc.terminate()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(5)
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+    if sock is not None:
+        sock.unlink(missing_ok=True)
+
 
 def vms(args: argparse.Namespace) -> int:
     """Boot, power off and stop machines as the host asks in ctl/: a file
-    boot-<name>-<run> (JSON: disk, tap, byte, memory) boots that disk;
+    boot-<name>-<run> (JSON: disk, tap, byte, memory[, vtpm, ek_ca_conf]) boots
+    that disk (starting swtpm beside qemu when `vtpm` is true, #268);
     stop-<name>-<run> presses its power button, and kills it
     POWER_OFF_WAIT later;
     quit presses every power button and ends once all are off. When a
@@ -1101,7 +1375,9 @@ def vms(args: argparse.Namespace) -> int:
     out.mkdir(parents=True, exist_ok=True)
     ctl.mkdir(parents=True, exist_ok=True)
     accel = bi.pick_accel("auto", os.access("/dev/kvm", os.R_OK | os.W_OK))
-    running: dict[str, tuple[str, subprocess.Popen, float | None]] = {}
+    swtpm_bin = getattr(args, "swtpm", "swtpm")
+    swtpm_setup_bin = getattr(args, "swtpm_setup", "swtpm_setup")
+    running: dict[str, tuple[str, subprocess.Popen, float | None, subprocess.Popen | None, pathlib.Path | None]] = {}
     seen: set[str] = set()
     (ctl / "ready").write_text(accel + "\n")
     quitting = None
@@ -1122,20 +1398,41 @@ def vms(args: argparse.Namespace) -> int:
                                   out / f"serial-{key}.log", snapshot=False, arch=args.arch,
                                   qmp=args.work / f"qmp-{req['name']}.sock", nic=(req["tap"], req["byte"]),
                                   memory_mib=req["memory"])
+            tpm_proc: subprocess.Popen | None = None
+            tpm_sock: pathlib.Path | None = None
+            if req.get("vtpm"):
+                tpm_state = args.work / f"tpm-{req['name']}"
+                tpm_state.mkdir(mode=0o700, exist_ok=True)
+                ek_ca_conf = pathlib.Path(req["ek_ca_conf"]) if req.get("ek_ca_conf") else None
+                if not (tpm_state / "tpm2-00.permall").exists() and shutil.which(swtpm_setup_bin):
+                    subprocess.run(
+                        jt.swtpm_setup_command(tpm_state, ek_ca_conf, swtpm_setup=swtpm_setup_bin),
+                        check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    )
+                tpm_sock = args.work / f"tpm-{req['name']}.sock"
+                tpm_sock.unlink(missing_ok=True)
+                tpm_cmd = jt.swtpm_command(tpm_state, tpm_sock, swtpm=swtpm_bin, log_file=out / f"swtpm-{key}.log")
+                tpm_proc = subprocess.Popen(tpm_cmd, stdin=subprocess.DEVNULL,
+                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                deadline = time.monotonic() + 5.0
+                while not tpm_sock.exists() and tpm_proc.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                cmd += jt.qemu_vtpm_args(tpm_sock, args.arch)
             print(f"+ {key}:", " ".join(cmd), flush=True)
             with (out / f"qemu-{key}.stderr").open("wb") as err:
                 proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=err, stderr=err)
-            running[req["name"]] = (key, proc, None)
+            running[req["name"]] = (key, proc, None, tpm_proc, tpm_sock)
             (ctl / f"started-{key}").write_text(accel + "\n")
-        for name, (key, p, stopping) in list(running.items()):
+        for name, (key, p, stopping, tpm_proc, tpm_sock) in list(running.items()):
             if p.poll() is not None:
                 print(f"{key} exited {p.returncode}", flush=True)
+                _stop_vtpm(tpm_proc, tpm_sock)
                 (ctl / f"exited-{key}").write_text(f"{p.returncode}\n")
                 del running[name]
             elif stopping is None and ((ctl / f"stop-{key}").exists() or quitting is not None):
                 why = bi.qmp_powerdown(args.work / f"qmp-{name}.sock")
                 print(f"{key}: power button {'pressed' if why is None else why}", flush=True)
-                running[name] = (key, p, time.monotonic())
+                running[name] = (key, p, time.monotonic(), tpm_proc, tpm_sock)
             elif stopping is not None and time.monotonic() - stopping > POWER_OFF_WAIT:
                 print(f"{key}: no power off in {POWER_OFF_WAIT} s, killed", flush=True)
                 p.kill()
@@ -1209,6 +1506,13 @@ class Run:
         self.people: dict[str, tuple[bool, str]] = {}
         self.operator: dict = {}
         self.fx_dir = self.work / "fx"
+        self.ek_ca_dir = self.shared / "ek-ca"
+        self.ek_ca_conf: str | None = None
+        self.stolen: dict[str, dict[str, str]] = {}
+        self.revocation: dict = {}
+        self.rev_target: Machine | None = (
+            revocation_target(self.ms) if getattr(args, "test_revocation", False) else None
+        )
 
     # the ceremony
 
@@ -1245,11 +1549,16 @@ class Run:
         f = self.serial(m)
         return records(bi.read_log(f)) if f.is_file() else []
 
-    def boot(self, m: Machine) -> None:
+    def boot(self, m: Machine, *, vtpm: bool | None = None) -> None:
         run = self.runs.get(m.name, 0) + 1
         self.runs[m.name] = run
         key = f"{m.name}-{run}"
-        req = {"name": m.name, "disk": m.disk, "tap": m.tap, "byte": m.byte, "memory": MEMORY_MIB[m.role]}
+        use_vtpm = bool(getattr(self.args, "attested", False) and m.role in ("core", "issuer")) if vtpm is None else vtpm
+        req: dict = {"name": m.name, "disk": m.disk, "tap": m.tap, "byte": m.byte, "memory": MEMORY_MIB[m.role]}
+        if use_vtpm:
+            req["vtpm"] = True
+            if self.ek_ca_conf is not None:
+                req["ek_ca_conf"] = self.ek_ca_conf
         tmp = self.ctl / f".boot-{key}"
         tmp.write_text(json.dumps(req))
         tmp.rename(self.ctl / f"boot-{key}")
@@ -1316,6 +1625,12 @@ class Run:
 
     def issuer_provisioned(self) -> None:
         iss = issuer_machine()
+        if getattr(self.args, "attested", False):
+            cert, key = jt.generate_ci_ek_ca(self.ek_ca_dir, self.args.ceremony_bin)
+            jt.write_ci_ek_ca_config(self.ek_ca_dir, cert, key)
+            # Container sees self.shared mounted at /shared.
+            self.ek_ca_conf = "/shared/ek-ca/swtpm_setup.conf"
+            log(f"CI/test-only EK CA ready in {self.ek_ca_dir}")
         short = self.args.leaf_lifetime_s
         log(self.ceremony("request", *request_args(self.ms, self.args.bootstrap_listener, self.args.core_workloads),
                           *(["--development", "--leaf-lifetime-s", str(short)] if short else [])))
@@ -1344,6 +1659,17 @@ class Run:
         got = within(ISSUER_TIMEOUT, serving)
         if got is not True:
             raise RuntimeError(f"the issuer is not serving ({got or 'timed out'})")
+        uki_hash = getattr(self.args, "uki_hash", None)
+        pcr11 = getattr(self.args, "pcr11", None)
+        if getattr(self.args, "attested", False) and uki_hash and pcr11:
+            allow_args = [
+                "allow-image", "--uki", uki_hash, "--pcr11", pcr11,
+                "--name", getattr(self.args, "image_name", "ci-production"),
+            ]
+            kernel_hash = getattr(self.args, "kernel_hash", None)
+            if kernel_hash:
+                allow_args += ["--kernel", kernel_hash]
+            log(self.admin(*allow_args))
         log("issuer and nl-people provisioned and serving")
 
     def tokens_made(self) -> None:
@@ -1600,13 +1926,28 @@ class Run:
         except (RuntimeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
             got["stopped"] = f"{type(e).__name__}: {e}"
 
+    def cp_post(self, path: str, body: dict) -> tuple[int | str, bytes]:
+        """A JSON POST to the first founder's control plane as the operator."""
+        token = self.operator_token("controlplane").read_text().strip()
+        url = cluster_env(self.ms)["FELIX_CONTROLPLANE_URL"]
+        ctx = ssl.create_default_context(ssl.Purpose.SERVER_AUTH, cafile=str(self.fx_dir / "cluster.pem"))
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+        ctx.load_cert_chain(str(self.fx_dir / "tokens" / CLUSTER / "operator.pem"), str(self.fx_dir / "operator-key.pem"))
+        try:
+            return ask(url, path, body, {"Authorization": f"Bearer {token}"}, ctx)
+        except (OSError, ssl.SSLError, http.client.HTTPException) as e:
+            return f"{type(e).__name__}: {e}", b""
+
     def machine_cannot_grant(self) -> None:
         """The first storage machine powered off, its broker's own refresh
-        token and client certificate read from its data partition, and both
-        used at the first founder's control plane, which is still up."""
+        token and client certificate read from its data partition: first
+        verify S19 stolen-token-without-cert refusal (without consuming the
+        one-shot refresh token), then verify the machine's own token and cert
+        are refused (403) on grant attempts at the control plane."""
         m = next(x for x in self.ms if x.role == "storage")
         if m.name not in self.runs:
             self.refused[m.name] = {"read": "it never booted"}
+            self.stolen[m.name] = {"read": "it never booted"}
             return
         self.power_off(m)
         creds = pathlib.Path(tempfile.mkdtemp(prefix="formation-creds-"))
@@ -1616,16 +1957,114 @@ class Run:
                     src = data / rel
                     if not src.is_file():
                         self.refused[m.name] = {"read": f"{rel} is missing"}
+                        self.stolen[m.name] = {"read": f"{rel} is missing"}
                         return
                     shutil.copyfile(src, creds / pathlib.Path(rel).name)
                     os.chmod(creds / pathlib.Path(rel).name, 0o600)
             refresh = (creds / pathlib.Path(MACHINE_REFRESH).name).read_text()
             env = cluster_env(self.ms)
+            op_cert = self.fx_dir / "tokens" / CLUSTER / "operator.pem"
+            op_key = self.fx_dir / "operator-key.pem"
+            self.stolen[m.name] = try_stolen_token(
+                m, env["FELIX_AUTH_TENANT"], env["FELIX_CONTROLPLANE_URL"], refresh,
+                creds / pathlib.Path(CLUSTER_CA).name,
+                other_cert=op_cert if op_cert.is_file() else None,
+                other_key=op_key if op_key.is_file() else None,
+            )
+            log(f"{m.name}'s stolen refresh token without its client cert: {self.stolen[m.name]}")
             self.refused[m.name] = try_grants(
                 m, env["FELIX_AUTH_TENANT"], env["FELIX_CONTROLPLANE_URL"], refresh,
                 creds / pathlib.Path(MACHINE_CERT).name, creds / pathlib.Path(MACHINE_KEY).name,
                 creds / pathlib.Path(CLUSTER_CA).name)
             log(f"{m.name}'s own token writing a rule and a grouping: {self.refused[m.name]}")
+        finally:
+            shutil.rmtree(creds, ignore_errors=True)
+
+    def revoke_one_of_three(self) -> None:
+        """S19 (#63): revoke 1 of 3+ machines at both the issuer and the
+        control plane, verify its refresh token and renewal are refused, and
+        verify the surviving machines keep serving reads and writes."""
+        target = self.rev_target
+        if target is None:
+            return
+        survivors = surviving_machines(self.ms, target)
+        got = self.revocation
+        got["target"] = target.name
+        got["survivor_nodes"] = {}
+        creds = pathlib.Path(tempfile.mkdtemp(prefix="formation-revoke-"))
+        try:
+            if target.name not in self.runs:
+                got["stopped"] = f"{target.name} never booted"
+                return
+            self.power_off(target)
+            with self.mounted(target) as data:
+                for rel in (MACHINE_REFRESH, MACHINE_CERT, MACHINE_KEY, CLUSTER_CA):
+                    src = data / rel
+                    if not src.is_file():
+                        got["stopped"] = f"{target.name}: {rel} is missing"
+                        return
+                    shutil.copyfile(src, creds / pathlib.Path(rel).name)
+                    os.chmod(creds / pathlib.Path(rel).name, 0o600)
+            refresh = (creds / pathlib.Path(MACHINE_REFRESH).name).read_text()
+            cert_path = creds / pathlib.Path(MACHINE_CERT).name
+            key_path = creds / pathlib.Path(MACHINE_KEY).name
+            ca_path = creds / pathlib.Path(CLUSTER_CA).name
+            certs = jt.pem_certificates(cert_path.read_text())
+            principal = cert_principal(certs[0]) if certs else None
+            if principal is None:
+                got["stopped"] = f"{target.name}: no felix:principal SAN in {MACHINE_CERT}"
+                return
+            log(self.admin("revoke-node", "--node", target.name))
+            got["issuer_revoke"] = "done"
+            cp_status, _ = self.cp_post(
+                f"/v1/tenants/{CLUSTER}/refresh-tokens/revoke",
+                {"principal_id": principal},
+            )
+            got["cp_revoke"] = cp_status
+            log(f"revoked {target.name} (principal {principal[:12]}…) at control plane: {cp_status}")
+            env = cluster_env(self.ms)
+            probe = try_revoked_access(
+                target, env["FELIX_AUTH_TENANT"], env["FELIX_CONTROLPLANE_URL"],
+                refresh, cert_path, key_path, ca_path,
+            )
+            got.update(probe)
+            # Issuer refuses renewal from the revoked node's certificate.
+            got["revoked_renew"] = handshake(issuer_machine().address, ISSUER_PORT, cert_path, key_path, [])
+            log(f"revoked {target.name} probes: {probe}, issuer renew: {got['revoked_renew']}")
+            # Surviving machines keep working: control plane answers for surviving
+            # storage nodes and a fresh record round-trips through surviving brokers.
+            for s in survivors:
+                if s.role == "storage":
+                    got["survivor_nodes"][s.name] = self.cp_get(f"/v1/nodes/{s.name}")
+            nonce = f"survivor-{os.getpid()}-{time.time_ns()}"
+            surviving_storage = [s for s in survivors if s.role == "storage"]
+            orig_ms = self.ms
+            try:
+                self.ms = [m for m in orig_ms if m.role == "core" and m in survivors] + surviving_storage
+                for argv in (("namespace", "create", CHECK_NAMESPACE),
+                             ("stream", "create", SURVIVOR_STREAM, "--replication", "1")):
+                    code, out = self.felixctl(*argv, namespace=CHECK_NAMESPACE)
+                    if code != 0 and "exist" not in out:
+                        got["survivor_record"] = f"felixctl {' '.join(argv)}: exit {code}: {out.strip()[-300:]}"
+                        return
+                code, out = 1, ""
+                for _ in range(12):
+                    code, out = self.felixctl("pub", SURVIVOR_STREAM, nonce, namespace=CHECK_NAMESPACE)
+                    if code == 0:
+                        break
+                    time.sleep(5)
+                if code != 0:
+                    got["survivor_record"] = f"felixctl pub: exit {code}: {out.strip()[-300:]}"
+                    return
+                code, out = self.felixctl("sub", SURVIVOR_STREAM, "--from", "earliest", "--count", "1",
+                                          namespace=CHECK_NAMESPACE)
+                got["survivor_record"] = "read back" if code == 0 and nonce in out else \
+                    f"felixctl sub: exit {code}: {out.strip()[-300:]}"
+            finally:
+                self.ms = orig_ms
+            log(f"surviving machines after revoking {target.name}: {got['survivor_record']}")
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as e:
+            got["stopped"] = f"{type(e).__name__}: {e}"
         finally:
             shutil.rmtree(creds, ignore_errors=True)
 
@@ -1768,12 +2207,12 @@ class Run:
         return Mount()
 
     def gathered(self, m: Machine) -> dict:
-        """What the machine wrote: join/env, form/formed, form/bootstrap-off
-        and its services' output, copied to the out directory with the
-        bootstrap token taken out."""
+        """What the machine wrote: join/env, form/formed, form/bootstrap-off,
+        its services' output, TPM cluster key presence, and client leaf
+        certificates for per-machine uniqueness checks."""
         dest = self.out / m.name
         dest.mkdir(parents=True, exist_ok=True)
-        got: dict = {"outputs": {}}
+        got: dict = {"outputs": {}, "certs": {}, "cluster_key": False}
         with self.mounted(m) as data:
             out = data / "init" / "output"
             for f in sorted(out.iterdir()) if out.is_dir() else []:
@@ -1788,6 +2227,14 @@ class Run:
                              ("role", "join/role")):
                 f = data / rel
                 got[key] = f.read_text(errors="replace") if f.is_file() else None
+            ck = data / jt.TPM_CLUSTER_KEY
+            got["cluster_key"] = ck.is_file() and ck.stat().st_size > 0
+            for rel in UNIQUE_CRED_FILES:
+                cf = data / rel
+                if cf.is_file():
+                    certs = jt.pem_certificates(cf.read_text(errors="replace"))
+                    if certs:
+                        got["certs"][rel] = certs[0]
             if got["env"] is not None:
                 (dest / "join-env").write_text(redacted_env(got["env"]))
             if got["formed"] is not None:
@@ -1843,6 +2290,8 @@ class Run:
                 elif "stopped" not in self.operator:
                     self.shutdown_kept_records()
                     self.joins_refused()
+                if getattr(self.args, "test_revocation", False) and "stopped" not in self.operator:
+                    self.revoke_one_of_three()
                 # Last of the storage machine: it takes its broker's refresh
                 # token, which is good for one use, so the machine can't sign in again.
                 self.machine_cannot_grant()
@@ -1892,8 +2341,20 @@ class Run:
             if self.args.leaf_lifetime_s:
                 with open(REPO / "images" / "production" / "init.toml", "rb") as f:
                     errors += renewal_errors(self.ms, data, renewers(tomllib.load(f)))
+            if getattr(self.args, "attested", False):
+                errors += attested_errors(self.ms, data, renewed=bool(self.args.leaf_lifetime_s))
+            errors += unique_credentials_errors({m.name: data[m.name].get("certs", {}) for m in self.ms if m.name in data})
             storage = next(x for x in self.ms if x.role == "storage")
             errors += refusal_errors(storage, self.refused.get(storage.name, {}))
+            if storage.name in self.stolen:
+                errors += stolen_token_errors(
+                    storage, self.stolen[storage.name],
+                    checked_other="other_cert_refresh" in self.stolen[storage.name],
+                )
+            if self.rev_target is not None:
+                errors += revocation_errors(
+                    self.rev_target, surviving_machines(self.ms, self.rev_target), self.revocation
+                )
             errors += people_errors(self.people)
             errors += operator_errors(self.ms, self.operator)
             if "stopped" not in self.operator and not self.args.leaf_lifetime_s:
@@ -1917,9 +2378,14 @@ class Run:
                   "founders": self.args.founders, "storage": self.args.storage,
                   "bootstrap_listener": self.args.bootstrap_listener,
                   "core_workloads": self.args.core_workloads,
+                  "attested": bool(getattr(self.args, "attested", False)),
+                  "test_revocation": bool(getattr(self.args, "test_revocation", False)),
                   **({"errors": errors} if errors else {}),
                   "people": {name: got for name, (_, got) in self.people.items()},
-                  "operator": self.operator, "machine_grants": self.refused, "waiting": WAITING}
+                  "operator": self.operator, "machine_grants": self.refused,
+                  "stolen_token": self.stolen,
+                  **({"revocation": self.revocation} if self.rev_target is not None else {}),
+                  "waiting": WAITING}
         print("formation-result: " + json.dumps(result), flush=True)
         return 0 if not errors else 1
 
@@ -1948,11 +2414,21 @@ def main() -> int:
     r.add_argument("--core-workloads", default="deny", choices=CORE_WORKLOADS_CHOICES,
                    help="the cluster's core_workloads policy (0018, #72): deny, the default, sends "
                         "FELIXD_CLAIMS=system to core machines; allow sends all")
+    r.add_argument("--attested", action="store_true",
+                   help="boot core/issuer machines with swtpm vTPM + CI EK CA and verify attested join (#268)")
+    r.add_argument("--uki-hash", help="64-hex SHA-256 of the UKI to register via allow-image (#268)")
+    r.add_argument("--pcr11", help="64-hex expected PCR 11 digest for allow-image (#268)")
+    r.add_argument("--kernel-hash", help="optional 64-hex kernel digest for allow-image (#268)")
+    r.add_argument("--image-name", default="ci-production", help="image name for allow-image (#268)")
+    r.add_argument("--test-revocation", action="store_true",
+                   help="revoke 1 of 3+ machines and verify cutoff + surviving machines keep working (#63 S19)")
     v = sub.add_parser("vms")
     for flag in ("--work", "--out", "--ovmf-code", "--ovmf-vars"):
         v.add_argument(flag, type=pathlib.Path, required=True)
     v.add_argument("--qemu", required=True)
     v.add_argument("--arch", default="x86_64", choices=sorted(bi.MACHINES))
+    v.add_argument("--swtpm", default="swtpm", help="swtpm binary for vTPM machines (#268)")
+    v.add_argument("--swtpm-setup", default="swtpm_setup", help="swtpm_setup binary for vTPM init (#268)")
     args = parser.parse_args()
     if args.cmd == "vms":
         return vms(args)
@@ -1962,7 +2438,9 @@ def main() -> int:
         setattr(args, flag, getattr(args, flag).resolve())
     if not args.felixctl.partition("@sha256:")[2]:
         raise SystemExit("--felixctl must be pinned by digest")
-    machines(args.founders, args.storage)
+    ms = machines(args.founders, args.storage)
+    if args.test_revocation:
+        revocation_target(ms)
     if args.work is None:
         args.work = pathlib.Path(tempfile.mkdtemp(prefix="ninelives-formation-"))
     args.work.mkdir(parents=True, exist_ok=True)

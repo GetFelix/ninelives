@@ -202,8 +202,18 @@ impl Lab {
     }
 
     fn endorse(&mut self, ch: &mut Challenged, ek: &[u8], ak: &[u8]) -> Endorsed {
+        self.endorse_with_cert(ch, ek, ak, None)
+    }
+
+    fn endorse_with_cert(
+        &mut self,
+        ch: &mut Challenged,
+        ek: &[u8],
+        ak: &[u8],
+        ek_cert: Option<&[u8]>,
+    ) -> Endorsed {
         let req = self.req(NOW + 1000);
-        self.joins().endorse(ch, ek, ak, &req).unwrap()
+        self.joins().endorse(ch, ek, ak, ek_cert, &req).unwrap()
     }
 
     fn prove(
@@ -586,4 +596,136 @@ fn an_exchange_abandoned_after_the_activate_leaves_the_token_for_the_next_run() 
         refused_why(lab.prove(&ch, &keys, Some(&stale))),
         Why::Attestation(1)
     );
+}
+
+#[test]
+fn configured_ek_ca_requires_matching_chained_ek_certificate_and_leaves_token_open_on_failure() {
+    use crate::cert::{BASIC_CONSTRAINTS_LEAF, OID_BASIC_CONSTRAINTS, OID_CN, extension};
+    use crate::der as cert_der;
+    use ninelives_join::der::ECDSA_WITH_SHA256;
+    use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
+
+    let cn = |name: &str| {
+        let attr = cert_der::tlv(
+            cert_der::SEQUENCE,
+            &[
+                cert_der::tlv(cert_der::OID, OID_CN).unwrap(),
+                cert_der::tlv(cert_der::UTF8_STRING, name.as_bytes()).unwrap(),
+            ]
+            .concat(),
+        )
+        .unwrap();
+        cert_der::tlv(
+            cert_der::SEQUENCE,
+            &cert_der::tlv(cert_der::SET, &attr).unwrap(),
+        )
+        .unwrap()
+    };
+    let sign_cert = |ca: &EcdsaKeyPair, issuer: &str, subject: &str, spki: &[u8], is_ca: bool| {
+        let alg = cert_der::tlv(cert_der::SEQUENCE, ECDSA_WITH_SHA256).unwrap();
+        let bc = if is_ca {
+            cert_der::tlv(
+                cert_der::SEQUENCE,
+                &cert_der::tlv(cert_der::BOOLEAN, &[0xff]).unwrap(),
+            )
+            .unwrap()
+        } else {
+            BASIC_CONSTRAINTS_LEAF.to_vec()
+        };
+        let exts = cert_der::tlv(
+            cert_der::EXTENSIONS,
+            &cert_der::tlv(
+                cert_der::SEQUENCE,
+                &extension(OID_BASIC_CONSTRAINTS, true, &bc).unwrap(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let tbs = cert_der::tlv(
+            cert_der::SEQUENCE,
+            &[
+                cert_der::tlv(
+                    cert_der::VERSION,
+                    &cert_der::tlv(cert_der::INTEGER, &[2]).unwrap(),
+                )
+                .unwrap(),
+                cert_der::tlv(cert_der::INTEGER, &[1]).unwrap(),
+                alg.clone(),
+                cn(issuer),
+                cert_der::tlv(
+                    cert_der::SEQUENCE,
+                    &[
+                        cert_der::time(NOW_S - 3600).unwrap(),
+                        cert_der::time(NOW_S + 86_400).unwrap(),
+                    ]
+                    .concat(),
+                )
+                .unwrap(),
+                cn(subject),
+                spki.to_vec(),
+                exts,
+            ]
+            .concat(),
+        )
+        .unwrap();
+        let sig = ca.sign(&SystemRandom::new(), &tbs).unwrap();
+        cert_der::tlv(
+            cert_der::SEQUENCE,
+            &[
+                tbs,
+                alg,
+                cert_der::tlv(cert_der::BIT_STRING, &[&[0][..], sig.as_ref()].concat()).unwrap(),
+            ]
+            .concat(),
+        )
+        .unwrap()
+    };
+
+    let rng = SystemRandom::new();
+    let ca_doc = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+    let ca_pair =
+        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, ca_doc.as_ref(), &rng).unwrap();
+    let ca_spki = [SPKI_PREFIX.as_slice(), ca_pair.public_key().as_ref()].concat();
+    let ca_cert = sign_cert(&ca_pair, "CI EK CA", "CI EK CA", &ca_spki, true);
+
+    let ev = evidence();
+    let ek_pub = Public::parse(&ev.ek).unwrap();
+    let ek_spki = [SPKI_PREFIX.as_slice(), &ek_pub.p256_point().unwrap()].concat();
+    let good_ek_cert = sign_cert(&ca_pair, "CI EK CA", "vTPM EK", &ek_spki, false);
+    // Cert signed by the CA but for a different key.
+    let wrong_key_cert = sign_cert(&ca_pair, "CI EK CA", "vTPM EK", &ca_spki, false);
+
+    let mut lab = Lab::new(false);
+    lab.policy = lab.policy.with_ek_cas(vec![ca_cert]);
+    lab.token(TOKEN, "core-1", None);
+
+    // Missing EK certificate is refused, alerted, and leaves the token open.
+    let mut ch = lab.challenge(TOKEN);
+    let Endorsed::Close(Message::Refused(Refusal::TokenRefused), Note::Refused(why)) =
+        lab.endorse_with_cert(&mut ch, &ev.ek, &ev.ak, None)
+    else {
+        panic!()
+    };
+    assert_eq!(why, Why::EkCertificate);
+    assert!(lab.reg.state().token(&TOKEN).unwrap().open());
+
+    // Wrong-key EK certificate is refused and leaves the token open.
+    let mut ch = lab.challenge(TOKEN);
+    let Endorsed::Close(Message::Refused(Refusal::TokenRefused), Note::Refused(why)) =
+        lab.endorse_with_cert(&mut ch, &ev.ek, &ev.ak, Some(&wrong_key_cert))
+    else {
+        panic!()
+    };
+    assert_eq!(why, Why::EkCertificate);
+    assert!(lab.reg.state().token(&TOKEN).unwrap().open());
+
+    // Valid EK certificate chains to the configured EK CA and allows full attested join.
+    let mut ch = lab.challenge(TOKEN);
+    assert!(matches!(
+        lab.endorse_with_cert(&mut ch, &ev.ek, &ev.ak, Some(&good_ek_cert)),
+        Endorsed::Activate(_)
+    ));
+    let keys = KeySet::generate(kinds_for(Role::Core)).unwrap();
+    let answer = lab.prove(&ch, &keys, Some(&attested(&ch, &ev)));
+    assert!(matches!(answer, (Message::Issued(_), Note::Issued)));
 }

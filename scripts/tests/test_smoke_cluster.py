@@ -85,6 +85,23 @@ class Parsing(unittest.TestCase):
         self.assertIsNone(sc.names_entries("error: no snapshot yet\n"))
         self.assertIsNone(sc.names_entries('{"format":2,"entries":{}}\n'))
 
+    def test_names_tree_invokes_positional_felixd_at(self):
+        calls: list[tuple[str, ...]] = []
+        smoke = object.__new__(sc.Run)
+
+        def fake_felixd(*argv: str, timeout: float = 60) -> tuple[int, str]:
+            calls.append(argv)
+            rendered = (
+                '{"format":1,"entries":{"u:p_3adev:/svc/before":{"target":{"stream":"in"},"bound_by":"p:dev","request":0}}}\n'
+                "workload names: the state after input 0, from the snapshot at wl.names.snap:0\n"
+            )
+            return 0, rendered
+
+        smoke.felixd = fake_felixd  # type: ignore[method-assign]
+        entries = smoke.names_tree()
+        self.assertEqual(calls, [("at", sc.NAMES_WORKLOAD)])
+        self.assertEqual(entries[f"{sc.NAMES_VIEW}:/svc/before"]["target"], {"stream": "in"})
+
     def test_machine_of(self):
         self.assertEqual(sc.machine_of("node-3"), 3)
         for node in (None, "node-4", "node-", "broker-1", "node-x"):

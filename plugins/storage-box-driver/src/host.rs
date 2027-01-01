@@ -20,7 +20,7 @@ impl<B: Boxes> HostPlugin for BoxPlugin<B> {
     /// That it is there is all that vm-placement needs: a box has its own room.
     async fn has(&self) -> Result<Has> {
         let mut has = Has::new();
-        has.insert("kinds".to_owned(), vec!["nfs", "iscsi"].into());
+        has.insert("kinds".to_owned(), vec!["nfs", "iscsi", "ceph"].into());
         Ok(has)
     }
 

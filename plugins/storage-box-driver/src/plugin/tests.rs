@@ -212,7 +212,7 @@ async fn what_is_left_alone() {
     b.change(|e| e["host"] = json!("b"));
     assert_eq!(b.round().await.0, Next::Wait);
     b.change(|e| e["host"] = json!("a"));
-    b.change(|e| e["at"]["kind"] = json!("ceph"));
+    b.change(|e| e["at"]["kind"] = json!("gluster"));
     assert_eq!(b.round().await.0, Next::Wait);
     let seen = Seen::default();
     for desired in [None, Some(Desired::Deleted { version: Some(3) })] {
@@ -252,4 +252,49 @@ async fn a_displaced_host_drops_its_open_disk_immediately() {
     }
     assert!(!b.plugin.disks.open_here("v1f").0);
     assert_eq!(*b.shelf.flushes.lock().unwrap(), 0);
+}
+
+#[tokio::test]
+async fn ceph_rbd_volume_reconcile_open_grow_and_delete() {
+    use crate::disks::{Reply, Request};
+    let mut b = Bench::new();
+    b.entry = crate::wire::tests::ceph(4096);
+    // First round makes the RBD image; second round settles.
+    assert_eq!(b.round().await.0, Next::Step("make".to_owned()));
+    let (next, status) = b.round().await;
+    assert_eq!(next, Next::Settled);
+    assert_eq!(status["state"], "present");
+    assert_eq!(status["length"], 4096);
+
+    // Open the Ceph disk at its entry's start (9).
+    let open = Request::Open {
+        volume: "v1f".to_owned(),
+        start: 9,
+        uid: 0,
+    };
+    assert!(matches!(b.plugin.disks.answer(&open), Reply::Opened { .. }));
+    assert!(b.plugin.disks.open_here("v1f").0);
+
+    // Grow the Ceph RBD volume to 8192 bytes.
+    b.change(|e| e["length"] = json!(8192));
+    assert_eq!(b.round().await.0, Next::Step("grow".to_owned()));
+    let (next, status) = b.round().await;
+    assert_eq!(next, Next::Settled);
+    assert_eq!(status["length"], 8192);
+
+    // Close and delete the RBD image cleanly.
+    let close = Request::Close {
+        volume: "v1f".to_owned(),
+        start: 9,
+    };
+    assert_eq!(b.plugin.disks.answer(&close), Reply::Closed);
+    b.change(|e| {
+        e.as_object_mut().unwrap().remove("vm");
+        e["deleting"] = json!(true);
+        e["start"] = json!(10);
+    });
+    assert_eq!(b.round().await.0, Next::Step("delete".to_owned()));
+    let (next, status) = b.round().await;
+    assert_eq!(next, Next::Settled);
+    assert_eq!(status["state"], "deleted");
 }

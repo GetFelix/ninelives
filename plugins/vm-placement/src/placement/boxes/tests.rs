@@ -715,3 +715,83 @@ fn a_boxed_vm_fails_over_on_ha_move_with_bumped_epoch() {
     assert!(bad.is_empty());
     assert_eq!(p.vms["web"].host, "b");
 }
+
+#[test]
+fn ceph_rbd_backend_placement_and_failover_epoch_bump() {
+    let mut p = cluster();
+    let ceph_box = add(
+        1,
+        "ceph-prod",
+        json!({
+            "kind": "ceph",
+            "monitors": ["10.10.0.12:3300", "10.10.0.11:3300"],
+            "osd_cidrs": ["10.10.0.0/24"],
+            "pool": "vms",
+            "rados_namespace": "prod",
+            "user": "nl-vms",
+            "credential": "ceph-vms",
+            "encryption": "secure"
+        }),
+    );
+    assert_eq!(outcome(&mut p, ceph_box), Outcome::Made { host: None });
+
+    // A Ceph pool refuses --lun.
+    assert_eq!(
+        why(
+            &mut p,
+            volume(2, "bad-lun", json!({"name": "ceph-prod", "lun": 1}))
+        ),
+        "lun"
+    );
+
+    // Creating a VM with a Ceph disk places it on a storage-box host and emits
+    // the expected `at` payload with canonical sorted monitors and sign_in.
+    let out = p.step(vm(
+        3,
+        "pg",
+        CREATE,
+        json!([{"size_gib": 10, "boot": true, "storage": {"name": "ceph-prod"}}]),
+    ));
+    let e = entry(&out, "storage-box.volume.v3-d0").unwrap();
+    let start_a = e["start"].as_u64().unwrap();
+    assert_eq!(
+        e["at"],
+        json!({
+            "kind": "ceph",
+            "monitors": ["10.10.0.11:3300", "10.10.0.12:3300"],
+            "osd_cidrs": ["10.10.0.0/24"],
+            "osd_ports": {"min": 6800, "max": 7300},
+            "pool": "vms",
+            "rados_namespace": "prod",
+            "image": "nl-0a1b2c3d-v3-d0",
+            "sign_in": {"user": "nl-vms", "credential": "ceph-vms"},
+            "encryption": "secure"
+        })
+    );
+    assert_eq!(e["host"], "a");
+
+    // Removing the backend while a volume uses it is refused.
+    assert_eq!(
+        why(
+            &mut p,
+            decision(4, "ceph-prod", "ninelives:storage/remove@1", json!({}))
+        ),
+        "storage_in_use"
+    );
+
+    // Bring VM online on `a`, then simulate HA failover to `b`.
+    local(&mut p, &out);
+    let out = p.step(said("a", "v3-d0", start_a, true, Some(10 * GIB)));
+    assert!(entry(&out, "vm-qemu.vm.pg").is_some());
+
+    let vm_start = p.vms["pg"].start;
+    let out = p.step(Input::Moved {
+        vm: "pg".to_owned(),
+        number: vm_start + 1,
+        machine: "b".to_owned(),
+    });
+    let e = entry(&out, "storage-box.volume.v3-d0").unwrap();
+    let start_b = e["start"].as_u64().unwrap();
+    assert_eq!(e["host"], "b");
+    assert!(start_b > start_a);
+}

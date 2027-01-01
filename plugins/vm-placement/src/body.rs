@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 mod storage;
 
-pub use storage::{OnStorage, Storage, storage};
+pub use storage::{CephEncryption, OnStorage, OsdPorts, Storage, storage};
 
 /// Largest disk, in GiB.
 pub const MAX_DISK_GIB: u32 = 65_536;

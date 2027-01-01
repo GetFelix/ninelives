@@ -6,7 +6,6 @@
 //! ask us to sign in again at any time, also while the log is away.
 
 use std::collections::BTreeMap;
-use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -27,9 +26,9 @@ const AGAIN: Duration = Duration::from_secs(5);
 /// What the core machines say there is, or why that isn't known now.
 type Known = Result<(Arc<Client>, Told), String>;
 
-/// The passwords that were given to this machine: by credential and box, the
-/// version and the password.
-type Given = BTreeMap<(String, SocketAddr), (u32, Vec<u8>)>;
+/// The secrets that were given to this machine: by credential and target, the
+/// version and the secret bytes.
+type Given = BTreeMap<(String, Target), (u32, Vec<u8>)>;
 
 pub struct Stored {
     felix: Felix,
@@ -79,14 +78,25 @@ async fn follow(felix: Felix, to: watch::Sender<Known>) {
     }
 }
 
-/// The newest version of `name` that is in use for the box at `address`.
-fn newest(told: &Told, name: &str, address: SocketAddr) -> Option<u32> {
+/// The newest version of `name` that is in use for `target`.
+fn newest(told: &Told, name: &str, target: &Target) -> Option<u32> {
     let mut versions = told.in_use(name).rev();
-    let is = |(_, targets): &(u32, &[Target])| targets.contains(&Target::Iscsi(address));
+    let is = |(_, targets): &(u32, &[Target])| targets.contains(target);
     versions.find(is).map(|(version, _)| version)
 }
 
-/// What to do for a password: use the one that is here, or ask for a version.
+fn target_hint(target: &Target) -> String {
+    match target {
+        Target::Iscsi(address) => format!("iscsi={address}"),
+        Target::Ceph(monitors) => {
+            let all: Vec<String> = monitors.iter().map(ToString::to_string).collect();
+            format!("ceph={}", all.join(","))
+        }
+        other => format!("{other:?}"),
+    }
+}
+
+/// What to do for a secret: use the one that is here, or ask for a version.
 #[derive(Debug, PartialEq, Eq)]
 enum Do {
     Use(Vec<u8>),
@@ -99,7 +109,7 @@ fn what(
     told: Result<&Told, &str>,
     here: Option<&(u32, Vec<u8>)>,
     by: &By,
-    address: SocketAddr,
+    target: &Target,
 ) -> Result<Do, String> {
     let By { credential, .. } = by;
     let told = match (told, here) {
@@ -108,14 +118,15 @@ fn what(
         (Err(_), Some((_, password))) => return Ok(Do::Use(password.clone())),
         (Err(why), None) => {
             return Err(format!(
-                "the password {credential} can't be asked for: {why}"
+                "the credential {credential} can't be asked for: {why}"
             ));
         }
     };
-    let version = newest(told, credential, address).ok_or_else(|| {
+    let version = newest(told, credential, target).ok_or_else(|| {
+        let hint = target_hint(target);
         format!(
-            "no password {credential} for {address} is stored: fx credential set {credential} \
-             --for iscsi={address}"
+            "no credential {credential} for {hint} is stored: fx credential set {credential} \
+             --for {hint}"
         )
     })?;
     match here {
@@ -125,13 +136,13 @@ fn what(
 }
 
 impl Passwords for Stored {
-    fn password(&self, by: &By, address: SocketAddr) -> Result<Vec<u8>, String> {
-        let key = (by.credential.clone(), address);
+    fn secret(&self, by: &By, target: &Target) -> Result<Vec<u8>, String> {
+        let key = (by.credential.clone(), target.clone());
         let given = || self.given.lock().unwrap_or_else(PoisonError::into_inner);
         let known = self.known.borrow().clone();
         let here = given().get(&key).cloned();
         let told = known.as_ref().map(|(_, told)| told).map_err(String::as_str);
-        let version = match what(told, here.as_ref(), by, address) {
+        let version = match what(told, here.as_ref(), by, target) {
             Ok(Do::Use(password)) => return Ok(password),
             Ok(Do::Ask(version)) => version,
             Err(why) => {
@@ -146,14 +157,10 @@ impl Passwords for Stored {
         } = &self.felix;
         let volume = Name::new(tenant, namespace, &by.volume);
         let volume = volume.ok_or_else(|| format!("{:?} is no volume's id", by.volume))?;
-        let (name, target, work) = (
-            &by.credential,
-            Target::Iscsi(address),
-            Some(Work::Volume(volume)),
-        );
+        let work = Some(Work::Volume(volume));
         let asked = self
             .asks
-            .ask(&client, &self.felix, name, version, &target, work);
+            .ask(&client, &self.felix, &by.credential, version, target, work);
         let password = self.on.block_on(asked).map_err(|why| format!("{why:#}"))?;
         let password = password.as_bytes().to_vec();
         given().insert(key, (version, password.clone()));

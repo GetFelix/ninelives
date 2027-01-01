@@ -549,12 +549,15 @@ machine that is away may still give the value out. recovery-key makes the key
 that opens every value without the cluster, prints it once and, with --yes,
 names it at the control plane, with an operator's token.
 
-storage puts a storage box on record, a share it serves over NFS or a target
-over iSCSI, for volumes made with --storage in place of a machine
-(docs/components/storage-box.md). A volume on a share is a file there. One on
-a target is a disk that you made on the box, named by its number with --lun.
-Any machine that reaches the box can run its VM. The address is numbers, not
-a name. A target's password is stored first, with fx credential set, and
+storage puts a storage box on record, a share it serves over NFS, a target
+over iSCSI, or an external Ceph RBD cluster (--ceph, --osd-cidr, --pool,
+--user, --credential, optional --rados-namespace, --osd-ports, --encryption),
+for volumes made with --storage in place of a machine
+(docs/components/storage-box.md, docs/components/storage-ceph.md). A volume on
+a share is a file there. One on a target is a disk that you made on the box,
+named by its number with --lun. One on Ceph is an RBD v2 image. Any machine
+that reaches the box can run its VM. The address is numbers, not a name. A
+target's password or CephX key is stored first, with fx credential set, and
 --credential names it. NFS asks for none: who reaches the share can read it.
 remove is refused while a volume is on the box.
 

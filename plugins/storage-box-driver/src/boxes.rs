@@ -1,29 +1,32 @@
 //! The boxes themselves: what a volume's steps do there, and the connection
 //! that a VM's disk is read and written over.
 
-use std::net::SocketAddr;
 use std::sync::Arc;
 
+use nl_credentials::target::Target as CredentialTarget;
+use nl_storage_box::ceph::{CephKey, CephRemote, Cluster};
 use nl_storage_box::held::Connect;
 use nl_storage_box::iscsi::{Disk, SignIn, Target};
 use nl_storage_box::nfs::{File, Share};
 use nl_storage_box::{Fail, Remote};
 
+use crate::ceph::{CephBackend, NoCephBackend};
 use crate::wire::{By, Where};
 
 /// What our machines are called where a box keeps a list of who may ask.
 const INITIATOR: &str = "iqn.2026-12.io.github.getfelix:nl-";
 
-/// Where a box's password comes from.
+/// Where a box's password or CephX key comes from.
 pub trait Passwords: Send + Sync + 'static {
-    /// The newest password for who signs in, `by`, at the box at `address` and
-    /// nowhere else. `Err` says why not. It may take as long as an ask does.
-    fn password(&self, by: &By, address: SocketAddr) -> Result<Vec<u8>, String>;
+    /// The newest secret for who signs in, `by`, scoped strictly to `target`
+    /// (`Target::Iscsi` or `Target::Ceph`) and nowhere else. `Err` says why
+    /// not. It may take as long as an ask does.
+    fn secret(&self, by: &By, target: &CredentialTarget) -> Result<Vec<u8>, String>;
 }
 
 impl<P: Passwords + ?Sized> Passwords for Arc<P> {
-    fn password(&self, by: &By, address: SocketAddr) -> Result<Vec<u8>, String> {
-        (**self).password(by, address)
+    fn secret(&self, by: &By, target: &CredentialTarget) -> Result<Vec<u8>, String> {
+        (**self).secret(by, target)
     }
 }
 
@@ -31,7 +34,7 @@ impl<P: Passwords + ?Sized> Passwords for Arc<P> {
 pub struct NoPasswords;
 
 impl Passwords for NoPasswords {
-    fn password(&self, by: &By, _: SocketAddr) -> Result<Vec<u8>, String> {
+    fn secret(&self, by: &By, _: &CredentialTarget) -> Result<Vec<u8>, String> {
         Err(format!(
             "it needs the password {}, and this service was started without --trust",
             by.credential
@@ -56,16 +59,28 @@ pub trait Boxes: Send + Sync + 'static {
 }
 
 /// The boxes on the network.
-pub struct Network<P> {
+pub struct Network<P, C = NoCephBackend> {
     /// This machine's name.
     pub host: String,
     pub passwords: P,
+    pub ceph: C,
 }
 
-/// A volume on either kind of box.
+impl<P> Network<P, NoCephBackend> {
+    pub fn new(host: String, passwords: P) -> Self {
+        Self {
+            host,
+            passwords,
+            ceph: NoCephBackend,
+        }
+    }
+}
+
+/// A volume on any supported external storage backend (NFS, iSCSI, or Ceph RBD).
 pub enum Either {
     Nfs(Box<File>),
     Iscsi(Box<Disk>),
+    Ceph(CephRemote),
 }
 
 impl Remote for Either {
@@ -73,6 +88,7 @@ impl Remote for Either {
         match self {
             Self::Nfs(f) => f.read(offset, data),
             Self::Iscsi(d) => d.read(offset, data),
+            Self::Ceph(c) => c.read(offset, data),
         }
     }
 
@@ -80,6 +96,7 @@ impl Remote for Either {
         match self {
             Self::Nfs(f) => f.write(offset, data),
             Self::Iscsi(d) => d.write(offset, data),
+            Self::Ceph(c) => c.write(offset, data),
         }
     }
 
@@ -87,17 +104,19 @@ impl Remote for Either {
         match self {
             Self::Nfs(f) => f.flush(),
             Self::Iscsi(d) => d.flush(),
+            Self::Ceph(c) => c.flush(),
         }
     }
 }
 
-/// A share and the file's name on it, or a disk.
+/// A share and the file's name on it, an iSCSI disk, or a Ceph RBD cluster + key.
 enum Place<'a> {
     File(Box<Share>, &'a str),
     Disk(Box<Disk>),
+    Ceph(Cluster, CephKey),
 }
 
-impl<P: Passwords> Network<P> {
+impl<P: Passwords, C> Network<P, C> {
     /// `writes` is whether a VM's disk is to be opened, in the disk's own
     /// session. A step that only looks doesn't end that one.
     fn reach<'a>(&self, at: &'a Where, writes: bool) -> Result<Place<'a>, Fail> {
@@ -122,7 +141,10 @@ impl<P: Passwords> Network<P> {
                     Some(by) => Some(SignIn {
                         user: by.user.clone(),
                         // At each sign-in: it may have been changed.
-                        password: (self.passwords.password(by, *address)).map_err(Fail::SignIn)?,
+                        password: (self
+                            .passwords
+                            .secret(by, &CredentialTarget::Iscsi(*address)))
+                        .map_err(Fail::SignIn)?,
                     }),
                 };
                 let target = Target {
@@ -133,6 +155,20 @@ impl<P: Passwords> Network<P> {
                     session: writes.then(|| Target::session_of(target, *lun)),
                 };
                 Ok(Place::Disk(Box::new(Disk::open(&target, who.as_ref())?)))
+            }
+            Where::Ceph { sign_in, .. } => {
+                let cluster = at
+                    .ceph_cluster()
+                    .map_err(|e| Fail::Refused(e.to_string()))?
+                    .ok_or_else(|| Fail::Refused("missing Ceph cluster config".to_owned()))?;
+                let cred_target = CredentialTarget::ceph(cluster.monitors.clone())
+                    .ok_or_else(|| Fail::Refused("invalid Ceph monitor list".to_owned()))?;
+                let raw_key = self
+                    .passwords
+                    .secret(sign_in, &cred_target)
+                    .map_err(Fail::SignIn)?;
+                let key = CephKey::new(raw_key)?;
+                Ok(Place::Ceph(cluster, key))
             }
         }
     }
@@ -155,13 +191,14 @@ fn long_enough(is: u64, length: u64) -> Result<u64, Fail> {
     Ok(is)
 }
 
-impl<P: Passwords> Boxes for Network<P> {
+impl<P: Passwords, C: CephBackend> Boxes for Network<P, C> {
     type Remote = Either;
 
     fn find(&self, at: &Where) -> Result<Option<u64>, Fail> {
         match self.reach(at, false)? {
             Place::File(mut share, file) => Ok(share.find(file)?.map(|(_, length)| length)),
             Place::Disk(disk) => Ok(Some(disk.length())),
+            Place::Ceph(cluster, key) => Ok(self.ceph.stat(&cluster, &key)?.map(|i| i.length)),
         }
     }
 
@@ -169,6 +206,7 @@ impl<P: Passwords> Boxes for Network<P> {
         match self.reach(at, false)? {
             Place::File(mut share, file) => share.make(file, length).map(|_| length),
             Place::Disk(disk) => long_enough(disk.length(), length),
+            Place::Ceph(cluster, key) => self.ceph.create(&cluster, &key, length),
         }
     }
 
@@ -181,6 +219,7 @@ impl<P: Passwords> Boxes for Network<P> {
                 None => Err(Fail::Refused("the volume's file is gone".to_owned())),
             },
             Place::Disk(disk) => long_enough(disk.length(), length),
+            Place::Ceph(cluster, key) => self.ceph.resize(&cluster, &key, length),
         }
     }
 
@@ -191,10 +230,14 @@ impl<P: Passwords> Boxes for Network<P> {
                     let _ = share.remove(&nl_storage_box::nfs::epoch_file(file));
                     share.remove(file)
                 }
-                Place::Disk(_) => Ok(()),
+                Place::Disk(_) | Place::Ceph(_, _) => Ok(()),
             },
             // The disk is its owner's, who made it on the box.
             Where::Iscsi { .. } => Ok(()),
+            Where::Ceph { .. } => match self.reach(at, false)? {
+                Place::Ceph(cluster, key) => self.ceph.remove(&cluster, &key, None),
+                Place::File(_, _) | Place::Disk(_) => Ok(()),
+            },
         }
     }
 
@@ -214,6 +257,10 @@ impl<P: Passwords> Boxes for Network<P> {
                     disk.fence(epoch)?;
                 }
                 Ok(Either::Iscsi(disk))
+            }
+            Place::Ceph(cluster, key) => {
+                let remote = self.ceph.open_fenced(&cluster, &key, length, epoch)?;
+                Ok(Either::Ceph(remote))
             }
         }
     }
@@ -240,7 +287,10 @@ pub(crate) mod tests {
     use std::collections::BTreeMap;
     use std::sync::{Mutex, MutexGuard};
 
+    use nl_storage_box::ceph::{CephClient, mock::MockCephCluster};
+
     use super::*;
+    use crate::wire::{EncryptionWire, OsdPortsWire};
 
     /// Boxes in memory: each volume's data by its file's name.
     #[derive(Default)]
@@ -280,6 +330,15 @@ pub(crate) mod tests {
         match at {
             Where::Nfs { file, .. } => file.clone(),
             Where::Iscsi { target, lun, .. } => format!("{target}/{lun}"),
+            Where::Ceph {
+                pool,
+                rados_namespace,
+                image,
+                ..
+            } => match rados_namespace {
+                Some(ns) => format!("{pool}/{ns}/{image}"),
+                None => format!("{pool}/{image}"),
+            },
         }
     }
 
@@ -359,10 +418,7 @@ pub(crate) mod tests {
     /// connected to.
     #[test]
     fn a_password_nobody_gives() {
-        let network = Network {
-            host: "a".to_owned(),
-            passwords: NoPasswords,
-        };
+        let network = Network::new("a".to_owned(), NoPasswords);
         let at = Where::Iscsi {
             address: ([127, 0, 0, 1], 1).into(),
             target: "iqn.x:y".to_owned(),
@@ -378,5 +434,65 @@ pub(crate) mod tests {
             matches!(&no, Fail::SignIn(why) if why.contains("san-login")),
             "{no}"
         );
+    }
+
+    struct FixedPasswords(Vec<u8>);
+
+    impl Passwords for FixedPasswords {
+        fn secret(&self, by: &By, target: &CredentialTarget) -> Result<Vec<u8>, String> {
+            assert_eq!(by.credential, "ceph-vms");
+            assert!(matches!(target, CredentialTarget::Ceph(mons) if mons.len() == 2));
+            Ok(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn network_ceph_lifecycle_and_epoch_fencing() {
+        let mock = Arc::new(MockCephCluster::new());
+        mock.set_expected_key(Some("AQABcephKey==".to_owned()));
+        let network = Network {
+            host: "compute-1".to_owned(),
+            passwords: FixedPasswords(b"AQABcephKey==".to_vec()),
+            ceph: CephClient::new(mock.clone(), mock.clone()),
+        };
+        let at = Where::Ceph {
+            monitors: vec![
+                "10.10.0.12:3300".parse().unwrap(),
+                "10.10.0.11:3300".parse().unwrap(),
+            ],
+            osd_cidrs: vec!["10.10.0.0/24".to_owned()],
+            osd_ports: OsdPortsWire::default(),
+            pool: "vms".to_owned(),
+            rados_namespace: Some("prod".to_owned()),
+            image: "nl-7f3a-v12".to_owned(),
+            sign_in: By {
+                user: "nl-vms".to_owned(),
+                credential: "ceph-vms".to_owned(),
+                volume: "v12".to_owned(),
+            },
+            encryption: EncryptionWire::Secure,
+        };
+
+        assert_eq!(network.find(&at).unwrap(), None);
+        assert_eq!(network.make(&at, 4096).unwrap(), 4096);
+        assert_eq!(network.find(&at).unwrap(), Some(4096));
+        assert_eq!(network.lengthen(&at, 8192).unwrap(), 8192);
+
+        // Open on epoch 1, write data, then fence via epoch 2.
+        let mut h1 = network.open(&at, 8192, 1).unwrap();
+        h1.write(0, &[0x42; 512]).unwrap();
+        h1.flush().unwrap();
+
+        let mut h2 = network.open(&at, 8192, 2).unwrap();
+        // Old handle h1 is blocklisted and synchronously fenced!
+        assert!(matches!(h1.write(0, &[0x99; 512]), Err(Fail::Fenced(_))));
+        let mut buf = [0u8; 512];
+        h2.read(0, &mut buf).unwrap();
+        assert_eq!(buf, [0x42; 512]);
+        drop(h2);
+        drop(h1);
+
+        network.delete(&at).unwrap();
+        assert_eq!(network.find(&at).unwrap(), None);
     }
 }

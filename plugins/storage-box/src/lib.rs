@@ -9,6 +9,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod ceph;
 pub mod held;
 pub mod iscsi;
 pub mod md5;

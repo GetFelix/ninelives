@@ -177,6 +177,7 @@ fn every_type_needs_its_own_grant() {
         ("vm/stop", "db", json!({"how": "clean"})),
         ("vm/restart", "db", json!({"how": "clean"})),
         ("vm/migrate", "db", json!({"to": "core-2"})),
+        ("vm/snapshot", "db", json!({"name": "monday"})),
         ("vm/delete", "db", json!({"volumes": "keep"})),
         ("volume/create", "pgdata", json!({"size_gib": 20})),
         ("storage/add", "nas", nas()),
@@ -1878,5 +1879,327 @@ fn imported_vm_mac_needs_vm_import_grant_and_validates_from() {
     assert_eq!(
         with_import.ask(ANA, "vm/create", "shop", bad),
         "invalid_body"
+    );
+}
+
+#[test]
+fn vm_snapshot_requires_grant_and_checks_body() {
+    let mut without =
+        Admission::new(&[(ANA, &["vm.create=.*", "network.attach=.*", "image.read=.*"])]);
+    assert_eq!(
+        without.ask(ANA, "vm/snapshot", "db", json!({"name": "noon"})),
+        "no_grant"
+    );
+    let mut with = Admission::new(&[(ANA, &["vm.snapshot=db"])]);
+    assert_eq!(
+        with.ask(ANA, "vm/snapshot", "db", json!({"name": "noon"})),
+        "ok"
+    );
+    assert_eq!(
+        with.ask(ANA, "vm/snapshot", "other", json!({"name": "noon"})),
+        "no_grant"
+    );
+    assert_eq!(
+        with.ask(ANA, "vm/snapshot", "db", json!({})),
+        "invalid_body"
+    );
+    assert_eq!(
+        with.ask(ANA, "vm/snapshot", "db", json!({"name": "bad/name"})),
+        "invalid_body"
+    );
+}
+
+#[test]
+fn undo_metadata_passes_admission_for_vms_and_networks() {
+    let mut admission = Admission::anas();
+    let mut net = json!({
+        "kind": "private",
+        "subnet": "10.30.0.0/24",
+        "pool": ["10.30.0.10", "10.30.0.250"],
+        "undo": {"to": 12}
+    });
+    assert_eq!(
+        admission.ask(ANA, "network/create", "office", net.clone()),
+        "ok"
+    );
+    net.as_object_mut().unwrap().remove("kind");
+    net["undo"] = json!({"time": "2026-04-12T10:00:00Z"});
+    assert_eq!(
+        admission.ask(ANA, "network/change", "office", net.clone()),
+        "ok"
+    );
+    net["undo"] = json!({});
+    assert_eq!(
+        admission.ask(ANA, "network/change", "office", net),
+        "invalid_body"
+    );
+
+    let mut v = vm();
+    v["disks"] = json!([{"size_gib": 10, "image": "public/debian-13", "boot": true}]);
+    v["undo"] = json!({"to": 99});
+    assert_eq!(admission.ask(ANA, "vm/create", "web", v.clone()), "ok");
+    v["undo"] = json!({"to": 99, "time": "2026-04-12T10:00:00Z"});
+    assert_eq!(admission.ask(ANA, "vm/reconfigure", "web", v.clone()), "ok");
+    v["undo"] = json!({"unknown": 1});
+    assert_eq!(
+        admission.ask(ANA, "vm/reconfigure", "web", v),
+        "invalid_body"
+    );
+}
+
+#[test]
+fn programs_in_a_copy_use_start_from_and_stay_isolated() {
+    let mod_desk = "1".repeat(64);
+    let mod_read = "2".repeat(64);
+    let chunk_hash = "a".repeat(64);
+    let limits = json!({"fuel_per_call": 50_000_000, "max_memory_bytes": 1 << 26, "snapshot_fuel": 500_000_000});
+    let app_body = |desk_id: &str, read_id: &str, with_vm: bool| {
+        let mut items = vec![
+            json!({"workload": {
+                "format": 1,
+                "id": desk_id,
+                "module_bytes": 100,
+                "replication_factor": 1,
+                "spec": {
+                    "module": mod_desk,
+                    "input": format!("wl.{desk_id}.in"),
+                    "output": format!("wl.{desk_id}.out"),
+                    "limits": limits,
+                    "state": "running",
+                    "reads": 12
+                }
+            }}),
+            json!({"workload": {
+                "format": 1,
+                "id": read_id,
+                "module_bytes": 100,
+                "replication_factor": 1,
+                "spec": {
+                    "module": mod_read,
+                    "input": format!("wl.{desk_id}.out"),
+                    "output": format!("wl.{read_id}.out"),
+                    "limits": limits,
+                    "state": "running",
+                    "reads": 12
+                }
+            }}),
+        ];
+        if with_vm {
+            items.push(json!({
+                "type": "ninelives:vm/create@1",
+                "key": "mix-db",
+                "body": {
+                    "vcpus": 1,
+                    "memory_mib": 512,
+                    "disks": [{"size_gib": 10, "boot": true}],
+                    "nics": [{"network": "office"}]
+                }
+            }));
+        }
+        json!({
+            "entry": "getfelix/receipts",
+            "version": "1.0.0",
+            "manifest": format!("sha256:{}", "b".repeat(64)),
+            "items": items
+        })
+    };
+    let good_seed = |wl: &str, module: &str| {
+        json!({
+            "workload": wl,
+            "at": 7,
+            "module": module,
+            "chunks": [{"sha256": chunk_hash, "address": "c".repeat(64)}]
+        })
+    };
+
+    let mut admission = Admission::anas();
+    assert_eq!(
+        admission.ask(
+            ANA,
+            "network/create",
+            "office",
+            json!({
+                "kind": "private",
+                "subnet": "10.40.0.0/24",
+                "pool": ["10.40.0.10", "10.40.0.250"]
+            })
+        ),
+        "ok"
+    );
+    assert_eq!(
+        admission.ask(
+            ANA,
+            "app/start",
+            "rec",
+            app_body("rec-desk", "rec-read", false)
+        ),
+        "ok"
+    );
+
+    // Direct workload request with `start_from` is still rejected (policy.seeders is empty).
+    let direct_wl = json!({
+        "format": 1,
+        "id": "rogue-clone",
+        "module_bytes": 100,
+        "replication_factor": 1,
+        "spec": {
+            "module": mod_desk,
+            "input": "wl.rogue-clone.in",
+            "output": "wl.rogue-clone.out",
+            "limits": limits,
+            "state": "running",
+            "reads": 18,
+            "start_from": good_seed("rec-desk", &mod_desk)
+        }
+    });
+    let direct_res = admission.step(ANA, &serde_json::to_vec(&direct_wl).unwrap());
+    assert_eq!(word(&direct_res[0]), "not_permitted");
+
+    // Wrong seed.workload is rejected.
+    assert_eq!(
+        admission.ask(
+            ANA,
+            "app/copy",
+            "rec-bad",
+            json!({
+                "of": "rec",
+                "seeds": {
+                    "rec-desk": good_seed("other-wl", &mod_desk),
+                    "rec-read": null
+                }
+            })
+        ),
+        "invalid_body"
+    );
+
+    // Wrong seed.module is rejected.
+    assert_eq!(
+        admission.ask(
+            ANA,
+            "app/copy",
+            "rec-badmod",
+            json!({
+                "of": "rec",
+                "seeds": {
+                    "rec-desk": good_seed("rec-desk", &mod_read),
+                    "rec-read": null
+                }
+            })
+        ),
+        "invalid_body"
+    );
+
+    // Valid Wasm-only copy: accepted, emits 2 seeded/fresh workloads owned by `nl/app-copy`,
+    // and emits NO vm/copy or network/copy items.
+    let decisions = admission.all(
+        ANA,
+        "app/copy",
+        "rec-try",
+        json!({
+            "of": "rec",
+            "hours": 6,
+            "seeds": {
+                "rec-desk": good_seed("rec-desk", &mod_desk),
+                "rec-read": null
+            }
+        }),
+    );
+    assert_eq!(word(&decisions[0]), "ok");
+    // 1 for app/copy@1 itself + 2 copied workloads.
+    assert_eq!(decisions.len(), 3);
+    assert_eq!(decisions[1].id, "rec-try-desk");
+    assert_eq!(decisions[1].requester.as_deref(), Some("nl/app-copy"));
+    assert_eq!(decisions[2].id, "rec-try-read");
+    assert_eq!(decisions[2].requester.as_deref(), Some("nl/app-copy"));
+
+    // Stopping, starting, and ending the Wasm-only copy all work with COPY_SEEDER ownership.
+    assert_eq!(admission.ask(ANA, "app/stop", "rec-try", json!({})), "ok");
+    let mut start_again = app_body("rec-try-desk", "rec-try-read", false);
+    start_again["items"][0]["workload"]["spec"]["start_from"] = good_seed("rec-desk", &mod_desk);
+    start_again["items"][0]["workload"]["spec"]["reads"] = json!(18);
+    start_again["items"][0]["workload"]["spec"]["state"] = json!("running");
+    start_again["items"][1]["workload"]["spec"]["state"] = json!("running");
+    assert_eq!(
+        admission.ask(ANA, "app/start", "rec-try", start_again),
+        "ok"
+    );
+    let end_dec = admission.all(ANA, "app/end", "rec-try", json!({}));
+    assert_eq!(word(&end_dec[0]), "ok");
+    assert_eq!(end_dec.len(), 3);
+    // Workload ids stay owned in felixd so a copy cannot reuse old stream names,
+    // while a fresh copy name succeeds immediately.
+    assert_eq!(
+        admission.ask(
+            ANA,
+            "app/copy",
+            "rec-try",
+            json!({
+                "of": "rec",
+                "seeds": {"rec-desk": null, "rec-read": null}
+            })
+        ),
+        "exists"
+    );
+    assert_eq!(
+        admission.ask(
+            ANA,
+            "app/copy",
+            "rec-try-2",
+            json!({
+                "of": "rec",
+                "seeds": {"rec-desk": null, "rec-read": null}
+            })
+        ),
+        "ok"
+    );
+
+    // Mixed VM + Wasm copy emits network/copy@1, vm/copy@1, and both Wasm workloads.
+    assert_eq!(
+        admission.ask(
+            ANA,
+            "app/start",
+            "mix",
+            app_body("mix-desk", "mix-read", true)
+        ),
+        "ok"
+    );
+    let mix_dec = admission.all(
+        ANA,
+        "app/copy",
+        "mix-try",
+        json!({
+            "of": "mix",
+            "seeds": {
+                "mix-desk": good_seed("mix-desk", &mod_desk),
+                "mix-read": null
+            }
+        }),
+    );
+    assert_eq!(word(&mix_dec[0]), "ok");
+    // app/copy + network/copy + vm/copy + 2 workloads = 5 decisions.
+    assert_eq!(mix_dec.len(), 5);
+
+    // Missing `workload.run` grant refuses a copy that contains Wasm programs.
+    let mut no_run = Admission::new(&[
+        (ANA, &["app.start=.*", "workload.run=.*", "app.copy=.*"]),
+        (BEN, &["app.copy=.*"]),
+    ]);
+    assert_eq!(
+        no_run.ask(
+            ANA,
+            "app/start",
+            "rec",
+            app_body("rec-desk", "rec-read", false)
+        ),
+        "ok"
+    );
+    assert_eq!(
+        no_run.ask(
+            BEN,
+            "app/copy",
+            "rec-ben",
+            json!({"of": "rec", "seeds": {"rec-desk": null, "rec-read": null}})
+        ),
+        "no_grant"
     );
 }

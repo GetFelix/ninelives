@@ -40,6 +40,7 @@ fn an_entry_is_read_strictly() {
     bad(&|e| e["vms"][0]["volumes"] = json!([]));
     bad(&|e| e["vms"][0]["volumes"] = json!(vec![["a", "b"]; MAX_CLONES + 1]));
     bad(&|e| e["vms"][0]["volumes"][0][1] = json!("../b"));
+    bad(&|e| e["vms"][0]["volumes"] = json!([["db-root", "7-0"], ["db-root", "7-1"]]));
     bad(&|e| e["vms"][0]["as"] = json!("a.b"));
 }
 

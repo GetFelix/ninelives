@@ -640,7 +640,7 @@ fn run(command: Command) -> ExitCode {
         Command::BackupRestore(ask) => backup_restore(&ask),
         Command::StorageList(ask) => storage_list(&ask),
         Command::MachineLabels(ask) => machine_labels(&ask),
-        Command::Undo(given) => undo_dry_run(&given),
+        Command::Undo(given) => undo_command(&given),
         Command::Run {
             module,
             path,
@@ -1971,7 +1971,7 @@ fn backup_restore(ask: &backup::Restore) -> ExitCode {
     })
 }
 
-fn undo_dry_run(given: &undo::Given) -> ExitCode {
+fn undo_command(given: &undo::Given) -> ExitCode {
     if let Err(error) = conn::check_files(&given.conn) {
         return fail(&error);
     }
@@ -1983,20 +1983,66 @@ fn undo_dry_run(given: &undo::Given) -> ExitCode {
         Err(error) => return fail(&format!("start: {error}")),
     };
     runtime.block_on(async {
-        let felix = match felix::Felix::connect(&given.conn).await {
-            Ok(felix) => felix,
+        if given.dry_run {
+            let felix = match felix::Felix::connect(&given.conn).await {
+                Ok(felix) => felix,
+                Err(error) => return fail(&format!("{error:#}")),
+            };
+            let control = typed::control(&felix);
+            return match undo::dry_run(&control, given).await {
+                Ok(shown) => {
+                    let text = match given.json {
+                        true => undo::json(&shown),
+                        false => undo::text(&shown),
+                    };
+                    out(&text, ExitCode::SUCCESS)
+                }
+                Err(error) => stopped("undo", &format!("{error:#}"), given.json),
+            };
+        }
+        let (felix, intake) = match ninelives_start::connect(&given.conn).await {
+            Ok(connected) => connected,
             Err(error) => return fail(&format!("{error:#}")),
         };
         let control = typed::control(&felix);
-        match undo::dry_run(&control, given).await {
-            Ok(shown) => {
+        let shown = match undo::dry_run(&control, given).await {
+            Ok(shown) => shown,
+            Err(error) => return stopped("undo", &format!("{error:#}"), given.json),
+        };
+        if shown.request.is_none() || shown.refused.is_some() {
+            let text = match given.json {
+                true => undo::json(&shown),
+                false => undo::text(&shown),
+            };
+            let code = if shown.nothing.is_some() && shown.refused.is_none() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            };
+            return out(&text, code);
+        }
+        match undo::send(&control, &intake, &shown, given.wait).await {
+            Ok(sent) => {
                 let text = match given.json {
-                    true => undo::json(&shown),
-                    false => undo::text(&shown),
+                    true => undo::sent_json(&shown, &sent),
+                    false => undo::sent_text(&shown, &sent, given.wait),
                 };
-                out(&text, ExitCode::SUCCESS)
+                let code = if undo::ok(&sent) {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::from(1)
+                };
+                out(&text, code)
             }
-            Err(error) => stopped("undo", &format!("{error:#}"), given.json),
+            Err(typed::Stopped::Unasked(error)) => {
+                stopped("undo", &format!("{error:#}"), given.json)
+            }
+            Err(typed::Stopped::MayHaveAsked { asked_at, why }) => {
+                request_stopped("undo", &format!("{why:#}"), Some(asked_at), given.json)
+            }
+            Err(typed::Stopped::Unsettled { request, why }) => {
+                request_stopped("undo", &format!("{why:#}"), Some(request), given.json)
+            }
         }
     })
 }

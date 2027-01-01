@@ -10,7 +10,7 @@
 use std::fmt;
 
 use super::{Action, Cause, Input, Of, Outcome, Output, Phase, Placement, Refusal, Vm, Vol};
-use crate::body::{DiskAsk, FirmwareAsk, NicAsk, VmAsk};
+use crate::body::{DiskAsk, FirmwareAsk, NicAsk, Priority, VmAsk};
 
 /// What an undo comes to. It has sent nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,6 +65,28 @@ pub enum Change {
     Firmware(FirmwareAsk),
     /// The labels its machine must carry.
     Labels,
+    /// The ISO images in its CD drives.
+    Cds,
+    /// The machine it is pinned to, or none.
+    Machine {
+        now: Option<String>,
+        then: Option<String>,
+    },
+    /// Its anti-affinity spread group, or none.
+    Spread {
+        now: Option<String>,
+        then: Option<String>,
+    },
+    /// Its failover restart priority.
+    Priority {
+        now: Priority,
+        then: Priority,
+    },
+    /// Its failover grace period in seconds, or the cluster default.
+    GraceS {
+        now: Option<u32>,
+        then: Option<u32>,
+    },
 }
 
 /// One thing that isn't put back.
@@ -101,6 +123,9 @@ pub enum Left {
 
 impl fmt::Display for Change {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fn opt(v: &Option<String>) -> &str {
+            v.as_deref().unwrap_or("none")
+        }
         match self {
             Self::Made => f.write_str("made again, and started"),
             Self::Vcpus { now, then } => write!(f, "vCPUs {now} -> {then}"),
@@ -116,6 +141,17 @@ impl fmt::Display for Change {
             Self::Firmware(FirmwareAsk::Uefi) => f.write_str("UEFI firmware"),
             Self::Firmware(FirmwareAsk::Bios) => f.write_str("BIOS firmware"),
             Self::Labels => f.write_str("the labels its machine must carry"),
+            Self::Cds => f.write_str("the ISO images in its CD drives"),
+            Self::Machine { now, then } => write!(f, "machine {} -> {}", opt(now), opt(then)),
+            Self::Spread { now, then } => write!(f, "spread {} -> {}", opt(now), opt(then)),
+            Self::Priority { now, then } => {
+                write!(f, "priority {} -> {}", now.as_str(), then.as_str())
+            }
+            Self::GraceS { now, then } => {
+                let g =
+                    |v: Option<u32>| v.map_or_else(|| "default".to_owned(), |s| format!("{s}s"));
+                write!(f, "grace {} -> {}", g(*now), g(*then))
+            }
         }
     }
 }
@@ -328,9 +364,12 @@ fn put_disks(
     body: &mut VmAsk,
     left: &mut Vec<Left>,
 ) {
-    let mut kept: Vec<(DiskAsk, &Vol)> = Vec::new();
+    let mut kept: Vec<(DiskAsk, Option<&Vol>)> = Vec::new();
     for d in std::mem::take(&mut body.disks) {
         let Some(volume) = d.volume.clone() else {
+            if d.image.is_some() && d.read_only {
+                kept.push((d, None));
+            }
             continue;
         };
         let was = then.vols.get(&volume);
@@ -343,7 +382,7 @@ fn put_disks(
                         now: v.bytes,
                     });
                 }
-                kept.push((d, v));
+                kept.push((d, Some(v)));
             }
             Err(why) => left.push(why),
         }
@@ -355,10 +394,10 @@ fn put_disks(
         None => kept
             .iter()
             .find(|(d, _)| d.boot)
-            .and_then(|(_, v)| v.tied().cloned()),
+            .and_then(|(_, v)| v.and_then(|v| v.tied().cloned())),
     };
     for (d, v) in kept {
-        match (&host, v.tied(), &d.volume) {
+        match (&host, v.and_then(Vol::tied), &d.volume) {
             (Some(h), Some(there), Some(volume)) if h != there => {
                 left.push(Left::VolumeElsewhere {
                     volume: volume.clone(),
@@ -426,6 +465,33 @@ fn changes(now: &VmAsk, then: &VmAsk) -> Vec<Change> {
     }
     if now.on != then.on {
         out.push(Change::Labels);
+    }
+    if now.cds != then.cds {
+        out.push(Change::Cds);
+    }
+    if now.machine != then.machine {
+        out.push(Change::Machine {
+            now: now.machine.clone(),
+            then: then.machine.clone(),
+        });
+    }
+    if now.spread != then.spread {
+        out.push(Change::Spread {
+            now: now.spread.clone(),
+            then: then.spread.clone(),
+        });
+    }
+    if now.priority != then.priority {
+        out.push(Change::Priority {
+            now: now.priority,
+            then: then.priority,
+        });
+    }
+    if now.grace_s != then.grace_s {
+        out.push(Change::GraceS {
+            now: now.grace_s,
+            then: then.grace_s,
+        });
     }
     out
 }

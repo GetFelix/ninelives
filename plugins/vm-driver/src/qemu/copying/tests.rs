@@ -274,3 +274,91 @@ async fn a_vm_stands_still_for_room_until_there_is_more() {
     h.tend().await.unwrap();
     assert_eq!(standing(&l), 0);
 }
+
+#[tokio::test]
+async fn multi_disk_vm_snapshot_pauses_once_and_sends_all_disks_together() {
+    let (h, l) = runs("copy-multi-disk-snap", false).await;
+    let at = watch(&h, &l);
+    let id = |s: &str| VolumeId::new(s).unwrap();
+    let multi = Ask {
+        copy: id("snap-42"),
+        ends: 0,
+        phase: Phase::Snapshot,
+        vms: vec![Part {
+            vm: vm("web-1"),
+            of_copy: vm("web-1"),
+            volumes: vec![
+                (id("web-1-root"), id("snap-42")),
+                (id("web-1-wal"), id("snap-42")),
+                (id("web-1-data"), id("snap-42")),
+            ],
+        }],
+    };
+    h.copy(KEY, "clone", &multi).await;
+    assert!(matches!(
+        h.see_copy(KEY),
+        Seen {
+            state: State::Done(_),
+            holds: false
+        }
+    ));
+    assert_eq!(*at.lock().unwrap(), [1]);
+    assert_eq!(asked(&h), ["snapshot web-1@5"]);
+    assert_eq!(
+        *h.volumes.snap_pairs.lock().unwrap(),
+        vec![vec![
+            ("web-1-root".to_owned(), "snap-42".to_owned()),
+            ("web-1-wal".to_owned(), "snap-42".to_owned()),
+            ("web-1-data".to_owned(), "snap-42".to_owned()),
+        ]]
+    );
+    assert_eq!(standing(&l), 0);
+}
+
+#[tokio::test]
+async fn hundred_multi_disk_snapshots_leave_no_pauses_or_entries_behind() {
+    let (h, l) = runs("copy-snap-load", false).await;
+    let id = |s: &str| VolumeId::new(s).unwrap();
+    for i in 0..100u32 {
+        let snap_id = format!("snap-{i}");
+        let copy_key = format!("vm-qemu.copy.{snap_id}.node-3");
+        let req = Ask {
+            copy: id(&snap_id),
+            ends: 0,
+            phase: Phase::Snapshot,
+            vms: vec![Part {
+                vm: vm("web-1"),
+                of_copy: vm("web-1"),
+                volumes: vec![
+                    (id("web-1-root"), id(&snap_id)),
+                    (id("web-1-data"), id(&snap_id)),
+                ],
+            }],
+        };
+        if i % 10 == 0 {
+            *h.volumes.no.lock().unwrap() = Some(("snapshot web-1".to_owned(), Refusal::Room));
+            h.copy(&copy_key, "clone", &req).await;
+            assert!(matches!(h.see_copy(&copy_key).state, State::GaveUp(_)));
+            *h.volumes.no.lock().unwrap() = None;
+            for _ in 0..100 {
+                if standing(&l) == 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        } else {
+            h.copy(&copy_key, "clone", &req).await;
+            assert!(matches!(
+                h.see_copy(&copy_key),
+                Seen {
+                    state: State::Done(_),
+                    holds: false
+                }
+            ));
+        }
+        assert_eq!(standing(&l), 0);
+        h.let_go(&copy_key);
+    }
+    assert!(h.copies().is_empty());
+    assert_eq!(h.volumes.snap_pairs.lock().unwrap().len(), 100);
+}

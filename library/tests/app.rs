@@ -676,8 +676,28 @@ fn a_copy_that_cannot_be_is_refused() {
             json!({"of": "shop", "without": ["shop-db", "shop-web"]}),
             "invalid_body",
         ),
-        // It holds programs, and those are copied by felixd one day.
-        ("u", copy_of("r"), "not_supported"),
+        // Copied Wasm programs require an explicit seed (or null) in `seeds`.
+        ("u", copy_of("r"), "invalid_body"),
+        (
+            "u",
+            json!({"of": "r", "seeds": {"r-db": null}}),
+            "invalid_body",
+        ),
+        (
+            "u",
+            json!({"of": "r", "less": {"r-desk": {"vcpus": 1}}, "seeds": {"r-desk": null, "r-read": null}}),
+            "invalid_body",
+        ),
+        (
+            "u",
+            json!({"of": "r", "without": ["r-desk"], "seeds": {"r-desk": null, "r-read": null}}),
+            "invalid_body",
+        ),
+        (
+            "u",
+            json!({"of": "r", "seeds": {"r-desk": {"bad": true}, "r-read": null}}),
+            "invalid_body",
+        ),
     ] {
         let was = apps.clone();
         assert_eq!(reason(apps.copy(20, "ana", key, &ask)), why, "{key} {ask}");
@@ -690,4 +710,159 @@ fn a_copy_that_cannot_be_is_refused() {
     apps.stop(22, "ana", "shop", &json!({})).unwrap();
     apps.copy(23, "ana", "v", &copy_of("shop")).unwrap();
     assert_eq!(apps.get("v").unwrap().state, State::Stopped);
+}
+
+#[test]
+fn a_copy_with_wasm_programs_isolates_streams_strips_effects_and_attaches_seeds() {
+    let mut apps = Apps::default();
+    let desk_mod = format!("{:064}", 1);
+    let read_mod = format!("{:064}", 2);
+    let desk = json!({"workload": {
+        "format": 1, "id": "r-desk", "module_bytes": 1, "replication_factor": 3,
+        "spec": {
+            "module": desk_mod,
+            "inputs": ["orders.in", "wl.r-read.out"],
+            "output": "wl.r-desk.out",
+            "reads_output": {"wl.r-read.out": "summary", "orders.in": "raw"},
+            "names": {
+                "orders": {"read": "orders.in", "from": "orders.in"},
+                "feed": {"read": "wl.r-read.out", "from": "/proc/r-read/summary"},
+                "mail": {"ask": "felixd:http/fetch@0.1.0", "credential": "smtp-key"}
+            },
+            "effects": {
+                "kinds": ["felixd:http/fetch@0.1.0"],
+                "credentials": ["smtp-key"]
+            },
+            "reads": 12
+        }
+    }});
+    let reader = json!({"workload": {
+        "format": 1, "id": "r-read", "module_bytes": 1, "replication_factor": 3,
+        "spec": {
+            "module": read_mod,
+            "input": "wl.r-desk.out",
+            "output": "wl.r-read.out",
+            "reads": 12
+        }
+    }});
+    apps.start(10, "ana", "r", &body(1, &[desk, reader, vm("r-db", 2)]))
+        .unwrap();
+
+    let seed = json!({
+        "workload": "r-desk",
+        "at": 42,
+        "module": desk_mod,
+        "chunks": [{"sha256": HASH, "address": "10.0.0.1:9000"}]
+    });
+    let acts = apps
+        .copy(
+            20,
+            "ben",
+            "r-try",
+            &json!({
+                "of": "r",
+                "hours": 4,
+                "seeds": {
+                    "r-desk": seed,
+                    "r-read": null
+                }
+            }),
+        )
+        .unwrap();
+    let [Act::Copy(copying)] = acts.as_slice() else {
+        panic!("{acts:?}");
+    };
+    assert_eq!(copying.vms.len(), 1);
+    assert_eq!(copying.workloads.len(), 2);
+
+    let copied_desk = &copying.workloads[0];
+    assert_eq!(
+        (copied_desk.of.as_str(), copied_desk.id.as_str()),
+        ("r-desk", "r-try-desk")
+    );
+    let dspec = &copied_desk.request["spec"];
+    assert_eq!(dspec["output"], "wl.r-try-desk.out");
+    assert_eq!(
+        dspec["inputs"],
+        json!(["wl.r-try-desk.in", "wl.r-try-read.out"])
+    );
+    assert_eq!(
+        dspec["reads_output"],
+        json!({"wl.r-try-read.out": "summary"})
+    );
+    assert_eq!(
+        dspec["names"],
+        json!({
+            "orders": {"read": "wl.r-try-desk.in"},
+            "feed": {"read": "wl.r-try-read.out"}
+        })
+    );
+    assert!(dspec.get("effects").is_none());
+    assert_eq!(dspec["start_from"], seed);
+    assert_eq!(dspec["reads"], 18);
+    assert_eq!(dspec["state"], "running");
+
+    let copied_read = &copying.workloads[1];
+    assert_eq!(
+        (copied_read.of.as_str(), copied_read.id.as_str()),
+        ("r-read", "r-try-read")
+    );
+    let rspec = &copied_read.request["spec"];
+    assert_eq!(rspec["input"], "wl.r-try-desk.out");
+    assert_eq!(rspec["output"], "wl.r-try-read.out");
+    assert!(rspec.get("start_from").is_none());
+    assert_eq!(rspec["reads"], 12);
+
+    // Ending a mixed copy stops its Wasm workloads immediately and emits Act::End for its VMs.
+    let end_acts = apps.end_copy("r-try", &json!({})).unwrap();
+    assert_eq!(
+        end_acts
+            .iter()
+            .filter(|a| matches!(a, Act::Stop(Item::Workload { .. })))
+            .count(),
+        2
+    );
+    assert!(end_acts.contains(&Act::End));
+    // And step(gone) cleans up the copy record once VMs are gone.
+    let gone_acts = apps
+        .step("r-try", &json!({"update": 20, "do": "gone"}))
+        .unwrap();
+    assert_eq!(gone_acts.len(), 2);
+    assert!(apps.get("r-try").is_none());
+
+    // A workloads-only copy (omitting the VM) ends and keeps cleanly without vm-placement.
+    apps.copy(
+        30,
+        "ben",
+        "r-wl",
+        &json!({
+            "of": "r",
+            "without": ["r-db"],
+            "seeds": {"r-desk": seed, "r-read": null}
+        }),
+    )
+    .unwrap();
+    assert_eq!(apps.keep_copy("r-wl", &json!({})).unwrap(), vec![]);
+    assert!(apps.get("r-wl").unwrap().copy.is_none());
+
+    apps.copy(
+        31,
+        "ben",
+        "r-wl2",
+        &json!({
+            "of": "r",
+            "without": ["r-db"],
+            "seeds": {"r-desk": null, "r-read": null}
+        }),
+    )
+    .unwrap();
+    let ended = apps.end_copy("r-wl2", &json!({})).unwrap();
+    assert_eq!(ended.len(), 2);
+    assert!(
+        ended
+            .iter()
+            .all(|a| matches!(a, Act::Stop(Item::Workload { .. })))
+    );
+    assert!(apps.get("r-wl2").is_none());
+    assert_eq!(apps.whose("r-wl2-desk"), None);
 }

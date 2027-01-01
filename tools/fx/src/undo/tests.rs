@@ -52,18 +52,24 @@ fn given(words: &[&str]) -> Given {
 }
 
 #[test]
-fn a_path_and_a_moment_are_read_and_only_a_dry_run_is_taken() {
+fn a_path_and_a_moment_are_read_for_dry_run_and_live_send() {
     let g = given(&["/vm/db", "--to", "2026-12-26T14:00:00Z", "--dry-run"]);
     assert_eq!(g.what, What::Vm("db".to_owned()));
     assert_eq!(
         g.to,
         To::Time(rfc3339_micros("2026-12-26T14:00:00Z").unwrap())
     );
+    assert!(g.dry_run);
     assert_eq!((g.max_inputs, g.json), (MAX_INPUTS, false));
     let g = given(&["/net/lab", "--to", "4711", "--dry-run", "--json"]);
     assert_eq!(
-        (g.what, g.to, g.json),
-        (What::Network("lab".to_owned()), To::Request(4711), true)
+        (g.what, g.to, g.json, g.dry_run),
+        (
+            What::Network("lab".to_owned()),
+            To::Request(4711),
+            true,
+            true
+        )
     );
     let g = given(&[
         "--dry-run",
@@ -77,10 +83,12 @@ fn a_path_and_a_moment_are_read_and_only_a_dry_run_is_taken() {
         (g.what, g.to, g.max_inputs),
         (What::Volume("pgdata".to_owned()), To::Last, 9)
     );
-    // Sending isn't built: without --dry-run it says why, and sends nothing.
-    let why = parsed(&["/vm/db", "--to", "last"]).unwrap_err();
-    assert!(why.contains("--dry-run"), "{why}");
-    assert!(why.contains("say what it undoes"), "{why}");
+    // Live send without --dry-run is accepted, with optional --wait-secs.
+    let g = given(&["/vm/db", "--to", "last", "--wait-secs", "45"]);
+    assert!(!g.dry_run);
+    assert_eq!(g.wait, Duration::from_secs(45));
+    // --wait-secs is rejected with --dry-run.
+    assert!(parsed(&["/vm/db", "--to", "last", "--dry-run", "--wait-secs", "10"]).is_err());
     for words in [
         vec!["/vm/db", "--dry-run"],
         vec!["/vm/DB", "--to", "last", "--dry-run"],
@@ -455,10 +463,12 @@ fn what_it_shows_is_escaped_and_says_nothing_was_sent() {
     shown.moment = Said {
         to: To::Last,
         decision: Some(3),
+        prior_request: Some(10),
         step: Some(5),
     };
     shown.now = 7;
     shown.seen = Some(13);
+    attach_undo(&mut shown);
     shown.left.push("a\u{1b}b".to_owned());
     let shown_text = text(&shown);
     assert!(
@@ -479,6 +489,7 @@ fn what_it_shows_is_escaped_and_says_nothing_was_sent() {
     assert_eq!(j["sent"], false);
     assert_eq!(j["request"]["if"], 13);
     assert_eq!(j["request"]["type"], "ninelives:vm/reconfigure@1");
+    assert_eq!(j["request"]["body"]["undo"], json!({"to": 10}));
     assert_eq!(j["left"][0], "a\\x1bb");
     assert_eq!(
         (j["decision"].clone(), j["step"].clone()),
@@ -491,6 +502,139 @@ fn what_it_shows_is_escaped_and_says_nothing_was_sent() {
     assert!(
         text(&refused).contains("vm-placement would refuse it now: no_room: no machine fits\n")
     );
+}
+
+#[test]
+fn live_undo_sends_request_with_if_and_undo_metadata() {
+    use ninelives_reader::walk::Page;
+    use ninelives_start::writes::{Published, WriteError};
+    use std::cell::RefCell;
+
+    fn addressed(input_offset: u64, name: &str, key: &str, body: &Value) -> Vec<u8> {
+        let payload = body.to_string().into_bytes();
+        let header = felixd_core::output::OutputHeader {
+            input_offset,
+            index: 0,
+        };
+        let rec = felixd_core::output::Addressed {
+            name,
+            key: Some(key.as_bytes()),
+            payload: &payload,
+        };
+        felixd_core::output::encode_addressed(header, 2, rec).unwrap()
+    }
+
+    struct FakeCluster {
+        log: RefCell<MemLog>,
+        sent: RefCell<Vec<Value>>,
+        answer_outcome: &'static str,
+    }
+
+    #[allow(clippy::await_holding_refcell_ref)]
+    impl Log for FakeCluster {
+        async fn page(&self, stream: &StreamRef, from: u64, end: u64) -> Result<Page, ReadError> {
+            self.log.borrow().page(stream, from, end).await
+        }
+        async fn cache_get(&self, cache: &str, key: &str) -> Result<Option<Vec<u8>>, ReadError> {
+            self.log.borrow().cache_get(cache, key).await
+        }
+        async fn tail(&self, stream: &StreamRef) -> Result<u64, ReadError> {
+            self.log.borrow().tail(stream).await
+        }
+        async fn offset_for_time(&self, _: &StreamRef, _: u64) -> Result<Option<u64>, ReadError> {
+            Ok(None)
+        }
+    }
+
+    impl Requests for FakeCluster {
+        async fn publish_typed(
+            &self,
+            payload: Vec<u8>,
+            expected: u64,
+        ) -> Result<Published, WriteError> {
+            let tail = self.sent.borrow().len() as u64;
+            if expected != tail {
+                return Ok(Published::Refused(tail));
+            }
+            let v: Value = serde_json::from_slice(&payload).unwrap();
+            let req = tail;
+            self.sent.borrow_mut().push(v);
+            let mut log = self.log.borrow_mut();
+            let dec = json!({
+                "format": 1, "request": req, "id": "vm/db",
+                "requester": "p:ann", "outcome": "granted",
+                "type": "ninelives:vm/reconfigure@1", "key": "db", "body": {}
+            });
+            log.put(
+                "wl.admission.out",
+                req,
+                addressed(req, "out", "vm/db", &dec),
+            );
+            let ans = json!({
+                "format": 1, "request": req, "vm": "db",
+                "outcome": self.answer_outcome
+            });
+            log.put(
+                "wl.vm-placement.out",
+                req,
+                addressed(req, "answers", &req.to_string(), &ans),
+            );
+            Ok(Published::Written(req))
+        }
+    }
+
+    let (then, now) = reconfigured();
+    let mut shown = vm(&then, &now, "db");
+    shown.path = "/vm/db".to_owned();
+    shown.controller = VM_PLACEMENT;
+    shown.moment = Said {
+        to: To::Request(4711),
+        decision: Some(3),
+        prior_request: Some(4711),
+        step: Some(5),
+    };
+    shown.now = 7;
+    shown.seen = Some(13);
+    attach_undo(&mut shown);
+
+    let cluster = FakeCluster {
+        log: RefCell::new(MemLog::default()),
+        sent: RefCell::new(Vec::new()),
+        answer_outcome: "changed",
+    };
+    let sent = run(send(&cluster, &cluster, &shown, Duration::from_secs(5))).unwrap();
+    assert!(ok(&sent));
+    let wire = cluster.sent.borrow()[0].clone();
+    assert_eq!(wire["type"], "ninelives:vm/reconfigure@1");
+    assert_eq!(wire["key"], "db");
+    assert_eq!(wire["if"], 13);
+    assert_eq!(wire["body"]["undo"], json!({"to": 4711}));
+    assert!(nl_vm_placement::body::reconfigure(&wire["body"]).is_ok());
+
+    let txt = sent_text(&shown, &sent, Duration::from_secs(5));
+    assert!(
+        txt.contains("sent request 0 (decision 0): vm-placement answered changed"),
+        "{txt}"
+    );
+    let j: Value = serde_json::from_str(&sent_json(&shown, &sent)).unwrap();
+    assert_eq!(j["sent"], true);
+    assert_eq!(j["outcome"], "changed");
+    assert_eq!(j["sent_request"], 0);
+
+    // Pre-refused undo does not publish anything to intake.
+    let mut pre_refused = shown.clone();
+    pre_refused.refused = Some(("no_room".to_owned(), "full".to_owned()));
+    let before = cluster.sent.borrow().len();
+    assert!(
+        run(send(
+            &cluster,
+            &cluster,
+            &pre_refused,
+            Duration::from_secs(5)
+        ))
+        .is_err()
+    );
+    assert_eq!(cluster.sent.borrow().len(), before);
 }
 
 /// The controllers' modules say how they lay their state out, and a field added

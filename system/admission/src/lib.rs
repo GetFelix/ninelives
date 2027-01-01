@@ -71,6 +71,7 @@ pub const TYPES: &[TypeRule] = &[
     // A stop and then a start: both rights, no new one.
     rule(vms::RESTART, "vm.stop", &["vm.start"], vms::restart),
     rule(vms::MIGRATE, "vm.migrate", &[], vms::migrate),
+    rule(vms::SNAPSHOT, "vm.snapshot", &[], vms::snapshot),
     rule("ninelives:vm/delete@1", "vm.delete", &[], vms::delete),
     rule(
         "ninelives:volume/create@1",
@@ -219,7 +220,7 @@ pub const TYPES: &[TypeRule] = &[
     rule(
         "ninelives:app/copy@1",
         apps::COPY,
-        &[apps::COPY],
+        apps::COPY_ALSO,
         apps::copy,
     ),
     rule("ninelives:app/keep@1", apps::COPY, &[], apps::keep_copy),
@@ -420,6 +421,21 @@ fn policy_for(payload: &[u8], copied: bool) -> Policy {
     if copied {
         return Policy {
             shared_inputs: READ_BY_PROGRAMS,
+            ..policy()
+        };
+    }
+    if let Ok(typed) = felixd_core::admission::TypedRequest::decode(payload)
+        && matches!(
+            typed.kind.as_str(),
+            "ninelives:app/copy@1"
+                | "ninelives:app/start@1"
+                | "ninelives:app/stop@1"
+                | "ninelives:app/end@1"
+                | "ninelives:app/step@1"
+        )
+    {
+        return Policy {
+            seeders: apps::COPY_SEEDERS,
             ..policy()
         };
     }

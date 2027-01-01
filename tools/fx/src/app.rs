@@ -78,6 +78,20 @@ pub(crate) enum Ask {
     Update { app: String, to: To },
     /// `ninelives:app/stop@1` of `app`.
     Stop { app: String },
+    /// `ninelives:app/copy@1`: copy `of` under the name `name`.
+    Copy {
+        of: String,
+        name: String,
+        hours: Option<u64>,
+        without: Vec<String>,
+        less: BTreeMap<String, (Option<u64>, Option<u64>)>,
+        /// `<program>` -> `None` for `null` (fresh start) or `Some(path)` for a seed JSON file.
+        seeds: BTreeMap<String, Option<String>>,
+    },
+    /// `ninelives:app/keep@1`: keep copy `app` permanently.
+    Keep { app: String },
+    /// `ninelives:app/end@1`: end copy `app` now.
+    End { app: String },
     /// The app as admission's decisions say, and its latest update.
     Describe { app: String },
 }
@@ -124,13 +138,17 @@ impl Ask {
             Ask::Start { .. } => "app start",
             Ask::Update { .. } => "app update",
             Ask::Stop { .. } => "app stop",
+            Ask::Copy { .. } => "app copy",
+            Ask::Keep { .. } => "app keep",
+            Ask::End { .. } => "app end",
             Ask::Describe { .. } => "app describe",
         }
     }
 }
 
 const USAGE: &str = "give fx app start <app> <publisher>/<name>, fx app update <app> <version>, \
-                     fx app update <app> -f <body.json>, fx app stop <app> or fx app describe <app>";
+                     fx app update <app> -f <body.json>, fx app stop <app>, fx app copy <of> [<as>], \
+                     fx app keep <copy>, fx app end <copy> or fx app describe <app>";
 
 /// `fx app`'s words and flags, after the word `app`.
 pub(crate) fn parse(
@@ -141,6 +159,9 @@ pub(crate) fn parse(
     let mut words: Vec<&str> = Vec::new();
     let mut json = false;
     let mut form = Form::default();
+    let mut without: Vec<String> = Vec::new();
+    let mut less: BTreeMap<String, (Option<u64>, Option<u64>)> = BTreeMap::new();
+    let mut seeds: BTreeMap<String, Option<String>> = BTreeMap::new();
     let mut once: BTreeMap<&str, String> = BTreeMap::new();
     let mut given: Vec<(&str, String)> = Vec::new();
     while let Some(arg) = args.next() {
@@ -155,7 +176,29 @@ pub(crate) fn parse(
             "--built-in" => form.built_in = true,
             "--set" => form.set.push(pair(arg, &value("<id>=<value>")?)?),
             "--in" => form.streams.push(pair(arg, &value("<name>=<stream>")?)?),
-            flag @ ("-f" | "--entry" | "--copies" | "--wait-secs" | "--follow-secs") => {
+            "--without" => without.push(value("<program>")?),
+            "--less" => {
+                let (prog, spec) = pair(arg, &value("<program>=<vcpus>v,<mem>MiB")?)?;
+                let parsed = parse_less(&spec)?;
+                if less.insert(prog.clone(), parsed).is_some() {
+                    return Err(format!(
+                        "--less given twice for {}",
+                        escape(prog.as_bytes())
+                    ));
+                }
+            }
+            "--seed" => {
+                let (prog, path) = pair(arg, &value("<program>=<seed.json|null>")?)?;
+                let entry = if path == "null" { None } else { Some(path) };
+                if seeds.insert(prog.clone(), entry).is_some() {
+                    return Err(format!(
+                        "--seed given twice for {}",
+                        escape(prog.as_bytes())
+                    ));
+                }
+            }
+            flag
+            @ ("-f" | "--entry" | "--copies" | "--hours" | "--wait-secs" | "--follow-secs") => {
                 let value = value("a value")?;
                 if once.insert(flag, value).is_some() {
                     return Err(format!("{flag} given twice"));
@@ -192,6 +235,14 @@ pub(crate) fn parse(
     let follow = number("--follow-secs", 86_400, FOLLOW_SECS)?;
     let copies = match once.contains_key("--copies") {
         true => Some(number("--copies", 99, 1)?),
+        false => None,
+    };
+    let hours = match once.contains_key("--hours") {
+        true => Some(number(
+            "--hours",
+            nl_library::request::MAX_HOURS,
+            nl_library::request::HOURS,
+        )?),
         false => None,
     };
     if form.built_in && once.contains_key("--entry") {
@@ -235,6 +286,32 @@ pub(crate) fn parse(
         ["stop", app] => Ask::Stop {
             app: app_name(app)?,
         },
+        ["copy", of] => {
+            let of = app_name(of)?;
+            let name = app_name(&format!("{of}-copy"))?;
+            Ask::Copy {
+                of,
+                name,
+                hours,
+                without: without.clone(),
+                less: less.clone(),
+                seeds: seeds.clone(),
+            }
+        }
+        ["copy", of, as_name] => Ask::Copy {
+            of: app_name(of)?,
+            name: app_name(as_name)?,
+            hours,
+            without: without.clone(),
+            less: less.clone(),
+            seeds: seeds.clone(),
+        },
+        ["keep", app] => Ask::Keep {
+            app: app_name(app)?,
+        },
+        ["end", app] => Ask::End {
+            app: app_name(app)?,
+        },
         ["describe", app] => Ask::Describe {
             app: app_name(app)?,
         },
@@ -259,6 +336,15 @@ pub(crate) fn parse(
         ];
         wrong.extend(filled.iter().filter(|(_, g)| *g).map(|(f, _)| *f));
     }
+    if !matches!(ask, Ask::Copy { .. }) {
+        let copy_only = [
+            ("--hours", hours.is_some()),
+            ("--without", !without.is_empty()),
+            ("--less", !less.is_empty()),
+            ("--seed", !seeds.is_empty()),
+        ];
+        wrong.extend(copy_only.iter().filter(|(_, g)| *g).map(|(f, _)| *f));
+    }
     if file.is_some() && !matches!(ask, Ask::Update { .. }) {
         wrong.push("-f");
     }
@@ -281,6 +367,57 @@ pub(crate) fn parse(
         json,
         conn: conn(&given, env)?,
     })))
+}
+
+/// Parses `--less <program>=<spec>` where `<spec>` is comma-separated `<n>v`
+/// (vCPUs) and/or `<n>MiB` / `<n>GiB` (memory).
+fn parse_less(spec: &str) -> Result<(Option<u64>, Option<u64>), String> {
+    let mut vcpus = None;
+    let mut memory_mib = None;
+    for part in spec.split(',').filter(|p| !p.is_empty()) {
+        if let Some(v) = part.strip_suffix('v') {
+            let n = v.parse::<u64>().ok().filter(|n| *n > 0).ok_or_else(|| {
+                format!("--less: {} is not vCPUs (e.g. 2v)", escape(part.as_bytes()))
+            })?;
+            if vcpus.replace(n).is_some() {
+                return Err("--less: vCPUs given twice".to_owned());
+            }
+        } else if let Some(m) = part.strip_suffix("MiB") {
+            let n = m.parse::<u64>().ok().filter(|n| *n > 0).ok_or_else(|| {
+                format!(
+                    "--less: {} is not memory (e.g. 2048MiB)",
+                    escape(part.as_bytes())
+                )
+            })?;
+            if memory_mib.replace(n).is_some() {
+                return Err("--less: memory given twice".to_owned());
+            }
+        } else if let Some(g) = part.strip_suffix("GiB") {
+            let n = g
+                .parse::<u64>()
+                .ok()
+                .filter(|n| *n > 0)
+                .and_then(|n| n.checked_mul(1024))
+                .ok_or_else(|| {
+                    format!(
+                        "--less: {} is not memory (e.g. 4GiB)",
+                        escape(part.as_bytes())
+                    )
+                })?;
+            if memory_mib.replace(n).is_some() {
+                return Err("--less: memory given twice".to_owned());
+            }
+        } else {
+            return Err(format!(
+                "--less: {} is not <n>v, <n>MiB or <n>GiB",
+                escape(part.as_bytes())
+            ));
+        }
+    }
+    if vcpus.is_none() && memory_mib.is_none() {
+        return Err("--less needs <n>v, <n>MiB or <n>GiB".to_owned());
+    }
+    Ok((vcpus, memory_mib))
 }
 
 /// `<key>=<value>`, split at the first `=`.
@@ -475,6 +612,77 @@ pub(crate) async fn prepare<L: Log + Caches>(
                 unchecked: Vec::new(),
             })
         }
+        Ask::Copy {
+            of,
+            name,
+            hours,
+            without,
+            less,
+            seeds,
+        } => {
+            let mut body = Map::new();
+            body.insert("of".to_owned(), json!(of));
+            if let Some(hours) = hours {
+                body.insert("hours".to_owned(), json!(hours));
+            }
+            if !without.is_empty() {
+                body.insert("without".to_owned(), json!(without));
+            }
+            if !less.is_empty() {
+                let mut map = Map::new();
+                for (prog, (vcpus, memory_mib)) in less {
+                    let mut entry = Map::new();
+                    if let Some(v) = vcpus {
+                        entry.insert("vcpus".to_owned(), json!(v));
+                    }
+                    if let Some(m) = memory_mib {
+                        entry.insert("memory_mib".to_owned(), json!(m));
+                    }
+                    map.insert(prog.clone(), Value::Object(entry));
+                }
+                body.insert("less".to_owned(), Value::Object(map));
+            }
+            if !seeds.is_empty() {
+                let mut map = Map::new();
+                for (prog, path) in seeds {
+                    let value = match path {
+                        None => Value::Null,
+                        Some(path) => from_file(path).map_err(|why| NotSent::Form(vec![why]))?,
+                    };
+                    map.insert(prog.clone(), value);
+                }
+                body.insert("seeds".to_owned(), Value::Object(map));
+            }
+            let body = Value::Object(body);
+            nl_library::request::copy(name, &body).map_err(|e| NotSent::Form(vec![e.detail]))?;
+            Ok(Prepared {
+                command: ask.command(),
+                request: request(apps::COPY, name, body),
+                about: format!("copy of {of}"),
+                programs: Vec::new(),
+                needs: None,
+                left_out: Vec::new(),
+                unchecked: Vec::new(),
+            })
+        }
+        Ask::Keep { app } => Ok(Prepared {
+            command: ask.command(),
+            request: request(apps::KEEP, app, json!({})),
+            about: String::new(),
+            programs: Vec::new(),
+            needs: None,
+            left_out: Vec::new(),
+            unchecked: Vec::new(),
+        }),
+        Ask::End { app } => Ok(Prepared {
+            command: ask.command(),
+            request: request(apps::END, app, json!({})),
+            about: String::new(),
+            programs: Vec::new(),
+            needs: None,
+            left_out: Vec::new(),
+            unchecked: Vec::new(),
+        }),
         Ask::Describe { .. } => Err(NotSent::Form(vec!["fx app describe sends nothing".into()])),
     }
 }

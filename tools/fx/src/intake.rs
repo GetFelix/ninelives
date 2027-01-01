@@ -169,6 +169,7 @@ mod tests {
                 "app.rs",
                 "drain.rs",
                 "import.rs",
+                "undo.rs",
             ];
             if !asks.contains(&file.as_str()) {
                 assert!(!code.contains("ninelives_start"), "{file} names it");
@@ -176,10 +177,10 @@ mod tests {
         }
         // main.rs makes a writer for these commands alone: fx run, fx stop,
         // fx expect, fx library start, fx node drain, the typed requests,
-        // fx image, fx credential, fx app, fx vm import, and fx backup restore.
+        // fx image, fx credential, fx app, fx vm import, fx backup restore, and fx undo.
         let main = code(include_str!("main.rs"));
-        assert_eq!(main.matches("ninelives_start").count(), 12);
-        assert_eq!(main.matches("ninelives_start::connect(").count(), 11);
+        assert_eq!(main.matches("ninelives_start").count(), 13);
+        assert_eq!(main.matches("ninelives_start::connect(").count(), 12);
         assert_eq!(main.matches("Submitter::over").count(), 1);
         assert_eq!(main.matches("felix::client(").count(), 1);
         let part = |start: &str, end: &str| {
@@ -220,6 +221,11 @@ mod tests {
         // And for fx app, whose one write is a typed request about an app.
         assert!(part("fnapp_command(", "///").contains("ninelives_start::connect("));
         assert_eq!(main.matches("app_command(").count(), 2);
+        // And for live fx undo, which submits the single undo typed request.
+        assert!(
+            part("fnundo_command(", "fnrequest_stopped(").contains("ninelives_start::connect(")
+        );
+        assert_eq!(main.matches("undo_command(").count(), 2);
         // Defined once, and called once: by the library command that starts.
         assert_eq!(main.matches("library_start(").count(), 2);
         assert!(part("Command::Library(", "Command::").contains("Ask::Start(ask)=>library_start("));

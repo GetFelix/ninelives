@@ -685,13 +685,90 @@ pub struct DeleteAsk {
 #[serde(deny_unknown_fields)]
 pub struct Empty {}
 
+/// Provenance recorded in a `vm/create@1` or `vm/reconfigure@1` body by
+/// `fx undo` (copies-and-undo.md, "Rules"): `{"to": <request>}` naming the
+/// `sys.intake` offset it puts the VM back to, or `{"time": "<rfc3339>"}`
+/// when reverting to a timestamp with no prior request number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UndoMeta {
+    pub to: Option<u64>,
+    pub time: Option<String>,
+}
+
+/// Reads the optional `undo` metadata field from a VM request body.
+pub fn undo_meta(value: &serde_json::Value) -> Result<Option<UndoMeta>, BodyError> {
+    let Some(fields) = value.as_object() else {
+        return Err(BodyError::Shape("the body is not an object".to_owned()));
+    };
+    match fields.get("undo") {
+        None => Ok(None),
+        Some(undo) => parse_undo(undo).map(Some),
+    }
+}
+
+fn parse_undo(value: &serde_json::Value) -> Result<UndoMeta, BodyError> {
+    let Some(fields) = value.as_object() else {
+        return Err(BodyError::Shape(
+            r#"undo is not {"to": <request>}"#.to_owned(),
+        ));
+    };
+    let mut rest = fields.clone();
+    let to = match rest.remove("to") {
+        None => None,
+        Some(v) => match v.as_u64() {
+            Some(n) => Some(n),
+            None => {
+                return Err(BodyError::Shape(
+                    "undo.to is not a request offset".to_owned(),
+                ));
+            }
+        },
+    };
+    let time = match rest.remove("time") {
+        None => None,
+        Some(serde_json::Value::String(s))
+            if !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| (0x20..=0x7e).contains(&b)) =>
+        {
+            Some(s)
+        }
+        Some(_) => {
+            return Err(BodyError::Limit(
+                "undo.time is not 1 to 64 printable ASCII bytes",
+            ));
+        }
+    };
+    if let Some(field) = rest.keys().next() {
+        return Err(BodyError::Shape(format!(
+            "undo.{field:?} is not a field this build knows"
+        )));
+    }
+    if to.is_none() && time.is_none() {
+        return Err(BodyError::Shape(
+            r#"undo must name "to" or "time""#.to_owned(),
+        ));
+    }
+    Ok(UndoMeta { to, time })
+}
+
 fn parse<'a, T: Deserialize<'a>>(value: &'a serde_json::Value) -> Result<T, BodyError> {
     T::deserialize(value).map_err(|e| BodyError::Shape(e.to_string()))
 }
 
-/// A create's or reconfigure's body, checked.
+/// A create's or reconfigure's body, checked. Optional `undo` provenance is
+/// validated strictly and stripped before building [`VmAsk`], so undo does
+/// not alter the controller's state or subsequent undo diffs.
 pub fn vm(value: &serde_json::Value) -> Result<VmAsk, BodyError> {
-    let ask: VmAsk = parse(value)?;
+    let ask: VmAsk = if let Some(fields) = value.as_object()
+        && let Some(undo) = fields.get("undo")
+    {
+        parse_undo(undo)?;
+        let mut stripped = fields.clone();
+        stripped.remove("undo");
+        let cleaned = serde_json::Value::Object(stripped);
+        parse(&cleaned)?
+    } else {
+        parse(value)?
+    };
     ask.check()?;
     Ok(ask)
 }

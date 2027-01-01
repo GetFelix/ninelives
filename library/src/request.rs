@@ -179,7 +179,7 @@ pub const MAX_HOURS: u64 = 7 * 24;
 /// An `app/copy@1` request ([copies-and-undo.md]). The copy's own name is the key.
 ///
 /// [copies-and-undo.md]: ../../docs/components/copies-and-undo.md
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CopyAsk {
     /// The app it is a copy of.
     pub of: String,
@@ -188,6 +188,11 @@ pub struct CopyAsk {
     pub without: BTreeSet<String>,
     /// The programs that get less than the app's have.
     pub less: BTreeMap<String, Less>,
+    /// Starting state (`start_from` seed) for each copied Wasm program, keyed
+    /// by the original program's workload id. `None` (`null` in JSON) starts
+    /// the copied program fresh without a seed; `Some(value)` carries the
+    /// felixd seed object for `spec.start_from`.
+    pub seeds: BTreeMap<String, Option<Value>>,
 }
 
 /// What a copied VM has, where that isn't what its original has.
@@ -231,12 +236,45 @@ pub fn copy(key: &str, body: &Value) -> Result<CopyAsk, Refused> {
         asked.end()?;
         less.insert(name, gets);
     }
+    let mut seeds = BTreeMap::new();
+    let given_seeds = match body.0.remove("seeds") {
+        None => Map::new(),
+        Some(Value::Object(given)) if given.len() <= MAX_PROGRAMS => given,
+        Some(_) => return invalid("seeds is not programs with a seed or null"),
+    };
+    for (name, value) in given_seeds {
+        match value {
+            Value::Null => {
+                seeds.insert(name, None);
+            }
+            Value::Object(map) => {
+                let ok = map.get("workload").and_then(Value::as_str).is_some()
+                    && map.get("at").and_then(Value::as_u64).is_some()
+                    && map.get("module").and_then(Value::as_str).is_some()
+                    && map.get("chunks").and_then(Value::as_array).is_some();
+                if !ok {
+                    return invalid(format!(
+                        "seed for {} is not a felixd seed object",
+                        shown(&name)
+                    ));
+                }
+                seeds.insert(name, Some(Value::Object(map)));
+            }
+            _ => {
+                return invalid(format!(
+                    "seed for {} must be a seed object or null",
+                    shown(&name)
+                ));
+            }
+        }
+    }
     body.end()?;
     Ok(CopyAsk {
         of,
         hours,
         without,
         less,
+        seeds,
     })
 }
 

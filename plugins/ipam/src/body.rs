@@ -100,7 +100,59 @@ fn checked(ask: &NetworkAsk, kind: Kind) -> Result<(), BodyError> {
     Ok(())
 }
 
+/// Provenance recorded in a `network/create@1` or `network/change@1` body by
+/// `fx undo` (copies-and-undo.md, "Rules"): `{"to": <request>}` naming the
+/// `sys.intake` offset it puts the network back to, or `{"time": "<rfc3339>"}`
+/// when reverting to a timestamp with no prior request number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UndoMeta {
+    pub to: Option<u64>,
+    pub time: Option<String>,
+}
+
+/// Reads the optional `undo` metadata field from a network request body.
+pub fn undo_meta(body: &Value) -> Result<Option<UndoMeta>, BodyError> {
+    let fields = fields(body)?;
+    match fields.get("undo") {
+        None => Ok(None),
+        Some(value) => parse_undo(value).map(Some),
+    }
+}
+
+fn parse_undo(value: &Value) -> Result<UndoMeta, BodyError> {
+    let mut fields = match value {
+        Value::Object(fields) => fields.clone(),
+        _ => return shape(r#"undo is not {"to": <request>}"#),
+    };
+    let to = match fields.remove("to") {
+        None => None,
+        Some(v) => match v.as_u64() {
+            Some(n) => Some(n),
+            None => return shape("undo.to is not a request offset"),
+        },
+    };
+    let time = match fields.remove("time") {
+        None => None,
+        Some(Value::String(s))
+            if !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| (0x20..=0x7e).contains(&b)) =>
+        {
+            Some(s)
+        }
+        Some(_) => return shape("undo.time is not 1 to 64 printable ASCII bytes"),
+    };
+    if let Some(field) = fields.keys().next() {
+        return shape(format!("undo.{field:?} is not a field this build knows"));
+    }
+    if to.is_none() && time.is_none() {
+        return shape(r#"undo must name "to" or "time""#);
+    }
+    Ok(UndoMeta { to, time })
+}
+
 fn ask(mut fields: Map<String, Value>) -> Result<NetworkAsk, BodyError> {
+    if let Some(undo) = fields.remove("undo") {
+        parse_undo(&undo)?;
+    }
     let subnet = fields.remove("subnet");
     let subnet = subnet.as_ref().and_then(Value::as_str);
     let subnet = subnet.and_then(|s| s.split_once('/'));

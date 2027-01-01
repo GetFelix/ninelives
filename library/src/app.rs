@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 
 use crate::request::{self, App, Item, Less, Refused, invalid, refused, shown};
 use crate::text::is_id;
@@ -121,14 +121,27 @@ pub enum Act {
     End,
 }
 
-/// The VMs of an app's copy, all from one moment.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The VMs and Wasm programs of an app's copy, all from one moment.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Copying {
     pub hours: u64,
     /// Each of the copy's VMs, by its name.
     pub vms: BTreeMap<String, CopiedVm>,
     /// Every network that a card of theirs is on.
     pub networks: BTreeSet<String>,
+    /// Each of the copy's Wasm programs, isolated onto copy-private streams.
+    pub workloads: Vec<CopiedWorkload>,
+}
+
+/// One Wasm program copied into an app copy (copies-and-undo.md, "Programs in a copy").
+#[derive(Clone, Debug, PartialEq)]
+pub struct CopiedWorkload {
+    /// The original workload id it is a copy of.
+    pub of: String,
+    /// The copied workload's id.
+    pub id: String,
+    /// The workload request for felixd, isolated onto copy-private streams.
+    pub request: Value,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -255,7 +268,9 @@ impl Apps {
     /// An `app/copy@1` request: another app as it is now, under the name `key`.
     ///
     /// Its programs are held as the app's are described, on the app's networks, so
-    /// that the update that the app gets is the same for its copy.
+    /// that the update that the app gets is the same for its copy. Wasm programs
+    /// run from their `start_from` seed (or fresh when given `null`) on streams
+    /// isolated to the copy, with no credentials and no external effects.
     pub fn copy(
         &mut self,
         at: u64,
@@ -277,7 +292,11 @@ impl Apps {
         if matches!(original.state, State::Updating(_)) {
             return refused("update_running", format!("{} is being updated", asked.of));
         }
-        let mut named = asked.without.iter().chain(asked.less.keys());
+        let mut named = asked
+            .without
+            .iter()
+            .chain(asked.less.keys())
+            .chain(asked.seeds.keys());
         if let Some(name) = named.find(|name| original.app.items.iter().all(|i| i.name() != *name))
         {
             return refused(
@@ -285,60 +304,138 @@ impl Apps {
                 format!("{} has no program {}", asked.of, shown(name)),
             );
         }
+        for name in asked.less.keys() {
+            let is_vm = original
+                .app
+                .items
+                .iter()
+                .any(|i| matches!(i, Item::Resource { key: k, .. } if k == name));
+            if !is_vm {
+                return invalid(format!(
+                    "{} is not a VM, so less does not apply",
+                    shown(name)
+                ));
+            }
+        }
+        for name in asked.seeds.keys() {
+            if asked.without.contains(name) {
+                return invalid(format!(
+                    "{} cannot be in both without and seeds",
+                    shown(name)
+                ));
+            }
+            let is_wl = original
+                .app
+                .items
+                .iter()
+                .any(|i| matches!(i, Item::Workload { id, .. } if id == name));
+            if !is_wl {
+                return invalid(format!(
+                    "{} is not a Wasm program, so seeds does not apply",
+                    shown(name)
+                ));
+            }
+        }
+        let kept_items: Vec<&Item> = original
+            .app
+            .items
+            .iter()
+            .filter(|i| !asked.without.contains(i.name()))
+            .collect();
+        if kept_items.is_empty() {
+            return invalid("nothing is left to copy");
+        }
+        // Build the mapping of copied Wasm program ids first so intra-copy
+        // streams (`wl.<sibling>.out`) rewrite consistently in any item order.
+        let mut sibling_map = BTreeMap::new();
+        for item in &kept_items {
+            if let Item::Workload { id: of, .. } = item {
+                let name = copied_name(&asked.of, key, of);
+                if !is_id(&name, 64) {
+                    return invalid(format!("{name} would be too long a name"));
+                }
+                sibling_map.insert(of.clone(), name);
+            }
+        }
+        let state = match original.state {
+            State::Stopped => State::Stopped,
+            _ => State::Running,
+        };
+        let stopped = state == State::Stopped;
         let mut copying = Copying {
             hours: asked.hours,
             vms: BTreeMap::new(),
             networks: BTreeSet::new(),
+            workloads: Vec::new(),
         };
-        let mut items = Vec::new();
-        let copied = (original.app.items.iter()).filter(|i| !asked.without.contains(i.name()));
-        for item in copied {
-            let Item::Resource {
-                kind,
-                key: of,
-                body,
-            } = item
-            else {
-                // It would need the state it has now, and felixd starts none from
-                // another's.
-                let what = format!("copying {}, which isn't a VM,", item.name());
-                return refused("not_supported", format!("{what} isn't built yet"));
-            };
-            let name = copied_name(&asked.of, key, of);
-            if !is_id(&name, 64) {
-                return invalid(format!("{name} would be too long a name"));
-            }
-            let less = asked.less.get(of).copied().unwrap_or_default();
-            let mut body = body.clone();
-            if let Some(body) = body.as_object_mut() {
-                for (field, less) in [("vcpus", less.vcpus), ("memory_mib", less.memory_mib)] {
-                    if let Some(less) = less {
-                        body.insert(field.to_owned(), less.into());
+        let mut items = Vec::with_capacity(kept_items.len());
+        for item in kept_items {
+            match item {
+                Item::Resource {
+                    kind,
+                    key: of,
+                    body,
+                } => {
+                    let name = copied_name(&asked.of, key, of);
+                    if !is_id(&name, 64) {
+                        return invalid(format!("{name} would be too long a name"));
                     }
+                    let less = asked.less.get(of).copied().unwrap_or_default();
+                    let mut body = body.clone();
+                    if let Some(body) = body.as_object_mut() {
+                        for (field, less) in
+                            [("vcpus", less.vcpus), ("memory_mib", less.memory_mib)]
+                        {
+                            if let Some(less) = less {
+                                body.insert(field.to_owned(), less.into());
+                            }
+                        }
+                    }
+                    let cards = body.get("nics").and_then(Value::as_array);
+                    let networks = cards.into_iter().flatten().filter_map(|n| n.get("network"));
+                    let networks = networks.filter_map(Value::as_str).map(str::to_owned);
+                    copying.networks.extend(networks);
+                    let of = of.clone();
+                    copying.vms.insert(name.clone(), CopiedVm { of, less });
+                    items.push(Item::Resource {
+                        kind: kind.clone(),
+                        key: name,
+                        body,
+                    });
+                }
+                Item::Workload { id: of, request } => {
+                    let Some(seed) = asked.seeds.get(of) else {
+                        return invalid(format!(
+                            "program {} needs an entry in seeds (a felixd seed or null)",
+                            shown(of)
+                        ));
+                    };
+                    let Some(name) = sibling_map.get(of).cloned() else {
+                        return invalid(format!("missing copied name for {}", shown(of)));
+                    };
+                    let copied_req = copy_workload_request(
+                        of,
+                        &name,
+                        request,
+                        seed.as_ref(),
+                        &sibling_map,
+                        stopped,
+                    )?;
+                    copying.workloads.push(CopiedWorkload {
+                        of: of.clone(),
+                        id: name.clone(),
+                        request: copied_req.clone(),
+                    });
+                    items.push(Item::Workload {
+                        id: name,
+                        request: copied_req,
+                    });
                 }
             }
-            let cards = body.get("nics").and_then(Value::as_array);
-            let networks = cards.into_iter().flatten().filter_map(|n| n.get("network"));
-            let networks = networks.filter_map(Value::as_str).map(str::to_owned);
-            copying.networks.extend(networks);
-            let of = of.clone();
-            copying.vms.insert(name.clone(), CopiedVm { of, less });
-            items.push(Item::Resource {
-                kind: kind.clone(),
-                key: name,
-                body,
-            });
-        }
-        if items.is_empty() {
-            return invalid("nothing is left to copy");
         }
         let app = App {
             entry: original.app.entry.clone(),
             items,
-        };
-        let state = match original.state {
-            State::Stopped => State::Stopped,
-            _ => State::Running,
         };
         self.may_hold(key, &app)?;
         let programs = app.items.clone();
@@ -359,17 +456,52 @@ impl Apps {
     }
 
     /// An `app/keep@1` request. Whether there is the room for it is
-    /// `vm-placement`'s to say.
-    pub fn keep_copy(&self, key: &str, body: &Value) -> Result<Vec<Act>, Refused> {
+    /// `vm-placement`'s to say when the copy has VMs; a workloads-only copy is
+    /// kept directly.
+    pub fn keep_copy(&mut self, key: &str, body: &Value) -> Result<Vec<Act>, Refused> {
         request::of_copy(key, body)?;
-        self.a_copy(key).map(|_| vec![Act::Keep])
+        let _ = self.a_copy(key)?;
+        let has_vms = self.apps.get(key).is_some_and(|k| {
+            k.app
+                .items
+                .iter()
+                .any(|i| matches!(i, Item::Resource { .. }))
+        });
+        if has_vms {
+            Ok(vec![Act::Keep])
+        } else {
+            if let Some(kept) = self.apps.get_mut(key) {
+                kept.copy = None;
+            }
+            Ok(Vec::new())
+        }
     }
 
-    /// An `app/end@1` request. The copy is here until `vm-placement` says that
-    /// nothing of it is left.
-    pub fn end_copy(&self, key: &str, body: &Value) -> Result<Vec<Act>, Refused> {
+    /// An `app/end@1` request. Stops any running copied Wasm programs right
+    /// away. If the copy has VMs it stays until `vm-placement` says nothing of
+    /// it is left; a workloads-only copy is removed at once.
+    pub fn end_copy(&mut self, key: &str, body: &Value) -> Result<Vec<Act>, Refused> {
         request::of_copy(key, body)?;
-        self.a_copy(key).map(|_| vec![Act::End])
+        let _ = self.a_copy(key)?;
+        let has_vms = self.apps.get(key).is_some_and(|k| {
+            k.app
+                .items
+                .iter()
+                .any(|i| matches!(i, Item::Resource { .. }))
+        });
+        let mut acts: Vec<Act> = self
+            .running(key)
+            .into_iter()
+            .filter(|i| matches!(i, Item::Workload { .. }))
+            .map(Act::Stop)
+            .collect();
+        if has_vms {
+            acts.push(Act::End);
+        } else {
+            self.apps.remove(key);
+            self.programs.retain(|_, (app, _)| app != key);
+        }
+        Ok(acts)
     }
 
     fn a_copy(&self, key: &str) -> Result<&Copied, Refused> {
@@ -501,9 +633,15 @@ impl Apps {
             if self.a_copy(key)?.at != asked.update {
                 return refused("no_such", format!("{key} is another copy by now"));
             }
+            let stop: Vec<Act> = self
+                .running(key)
+                .into_iter()
+                .filter(|item| matches!(item, Item::Workload { .. }))
+                .map(Act::Stop)
+                .collect();
             self.apps.remove(key);
             self.programs.retain(|_, (app, _)| app != key);
-            return Ok(Vec::new());
+            return Ok(stop);
         }
         let Some(kept) = self.apps.get_mut(key) else {
             return no_such(key);
@@ -771,6 +909,146 @@ impl Asked {
 pub(crate) fn copied_name(of: &str, copy: &str, name: &str) -> String {
     let own = name.strip_prefix(of).unwrap_or(name);
     format!("{copy}-{}", own.trim_start_matches('-'))
+}
+
+/// The minimum `spec.reads` level that felixd requires for `start_from`
+/// (`felixd_core::seed::READS`).
+const SEED_READS: u64 = 18;
+
+/// Rewrites an original app's workload request into an isolated copy's request:
+/// - New workload `id` (`copy_id`) and output stream (`wl.<copy_id>.out`).
+/// - Intra-copy sibling outputs (`wl.<orig_sibling>.out`) point to the copy's
+///   siblings (`wl.<copy_sibling>.out`); all other inputs are isolated onto
+///   fresh copy-private `wl.<copy_id>.in` streams (invariant K1).
+/// - External effects and credentials are stripped (`effects` removed, `names`
+///   retains only `read` bindings remapped to the copy's streams).
+/// - Optional `start_from` seed attached, bumping `reads` to at least 18.
+fn copy_workload_request(
+    of: &str,
+    copy_id: &str,
+    request: &Value,
+    seed: Option<&Value>,
+    siblings: &BTreeMap<String, String>,
+    stopped: bool,
+) -> Result<Value, Refused> {
+    let mut copied = request.clone();
+    let Some(req_obj) = copied.as_object_mut() else {
+        return invalid(format!("workload {} is not a JSON object", shown(of)));
+    };
+    req_obj.insert("id".to_owned(), json!(copy_id));
+    let Some(spec) = req_obj.get_mut("spec").and_then(Value::as_object_mut) else {
+        return invalid(format!("workload {} has no spec object", shown(of)));
+    };
+
+    // Collect existing inputs (from `inputs` or single `input`).
+    let mut old_inputs: Vec<String> = Vec::new();
+    if let Some(arr) = spec.remove("inputs").and_then(|v| match v {
+        Value::Array(a) => Some(a),
+        _ => None,
+    }) {
+        for v in arr {
+            if let Some(s) = v.as_str() {
+                old_inputs.push(s.to_owned());
+            }
+        }
+    }
+    if let Some(Value::String(s)) = spec.remove("input") {
+        old_inputs.push(s);
+    }
+
+    // Map each input stream to either the copied sibling's output or a fresh
+    // copy-private input stream.
+    let mut stream_map: BTreeMap<String, String> = BTreeMap::new();
+    let mut sibling_streams: BTreeSet<String> = BTreeSet::new();
+    let mut new_inputs: Vec<String> = Vec::with_capacity(old_inputs.len());
+    let mut isolated_n: usize = 0;
+    for old in old_inputs {
+        let mapped = if let Some(orig_writer) =
+            old.strip_prefix("wl.").and_then(|s| s.strip_suffix(".out"))
+            && let Some(copy_writer) = siblings.get(orig_writer)
+        {
+            let target = format!("wl.{copy_writer}.out");
+            sibling_streams.insert(old.clone());
+            target
+        } else {
+            let target = if isolated_n == 0 {
+                format!("wl.{copy_id}.in")
+            } else {
+                format!("wl.{copy_id}.in.{isolated_n}")
+            };
+            isolated_n = isolated_n.saturating_add(1);
+            target
+        };
+        stream_map.insert(old, mapped.clone());
+        new_inputs.push(mapped);
+    }
+    match new_inputs.as_slice() {
+        [single] => {
+            spec.insert("input".to_owned(), json!(single));
+        }
+        many if !many.is_empty() => {
+            spec.insert("inputs".to_owned(), json!(many));
+        }
+        _ => {
+            spec.insert("input".to_owned(), json!(format!("wl.{copy_id}.in")));
+        }
+    }
+
+    spec.insert("output".to_owned(), json!(format!("wl.{copy_id}.out")));
+
+    // Keep `reads_output` only for intra-copy sibling output streams.
+    if let Some(Value::Object(ro)) = spec.remove("reads_output") {
+        let mut new_ro = Map::new();
+        for (old_stream, output_name) in ro {
+            if sibling_streams.contains(&old_stream)
+                && let Some(new_stream) = stream_map.get(&old_stream)
+            {
+                new_ro.insert(new_stream.clone(), output_name);
+            }
+        }
+        if !new_ro.is_empty() {
+            spec.insert("reads_output".to_owned(), Value::Object(new_ro));
+        }
+    }
+
+    // Rewrite `names`: remap `read` bindings to isolated streams; strip all
+    // `ask` (external effect/credential) bindings (invariant K1).
+    if let Some(Value::Object(names)) = spec.remove("names") {
+        let mut new_names = Map::new();
+        for (logical, binding) in names {
+            if let Some(old_stream) = binding.get("read").and_then(Value::as_str)
+                && let Some(new_stream) = stream_map.get(old_stream)
+            {
+                new_names.insert(logical, json!({"read": new_stream}));
+            }
+        }
+        if !new_names.is_empty() {
+            spec.insert("names".to_owned(), Value::Object(new_names));
+        }
+    }
+
+    // Strip external effects, credentials, and runtime/history fields.
+    spec.remove("effects");
+    for field in ["upgrades", "skips", "change", "owner", "record", "failure"] {
+        spec.remove(field);
+    }
+
+    spec.insert(
+        "state".to_owned(),
+        json!(if stopped { "stopped" } else { "running" }),
+    );
+
+    if let Some(seed_val) = seed {
+        spec.insert("start_from".to_owned(), seed_val.clone());
+        let reads = spec.get("reads").and_then(Value::as_u64).unwrap_or(0);
+        if reads < SEED_READS {
+            spec.insert("reads".to_owned(), json!(SEED_READS));
+        }
+    } else {
+        spec.remove("start_from");
+    }
+
+    Ok(copied)
 }
 
 fn no_such<T>(key: &str) -> Result<T, Refused> {

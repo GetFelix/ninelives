@@ -3,10 +3,11 @@
 Status: **Design accepted, 2026-12-25**
 ([0035](../decisions/0035-a-copy-is-promised-no-room.md) for the room). Tracked in
 [#614](https://github.com/GetFelix/ninelives/issues/614). Built: the comparison for VMs and
-networks, as functions in vm-placement and ipam, and `fx undo --dry-run` on them
-([fx.md](fx.md#fx-undo)). Sending waits for a place in the request for `undo`. A copy of an
-app made of VMs is built from the request to its end, and not yet in `fx` or Mission Control,
-nor tried on a cluster. It builds on [0025](../decisions/0025-apps-are-directories.md),
+networks, `undo` metadata on VM/network create and change requests, `fx undo` (both
+`--dry-run` and live send with `if` set to the compared decision, [fx.md](fx.md#fx-undo)),
+app copies for VMs and Wasm programs (`start_from` workload seeds with isolated streams and
+stripped effects/credentials), and `fx app copy|keep|end`. It builds on
+[0025](../decisions/0025-apps-are-directories.md),
 [0032](../decisions/0032-volumes-and-networks-stand-alone.md) and
 [0033](../decisions/0033-vm-volumes-on-xfs.md). It is the first two of the four in
 [volumes-and-networks.md](volumes-and-networks.md#what-the-log-adds).

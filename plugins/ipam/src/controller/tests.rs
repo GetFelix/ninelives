@@ -630,3 +630,150 @@ fn vlan_probes_correlate_into_heard_records() {
         ));
     }
 }
+
+#[test]
+fn undo_requests_with_metadata_are_accepted_and_leave_snapshot_clean() {
+    let mut log = Log::new();
+    let initial = json!({
+        "kind": "private",
+        "subnet": "10.20.0.0/24",
+        "pool": ["10.20.0.10", "10.20.0.99"],
+        "gateway": "10.20.0.1",
+        "dns": ["10.20.0.2"]
+    });
+    assert_eq!(log.ask(1, "create", "lab", initial)["outcome"], "written");
+    let then = log.controller.ipam().clone();
+    let changed = json!({
+        "subnet": "10.20.0.0/24",
+        "pool": ["10.20.0.10", "10.20.0.99"],
+        "dns": ["10.20.0.5"]
+    });
+    assert_eq!(log.ask(2, "change", "lab", changed)["outcome"], "written");
+    let crate::alloc::undo::Undo::Ask {
+        request: NetworkRequest::Change(ask),
+        refused: None,
+        ..
+    } = crate::alloc::undo::undo(&then, log.controller.ipam(), "lab")
+    else {
+        panic!("expected reversible network change");
+    };
+    let undo_body = json!({
+        "subnet": format!("{}/{}", ask.subnet, ask.prefix),
+        "pool": [ask.pool.0.to_string(), ask.pool.1.to_string()],
+        "gateway": ask.gateway.unwrap().to_string(),
+        "dns": ask.dns.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        "undo": {"to": 1}
+    });
+    assert_eq!(log.ask(3, "change", "lab", undo_body)["outcome"], "written");
+    assert_eq!(
+        crate::alloc::undo::undo(&then, log.controller.ipam(), "lab"),
+        crate::alloc::undo::Undo::Same
+    );
+    // Delete and recreate with undo metadata.
+    assert_eq!(log.ask(4, "delete", "lab", json!({}))["outcome"], "deleted");
+    let recreate = json!({
+        "kind": "private",
+        "subnet": "10.20.0.0/24",
+        "pool": ["10.20.0.10", "10.20.0.99"],
+        "gateway": "10.20.0.1",
+        "dns": ["10.20.0.2"],
+        "undo": {"to": 1}
+    });
+    assert_eq!(log.ask(5, "create", "lab", recreate)["outcome"], "written");
+    assert_eq!(
+        crate::alloc::undo::undo(&then, log.controller.ipam(), "lab"),
+        crate::alloc::undo::Undo::Same
+    );
+}
+
+#[test]
+fn hundred_copy_network_cycles_keep_isolation_and_leave_nothing_behind() {
+    let mut log = Log::new();
+    let office = json!({
+        "kind": "private",
+        "subnet": "10.30.0.0/24",
+        "pool": ["10.30.0.10", "10.30.0.99"],
+        "gateway": "10.30.0.1",
+        "dns": ["10.30.0.2"]
+    });
+    assert_eq!(log.ask(1, "create", "office", office)["outcome"], "written");
+    let orig_nics = json!({
+        "format": 1,
+        "nics": [{"nic": 0, "mac": "02:4e:00:00:00:01", "network": "office"}]
+    });
+    log.read(PLACEMENT, 2, "nics/db", orig_nics.to_string().as_bytes())
+        .unwrap();
+    let orig_addr = log.view["lease/db/0"]["address"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let mut at = 10u64;
+    for round in 0..100u64 {
+        let copy_name = format!("try-{round}");
+        let net_name = format!("{copy_name}-office");
+        let vm_name = format!("{copy_name}-db");
+        let copy_ans = log.ask(
+            at,
+            "copy",
+            &net_name,
+            json!({"of": "office", "copy": copy_name}),
+        );
+        assert_eq!(copy_ans["outcome"], "written");
+        let req = copy_ans["request"].as_u64().unwrap();
+        at += 1;
+        let net = log.controller.ipam().network(&net_name).unwrap();
+        assert_eq!(net.gateway, None, "copy network must have no gateway");
+        assert!(net.vlan >= 4096, "copy network must use an isolated tunnel");
+        assert_eq!(net.copy.as_deref(), Some(copy_name.as_str()));
+
+        // Copy VM gets original's address on copy network, and is refused on original network.
+        let copy_nics = json!({
+            "format": 1,
+            "copy": copy_name,
+            "nics": [
+                {"nic": 0, "mac": "02:4e:00:00:00:01", "network": net_name},
+                {"nic": 1, "mac": "02:4e:00:00:00:02", "network": "office"}
+            ]
+        });
+        log.read(
+            PLACEMENT,
+            at,
+            &format!("nics/{vm_name}"),
+            copy_nics.to_string().as_bytes(),
+        )
+        .unwrap();
+        at += 1;
+        assert_eq!(
+            log.view[&format!("lease/{vm_name}/0")]["address"],
+            orig_addr
+        );
+        assert_eq!(
+            log.view[&format!("lease/{vm_name}/1")]["refused"]["word"],
+            "other_copy"
+        );
+
+        // Teardown: VM goes, copy reports over -> network and leases vanish (K6).
+        log.read(PLACEMENT, at, &format!("nics/{vm_name}"), b"")
+            .unwrap();
+        at += 1;
+        let over = json!({"format": 1, "request": req, "state": "over"});
+        log.read(
+            PLACEMENT,
+            at,
+            &format!("copy/{copy_name}"),
+            over.to_string().as_bytes(),
+        )
+        .unwrap();
+        at += 1;
+        assert!(log.controller.ipam().network(&net_name).is_none());
+        assert!(!log.view.contains_key(&format!("network/{net_name}")));
+        assert!(!log.view.contains_key(&format!("lease/{vm_name}/0")));
+        assert!(!log.view.contains_key(&format!("lease/{vm_name}/1")));
+    }
+    // Original network and lease are completely untouched.
+    assert!(log.controller.ipam().network("office").is_some());
+    assert_eq!(log.view["lease/db/0"]["address"], orig_addr);
+    assert_eq!(log.controller.ipam().counts()[0], 1);
+    assert_eq!(log.controller.ipam().counts()[1], 1);
+}

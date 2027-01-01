@@ -1,6 +1,6 @@
-//! `fx undo --dry-run`: what putting a VM, a network or a volume back as it
-//! was at a moment would change, and what it can't (copies-and-undo.md,
-//! "Putting back"). It reads only.
+//! `fx undo`: puts a VM, a network or a volume back as it was at a moment,
+//! or shows what that would change and what it can't with `--dry-run`
+//! (copies-and-undo.md, "Putting back").
 //!
 //! Both descriptions come from the controller that decided them, as the design
 //! asks: `vm-placement` or the address controller (`ipam`), each a workload in
@@ -10,13 +10,12 @@
 //! or `nl_ipam::alloc::undo::undo`, which also tries the request on a copy of
 //! the state of now and says whether the controller would refuse it.
 //!
-//! Sending is not built: the design says an undo is an ordinary request that
-//! says what it undoes (`undo: {"to": ...}`), and no request has a place for
-//! that yet. felixd's typed request is `{"format", "type", "key", "if",
-//! "body"}`, and `vm-placement`'s and the address controller's bodies refuse
-//! a field they don't know.
+//! Without `--dry-run`, `fx undo` sends the exact request shown by `--dry-run`
+//! with `if` set to the latest granted decision that was compared and
+//! `undo: {"to": <request>}` (or `{"time": "<rfc3339>"}`) in the body.
 
 use std::fmt::Write as _;
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use felixd_core::{merge, module, names, output};
@@ -26,6 +25,9 @@ use ninelives_reader::conn::Conn;
 use ninelives_reader::path::{StreamRef, rfc3339_micros, valid_id};
 use ninelives_reader::settings::Setting as Connection;
 use ninelives_reader::walk::{self, Log, ReadError};
+use ninelives_start::Stopped;
+use ninelives_start::typed::{self as sent, Request, Sent, Settled};
+use ninelives_start::writes::Requests;
 
 use nl_ipam::alloc::undo::Undo as NetUndo;
 use nl_ipam::alloc::{Ipam, NetworkAsk, NetworkRequest};
@@ -34,7 +36,7 @@ use nl_vm_placement::Placement;
 use nl_vm_placement::controller::Controller as VmController;
 
 use crate::at::{self, Options, Target};
-use crate::config::{Command, MAX_INPUTS, conn};
+use crate::config::{Command, MAX_INPUTS, WAIT_SECS, conn};
 use crate::render::{escape, escaped};
 
 /// The workloads that decide VMs and volumes, and networks, in `system`.
@@ -109,6 +111,8 @@ pub(crate) enum To {
 pub(crate) struct Given {
     pub(crate) what: What,
     pub(crate) to: To,
+    pub(crate) dry_run: bool,
+    pub(crate) wait: Duration,
     pub(crate) max_inputs: u64,
     pub(crate) json: bool,
     pub(crate) conn: Box<Conn>,
@@ -125,6 +129,7 @@ pub(crate) fn parse(
     let mut dry_run = false;
     let mut to = None;
     let mut max_inputs = None;
+    let mut wait = None;
     let mut given: Vec<(&str, String)> = Vec::new();
     while let Some(arg) = args.next() {
         let mut value = || {
@@ -149,6 +154,15 @@ pub(crate) fn parse(
                     .ok_or("--max-inputs is a number of inputs, 1 or more")?;
                 max_inputs = Some(n);
             }
+            "--wait-secs" if wait.is_some() => return Err("--wait-secs given twice".to_owned()),
+            "--wait-secs" => {
+                let n = value()?
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|n| (1..=3600).contains(n))
+                    .ok_or("--wait-secs is 1 to 3600")?;
+                wait = Some(n);
+            }
             flag if flag.starts_with('-') => {
                 let known = Connection::ALL.iter().map(|s| s.flag());
                 let Some(flag) = known.into_iter().find(|f| *f == flag) else {
@@ -168,26 +182,23 @@ pub(crate) fn parse(
     let [path] = words.as_slice() else {
         return Err(
             "give fx undo /vm/<name>|/net/<name>|/vol/<name> --to <time|request|last> \
-                    --dry-run"
+             [--dry-run]"
                 .to_owned(),
         );
     };
+    if dry_run && wait.is_some() {
+        return Err("--wait-secs is not for --dry-run, which sends nothing".to_owned());
+    }
     let what = what(path)?;
     let to = to_of(&to.ok_or(
         "say to when with --to: a time such as 2026-12-26T14:00:00Z, a request's number on \
          sys.intake, or last for before its latest change",
     )?)?;
-    if !dry_run {
-        return Err(
-            "fx undo sends nothing yet: an undo is to say what it undoes, and no request has a \
-             place for that (copies-and-undo.md, \"Rules\"); give --dry-run to see what it would \
-             put back"
-                .to_owned(),
-        );
-    }
     Ok(Command::Undo(Box::new(Given {
         what,
         to,
+        dry_run,
+        wait: Duration::from_secs(wait.unwrap_or(WAIT_SECS)),
         max_inputs: max_inputs.unwrap_or(MAX_INPUTS),
         json,
         conn: conn(&given, env)?,
@@ -253,11 +264,13 @@ pub(crate) struct Said {
     pub(crate) to: To,
     /// The decision on `wl.admission.out` that `--to` named, if it named one.
     pub(crate) decision: Option<u64>,
+    /// The request offset that `undo.to` records in the sent request body.
+    pub(crate) prior_request: Option<u64>,
     /// The step of the controller's feed the state is after, if not a time.
     pub(crate) step: Option<u64>,
 }
 
-/// What `fx undo --dry-run` found.
+/// What `fx undo` found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Shown {
     pub(crate) path: String,
@@ -327,7 +340,71 @@ pub(crate) async fn dry_run<L: Log>(control: &L, given: &Given) -> Result<Shown>
     shown.moment = said;
     shown.now = now;
     shown.seen = seen;
+    attach_undo(&mut shown);
     Ok(shown)
+}
+
+/// Inserts the `undo` metadata field into `shown.request`'s body so that
+/// `--dry-run` shows the exact request live `fx undo` sends (invariant K5).
+pub(crate) fn attach_undo(shown: &mut Shown) {
+    let Some((_, _, body)) = &mut shown.request else {
+        return;
+    };
+    let Some(obj) = body.as_object_mut() else {
+        return;
+    };
+    let meta = match shown.moment.to {
+        To::Request(request) => json!({"to": request}),
+        To::Time(micros) => json!({"time": time(micros)}),
+        To::Last => match shown.moment.prior_request.or(shown.moment.decision) {
+            Some(target) => json!({"to": target}),
+            None => json!({"to": 0}),
+        },
+    };
+    obj.insert("undo".to_owned(), meta);
+}
+
+/// Sends the undo request produced by [`dry_run`] with `if` set to `shown.seen`.
+/// Refuses locally without sending when there is nothing to send or the
+/// controller comparison already knows it would be refused.
+pub(crate) async fn send<L: Log, W: Requests>(
+    control: &L,
+    intake: &W,
+    shown: &Shown,
+    wait: Duration,
+) -> Result<Sent, Stopped> {
+    if let Some((word, reason)) = &shown.refused {
+        return Err(Stopped::Unasked(anyhow!(
+            "{} would refuse it now: {word}: {reason}",
+            shown.controller
+        )));
+    }
+    let Some((kind, key, body)) = &shown.request else {
+        let why = shown
+            .nothing
+            .clone()
+            .unwrap_or_else(|| "nothing to put back".to_owned());
+        return Err(Stopped::Unasked(anyhow!(why)));
+    };
+    let request = Request {
+        kind: kind.clone(),
+        key: key.clone(),
+        seen: shown.seen,
+        body: body.clone(),
+    };
+    sent::send(control, intake, &request, wait).await
+}
+
+/// Whether admission granted and the controller accepted the sent undo request.
+pub(crate) fn ok(sent: &Sent) -> bool {
+    match &sent.settled {
+        Settled::Granted { answer: None, .. } => true,
+        Settled::Granted {
+            answer: Some(answer),
+            ..
+        } => answer.outcome != "refused",
+        Settled::Refused { .. } => false,
+    }
 }
 
 /// The layout of the controller's snapshots that this build reads.
@@ -364,36 +441,48 @@ async fn moment<L: Log>(
     to: To,
     feed: &(StreamRef, Option<u16>),
 ) -> Result<(Moment, Said)> {
-    let decision = match to {
+    let (decision, prior_request) = match to {
         To::Time(micros) => {
             let said = Said {
                 to,
                 decision: None,
+                prior_request: None,
                 step: None,
             };
             return Ok((Moment::At(Target::Time(micros)), said));
         }
-        To::Request(request) => decision(control, |d| (d.request == request).then_some(()))
-            .await?
-            .map(|(offset, ())| offset)
-            .with_context(|| {
-                format!(
-                    "no decision about request {request} in admission's last {SCAN} records in {}",
-                    crate::typed::CONTROL
-                )
-            })?,
-        To::Last => {
-            let (resource, key) = (what.resource(), what.name());
-            decision(control, |d| d.about(resource, key).then_some(()))
+        To::Request(request) => {
+            let offset = decision(control, |d| (d.request == request).then_some(()))
                 .await?
                 .map(|(offset, ())| offset)
                 .with_context(|| {
                     format!(
-                        "admission granted nothing about {} in its last {SCAN} records in {}",
-                        what.path(),
+                        "no decision about request {request} in admission's last {SCAN} records in {}",
                         crate::typed::CONTROL
                     )
-                })?
+                })?;
+            (offset, Some(request))
+        }
+        To::Last => {
+            let (resource, key) = (what.resource(), what.name());
+            let (latest_offset, latest_req) =
+                decision(control, |d| d.about(resource, key).then_some(d.request))
+                    .await?
+                    .with_context(|| {
+                        format!(
+                            "admission granted nothing about {} in its last {SCAN} records in {}",
+                            what.path(),
+                            crate::typed::CONTROL
+                        )
+                    })?;
+            // Look for the granted request before the latest one so `undo.to`
+            // names the state we are restoring to when possible.
+            let prior = decision(control, |d| {
+                (d.about(resource, key) && d.request < latest_req).then_some(d.request)
+            })
+            .await?
+            .map(|(_, req)| req);
+            (latest_offset, prior.or(Some(latest_req)))
         }
     };
     let step = step_of(control, feed, decision).await?;
@@ -409,6 +498,7 @@ async fn moment<L: Log>(
     let said = Said {
         to,
         decision: Some(decision),
+        prior_request,
         step: match moment {
             Moment::At(Target::Offset(step)) => Some(step),
             _ => None,
@@ -630,6 +720,7 @@ impl Shown {
             moment: Said {
                 to: To::Last,
                 decision: None,
+                prior_request: None,
                 step: None,
             },
             now: 0,
@@ -794,9 +885,7 @@ fn time(micros: u64) -> String {
     crate::render::time(micros)
 }
 
-/// What `fx undo --dry-run` prints for people. Everything from the log is
-/// escaped.
-pub(crate) fn text(shown: &Shown) -> String {
+fn summary_text(shown: &Shown) -> String {
     let e = |t: &str| escape(t.as_bytes());
     let mut out = String::new();
     let _ = writeln!(
@@ -836,12 +925,79 @@ pub(crate) fn text(shown: &Shown) -> String {
             e(reason)
         );
     }
+    out
+}
+
+/// What `fx undo --dry-run` prints for people. Everything from the log is
+/// escaped.
+pub(crate) fn text(shown: &Shown) -> String {
+    let mut out = summary_text(shown);
     out.push_str("Nothing was sent (--dry-run).\n");
     out
 }
 
-/// [`text`] as one JSON object.
-pub(crate) fn json(shown: &Shown) -> String {
+/// What live `fx undo` prints for people after sending the request.
+pub(crate) fn sent_text(shown: &Shown, sent: &Sent, wait: Duration) -> String {
+    let e = |t: &str| escape(t.as_bytes());
+    let mut out = summary_text(shown);
+    match &sent.settled {
+        Settled::Refused {
+            decision,
+            reason,
+            word,
+            detail,
+        } => {
+            let why = word.as_deref().unwrap_or(reason.as_str());
+            let _ = writeln!(
+                out,
+                "admission refused request {} (decision {decision}): {}: {}",
+                sent.request,
+                e(why),
+                e(detail)
+            );
+        }
+        Settled::Granted {
+            decision,
+            answer: None,
+        } => {
+            let _ = writeln!(
+                out,
+                "sent request {} (granted at decision {decision}); {} did not answer within {}s",
+                sent.request,
+                sent.controller,
+                wait.as_secs()
+            );
+        }
+        Settled::Granted {
+            decision,
+            answer: Some(answer),
+        } => {
+            if answer.outcome == "refused" {
+                let word = answer.word.as_deref().unwrap_or("refused");
+                let reason = answer.reason.as_deref().unwrap_or("");
+                let _ = writeln!(
+                    out,
+                    "{} refused request {} (decision {decision}): {}: {}",
+                    sent.controller,
+                    sent.request,
+                    e(word),
+                    e(reason)
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "sent request {} (decision {decision}): {} answered {}",
+                    sent.request,
+                    sent.controller,
+                    e(&answer.outcome)
+                );
+            }
+        }
+    }
+    out
+}
+
+fn json_value(shown: &Shown, sent: Option<&Sent>) -> Value {
     let to = match shown.moment.to {
         To::Time(micros) => json!({"time": time(micros)}),
         To::Request(request) => json!({"request": request}),
@@ -854,7 +1010,7 @@ pub(crate) fn json(shown: &Shown) -> String {
         }
         r
     });
-    let value = json!({
+    let mut value = json!({
         "path": shown.path,
         "controller": shown.controller,
         "namespace": crate::typed::CONTROL,
@@ -867,9 +1023,50 @@ pub(crate) fn json(shown: &Shown) -> String {
         "left": shown.left,
         "request": request,
         "refused": shown.refused.as_ref().map(|(word, reason)| json!({"word": word, "reason": reason})),
-        "sent": false,
+        "sent": sent.is_some(),
     });
-    escaped(value).to_string() + "\n"
+    if let (Some(sent), Some(map)) = (sent, value.as_object_mut()) {
+        map.insert("sent_request".to_owned(), sent.request.into());
+        match &sent.settled {
+            Settled::Refused {
+                decision,
+                reason,
+                word,
+                detail,
+            } => {
+                map.insert("sent_decision".to_owned(), (*decision).into());
+                map.insert("outcome".to_owned(), "refused".into());
+                map.insert(
+                    "admission_refusal".to_owned(),
+                    json!({"reason": reason, "word": word, "detail": detail}),
+                );
+            }
+            Settled::Granted { decision, answer } => {
+                map.insert("sent_decision".to_owned(), (*decision).into());
+                map.insert(
+                    "outcome".to_owned(),
+                    answer
+                        .as_ref()
+                        .map_or("waiting", |a| a.outcome.as_str())
+                        .into(),
+                );
+                if let Some(answer) = answer {
+                    map.insert("answer".to_owned(), answer.json.clone());
+                }
+            }
+        }
+    }
+    value
+}
+
+/// [`text`] as one JSON object.
+pub(crate) fn json(shown: &Shown) -> String {
+    escaped(json_value(shown, None)).to_string() + "\n"
+}
+
+/// [`sent_text`] as one JSON object.
+pub(crate) fn sent_json(shown: &Shown, sent: &Sent) -> String {
+    escaped(json_value(shown, Some(sent))).to_string() + "\n"
 }
 
 #[cfg(test)]

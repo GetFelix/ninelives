@@ -247,6 +247,8 @@ fn every_type_needs_its_own_grant() {
         ("alert/delete", "busy", json!({})),
         ("quota/set", "everyone", json!({"vms": 5})),
         ("quota/delete", "everyone", json!({})),
+        ("trust/set", "everyone", json!({"class": "untrusted"})),
+        ("trust/delete", "everyone", json!({})),
         ("credential/set", "nas-login", set_credential()),
         (
             "credential/make",

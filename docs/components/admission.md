@@ -91,6 +91,7 @@ the other side takes.
 | `vm/copy`, `vm/keep`, `vm/end`, `network/copy` | `app.copy` | Only as an item of the three above ([below](#a-copy-of-an-app)) | `nl-vm-placement`, `nl-ipam` |
 | `alert/set`, `alert/delete` | `alert.set`, `alert.delete` | `node.view` on the machine for a rule about one, and on all of them for `node/*` | `nl-figures` |
 | `quota/set`, `quota/delete` | `quota.set` | | `nl-quota` |
+| `trust/set`, `trust/delete` | `trust.set` | | Here: `{"class", "labels", "principals"}` — required exclusive placement labels (`tenant=*`, `trust=*`, `dedicated=*`) per principal, named tenant, namespace (`ns.<name>`), or `everyone` ([#348](https://github.com/GetFelix/ninelives/issues/348)) |
 | `credential/set`, `credential/make`, `credential/end` | `credential.set` | `credential.cluster` to make a key of the cluster's own | `nl-credentials` |
 | `credential/delete` | `credential.delete` | | `nl-credentials` |
 
@@ -174,6 +175,7 @@ its VMs. `app/keep` and `app/end` have one item each, `vm/keep` and `vm/end`.
 | `changed_since` | A later request about the key was accepted than the one in `if` |
 | `one_at_a_time`, `past` | A machine: [below](#invariants). Its deadline has passed |
 | `not_by_itself` | A part of an app's copy that was asked for alone |
+| `trust_class` | A VM, volume, app, or running Wasm workload omitted its tenant's required exclusive placement label (`tenant=*`, `trust=*`, `dedicated=*`) or claimed one assigned to another tenant ([#348](https://github.com/GetFelix/ninelives/issues/348)) |
 | `exists`, `no_such`, `not_running`, `another_entry`, `is_copy`, `not_a_copy`, … | An app, a library entry or an alert rule: these are admission's decisions and nothing else, so it knows ([apps.md](apps.md#starting-and-stopping), [library.md](library.md#requests)) |
 
 ### State

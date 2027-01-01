@@ -1,11 +1,13 @@
 //! Requests about VMs, which `vm-placement` acts on.
 
+use std::collections::BTreeSet;
+
 use felixd_core::admission::{Allowed, Asked, Change, Refusal};
 use nl_vm_placement::body::{self, BodyError, VmAsk};
 use serde_json::Value;
 
 use crate::{
-    IMAGE_READ, NETWORK_ATTACH, VOLUME_ATTACH, VOLUME_CREATE, invalid, known, reads, storage,
+    IMAGE_READ, NETWORK_ATTACH, VOLUME_ATTACH, VOLUME_CREATE, invalid, reads, storage, trust,
 };
 
 pub(crate) const CREATE: &str = "ninelives:vm/create@1";
@@ -26,13 +28,17 @@ pub(crate) const ALSO: &[&str] = &[
 ];
 
 pub(crate) fn create(asked: &Asked) -> Result<Allowed, Refusal> {
-    describe(asked, body::vm)?;
-    known()
+    let exclusive = describe(asked, body::vm)?;
+    Ok(Change::Hold(trust::vm_kept_body(&exclusive)).into())
 }
 
 pub(crate) fn reconfigure(asked: &Asked) -> Result<Allowed, Refusal> {
-    describe(asked, body::reconfigure)?;
-    changed()
+    let exclusive = describe(asked, body::reconfigure)?;
+    if asked.held().is_some() {
+        Ok(Change::Hold(trust::vm_kept_body(&exclusive)).into())
+    } else {
+        changed()
+    }
 }
 
 /// A request about a VM that is there. One that nobody made here, as an app's
@@ -44,9 +50,13 @@ fn changed() -> Result<Allowed, Refusal> {
 
 /// The VM's description, whole. What it names is asked for in the order it
 /// stands there, so the refusal is of the first.
-fn describe(asked: &Asked, read: fn(&Value) -> Result<VmAsk, BodyError>) -> Result<(), Refusal> {
+fn describe(
+    asked: &Asked,
+    read: fn(&Value) -> Result<VmAsk, BodyError>,
+) -> Result<BTreeSet<String>, Refusal> {
     named(asked)?;
     let ask = read(&asked.request.body).map_err(invalid)?;
+    trust::check_asked_labels(asked, &ask.on)?;
     for disk in &ask.disks {
         if let Some(volume) = &disk.volume {
             asked.holds(VOLUME_ATTACH, volume)?;
@@ -67,7 +77,7 @@ fn describe(asked: &Asked, read: fn(&Value) -> Result<VmAsk, BodyError>) -> Resu
     for nic in &ask.nics {
         asked.holds(NETWORK_ATTACH, &nic.network)?;
     }
-    Ok(())
+    Ok(trust::exclusive_in_set(&ask.on))
 }
 
 pub(crate) fn start(asked: &Asked) -> Result<Allowed, Refusal> {
@@ -93,6 +103,7 @@ pub(crate) fn restart(asked: &Asked) -> Result<Allowed, Refusal> {
 pub(crate) fn migrate(asked: &Asked) -> Result<Allowed, Refusal> {
     named(asked)?;
     body::migrate(&asked.request.body).map_err(invalid)?;
+    trust::check_vm_migrate(asked)?;
     changed()
 }
 

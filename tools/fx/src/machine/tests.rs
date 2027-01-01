@@ -53,6 +53,24 @@ fn label_sends_on_off_and_the_images_word() {
         panic!("not a request");
     };
     assert_eq!(given.wait, Duration::from_secs(5));
+
+    // Exclusive key=value trust/tenant labels (#348).
+    let Command::Typed(given) = parsed(&[
+        "label",
+        "worker-1",
+        "trust=untrusted=on",
+        "tenant=acme=off",
+        "site=dc1=",
+    ])
+    .unwrap() else {
+        panic!("not a request");
+    };
+    let request = given.ask.request().unwrap();
+    assert_eq!(
+        request.body,
+        json!({"labels": {"site=dc1": null, "tenant=acme": false, "trust=untrusted": true}})
+    );
+    nl_vm_placement::body::labels(&request.body).unwrap();
 }
 
 #[test]

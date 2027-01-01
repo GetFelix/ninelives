@@ -1209,11 +1209,19 @@ fn volume(
                 );
             }
             let machine = take("--machine");
-            for name in machine.iter().chain(&labels) {
-                if !valid_id(name) {
+            if let Some(name) = &machine
+                && !valid_id(name)
+            {
+                return Err(format!(
+                    "{} is not a machine's name: 1 to 64 of a-z, 0-9 and '-'",
+                    escape(name.as_bytes())
+                ));
+            }
+            for label in &labels {
+                if !nl_vm_placement::body::label_ok(label) {
                     return Err(format!(
-                        "{} is not a machine's name or a label: 1 to 64 of a-z, 0-9 and '-'",
-                        escape(name.as_bytes())
+                        "{} is not a label: 1 to 64 of a-z, 0-9 and '-' (or key=value of those)",
+                        escape(label.as_bytes())
                     ));
                 }
             }

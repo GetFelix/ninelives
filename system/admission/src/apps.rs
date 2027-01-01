@@ -15,7 +15,7 @@ use nl_library::request::Item;
 use serde_json::{Map, Value, json};
 
 use crate::library::refused;
-use crate::{invalid, networks, vms};
+use crate::{invalid, networks, trust, vms};
 
 /// The apps this request is decided by, as the requests before left them.
 fn apps(asked: &Asked) -> Result<Apps, Refusal> {
@@ -59,10 +59,14 @@ pub(crate) const RUN: &str = "workload.run";
 /// What starting and updating an app also need.
 pub(crate) const ALSO: &[&str] = &[RUN];
 
-/// Refuses a felixd workload that whoever asks may not run here.
+/// Refuses a felixd workload that whoever asks may not run here, or whose
+/// placement violates their trust class (#348).
 fn may_run(asked: &Asked, item: &Item) -> Result<(), Refusal> {
     match item {
-        Item::Workload { id, .. } => asked.holds(RUN, &format!("system_{id}")),
+        Item::Workload { id, request, .. } => {
+            asked.holds(RUN, &format!("system_{id}"))?;
+            trust::check_workload_value(asked.resources, asked.requester, request)
+        }
         Item::Resource { .. } => Ok(()),
     }
 }
@@ -214,7 +218,12 @@ pub(crate) fn step(asked: &Asked) -> Result<Allowed, Refusal> {
     let mut items = Vec::new();
     for act in acts {
         match act {
-            Act::Run(item) => items.extend(run(asked, &before, item)?),
+            Act::Run(item) => {
+                if let Item::Workload { request, .. } = &item {
+                    trust::check_workload_value(asked.resources, by, request)?;
+                }
+                items.extend(run(asked, &before, item)?);
+            }
             Act::Stop(item) => items.extend(halt(item)),
             // Only a request for one of them has it.
             Act::Copy(_) | Act::Keep | Act::End => {}

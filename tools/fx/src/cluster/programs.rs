@@ -33,6 +33,7 @@ pub(crate) struct Program {
     inputs: &'static [&'static str],
     settings: &'static [(&'static str, Setting)],
     views: &'static [&'static str],
+    effects: &'static [&'static str],
 }
 
 /// What a cluster's VMs, volumes, networks, images and backups need.
@@ -47,6 +48,7 @@ pub(crate) const PROGRAMS: [Program; 7] = [
         ],
         settings: &[("lease-seconds", Setting::Is("3600"))],
         views: &["out"],
+        effects: &[],
     },
     Program {
         id: "vm-placement",
@@ -62,6 +64,7 @@ pub(crate) const PROGRAMS: [Program; 7] = [
         ],
         settings: &[("issuer", Setting::Issuer)],
         views: &["desired"],
+        effects: &[],
     },
     // Volumes on two machines (0022), and where a VM with one starts when its
     // machine is gone.
@@ -75,6 +78,7 @@ pub(crate) const PROGRAMS: [Program; 7] = [
         ],
         settings: &[("issuer", Setting::Issuer)],
         views: &["desired"],
+        effects: &[],
     },
     Program {
         id: "vm-ha",
@@ -86,12 +90,14 @@ pub(crate) const PROGRAMS: [Program; 7] = [
         ],
         settings: &[("issuer", Setting::Issuer)],
         views: &["out"],
+        effects: &[],
     },
     Program {
         id: "images",
         inputs: &["wl.admission.out"],
         settings: &[],
         views: &["out"],
+        effects: &[],
     },
     // Backups now and on a schedule, and which of them to keep (vm-backup.md).
     Program {
@@ -99,6 +105,7 @@ pub(crate) const PROGRAMS: [Program; 7] = [
         inputs: &["wl.admission.out", "wl.vm-placement.out", "obs.vm-backup"],
         settings: &[("issuer", Setting::Issuer)],
         views: &["desired"],
+        effects: &[],
     },
     // Which machines are in the tunnel that private networks cross machines
     // through (tunnel.md).
@@ -107,6 +114,7 @@ pub(crate) const PROGRAMS: [Program; 7] = [
         inputs: &["inputs.tunnel"],
         settings: &[("issuer", Setting::Issuer)],
         views: &["out"],
+        effects: &[],
     },
 ];
 
@@ -147,6 +155,54 @@ pub(crate) fn names_run_args(
     args
 }
 
+const fn optional(
+    id: &'static str,
+    inputs: &'static [&'static str],
+    settings: &'static [(&'static str, Setting)],
+    views: &'static [&'static str],
+    effects: &'static [&'static str],
+) -> Program {
+    Program {
+        id,
+        inputs,
+        settings,
+        views,
+        effects,
+    }
+}
+
+/// Telemetry & alerting workloads (`system/figures-workloads`, #339). Started
+/// automatically by `fx cluster init --programs <dir>` whenever `<id>.wasm` is
+/// present in `<dir>`, and skipped gracefully on older kits that omit them.
+pub(crate) const OPTIONAL_PROGRAMS: [Program; 2] = [
+    optional(
+        "figures",
+        &["wl.vm-placement.out", "inputs.figures"],
+        &[("issuer", Setting::Issuer)],
+        &["out"],
+        &[],
+    ),
+    optional(
+        "alerts",
+        &["wl.admission.out", "wl.vm-placement.out", "inputs.figures"],
+        &[("issuer", Setting::Issuer)],
+        &["firing"],
+        &["felixd:time/alarm@0.1.0"],
+    ),
+];
+
+/// Every program `fx cluster init --programs <dir>` will start: all required
+/// [`PROGRAMS`] plus whichever [`OPTIONAL_PROGRAMS`] exist on disk in `dir`.
+pub(crate) fn selected(dir: &Path) -> Vec<&'static Program> {
+    let mut out: Vec<&'static Program> = PROGRAMS.iter().collect();
+    for program in &OPTIONAL_PROGRAMS {
+        if program.file(dir).is_file() {
+            out.push(program);
+        }
+    }
+    out
+}
+
 /// `felixd run`'s arguments for `program`, after felixd itself.
 pub(crate) fn run_args(
     c: &Cluster,
@@ -170,6 +226,9 @@ pub(crate) fn run_args(
     }
     for view in program.views {
         pair("--view", (*view).to_owned());
+    }
+    for effect in program.effects {
+        pair("--effect", (*effect).to_owned());
     }
     pair("--wait-secs", WAIT_SECS.to_string());
     args.push(program.file(dir).into());

@@ -887,8 +887,10 @@ fn Live() -> Element {
             }
         }
 
+        crate::telemetry::ClusterTelemetrySection { compact: false }
+
         p { class: "note",
-            "Live statistics computed from this cluster's request log, workloads cache, nodes cache and VM placement. 24-hour effect latency heatmaps and host CPU/disk time-series require the telemetry collector."
+            "Live statistics from this cluster's request log, workloads cache, nodes cache, VM placement, and figures/alerts Prometheus telemetry views."
         }
     }
 }

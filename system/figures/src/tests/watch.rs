@@ -373,3 +373,143 @@ fn a_restart_changes_nothing() {
     assert!(one == run(true));
     assert!(one.0.len() > 100, "{}", one.0.len());
 }
+
+#[test]
+fn service_telemetry_alerts_fire_and_clear_on_shard_latency_and_expiry_rules() {
+    let mut w = World::default();
+    let send_with_services = |w: &mut World, machine: &str, at: u64, services: Value| {
+        w.wait(at);
+        let (raw, who) = w.machines.report(machine, at, &[(Cpu, 100)], &[]);
+        let mut payload: Value = serde_json::from_slice(&raw).unwrap();
+        payload["services"] = services;
+        let out = w
+            .alerts
+            .reported(payload.to_string().as_bytes(), ISSUER, &who, at)
+            .unwrap();
+        w.put(at, out);
+    };
+
+    // Valid rules: shard health, broker fsync latency, felixd divergences, expiring credentials.
+    w.decide(
+        T,
+        "set",
+        "no-majority",
+        "op",
+        json!({"of": "node/*", "figure": "controlplane.without_majority", "above": 0, "for_s": 0, "tell": "ops"}),
+    );
+    w.decide(
+        T,
+        "set",
+        "under-rep",
+        "op",
+        json!({"of": "node/*", "figure": "controlplane.under_replicated", "above": 0, "for_s": 0, "tell": "ops"}),
+    );
+    w.decide(
+        T,
+        "set",
+        "slow-fsync",
+        "op",
+        json!({"of": "node/*", "figure": "broker.sync_ms", "above": 100, "for_s": 0, "tell": "ops"}),
+    );
+    w.decide(
+        T,
+        "set",
+        "broker-cert",
+        "op",
+        json!({"of": "node/*", "figure": "broker.credential_s", "below": 86_400, "for_s": 0, "tell": "ops"}),
+    );
+    w.decide(
+        T,
+        "set",
+        "felixd-token",
+        "op",
+        json!({"of": "node/*", "figure": "felixd.token_s", "below": 3_600, "for_s": 0, "tell": "ops"}),
+    );
+    w.decide(
+        T,
+        "set",
+        "felixd-div",
+        "op",
+        json!({"of": "node/*", "figure": "felixd.divergences", "above": 0, "for_s": 0, "tell": "ops"}),
+    );
+    // Invalid rules: service metric on VM, above on expiry metric, below on non-expiry metric.
+    w.decide(
+        T,
+        "set",
+        "bad-vm-svc",
+        "op",
+        json!({"of": "vm/*", "figure": "broker.sync_ms", "above": 100, "tell": "ops"}),
+    );
+    w.decide(
+        T,
+        "set",
+        "bad-dir-1",
+        "op",
+        json!({"of": "node/*", "figure": "broker.credential_s", "above": 100, "tell": "ops"}),
+    );
+    w.decide(
+        T,
+        "set",
+        "bad-dir-2",
+        "op",
+        json!({"of": "node/*", "figure": "controlplane.without_majority", "below": 1, "tell": "ops"}),
+    );
+
+    // Healthy report: nothing fires.
+    send_with_services(
+        &mut w,
+        "core-1",
+        T + 10 * S,
+        json!({
+            "controlplane": {"up": 1, "under_replicated": 0, "without_majority": 0},
+            "broker": {"up": 1, "sync_ms_sum": 120, "sync_count": 10, "credential_s": 604_800},
+            "felixd": {"up": 1, "divergences": 0, "token_s": 86_400}
+        }),
+    );
+    assert!(w.firing.is_empty(), "{:?}", w.firing);
+
+    // Degraded report: all 6 service rules fire!
+    send_with_services(
+        &mut w,
+        "core-1",
+        T + 20 * S,
+        json!({
+            "controlplane": {"up": 1, "under_replicated": 2, "without_majority": 1},
+            "broker": {"up": 1, "sync_ms_sum": 2_500, "sync_count": 10, "credential_s": 1_800},
+            "felixd": {"up": 1, "divergences": 1, "token_s": 900}
+        }),
+    );
+    for rule in [
+        "no-majority",
+        "under-rep",
+        "slow-fsync",
+        "broker-cert",
+        "felixd-token",
+        "felixd-div",
+    ] {
+        let key = format!("op/{rule}/node/core-1");
+        assert!(w.firing.contains_key(&key), "missing firing {key}");
+    }
+    assert_eq!(
+        w.firing["op/broker-cert/node/core-1"]["below"],
+        json!(86_400)
+    );
+    assert_eq!(
+        w.firing["op/broker-cert/node/core-1"]["value"],
+        json!(1_800)
+    );
+    assert_eq!(w.firing["op/slow-fsync/node/core-1"]["value"], json!(250));
+
+    // Recovered report: all 6 clear cleanly!
+    send_with_services(
+        &mut w,
+        "core-1",
+        T + 30 * S,
+        json!({
+            "controlplane": {"up": 1, "under_replicated": 0, "without_majority": 0},
+            "broker": {"up": 1, "sync_ms_sum": 50, "sync_count": 10, "credential_s": 604_800},
+            "felixd": {"up": 1, "divergences": 0, "token_s": 86_400}
+        }),
+    );
+    assert!(w.firing.is_empty(), "{:?}", w.firing);
+}

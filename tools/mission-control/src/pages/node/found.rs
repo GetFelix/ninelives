@@ -742,6 +742,7 @@ pub(crate) fn Node(id: String) -> Element {
                 Report::Read(_) => rsx! {},
             }
         }
+        super::telemetry::NodeTelemetry { id: m.id.clone() }
         Panel { title: "Programs".to_string(),
             ReadNotice { notice: programs_notice }
             if programs_known && held.is_empty() {

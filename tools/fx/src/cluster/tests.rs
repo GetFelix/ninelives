@@ -1093,3 +1093,54 @@ fn removing_an_operator_reaches_nl_people_between_the_issuer_and_felix() {
     assert!(cp.revoked.is_empty());
     assert_eq!(removed.people, None);
 }
+
+#[test]
+fn optional_figures_and_alerts_start_when_present_in_programs_dir() {
+    let dir = scratch("init-figures-alerts");
+    std::fs::create_dir_all(&dir).unwrap();
+    let init = a_system_init(&dir);
+    let progs = init.programs.as_ref().unwrap();
+    std::fs::write(progs.join("figures.wasm"), b"\0asm figures").unwrap();
+    std::fs::write(progs.join("alerts.wasm"), b"\0asm alerts").unwrap();
+    let (c, init) = cluster(init);
+
+    let shown = preview(&c, &init).unwrap();
+    assert!(shown.contains("figures, alerts"), "{shown}");
+    assert!(shown.contains("inputs.tunnel, inputs.figures"), "{shown}");
+    assert!(shown.contains("figures sha256 "), "{shown}");
+    assert!(shown.contains("alerts sha256 "), "{shown}");
+
+    let store = crate::tokens::Store::open(&dir.join("tokens"), "cluster").unwrap();
+    let mut issuer = both(vec![nodes(vec![node("core-1", Role::Core, 1, false)])]);
+    let mut felix = two_tokens();
+    let mut runner = FakeRunner::default();
+    let (ended, finalized) = run_init(&c, &init, &store, &mut issuer, &mut felix, &mut runner);
+    let ended = ended.unwrap();
+    assert_eq!(ended.exit, Exit::Code(0));
+    assert_eq!(ended.last, "felixd run for alerts");
+    let figures_stream_creates = finalized
+        .iter()
+        .filter(|(_, msg)| msg == "inputs.figures in system Stream(ForGood)")
+        .count();
+    assert_eq!(figures_stream_creates, 1);
+
+    let figures_args = &runner.ran[runner.ran.len() - 2].1;
+    assert_eq!(values(figures_args, "--id"), ["figures"]);
+    assert_eq!(
+        values(figures_args, "--input"),
+        ["wl.vm-placement.out", "inputs.figures"]
+    );
+    assert_eq!(values(figures_args, "--set"), [format!("issuer={ISS}")]);
+    assert_eq!(values(figures_args, "--view"), ["out"]);
+    assert!(values(figures_args, "--effect").is_empty());
+
+    let alerts_args = &runner.ran[runner.ran.len() - 1].1;
+    assert_eq!(values(alerts_args, "--id"), ["alerts"]);
+    assert_eq!(
+        values(alerts_args, "--input"),
+        ["wl.admission.out", "wl.vm-placement.out", "inputs.figures"]
+    );
+    assert_eq!(values(alerts_args, "--set"), [format!("issuer={ISS}")]);
+    assert_eq!(values(alerts_args, "--view"), ["firing"]);
+    assert_eq!(values(alerts_args, "--effect"), ["felixd:time/alarm@0.1.0"]);
+}

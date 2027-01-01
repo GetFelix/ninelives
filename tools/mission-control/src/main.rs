@@ -46,6 +46,7 @@ mod start;
 #[cfg(all(feature = "desktop", unix))]
 mod starting;
 mod teams;
+mod telemetry;
 mod trail;
 #[cfg(all(feature = "desktop", unix))]
 mod trouble;

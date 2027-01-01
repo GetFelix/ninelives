@@ -217,6 +217,273 @@ pub(crate) fn subjects(rules: &[Rule]) -> Vec<Subject<'_>> {
     out
 }
 
+/// Severity level for a live telemetry or workload alert.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(crate) enum LiveAlertSeverity {
+    Danger,
+    Warn,
+}
+
+impl LiveAlertSeverity {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            LiveAlertSeverity::Danger => "critical",
+            LiveAlertSeverity::Warn => "warning",
+        }
+    }
+}
+
+/// One active alert surfaced on live Mission Control pages from either the
+/// `alerts` workload's `firing` view or live `figures/out` service telemetry.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct LiveAlert {
+    pub(crate) severity: LiveAlertSeverity,
+    pub(crate) source: &'static str,
+    pub(crate) rule: String,
+    pub(crate) subject: String,
+    pub(crate) summary: String,
+    pub(crate) detail: String,
+}
+
+/// Warning / critical thresholds for live telemetry checks.
+const CRED_CRITICAL_S: u64 = 3_600;
+const CRED_WARN_S: u64 = 86_400;
+const FSYNC_WARN_MS: f64 = 100.0;
+const FSYNC_CRITICAL_MS: f64 = 250.0;
+
+/// Combines active `alerts/firing` records from the `alerts` system workload
+/// with live Felix shard health, broker fsync/storage, `felixd` error, and
+/// expiring credential/token evaluations over [`crate::telemetry::ClusterTelemetryView`].
+pub(crate) fn evaluate_telemetry_alerts(
+    cluster: &crate::telemetry::ClusterTelemetryView,
+    firing: &[crate::telemetry::FiringAlertView],
+) -> Vec<LiveAlert> {
+    use crate::telemetry::{avg_ms, fmt_duration_s, fmt_ms};
+
+    let mut out = Vec::new();
+
+    // 1. Active alerts emitted by the `alerts` workload (`alerts/firing/...`).
+    for f in firing {
+        let severity = if f.figure == "controlplane.without_majority"
+            || f.figure == "controlplane.unplaceable"
+            || f.figure == "felixd.divergences"
+            || f.figure == "quiet"
+            || (f.below && f.value.is_some_and(|v| v < CRED_CRITICAL_S))
+        {
+            LiveAlertSeverity::Danger
+        } else {
+            LiveAlertSeverity::Warn
+        };
+        let cmp = if f.below { "below" } else { "above" };
+        let summary = match (f.value, f.threshold) {
+            (Some(v), Some(t)) if f.below => format!(
+                "{} is {} ({cmp} {})",
+                f.figure,
+                fmt_duration_s(v),
+                fmt_duration_s(t)
+            ),
+            (Some(v), Some(t)) => format!("{} = {v} ({cmp} {t})", f.figure),
+            (Some(v), None) => format!("{} = {v}", f.figure),
+            (None, Some(t)) => format!("{} {cmp} {t}", f.figure),
+            (None, None) => format!("{} triggered", f.figure),
+        };
+        let detail = if f.since_ms > 0 {
+            format!("firing since {}", crate::feed::clock_utc(f.since_ms))
+        } else {
+            "active in alerts/firing".to_string()
+        };
+        out.push(LiveAlert {
+            severity,
+            source: "alerts/firing",
+            rule: f.rule.clone(),
+            subject: f.of.clone(),
+            summary,
+            detail,
+        });
+    }
+
+    // 2. Cluster-wide Felix shard health from control-plane Prometheus scrapes.
+    if let Some(n) = cluster.shards.without_majority.filter(|n| *n > 0) {
+        out.push(LiveAlert {
+            severity: LiveAlertSeverity::Danger,
+            source: "controlplane",
+            rule: "shards-without-majority".to_string(),
+            subject: "cluster".to_string(),
+            summary: format!(
+                "{n} shard{} lost Raft majority",
+                if n == 1 { "" } else { "s" }
+            ),
+            detail: "writes to affected streams/caches are blocked until peers recover".to_string(),
+        });
+    }
+    if let Some(n) = cluster.shards.unplaceable.filter(|n| *n > 0) {
+        out.push(LiveAlert {
+            severity: LiveAlertSeverity::Danger,
+            source: "controlplane",
+            rule: "shards-unplaceable".to_string(),
+            subject: "cluster".to_string(),
+            summary: format!("{n} unplaceable shard{}", if n == 1 { "" } else { "s" }),
+            detail: "check storage machine availability and placement constraints".to_string(),
+        });
+    }
+    let under = cluster.shards.under_replicated.unwrap_or(0);
+    let missing = cluster.shards.replicas_missing.unwrap_or(0);
+    if under > 0 || missing > 0 {
+        out.push(LiveAlert {
+            severity: LiveAlertSeverity::Warn,
+            source: "controlplane",
+            rule: "shards-under-replicated".to_string(),
+            subject: "cluster".to_string(),
+            summary: format!("{under} under-replicated · {missing} replicas missing"),
+            detail: format!(
+                "{} off-placement · {} moves waiting",
+                cluster.shards.off_placement,
+                cluster.shards.moves_waiting.unwrap_or(0)
+            ),
+        });
+    }
+
+    // 3. Broker storage / fsync health & per-node credential expiry.
+    if cluster.shards.storage_full > 0 {
+        out.push(LiveAlert {
+            severity: LiveAlertSeverity::Danger,
+            source: "broker",
+            rule: "broker-storage-full".to_string(),
+            subject: "cluster".to_string(),
+            summary: format!(
+                "{} broker storage-full event(s)",
+                cluster.shards.storage_full
+            ),
+            detail: "free disk space or add storage machines immediately".to_string(),
+        });
+    }
+    if cluster.shards.storage_errors > 0 || cluster.shards.sync_failures > 0 {
+        out.push(LiveAlert {
+            severity: LiveAlertSeverity::Warn,
+            source: "broker",
+            rule: "broker-storage-errors".to_string(),
+            subject: "cluster".to_string(),
+            summary: format!(
+                "{} storage errors · {} fsync failures",
+                cluster.shards.storage_errors, cluster.shards.sync_failures
+            ),
+            detail: "inspect disk health on reporting storage brokers".to_string(),
+        });
+    }
+
+    // 4. Cluster-wide `felixd` divergences, failures, and operator holds.
+    if cluster.felixd.divergences > 0 {
+        out.push(LiveAlert {
+            severity: LiveAlertSeverity::Danger,
+            source: "felixd",
+            rule: "felixd-divergence".to_string(),
+            subject: "cluster".to_string(),
+            summary: format!(
+                "{} replay divergence{}",
+                cluster.felixd.divergences,
+                if cluster.felixd.divergences == 1 {
+                    ""
+                } else {
+                    "s"
+                }
+            ),
+            detail: "determinism mismatch detected across felixd workers".to_string(),
+        });
+    }
+    if cluster.felixd.failures > 0
+        || cluster.felixd.needs_operator > 0
+        || cluster.felixd.degraded_nodes > 0
+    {
+        out.push(LiveAlert {
+            severity: LiveAlertSeverity::Warn,
+            source: "felixd",
+            rule: "felixd-errors".to_string(),
+            subject: "cluster".to_string(),
+            summary: format!(
+                "{} failures · {} need operator · {} degraded nodes",
+                cluster.felixd.failures,
+                cluster.felixd.needs_operator,
+                cluster.felixd.degraded_nodes
+            ),
+            detail: "check Programs and Machines for parked or degraded workloads".to_string(),
+        });
+    }
+
+    // 5. Per-machine fsync latency spikes & expiring broker/felixd credentials.
+    for (machine, m) in &cluster.machines {
+        if let Some(b) = &m.now.broker {
+            if let Some(ms) = avg_ms(b.sync_ms_sum, b.sync_count)
+                && ms >= FSYNC_WARN_MS
+            {
+                let severity = if ms >= FSYNC_CRITICAL_MS {
+                    LiveAlertSeverity::Danger
+                } else {
+                    LiveAlertSeverity::Warn
+                };
+                out.push(LiveAlert {
+                    severity,
+                    source: "broker",
+                    rule: "broker-fsync-latency".to_string(),
+                    subject: format!("node/{machine}"),
+                    summary: format!("mean fsync latency {}", fmt_ms(Some(ms))),
+                    detail: format!(
+                        "{} syncs observed · check WAL disk latency",
+                        b.sync_count.unwrap_or(0)
+                    ),
+                });
+            }
+            if let Some(secs) = b.credential_s
+                && secs < CRED_WARN_S
+            {
+                let severity = if secs < CRED_CRITICAL_S {
+                    LiveAlertSeverity::Danger
+                } else {
+                    LiveAlertSeverity::Warn
+                };
+                out.push(LiveAlert {
+                    severity,
+                    source: "broker",
+                    rule: "broker-credential-expiring".to_string(),
+                    subject: format!("node/{machine}"),
+                    summary: format!("broker credential expires in {}", fmt_duration_s(secs)),
+                    detail: "verify issuer / nl-join renewal on this machine".to_string(),
+                });
+            }
+        }
+        for (svc, snap) in [
+            ("felixd", &m.now.felixd),
+            ("felixd-system", &m.now.felixd_system),
+        ] {
+            if let Some(f) = snap
+                && let Some(secs) = f.token_s
+                && secs < CRED_WARN_S
+            {
+                let severity = if secs < CRED_CRITICAL_S {
+                    LiveAlertSeverity::Danger
+                } else {
+                    LiveAlertSeverity::Warn
+                };
+                out.push(LiveAlert {
+                    severity,
+                    source: svc,
+                    rule: format!("{svc}-token-expiring"),
+                    subject: format!("node/{machine}"),
+                    summary: format!("{svc} token expires in {}", fmt_duration_s(secs)),
+                    detail: "verify token refresh loop with the issuer".to_string(),
+                });
+            }
+        }
+    }
+
+    out.sort_by(|a, b| {
+        a.severity
+            .cmp(&b.severity)
+            .then_with(|| a.rule.cmp(&b.rule))
+            .then_with(|| a.subject.cmp(&b.subject))
+    });
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -299,5 +566,81 @@ mod tests {
             assert!(names.contains(&r.target), "{}", r.name);
             assert!(r.record().contains(&format!("target      {}", r.target)));
         }
+    }
+
+    #[test]
+    fn live_telemetry_alerts_surface_shard_latency_and_expiring_credentials() {
+        use std::collections::BTreeMap;
+
+        use crate::telemetry::{
+            BrokerSnapshot, ClusterTelemetryView, FelixdSnapshot, FelixdTotalsView,
+            FiringAlertView, MachineTelemetryView, NodeTelemetryNow, NodeTelemetrySeries,
+            ShardTotalsView,
+        };
+
+        let mut machines = BTreeMap::new();
+        machines.insert(
+            "core-1".to_string(),
+            MachineTelemetryView {
+                now: NodeTelemetryNow {
+                    broker: Some(BrokerSnapshot {
+                        up: true,
+                        sync_ms_sum: Some(3_000),
+                        sync_count: Some(10),
+                        credential_s: Some(1_800),
+                        ..Default::default()
+                    }),
+                    felixd: Some(FelixdSnapshot {
+                        up: true,
+                        token_s: Some(43_200),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                series: NodeTelemetrySeries::default(),
+            },
+        );
+        let cluster = ClusterTelemetryView {
+            machines,
+            shards: ShardTotalsView {
+                under_replicated: Some(2),
+                without_majority: Some(1),
+                storage_errors: 1,
+                ..Default::default()
+            },
+            felixd: FelixdTotalsView {
+                divergences: 1,
+                failures: 2,
+                ..Default::default()
+            },
+        };
+        let firing = vec![FiringAlertView {
+            rule: "custom-rule".to_string(),
+            of: "node/core-1".to_string(),
+            figure: "controlplane.without_majority".to_string(),
+            threshold: Some(0),
+            below: false,
+            value: Some(1),
+            since_ms: 1_700_000_000_000,
+        }];
+
+        let found = evaluate_telemetry_alerts(&cluster, &firing);
+        let rules: Vec<&str> = found.iter().map(|a| a.rule.as_str()).collect();
+        for expected in [
+            "custom-rule",
+            "shards-without-majority",
+            "shards-under-replicated",
+            "broker-storage-errors",
+            "broker-fsync-latency",
+            "broker-credential-expiring",
+            "felixd-divergence",
+            "felixd-errors",
+            "felixd-token-expiring",
+        ] {
+            assert!(rules.contains(&expected), "missing {expected} in {rules:?}");
+        }
+        // Critical alerts sort before warning alerts.
+        assert_eq!(found[0].severity, LiveAlertSeverity::Danger);
+        assert_eq!(found.last().unwrap().severity, LiveAlertSeverity::Warn);
     }
 }

@@ -192,7 +192,7 @@ class Profiles(unittest.TestCase):
             # The pool path (felixd#379): a channel pair, sent with SCM_RIGHTS.
             self.assertEqual(run(data, t["socketpair"], (AF_UNIX, SOCK_STREAM)), ALLOW)
             self.assertEqual(run(data, t["socketpair"], (AF_INET, SOCK_STREAM)), DENY)
-            for call in ("sendmsg", "recvmsg", "memfd_create", "membarrier"):
+            for call in ("sendmsg", "recvmsg", "memfd_create", "membarrier", "listen", "accept4"):
                 self.assertEqual(run(data, t[call]), ALLOW, call)
             self.assertEqual(run(data, t["prctl"], (4, 0)), ALLOW)          # PR_SET_DUMPABLE
             self.assertEqual(run(data, t["prctl"], (1, 9)), DENY)           # PR_SET_PDEATHSIG

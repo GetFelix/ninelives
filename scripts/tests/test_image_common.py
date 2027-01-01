@@ -347,21 +347,21 @@ class Variants(unittest.TestCase):
             self.assertEqual(by_uid.get(s["uid"]), s["name"])
             self.assertIn(s["gid"], groups)
             # The smoke services run Felix and felixd under their own
-            # profiles (#272), probe-refused under felixd's to see it refuse
+            # profiles (#272), probe-refused under figures' to see it refuse
             # (#370); every other probe under the allow-all program.
             if s["name"] in ("time", "time-host"):
                 self.assertEqual(s["seccomp"], ic.TIME_SECCOMP)
             elif s["name"].startswith("network"):
                 self.assertEqual(s["seccomp"], f"/usr/lib/ninelives/seccomp/{s['name']}.bpf")
             elif s["name"] == "probe-refused":
-                self.assertEqual(s["seccomp"], "/usr/lib/ninelives/seccomp/felixd.bpf")
+                self.assertEqual(s["seccomp"], "/usr/lib/ninelives/seccomp/figures.bpf")
             elif not s["name"].startswith("smoke-"):
                 self.assertEqual(s["seccomp"], ic.TEST_SECCOMP)
             if s["name"] not in ("time", "time-host", "network", "network-parse"):
                 self.assertEqual(s["exec"][:2], ["/usr/lib/ninelives/init", "probe"])
         for arch in ("x86_64", "aarch64"):
             profiles = {f"/usr/lib/ninelives/seccomp/{p}.bpf": ic.image_seccomp.compile_profile(p, arch)
-                        for p in ("felix-controlplane", "felix-broker", "felixd", "vm-escape")}
+                        for p in ("felix-controlplane", "felix-broker", "felixd", "figures", "vm-escape")}
             self.assertEqual(ic.variant_files("test", arch), {
                 **profiles,
                 ic.TEST_SECCOMP: ic.ALLOW_ALL,

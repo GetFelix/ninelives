@@ -16,7 +16,7 @@ usage: nl-figures [--print] [--data DIR] [--slots DIR]
   --data DIR            the data partition, whose size is reported
   --slots DIR           the control group that holds one group for each VM slot
   --port SERVICE=ADDR   a metrics port on loopback, of broker, controlplane,
-                        felixd or vm-driver
+                        felixd, felixd-system or vm-driver
   --print               write each report to standard output, and none to Felix
 
 From the environment: FELIXD_NODE_ID, the machine's name,

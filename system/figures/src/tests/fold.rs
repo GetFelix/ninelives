@@ -302,6 +302,21 @@ fn now_and_what_is_no_view() {
         now(&cpu(3), T),
         format!("{{\"at\":{T},\"cpu\":3,\"format\":1}}")
     );
+    assert_eq!(
+        now_node(&cpu(3), &BTreeMap::new(), T),
+        now(&cpu(3), T),
+        "empty services are omitted"
+    );
+    let services = BTreeMap::from([(
+        "broker".to_owned(),
+        BTreeMap::from([("led".to_owned(), 12), ("up".to_owned(), 1)]),
+    )]);
+    assert_eq!(
+        now_node(&cpu(3), &services, T),
+        format!(
+            "{{\"at\":{T},\"cpu\":3,\"format\":1,\"services\":{{\"broker\":{{\"led\":12,\"up\":1}}}}}}"
+        )
+    );
     for raw in [
         "",
         "{}",

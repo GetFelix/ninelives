@@ -35,9 +35,9 @@ why = "Saving refreshed tokens (FELIXD_REFRESH_TOKEN_FILE, 0.2.0-preview.3): eac
 calls = ["unlink", "unlinkat", "fsync", "rename", "renameat", "renameat2"]
 
 [[allow]]
-why = "Sockets: QUIC on UDP, and the control plane over HTTP (admission's stream creation, token refresh; from the agent's source, not in the run)"
-calls = ["bind", "connect", "getsockname", "getpeername", "getsockopt", "setsockopt", "shutdown", "writev",
-         "epoll_create1", "epoll_ctl", "eventfd2", "fcntl", "poll", "ppoll"]
+why = "Sockets: QUIC on UDP, the control plane over HTTP (admission's stream creation, token refresh; from the agent's source, not in the run), and the loopback metrics listener (FELIXD_METRICS_BIND, held to loopback and its port by init's listen_local)"
+calls = ["bind", "connect", "listen", "accept4", "getsockname", "getpeername", "getsockopt", "setsockopt", "shutdown",
+         "writev", "epoll_create1", "epoll_ctl", "eventfd2", "fcntl", "poll", "ppoll"]
 
 [[allow]]
 why = "IPv4 and IPv6 sockets only: no netlink, packet or Unix socket"

@@ -165,6 +165,29 @@ fn a_metrics_port() {
     assert_eq!(metric(&format!("{long}\na 1\n"), "a"), None);
 }
 
+#[test]
+fn seconds_metrics_scale_to_milliseconds() {
+    let port = "\
+felixd_step_duration_seconds_sum{workload=\"a\"} 0.0006
+felixd_step_duration_seconds_sum{workload=\"b\"} 0.0006
+felix_storage_sync_duration_seconds_sum 1.2349
+zero 0
+neg -0.5
+nan NaN
+inf +Inf
+huge 1e18
+";
+    assert_eq!(metric_ms(port, "felixd_step_duration_seconds_sum"), Some(1));
+    assert_eq!(
+        metric_ms(port, "felix_storage_sync_duration_seconds_sum"),
+        Some(1_234)
+    );
+    assert_eq!(metric_ms(port, "zero"), Some(0));
+    for name in ["neg", "nan", "inf", "huge", "missing"] {
+        assert_eq!(metric_ms(port, name), None, "{name}");
+    }
+}
+
 /// Half a number at the cut is another number.
 #[test]
 fn the_line_at_the_cut_is_left_out() {

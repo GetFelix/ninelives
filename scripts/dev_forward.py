@@ -249,8 +249,12 @@ def parse_ipam_records(records: Iterable[dict], vm_name: str) -> VmEndpoint:
 
 def wrap_eth(dst: bytes, src: bytes, ethertype: int, payload: bytes, vlan: int | None) -> bytes:
     if vlan is not None:
-        return ETHERNET.pack(dst, src, ETH_VLAN) + VLAN_TAG.pack(vlan & 0x0FFF, ethertype) + payload
-    return ETHERNET.pack(dst, src, ethertype) + payload
+        frame = ETHERNET.pack(dst, src, ETH_VLAN) + VLAN_TAG.pack(vlan & 0x0FFF, ethertype) + payload
+    else:
+        frame = ETHERNET.pack(dst, src, ethertype) + payload
+    if len(frame) < 60:
+        frame += b"\0" * (60 - len(frame))
+    return frame
 
 
 def unwrap_eth(frame: bytes, expected_vlan: int | None) -> tuple[bytes, bytes, int, bytes] | None:
@@ -411,6 +415,13 @@ class SwitchForwarder:
         self.pending_frames: collections.deque[tuple[int, bytes]] = collections.deque()
         self.last_arp = 0.0
         self.stopping = False
+        self.verbose = False
+        self.rx_total_frames = 0
+        self.rx_vlan_frames = 0
+        self.arp_resolved = False
+        # Proactively send an ARP request on startup so dev_switch learns our MAC
+        # and we can verify L2/VLAN reachability to the guest immediately.
+        self._send_arp_request(time.monotonic())
 
     def bound_ports(self) -> list[tuple[int, int]]:
         """List of (remote_port, actual_local_port) for bound listeners."""
@@ -691,10 +702,16 @@ class SwitchForwarder:
             self._handle_frame(frame, now)
         del self.switch_in[:off]
 
+    def _log(self, msg: str) -> None:
+        if self.verbose:
+            print(f"[forward] {msg}", file=sys.stderr, flush=True)
+
     def _handle_frame(self, frame: bytes, now: float) -> None:
+        self.rx_total_frames += 1
         parsed = unwrap_eth(frame, self.vlan)
         if parsed is None:
             return
+        self.rx_vlan_frames += 1
         dst, src, etype, payload = parsed
         if src == self.proxy_mac:
             return
@@ -712,6 +729,10 @@ class SwitchForwarder:
         if htype != 1 or ptype != ETH_IPV4 or hlen != 6 or plen != 4:
             return
         if spa == self.target_ip:
+            if not self.arp_resolved or self.target_mac != sha:
+                self.arp_resolved = True
+                mac_s = ":".join(f"{b:02x}" for b in sha)
+                self._log(f"ARP resolved {self.target_ip_str} -> {mac_s}")
             self.target_mac = sha
             self._flush_pending_arp()
         if op == ARP_REQUEST and tpa == self.local_ip:
@@ -766,6 +787,11 @@ class SwitchForwarder:
             return
 
         if flags & RST:
+            if conn.state == "SYN_SENT":
+                self._log(
+                    f"TCP RST from {self.target_ip_str}:{conn.dport} "
+                    f"(guest is reachable, but nothing is listening on port {conn.dport})"
+                )
             self._drop_conn(conn, send_rst=False)
             return
 
@@ -777,6 +803,7 @@ class SwitchForwarder:
                 conn.peer_wnd = max(window, MSS)
                 conn.peer_mss = _parse_mss(opts, MSS)
                 conn.state = "ESTABLISHED"
+                self._log(f"TCP ESTABLISHED {self.target_ip_str}:{conn.dport}")
                 self._send_segment(conn, ACK, b"", now, track=False)
                 self._update_conn_events(conn)
             return
@@ -865,6 +892,11 @@ class SwitchForwarder:
             if conn.closed:
                 continue
             if conn.state == "SYN_SENT" and now - conn.created_at > SYN_TIMEOUT:
+                self._log(
+                    f"TCP SYN timeout to {self.target_ip_str}:{conn.dport} "
+                    f"(arp_resolved={self.arp_resolved}, rx_total_frames={self.rx_total_frames}, "
+                    f"rx_vlan_frames={self.rx_vlan_frames})"
+                )
                 self._drop_conn(conn, send_rst=False)
                 continue
             if conn.closing_at is not None and now - conn.closing_at > FIN_TIMEOUT:

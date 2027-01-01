@@ -1828,6 +1828,7 @@ class Cluster:
             target_mac=target_mac,
             bind=bind,
         )
+        fwd.verbose = True
         for sig in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sig, fwd.stop)
         for remote_port, local_port in fwd.bound_ports():

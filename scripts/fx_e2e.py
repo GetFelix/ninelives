@@ -205,6 +205,7 @@ def specs(wasm: pathlib.Path) -> list[list[str]]:
     settings and views that `fx cluster init --programs` gives them."""
     return [
         ["--id", "ipam", "--input", "wl.admission.out", "--input", "wl.vm-placement.out", "--input", "wl.vm-ha.out",
+         "--input", "inputs.guest-dhcp",
          "--set", "lease-seconds=3600", "--view", "out", str(wasm / "ipam.wasm")],
         ["--id", "vm-placement", "--input", "wl.admission.out", "--input", "wl.ipam.out",
          "--input", "wl.images.out", "--input", "obs.vm-qemu", "--input", "obs.storage-local",
@@ -512,6 +513,7 @@ class Cluster:
         self.start("agent", [str(self.args.felixd), "agent", "--node-id", "e2e-node-1",
                              "--admission-token-file", env["FELIX_AUTH_TOKEN_FILE"], "--claim-delay-ms", "0",
                              "--metrics-bind", f"127.0.0.1:{self.agent_metrics}"], env)
+        self.make_stream("inputs.guest-dhcp", "obs.vm-qemu")
         self.make_stream("inputs.tunnel", "obs.vm-qemu")
         for spec in specs(self.args.wasm):
             self.felixd(f"run-{spec[1]}", "run", "--replication-factor", "1", "--wait-secs", str(RUN_WAIT_S), *spec)

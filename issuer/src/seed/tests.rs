@@ -94,6 +94,7 @@ const EXPECTED: &str = concat!(
     r#"{"subject":"role:ninelives.guest-dhcp","object":"stream:cluster/system/wl.vm-placement.out","action":"stream.subscribe"},"#,
     r#"{"subject":"role:ninelives.guest-dhcp","object":"cache:cluster/system/views/ipam/out/*","action":"cache.read"},"#,
     r#"{"subject":"role:ninelives.guest-dhcp","object":"stream:cluster/system/wl.ipam.out","action":"stream.subscribe"},"#,
+    r#"{"subject":"role:ninelives.guest-dhcp","object":"stream:cluster/system/inputs.guest-dhcp","action":"stream.publish"},"#,
     r#"{"subject":"role:ninelives.felixd-system","object":"stream:cluster/system/wl.admission.out","action":"stream.subscribe"},"#,
     r#"{"subject":"role:ninelives.vm-console","object":"stream:cluster/system-consoles/*","action":"stream.create"},"#,
     r#"{"subject":"role:ninelives.links","object":"stream:cluster/system/wl.admission.out","action":"stream.subscribe"},"#,

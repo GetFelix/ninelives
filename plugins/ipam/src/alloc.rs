@@ -335,6 +335,11 @@ impl Ipam {
         self.networks.get(name)
     }
 
+    /// Every network currently defined, in name order.
+    pub fn networks(&self) -> impl Iterator<Item = (&str, &Network)> {
+        self.networks.iter().map(|(name, net)| (name.as_str(), net))
+    }
+
     /// The NICs of `vm` that have a lease or wait for one.
     pub fn nics(&self, vm: &str) -> Vec<u8> {
         let from = (vm.to_owned(), 0);

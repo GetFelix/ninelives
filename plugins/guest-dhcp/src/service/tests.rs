@@ -340,3 +340,99 @@ fn one_vlans_flood_doesnt_starve_another() {
     assert_eq!(turn.read, 100 - FRAMES_PER_TURN);
     let _ = guest;
 }
+
+/// Piece 7 (#582): two compute hosts wired over a tagged VLAN exchange `0x88b5`
+/// probes, record each other's tokens, ignore self-echoes, expire silent peers
+/// after EXPIRE_AFTER, and never probe VLAN 0 (LAN) or >= 4096 (tunnel).
+#[test]
+fn vlan_probes_exchange_and_expire_on_tagged_vlans_only() {
+    let (a_tap, b_tap) = tap();
+    let (lan_tap, lan_peer) = tap();
+    let (tun_tap, tun_peer) = tap();
+    let t0 = Instant::now();
+    let tok_a = [0x11u8; crate::probe::TOKEN_LEN];
+    let tok_b = [0x22u8; crate::probe::TOKEN_LEN];
+    let mut a = Service::new(1).with_probe(tok_a);
+    let mut b = Service::new(2).with_probe(tok_b);
+
+    a.add_vlan(3000, a_tap, Ipv4Addr::new(10, 0, 0, 1), 3600, t0)
+        .unwrap();
+    a.add_vlan(0, lan_tap, Ipv4Addr::new(192, 168, 1, 254), 3600, t0)
+        .unwrap();
+    a.add_vlan(4096, tun_tap, Ipv4Addr::new(10, 1, 0, 1), 3600, t0)
+        .unwrap();
+    b.add_vlan(3000, b_tap, Ipv4Addr::new(10, 0, 0, 1), 3600, t0)
+        .unwrap();
+
+    let at = |secs: u64| move || t0 + Duration::from_secs(secs);
+
+    // At t=0 both send a probe on VLAN 3000; LAN (0) and tunnel (4096) do not.
+    // B's turn runs after A wrote to the socketpair, so B already reads A's
+    // probe in the same turn.
+    let ta0 = a.turn(Some(Duration::ZERO), at(0)).unwrap();
+    let tb0 = b.turn(Some(Duration::ZERO), at(0)).unwrap();
+    assert_eq!((ta0.read, ta0.probed), (0, 1));
+    assert_eq!((tb0.read, tb0.probed), (1, 1));
+    assert!(frames(&lan_peer).is_empty());
+    assert!(frames(&tun_peer).is_empty());
+
+    // A's next turn reads B's probe frame.
+    let ta1 = a.turn(Some(Duration::from_millis(10)), at(1)).unwrap();
+    assert_eq!((ta1.read, ta1.probed), (1, 0));
+
+    let rep_a = a.probe_report("node-1").unwrap();
+    assert_eq!(rep_a.host, "node-1");
+    assert_eq!(rep_a.token, crate::probe::token_hex(tok_a));
+    assert_eq!(rep_a.vlans.len(), 1);
+    assert_eq!(
+        rep_a.vlans.get(&3000).unwrap(),
+        &vec![crate::probe::token_hex(tok_b)]
+    );
+
+    let rep_b = b.probe_report("node-2").unwrap();
+    assert_eq!(
+        rep_b.vlans.get(&3000).unwrap(),
+        &vec![crate::probe::token_hex(tok_a)]
+    );
+
+    // No probe sent again until PROBE_EVERY (30s).
+    assert_eq!(a.turn(Some(Duration::ZERO), at(29)).unwrap().probed, 0);
+    assert_eq!(a.turn(Some(Duration::ZERO), at(30)).unwrap().probed, 1);
+
+    // If B stops sending, A expires B after EXPIRE_AFTER (90s from t=1 => t=92).
+    a.turn(Some(Duration::ZERO), at(90)).unwrap();
+    assert_eq!(
+        a.probe_report("node-1").unwrap().vlans.get(&3000).unwrap(),
+        &vec![crate::probe::token_hex(tok_b)]
+    );
+    a.turn(Some(Duration::ZERO), at(92)).unwrap();
+    assert!(
+        a.probe_report("node-1")
+            .unwrap()
+            .vlans
+            .get(&3000)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn vlan_probe_ignores_self_echo() {
+    let (ours, peer) = tap();
+    let t0 = Instant::now();
+    let tok = [0xaau8; crate::probe::TOKEN_LEN];
+    let mut s = Service::new(1).with_probe(tok);
+    s.add_vlan(3000, ours, Ipv4Addr::new(10, 0, 0, 1), 3600, t0)
+        .unwrap();
+    let echo = crate::probe::encode(tok);
+    write(&peer, &echo).unwrap();
+    s.turn(Some(Duration::from_millis(10)), || t0).unwrap();
+    assert!(
+        s.probe_report("node-1")
+            .unwrap()
+            .vlans
+            .get(&3000)
+            .unwrap()
+            .is_empty()
+    );
+}

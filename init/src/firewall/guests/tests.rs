@@ -60,6 +60,8 @@ table bridge nl-guests {
 \t\tiifname \"nlx*\" ether type ip udp sport 67 drop
 \t\tiifname \"nlx*\" oifname \"nlt*\" ether type ip meta l4proto != 255 accept
 \t\tiifname \"nlx*\" oifname \"nlt*\" ether type arp accept
+\t\tiifname \"nld*\" oifname \"nlu*\" ether type 0x88b5 accept
+\t\tiifname \"nlu*\" oifname \"nld*\" ether type 0x88b5 accept
 \t}
 }
 ";

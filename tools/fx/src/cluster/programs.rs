@@ -39,7 +39,12 @@ pub(crate) struct Program {
 pub(crate) const PROGRAMS: [Program; 7] = [
     Program {
         id: "ipam",
-        inputs: &["wl.admission.out", "wl.vm-placement.out", "wl.vm-ha.out"],
+        inputs: &[
+            "wl.admission.out",
+            "wl.vm-placement.out",
+            "wl.vm-ha.out",
+            "inputs.guest-dhcp",
+        ],
         settings: &[("lease-seconds", Setting::Is("3600"))],
         views: &["out"],
     },

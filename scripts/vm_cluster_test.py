@@ -76,10 +76,14 @@ WORKER_MIB = 4096
 PAIR_DISK_GIB, PAIR_WORKER_MIB = 16, 3072
 MODULES = ("admission.wasm", "vm-placement.wasm", "ipam.wasm", "images.wasm", "tunnel.wasm", "volume-copies.wasm",
            "vm-ha.wasm", "vm-backup.wasm")
-GRANTS = ("network.create", "network.vlan", "network.attach", "volume.create", "volume.attach",
-          "vm.create", "vm.start", "vm.stop")
+GRANTS = ("network.create", "network.vlan", "network.attach", "network.delete",
+          "volume.create", "volume.attach", "volume.delete",
+          "vm.create", "vm.reconfigure", "vm.start", "vm.stop", "vm.delete")
 # The VLAN: the host is its gateway, and the VM has the first of the pool.
 VLAN, SUBNET, GATEWAY, ADDRESS, LAST = 120, "10.20.0.0/24", "10.20.0.1", "10.20.0.10", "10.20.0.19"
+# Private networks for cross-worker reachability and isolation checks (#582).
+PRIV_A_SUBNET, PRIV_A_POOL = "10.30.0.0/24", "10.30.0.10-10.30.0.19"
+PRIV_B_SUBNET, PRIV_B_POOL = "10.31.0.0/24", "10.31.0.10-10.31.0.19"
 # Not a name that Debian has a group of, such as operator: cloud-init couldn't make
 # the user then, and nobody could log in.
 USER = "ops"
@@ -90,6 +94,8 @@ PROGRAMS_WAIT, WORKER_WAIT, ASK_WAIT, VM_WAIT, SSH_WAIT = 300, 300, 300, 180, 60
 # Until a second copy is up to date, and until a lost machine's VM is reached on
 # another.
 COPY_WAIT, MOVE_WAIT = 600, 1200
+# Until both compute machines exchange 30s VLAN reachability probes (#582).
+PROBE_WAIT = 180
 SLOW = 6
 
 
@@ -99,6 +105,11 @@ def vm_line(listing: str, name: str) -> str:
         if line.startswith(f"{name}/ "):
             return line[len(name) + 1:].strip()
     return ""
+
+
+def network_line(listing: str, name: str) -> str:
+    """The line `fx ls /net` gives a network, without its name; empty if none."""
+    return vm_line(listing, name)
 
 
 def is_running(line: str) -> bool:
@@ -121,10 +132,57 @@ def copies_ready(listing: str, volume: str) -> bool:
     return line.count("up to date") == 2 and "behind" not in line
 
 
-def lease_address(listing: str, vm: str) -> str | None:
+def lease_address(listing: str, vm: str, card: int = 0) -> str | None:
     """The address of the VM's card in `fx ls /net/<name>/leases`."""
-    m = re.search(rf"^(\S+)\s+card 0 of VM {re.escape(vm)},", listing, re.M)
+    m = re.search(rf"^(\S+)\s+card {card} of VM {re.escape(vm)},", listing, re.M)
     return m.group(1) if m else None
+
+
+def vlan_reachable(listing: str, name: str, machines: int = 2) -> bool:
+    """Whether `fx ls /net` or `fx ls /net/<name>` reports healthy VLAN
+    reachability across at least `machines` compute machines (#582)."""
+    line = network_line(listing, name) or listing
+    if "WARNING:" in line or "does not hear" in line:
+        return False
+    m = re.search(r"(?:reachable across|all) (\d+) machines", line)
+    return m is not None and int(m.group(1)) >= machines
+
+
+def vlan_unheard(listing: str) -> list[str]:
+    """Any unheard-peer switch warnings in `fx ls /net` or `/net/<name>`."""
+    return re.findall(r"[^\s;]+ does not hear .+ on VLAN \d+: allow it on their switch ports", listing)
+
+
+def why_reaches_request(why_output: str, vm: str) -> bool:
+    """Whether `fx why /net/<name>/leases/<addr>` walked all the way back to
+    the intake request for `vm` (#582)."""
+    return (
+        "sys.intake" in why_output
+        and vm in why_output
+        and ("vm/create" in why_output or "vm/reconfigure" in why_output)
+    )
+
+
+def with_volume(body: dict, volume: str, attach: bool) -> dict:
+    """Returns a copy of a VM description body (`fx vm describe --json`'s
+    `body`) with standalone `volume` attached or detached."""
+    updated = json.loads(json.dumps(body))
+    disks = [d for d in updated.get("disks", []) if d.get("volume") != volume]
+    if attach:
+        disks.append({"volume": volume})
+    updated["disks"] = disks
+    return updated
+
+
+def with_network(body: dict, network: str, attach: bool) -> dict:
+    """Returns a copy of a VM description body with a card on `network`
+    attached or detached."""
+    updated = json.loads(json.dumps(body))
+    nics = [n for n in updated.get("nics", []) if n.get("network") != network]
+    if attach:
+        nics.append({"network": network})
+    updated["nics"] = nics
+    return updated
 
 
 def untagged(frame: bytes) -> bytes | None:
@@ -165,7 +223,8 @@ class Run(ft.Run):
         args.admission = args.programs / MODULES[0]
         super().__init__(args)
         self.cluster = list(self.ms)
-        self.workers = [WORKER, SECOND] if args.failover else [WORKER]
+        two_workers = args.failover or args.volumes_and_networks
+        self.workers = [WORKER, SECOND] if two_workers else [WORKER]
         self.ms = [*self.cluster, *self.workers]
         self.steps: list[str] = []
         self.slow = 1 if os.path.exists("/dev/kvm") else SLOW
@@ -327,7 +386,7 @@ class Run(ft.Run):
             place.rmdir()
 
     def disk_gib(self) -> int:
-        return PAIR_DISK_GIB if self.args.failover else DISK_GIB
+        return PAIR_DISK_GIB if (self.args.failover or self.args.volumes_and_networks) else DISK_GIB
 
     def ssh(self, command: str, address: str = ADDRESS) -> str:
         p = subprocess.run(["ssh", "-i", str(self.key), "-o", "StrictHostKeyChecking=no", "-o",
@@ -355,6 +414,222 @@ class Run(ft.Run):
         if got != nonce:
             raise RuntimeError(f"the file reads {got!r} after a stop and a start, not {nonce!r}")
         self.step("a file on its disk is there after a stop and a start")
+
+    def lease_traced(self) -> None:
+        """`fx why /net/office/leases/<addr>` walks from the lease address back
+        to the intake request behind the VM (#582)."""
+        out = self.until(
+            ASK_WAIT,
+            "fx why from a lease address to its request",
+            lambda: self.at_broker("why", f"/net/office/leases/{ADDRESS}"),
+            every=5,
+        )
+        if not why_reaches_request(out, "web"):
+            raise RuntimeError(f"fx why /net/office/leases/{ADDRESS} did not reach web's request: {out[-400:]}")
+        dir_listing = self.at_broker("ls", "/net/office")
+        if "reachability" not in dir_listing:
+            raise RuntimeError(f"/net/office did not list reachability for VLAN {VLAN}: {dir_listing}")
+        self.step(f"fx why traced /net/office/leases/{ADDRESS} back to web's request")
+
+    def vlan_reachability_checked(self) -> None:
+        """Once both compute machines hold taps on VLAN 120, `fx ls /net`
+        reports that both machines hear each other (#582 Piece 7)."""
+        self.until(
+            PROBE_WAIT,
+            f"VLAN {VLAN} reachability across both workers",
+            lambda: vlan_reachable(self.at_broker("ls", "/net"), "office", machines=2),
+            every=5,
+        )
+        reach = self.at_broker("ls", "/net/office/reachability")
+        if vlan_unheard(reach):
+            raise RuntimeError(f"unexpected unheard peers on VLAN {VLAN}: {reach}")
+        self.step(f"VLAN {VLAN} reachability probe confirmed both compute machines hear each other")
+
+    def reconfigure_vm(self, vm: str, mutate) -> None:
+        """Stops `vm`, mutates its `fx vm describe --json` body with `mutate`,
+        applies it with `fx vm reconfigure -f`, and starts `vm` again."""
+        self.at_broker("vm", "stop", vm)
+        self.until(VM_WAIT, f"{vm} stops for reconfigure", lambda: is_stopped(self.vm(vm)))
+        described = json.loads(self.at_broker("vm", "describe", vm, "--json"))
+        spec_file = self.work / f"{vm}-reconfigure.json"
+        spec_file.write_text(json.dumps(mutate(described["body"])))
+        self.until(
+            ASK_WAIT,
+            f"reconfigure {vm}",
+            lambda: self.at_broker("vm", "reconfigure", vm, "-f", str(spec_file), "--if", str(described["if"])),
+            every=5,
+        )
+        self.at_broker("vm", "start", vm)
+        self.until(VM_WAIT, f"{vm} runs after reconfigure", lambda: is_running(self.vm(vm)))
+
+    def standalone_volume_moved(self) -> None:
+        """Standalone volume create -> attach to VM1 -> write -> detach ->
+        attach to VM2 -> read back (#582)."""
+        self.until(ASK_WAIT, "standalone volume shared-data",
+                   lambda: self.at_broker("volume", "create", "shared-data", "--size", "1"), every=10)
+        self.until(ASK_WAIT, "peer-os boot volume",
+                   lambda: self.at_broker("volume", "create", "peer-os", "--size", str(VOLUME_GIB)), every=10)
+        self.until(
+            ASK_WAIT,
+            "second VM peer on worker-1 for volume handoff",
+            lambda: self.at_broker(
+                "vm", "create", "peer", "--vcpus", "1", "--memory", "512MiB",
+                "--disk", "peer-os,boot", "--network", "office",
+                "--machine", WORKER.name, "--user", USER, "--ssh-key", f"{self.key}.pub",
+            ),
+            every=10,
+        )
+        self.until(VM_WAIT, "peer runs", lambda: is_running(self.vm("peer")))
+        self.power_off(WORKER)
+        self.write_guest_volume(WORKER, "storage-local", "peer-os")
+        self.boot(WORKER)
+        self.until(VM_WAIT, "web back after peer image write", lambda: is_running(self.vm("web")))
+        peer_addr = self.until(
+            ASK_WAIT,
+            "peer's address on office",
+            lambda: lease_address(self.at_broker("ls", "/net/office/leases"), "peer"),
+        )
+        self.until(SSH_WAIT, "SSH to peer", lambda: self.ssh("hostname", peer_addr), every=5)
+
+        nonce = f"shared-{time.time_ns()}"
+        self.reconfigure_vm("web", lambda body: with_volume(body, "shared-data", True))
+        self.until(
+            SSH_WAIT,
+            "write nonce to standalone volume on web",
+            lambda: self.ssh(
+                f"sudo mkfs.ext4 -F /dev/vdb >/dev/null && sudo mkdir -p /mnt/shared && "
+                f"sudo mount /dev/vdb /mnt/shared && echo {nonce} | sudo tee /mnt/shared/mark >/dev/null && "
+                f"sync && sudo umount /mnt/shared",
+                ADDRESS,
+            ) or True,
+            every=5,
+        )
+        self.reconfigure_vm("web", lambda body: with_volume(body, "shared-data", False))
+        self.reconfigure_vm("peer", lambda body: with_volume(body, "shared-data", True))
+        got = self.until(
+            SSH_WAIT,
+            "read nonce from standalone volume on peer",
+            lambda: self.ssh(
+                "sudo mkdir -p /mnt/shared && sudo mount /dev/vdb /mnt/shared && "
+                "cat /mnt/shared/mark && sudo umount /mnt/shared",
+                peer_addr,
+            ),
+            every=5,
+        )
+        if got != nonce:
+            raise RuntimeError(f"standalone volume read {got!r} on peer, expected {nonce!r}")
+        self.reconfigure_vm("peer", lambda body: with_volume(body, "shared-data", False))
+        self.step("standalone volume written on web was detached, attached to peer, and read back intact")
+
+    def private_network_isolated(self) -> None:
+        """Two VMs on two compute machines reach each other on a private
+        network while a third VM outside that network cannot (#582)."""
+        self.until(
+            ASK_WAIT,
+            "private network priv-a",
+            lambda: self.at_broker("network", "create", "priv-a", "--subnet", PRIV_A_SUBNET, "--pool", PRIV_A_POOL),
+            every=10,
+        )
+        self.until(
+            ASK_WAIT,
+            "private network priv-b",
+            lambda: self.at_broker("network", "create", "priv-b", "--subnet", PRIV_B_SUBNET, "--pool", PRIV_B_POOL),
+            every=10,
+        )
+        self.until(
+            ASK_WAIT,
+            "remote-os volume",
+            lambda: self.at_broker("volume", "create", "remote-os", "--size", str(VOLUME_GIB)),
+            every=10,
+        )
+        self.until(
+            ASK_WAIT,
+            "outsider-os volume",
+            lambda: self.at_broker("volume", "create", "outsider-os", "--size", str(VOLUME_GIB)),
+            every=10,
+        )
+        self.until(
+            ASK_WAIT,
+            "remote VM on worker-2 in priv-a",
+            lambda: self.at_broker(
+                "vm", "create", "remote", "--vcpus", "1", "--memory", "512MiB",
+                "--disk", "remote-os,boot", "--network", "office", "--network", "priv-a",
+                "--machine", SECOND.name, "--user", USER, "--ssh-key", f"{self.key}.pub",
+            ),
+            every=10,
+        )
+        self.until(
+            ASK_WAIT,
+            "outsider VM on worker-2 in priv-b",
+            lambda: self.at_broker(
+                "vm", "create", "outsider", "--vcpus", "1", "--memory", "512MiB",
+                "--disk", "outsider-os,boot", "--network", "office", "--network", "priv-b",
+                "--machine", SECOND.name, "--user", USER, "--ssh-key", f"{self.key}.pub",
+            ),
+            every=10,
+        )
+        self.until(VM_WAIT, "remote runs", lambda: is_running(self.vm("remote")))
+        self.until(VM_WAIT, "outsider runs", lambda: is_running(self.vm("outsider")))
+        self.power_off(SECOND)
+        self.write_guest_volume(SECOND, "storage-local", "remote-os")
+        self.write_guest_volume(SECOND, "storage-local", "outsider-os")
+        self.boot(SECOND)
+
+        self.reconfigure_vm("web", lambda body: with_network(body, "priv-a", True))
+        remote_office = self.until(
+            ASK_WAIT, "remote office address",
+            lambda: lease_address(self.at_broker("ls", "/net/office/leases"), "remote"),
+        )
+        outsider_office = self.until(
+            ASK_WAIT, "outsider office address",
+            lambda: lease_address(self.at_broker("ls", "/net/office/leases"), "outsider"),
+        )
+        remote_priv = self.until(
+            ASK_WAIT, "remote priv-a address",
+            lambda: lease_address(self.at_broker("ls", "/net/priv-a/leases"), "remote", card=1),
+        )
+        self.until(SSH_WAIT, "SSH to remote", lambda: self.ssh("hostname", remote_office), every=5)
+        self.until(SSH_WAIT, "SSH to outsider", lambda: self.ssh("hostname", outsider_office), every=5)
+
+        # web (worker-1) reaches remote (worker-2) over priv-a.
+        self.until(
+            SSH_WAIT,
+            "web pings remote over priv-a across compute machines",
+            lambda: self.ssh(f"ping -c 1 -W 3 {remote_priv}", ADDRESS),
+            every=5,
+        )
+        # outsider (not on priv-a) cannot reach remote over priv-a.
+        blocked = self.ssh(f"ping -c 1 -W 2 {remote_priv} >/dev/null 2>&1 && echo REACHED || echo BLOCKED",
+                           outsider_office)
+        if blocked != "BLOCKED":
+            raise RuntimeError(f"outsider outside priv-a reached {remote_priv}: {blocked}")
+        self.step("two VMs on two compute machines reached each other on priv-a while outsider could not")
+
+    def write_guest_volume(self, machine: ft.Machine, store: str, volume_name: str) -> None:
+        """Writes the cloud image into a specific volume on `machine` (while off)
+        by looking up its volume id in `fx ls /vol`."""
+        line = vm_line(self.at_broker("ls", "/vol"), volume_name)
+        m = re.search(r"\bid (\S+)", line)
+        if not m:
+            raise RuntimeError(f"could not find volume id for {volume_name} in: {line!r}")
+        vol_id = m.group(1)
+        part = ft.partition(self.disk(machine), "ninelives-volumes")
+        loop = ft.sh("losetup", "--find", "--show", "--offset", str(part["offset"]), "--sizelimit",
+                     str(part["size"]), str(self.disk(machine)), capture_output=True, text=True).stdout.strip()
+        place = pathlib.Path(tempfile.mkdtemp(prefix="vm-cluster-volumes-"))
+        try:
+            ft.sh("mount", "-t", "xfs", loop, str(place))
+            try:
+                target = place / store / "volumes" / f"{vol_id}.raw"
+                if not target.is_file():
+                    raise RuntimeError(f"volume file {target} not found on {machine.name}")
+                ft.sh("dd", f"if={self.args.guest_image}", f"of={target}", "bs=4M", "conv=notrunc,sparse,fsync",
+                      capture_output=True)
+            finally:
+                ft.sh("umount", str(place))
+        finally:
+            ft.sh("losetup", "-d", loop)
+            place.rmdir()
 
     def second_joined(self) -> None:
         self.worker_joined(SECOND)
@@ -465,9 +740,15 @@ class Run(ft.Run):
             self.ms = every
             if why is None:
                 self.step("a cluster of a core and a storage machine")
-                steps = [self.programs_started, self.worker_joined, self.vm_made, self.guest_written, self.guest_used]
+                steps = [self.programs_started, self.worker_joined, self.vm_made, self.guest_written,
+                         self.guest_used, self.lease_traced]
+                if self.args.failover or self.args.volumes_and_networks:
+                    steps.append(self.second_joined)
+                if self.args.volumes_and_networks:
+                    steps += [self.standalone_volume_moved, self.private_network_isolated,
+                              self.vlan_reachability_checked]
                 if self.args.failover:
-                    steps += [self.second_joined, self.pair_made, self.machine_lost]
+                    steps += [self.pair_made, self.vlan_reachability_checked, self.machine_lost]
                 for step in steps:
                     step()
         except (RuntimeError, OSError, ValueError, SystemExit, subprocess.SubprocessError) as e:
@@ -512,6 +793,8 @@ def main() -> int:
     r.add_argument("--felixctl", default=ft.felixctl_pin(), help="default: images/tools.toml's [smoke] felixctl")
     r.add_argument("--work", type=pathlib.Path)
     r.add_argument("--failover", action="store_true", help="also: a volume on two machines, and one of them is lost")
+    r.add_argument("--volumes-and-networks", action="store_true",
+                   help="also: standalone volume move, cross-worker private network isolation, and VLAN probe check (#582)")
     r.add_argument("--keep", action="store_true", help="after a failure leave the machines up until Enter")
     args = parser.parse_args()
     if os.geteuid() != 0:
@@ -526,7 +809,7 @@ def main() -> int:
         args.work = pathlib.Path(tempfile.mkdtemp(prefix="ninelives-vm-cluster-"))
     args.work.mkdir(parents=True, exist_ok=True)
     args.work = args.work.resolve()
-    ft.MEMORY_MIB[WORKER.role] = PAIR_WORKER_MIB if args.failover else WORKER_MIB
+    ft.MEMORY_MIB[WORKER.role] = PAIR_WORKER_MIB if (args.failover or args.volumes_and_networks) else WORKER_MIB
     # Every step here waits for what it needs, so the formation's quiet time
     # adds nothing.
     ft.SETTLE = 0

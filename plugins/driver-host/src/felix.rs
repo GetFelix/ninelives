@@ -14,8 +14,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, bail};
+pub use felix_client::Client;
 use felix_client::{
-    Client, ClientConfig, ReconnectPolicy, Seed, TokenFuture, TokenProvider, quic_client_config,
+    ClientConfig, ReconnectPolicy, Seed, TokenFuture, TokenProvider, quic_client_config,
     root_store_from_pem_file,
 };
 
@@ -94,6 +95,28 @@ impl Felix {
         )
         .await
         .context("connect to Felix")
+    }
+
+    /// Appends one observation record to `stream` in `namespace` under this
+    /// connection's tenant.
+    pub async fn publish(
+        &self,
+        client: &Client,
+        namespace: &str,
+        stream: &str,
+        payload: Vec<u8>,
+    ) -> Result<()> {
+        client
+            .publish(
+                &self.tenant,
+                namespace,
+                stream,
+                payload,
+                felix_client::AckMode::PerMessage,
+            )
+            .await
+            .with_context(|| format!("publish to {namespace}/{stream}"))
+            .map(|_| ())
     }
 
     /// The address by which this machine reaches the brokers, which is the

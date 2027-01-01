@@ -149,3 +149,120 @@ fn a_controller_with_nothing_written_has_no_networks() {
     let listing = run(ls(&MemLog::default(), &path("/net"))).unwrap();
     assert!(listing.items.is_empty());
 }
+
+#[test]
+fn lease_path_supports_cat_and_why() {
+    let p_ip = path("/net/office/leases/192.168.1.201");
+    assert_eq!(p_ip.lease.as_deref(), Some("192.168.1.201"));
+    let p_card = path("/net/office/leases/web:1");
+    assert_eq!(p_card.lease.as_deref(), Some("web:1"));
+    assert!(parse("/net/office/leases/not-an-ip").unwrap().is_err());
+    assert!(parse("/net/office/leases/a/b").unwrap().is_err());
+
+    let log = control();
+    let catted = run(cat(&log, &p_ip)).unwrap();
+    let cat::Shown::Records { from, tail, .. } = &catted.shown else {
+        panic!()
+    };
+    assert_eq!((*from, *tail), (3, 4));
+
+    let (lead, at) = run(why_from(&log, &p_ip)).unwrap();
+    assert_eq!((at.stream.name.as_str(), at.offset), (IPAM, 3));
+    assert!(lead.contains("lease/db/0"), "{lead}");
+
+    let (lead_refused, at_refused) = run(why_from(&log, &p_card)).unwrap();
+    assert_eq!(
+        (at_refused.stream.name.as_str(), at_refused.offset),
+        (IPAM, 4)
+    );
+    assert!(lead_refused.contains("lease/web/1"), "{lead_refused}");
+
+    assert!(run(ls(&log, &p_ip)).is_err());
+    assert!(run(why_from(&log, &path("/net/office/leases/192.168.1.250"))).is_err());
+}
+
+#[test]
+fn vlan_reachability_is_surfaced_on_net_and_reachability_paths() {
+    let p_reach = path("/net/lab/reachability");
+    assert!(p_reach.reachability && !p_reach.leases);
+
+    let mut log = control();
+    // Before any probe report arrives, /net/lab/ notes no probe reports yet.
+    let dir_before = text(&run(ls(&log, &path("/net/lab"))).unwrap());
+    assert!(
+        dir_before.contains("reachability  no probe reports yet on VLAN 3000"),
+        "{dir_before}"
+    );
+    assert!(run(cat(&log, &p_reach)).is_err());
+
+    // Add a broken 3-node reachability record for VLAN 3000.
+    let broken = json!({
+        "format": 1,
+        "vlan": 3000,
+        "machines": {
+            "node-1": { "heard": ["node-2"], "unheard": ["node-3"] },
+            "node-2": { "heard": ["node-1"], "unheard": ["node-3"] },
+            "node-3": { "heard": [], "unheard": ["node-1", "node-2"] }
+        }
+    });
+    log.put(IPAM, 5, out("heard/lab", &broken));
+
+    let listing = run(ls(&log, &path("/net/"))).unwrap();
+    let shown = text(&listing);
+    assert!(
+        shown.contains(
+            "WARNING: node-1 does not hear node-3 on VLAN 3000: allow it on their switch ports"
+        ),
+        "{shown}"
+    );
+    assert!(
+        shown.contains(
+            "node-3 does not hear node-1 and node-2 on VLAN 3000: allow it on their switch ports"
+        ),
+        "{shown}"
+    );
+    let as_json: Value = serde_json::from_str(&listed_json(&listing)).unwrap();
+    assert_eq!(
+        as_json["entries"][0]["record"]["reachability"]["healthy"],
+        false
+    );
+    assert_eq!(
+        as_json["entries"][0]["record"]["reachability"]["vlan"],
+        3000
+    );
+
+    let reach_list = text(&run(ls(&log, &p_reach)).unwrap());
+    assert!(
+        reach_list.contains("node-3  does not hear node-1, node-2 on VLAN 3000"),
+        "{reach_list}"
+    );
+
+    let catted = run(cat(&log, &p_reach)).unwrap();
+    let cat::Shown::Records { from, tail, .. } = &catted.shown else {
+        panic!()
+    };
+    assert_eq!((*from, *tail), (5, 6));
+    assert!(run(why_from(&log, &p_reach)).is_err());
+
+    // Once healed, /net/ and /net/lab report healthy reachability.
+    let healthy = json!({
+        "format": 1,
+        "vlan": 3000,
+        "machines": {
+            "node-1": { "heard": ["node-2"], "unheard": [] },
+            "node-2": { "heard": ["node-1"], "unheard": [] }
+        }
+    });
+    log.put(IPAM, 6, out("heard/lab", &healthy));
+    let shown_ok = text(&run(ls(&log, &path("/net/"))).unwrap());
+    assert!(
+        shown_ok.contains("VLAN 3000 reachable across 2 machines"),
+        "{shown_ok}"
+    );
+    assert!(!shown_ok.contains("WARNING"), "{shown_ok}");
+    let dir_ok = text(&run(ls(&log, &path("/net/lab"))).unwrap());
+    assert!(
+        dir_ok.contains("reachability  all 2 machines hear each other on VLAN 3000"),
+        "{dir_ok}"
+    );
+}

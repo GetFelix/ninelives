@@ -480,3 +480,153 @@ fn a_port_moved_for_vm_ha() {
     assert_eq!(log.read(HA, 6, "port/web", b"").unwrap(), ["port/web"]);
     assert!(!log.view.contains_key("port/web"));
 }
+
+/// Piece 7 (#582): `inputs.guest-dhcp` probe reports are correlated into
+/// `heard/<network>` records per tagged VLAN, unchanged heartbeats emit
+/// nothing, stale hosts drop after STALE_MS, deleting a network removes its
+/// `heard/` record, and snapshots preserve state.
+#[test]
+fn vlan_probes_correlate_into_heard_records() {
+    let mut log = Log::new();
+    let mut body = office();
+    body["vlan"] = json!(3000);
+    assert_eq!(log.ask(1, "create", "corp", body)["outcome"], "written");
+
+    let tok1 = "11".repeat(16);
+    let tok2 = "22".repeat(16);
+    let tok3 = "33".repeat(16);
+
+    let report = |host: &str, token: &str, seen: &[&str]| {
+        json!({
+            "format": 1,
+            "host": host,
+            "token": token,
+            "vlans": { "3000": seen }
+        })
+        .to_string()
+    };
+
+    // node-1 and node-2 hear each other; node-3's switch port drops VLAN 3000.
+    let k1 = log
+        .read(
+            PROBES,
+            1_000,
+            "",
+            report("node-1", &tok1, &[&tok2]).as_bytes(),
+        )
+        .unwrap();
+    assert_eq!(k1, ["heard/corp"]);
+    let k2 = log
+        .read(
+            PROBES,
+            2_000,
+            "",
+            report("node-2", &tok2, &[&tok1]).as_bytes(),
+        )
+        .unwrap();
+    assert_eq!(k2, ["heard/corp"]);
+    let k3 = log
+        .read(PROBES, 3_000, "", report("node-3", &tok3, &[]).as_bytes())
+        .unwrap();
+    assert_eq!(k3, ["heard/corp"]);
+
+    assert_eq!(
+        log.view["heard/corp"],
+        json!({
+            "format": 1,
+            "vlan": 3000,
+            "machines": {
+                "node-1": { "heard": ["node-2"], "unheard": ["node-3"] },
+                "node-2": { "heard": ["node-1"], "unheard": ["node-3"] },
+                "node-3": { "heard": [], "unheard": ["node-1", "node-2"] },
+            }
+        })
+    );
+
+    // Repeating an identical heartbeat emits nothing.
+    assert!(
+        log.read(
+            PROBES,
+            30_000,
+            "",
+            report("node-1", &tok1, &[&tok2]).as_bytes()
+        )
+        .unwrap()
+        .is_empty()
+    );
+
+    // Snapshot round-trip keeps the correlated state intact.
+    let snap = serde_json::to_vec(&log.controller).unwrap();
+    log.controller = serde_json::from_slice(&snap).unwrap();
+
+    // Once the switch port allows VLAN 3000, all three hear one another.
+    log.read(
+        PROBES,
+        40_000,
+        "",
+        report("node-1", &tok1, &[&tok2, &tok3]).as_bytes(),
+    )
+    .unwrap();
+    log.read(
+        PROBES,
+        41_000,
+        "",
+        report("node-2", &tok2, &[&tok1, &tok3]).as_bytes(),
+    )
+    .unwrap();
+    log.read(
+        PROBES,
+        42_000,
+        "",
+        report("node-3", &tok3, &[&tok1, &tok2]).as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(
+        log.view["heard/corp"]["machines"]["node-3"],
+        json!({ "heard": ["node-1", "node-2"], "unheard": [] })
+    );
+
+    // After STALE_MS without a report from node-3, node-3 is dropped.
+    let later = 42_000 + crate::probe::STALE_MS + 1;
+    log.read(
+        PROBES,
+        later,
+        "",
+        report("node-1", &tok1, &[&tok2]).as_bytes(),
+    )
+    .unwrap();
+    log.read(
+        PROBES,
+        later + 1,
+        "",
+        report("node-2", &tok2, &[&tok1]).as_bytes(),
+    )
+    .unwrap();
+    assert!(log.view["heard/corp"]["machines"].get("node-3").is_none());
+    assert_eq!(
+        log.view["heard/corp"]["machines"]["node-1"],
+        json!({ "heard": ["node-2"], "unheard": [] })
+    );
+
+    // Deleting the network removes `heard/corp` from the view.
+    assert_eq!(
+        log.ask(later + 2, "delete", "corp", json!({}))["outcome"],
+        "deleted"
+    );
+    assert!(!log.view.contains_key("heard/corp"));
+    assert!(log.view.is_empty());
+
+    // Malformed reports are rejected as unreadable.
+    for bad in [
+        &b"{\"format\": 2}"[..],
+        b"{\"format\": 1, \"host\": \"\", \"token\": \"00000000000000000000000000000000\", \"vlans\": {}}",
+        b"{\"format\": 1, \"host\": \"node-1\", \"token\": \"short\", \"vlans\": {}}",
+        b"{\"format\": 1, \"host\": \"node-1\", \"token\": \"00000000000000000000000000000000\", \"vlans\": {\"0\": []}}",
+        b"{\"format\": 1, \"host\": \"node-1\", \"token\": \"00000000000000000000000000000000\", \"vlans\": {\"4096\": []}}",
+    ] {
+        assert!(matches!(
+            log.read(PROBES, later + 3, "", bad),
+            Err(NotTaken::Unreadable(_))
+        ));
+    }
+}

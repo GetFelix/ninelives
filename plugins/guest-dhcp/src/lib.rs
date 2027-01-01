@@ -22,6 +22,7 @@ pub mod frame;
 pub mod leases;
 #[cfg(target_os = "linux")]
 pub mod links;
+pub mod probe;
 pub mod responder;
 #[cfg(target_os = "linux")]
 pub mod service;

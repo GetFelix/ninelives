@@ -16,6 +16,7 @@
 pub mod alloc;
 pub mod body;
 pub mod controller;
+pub mod probe;
 
 use std::net::Ipv4Addr;
 use std::ops::RangeInclusive;

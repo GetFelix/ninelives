@@ -37,6 +37,9 @@ pub const NETWORK: &str = "network/";
 /// The first part of a lease's output key.
 pub const LEASE: &str = "lease/";
 
+/// The first part of a network's VLAN reachability output key (#582).
+pub const HEARD: &str = "heard/";
+
 /// How many of the stream's latest records a read folds. A network or a
 /// lease whose record was last written further back is not found; the read
 /// says so.
@@ -103,6 +106,57 @@ pub struct Lease {
     /// Why it has none: the word and the reason.
     pub refused: Option<(String, String)>,
     pub cause: Cause,
+}
+
+/// Which peer compute machines one machine heard (and did not hear) on a
+/// tagged VLAN (volumes-and-networks.md, #582).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PeerReach {
+    pub heard: Vec<String>,
+    pub unheard: Vec<String>,
+}
+
+/// Inter-compute VLAN reachability for one tagged-VLAN network, as `ipam`'s
+/// `heard/<network>` record (format 1) reports it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Heard {
+    pub vlan: u16,
+    /// By compute machine name.
+    pub machines: BTreeMap<String, PeerReach>,
+}
+
+impl Heard {
+    /// Whether every reporting compute machine hears every other reporting
+    /// compute machine on this VLAN.
+    pub fn is_healthy(&self) -> bool {
+        self.machines.values().all(|r| r.unheard.is_empty())
+    }
+
+    /// Plain-English warning lines for every machine that does not hear one or
+    /// more peers on this VLAN (volumes-and-networks.md).
+    pub fn problems(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for (machine, reach) in &self.machines {
+            if reach.unheard.is_empty() {
+                continue;
+            }
+            let peers = join_peers(&reach.unheard);
+            out.push(format!(
+                "{machine} does not hear {peers} on VLAN {}: allow it on their switch ports",
+                self.vlan
+            ));
+        }
+        out
+    }
+}
+
+fn join_peers(peers: &[String]) -> String {
+    match peers {
+        [] => String::new(),
+        [only] => only.clone(),
+        [a, b] => format!("{a} and {b}"),
+        [head @ .., last] => format!("{} and {last}", head.join(", ")),
+    }
 }
 
 fn format_1(bytes: &[u8]) -> Result<Map<String, Value>, String> {
@@ -213,6 +267,49 @@ pub fn lease(bytes: &[u8]) -> Result<Lease, String> {
     })
 }
 
+/// Decodes a VLAN reachability (`heard/<network>`) record.
+pub fn heard(bytes: &[u8]) -> Result<Heard, String> {
+    let map = format_1(bytes)?;
+    let vlan = map
+        .get("vlan")
+        .and_then(Value::as_u64)
+        .and_then(|v| u16::try_from(v).ok())
+        .filter(|v| (1..=4094).contains(v))
+        .ok_or("no vlan, or not 1 to 4094")?;
+    let raw = map
+        .get("machines")
+        .and_then(Value::as_object)
+        .ok_or("no machines object")?;
+    let mut machines = BTreeMap::new();
+    for (host, entry) in raw {
+        let obj = entry
+            .as_object()
+            .ok_or_else(|| format!("machine {host} is not an object"))?;
+        let list = |field: &str| -> Result<Vec<String>, String> {
+            let items = obj
+                .get(field)
+                .and_then(Value::as_array)
+                .ok_or_else(|| format!("machine {host} has no {field} list"))?;
+            items
+                .iter()
+                .map(|v| {
+                    v.as_str()
+                        .map(str::to_owned)
+                        .ok_or_else(|| format!("machine {host} {field} entry is not a string"))
+                })
+                .collect()
+        };
+        machines.insert(
+            host.clone(),
+            PeerReach {
+                heard: list("heard")?,
+                unheard: list("unheard")?,
+            },
+        );
+    }
+    Ok(Heard { vlan, machines })
+}
+
 /// A record's offset, and what it says or why it does not read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Found<T> {
@@ -220,14 +317,16 @@ pub struct Found<T> {
     pub value: Result<T, String>,
 }
 
-/// Every network and lease a read found, and how much of the stream it
-/// read.
+/// Every network, lease and VLAN reachability check a read found, and how much
+/// of the stream it read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Networks {
     /// By name.
     pub networks: BTreeMap<String, Found<Network>>,
     /// By VM and card.
     pub leases: BTreeMap<(String, u8), Found<Lease>>,
+    /// By network name: VLAN reachability across compute machines (#582).
+    pub heard: BTreeMap<String, Found<Heard>>,
     /// The offsets folded, `from..next`.
     pub from: u64,
     pub next: u64,
@@ -347,6 +446,20 @@ impl Networks {
                     Found {
                         at: record.offset,
                         value: lease(value),
+                    },
+                ),
+            };
+        } else if let Some(name) = key.strip_prefix(HEARD) {
+            if !valid_name(name) {
+                return;
+            }
+            match value.is_empty() {
+                true => self.heard.remove(name),
+                false => self.heard.insert(
+                    name.to_owned(),
+                    Found {
+                        at: record.offset,
+                        value: heard(value),
                     },
                 ),
             };

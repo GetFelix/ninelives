@@ -25,6 +25,7 @@ use rustix::net::{
 };
 
 use crate::links::LinkWatch;
+use crate::probe::{self, EXPIRE_AFTER, PROBE_EVERY, ProbeReport, TOKEN_LEN, is_probe_vlan};
 use crate::responder::{Lease, LeaseError, Responder};
 
 /// Where the image puts net-bridge's taps socket.
@@ -103,6 +104,10 @@ struct Port {
     pending: BTreeSet<[u8; 6]>,
     /// The second announcement after a guest port came up, and when.
     again: Option<Instant>,
+    /// When the next VLAN reachability probe (`0x88b5`) is due (#582).
+    next_probe: Instant,
+    /// Peer probe tokens heard on this VLAN and when each was last seen.
+    heard: BTreeMap<[u8; TOKEN_LEN], Instant>,
 }
 
 /// What one turn did, for tests and logs.
@@ -111,6 +116,7 @@ pub struct Turn {
     pub read: usize,
     pub answered: usize,
     pub announced: usize,
+    pub probed: usize,
 }
 
 /// Every VLAN's port.
@@ -119,6 +125,9 @@ pub struct Service {
     ports: BTreeMap<u16, Port>,
     xid: u32,
     links: Option<LinkWatch>,
+    /// Per-boot random token for VLAN reachability probes (`0x88b5`), when
+    /// enabled via [`Service::with_probe`].
+    probe_token: Option<[u8; TOKEN_LEN]>,
 }
 
 impl Service {
@@ -127,7 +136,16 @@ impl Service {
             ports: BTreeMap::new(),
             xid: xid_seed,
             links: None,
+            probe_token: None,
         }
+    }
+
+    /// Enables inter-compute VLAN reachability probing (`0x88b5`) on every
+    /// tagged VLAN (`1..=4094`) using `token` (#582).
+    #[must_use]
+    pub fn with_probe(mut self, token: [u8; TOKEN_LEN]) -> Self {
+        self.probe_token = Some(token);
+        self
     }
 
     /// Watches guest ports' carrier with `links`: a VLAN whose guest port
@@ -151,10 +169,12 @@ impl Service {
         let mut responder = Responder::new(ip, responder_mac(vlan), lease_secs)
             .with_mtu(Network::new(vlan).and_then(Network::mtu));
         let mut pending = BTreeSet::new();
+        let mut heard = BTreeMap::new();
         if let Some(old) = self.ports.remove(&vlan) {
             let leases = old.responder.leases().cloned().collect::<Vec<_>>();
             pending.extend(leases.iter().map(|l| l.mac));
             let _ = responder.set_leases(leases);
+            heard = old.heard;
         }
         self.ports.insert(
             vlan,
@@ -164,6 +184,8 @@ impl Service {
                 next: now,
                 pending,
                 again: None,
+                next_probe: now,
+                heard,
             },
         );
         Ok(())
@@ -204,9 +226,24 @@ impl Service {
         }
     }
 
-    /// When the next announcement is due, if any VLAN has leases.
+    /// Current VLAN reachability observation for `host`, or `None` if probing
+    /// is disabled or no tagged VLANs (`1..=4094`) are served.
+    #[must_use]
+    pub fn probe_report(&self, host: &str) -> Option<ProbeReport> {
+        let token = self.probe_token?;
+        let vlans: BTreeMap<u16, Vec<[u8; TOKEN_LEN]>> = self
+            .ports
+            .iter()
+            .filter(|(vlan, _)| is_probe_vlan(**vlan))
+            .map(|(vlan, port)| (*vlan, port.heard.keys().copied().collect()))
+            .collect();
+        (!vlans.is_empty()).then(|| ProbeReport::new(host, token, vlans))
+    }
+
+    /// When the next announcement or VLAN probe is due, if any.
     pub fn next_due(&self) -> Option<Instant> {
-        self.ports
+        let announce = self
+            .ports
             .values()
             .filter(|p| p.responder.macs().next().is_some())
             .map(|p| {
@@ -216,12 +253,23 @@ impl Service {
                     Instant::now()
                 }
             })
-            .min()
+            .min();
+        let probe = self.probe_token.and_then(|_| {
+            self.ports
+                .iter()
+                .filter(|(vlan, _)| is_probe_vlan(**vlan))
+                .map(|(_, p)| p.next_probe)
+                .min()
+        });
+        match (announce, probe) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
-    /// Waits up to `timeout`, or until an announcement is due, for frames;
-    /// answers every frame waiting, then sends the announcements due at
-    /// `now()`.
+    /// Waits up to `timeout`, or until an announcement or probe is due, for
+    /// frames; answers every frame waiting, records incoming peer VLAN probes,
+    /// then sends the announcements and probes due at `now()`.
     pub fn turn(
         &mut self,
         timeout: Option<Duration>,
@@ -259,14 +307,17 @@ impl Service {
                 self.carrier(vlan, at);
             }
         }
+        let at = now();
         let mut turn = Turn::default();
-        for (port, ready) in self.ports.values().zip(ready) {
+        let self_token = self.probe_token;
+        for ((vlan, port), ready) in self.ports.iter_mut().zip(ready) {
             if ready {
-                answer_all(port, &mut turn)?;
+                let record_probes = self_token.filter(|_| is_probe_vlan(*vlan));
+                answer_all(port, record_probes, at, &mut turn)?;
             }
         }
         let at = now();
-        for port in self.ports.values_mut() {
+        for (vlan, port) in &mut self.ports {
             if port.again.is_some_and(|again| at >= again) {
                 port.again = None;
                 let all: Vec<[u8; 6]> = port.responder.macs().copied().collect();
@@ -287,14 +338,32 @@ impl Service {
                     turn.announced = turn.announced.saturating_add(1);
                 }
             }
+            if let Some(token) = self_token
+                && is_probe_vlan(*vlan)
+            {
+                port.heard
+                    .retain(|_, seen| at.saturating_duration_since(*seen) <= EXPIRE_AFTER);
+                if at >= port.next_probe {
+                    port.next_probe = at.checked_add(PROBE_EVERY).unwrap_or(at);
+                    let frame = probe::encode(token);
+                    send(&port.tap, &frame)?;
+                    turn.probed = turn.probed.saturating_add(1);
+                }
+            }
         }
         Ok(turn)
     }
 }
 
-/// Reads up to [`FRAMES_PER_TURN`] frames waiting on the port's tap and
-/// answers each that gets an answer. A frame that does not parse is dropped.
-fn answer_all(port: &Port, turn: &mut Turn) -> io::Result<()> {
+/// Reads up to [`FRAMES_PER_TURN`] frames waiting on the port's tap, records
+/// any peer VLAN reachability probes (`0x88b5`), and answers each DHCP/ARP
+/// frame that gets an answer. A frame that does not parse is dropped.
+fn answer_all(
+    port: &mut Port,
+    self_token: Option<[u8; TOKEN_LEN]>,
+    at: Instant,
+    turn: &mut Turn,
+) -> io::Result<()> {
     let mut buf = [0u8; MAX_FRAME];
     let mut read_here = 0usize;
     loop {
@@ -310,7 +379,16 @@ fn answer_all(port: &Port, turn: &mut Turn) -> io::Result<()> {
         };
         turn.read = turn.read.saturating_add(1);
         read_here = read_here.saturating_add(1);
-        if let Ok(Some(reply)) = port.responder.answer(buf.get(..n).unwrap_or_default()) {
+        let frame = buf.get(..n).unwrap_or_default();
+        if let Some(ours) = self_token
+            && let Some(peer) = probe::decode(frame)
+        {
+            if peer != ours {
+                port.heard.insert(peer, at);
+            }
+            continue;
+        }
+        if let Ok(Some(reply)) = port.responder.answer(frame) {
             send(&port.tap, &reply)?;
             turn.answered = turn.answered.saturating_add(1);
         }

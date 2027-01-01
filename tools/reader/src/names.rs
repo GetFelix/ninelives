@@ -532,5 +532,246 @@ pub fn principal(token: &str) -> Option<String> {
     }
 }
 
+/// What a leaf in the tree of names points to for `fx cat` / Mission Control value viewing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ValueQuery {
+    /// A single cache key, optionally in another namespace (e.g. `system`).
+    Cache {
+        namespace: Option<String>,
+        cache: String,
+        key: String,
+    },
+    /// Recent records from the tail of a stream, optionally filtered by substring.
+    Stream {
+        namespace: Option<String>,
+        stream: String,
+        filter: Option<String>,
+        limit: usize,
+    },
+}
+
+/// Decoded live value read from Felix for a path in the tree of names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadValue {
+    /// Where the value was read from (cache/key or stream + namespace/offset).
+    pub source: String,
+    /// Display format label (`"JSON"`, `"Text"`, `"Stream"`, `"Empty"`, `"Binary"`).
+    pub format: &'static str,
+    /// Human-readable body (pretty-printed JSON, UTF-8 text, or stream records).
+    pub body: String,
+    /// Raw payload byte count (or total bytes across shown stream records).
+    pub bytes: usize,
+}
+
+/// Formats raw bytes from `cache` for display, unwrapping `views` entries and
+/// pretty-printing valid JSON.
+pub fn format_cache_bytes(cache: &str, raw: &[u8]) -> (Option<u64>, &'static str, String, usize) {
+    let (at, payload): (Option<u64>, &[u8]) = if cache == "views" {
+        match felixd_core::views::Entry::decode(raw) {
+            Ok(entry) => match entry.value {
+                felixd_core::views::Value::Payload(p) => {
+                    return format_payload(Some(entry.at), &p);
+                }
+                felixd_core::views::Value::Deleted => {
+                    return (
+                        Some(entry.at),
+                        "Empty",
+                        format!("Deleted at output offset @{}.", entry.at),
+                        0,
+                    );
+                }
+                felixd_core::views::Value::Elsewhere => {
+                    return (
+                        Some(entry.at),
+                        "Empty",
+                        format!(
+                            "Value at output offset @{} is stored on the output stream (too large for cache).",
+                            entry.at
+                        ),
+                        0,
+                    );
+                }
+            },
+            Err(_) => (None, raw),
+        }
+    } else {
+        (None, raw)
+    };
+    format_payload(at, payload)
+}
+
+fn format_payload(at: Option<u64>, payload: &[u8]) -> (Option<u64>, &'static str, String, usize) {
+    let len = payload.len();
+    if payload.is_empty() {
+        return (at, "Empty", String::new(), 0);
+    }
+    if let Ok(json) = serde_json::from_slice::<serde_json::Value>(payload)
+        && let Ok(pretty) = serde_json::to_string_pretty(&json)
+    {
+        return (at, "JSON", pretty, len);
+    }
+    if let Ok(text) = std::str::from_utf8(payload) {
+        return (at, "Text", text.to_owned(), len);
+    }
+    let preview: String = payload
+        .iter()
+        .take(512)
+        .map(|b| format!("{b:02x}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let suffix = if len > 512 {
+        format!(" … ({len} bytes total)")
+    } else {
+        String::new()
+    };
+    (at, "Binary", format!("{preview}{suffix}"), len)
+}
+
+fn read_err(e: ReadError) -> String {
+    match e {
+        ReadError::Trimmed { oldest } => {
+            format!("Records before offset {oldest} have been trimmed.")
+        }
+        ReadError::NotWritten => "No records written yet.".to_owned(),
+        ReadError::NoStream | ReadError::Unassigned => {
+            "Stream or cache does not exist yet.".to_owned()
+        }
+        ReadError::NotReady(msg) => format!("Broker not ready: {msg}"),
+        ReadError::Refused(msg) => format!("Access refused: {msg}"),
+        ReadError::Failed(msg) => msg,
+    }
+}
+
+/// Reads the live value of a path in the tree of names from Felix.
+pub async fn read_value(
+    reader: &crate::felix::Felix,
+    query: &ValueQuery,
+) -> Result<ReadValue, String> {
+    match query {
+        ValueQuery::Cache {
+            namespace,
+            cache,
+            key,
+        } => {
+            let mut active_ns = namespace.clone();
+            let got = if let Some(ns) = namespace.as_deref() {
+                reader.beside(ns).cache_get(cache, key).await
+            } else {
+                reader.cache_get(cache, key).await
+            };
+            let mut raw = got.map_err(read_err)?;
+            // Observed driver entries live in `default` when operators connect to `system`.
+            if raw.is_none()
+                && cache == "observed"
+                && namespace.is_none()
+                && let Ok(Some(alt)) = reader.beside("default").cache_get(cache, key).await
+            {
+                active_ns = Some("default".to_owned());
+                raw = Some(alt);
+            }
+            let ns_tag = active_ns
+                .as_deref()
+                .map(|n| format!(" in {n}"))
+                .unwrap_or_default();
+            let Some(bytes) = raw else {
+                return Ok(ReadValue {
+                    source: format!("cache {cache} key {key}{ns_tag}"),
+                    format: "Empty",
+                    body: format!("No value stored for {cache}/{key}{ns_tag} yet."),
+                    bytes: 0,
+                });
+            };
+            let (at, format, body, len) = format_cache_bytes(cache, &bytes);
+            let at_tag = at.map(|o| format!(" · offset @{o}")).unwrap_or_default();
+            Ok(ReadValue {
+                source: format!("cache {cache} key {key}{ns_tag}{at_tag}"),
+                format,
+                body,
+                bytes: len,
+            })
+        }
+        ValueQuery::Stream {
+            namespace,
+            stream,
+            filter,
+            limit,
+        } => {
+            let sref = StreamRef::named(stream);
+            let capped = (*limit).clamp(1, 50);
+            let window = 250u64;
+            let page = if let Some(ns) = namespace.as_deref() {
+                let beside = reader.beside(ns);
+                let tail = beside.tail(&sref).await.map_err(read_err)?;
+                let from = tail.saturating_sub(window);
+                if tail == 0 {
+                    Vec::new()
+                } else {
+                    beside
+                        .page(&sref, from, tail)
+                        .await
+                        .map_err(read_err)?
+                        .records
+                }
+            } else {
+                let tail = reader.tail(&sref).await.map_err(read_err)?;
+                let from = tail.saturating_sub(window);
+                if tail == 0 {
+                    Vec::new()
+                } else {
+                    reader
+                        .page(&sref, from, tail)
+                        .await
+                        .map_err(read_err)?
+                        .records
+                }
+            };
+            let ns_tag = namespace
+                .as_deref()
+                .map(|n| format!(" in {n}"))
+                .unwrap_or_default();
+            let mut matched = Vec::new();
+            let mut total_bytes = 0usize;
+            for rec in page.into_iter().rev() {
+                let text = match std::str::from_utf8(&rec.payload) {
+                    Ok(s) => s.to_owned(),
+                    Err(_) => String::from_utf8_lossy(&rec.payload).into_owned(),
+                };
+                if let Some(needle) = filter.as_deref()
+                    && !text.contains(needle)
+                {
+                    continue;
+                }
+                total_bytes = total_bytes.saturating_add(rec.payload.len());
+                let pretty = serde_json::from_str::<serde_json::Value>(&text)
+                    .ok()
+                    .and_then(|v| serde_json::to_string_pretty(&v).ok())
+                    .unwrap_or(text);
+                matched.push(format!("@{}\n{}", rec.offset, pretty));
+                if matched.len() >= capped {
+                    break;
+                }
+            }
+            if matched.is_empty() {
+                return Ok(ReadValue {
+                    source: format!("stream {stream}{ns_tag}"),
+                    format: "Empty",
+                    body: match filter.as_deref() {
+                        Some(f) => format!("No recent records matching {f} on {stream}{ns_tag}."),
+                        None => format!("Stream {stream}{ns_tag} has no records yet."),
+                    },
+                    bytes: 0,
+                });
+            }
+            let count = matched.len();
+            Ok(ReadValue {
+                source: format!("stream {stream}{ns_tag} · latest {count} record(s)"),
+                format: "Stream",
+                body: matched.join("\n\n"),
+                bytes: total_bytes,
+            })
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;

@@ -1811,6 +1811,46 @@ pub(crate) async fn vm_screen_run(
     }
 }
 
+/// Reads the live value of a path in the tree of names directly from Felix.
+pub(crate) async fn read_name_value(
+    on: connect::Form,
+    target: crate::names::ValueTarget,
+) -> Result<crate::names::ReadValueView, String> {
+    let conn =
+        crate::live::conn(&on).map_err(|_| "Connection settings are not complete.".to_string())?;
+    let reader = Felix::connect(&conn)
+        .await
+        .map_err(|why| sentence(&format!("{why:#}")))?;
+    let query = match target {
+        crate::names::ValueTarget::Cache {
+            namespace,
+            cache,
+            key,
+        } => ninelives_reader::names::ValueQuery::Cache {
+            namespace,
+            cache,
+            key,
+        },
+        crate::names::ValueTarget::Stream {
+            namespace,
+            stream,
+            filter,
+        } => ninelives_reader::names::ValueQuery::Stream {
+            namespace,
+            stream,
+            filter,
+            limit: 25,
+        },
+    };
+    let val = ninelives_reader::names::read_value(&reader, &query).await?;
+    Ok(crate::names::ReadValueView {
+        source: val.source,
+        format: val.format.to_string(),
+        body: val.body,
+        bytes: val.bytes,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

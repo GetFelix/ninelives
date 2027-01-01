@@ -349,3 +349,47 @@ fn container_app_image_disks_are_kept_as_images() {
         json!({"volume": "repo-forgejo-data", "serial": "v-data"})
     );
 }
+
+#[test]
+fn provenance_reads_from_field_and_formats_summary() {
+    assert_eq!(provenance(&description()), None);
+
+    let mut body = description();
+    body["from"] = json!({
+        "kind": "proxmox",
+        "id": "104",
+        "name": "shop",
+        "taken": 1_798_146_240u64,
+        "sha256": format!("sha256:{}", "ab".repeat(32)),
+        "file": "vzdump-qemu-104.vma.zst",
+        "differs": ["processor", "nic names"],
+        "stays": ["cloud-init"]
+    });
+    let desc = Described {
+        body,
+        decision: 42,
+        seen: 42,
+    };
+    let from = desc.provenance().unwrap();
+    assert_eq!(from.kind, "proxmox");
+    assert_eq!(from.id.as_deref(), Some("104"));
+    assert_eq!(from.name.as_deref(), Some("shop"));
+    assert_eq!(from.taken, Some(1_798_146_240));
+    assert_eq!(from.file.as_deref(), Some("vzdump-qemu-104.vma.zst"));
+    assert_eq!(from.differs.len(), 2);
+    assert_eq!(from.stays.len(), 1);
+    let summary = from.summary();
+    assert!(summary.contains("Proxmox VM 104 \"shop\""), "{summary}");
+    assert!(summary.contains("vzdump-qemu-104.vma.zst"), "{summary}");
+    assert!(summary.contains("sha256:abababababab"), "{summary}");
+
+    let ovf = provenance(&json!({
+        "from": {"kind": "ovf", "name": "erp", "file": "erp.ova"}
+    }))
+    .unwrap();
+    assert!(
+        ovf.summary().contains("OVF export \"erp\""),
+        "{}",
+        ovf.summary()
+    );
+}

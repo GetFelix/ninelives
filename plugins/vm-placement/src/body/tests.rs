@@ -219,3 +219,87 @@ fn firmware_bus_and_start() {
     r["start"] = json!(true);
     assert!(matches!(reconfigure(&r), Err(BodyError::Limit(_))));
 }
+
+/// #341: custom NIC MAC addresses and `from` import provenance.
+#[test]
+fn mac_and_from_provenance() {
+    let mut v = web();
+    v["firmware"] = json!("bios");
+    v["start"] = json!(false);
+    v["nics"] = json!([
+        {"network": "prod", "mac": "bc:24:11:0a:33:01", "address": "10.20.0.40"},
+        {"network": "lab", "mac": "08:00:27:4e:a1:0b"},
+    ]);
+    v["from"] = json!({
+        "kind": "proxmox",
+        "id": "104",
+        "name": "shop",
+        "taken": 1_798_146_240u64,
+        "sha256": format!("sha256:{}", "a".repeat(64)),
+        "file": "vzdump-qemu-104-2026_12_24-21_04_00.vma.zst",
+        "differs": ["The processor is the machine's own, was kvm64"],
+        "stays": ["The cloud-init settings"],
+    });
+    let ask = vm(&v).unwrap();
+    assert_eq!(ask.nics[0].mac.as_deref(), Some("bc:24:11:0a:33:01"));
+    assert_eq!(ask.nics[1].mac.as_deref(), Some("08:00:27:4e:a1:0b"));
+    let from = ask.from.as_ref().unwrap();
+    assert_eq!(from.kind, FromKind::Proxmox);
+    assert_eq!(from.id.as_deref(), Some("104"));
+    assert_eq!(from.name.as_deref(), Some("shop"));
+    assert_eq!(from.taken, Some(1_798_146_240));
+    assert_eq!(from.differs.len(), 1);
+    assert_eq!(from.stays.len(), 1);
+
+    // Round-trip through write() preserves `mac` and `from`, and omits empty note arrays.
+    let written = ask.write();
+    assert_eq!(written["nics"][0]["mac"], "bc:24:11:0a:33:01");
+    assert_eq!(written["from"]["kind"], "proxmox");
+    assert_eq!(vm(&written).unwrap(), ask);
+
+    let mut minimal = web();
+    minimal["from"] = json!({"kind": "ovf", "name": "shop"});
+    let written_min = vm(&minimal).unwrap().write();
+    assert!(written_min["from"].get("differs").is_none());
+    assert!(written_min["from"].get("stays").is_none());
+
+    // Duplicate MAC on the same VM is refused.
+    let mut dup = web();
+    dup["nics"] = json!([
+        {"network": "prod", "mac": "bc:24:11:0a:33:01"},
+        {"network": "lab", "mac": "bc:24:11:0a:33:01"},
+    ]);
+    assert!(matches!(vm(&dup), Err(BodyError::Limit(_))));
+
+    // Invalid, zero, multicast, broadcast, or uppercase MACs are refused.
+    for bad in [
+        "",
+        "bc:24:11:0a:33",
+        "BC:24:11:0A:33:01",
+        "00:00:00:00:00:00",
+        "ff:ff:ff:ff:ff:ff",
+        "01:00:5e:00:00:01",
+        "gg:24:11:0a:33:01",
+    ] {
+        let mut b = web();
+        b["nics"][0]["mac"] = json!(bad);
+        assert!(matches!(vm(&b), Err(BodyError::Limit(_))), "{bad}");
+    }
+
+    // Invalid `from` provenance fields are refused.
+    for bad_from in [
+        json!({"kind": "hyperv"}),
+        json!({"kind": "proxmox", "sha256": "abc"}),
+        json!({"kind": "proxmox", "sha256": format!("sha256:{}", "A".repeat(64))}),
+        json!({"kind": "proxmox", "file": "../escape.vma"}),
+        json!({"kind": "proxmox", "file": "sub/dir.vma"}),
+        json!({"kind": "proxmox", "name": "bad\nname"}),
+        json!({"kind": "proxmox", "id": ""}),
+        json!({"kind": "proxmox", "differs": [""]}),
+        json!({"kind": "proxmox", "stays": vec!["x"; MAX_FROM_NOTES + 1]}),
+    ] {
+        let mut b = web();
+        b["from"] = bad_from.clone();
+        assert!(vm(&b).is_err(), "{bad_from}");
+    }
+}

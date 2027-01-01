@@ -385,6 +385,7 @@ impl Placement {
             })
             .collect();
         for nic in &mut ask.nics {
+            nic.mac = None;
             if let Some(to) = networks.get(&nic.network) {
                 nic.network.clone_from(to);
             }

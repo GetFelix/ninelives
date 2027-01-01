@@ -16,6 +16,10 @@ pub(crate) const STOP: &str = "ninelives:vm/stop@1";
 pub(crate) const RESTART: &str = "ninelives:vm/restart@1";
 pub(crate) const MIGRATE: &str = "ninelives:vm/migrate@1";
 
+/// Grant required on the VM's key when choosing explicit NIC MAC addresses
+/// (vm-import.md, "The request", invariant N5).
+pub(crate) const VM_IMPORT: &str = "vm.import";
+
 /// The grants on what a VM's description names. Without them anybody who may
 /// make a VM could read any volume and join any network by naming it, or make
 /// a volume that somebody else is about to make and then boots from.
@@ -25,6 +29,7 @@ pub(crate) const ALSO: &[&str] = &[
     VOLUME_CREATE,
     IMAGE_READ,
     storage::USE,
+    VM_IMPORT,
 ];
 
 pub(crate) fn create(asked: &Asked) -> Result<Allowed, Refusal> {
@@ -76,6 +81,9 @@ fn describe(
     }
     for nic in &ask.nics {
         asked.holds(NETWORK_ATTACH, &nic.network)?;
+        if nic.mac.is_some() {
+            asked.holds(VM_IMPORT, &asked.request.key)?;
+        }
     }
     Ok(trust::exclusive_in_set(&ask.on))
 }

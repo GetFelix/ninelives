@@ -73,10 +73,7 @@ fn run(command: Command) -> ExitCode {
             ),
             ExitCode::SUCCESS,
         ),
-        Command::Import(ask) => match import::run(&ask) {
-            Ok((plan, text)) => out(&text, ExitCode::from(u8::from(!plan.possible()))),
-            Err(error) => fail(&error),
-        },
+        Command::Import(ask) => vm_import(&ask),
         Command::Issuer {
             ask,
             json,
@@ -1597,6 +1594,52 @@ fn vm_ha(ask: &ha::Ask) -> ExitCode {
     })
 }
 
+fn vm_import(ask: &import::Ask) -> ExitCode {
+    if ask.dry_run {
+        return match import::run(ask) {
+            Ok((plan, text)) => out(&text, ExitCode::from(u8::from(!plan.possible()))),
+            Err(error) => fail(&error),
+        };
+    }
+    let Some(conn_cfg) = ask.conn.as_deref() else {
+        return fail("fx vm import: missing cluster connection settings");
+    };
+    if let Err(error) = conn::check_files(conn_cfg) {
+        return fail(&error);
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(&format!("start: {error}")),
+    };
+    let say: image::Say = std::sync::Arc::new(|line: &str| {
+        let _ = writeln!(std::io::stderr(), "{line}");
+    });
+    let done = runtime.block_on(async {
+        let (felix, intake) = ninelives_start::connect(conn_cfg)
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+        let control = typed::control(&felix);
+        let cluster = image::Cluster {
+            control: &control,
+            intake: &intake,
+            wait: ask.wait,
+        };
+        import::submit(&cluster, ask, &say).await
+    });
+    match done {
+        Ok(outcome) => {
+            let code = ExitCode::from(outcome.code());
+            let text = import::format_outcome(&outcome, ask.json);
+            out(&text, code)
+        }
+        Err(error) => stopped("vm import", &error, ask.json),
+    }
+}
+
+/// Prints a VM's latest accepted description and provenance summary.
 fn vm_describe(ask: &vm::Describe) -> ExitCode {
     if let Err(error) = conn::check_files(&ask.conn) {
         return fail(&error);
@@ -1626,6 +1669,9 @@ fn vm_describe(ask: &vm::Describe) -> ExitCode {
                         typed::CONTROL,
                         ask.name
                     );
+                    if let Some(prov) = ninelives_reader::vms::provenance(&body) {
+                        let _ = writeln!(stderr, "{}", render::escape(prov.summary().as_bytes()));
+                    }
                 }
                 let text = vm::described(&ask.name, &body, decision, seen, ask.json);
                 out(&text, ExitCode::SUCCESS)

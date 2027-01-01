@@ -49,8 +49,8 @@ pub struct Cause {
 /// What an accepted decision asks of a VM or a volume.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
-    Create(VmAsk),
-    Reconfigure(VmAsk),
+    Create(Box<VmAsk>),
+    Reconfigure(Box<VmAsk>),
     Start,
     Stop(StopAsk),
     /// Off by the ask's way, then on again with the newest spec.
@@ -154,8 +154,10 @@ pub const FORGET: &str = "ninelives:node/forget@1";
 /// not this controller's, which it passes over without an answer.
 pub fn action(kind: &str, body: &serde_json::Value) -> Option<Result<Action, BodyError>> {
     Some(match kind {
-        "ninelives:vm/create@1" => body::vm(body).map(Action::Create),
-        "ninelives:vm/reconfigure@1" => body::reconfigure(body).map(Action::Reconfigure),
+        "ninelives:vm/create@1" => body::vm(body).map(Box::new).map(Action::Create),
+        "ninelives:vm/reconfigure@1" => body::reconfigure(body)
+            .map(Box::new)
+            .map(Action::Reconfigure),
         "ninelives:vm/start@1" => body::start(body).map(|_| Action::Start),
         "ninelives:vm/stop@1" => body::stop(body).map(Action::Stop),
         "ninelives:vm/restart@1" => body::stop(body).map(Action::Restart),
@@ -486,6 +488,8 @@ pub enum Refusal {
     },
     /// No machine that is up runs the service for storage boxes.
     NoStorageService,
+    /// A requested NIC MAC is already held by another VM (vm-import.md, N5).
+    MacUsed(String),
 }
 
 impl std::fmt::Display for Refusal {
@@ -579,6 +583,7 @@ impl std::fmt::Display for Refusal {
             Self::NoStorageService => {
                 f.write_str("no machine that is up runs the service for storage boxes")
             }
+            Self::MacUsed(mac) => write!(f, "MAC {mac} is already in use by another VM"),
         }
     }
 }
@@ -643,6 +648,7 @@ impl Refusal {
             Self::Lun(_) => "lun",
             Self::LunTaken { .. } => "lun_taken",
             Self::NoStorageService => "no_storage_service",
+            Self::MacUsed(_) => "mac_used",
         }
     }
 }
@@ -1786,7 +1792,7 @@ impl Placement {
                 if self.vms.contains_key(&name) {
                     return refused(cause, of, name, Refusal::Exists, Vec::new());
                 }
-                return self.create(cause, by, name, ask, step);
+                return self.create(cause, by, name, *ask, step);
             }
             Action::VolumeCreate(ask) => return self.volume_create(cause, by, name, ask, step),
             Action::VolumeGrow(gib) => self.volume_grow(&name, gib, step),
@@ -1806,7 +1812,7 @@ impl Placement {
             _ if !self.vms.contains_key(&name) => Err(Refusal::NoSuchVm),
             _ if deleting => Err(Refusal::Deleting),
             _ if cloning => Err(Refusal::NotReady(name.clone())),
-            Action::Reconfigure(ask) => self.reconfigure(&cause, &name, ask, step),
+            Action::Reconfigure(ask) => self.reconfigure(&cause, &name, *ask, step),
             Action::Start | Action::Stop(_) => {
                 let stop = match action {
                     Action::Stop(ask) => Some(ask),
@@ -2388,6 +2394,25 @@ impl Placement {
         }
     }
 
+    fn mac_in_use(&self, candidate: [u8; 6], except: Option<&str>) -> bool {
+        self.vms
+            .iter()
+            .filter(|(k, vm)| except != Some(k.as_str()) && vm.of_try().is_none())
+            .any(|(_, vm)| vm.nics.iter().any(|(m, _)| *m == candidate))
+    }
+
+    fn check_macs(&self, ask: &VmAsk, except: Option<&str>) -> Result<(), Refusal> {
+        for nic in &ask.nics {
+            if let Some(text) = &nic.mac
+                && let Some(parsed) = body::parse_mac(text)
+                && self.mac_in_use(parsed, except)
+            {
+                return Err(Refusal::MacUsed(text.clone()));
+            }
+        }
+        Ok(())
+    }
+
     fn create(
         &mut self,
         cause: Cause,
@@ -2397,7 +2422,8 @@ impl Placement {
         step: &mut Step,
     ) -> Answer {
         let checked = self
-            .vlans(&ask, None)
+            .check_macs(&ask, None)
+            .and_then(|()| self.vlans(&ask, None))
             .and_then(|vlans| Ok((vlans, self.resolve(&name, &by, &ask, cause.offset)?)));
         let (vlans, (disks, fixed), cds) =
             match checked.and_then(|(v, d)| Ok((v, d, self.isos(&ask)?))) {
@@ -2525,8 +2551,9 @@ impl Placement {
     /// `had`, as they were asked for. A card is the same if it is on the same
     /// network, whatever its place, so one that is taken away leaves the others
     /// their MAC and with it their addresses. If there are as many as before, one
-    /// that is on another network now is the one that had its place. Gives the
-    /// number of the next MAC.
+    /// that is on another network now is the one that had its place. Cards that
+    /// explicitly ask for a `mac` (imported VMs, vm-import.md) keep that MAC.
+    /// Gives the number of the next MAC.
     fn cards(&self, vm: &mut Vm, had: &[NicAsk], vlans: &[Option<u16>]) -> u32 {
         let mut old: Vec<Option<(&NicAsk, [u8; 6])>> = had
             .iter()
@@ -2534,6 +2561,17 @@ impl Placement {
             .map(|(ask, nic)| Some((ask, nic.0)))
             .collect();
         let mut macs: Vec<Option<[u8; 6]>> = vec![None; vlans.len()];
+        for (ask, slot) in vm.ask.nics.iter().zip(&mut macs) {
+            if let Some(explicit) = ask.mac.as_deref().and_then(body::parse_mac) {
+                *slot = Some(explicit);
+                if let Some(o) = old
+                    .iter_mut()
+                    .find(|o| o.is_some_and(|(_, m)| m == explicit))
+                {
+                    let _ = o.take();
+                }
+            }
+        }
         let same: [fn(&NicAsk, &NicAsk) -> bool; 2] =
             [|was, now| was == now, |was, now| was.network == now.network];
         for same in same {
@@ -2551,11 +2589,14 @@ impl Placement {
                 *mac = mac.or_else(|| old.take().map(|(_, mac)| mac));
             }
         }
+        let mut taken: BTreeSet<[u8; 6]> = macs.iter().flatten().copied().collect();
         let mut n = self.next_mac;
-        let mut given = || {
+        let mut given = || loop {
             let new = mac(n);
             n = n.wrapping_add(1);
-            new
+            if !self.mac_in_use(new, None) && taken.insert(new) {
+                return new;
+            }
         };
         let macs: Vec<[u8; 6]> = macs
             .into_iter()
@@ -2576,6 +2617,7 @@ impl Placement {
         step: &mut Step,
     ) -> Result<Outcome, Refusal> {
         let vm = self.vms.get(name).ok_or(Refusal::NoSuchVm)?;
+        self.check_macs(&ask, Some(name))?;
         let vlans = self.vlans(&ask, vm.rare.copy.as_ref().map(|c| c.name.as_str()))?;
         let (disks, fixed) = self.resolve(name, &vm.owner, &ask, cause.offset)?;
         let cds = self.isos(&ask)?;

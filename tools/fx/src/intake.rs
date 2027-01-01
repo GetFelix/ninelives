@@ -167,17 +167,18 @@ mod tests {
                 "credential.rs",
                 "app.rs",
                 "drain.rs",
+                "import.rs",
             ];
             if !asks.contains(&file.as_str()) {
                 assert!(!code.contains("ninelives_start"), "{file} names it");
             }
         }
         // main.rs makes a writer for these commands alone: fx run, fx stop,
-        // fx expect, fx library start, fx node drain, the typed requests and
-        // fx image.
+        // fx expect, fx library start, fx node drain, the typed requests,
+        // fx image, fx credential, fx app, and fx vm import.
         let main = code(include_str!("main.rs"));
-        assert_eq!(main.matches("ninelives_start").count(), 10);
-        assert_eq!(main.matches("ninelives_start::connect(").count(), 9);
+        assert_eq!(main.matches("ninelives_start").count(), 11);
+        assert_eq!(main.matches("ninelives_start::connect(").count(), 10);
         assert_eq!(main.matches("Submitter::over").count(), 1);
         assert_eq!(main.matches("felix::client(").count(), 1);
         let part = |start: &str, end: &str| {
@@ -204,6 +205,9 @@ mod tests {
         // fx image's too, each about one image.
         assert!(part("fnimage_library(", "///").contains("ninelives_start::connect("));
         assert_eq!(main.matches("image_library(").count(), 2);
+        // And for fx vm import, which uploads images and submits vm/create@1.
+        assert!(part("fnvm_import(", "///").contains("ninelives_start::connect("));
+        assert_eq!(main.matches("vm_import(").count(), 2);
         // And for fx credential: a sealed value in the cache, and a typed request.
         let credential = part("fncredential_command(", "///");
         assert!(credential.contains("ninelives_start::connect("));

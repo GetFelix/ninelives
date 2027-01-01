@@ -454,6 +454,188 @@ pub fn create_request(spec: &CreateVm) -> Result<Request, String> {
     })
 }
 
+/// One disk of an imported VM (`ninelives:vm/create@1`, vm-import.md).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportDisk {
+    pub size_gib: u32,
+    /// Image library name (`<namespace>/<name>`), or `None` for an all-zero disk.
+    pub image: Option<String>,
+    /// `"virtio"`, `"scsi"`, or `"sata"`.
+    pub bus: String,
+    pub boot: bool,
+}
+
+/// One NIC of an imported VM (`ninelives:vm/create@1`, vm-import.md).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportNic {
+    pub network: String,
+    pub mac: Option<String>,
+    pub address: Option<Ipv4Addr>,
+}
+
+/// Provenance carried as `body.from` on an imported VM (`vm-import.md`, #341).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportFrom {
+    /// `"proxmox"` or `"ovf"`.
+    pub kind: String,
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub taken: Option<i64>,
+    pub sha256: Option<String>,
+    pub file: Option<String>,
+    pub differs: Vec<String>,
+    pub stays: Vec<String>,
+}
+
+/// Inputs for creating an imported VM (`ninelives:vm/create@1`, `start: false`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportVm {
+    pub name: String,
+    pub vcpus: u16,
+    pub memory_mib: u32,
+    /// `"uefi"` or `"bios"`.
+    pub firmware: String,
+    pub disks: Vec<ImportDisk>,
+    pub nics: Vec<ImportNic>,
+    pub from: ImportFrom,
+}
+
+/// Validates `spec` and builds a `ninelives:vm/create@1` [`Request`] for an
+/// imported VM with `start: false` (invariant N6) and `from` provenance.
+pub fn import_request(spec: &ImportVm) -> Result<Request, String> {
+    let name = spec.name.trim();
+    if !ninelives_reader::path::valid_id(name) {
+        return Err("VM name must be 1 to 64 lowercase letters, digits, or hyphens".to_owned());
+    }
+    if spec.vcpus == 0 || spec.vcpus > 64 {
+        return Err("vCPUs must be between 1 and 64".to_owned());
+    }
+    if spec.memory_mib < 128 || spec.memory_mib > 1_048_576 || !spec.memory_mib.is_multiple_of(2) {
+        return Err("Memory must be an even number of MiB between 128 and 1048576".to_owned());
+    }
+    if !matches!(spec.firmware.as_str(), "uefi" | "bios") {
+        return Err(format!("firmware {:?} must be uefi or bios", spec.firmware));
+    }
+    if spec.disks.is_empty() || spec.disks.len() > 8 {
+        return Err("an imported VM must have 1 to 8 disks".to_owned());
+    }
+    if spec.disks.iter().filter(|d| d.boot).count() != 1 {
+        return Err("an imported VM must have exactly one boot disk".to_owned());
+    }
+    if spec.nics.len() > 4 {
+        return Err("an imported VM may have at most 4 NICs".to_owned());
+    }
+    if !matches!(spec.from.kind.as_str(), "proxmox" | "ovf") {
+        return Err(format!(
+            "from.kind {:?} must be proxmox or ovf",
+            spec.from.kind
+        ));
+    }
+
+    let mut disks = Vec::with_capacity(spec.disks.len());
+    for d in &spec.disks {
+        if d.size_gib == 0 || d.size_gib > 65_536 {
+            return Err("disk size_gib must be between 1 and 65536".to_owned());
+        }
+        if !matches!(d.bus.as_str(), "virtio" | "scsi" | "sata") {
+            return Err(format!(
+                "disk bus {:?} must be virtio, scsi, or sata",
+                d.bus
+            ));
+        }
+        let mut obj = serde_json::Map::new();
+        obj.insert("size_gib".to_owned(), d.size_gib.into());
+        if let Some(img) = &d.image {
+            obj.insert("image".to_owned(), img.as_str().into());
+        }
+        if d.bus != "virtio" {
+            obj.insert("bus".to_owned(), d.bus.as_str().into());
+        }
+        if d.boot {
+            obj.insert("boot".to_owned(), true.into());
+        }
+        disks.push(Value::Object(obj));
+    }
+
+    let mut nics = Vec::with_capacity(spec.nics.len());
+    for n in &spec.nics {
+        if !ninelives_reader::path::valid_id(&n.network) {
+            return Err(format!("NIC network {:?} is not a valid name", n.network));
+        }
+        let mut obj = serde_json::Map::new();
+        obj.insert("network".to_owned(), n.network.as_str().into());
+        if let Some(mac) = &n.mac {
+            obj.insert("mac".to_owned(), mac.as_str().into());
+        }
+        if let Some(addr) = n.address {
+            obj.insert("address".to_owned(), addr.to_string().into());
+        }
+        nics.push(Value::Object(obj));
+    }
+
+    let mut from = serde_json::Map::new();
+    from.insert("kind".to_owned(), spec.from.kind.as_str().into());
+    if let Some(id) = &spec.from.id {
+        from.insert("id".to_owned(), id.as_str().into());
+    }
+    if let Some(was) = &spec.from.name {
+        from.insert("name".to_owned(), was.as_str().into());
+    }
+    if let Some(taken) = spec.from.taken {
+        from.insert("taken".to_owned(), taken.into());
+    }
+    if let Some(sha256) = &spec.from.sha256 {
+        from.insert("sha256".to_owned(), sha256.as_str().into());
+    }
+    if let Some(file) = &spec.from.file {
+        from.insert("file".to_owned(), file.as_str().into());
+    }
+    if !spec.from.differs.is_empty() {
+        from.insert(
+            "differs".to_owned(),
+            Value::Array(
+                spec.from
+                    .differs
+                    .iter()
+                    .map(|s| Value::String(s.clone()))
+                    .collect(),
+            ),
+        );
+    }
+    if !spec.from.stays.is_empty() {
+        from.insert(
+            "stays".to_owned(),
+            Value::Array(
+                spec.from
+                    .stays
+                    .iter()
+                    .map(|s| Value::String(s.clone()))
+                    .collect(),
+            ),
+        );
+    }
+
+    let mut body = serde_json::Map::new();
+    body.insert("vcpus".to_owned(), spec.vcpus.into());
+    body.insert("memory_mib".to_owned(), spec.memory_mib.into());
+    if spec.firmware != "uefi" {
+        body.insert("firmware".to_owned(), spec.firmware.as_str().into());
+    }
+    body.insert("start".to_owned(), false.into());
+    body.insert("disks".to_owned(), Value::Array(disks));
+    if !nics.is_empty() {
+        body.insert("nics".to_owned(), Value::Array(nics));
+    }
+    body.insert("from".to_owned(), Value::Object(from));
+
+    Ok(Request {
+        kind: ninelives_reader::vms::CREATE.to_owned(),
+        key: name.to_owned(),
+        seen: None,
+        body: Value::Object(body),
+    })
+}
+
 /// Typed request kinds for volume snapshots, VM staging clones, and backups.
 pub const VOLUME_SNAPSHOT: &str = "ninelives:volume/snapshot@1";
 pub const VOLUME_ROLLBACK: &str = "ninelives:volume/rollback@1";

@@ -1128,7 +1128,6 @@ pub(crate) fn Shell() -> Element {
                             },
                             placeholder: "Jump or run a command…",
                             "aria-label": jumps_to,
-                            "aria-expanded": palette_open(),
                             onfocus: move |_| {
                                 if *suppress_palette.peek() {
                                     suppress_palette.set(false);

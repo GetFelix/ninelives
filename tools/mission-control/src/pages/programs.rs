@@ -1152,6 +1152,7 @@ pub(crate) fn Program(name: String) -> Element {
     };
 
     let actions = rsx! {
+        crate::copy::PathPill { path: format!("/proc/{}", w.name) }
         if can_stop {
             button {
                 class: if waits { "btn off" } else { "btn" },
@@ -1194,7 +1195,6 @@ pub(crate) fn Program(name: String) -> Element {
         if let Some(from) = w.written.clone() {
             Link { class: "btn", to: Route::Why { from }, "Why its last output" }
         }
-        crate::copy::PathPill { path: format!("/proc/{}", w.name) }
         Link { class: "btn", to: Route::Programs {}, "All programs" }
     };
 

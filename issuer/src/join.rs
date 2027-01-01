@@ -16,9 +16,10 @@ use std::time::Duration;
 
 use ninelives_join::answer::{
     BOOTSTRAP_LISTENER_ENV, BROKER_INTERNAL_PORT, BROKER_NODE_ID_ENV, CLIENT_ADVERTISE_ENV,
-    ISSUER_OWN_ENV, JOIN_OWN_ENV, NODE_ADVERTISE_ENV, NODE_ID_ENV, RAFT_CLUSTER_ID_ENV,
-    RAFT_EXISTING, RAFT_NEW, RAFT_NODE_ID_ENV, RAFT_PEERS_ENV, RAFT_STATE_ENV, kinds_for,
-    raft_peer, socket_address, valid_bootstrap_listener, valid_cluster_id,
+    FELIXD_CLAIMS_ALL, FELIXD_CLAIMS_ENV, FELIXD_CLAIMS_SYSTEM, ISSUER_OWN_ENV, JOIN_OWN_ENV,
+    NODE_ADVERTISE_ENV, NODE_ID_ENV, RAFT_CLUSTER_ID_ENV, RAFT_EXISTING, RAFT_NEW,
+    RAFT_NODE_ID_ENV, RAFT_PEERS_ENV, RAFT_STATE_ENV, kinds_for, raft_peer, socket_address,
+    valid_bootstrap_listener, valid_cluster_id,
 };
 use ninelives_join::felixtoken::TENANT_ENV;
 use ninelives_join::keys::{SPKI_LEN, SPKI_PREFIX, proof_message};
@@ -48,6 +49,71 @@ pub const RETRY: Duration = Duration::from_secs(30);
 pub const PROOF_WINDOW: u64 = 30_000;
 pub use ninelives_join::answer::BROKERS_ENV;
 
+/// Whether core machines run user workloads (0018, #72).
+///
+/// The default is [`CoreWorkloads::Deny`]: core machines' tenant felixd agent
+/// receives `FELIXD_CLAIMS=system` and claims only felixd's system workloads.
+/// With [`CoreWorkloads::Allow`], it receives `FELIXD_CLAIMS=all`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CoreWorkloads {
+    /// Core machines run no user workloads (`FELIXD_CLAIMS=system`).
+    #[default]
+    Deny,
+    /// Core machines run user workloads (`FELIXD_CLAIMS=all`).
+    Allow,
+}
+
+impl CoreWorkloads {
+    /// The `FELIXD_CLAIMS` value sent to core machines' tenant felixd.
+    #[must_use]
+    pub const fn felixd_claims(self) -> &'static str {
+        match self {
+            Self::Deny => FELIXD_CLAIMS_SYSTEM,
+            Self::Allow => FELIXD_CLAIMS_ALL,
+        }
+    }
+
+    /// Its config name: `"deny"` or `"allow"`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Deny => "deny",
+            Self::Allow => "allow",
+        }
+    }
+
+    /// Reads `"deny"` or `"allow"`; anything else is refused (a missing or
+    /// unknown value never means `allow`).
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "deny" => Some(Self::Deny),
+            "allow" => Some(Self::Allow),
+            _ => None,
+        }
+    }
+
+    /// Encoded record byte: `0` for `deny`, `1` for `allow`.
+    #[must_use]
+    pub(crate) const fn wire(self) -> u8 {
+        match self {
+            Self::Deny => 0,
+            Self::Allow => 1,
+        }
+    }
+
+    /// Decodes a record byte: `0` is `deny`, `1` is `allow`, anything else
+    /// is refused.
+    #[must_use]
+    pub(crate) const fn from_wire(byte: u8) -> Option<Self> {
+        match byte {
+            0 => Some(Self::Deny),
+            1 => Some(Self::Allow),
+            _ => None,
+        }
+    }
+}
+
 /// The issuer's settings for joins, from its config.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Policy {
@@ -55,6 +121,7 @@ pub struct Policy {
     broker_port: u16,
     env: Vec<(String, String)>,
     cluster: Option<String>,
+    core_workloads: CoreWorkloads,
     lease_keys: Option<LeaseKeys>,
 }
 
@@ -127,8 +194,22 @@ impl Policy {
             broker_port,
             env,
             cluster,
+            core_workloads: CoreWorkloads::Deny,
             lease_keys: None,
         })
+    }
+
+    /// These settings, with whether core machines run user workloads (0018).
+    #[must_use]
+    pub fn with_core_workloads(mut self, core_workloads: CoreWorkloads) -> Self {
+        self.core_workloads = core_workloads;
+        self
+    }
+
+    /// Whether core machines run user workloads (0018).
+    #[must_use]
+    pub fn core_workloads(&self) -> CoreWorkloads {
+        self.core_workloads
     }
 
     /// These settings, with the brokers' lease keys: without them no machine
@@ -974,6 +1055,14 @@ impl<D: Disk> Joins<'_, D> {
         // The broker's node id, on every role that runs one.
         if kinds_for(role).contains(&Kind::BrokerTls) {
             env.push((BROKER_NODE_ID_ENV.to_owned(), node.to_owned()));
+        }
+        // Core machines' tenant felixd claims system workloads only unless the
+        // cluster explicitly sets `core_workloads = allow` (0018, #72).
+        if role == Role::Core {
+            env.push((
+                FELIXD_CLAIMS_ENV.to_owned(),
+                self.policy.core_workloads.felixd_claims().to_owned(),
+            ));
         }
         env.sort();
         Ok(env)

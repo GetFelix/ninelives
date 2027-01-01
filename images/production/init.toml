@@ -20,7 +20,7 @@ roles = ["core", "storage", "worker"]
 phase = 2
 kind = "once"
 first_boot = true
-exec = ["/usr/lib/ninelives/nl-join", "--data", "/var/lib/ninelives", "--join-env", "FELIXD_NODE_ID,FELIX_AUTH_TENANT,FELIX_BOOTSTRAP_TOKEN,FELIX_BROKERS,FELIX_CLIENT_ADVERTISE_ADDR,FELIX_CONTROLPLANE_URL,FELIX_NODE_ADVERTISE_ADDR,FELIX_NODE_ID,FELIX_RAFT_CLUSTER_ID,FELIX_RAFT_INITIAL_CLUSTER_STATE,FELIX_RAFT_NODE_ID,FELIX_RAFT_PEERS,FELIX_SERVER_NAME,NINELIVES_ATTESTED,NINELIVES_BOOTSTRAP_LISTENER,NINELIVES_INCARNATION,NINELIVES_ISSUERS,NINELIVES_ISSUER_NAME"]
+exec = ["/usr/lib/ninelives/nl-join", "--data", "/var/lib/ninelives", "--join-env", "FELIXD_CLAIMS,FELIXD_NODE_ID,FELIX_AUTH_TENANT,FELIX_BOOTSTRAP_TOKEN,FELIX_BROKERS,FELIX_CLIENT_ADVERTISE_ADDR,FELIX_CONTROLPLANE_URL,FELIX_NODE_ADVERTISE_ADDR,FELIX_NODE_ID,FELIX_RAFT_CLUSTER_ID,FELIX_RAFT_INITIAL_CLUSTER_STATE,FELIX_RAFT_NODE_ID,FELIX_RAFT_PEERS,FELIX_SERVER_NAME,NINELIVES_ATTESTED,NINELIVES_BOOTSTRAP_LISTENER,NINELIVES_INCARNATION,NINELIVES_ISSUERS,NINELIVES_ISSUER_NAME"]
 uid = 920
 gid = 920
 seccomp = "/usr/lib/ninelives/seccomp/join.bpf"
@@ -359,8 +359,13 @@ stop_timeout_s = 60
 rlimits = { nofile = 65536 }
 cgroup = { cpu_weight = 1000, memory_min = "0", memory_low = "512M", memory_max = "4G", io_weight = 1000, pids_max = 1024 }
 
-# felixd (docs/felixd-contract.md, "Running it"), on every role. It
-# presents its client certificate to the brokers and refreshes its own
+# felixd (docs/felixd-contract.md, "Running it"), as two role variants sharing
+# uid 1105 and credentials/felixd (renew-felixd serves both): `felixd` on
+# storage and worker machines, and `felixd-core` on core machines, which also
+# takes FELIXD_CLAIMS from the join (0018, #72: `system` under `core_workloads
+# = deny`, the default; `all` under `allow`). If a core machine's join/env
+# omits FELIXD_CLAIMS, init refuses to start felixd-core (fail closed).
+# It presents its client certificate to the brokers and refreshes its own
 # Felix tokens, writing both token files in its credential directory
 # (felix-tokens.md); renew-felixd writes them only when the chain is dead. It
 # refreshes at the control plane, which takes TLS under the cluster root and
@@ -371,7 +376,7 @@ cgroup = { cpu_weight = 1000, memory_min = "0", memory_low = "512M", memory_max 
 # (felixd-contract.md, "Starting"; formation.md, "felixd init").
 [[service]]
 name = "felixd"
-roles = ["core", "storage", "worker"]
+roles = ["storage", "worker"]
 phase = 5
 kind = "long-running"
 exec = ["/usr/lib/felixd/felixd", "agent"]
@@ -380,6 +385,26 @@ gid = 1105
 on_launcher_loss = "reboot"
 env = { RUST_LOG = "info", NO_COLOR = "1", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CA_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_AUTH_TOKEN_FILE = "/var/lib/ninelives/credentials/felixd/token.jwt", FELIXD_REFRESH_TOKEN_FILE = "/var/lib/ninelives/credentials/felixd/refresh.jwt", FELIX_CLIENT_CERT_FILE = "/var/lib/ninelives/credentials/felixd/client.pem", FELIX_CLIENT_KEY_FILE = "/var/lib/ninelives/credentials/felixd/client.key", FELIX_CONTROLPLANE_CA = "/var/lib/ninelives/trust/cluster.pem", FELIX_CONTROLPLANE_CLIENT_CERT = "/var/lib/ninelives/credentials/felixd/client.pem", FELIX_CONTROLPLANE_CLIENT_KEY = "/var/lib/ninelives/credentials/felixd/client.key" }
 join_env = ["FELIXD_NODE_ID", "FELIX_AUTH_TENANT", "FELIX_BROKERS", "FELIX_CONTROLPLANE_URL", "FELIX_SERVER_NAME"]
+brokers_file = "/var/lib/ninelives/credentials/felixd/brokers"
+seccomp = "/usr/lib/ninelives/seccomp/felixd.bpf"
+landlock = { read = ["/etc/ld.so.cache", "/proc", "/var/lib/ninelives/trust"], write = ["/var/lib/ninelives/credentials/felixd"], execute = ["/usr/lib"] }
+connect = ["udp/5000", "tcp/8443"]
+stop_timeout_s = 135
+rlimits = { nofile = 65536 }
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "1G", io_weight = 100, pids_max = 512 }
+
+[[service]]
+name = "felixd-core"
+roles = ["core"]
+role_variant_of = "felixd"
+phase = 5
+kind = "long-running"
+exec = ["/usr/lib/felixd/felixd", "agent"]
+uid = 1105
+gid = 1105
+on_launcher_loss = "reboot"
+env = { RUST_LOG = "info", NO_COLOR = "1", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CA_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_AUTH_TOKEN_FILE = "/var/lib/ninelives/credentials/felixd/token.jwt", FELIXD_REFRESH_TOKEN_FILE = "/var/lib/ninelives/credentials/felixd/refresh.jwt", FELIX_CLIENT_CERT_FILE = "/var/lib/ninelives/credentials/felixd/client.pem", FELIX_CLIENT_KEY_FILE = "/var/lib/ninelives/credentials/felixd/client.key", FELIX_CONTROLPLANE_CA = "/var/lib/ninelives/trust/cluster.pem", FELIX_CONTROLPLANE_CLIENT_CERT = "/var/lib/ninelives/credentials/felixd/client.pem", FELIX_CONTROLPLANE_CLIENT_KEY = "/var/lib/ninelives/credentials/felixd/client.key" }
+join_env = ["FELIXD_CLAIMS", "FELIXD_NODE_ID", "FELIX_AUTH_TENANT", "FELIX_BROKERS", "FELIX_CONTROLPLANE_URL", "FELIX_SERVER_NAME"]
 brokers_file = "/var/lib/ninelives/credentials/felixd/brokers"
 seccomp = "/usr/lib/ninelives/seccomp/felixd.bpf"
 landlock = { read = ["/etc/ld.so.cache", "/proc", "/var/lib/ninelives/trust"], write = ["/var/lib/ninelives/credentials/felixd"], execute = ["/usr/lib"] }

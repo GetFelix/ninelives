@@ -229,6 +229,7 @@ mod linux {
         let config = &loaded.config;
         let policy = Policy::new(!config.development, config.broker_port, config.env.clone())
             .map_err(|e| fail("config", PERMANENT, e))?
+            .with_core_workloads(config.core_workloads)
             .with_lease_keys(loaded.lease_keys.clone());
         let maker =
             Maker::new(config.addresses.clone()).map_err(|e| fail("config", PERMANENT, e))?;

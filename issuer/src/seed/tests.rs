@@ -436,3 +436,105 @@ fn a_service_may_read_the_view_keys_it_asks_for() {
         assert!(!may(service, key), "{service} may read {key}");
     }
 }
+
+/// 0019 (#273): only core machines' `felixd-system` principal joins `system`
+/// as a node (`role:felixd.system.node`) or admission (`role:felixd.system.admission`).
+/// Worker and storage principals (including their `felixd` tenant agent and
+/// every driver/service) cannot write `leases`, `epochs`, `nodes` or `wl.*.out`
+/// in `system` or `system.sys`.
+#[test]
+fn workers_cannot_claim_leases_or_write_outputs_in_system_namespace() {
+    use ninelives_join::answer::kinds_for;
+    use ninelives_join::state::Role;
+    use ninelives_join::wire::Kind;
+
+    let keys = [seed_key(1)];
+    let founders = founders();
+    let seed = String::from_utf8(build(&inputs(&keys, &founders)).unwrap()).unwrap();
+    let (rules, groupings) = role_table(&seed);
+    let group = |name: &str| format!("group:issuer.lab.example#{name}");
+
+    // Only core machines receive the felixd-system certificate, and only
+    // Service::FelixdSystem carries the felixd-core / felixd-system groups.
+    assert!(kinds_for(Role::Core).contains(&Kind::FelixdSystemClient));
+    assert!(!kinds_for(Role::Storage).contains(&Kind::FelixdSystemClient));
+    assert!(!kinds_for(Role::Worker).contains(&Kind::FelixdSystemClient));
+
+    // Only group:<iss>#felixd-core holds role:felixd.system.node, and only
+    // group:<iss>#felixd-system holds role:felixd.system.admission.
+    let system_nodes: Vec<&str> = groupings
+        .iter()
+        .filter(|(_, role)| role == SYSTEM_NODE_ROLE)
+        .map(|(user, _)| user.as_str())
+        .collect();
+    assert_eq!(system_nodes, vec![group(FELIXD_CORE_GROUP).as_str()]);
+
+    let system_admissions: Vec<&str> = groupings
+        .iter()
+        .filter(|(_, role)| role == SYSTEM_ADMISSION_ROLE)
+        .map(|(user, _)| user.as_str())
+        .collect();
+    assert_eq!(
+        system_admissions,
+        vec![group(Service::FelixdSystem.name()).as_str()]
+    );
+
+    // Every service principal a worker or storage machine can authenticate as
+    // (plus core's tenant felixd agent) has no node/admission role in `system`
+    // and no write/publish grant on `leases`, `epochs`, `nodes`, or `wl.*.out`.
+    let protected = [
+        ("cache.write", "cache:cluster/system/leases"),
+        ("cache.write", "cache:cluster/system/epochs"),
+        ("cache.write", "cache:cluster/system/nodes"),
+        ("cache.write", "cache:cluster/system.sys/leases"),
+        ("cache.write", "cache:cluster/system.sys/epochs"),
+        ("cache.write", "cache:cluster/system.sys/nodes"),
+        ("stream.publish", "stream:cluster/system/wl.admission.out"),
+        (
+            "stream.publish",
+            "stream:cluster/system/wl.vm-placement.out",
+        ),
+        ("stream.publish", "stream:cluster/system/wl.ipam.out"),
+        ("stream.publish", "stream:cluster/system/wl.tunnel.out"),
+        ("stream.publish", "stream:cluster/system/wl.images.out"),
+        ("stream.publish", "stream:cluster/system/wl.vm-backup.out"),
+        (
+            "stream.publish",
+            "stream:cluster/system/wl.volume-copies.out",
+        ),
+    ];
+
+    for role in [Role::Worker, Role::Storage] {
+        for &kind in kinds_for(role) {
+            let Some(service) = Service::principal(kind) else {
+                continue;
+            };
+            for grp in service.groups("worker-1") {
+                let principal = group(&grp);
+                let assigned_roles: Vec<&str> = groupings
+                    .iter()
+                    .filter(|(u, _)| u == &principal)
+                    .map(|(_, r)| r.as_str())
+                    .collect();
+                assert!(
+                    !assigned_roles.contains(&SYSTEM_NODE_ROLE),
+                    "{role:?} {service:?} ({grp}) holds {SYSTEM_NODE_ROLE}"
+                );
+                assert!(
+                    !assigned_roles.contains(&SYSTEM_ADMISSION_ROLE),
+                    "{role:?} {service:?} ({grp}) holds {SYSTEM_ADMISSION_ROLE}"
+                );
+                let grants = held(&rules, &groupings, &principal);
+                for (want_action, want_object) in protected {
+                    assert!(
+                        !grants.iter().any(|(action, pattern)| {
+                            (action == want_action || action == "*")
+                                && broker_matches(pattern, want_object)
+                        }),
+                        "{role:?} {service:?} ({grp}) may {want_action} on {want_object}"
+                    );
+                }
+            }
+        }
+    }
+}

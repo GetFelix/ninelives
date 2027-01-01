@@ -1,9 +1,15 @@
 # 0019: System programs run in a namespace only core machines are nodes of
 
-**Status:** Accepted, 2026-12-23. Answers the design half of
+**Status:** Accepted, 2026-12-23; built in the issuer, join, bootstrap seed
+and production image. Answers the design and NineLives enforcement halves of
 [#273](https://github.com/GetFelix/ninelives/issues/273), the entry gate for
-M5. Not built: it needs a role group from the issuer, a second felixd agent
-on core machines, and the read grants below.
+M5: core machines run `felixd-system` under `group:<iss>#felixd-core`
+(`role:felixd.system.node`) and `role:felixd.system.admission`, non-core
+principals hold only the scoped read/input grants below (never `leases`,
+`epochs`, `nodes` or `wl.*.out` writes in `system`), and core machines default
+to `core_workloads = deny` (`FELIXD_CLAIMS=system`,
+[0018](0018-workloads-on-core-machines.md)). Scheduler-granted leases and
+signed-replay verification in #273 remain future/upstream work.
 
 **Amended 2026-12-26:** machines write their facts and events straight to streams
 in `system`. The text of 2026-12-23 had each write to streams of its own outside

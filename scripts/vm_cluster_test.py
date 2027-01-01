@@ -220,6 +220,7 @@ def relay(port: int, host: int) -> None:
 class Run(ft.Run):
     def __init__(self, args: argparse.Namespace):
         args.founders, args.storage, args.leaf_lifetime_s, args.bootstrap_listener = 1, 1, 0, "on"
+        args.core_workloads = "deny"
         args.admission = args.programs / MODULES[0]
         super().__init__(args)
         self.cluster = list(self.ms)
@@ -334,6 +335,16 @@ class Run(ft.Run):
 
         self.until(WORKER_WAIT, f"{machine.name}'s join", joined)
         self.step(f"a machine of the compute image joined as {machine.name}")
+
+    def system_rbac_checked(self) -> None:
+        ps, pbody = self.cp_get_body(f"/v1/tenants/{ft.CLUSTER}/rbac/policies")
+        gs, gbody = self.cp_get_body(f"/v1/tenants/{ft.CLUSTER}/rbac/groupings")
+        if ps != 200 or gs != 200:
+            raise RuntimeError(f"system RBAC check could not read control plane (policies={ps}, groupings={gs})")
+        errors = ft.system_rbac_errors(json.loads(pbody), json.loads(gbody), require_system_roles=True)
+        if errors:
+            raise RuntimeError("system namespace RBAC isolation: " + "; ".join(errors))
+        self.step("system namespace RBAC isolates felixd.system roles to core machines")
 
     def vm_made(self) -> None:
         me = self.principal()
@@ -740,8 +751,8 @@ class Run(ft.Run):
             self.ms = every
             if why is None:
                 self.step("a cluster of a core and a storage machine")
-                steps = [self.programs_started, self.worker_joined, self.vm_made, self.guest_written,
-                         self.guest_used, self.lease_traced]
+                steps = [self.programs_started, self.worker_joined, self.system_rbac_checked,
+                         self.vm_made, self.guest_written, self.guest_used, self.lease_traced]
                 if self.args.failover or self.args.volumes_and_networks:
                     steps.append(self.second_joined)
                 if self.args.volumes_and_networks:

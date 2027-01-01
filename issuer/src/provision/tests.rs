@@ -72,6 +72,7 @@ impl Ceremony {
             ],
             people_root: people.fingerprint(),
             leaf_lifetime: None,
+            core_workloads: CoreWorkloads::Deny,
         };
         Self {
             issuer,
@@ -174,6 +175,49 @@ fn only_a_development_request_shortens_its_leaves() {
         let mut bad = dev.clone();
         bad.leaf_lifetime = Some(seconds);
         assert_eq!(bad.write(), Err(ProvisionError::Field(tag::LEAF_LIFETIME)));
+    }
+}
+
+/// 0018 (#72): `core_workloads` defaults to `deny`, round-trips `allow`,
+/// accepts an explicit `0` byte as `deny`, and refuses unknown values.
+#[test]
+fn core_workloads_defaults_to_deny_and_refuses_unknown_values() {
+    let base = Ceremony::new().request;
+    assert_eq!(base.core_workloads, CoreWorkloads::Deny);
+    let deny_part = base.write().unwrap();
+    assert_eq!(
+        Request::read(&deny_part).unwrap().core_workloads,
+        CoreWorkloads::Deny
+    );
+
+    let mut allow = base.clone();
+    allow.core_workloads = CoreWorkloads::Allow;
+    let allow_part = allow.write().unwrap();
+    assert_eq!(Request::read(&allow_part).unwrap(), allow);
+
+    // An explicit 0 byte for tag::CORE_WORKLOADS reads back as Deny.
+    let mut body = unframe(REQUEST_MAGIC, &deny_part, MAX_REQUEST)
+        .unwrap()
+        .to_vec();
+    records::push(&mut body, tag::CORE_WORKLOADS, &[0]).unwrap();
+    let explicit_deny = frame(REQUEST_MAGIC, &body, MAX_REQUEST).unwrap();
+    assert_eq!(
+        Request::read(&explicit_deny).unwrap().core_workloads,
+        CoreWorkloads::Deny
+    );
+
+    // An unknown byte or wrong length is refused (never means `allow`).
+    for bad_bytes in [&[2u8][..], b"a", &[], &[1, 0]] {
+        let mut body = unframe(REQUEST_MAGIC, &deny_part, MAX_REQUEST)
+            .unwrap()
+            .to_vec();
+        records::push(&mut body, tag::CORE_WORKLOADS, bad_bytes).unwrap();
+        let bad = frame(REQUEST_MAGIC, &body, MAX_REQUEST).unwrap();
+        assert_eq!(
+            Request::read(&bad),
+            Err(ProvisionError::Field(tag::CORE_WORKLOADS)),
+            "{bad_bytes:?}"
+        );
     }
 }
 

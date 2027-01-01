@@ -339,6 +339,7 @@ pub fn request_with(
         addresses,
         people_root: keys.people.fingerprint(),
         leaf_lifetime: None,
+        core_workloads: crate::join::CoreWorkloads::Deny,
     };
     // What the issuer will read: checked here so a bad name or address
     // stops the ceremony, not the issuer.

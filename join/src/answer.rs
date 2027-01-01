@@ -128,10 +128,28 @@ pub const NODE_ADVERTISE_ENV: &str = "FELIX_NODE_ADVERTISE_ADDR";
 /// The address and client port clients reach a storage broker on.
 pub const CLIENT_ADVERTISE_ENV: &str = "FELIX_CLIENT_ADVERTISE_ADDR";
 
+/// Whether a core machine's tenant felixd agent claims system workloads only
+/// or user workloads too (0018, #72): [`FELIXD_CLAIMS_SYSTEM`] (under
+/// `core_workloads = deny`, the default) or [`FELIXD_CLAIMS_ALL`] (under
+/// `core_workloads = allow`). Set by the issuer for core machines only.
+pub const FELIXD_CLAIMS_ENV: &str = "FELIXD_CLAIMS";
+/// Core tenant felixd claims system workloads only (`core_workloads = deny`).
+pub const FELIXD_CLAIMS_SYSTEM: &str = "system";
+/// Core tenant felixd claims all workloads (`core_workloads = allow`).
+pub const FELIXD_CLAIMS_ALL: &str = "all";
+
+/// Whether `value` is one [`FELIXD_CLAIMS_ENV`] takes from the issuer:
+/// exactly `system` or `all`.
+#[must_use]
+pub fn valid_felixd_claims(value: &str) -> bool {
+    value == FELIXD_CLAIMS_SYSTEM || value == FELIXD_CLAIMS_ALL
+}
+
 /// The names the issuer sets per machine, which the cluster's `config` env
 /// may not carry.
-pub const ISSUER_OWN_ENV: [&str; 8] = [
+pub const ISSUER_OWN_ENV: [&str; 9] = [
     NODE_ID_ENV,
+    FELIXD_CLAIMS_ENV,
     BROKERS_ENV,
     BROKER_NODE_ID_ENV,
     RAFT_NODE_ID_ENV,
@@ -508,6 +526,7 @@ fn check_values(issued: &Issued, expected: &Expected<'_>) -> Result<Option<Membe
     }
     let mut size = expected.own_env;
     let mut node_id = None;
+    let mut felixd_claims = false;
     for (name, value) in &issued.env {
         if !wire::valid_env_name(name)
             || !wire::valid_env_value(value)
@@ -520,6 +539,12 @@ fn check_values(issued: &Issued, expected: &Expected<'_>) -> Result<Option<Membe
         }
         if name == NODE_ID_ENV {
             node_id = Some(value);
+        }
+        if name == FELIXD_CLAIMS_ENV {
+            if issued.role != Role::Core || !valid_felixd_claims(value) {
+                return Err(());
+            }
+            felixd_claims = true;
         }
         if name == BOOTSTRAP_LISTENER_ENV && !valid_bootstrap_listener(value) {
             return Err(());
@@ -544,7 +569,12 @@ fn check_values(issued: &Issued, expected: &Expected<'_>) -> Result<Option<Membe
     {
         return Err(());
     }
-    if size > ENV_FILE_MAX || node_id != Some(&issued.node_id) {
+    if size > ENV_FILE_MAX
+        || node_id != Some(&issued.node_id)
+        || (issued.role == Role::Core
+            && expected.join_env.contains(&FELIXD_CLAIMS_ENV)
+            && !felixd_claims)
+    {
         return Err(());
     }
     if issued.seed.as_deref().is_some_and(|s| !wire::valid_seed(s)) {

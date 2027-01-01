@@ -50,9 +50,9 @@ calls = ["socket"]
 args = [{ arg = 0, in = [2, 10] }, { arg = 1, mask = 0xf, in = [2] }]   # AF_INET, AF_INET6; SOCK_DGRAM
 
 [[allow]]
-why = "The metrics port (--metrics, for nl-figures): one IPv4 stream socket, which init's listen_local holds to loopback and its port"
+why = "Metrics (--metrics on loopback 9102) and inter-node mTLS live migration (--migrate-listen / peer connections on 7440): stream sockets held to their ports by init's listen, listen_local, and connect rules"
 calls = ["socket"]
-args = [{ arg = 0, in = [2] }, { arg = 1, mask = 0xf, in = [1] }]   # AF_INET; SOCK_STREAM
+args = [{ arg = 0, in = [2, 10] }, { arg = 1, mask = 0xf, in = [1] }]   # AF_INET, AF_INET6; SOCK_STREAM
 
 [[allow]]
 why = "std's set_nonblocking"

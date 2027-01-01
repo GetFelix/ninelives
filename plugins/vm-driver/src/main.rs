@@ -116,7 +116,58 @@ async fn run(args: Args, machine: Node, felix: Felix) -> ExitCode {
             None
         }
     };
-    let host = host.with_io_limit(io_limit);
+    let migrate_creds = felix.identity.as_ref().map(|(cert, key)| {
+        nl_vm_driver::migrate_transport::CredentialSource::Files {
+            cert: cert.clone(),
+            key: key.clone(),
+            ca: felix.ca_file.clone(),
+        }
+    });
+    let host = host
+        .with_io_limit(io_limit)
+        .with_migrate_creds(migrate_creds.clone());
+    let mut _migrate_listener = None;
+    let advertised_migrate = if let (Some(bind_addr), Some(creds)) =
+        (args.migrate_listen, migrate_creds)
+    {
+        match nl_vm_driver::migrate_transport::MigrationListener::spawn(
+            bind_addr,
+            creds,
+            host.incoming_registry(),
+        ) {
+            Ok(listener) => {
+                let bound = listener.local_addr();
+                let advertised = if bound.ip().is_unspecified() {
+                    match felix.own_address().await {
+                        Ok(ip) => Some(std::net::SocketAddr::new(ip, bound.port())),
+                        Err(e) => {
+                            say(&format!(
+                                "live migration listener on {bound}: own address unknown ({e:#})"
+                            ));
+                            None
+                        }
+                    }
+                } else {
+                    Some(bound)
+                };
+                say(&format!(
+                    "live migration mTLS listener on {bound}{}",
+                    advertised
+                        .map(|a| format!(" (advertised as {a})"))
+                        .unwrap_or_default()
+                ));
+                _migrate_listener = Some(listener);
+                advertised
+            }
+            Err(e) => {
+                say(&format!("live migration listener on {bind_addr}: {e:#}"));
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let has = has.with_migrate_addr(advertised_migrate);
     say(&format!("adopted {} VMs", adopted.len()));
     let plugin = Arc::new(VmPlugin::new(host, has));
     if let Some(uid) = args.console_proxy {

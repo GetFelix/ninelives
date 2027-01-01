@@ -21,6 +21,7 @@ use nl_vm_qemu::{Claim, History, Qemu, Step, VmId, VmSpec, next};
 
 use crate::copy;
 use crate::machine::Machine;
+use crate::migration;
 use crate::wire;
 
 /// What the host can say of one VM, at one moment.
@@ -59,6 +60,7 @@ pub struct Seen {
 pub enum Sees {
     Vm(VmId, Box<Seen>),
     Copy(copy::Seen),
+    Migration(migration::Seen),
 }
 
 /// The host's side of a VM's steps. Each step carries the step's key and
@@ -97,6 +99,18 @@ pub trait Hypervisor: Send + Sync {
         key: &ActionKey,
     ) -> impl Future<Output = Result<Verdict>> + Send {
         self.start(spec, version, epoch, key)
+    }
+    /// Starts QEMU with `-incoming defer` on a live-migration target (`#337`),
+    /// awaiting the authenticated mTLS stream and epoch-fenced QMP `cont`.
+    fn start_incoming_entry(
+        &self,
+        spec: &VmSpec,
+        entry: &[u8],
+        version: u64,
+        epoch: u64,
+        key: &ActionKey,
+    ) -> impl Future<Output = Result<Verdict>> + Send {
+        self.start_entry(spec, entry, version, epoch, key)
     }
     fn power_down(
         &self,
@@ -163,6 +177,32 @@ pub trait Hypervisor: Send + Sync {
         _ask: &copy::Ask,
     ) -> impl Future<Output = Verdict> + Send {
         async { Verdict::Failed }
+    }
+    /// How far the host is with its side of a live migration (`vm-qemu.migrate.<vm>.<host>`).
+    fn see_migration(&self, _key: &str) -> migration::Seen {
+        migration::Seen::default()
+    }
+    /// Every live migration coordination key this host currently tracks.
+    fn migrations(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Clears local live migration state and cancels any armed incoming ticket.
+    fn forget_migration(&self, _key: &str) {}
+    /// Takes one reconcile step for a live migration coordination resource.
+    fn migrate_step(
+        &self,
+        _key: &str,
+        _step: &str,
+        _ask: &migration::Ask,
+        _epoch: u64,
+        _action_key: &ActionKey,
+    ) -> impl Future<Output = Verdict> + Send {
+        async { Verdict::Failed }
+    }
+    /// Whether `vm` has an active outgoing live migration from this host
+    /// (suppresses cold ACPI power-down while RAM transfer is in flight).
+    fn has_active_outgoing_migration(&self, _vm: &VmId) -> bool {
+        false
     }
 }
 
@@ -291,9 +331,15 @@ impl<H: Hypervisor> VmPlugin<H> {
                 if step == "attach" {
                     self.host.attach(&spec, value, version, epoch, key).await
                 } else if step == "start" {
-                    self.host
-                        .start_entry(&spec, value, version, epoch, key)
-                        .await
+                    if wire::vm_migration(value)?.is_some() {
+                        self.host
+                            .start_incoming_entry(&spec, value, version, epoch, key)
+                            .await
+                    } else {
+                        self.host
+                            .start_entry(&spec, value, version, epoch, key)
+                            .await
+                    }
                 } else {
                     self.host.open_disks(&spec, version, epoch, key).await
                 }
@@ -313,6 +359,9 @@ impl<H: Hypervisor> Plugin for VmPlugin<H> {
     async fn see(&self, resource: &str) -> Result<Sees> {
         if copy::is(resource) {
             return Ok(Sees::Copy(self.host.see_copy(resource)));
+        }
+        if migration::is(resource) {
+            return Ok(Sees::Migration(self.host.see_migration(resource)));
         }
         let id = vm(resource)?;
         let seen = self.host.see(&id).await?;
@@ -335,6 +384,7 @@ impl<H: Hypervisor> Plugin for VmPlugin<H> {
                 self.reasons.with(id.as_str(), status)
             }
             Sees::Copy(seen) => copy::status(seen),
+            Sees::Migration(seen) => migration::status(seen),
         }
     }
 
@@ -349,6 +399,13 @@ impl<H: Hypervisor> Plugin for VmPlugin<H> {
     ) -> Next {
         match seen {
             Sees::Vm(id, seen) => {
+                // While this host is actively live-migrating the VM out to a
+                // peer, do not send a cold ACPI power-down when the VM leaves
+                // this host's `vms` index: the migration task owns handover
+                // teardown (or rollback).
+                if !placed && self.host.has_active_outgoing_migration(id) {
+                    return Next::Wait;
+                }
                 let (step, next) = decide(resource, desired, seen, claim, acted_on, placed);
                 match (&next, desired) {
                     (Next::Settled | Next::Release, _) => self.reasons.clear(id.as_str()),
@@ -368,6 +425,7 @@ impl<H: Hypervisor> Plugin for VmPlugin<H> {
                 next
             }
             Sees::Copy(seen) => copy::decide(desired, seen, claim, placed),
+            Sees::Migration(seen) => migration::decide(desired, seen, claim, placed),
         }
     }
 
@@ -399,6 +457,20 @@ impl<H: Hypervisor> Plugin for VmPlugin<H> {
             };
             return Ok(self.host.copy(resource, step, &copy::read(value)?).await);
         }
+        if migration::is(resource) {
+            if step == "forget-migration" {
+                self.host.forget_migration(resource);
+                return Ok(Verdict::Done);
+            }
+            let Some(desired::Desired::Set { value, .. }) = desired else {
+                bail!("{resource}: {step} with no desired entry");
+            };
+            let ask = migration::read(value)?;
+            return Ok(self
+                .host
+                .migrate_step(resource, step, &ask, epoch, key)
+                .await);
+        }
         let id = vm(resource)?;
         let took = self.take(&id, step, desired, version, epoch, key).await;
         self.reasons
@@ -407,8 +479,8 @@ impl<H: Hypervisor> Plugin for VmPlugin<H> {
     }
 
     async fn probe(&self, intent: &Intent, key: &ActionKey) -> Result<Verdict> {
-        if copy::is(&intent.resource) {
-            // Its driver ended in the middle, and with it the pause.
+        if copy::is(&intent.resource) || migration::is(&intent.resource) {
+            // Its driver ended in the middle, and with it any in-flight step.
             return Ok(Verdict::Failed);
         }
         self.host.probe(&vm(&intent.resource)?, intent, key).await

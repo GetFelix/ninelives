@@ -19,8 +19,8 @@ pub use body::{BodyError, VmAsk};
 pub use pick::{Machine, Reason};
 pub use placement::undo::{Change, Left, Request, Undo, undo};
 pub use placement::{
-    Action, Answer, Cause, Image, Input, NicOut, Of, Outcome, Output, Placement, Refusal,
-    VolumeOut, VolumeView, Whereabouts, where_key,
+    Action, Answer, Cause, Image, Input, MigrationSaid, NicOut, Of, Outcome, Output, Placement,
+    Refusal, VolumeOut, VolumeView, Whereabouts, migrate_key, where_key,
 };
 
 /// The firmware's variable store: one volume per VM, of `OVMF_VARS_4M.fd`'s

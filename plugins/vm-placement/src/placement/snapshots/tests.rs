@@ -64,6 +64,7 @@ fn run() -> Run {
             heard: std::collections::BTreeMap::new(),
             arm: false,
             stops_ms: 0,
+            migrate_addr: None,
         }),
     });
     let said = run.ask(
@@ -763,6 +764,7 @@ fn multi_disk_run() -> Run {
             heard: std::collections::BTreeMap::new(),
             arm: false,
             stops_ms: 0,
+            migrate_addr: None,
         }),
     });
     let said = run.ask(

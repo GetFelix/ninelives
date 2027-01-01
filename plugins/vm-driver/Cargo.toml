@@ -34,6 +34,11 @@ nl-vm-console = { path = "../vm-console" }
 nl-net-bridge = { path = "../net-bridge" }
 # The pool socket's SCM_RIGHTS and its non-blocking flag, without unsafe.
 rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "net", "process"] }
+# Mutual TLS 1.3 transport for inter-node live VM migration (#337), reusing the
+# exact crate versions and aws-lc-rs provider already linked by nl-driver-host.
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
+rustls-pki-types = { version = "1.16.0", default-features = false, features = ["std"] }
+rustls-webpki = { version = "0.103.17", default-features = false, features = ["aws-lc-rs"] }
 # Several VMs paused side by side.
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
 serde = { version = "1.0.230", features = ["derive"] }

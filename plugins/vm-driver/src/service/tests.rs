@@ -22,16 +22,18 @@ fn the_needed_and_the_defaults() {
     assert!(a.labels.is_empty());
     assert_eq!(a.namespace, "default");
     assert_eq!(a.metrics, None);
+    assert_eq!(a.migrate_listen, None);
     assert_eq!(a.io, IoPolicy::default());
 }
 
 #[test]
 fn the_rest() {
     let a = Args::parse(&args(&format!(
-        "{BASE} --console-proxy 931 --app-peer 932 --keep-vcpus 2 --keep-memory-mib 2048 --label ssd --label gpu --metrics 127.0.0.1:9105"
+        "{BASE} --console-proxy 931 --app-peer 932 --keep-vcpus 2 --keep-memory-mib 2048 --label ssd --label gpu --metrics 127.0.0.1:9105 --migrate-listen 0.0.0.0:7440"
     )))
     .unwrap();
     assert_eq!(a.metrics, Some("127.0.0.1:9105".parse().unwrap()));
+    assert_eq!(a.migrate_listen, Some("0.0.0.0:7440".parse().unwrap()));
     assert_eq!((a.console_proxy, a.app_peer), (Some(931), Some(932)));
     assert_eq!(
         a.keep,
@@ -125,6 +127,9 @@ fn refused() {
         "--state /s --slots 4 --children /c --metrics 0.0.0.0:9105",
         "--state /s --slots 4 --children /c --metrics 10.0.0.1:9105",
         "--state /s --slots 4 --children /c --metrics 127.0.0.1",
+        "--state /s --slots 4 --children /c --migrate-listen 0.0.0.0:0",
+        "--state /s --slots 4 --children /c --migrate-listen not-an-addr",
+        "--state /s --slots 4 --children /c --migrate-listen 0.0.0.0:7440 --migrate-listen 0.0.0.0:7441",
         "--state /s --slots 4 --children /c --io-device 0:0",
         "--state /s --slots 4 --children /c --io-device 253",
         "--state /s --slots 4 --children /c --io-device vda",

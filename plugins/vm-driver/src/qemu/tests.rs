@@ -198,6 +198,9 @@ impl Launcher for FakeLauncher {
             return Err(PoolError::Refused(crate::pool::Reason::Setup, 13));
         }
         let app = args.iter().any(|a| a.contains("name=ninelives.app.0"));
+        if args.windows(2).any(|w| w == ["-incoming", "defer"]) {
+            self.0.paused.lock().unwrap().insert(slot);
+        }
         self.0.starts.lock().unwrap().push((slot, args, fds.len()));
         let (tx, rx) = oneshot::channel();
         self.0.exits.lock().unwrap().insert(slot, tx);
@@ -1469,4 +1472,77 @@ fn a_taps_name_is_net_bridges() {
     ] {
         assert!(!is_tap_name(bad), "{bad}");
     }
+}
+
+#[tokio::test]
+async fn incoming_defer_start_waits_for_handover_and_enforces_epoch_fence() {
+    let (h, launcher) = host("incoming-defer");
+    let id = spec().id;
+    let verdict = h
+        .start_incoming_entry(&spec(), b"{}", 3, 5, &key("start-incoming"))
+        .await
+        .unwrap();
+    assert_eq!(verdict, Verdict::Done);
+
+    // 1. QEMU was spawned with `-incoming defer`.
+    let starts = launcher.0.starts.lock().unwrap().clone();
+    assert_eq!(starts.len(), 1);
+    assert!(
+        starts[0].1.windows(2).any(|w| w == ["-incoming", "defer"]),
+        "expected `-incoming defer` in QEMU args: {:?}",
+        starts[0].1
+    );
+
+    // 2. While awaiting migration handover, `see()` reports `Qemu::Starting` and
+    //    never issues QMP `cont` prematurely.
+    let seen = h.see(&id).await.unwrap();
+    assert!(
+        matches!(seen.qemu, Qemu::Starting { version: 3, .. }),
+        "expected Qemu::Starting, got {:?}",
+        seen.qemu
+    );
+    assert!(
+        !launcher
+            .0
+            .commands
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c == "cont"),
+        "target must not resume before handover"
+    );
+
+    // 3. A stale epoch is rejected without resuming the guest.
+    let err = h.migrate_incoming_cont(&id, 4).await.unwrap_err();
+    assert!(
+        err.to_string().contains("epoch mismatch"),
+        "unexpected error: {err:#}"
+    );
+    assert!(
+        !launcher
+            .0
+            .commands
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c == "cont")
+    );
+
+    // 4. Matching epoch issues QMP `cont` and transitions the VM to `Qemu::Running`.
+    h.migrate_incoming_cont(&id, 5).await.unwrap();
+    assert!(
+        launcher
+            .0
+            .commands
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c == "cont"),
+        "expected QMP cont after handover"
+    );
+    let seen = h.see(&id).await.unwrap();
+    assert_eq!(seen.qemu, Qemu::Running { version: 3 });
+
+    // Clean shutdown.
+    h.power_down(&id, &key("power-down")).await.unwrap();
 }

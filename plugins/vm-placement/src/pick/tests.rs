@@ -12,6 +12,7 @@ fn machine(vcpus: u32, memory_mib: u64, labels: &[&str]) -> Machine {
         heard: BTreeMap::new(),
         arm: false,
         stops_ms: 0,
+        migrate_addr: None,
     }
 }
 

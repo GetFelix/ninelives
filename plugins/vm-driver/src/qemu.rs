@@ -54,7 +54,8 @@ mod migrate;
 mod pause;
 pub use migrate::{
     DEFAULT_MIGRATE_BANDWIDTH_BYTES, DEFAULT_MIGRATE_DOWNTIME_MS, DEFAULT_MIGRATE_POLL,
-    DEFAULT_MIGRATE_TIMEOUT, LiveMigrationOptions, MigrationOutcome, drive_outgoing,
+    DEFAULT_MIGRATE_TIMEOUT, LiveMigrationOptions, MigrationOutcome, OutgoingTarget,
+    drive_outgoing, drive_outgoing_mtls,
 };
 pub use pause::{LONGEST_PAUSE, Pause, Paused, Refused, TEND};
 
@@ -379,6 +380,8 @@ struct Vm {
     restarted: Option<u64>,
     /// The desired version whose added disks it could not be given.
     attach_refused: Option<u64>,
+    /// Spawned with `-incoming defer` and awaiting live migration handover + QMP `cont`.
+    incoming: bool,
 }
 
 #[derive(Debug)]
@@ -428,10 +431,10 @@ pub struct QemuHost<L, V, T> {
     pub run: PathBuf,
     /// Optional per-VM cgroup `io.max` ceiling on the backing block device (T91).
     pub io_limit: Option<IoLimit>,
-    vms: Mutex<BTreeMap<String, Vm>>,
+    vms: Arc<Mutex<BTreeMap<String, Vm>>>,
     /// Crashes in a row, per VM, across its starts.
     crashes: Mutex<BTreeMap<String, u32>>,
-    fenced: Mutex<BTreeMap<String, bool>>,
+    fenced: Arc<Mutex<BTreeMap<String, bool>>>,
     /// Why the pool refused a VM's start, until the plugin asks.
     refused: Mutex<BTreeMap<String, String>>,
     /// The VM each slot was last started for. A slot is used again as soon
@@ -444,11 +447,21 @@ pub struct QemuHost<L, V, T> {
     pauses: Arc<Mutex<BTreeSet<String>>>,
     /// The VMs of copies that stand still for want of room ([`Self::tend`]).
     stands: Arc<Mutex<BTreeSet<String>>>,
+    /// VMs currently participating in live migration (either `-incoming defer`
+    /// awaiting handover or source at `pre-switchover`), guarded against
+    /// automatic `cont` in [`pause::look`].
+    migrating: Arc<Mutex<BTreeSet<String>>>,
     /// When the driver last let each VM that QEMU held still, since a write
     /// found no room, go on to try it again ([`FULL_AGAIN`]).
     full: Mutex<BTreeMap<String, u64>>,
     /// What this driver does of copies, by key.
     copies: Mutex<BTreeMap<String, copying::Copying>>,
+    /// Per-host live migration coordination state (`vm-qemu.migrate.<vm>.<host>`).
+    migrations: Arc<Mutex<BTreeMap<String, migrate::Migrating>>>,
+    /// Armed incoming live migration tickets served by the mTLS listener.
+    incoming: crate::migrate_transport::IncomingRegistry,
+    /// Cluster mTLS credentials used for outgoing inter-node live migrations.
+    migrate_creds: Option<crate::migrate_transport::CredentialSource>,
     clock: Instant,
     /// Set once [`Self::adopt`] has run: nothing is started before the
     /// driver knows what an earlier one left running (#474).
@@ -637,6 +650,10 @@ fn connect_within(path: &Path, limit: Duration) -> Result<UnixStream> {
     Ok(UnixStream::from(fd))
 }
 
+pub(crate) fn connect_within_pub(path: &Path, limit: Duration) -> Result<UnixStream> {
+    connect_within(path, limit)
+}
+
 /// One QMP session: connect, handshake, `then`, close. On a blocking
 /// thread, with the connect and each reply limited to QMP's reply limit.
 async fn qmp_session<T: Send + 'static>(
@@ -724,16 +741,20 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
             taps,
             run,
             io_limit: None,
-            vms: Mutex::new(BTreeMap::new()),
+            vms: Arc::new(Mutex::new(BTreeMap::new())),
             crashes: Mutex::new(BTreeMap::new()),
-            fenced: Mutex::new(BTreeMap::new()),
+            fenced: Arc::new(Mutex::new(BTreeMap::new())),
             refused: Mutex::new(BTreeMap::new()),
             owners: Arc::new(Mutex::new(BTreeMap::new())),
             pins: Arc::new(Mutex::new(BTreeMap::new())),
             pauses: Arc::new(Mutex::new(BTreeSet::new())),
             stands: Arc::new(Mutex::new(BTreeSet::new())),
+            migrating: Arc::new(Mutex::new(BTreeSet::new())),
             full: Mutex::new(BTreeMap::new()),
             copies: Mutex::new(BTreeMap::new()),
+            migrations: Arc::new(Mutex::new(BTreeMap::new())),
+            incoming: crate::migrate_transport::IncomingRegistry::new(),
+            migrate_creds: None,
             clock: Instant::now(),
             adopted: std::sync::atomic::AtomicBool::new(false),
             closing: std::sync::atomic::AtomicBool::new(false),
@@ -745,6 +766,23 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
     pub fn with_io_limit(mut self, io_limit: Option<IoLimit>) -> Self {
         self.io_limit = io_limit;
         self
+    }
+
+    /// Configures cluster mTLS credentials for inter-node live VM migration (`#337`).
+    #[must_use]
+    pub fn with_migrate_creds(
+        mut self,
+        creds: Option<crate::migrate_transport::CredentialSource>,
+    ) -> Self {
+        self.migrate_creds = creds;
+        self
+    }
+
+    /// Returns this host's incoming migration ticket registry, shared with the
+    /// mTLS [`crate::migrate_transport::MigrationListener`].
+    #[must_use]
+    pub fn incoming_registry(&self) -> crate::migrate_transport::IncomingRegistry {
+        self.incoming.clone()
     }
 
     /// The machine is shutting down: the init's `SIGTERM` to the driver
@@ -845,6 +883,7 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
                     spec: Some(spec.clone()),
                     restarted: kept_restarts(&self.dir(id), id, version),
                     attach_refused: None,
+                    incoming: false,
                 },
             );
             return Ok(Verdict::Done);
@@ -1086,6 +1125,7 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
                     },
                     exit,
                     attach_refused: None,
+                    incoming: false,
                 },
             );
             found.push(id);
@@ -1250,6 +1290,206 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
             .copied()
             .unwrap_or(false)
     }
+
+    /// Starts QEMU for `spec` at `version` and `epoch`, either normally
+    /// (`incoming == false`) or paused with `-incoming defer` (`incoming == true`)
+    /// awaiting an authenticated live migration stream and epoch-fenced QMP `cont`.
+    pub(crate) async fn start_with_mode(
+        &self,
+        spec: &VmSpec,
+        version: u64,
+        epoch: u64,
+        incoming: bool,
+    ) -> Result<Verdict> {
+        let id = &spec.id;
+        if !self.adopted.load(std::sync::atomic::Ordering::Acquire) {
+            bail!("the host has not adopted what an earlier driver left running");
+        }
+        if self.closing.load(std::sync::atomic::Ordering::Acquire) {
+            bail!("the machine is shutting down");
+        }
+        if self.settle(id).await {
+            // Already runs: the same step again, or a stale one.
+            let runs = Self::lock(&self.vms).get(id.as_str()).map(|vm| vm.version);
+            return Ok(if runs == Some(version) {
+                Verdict::Done
+            } else {
+                Verdict::Failed
+            });
+        }
+        let args = if incoming {
+            nl_vm_qemu::args_incoming(spec)
+        } else {
+            nl_vm_qemu::args(spec)
+        }
+        .map_err(|e| anyhow!("spec: {e:?}"))?;
+        let (vars, disks) = match self.volumes.fds(spec, version, epoch).await {
+            Err(e) if is_fenced(&e) => {
+                Self::lock(&self.fenced).insert(id.as_str().to_owned(), true);
+                return Ok(Verdict::Failed);
+            }
+            other => other?,
+        };
+        let taps = match self.taps.open(spec, epoch).await {
+            Err(e) if is_fenced(&e) => {
+                Self::lock(&self.fenced).insert(id.as_str().to_owned(), true);
+                return Ok(Verdict::Failed);
+            }
+            other => other?,
+        };
+        let wired = spec.nics.iter().filter(|n| n.vlan.is_some()).count();
+        if disks.len() != spec.disks.len() || taps.len() != wired {
+            bail!("{}: volumes or taps do not match the spec", id.as_str());
+        }
+        let dir = self.dir(id);
+        std::fs::create_dir_all(&dir).with_context(|| format!("{}", dir.display()))?;
+        std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .with_context(|| format!("{}", dir.display()))?;
+        // The taps' names, for the VM's network figures; a driver that
+        // restarts reads them back. When one can't be read, the VM starts
+        // and has no network figures, rather than a sum without that tap.
+        let names: Option<Vec<String>> = taps.iter().map(tap_name).collect();
+        match names {
+            Some(names) => write_whole(&dir, "taps", names.join("\n").as_bytes())?,
+            None => drop(std::fs::remove_file(dir.join("taps"))),
+        }
+        let control = listen(&dir.join("qmp.sock"))?;
+        let console = listen(&dir.join("console.sock"))?;
+        // The app's channel only for a VM with an app; a stale socket of an
+        // earlier start without one is left for the directory's next use.
+        let app = match spec.app {
+            Some(_) => Some(listen(&dir.join("app.sock"))?),
+            None => None,
+        };
+        let seed = seed(spec)?;
+        let mut description = description(spec)?;
+        let mut control = Some(control);
+        let mut console = Some(console);
+        let mut app = app;
+        let mut vars = vars;
+        let mut disks = disks.into_iter();
+        let mut seed = seed;
+        let mut taps = taps.into_iter();
+        let mut fds = Vec::new();
+        for fd in nl_vm_qemu::fd_order(spec) {
+            let next = match fd {
+                Fd::Control => control.take(),
+                Fd::Console => console.take(),
+                Fd::FirmwareVars => vars.take(),
+                Fd::Disk(_) => disks.next(),
+                Fd::Seed => seed.take(),
+                Fd::AppChannel => app.take(),
+                Fd::Description => description.take(),
+                Fd::Nic(_) => taps.next(),
+            };
+            fds.push(next.ok_or_else(|| anyhow!("{}: no fd for {fd:?}", id.as_str()))?);
+        }
+        // Before the start is sent, so a driver that ends right after it
+        // leaves word of the QEMU it started.
+        let pinned = Self::lock(&self.pins).get(id.as_str()).copied();
+        let pick = match pinned {
+            Some(slot) => Pick::Slot(slot),
+            None => Pick::Any {
+                except: Self::lock(&self.pins).values().copied().collect(),
+            },
+        };
+        let note: Note = {
+            let (owners, pins, run, dir) = (
+                self.owners.clone(),
+                self.pins.clone(),
+                self.run.clone(),
+                dir.clone(),
+            );
+            let id = id.as_str().to_owned();
+            Box::new(move |slot| {
+                // Another VM's since this start was asked: not taken.
+                let mut pins = Self::lock(&pins);
+                if pins.iter().any(|(vm, s)| *s == slot && *vm != id) {
+                    return Err(std::io::Error::other("the slot is another VM's"));
+                }
+                if pins.get(&id) != Some(&slot) {
+                    write_whole(&dir, "slot", format!("{slot}\n").as_bytes())?;
+                    pins.insert(id.clone(), slot);
+                }
+                let mut owners = Self::lock(&owners);
+                // The slot is free, so whatever VM had it has ended, though
+                // its loop may not have looked since: its record must not
+                // claim the new child.
+                if let Some(old) = owners.remove(&slot)
+                    && old != id
+                {
+                    drop_record_of(&run.join(old), slot)?;
+                }
+                write_record(&dir, &record_text(slot, version, epoch))?;
+                owners.insert(slot, id);
+                Ok(())
+            })
+        };
+        if incoming {
+            self.migrating
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(id.as_str().to_owned());
+        }
+        let limits = Limits::of(spec).with_io(self.io_limit);
+        let (slot, exited) = match self.launcher.start(args, fds, limits, note, pick).await {
+            Ok(started) => started,
+            // Whether it started is not known: the record stays for the
+            // next driver.
+            Err(PoolError::Closed) => {
+                if incoming {
+                    self.migrating
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .remove(id.as_str());
+                }
+                bail!("the pool socket closed");
+            }
+            Err(refused @ PoolError::Refused(Reason::Lost | Reason::Reset, _)) => {
+                if incoming {
+                    self.migrating
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .remove(id.as_str());
+                }
+                self.refuse(id, &refused);
+                return self.slot_lost(spec, version, epoch, pinned.is_none());
+            }
+            Err(refused) => {
+                if incoming {
+                    self.migrating
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .remove(id.as_str());
+                }
+                self.refuse(id, &refused);
+                match std::fs::remove_file(dir.join("record")) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(e).with_context(|| format!("{}", dir.display()));
+                    }
+                    _ => {}
+                }
+                return Ok(Verdict::Failed);
+            }
+        };
+        Self::lock(&self.vms).insert(
+            id.as_str().to_owned(),
+            Vm {
+                slot,
+                version,
+                epoch,
+                since: self.now(),
+                answered: false,
+                stopping: None,
+                exit: ExitState::Waiting(exited),
+                spec: Some(spec.clone()),
+                restarted: kept_restarts(&dir, id, version),
+                attach_refused: None,
+                incoming,
+            },
+        );
+        Ok(Verdict::Done)
+    }
 }
 
 /// The app socket's view of a host: only the app channel, only VMs with an
@@ -1297,6 +1537,33 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
         self.copy_take(key, step, ask).await
     }
 
+    fn see_migration(&self, key: &str) -> crate::migration::Seen {
+        self.migration_seen(key)
+    }
+
+    fn migrations(&self) -> Vec<String> {
+        self.migration_keys()
+    }
+
+    fn forget_migration(&self, key: &str) {
+        self.migration_forget(key);
+    }
+
+    async fn migrate_step(
+        &self,
+        key: &str,
+        step: &str,
+        ask: &crate::migration::Ask,
+        epoch: u64,
+        action_key: &ActionKey,
+    ) -> Verdict {
+        self.migration_take(key, step, ask, epoch, action_key).await
+    }
+
+    fn has_active_outgoing_migration(&self, vm: &VmId) -> bool {
+        self.has_outgoing_migration(vm)
+    }
+
     async fn see(&self, id: &VmId) -> Result<Seen> {
         let disks_open = self.volumes.opened(id).await?;
         let runs = self.settle(id).await;
@@ -1317,14 +1584,18 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
         }
         // Running: does it answer?
         let (answers, full) = if runs {
-            let (pauses, stands) = (self.pauses.clone(), self.stands.clone());
+            let (pauses, stands, migrating) = (
+                self.pauses.clone(),
+                self.stands.clone(),
+                self.migrating.clone(),
+            );
             let name = id.as_str().to_owned();
             let now = self.now();
             let again = Self::lock(&self.full).get(id.as_str()).is_none_or(|tried| {
                 Duration::from_millis(now.saturating_sub(*tried)) >= FULL_AGAIN
             });
             let state = qmp_session(self.dir(id).join("qmp.sock"), move |s| {
-                pause::look(s, &[&pauses, &stands], &name, again)
+                pause::look(s, &[&pauses, &stands, &migrating], &name, again)
             })
             .await;
             if matches!(state, Ok((_, true))) {
@@ -1347,7 +1618,7 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
         let (qemu, spec, restarted, attach_refused, last_exit) = match vms.get_mut(id.as_str()) {
             None => (Qemu::Absent, None, None, None, None),
             Some(vm) => {
-                if answers {
+                if answers && !vm.incoming {
                     vm.answered = true;
                 }
                 let (qemu, last_exit) = match (&vm.exit, vm.stopping) {
@@ -1365,7 +1636,7 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
                         (Qemu::Exited { at: *at, asked }, last_exit)
                     }
                     (_, Some(since)) => (Qemu::Stopping { since }, None),
-                    (_, None) if vm.answered => (
+                    (_, None) if vm.answered && !vm.incoming => (
                         Qemu::Running {
                             version: vm.version,
                         },
@@ -1475,6 +1746,22 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
         self.start(spec, version, epoch, key).await
     }
 
+    async fn start_incoming_entry(
+        &self,
+        spec: &VmSpec,
+        entry: &[u8],
+        version: u64,
+        epoch: u64,
+        _key: &ActionKey,
+    ) -> Result<Verdict> {
+        if self.adopted.load(std::sync::atomic::Ordering::Acquire) && !self.settle(&spec.id).await {
+            let dir = self.dir(&spec.id);
+            std::fs::create_dir_all(&dir).with_context(|| format!("{}", dir.display()))?;
+            write_whole(&dir, "entry", &entry_text(version, entry))?;
+        }
+        self.start_with_mode(spec, version, epoch, true).await
+    }
+
     async fn start(
         &self,
         spec: &VmSpec,
@@ -1482,162 +1769,7 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
         epoch: u64,
         _key: &ActionKey,
     ) -> Result<Verdict> {
-        let id = &spec.id;
-        if !self.adopted.load(std::sync::atomic::Ordering::Acquire) {
-            bail!("the host has not adopted what an earlier driver left running");
-        }
-        if self.closing.load(std::sync::atomic::Ordering::Acquire) {
-            bail!("the machine is shutting down");
-        }
-        if self.settle(id).await {
-            // Already runs: the same step again, or a stale one.
-            let runs = Self::lock(&self.vms).get(id.as_str()).map(|vm| vm.version);
-            return Ok(if runs == Some(version) {
-                Verdict::Done
-            } else {
-                Verdict::Failed
-            });
-        }
-        let args = nl_vm_qemu::args(spec).map_err(|e| anyhow!("spec: {e:?}"))?;
-        let (vars, disks) = match self.volumes.fds(spec, version, epoch).await {
-            Err(e) if is_fenced(&e) => {
-                Self::lock(&self.fenced).insert(id.as_str().to_owned(), true);
-                return Ok(Verdict::Failed);
-            }
-            other => other?,
-        };
-        let taps = match self.taps.open(spec, epoch).await {
-            Err(e) if is_fenced(&e) => {
-                Self::lock(&self.fenced).insert(id.as_str().to_owned(), true);
-                return Ok(Verdict::Failed);
-            }
-            other => other?,
-        };
-        let wired = spec.nics.iter().filter(|n| n.vlan.is_some()).count();
-        if disks.len() != spec.disks.len() || taps.len() != wired {
-            bail!("{}: volumes or taps do not match the spec", id.as_str());
-        }
-        let dir = self.dir(id);
-        std::fs::create_dir_all(&dir).with_context(|| format!("{}", dir.display()))?;
-        std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))
-            .with_context(|| format!("{}", dir.display()))?;
-        // The taps' names, for the VM's network figures; a driver that
-        // restarts reads them back. When one can't be read, the VM starts
-        // and has no network figures, rather than a sum without that tap.
-        let names: Option<Vec<String>> = taps.iter().map(tap_name).collect();
-        match names {
-            Some(names) => write_whole(&dir, "taps", names.join("\n").as_bytes())?,
-            None => drop(std::fs::remove_file(dir.join("taps"))),
-        }
-        let control = listen(&dir.join("qmp.sock"))?;
-        let console = listen(&dir.join("console.sock"))?;
-        // The app's channel only for a VM with an app; a stale socket of an
-        // earlier start without one is left for the directory's next use.
-        let app = match spec.app {
-            Some(_) => Some(listen(&dir.join("app.sock"))?),
-            None => None,
-        };
-        let seed = seed(spec)?;
-        let mut description = description(spec)?;
-        let mut control = Some(control);
-        let mut console = Some(console);
-        let mut app = app;
-        let mut vars = vars;
-        let mut disks = disks.into_iter();
-        let mut seed = seed;
-        let mut taps = taps.into_iter();
-        let mut fds = Vec::new();
-        for fd in nl_vm_qemu::fd_order(spec) {
-            let next = match fd {
-                Fd::Control => control.take(),
-                Fd::Console => console.take(),
-                Fd::FirmwareVars => vars.take(),
-                Fd::Disk(_) => disks.next(),
-                Fd::Seed => seed.take(),
-                Fd::AppChannel => app.take(),
-                Fd::Description => description.take(),
-                Fd::Nic(_) => taps.next(),
-            };
-            fds.push(next.ok_or_else(|| anyhow!("{}: no fd for {fd:?}", id.as_str()))?);
-        }
-        // Before the start is sent, so a driver that ends right after it
-        // leaves word of the QEMU it started.
-        let pinned = Self::lock(&self.pins).get(id.as_str()).copied();
-        let pick = match pinned {
-            Some(slot) => Pick::Slot(slot),
-            None => Pick::Any {
-                except: Self::lock(&self.pins).values().copied().collect(),
-            },
-        };
-        let note: Note = {
-            let (owners, pins, run, dir) = (
-                self.owners.clone(),
-                self.pins.clone(),
-                self.run.clone(),
-                dir.clone(),
-            );
-            let id = id.as_str().to_owned();
-            Box::new(move |slot| {
-                // Another VM's since this start was asked: not taken.
-                let mut pins = Self::lock(&pins);
-                if pins.iter().any(|(vm, s)| *s == slot && *vm != id) {
-                    return Err(std::io::Error::other("the slot is another VM's"));
-                }
-                if pins.get(&id) != Some(&slot) {
-                    write_whole(&dir, "slot", format!("{slot}\n").as_bytes())?;
-                    pins.insert(id.clone(), slot);
-                }
-                let mut owners = Self::lock(&owners);
-                // The slot is free, so whatever VM had it has ended, though
-                // its loop may not have looked since: its record must not
-                // claim the new child.
-                if let Some(old) = owners.remove(&slot)
-                    && old != id
-                {
-                    drop_record_of(&run.join(old), slot)?;
-                }
-                write_record(&dir, &record_text(slot, version, epoch))?;
-                owners.insert(slot, id);
-                Ok(())
-            })
-        };
-        let limits = Limits::of(spec).with_io(self.io_limit);
-        let (slot, exited) = match self.launcher.start(args, fds, limits, note, pick).await {
-            Ok(started) => started,
-            // Whether it started is not known: the record stays for the
-            // next driver.
-            Err(PoolError::Closed) => bail!("the pool socket closed"),
-            Err(refused @ PoolError::Refused(Reason::Lost | Reason::Reset, _)) => {
-                self.refuse(id, &refused);
-                return self.slot_lost(spec, version, epoch, pinned.is_none());
-            }
-            Err(refused) => {
-                self.refuse(id, &refused);
-                match std::fs::remove_file(dir.join("record")) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                        return Err(e).with_context(|| format!("{}", dir.display()));
-                    }
-                    _ => {}
-                }
-                return Ok(Verdict::Failed);
-            }
-        };
-        Self::lock(&self.vms).insert(
-            id.as_str().to_owned(),
-            Vm {
-                slot,
-                version,
-                epoch,
-                since: self.now(),
-                answered: false,
-                stopping: None,
-                exit: ExitState::Waiting(exited),
-                spec: Some(spec.clone()),
-                restarted: kept_restarts(&dir, id, version),
-                attach_refused: None,
-            },
-        );
-        Ok(Verdict::Done)
+        self.start_with_mode(spec, version, epoch, false).await
     }
 
     async fn attach(
@@ -1780,6 +1912,11 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
             _ => {}
         }
         // Nothing of it is left here.
+        self.incoming.cancel(id);
+        self.migrating
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(id.as_str());
         Self::lock(&self.fenced).remove(id.as_str());
         Self::lock(&self.vms).remove(id.as_str());
         Self::lock(&self.crashes).remove(id.as_str());

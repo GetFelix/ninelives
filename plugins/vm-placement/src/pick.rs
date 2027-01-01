@@ -35,6 +35,10 @@ pub struct Machine {
     pub stops_ms: u64,
     /// When each plugin's driver there last spoke, by [`Clocks`].
     pub heard: BTreeMap<String, u64>,
+    /// Cluster-reachable `IP:PORT` of this machine's mTLS live migration
+    /// listener (`nl-vm-driver --migrate-listen`, `#337`), if advertised.
+    #[serde(default)]
+    pub migrate_addr: Option<String>,
 }
 
 /// A clock for each plugin's stream of events, in milliseconds, which only what

@@ -997,6 +997,7 @@ fn two_trust_classes_end_to_end_placement_and_label_movement() {
         heard: BTreeMap::new(),
         arm: false,
         stops_ms: 0,
+        migrate_addr: None,
     };
     for (host, mem, labels) in [
         ("worker-a", 32_768, &["trust=trusted"][..]),

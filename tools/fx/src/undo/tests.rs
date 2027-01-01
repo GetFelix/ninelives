@@ -134,6 +134,7 @@ impl Placed {
                 heard: BTreeMap::new(),
                 arm: false,
                 stops_ms: 0,
+                migrate_addr: None,
             }),
         });
         p.step(Input::Network {

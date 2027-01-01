@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use crate::machine::Keep;
 use crate::qemu::{DEFAULT_IO_MAX_BPS, DEFAULT_IO_MAX_IOPS, IoLimit};
 
-pub const USAGE: &str = "usage: nl-vm-driver --state DIR --slots N --children DIR [--run DIR] [--storage SOCKET] [--taps SOCKET] [--vars-template PATH] [--console-proxy UID] [--app-peer UID] [--keep-vcpus N] [--keep-memory-mib N] [--io-device MAJOR:MINOR|auto|none|PATH] [--io-max-bps N] [--io-max-iops N] [--label L]... [--namespace NS] [--metrics ADDR]
+pub const USAGE: &str = "usage: nl-vm-driver --state DIR --slots N --children DIR [--run DIR] [--storage SOCKET] [--taps SOCKET] [--vars-template PATH] [--console-proxy UID] [--app-peer UID] [--keep-vcpus N] [--keep-memory-mib N] [--io-device MAJOR:MINOR|auto|none|PATH] [--io-max-bps N] [--io-max-iops N] [--label L]... [--namespace NS] [--metrics ADDR] [--migrate-listen ADDR]
 The pool socket is stdin. From the environment: FELIXD_NODE_ID, NINELIVES_INCARNATION, and FELIX_BROKERS, FELIX_SERVER_NAME, FELIX_AUTH_TENANT, FELIX_AUTH_TOKEN_FILE and FELIX_CA_FILE (FELIX_CLIENT_CERT_FILE and FELIX_CLIENT_KEY_FILE together, if given).";
 
 /// The run directory: one directory per VM, and the console and app sockets.
@@ -135,6 +135,8 @@ pub struct Args {
     pub namespace: String,
     /// The metrics port's address on loopback (figures.md); none without it.
     pub metrics: Option<std::net::SocketAddr>,
+    /// Inter-node mTLS live migration listener bind address (`#337`), e.g. `0.0.0.0:7440`.
+    pub migrate_listen: Option<std::net::SocketAddr>,
 }
 
 impl Args {
@@ -144,7 +146,7 @@ impl Args {
         let mut it = argv.iter();
         while let Some(flag) = it.next() {
             let value = it.next().ok_or(format!("{flag} needs a value"))?;
-            const ONCE: [&str; 17] = [
+            const ONCE: [&str; 18] = [
                 "--state",
                 "--run",
                 "--slots",
@@ -162,6 +164,7 @@ impl Args {
                 "--namespace",
                 "--label",
                 "--metrics",
+                "--migrate-listen",
             ];
             let Some(name) = ONCE.iter().find(|f| **f == flag.as_str()) else {
                 return Err(format!("{flag}: not a flag"));
@@ -271,6 +274,16 @@ impl Args {
                     ))
             })
             .transpose()?;
+        let migrate_listen = get("--migrate-listen")
+            .map(|v| {
+                v.parse::<std::net::SocketAddr>()
+                    .ok()
+                    .filter(|a| a.port() != 0)
+                    .ok_or(format!(
+                        "--migrate-listen {v}: an IP:PORT address with a non-zero port"
+                    ))
+            })
+            .transpose()?;
         Ok(Self {
             state: path("--state", None)?,
             run: path("--run", Some(RUN))?,
@@ -292,6 +305,7 @@ impl Args {
             labels,
             namespace,
             metrics,
+            migrate_listen,
         })
     }
 }

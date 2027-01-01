@@ -431,3 +431,45 @@ fn an_entrys_restarts() {
     v["restarts"] = (-1).into();
     assert!(vm_desired(&id(), 1, v.to_string().as_bytes()).is_err());
 }
+
+#[test]
+fn migration_wire_entries() {
+    assert!(
+        host_migrations(br#"{"format":1,"vms":["vm-a"]}"#)
+            .unwrap()
+            .is_empty()
+    );
+    let keys = host_migrations(
+        br#"{"format":1,"vms":["vm-a"],"migrations":["vm-b.node-a","vm-a.node-a"]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        keys,
+        ["vm-qemu.migrate.vm-b.node-a", "vm-qemu.migrate.vm-a.node-a"]
+    );
+    assert!(host_migrations(br#"{"format":1,"vms":[],"migrations":["no-dot"]}"#).is_err());
+
+    let mut v: serde_json::Value = serde_json::from_str(VM).unwrap();
+    assert_eq!(vm_migration(v.to_string().as_bytes()).unwrap(), None);
+    v["migration"] = serde_json::json!({
+        "from": "node-a",
+        "to": "node-b",
+        "start": 9,
+        "target_addr": "10.0.0.2:7440"
+    });
+    let mig = vm_migration(v.to_string().as_bytes()).unwrap().unwrap();
+    assert_eq!(mig.from, "node-a");
+    assert_eq!(mig.to, "node-b");
+    assert_eq!(mig.start, 9);
+    assert_eq!(mig.target_addr, Some("10.0.0.2:7440".parse().unwrap()));
+
+    // vm_desired still accepts entries carrying a migration block.
+    assert!(vm_desired(&id(), 1, v.to_string().as_bytes()).is_ok());
+
+    // Invalid target_addr or zero start is rejected.
+    v["migration"]["target_addr"] = "not-an-addr".into();
+    assert!(vm_migration(v.to_string().as_bytes()).is_err());
+    v["migration"]["target_addr"] = serde_json::Value::Null;
+    v["migration"]["start"] = 0.into();
+    assert!(vm_migration(v.to_string().as_bytes()).is_err());
+}

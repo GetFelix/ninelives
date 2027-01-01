@@ -33,6 +33,7 @@ skip = [
     { crate = "crypto-common@0.1.7", reason = "sha2 0.10 under felixd-core" },
     { crate = "cpufeatures@0.2.17", reason = "sha2 0.10 under felixd-core" },
     { crate = "getrandom@0.2.17", reason = "ring 0.17, beside ahash's and rand's 0.4" },
+    { crate = "syn@2.0.119", reason = "proc-macro dependencies beside syn 3" },
 ]
 wildcards = "deny"
 # The reader and the library, by path.

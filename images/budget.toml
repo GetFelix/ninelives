@@ -18,15 +18,16 @@
 # root has: 15362480 bytes on x86_64, unstripped as every NineLives program is,
 # most of it Felix's client and TLS. The aarch64 one is taken to be as large.
 # Two root partitions are in raw, so it counts twice there; plus 20%. So did
-# nl-links after it, 14988128 bytes, and nl-figures, 12889920.
+# nl-links after it, 14988128 bytes, nl-figures, 12889920, and
+# nl-security-relay (~16 MB unstripped, with Felix's client and TLS).
 #
 # aarch64's then grew by Felix's server, which 0.8.1 is the first pinned release
 # to build for it: 71325688 bytes, twice in raw, plus 20%.
 [x86_64]
-root_erofs = 221974214
+root_erofs = 242000000
 uki = 7018971
 esp_files = 7018971
-raw = 886458970
+raw = 926500000
 
 # The compute profile's kernel (KVM, bridges, XFS) makes a larger UKI: the
 # first compute build's, 6861312 bytes on x86_64, plus 20%. A kernel update
@@ -48,27 +49,27 @@ esp_files = 8233574
 # 947933184 raw, plus 20%. The three above and nl-tunnel, 13408888 bytes, came
 # after that build and are added to its sizes, as are nl-storage-replicated,
 # 19837368 bytes, nl-disk-relay, 2029136, nl-backup, 4037496,
-# nl-storage-box, 21216552, nl-guest, 12969656, and nl-vm-console, ~15 MB
-# (unstripped, with Felix's client and TLS).
-root_erofs = 480000000
-raw = 1456000000
+# nl-storage-box, 21216552, nl-guest, 12969656, nl-vm-console (~15 MB), and
+# nl-security-relay (~16 MB), all unstripped with Felix's client and TLS.
+root_erofs = 500000000
+raw = 1496000000
 
 # The first aarch64 build's sizes (UKI and ESP files 10970624, raw 490754048)
 # plus 20 percent; root_erofs is above. The UKI is larger than x86_64's because the
 # arm64 kernel image is not compressed.
 [aarch64]
-root_erofs = 215636055
+root_erofs = 235700000
 uki = 13994253
 esp_files = 13994253
-raw = 863863777
+raw = 904000000
 
 # The compute profile on aarch64: uncompressed arm64 compute kernel (KVM,
 # bridges, XFS), qemu-system-aarch64 (35 MB) and its libraries, AAVMF's 64 MiB
 # code and 64 MiB variable store (128 MiB uncompressed in EROFS, twice in raw),
-# the volumes templates, and the eleven compute plugin programs (including
-# nl-vm-console).
+# the volumes templates, the eleven compute plugin programs (including
+# nl-vm-console), and nl-security-relay.
 [aarch64.compute]
 uki = 20000000
 esp_files = 20000000
-root_erofs = 676000000
-raw = 1872000000
+root_erofs = 696000000
+raw = 1912000000

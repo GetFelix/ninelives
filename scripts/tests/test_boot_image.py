@@ -1182,7 +1182,7 @@ class Unprovisioned(unittest.TestCase):
                                          "renew-felixd-system", "control-plane", "form", "broker",
                                          "broker-storage", "felixd", "felixd-core", "felixd-system", "renew-credentials",
                                          "credentials", "renew-links", "links", "renew-figures",
-                                         "figures", "figures-core", "figures-storage"})
+                                         "figures", "figures-core", "figures-storage", "security-relay"})
         for name in sorted(bi.AFTER_JOIN):
             log = "\n".join([HEALTHY, DROP, READY, JOIN_REFUSED, rec("degraded", service=name, state="starting")])
             self.assertFalse(bi.unprovisioned(log), name)

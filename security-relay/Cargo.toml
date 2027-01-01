@@ -7,16 +7,31 @@ license = "MIT"
 description = "nl-security-relay: copies the issuer's signed registry mirror to the security streams (docs/components/security-log.md)"
 publish = false
 
+[[bin]]
+name = "nl-security-relay"
+path = "src/main.rs"
+required-features = ["service"]
+
+[features]
+default = ["service"]
+service = ["dep:anyhow", "dep:felix-client", "dep:nl-machine-felix", "dep:rustls", "dep:rustls-pki-types", "dep:tokio"]
+
 [dependencies]
 # The mirror record's and the signed head's checks, and the Admin wire's Log
 # command and limits: the issuer's and the join's own code, so the relay reads
 # exactly what the issuer signs.
 ninelives-issuer = { path = "../issuer" }
 ninelives-join = { path = "../join" }
-
-[dev-dependencies]
-# Signs the records and heads the tests feed the relay, as the issuer does.
+# Signs and verifies security.boots records (slice 4) and hashes records.
 ring = { version = "0.17.14", default-features = false }
+sha2 = { version = "0.11.3", default-features = false }
+# Service runtime dependencies for the nl-security-relay binary on core machines.
+anyhow = { version = "1.0.104", optional = true }
+felix-client = { version = "=0.8.1", optional = true }
+nl-machine-felix = { path = "../system/machine-felix", optional = true }
+rustls = { version = "0.23.49", default-features = false, optional = true }
+rustls-pki-types = { version = "1.16.0", default-features = false, optional = true }
+tokio = { version = "1.54.2", default-features = false, features = ["macros", "rt", "signal", "time"], optional = true }
 
 [lints]
 workspace = true

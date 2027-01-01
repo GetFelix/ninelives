@@ -925,6 +925,7 @@ mod tests {
             outcome,
             detail: detail.to_string(),
             why: None,
+            verification: None,
         };
         let entries = vec![
             mk(1, "vm/start", Outcome::Done, ""),

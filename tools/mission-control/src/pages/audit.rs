@@ -21,11 +21,11 @@ pub(crate) fn Audit() -> Element {
     let cluster = on.peek().is_some();
     let lede = if cluster {
         format!(
-            "What was asked of this cluster and what admission answered, from the last {} requests. The other audit sources are not read yet.",
+            "What was asked of this cluster (last {} requests) and its verified security streams.",
             thousands(LAST)
         )
     } else {
-        "Who did what, from the control plane's audit log and NineLives' own records, in one timeline. An export holds what you can read and says what is missing.".to_string()
+        "Who did what, from the control plane's audit log, NineLives' own records, and the signed security streams, in one timeline.".to_string()
     };
     rsx! {
         PageHead { title: "Audit".to_string(), lede }
@@ -53,9 +53,12 @@ fn OnSample() -> Element {
     };
     reads.retain(|r| readable(r.source));
     entries.retain(|e| readable(e.source));
+    let mut integrity = teams::audit_integrity();
+    integrity.retain(|i| readable(i.source));
     let timeline = Timeline {
         reads,
         entries,
+        integrity,
         by: s.who.to_string(),
         at_ms: teams::NOW_MS,
         tenant: s.tenant.clone(),
@@ -102,7 +105,7 @@ fn OnCluster() -> Element {
     let known = found.read();
     rsx! {
         p { class: "callout calm",
-            "Not read yet: the control plane's audit log, node ops, plugins and the issuer's log. This page and its exports hold only the requests on sys.intake and admission's answers, so they are not the whole audit."
+            "Reads sys.intake requests and admission answers plus the signed, hash-chained security.registry, security.head, and security.boots streams (when granted). Not read yet: the control plane's audit log, node ops, and plugins."
         }
         div { class: "actions", style: "margin:var(--space-4) 0;align-items:center",
             button {
@@ -116,7 +119,7 @@ fn OnCluster() -> Element {
             }
             span { class: "muted xs", role: "status",
                 if reading() {
-                    "Reading the requests…"
+                    "Reading and verifying streams…"
                 }
             }
         }
@@ -132,7 +135,7 @@ fn OnCluster() -> Element {
     }
 }
 
-/// The requests of the cluster `on` names.
+/// The requests and security streams of the cluster `on` names.
 async fn read(on: Option<Form>, tenant: String) -> Result<Timeline, String> {
     match on {
         #[cfg(all(feature = "desktop", unix))]
@@ -144,7 +147,7 @@ async fn read(on: Option<Form>, tenant: String) -> Result<Timeline, String> {
     }
 }
 
-/// The filter, the exports, the records and what was read of each source.
+/// The filter, the exports, the records, verification badges and what was read of each source.
 #[component]
 fn Records(timeline: Timeline) -> Element {
     let mut text = use_signal(String::new);
@@ -161,6 +164,7 @@ fn Records(timeline: Timeline) -> Element {
     let Timeline {
         reads,
         entries: all_entries,
+        integrity,
         by,
         at_ms,
         tenant,
@@ -205,6 +209,10 @@ fn Records(timeline: Timeline) -> Element {
         .iter()
         .filter_map(|r| r.unread().map(|g| (r.source, g)))
         .collect();
+    let chain_alerts: Vec<_> = integrity
+        .iter()
+        .filter(|i| i.badge.is_alert() || !i.alerts.is_empty())
+        .collect();
 
     rsx! {
         for (src , (from , to)) in gaps.iter() {
@@ -222,6 +230,7 @@ fn Records(timeline: Timeline) -> Element {
         div { class: "toolbar",
             input {
                 class: "input filter",
+                style: "flex:0 1 200px",
                 r#type: "search",
                 placeholder: "Filter: a person, an object, refused…",
                 "aria-label": "Filter the audit",
@@ -258,6 +267,26 @@ fn Records(timeline: Timeline) -> Element {
             div { class: "actions", style: "margin-left:auto",
                 button { class: "btn", onclick: move |_| open(Some(Format::Csv)), "Export CSV" }
                 button { class: "btn", onclick: move |_| open(Some(Format::JsonLines)), "Export JSON Lines" }
+            }
+        }
+        for item in chain_alerts.iter() {
+            div { key: "alert-{item.stream}", class: "callout", role: "alert",
+                p { style: "margin:0",
+                    span { class: "{item.badge.chip_class()}", style: "margin-right:var(--space-2)", "{item.badge.label()}" }
+                    span { class: "strong", "{item.stream}: {item.summary}" }
+                }
+                for detail in item.alerts.iter() {
+                    p { key: "{detail}", class: "xs", style: "margin:var(--space-1) 0 0", "{detail}" }
+                }
+            }
+        }
+        if !integrity.is_empty() {
+            div { class: "actions", style: "margin:var(--space-3) 0;flex-wrap:wrap;gap:var(--space-2)",
+                for item in integrity.iter() {
+                    span { key: "badge-{item.stream}", class: "{item.badge.chip_class()}", title: "{item.summary}",
+                        "{item.stream}: {item.badge.label()} · {item.summary}"
+                    }
+                }
             }
         }
         if let Some((f, body)) = body {
@@ -305,6 +334,7 @@ fn Records(timeline: Timeline) -> Element {
                             th { "What" }
                             th { class: "opt", "Object" }
                             th { "Outcome" }
+                            th { class: "opt", "Chain" }
                             th { class: "opt", "Detail" }
                             th { "Record" }
                         }
@@ -326,6 +356,11 @@ fn Records(timeline: Timeline) -> Element {
                                             Outcome::Waiting | Outcome::Unknown => "chip",
                                         },
                                         "{e.outcome.name()}"
+                                    }
+                                }
+                                td { class: "opt",
+                                    if let Some(v) = e.verification {
+                                        span { class: "{v.chip_class()}", "{v.label()}" }
                                     }
                                 }
                                 td { class: "xs muted opt ell", "{e.detail}" }
@@ -359,6 +394,7 @@ fn Records(timeline: Timeline) -> Element {
                             th { "Kept by the source from" }
                             th { "Missing" }
                             th { "Older, not read" }
+                            th { "Verification" }
                         }
                     }
                     tbody {
@@ -392,12 +428,19 @@ fn Records(timeline: Timeline) -> Element {
                                         },
                                     }
                                 }
+                                td {
+                                    if let Some(item) = integrity.iter().find(|i| i.source == r.source) {
+                                        span { class: "{item.badge.chip_class()}", title: "{item.summary}", "{item.badge.label()}" }
+                                    } else {
+                                        span { class: "muted xs", "–" }
+                                    }
+                                }
                             }
                         }
                         for src in audit::not_read(&reads) {
                             tr { key: "{src.name()}",
                                 td { "{src.name()}" }
-                                td { class: "muted xs", colspan: "4", "not read" }
+                                td { class: "muted xs", colspan: "5", "not read" }
                             }
                         }
                     }

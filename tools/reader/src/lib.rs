@@ -66,6 +66,7 @@ pub mod quotas;
 pub mod records;
 pub mod requests;
 pub mod resources;
+pub mod security;
 pub mod settings;
 pub mod storage;
 #[cfg(any(test, feature = "testing"))]

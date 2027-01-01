@@ -194,7 +194,7 @@ class Compare(unittest.TestCase):
             d.mkdir()
             for name, data in (("nl-join", b"j"), ("nl-tpm", b"t"), ("nl-renew", renew_b if n == "jb" else b"r"),
                                ("nl-form", b"f"), ("nl-network", b"n"), ("nl-credentials", b"c"), ("nl-links", b"l"),
-                               ("nl-figures", b"g")):
+                               ("nl-figures", b"g"), ("nl-security-relay", b"s")):
                 if not (n == "jb" and name == drop):
                     (d / name).write_bytes(data)
         return ["--join-a", str(dirs["ja"]), "--join-b", str(dirs["jb"])]

@@ -67,7 +67,7 @@ class Profiles(unittest.TestCase):
     def test_every_profile_compiles_for_both_architectures_and_checks(self):
         names = sp.profile_names()
         self.assertEqual(names, ["backup", "credentials", "disk-relay", "felix-broker", "felix-controlplane", "felixd", "figures", "form", "guest-dhcp", "join", "links", "net-bridge",
-                                 "network", "network-parse", "qemu", "renew", "storage-box", "storage-local", "storage-replicated", "tpm", "tunnel",
+                                 "network", "network-parse", "qemu", "renew", "security-relay", "storage-box", "storage-local", "storage-replicated", "tpm", "tunnel",
                                  "vm-console", "vm-escape", "vm-guest", "vm-qemu"])
         for name in names:
             for arch in sp.ARCHES:
@@ -257,6 +257,23 @@ class Profiles(unittest.TestCase):
                 # Never listens, never spawns processes, never writes/creates files on disk.
                 for call in ("listen", "accept4", "clone", "execveat", "mkdirat", "unlinkat", "renameat", "mount", "unshare"):
                     self.assertEqual(run(data, t[call]), DENY, (profile, arch, call))
+
+    def test_security_relay(self):
+        for arch in sp.ARCHES:
+            t = sp.load_tables()[arch]
+            data = sp.compile_profile("security-relay", arch)
+            sock = t["socket"]
+            # TCP to the issuer's Admin Log (7443) and UDP/QUIC to Felix brokers (5000).
+            for family in (AF_INET, AF_INET6):
+                for kind in (SOCK_STREAM, SOCK_DGRAM):
+                    self.assertEqual(run(data, sock, (family, kind | SOCK_CLOEXEC)), ALLOW, (arch, family, kind))
+            for family, kind in ((AF_UNIX, SOCK_STREAM), (AF_NETLINK, SOCK_DGRAM)):
+                self.assertEqual(run(data, sock, (family, kind)), DENY, (arch, family, kind))
+            self.assertEqual(run(data, t["ioctl"], (0, FIONBIO)), ALLOW, arch)
+            self.assertEqual(run(data, t["ioctl"], (0, TIOCGWINSZ)), DENY, arch)
+            # Never listens and never modifies local files.
+            for call in ("listen", "accept4", "fsync", "renameat", "unlinkat", "mkdirat"):
+                self.assertEqual(run(data, t[call]), DENY, (arch, call))
 
 
 class Checks(unittest.TestCase):

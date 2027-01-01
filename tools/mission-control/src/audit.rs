@@ -21,18 +21,20 @@ pub(crate) enum Source {
     NodeOps,
     /// `sys.plugins` requests and admission's answers (0015).
     Plugins,
-    /// The issuer's Admin log: join tokens, approvals, revocations, and
-    /// changes to the trusted plugin publishers (0015).
+    /// The issuer's signed security registry mirror (`security.registry`, #269).
     Issuer,
+    /// Per-boot conformance & privilege-drop stream (`security.boots`, #269).
+    Boots,
 }
 
 impl Source {
-    pub(crate) const ALL: [Source; 5] = [
+    pub(crate) const ALL: [Source; 6] = [
         Source::ControlPlane,
         Source::Intake,
         Source::NodeOps,
         Source::Plugins,
         Source::Issuer,
+        Source::Boots,
     ];
 
     pub(crate) fn name(self) -> &'static str {
@@ -42,6 +44,7 @@ impl Source {
             Source::NodeOps => "node ops",
             Source::Plugins => "plugins",
             Source::Issuer => "issuer",
+            Source::Boots => "boot reports",
         }
     }
 
@@ -53,8 +56,95 @@ impl Source {
             Source::NodeOps => "sys.nodeops",
             Source::Plugins => "sys.plugins",
             Source::Issuer => "issuer.admin",
+            Source::Boots => "security.boots",
         }
     }
+}
+
+/// Cryptographic and hash-chain verification badge for one record on a signed
+/// security stream (`security.registry` or `security.boots`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Verification {
+    /// Signature verified against pinned issuer log key / `report` cert and chain intact.
+    Verified,
+    /// Signature and hash chain intact under `Start` entry key (no local pin configured).
+    #[cfg_attr(not(all(feature = "desktop", unix)), allow(dead_code))]
+    Unpinned,
+    /// Hash-chain continuity broke (gap, reorder, or previous-hash mismatch).
+    #[cfg_attr(not(all(feature = "desktop", unix)), allow(dead_code))]
+    BrokenChain,
+    /// Signature, L2 redaction, or L4 `report` cert check failed.
+    #[cfg_attr(not(all(feature = "desktop", unix)), allow(dead_code))]
+    InvalidSignature,
+}
+
+impl Verification {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Verified => "verified",
+            Self::Unpinned => "unpinned",
+            Self::BrokenChain => "chain broken",
+            Self::InvalidSignature => "invalid sig",
+        }
+    }
+
+    pub(crate) fn chip_class(self) -> &'static str {
+        match self {
+            Self::Verified => "chip ok",
+            Self::Unpinned => "chip",
+            Self::BrokenChain | Self::InvalidSignature => "chip danger",
+        }
+    }
+}
+
+/// Stream-level verification badge for a hash-chained security stream.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ChainBadge {
+    /// Every record and head verified against pinned key/certs with intact hash chain.
+    Verified,
+    /// Signatures & hash chain intact, but key or `report` certs were not locally pinned.
+    #[cfg_attr(not(all(feature = "desktop", unix)), allow(dead_code))]
+    Unpinned,
+    /// Hash chain intact so far, but signed head is stale, missing entries, or skewed.
+    #[cfg_attr(not(all(feature = "desktop", unix)), allow(dead_code))]
+    Stale,
+    /// Tamper evidence: invalid signature, broken hash link, trimmed genesis, or forked head.
+    #[cfg_attr(not(all(feature = "desktop", unix)), allow(dead_code))]
+    Broken,
+}
+
+impl ChainBadge {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Verified => "verified",
+            Self::Unpinned => "signed (unpinned)",
+            Self::Stale => "stale head",
+            Self::Broken => "chain broken",
+        }
+    }
+
+    pub(crate) fn chip_class(self) -> &'static str {
+        match self {
+            Self::Verified => "chip ok",
+            Self::Unpinned => "chip",
+            Self::Stale => "chip warn",
+            Self::Broken => "chip danger",
+        }
+    }
+
+    pub(crate) fn is_alert(self) -> bool {
+        matches!(self, Self::Stale | Self::Broken)
+    }
+}
+
+/// Verification summary and alerts for one hash-chained security stream.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct StreamIntegrity {
+    pub(crate) source: Source,
+    pub(crate) stream: String,
+    pub(crate) badge: ChainBadge,
+    pub(crate) summary: String,
+    pub(crate) alerts: Vec<String>,
 }
 
 /// How a request ended.
@@ -96,6 +186,8 @@ pub(crate) struct Entry {
     pub(crate) detail: String,
     /// The record to ask Why about, when there is one.
     pub(crate) why: Option<String>,
+    /// Cryptographic and hash-chain verification status for signed security streams.
+    pub(crate) verification: Option<Verification>,
 }
 
 /// The most requests a read of a cluster takes.
@@ -145,6 +237,7 @@ pub(crate) fn not_read(reads: &[Read]) -> Vec<Source> {
 pub(crate) struct Timeline {
     pub(crate) reads: Vec<Read>,
     pub(crate) entries: Vec<Entry>,
+    pub(crate) integrity: Vec<StreamIntegrity>,
     pub(crate) by: String,
     pub(crate) at_ms: u64,
     pub(crate) tenant: String,
@@ -435,6 +528,7 @@ mod tests {
             outcome: Outcome::Done,
             detail: String::new(),
             why: None,
+            verification: None,
         }
     }
 
@@ -517,13 +611,19 @@ mod tests {
         let reads = [read(Source::Intake, 0, 0, 0, None)];
         let csv = export(Format::Csv, &taken(), &reads, &[]);
         assert!(csv.contains("\"# sys.intake: read no records, complete\""));
-        for id in ["felix.audit", "sys.nodeops", "sys.plugins", "issuer.admin"] {
+        for id in [
+            "felix.audit",
+            "sys.nodeops",
+            "sys.plugins",
+            "issuer.admin",
+            "security.boots",
+        ] {
             let line = format!("\"# {id}: NOT READ, none of its records are in this export\"");
             assert!(csv.contains(&line), "{csv}");
         }
         let jsonl = export(Format::JsonLines, &taken(), &reads, &[]);
         assert!(jsonl.contains(
-            "\"not_read\":[\"felix.audit\",\"sys.nodeops\",\"sys.plugins\",\"issuer.admin\"]"
+            "\"not_read\":[\"felix.audit\",\"sys.nodeops\",\"sys.plugins\",\"issuer.admin\",\"security.boots\"]"
         ));
     }
 
@@ -620,5 +720,19 @@ mod tests {
             digest(&[]),
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         );
+    }
+
+    #[test]
+    fn verification_badges_and_alerts_report_chain_health() {
+        assert_eq!(Verification::Verified.label(), "verified");
+        assert_eq!(Verification::Verified.chip_class(), "chip ok");
+        assert_eq!(Verification::BrokenChain.chip_class(), "chip danger");
+        assert_eq!(Verification::InvalidSignature.chip_class(), "chip danger");
+        assert!(!ChainBadge::Verified.is_alert());
+        assert!(!ChainBadge::Unpinned.is_alert());
+        assert!(ChainBadge::Stale.is_alert());
+        assert!(ChainBadge::Broken.is_alert());
+        assert_eq!(Source::Boots.name(), "boot reports");
+        assert_eq!(Source::Boots.id(), "security.boots");
     }
 }

@@ -82,6 +82,10 @@ packages = ["gcc", "libc6-dev"]
 url = "https://github.com/GetFelix/felixd"
 rev = "8317470b4f2438b673e471954b91fd9d3d8e2dd4"
 
+[[plugins.git]]
+url = "https://github.com/GetFelix/felixd"
+rev = "7022055dc943366487f0a197a3c0a955d8ae59d8"
+
 # What the CI boot test runs the image on (docs/components/image.md, "Boot test").
 # Same snapshot, same lock, same verification as the tools. The boot job and
 # tools/boot.sh install exactly this set in the bootstrap container.

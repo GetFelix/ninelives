@@ -29,8 +29,8 @@ trial = []
 [dependencies]
 anyhow = "1.0.104"
 # felixd's driver runtime, at the commit the other drivers pin.
-felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "8317470b4f2438b673e471954b91fd9d3d8e2dd4" }
-felixd-core = { git = "https://github.com/GetFelix/felixd", rev = "8317470b4f2438b673e471954b91fd9d3d8e2dd4" }
+felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "7022055dc943366487f0a197a3c0a955d8ae59d8" }
+felixd-core = { git = "https://github.com/GetFelix/felixd", rev = "7022055dc943366487f0a197a3c0a955d8ae59d8" }
 # The copies, their gate and the sessions between machines.
 nl-storage-replicated = { path = "../storage-replicated" }
 # The record and the requests, as volume-copies reads and writes them.

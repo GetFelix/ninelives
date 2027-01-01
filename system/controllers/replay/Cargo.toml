@@ -12,11 +12,11 @@ path = "lib.rs"
 test = false
 doctest = false
 
-# felixd's runtime at the commit of its tag v0.2.0-preview.7, as fx pins it (a
+# felixd's runtime at the commit of its tag v0.2.0-preview.8, as fx pins it (a
 # tag can be moved), and what wraps a module into a component there.
 [dev-dependencies]
-felixd-core = { version = "=0.2.0-preview.7", git = "https://github.com/GetFelix/felixd", rev = "8317470b4f2438b673e471954b91fd9d3d8e2dd4" }
-felixd-runtime = { version = "=0.2.0-preview.7", git = "https://github.com/GetFelix/felixd", rev = "8317470b4f2438b673e471954b91fd9d3d8e2dd4" }
+felixd-core = { version = "=0.2.0-preview.8", git = "https://github.com/GetFelix/felixd", rev = "7022055dc943366487f0a197a3c0a955d8ae59d8" }
+felixd-runtime = { version = "=0.2.0-preview.8", git = "https://github.com/GetFelix/felixd", rev = "7022055dc943366487f0a197a3c0a955d8ae59d8" }
 nl-ipam = { workspace = true }
 nl-library = { workspace = true }
 nl-tunnel-list = { workspace = true }

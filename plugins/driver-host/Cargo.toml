@@ -10,8 +10,8 @@ publish = false
 [dependencies]
 anyhow = "1.0.104"
 # felixd's driver runtime, at the commit the drivers pin.
-felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "8317470b4f2438b673e471954b91fd9d3d8e2dd4" }
-felixd-core = { git = "https://github.com/GetFelix/felixd", rev = "8317470b4f2438b673e471954b91fd9d3d8e2dd4" }
+felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "7022055dc943366487f0a197a3c0a955d8ae59d8" }
+felixd-core = { git = "https://github.com/GetFelix/felixd", rev = "7022055dc943366487f0a197a3c0a955d8ae59d8" }
 felix-client = "0.8.1"
 # The broker config with a certificate read again at each handshake
 # (src/felix/tls.rs), on felix-client's own provider and versions.

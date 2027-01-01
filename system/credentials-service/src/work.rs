@@ -326,10 +326,7 @@ mod tests {
         let cred = name("home/system/api-key");
         let url = "https://api.example/v1/";
         let spec = running_spec("api-key", url);
-        let lease = Lease {
-            owner: "worker-1".to_owned(),
-            epoch: 3,
-        };
+        let lease = Lease::held("worker-1", 3);
 
         let got = workload_uses(&wl, &cred, &spec.encode(), &lease.encode()).unwrap();
         assert_eq!(got.node, "worker-1");

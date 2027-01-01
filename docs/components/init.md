@@ -108,7 +108,7 @@ design. Every one runs under its own non-zero uid from its first instruction
 | felixd-system | felixd release | core | 5 | The felixd that runs the system programs, in the namespace `system` ([0019](../decisions/0019-system-programs-namespace.md)), at a uid of its own beside the other. |
 | credentials | `nl-credentials` ([credentials.md](credentials.md)) | core | 5 | Keeps the stored passwords and keys, sealed to the core machines, and gives one to the service that needs it. Its own uid, since what it holds opens all of them; it listens on nothing, and reaches the brokers and its own control plane only. |
 | links | `nl-links` ([vm-images.md](vm-images.md#signed-links-nl-links)) | storage | 5 | Signs links to the bucket, for people who upload an image and machines that read one. Its own uid, since it holds the bucket's key and the images key, in memory only; it listens on nothing and reaches the brokers only. |
-| figures, figures-core, figures-storage | `nl-figures` ([figures.md](figures.md)) | worker; core; storage | 5 | Reports the machine's figures to `inputs.figures` every 10 seconds, from `/proc`, `/sys` and the metrics ports on its own machine: none on a worker, the broker's and the control plane's on a core machine, the broker's on a storage machine, which the role variants give in `NL_FIGURES_PORTS`. Its own uid; it listens on nothing and writes nothing on the machine. |
+| figures, figures-core, figures-storage | `nl-figures` ([figures.md](figures.md)) | worker; core; storage | 5 | Reports the machine's figures to `inputs.figures` every 10 seconds, from `/proc`, `/sys` and the metrics ports on its own machine: `felixd`'s on a worker, the broker's, the control plane's, `felixd`'s and `felixd-system`'s on a core machine, the broker's and `felixd`'s on a storage machine, which the role variants give in `NL_FIGURES_PORTS`. Its own uid; it listens on nothing and writes nothing on the machine. |
 
 The Felix services are named for the directories the join writes their
 certificates into, `credentials/control-plane`, `credentials/broker` and
@@ -2992,7 +2992,7 @@ UDP rests on the packet filter alone. The test image's `probe-escalate`
 lists no port, and a TCP `bind` and `connect` on loopback from it must
 each fail with `EACCES`; it runs under the allow-all program, so its
 unbound `listen` would go through, and `probe-refused`, under
-`felixd.bpf`, shows that call refused with `EKEYREJECTED`. The test image's Felix control plane and broker
+`figures.bpf`, shows that call refused with `EKEYREJECTED`. The test image's Felix control plane, broker and felixd
 list their metrics listeners in `listen_local`.
 
 **felixd's workers ([felixd#379](https://github.com/GetFelix/felixd/blob/main/docs/proposals/379-credential-free-workers.md)).**

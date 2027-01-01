@@ -356,6 +356,33 @@ pub fn now(figures: &Figures, ended_ms: u64) -> String {
     Value::from(out).to_string()
 }
 
+/// The value of a machine's key `node/<machine>/now`, with its services'
+/// latest figures when any were reported.
+pub fn now_node(
+    figures: &Figures,
+    services: &BTreeMap<String, BTreeMap<String, u64>>,
+    ended_ms: u64,
+) -> String {
+    let mut out = Map::new();
+    out.insert("format".to_owned(), 1.into());
+    out.insert("at".to_owned(), ended_ms.into());
+    for (figure, value) in figures.iter() {
+        out.insert(figure.name().to_owned(), value.into());
+    }
+    if !services.is_empty() {
+        let map: Map<String, Value> = services
+            .iter()
+            .map(|(service, says)| {
+                let says: Map<String, Value> =
+                    says.iter().map(|(k, v)| (k.clone(), (*v).into())).collect();
+                (service.clone(), says.into())
+            })
+            .collect();
+        out.insert("services".to_owned(), map.into());
+    }
+    Value::from(out).to_string()
+}
+
 /// A view, read back to draw it or to try a rule on it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct View {

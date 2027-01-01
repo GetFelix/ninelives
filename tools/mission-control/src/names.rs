@@ -124,6 +124,87 @@ pub(crate) struct Shown {
     pub(crate) fx: Option<String>,
 }
 
+/// What live value can be fetched and rendered inline for a leaf path in the tree of names.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum ValueTarget {
+    Cache {
+        namespace: Option<String>,
+        cache: String,
+        key: String,
+    },
+    Stream {
+        namespace: Option<String>,
+        stream: String,
+        filter: Option<String>,
+    },
+}
+
+/// Decoded live value shown in the Names browser.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct ReadValueView {
+    pub(crate) source: String,
+    pub(crate) format: String,
+    pub(crate) body: String,
+    pub(crate) bytes: usize,
+}
+
+/// Resolves a leaf path in the tree of names to its underlying Felix cache key or stream.
+pub(crate) fn value_target(parts: &[String], shown: &Shown) -> Option<ValueTarget> {
+    if let Some(name) = &shown.bound {
+        return Some(match &name.target {
+            Target::Entry { cache, key } => ValueTarget::Cache {
+                namespace: None,
+                cache: cache.clone(),
+                key: key.clone(),
+            },
+            Target::Stream(stream) => ValueTarget::Stream {
+                namespace: None,
+                stream: stream.clone(),
+                filter: None,
+            },
+            Target::Workload(id) => ValueTarget::Cache {
+                namespace: None,
+                cache: "workloads".to_string(),
+                key: id.clone(),
+            },
+        });
+    }
+    let slice: Vec<&str> = parts.iter().map(String::as_str).collect();
+    match slice.as_slice() {
+        ["vm", name, "spec"] => Some(ValueTarget::Cache {
+            namespace: Some("system".to_string()),
+            cache: "views".to_string(),
+            key: format!("vm-placement/desired/vm-qemu.vm.{name}"),
+        }),
+        ["vm", name, "state"] => Some(ValueTarget::Cache {
+            namespace: None,
+            cache: "observed".to_string(),
+            key: format!("vm-qemu.vm.{name}"),
+        }),
+        ["vm", name, "log"] => Some(ValueTarget::Stream {
+            namespace: Some("system".to_string()),
+            stream: "obs.vm-qemu".to_string(),
+            filter: Some(format!("vm-qemu.vm.{name}")),
+        }),
+        ["node", id, "state"] => Some(ValueTarget::Cache {
+            namespace: None,
+            cache: "nodes".to_string(),
+            key: (*id).to_string(),
+        }),
+        ["node", id, "log"] => Some(ValueTarget::Stream {
+            namespace: None,
+            stream: "sys.facts".to_string(),
+            filter: Some((*id).to_string()),
+        }),
+        ["proc", id] => Some(ValueTarget::Cache {
+            namespace: None,
+            cache: "workloads".to_string(),
+            key: (*id).to_string(),
+        }),
+        _ => None,
+    }
+}
+
 /// Why a path shows nothing.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum Nothing {

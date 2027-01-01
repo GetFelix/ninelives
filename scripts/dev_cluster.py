@@ -10,6 +10,7 @@
   tools/cluster.sh diag                   dump cluster, VM, app, S3, and driver logs for triage
   tools/cluster.sh shop [--order 1450]    the sample shop's orders to its fraud check, or one of yours
   tools/cluster.sh readings [PROGRAM]     send this computer's load to a program, once a second
+  tools/cluster.sh forward VM [PORT...]   forward localhost TCP port(s) to a guest VM over dev_switch
   tools/cluster.sh stop NAME, start NAME  power one machine off or on
   tools/cluster.sh down                   power everything off; the disks stay
   tools/cluster.sh reset                  power everything off and delete the cluster
@@ -60,6 +61,7 @@ import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import dev_apps  # noqa: E402
+import dev_forward  # noqa: E402
 import dev_switch  # noqa: E402
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent
@@ -1208,6 +1210,7 @@ class Cluster:
             self.grant_operator_dev_rights()
             self.s3_up()
             self.setup_dev_bucket()
+            self.ensure_default_app_network()
             self.save(bucket_ready=True)
         if compute and getattr(self, "_seed_apps_on_form", True):
             say("    seeding container app images (nl-runner + advertised Library apps)")
@@ -1217,6 +1220,26 @@ class Cluster:
                 say(f"    app image seeding skipped ({e}); run `tools/cluster.sh seed-apps` when online")
         say("7/7 a sample shop sends its orders to a fraud check, one a second for a minute")
         self.open_shop()
+
+    def ensure_default_app_network(self) -> None:
+        """Create a default VLAN 120 network (`app-net`) so container apps and OS VMs
+        launched from Mission Control are immediately reachable via localhost forwarding."""
+        self.token("broker")
+        try:
+            self.fx(
+                "network", "create", "app-net",
+                "--subnet", "10.20.0.0/24",
+                "--pool", "10.20.0.10-10.20.0.50",
+                "--gateway", "10.20.0.1",
+                "--vlan", "120",
+                "--wait-secs", "30",
+                timeout=45,
+            )
+            say("    default VLAN 120 network 'app-net' (10.20.0.0/24) ready")
+        except (Stop, subprocess.TimeoutExpired) as e:
+            # Already exists, overlapping subnet, or VLAN already in use — leave operator networks alone.
+            if "already" not in str(e).lower() and "taken" not in str(e).lower() and "overlap" not in str(e).lower():
+                say(f"    default network 'app-net' skipped ({e})")
 
     def grant_operator_dev_rights(self) -> None:
         """Grant the local dev operator full app/VM/volume/network/image/credential
@@ -1759,6 +1782,86 @@ class Cluster:
                     renewed = time.monotonic()
                 time.sleep(1)
 
+    def forward(
+        self,
+        vm: str,
+        ports: list[str],
+        *,
+        bind: str = "127.0.0.1",
+        ip: str | None = None,
+        vlan: int | None = None,
+        mac: str | None = None,
+        gateway: str | None = None,
+    ) -> None:
+        """Forward local TCP port(s) on 127.0.0.1 into a guest VM over dev_switch.sock."""
+        self.ready()
+        if not self.switch.exists():
+            raise Stop(f"cluster switch socket not found at {self.switch}: is the cluster running?")
+
+        hints: dict[int, str] = {}
+        if ports:
+            try:
+                port_pairs = [dev_forward.parse_port_spec(p) for p in ports]
+            except ValueError as e:
+                raise Stop(str(e)) from e
+            for r, l, url in dev_forward.guess_app_ports(vm):
+                if (r, l) in port_pairs:
+                    hints[l] = url
+        else:
+            guessed = dev_forward.guess_app_ports(vm)
+            if not guessed:
+                raise Stop(f"give at least one port to forward, e.g. `tools/cluster.sh forward {vm} 8080`")
+            port_pairs = [(r, l) for r, l, _ in guessed]
+            hints = {l: url for _, l, url in guessed}
+
+        if ip is not None:
+            target_ip = ip
+            wire_vlan = vlan
+            target_mac = dev_forward.parse_mac(mac) if mac else None
+            local_ip = dev_forward.pick_local_ip(f"{ip}/24", ip, gateway)
+            net_desc = f"vlan {wire_vlan}" if wire_vlan is not None else "untagged"
+        else:
+            self.token("broker")
+            raw = self.fx("cat", "/proc/ipam", "--last", "500", "--json")
+            try:
+                records = json.loads(raw).get("records", [])
+                ep = dev_forward.parse_ipam_records(records, vm)
+            except (json.JSONDecodeError, ValueError) as e:
+                raise Stop(str(e)) from e
+            if ep.is_tunnel:
+                raise Stop(
+                    f"network {ep.network!r} on {vm} is an isolated private tunnel (vlan {ep.vlan}); "
+                    f"attach a VLAN network (e.g. `tools/cluster.sh fx network create lab --subnet 10.20.0.0/24 "
+                    f"--pool 10.20.0.10-10.20.0.50 --gateway 10.20.0.1 --vlan 120`) to reach it from this computer"
+                )
+            target_ip = ep.ip
+            wire_vlan = vlan if vlan is not None else ep.wire_vlan
+            target_mac = dev_forward.parse_mac(mac) if mac else (dev_forward.parse_mac(ep.mac) if ep.mac else None)
+            local_ip = gateway or ep.gateway
+            net_desc = f"network {ep.network}, vlan {wire_vlan}" if wire_vlan is not None else f"network {ep.network} ({ep.kind})"
+
+        fwd = dev_forward.SwitchForwarder(
+            self.switch,
+            target_ip,
+            local_ip,
+            port_pairs,
+            vlan=wire_vlan,
+            target_mac=target_mac,
+            bind=bind,
+        )
+        fwd.verbose = True
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(sig, fwd.stop)
+        for remote_port, local_port in fwd.bound_ports():
+            url = hints.get(local_port) or f"http://{bind}:{local_port}/"
+            say(f"Forwarding {bind}:{local_port} -> {vm} ({target_ip}:{remote_port}, {net_desc})")
+            say(f"  Connect: {url}")
+        say("Press Ctrl-C to stop forwarding.")
+        try:
+            fwd.run()
+        finally:
+            fwd.close()
+
     def down(self) -> None:
         if not self.state():
             say("There is no cluster here.")
@@ -1970,6 +2073,14 @@ def main(argv: list[str] | None = None) -> int:
     readings = sub.add_parser("readings")
     readings.add_argument("program", nargs="?", default="load-alert")
     readings.add_argument("--seconds", type=float, help="stop after this long")
+    fwd = sub.add_parser("forward", help="forward localhost TCP port(s) into a guest VM over the dev switch")
+    fwd.add_argument("vm", help="guest VM name (e.g. openbao-vault, forgejo-git, postgres-db)")
+    fwd.add_argument("ports", nargs="*", metavar="REMOTE[:LOCAL]", help="guest TCP port(s) (optional for known Library apps)")
+    fwd.add_argument("--bind", default="127.0.0.1", help="local bind address (default: 127.0.0.1)")
+    fwd.add_argument("--ip", help="override guest IPv4 address (skips IPAM lookup)")
+    fwd.add_argument("--vlan", type=int, help="override 802.1Q VLAN ID")
+    fwd.add_argument("--mac", help="override guest MAC address")
+    fwd.add_argument("--gateway", help="override proxy source IPv4 address on the guest subnet")
     for name in ("fx", "shop"):
         sub.add_parser(name)
     # What follows these two is theirs, options too, which argparse would take.
@@ -2011,6 +2122,16 @@ def main(argv: list[str] | None = None) -> int:
             return cluster.shop(theirs)
         elif args.command == "readings":
             cluster.readings(args.program, args.seconds)
+        elif args.command == "forward":
+            cluster.forward(
+                args.vm,
+                args.ports,
+                bind=args.bind,
+                ip=args.ip,
+                vlan=args.vlan,
+                mac=args.mac,
+                gateway=args.gateway,
+            )
         else:
             getattr(cluster, args.command)()
     except Stop as e:

@@ -22,21 +22,48 @@ pub(crate) fn Library(find: Find) -> Element {
         .iter()
         .filter(|s| chosen(&s.id) && !s.entries.is_empty())
         .collect();
-    let here: usize = shown.iter().map(|s| s.entries.len()).sum();
+    let os_templates: Vec<&super::OsVmTemplate> = {
+        let q = find.words.trim().to_ascii_lowercase();
+        super::OS_VM_TEMPLATES
+            .iter()
+            .filter(|t| {
+                q.is_empty()
+                    || t.name.to_ascii_lowercase().contains(&q)
+                    || t.summary.to_ascii_lowercase().contains(&q)
+                    || t.image.to_ascii_lowercase().contains(&q)
+                    || "linux os vm virtual machine".contains(&q)
+            })
+            .collect()
+    };
+    let show_os = chosen("os") && !os_templates.is_empty();
+    let total_found = found.saturating_add(os_templates.len());
+    let here: usize = shown
+        .iter()
+        .map(|s| s.entries.len())
+        .sum::<usize>()
+        .saturating_add(if show_os { os_templates.len() } else { 0 });
     // Said to a screen reader too, so it is there before it has words.
     let said = if find.searching() {
-        format!("Showing {here} of {}", entries.len())
+        format!(
+            "Showing {here} of {}",
+            entries.len().saturating_add(super::OS_VM_TEMPLATES.len())
+        )
     } else {
         String::new()
     };
-    let tabs: Vec<(Option<String>, String, usize)> =
-        std::iter::once((None, "All".to_string(), found))
+    let mut tabs: Vec<(Option<String>, String, usize)> =
+        std::iter::once((None, "All".to_string(), total_found))
             .chain(
                 sections
                     .iter()
                     .map(|s| (Some(s.id.clone()), title(&s.id), s.entries.len())),
             )
             .collect();
+    tabs.push((
+        Some("os".to_string()),
+        "Operating systems".to_string(),
+        os_templates.len(),
+    ));
     // The box shows what the address says, so a step back undoes a search.
     let go = move |find: Find| {
         nav.replace(Route::Library { find });
@@ -44,13 +71,13 @@ pub(crate) fn Library(find: Find) -> Element {
     rsx! {
         PageHead {
             title: "Library",
-            lede: "Programs you can start without writing code.",
+            lede: "Apps, operating system VMs, and durable programs you can start without writing code.",
         }
         div { class: "toolbar",
             input {
                 class: "input filter",
                 r#type: "search",
-                placeholder: "Search names, settings and what they do",
+                placeholder: "Search names, OS images, settings and what they do",
                 "aria-label": "Search the library",
                 value: "{find.words}",
                 oninput: {
@@ -75,7 +102,7 @@ pub(crate) fn Library(find: Find) -> Element {
             }
             span { class: "xs muted", role: "status", "{said}" }
         }
-        if shown.is_empty() {
+        if shown.is_empty() && !show_os {
             Panel { title: "Nothing found",
                 p {
                     if !find.searching() {
@@ -89,13 +116,46 @@ pub(crate) fn Library(find: Find) -> Element {
                 button {
                     class: "btn",
                     onclick: {
-                        let words = if found > 0 { find.words.clone() } else { String::new() };
+                        let words = if total_found > 0 { find.words.clone() } else { String::new() };
                         move |_| go(Find { words: words.clone(), category: None })
                     },
-                    if found > 0 && find.searching() {
+                    if total_found > 0 && find.searching() {
                         "Search every category"
                     } else {
                         "Show all"
+                    }
+                }
+            }
+        }
+        if show_os {
+            section { class: "lib",
+                div { class: "lib-head",
+                    h2 { "Operating systems" }
+                    span { class: "muted", "General-purpose Linux VMs with cloud-init SSH and persistent boot volumes." }
+                }
+                ul { class: "entries",
+                    for t in os_templates.iter() {
+                        li { key: "{t.id}", class: "entry",
+                            div { class: "entry-head",
+                                span { class: "entry-icon mono", "{t.badge}" }
+                                div { class: "entry-title",
+                                    h3 {
+                                        Link {
+                                            to: Route::CreateVmTemplate { template: t.id.to_string() },
+                                            "{t.name}"
+                                        }
+                                    }
+                                    span { class: "xs muted", "OS Virtual Machine" }
+                                }
+                            }
+                            p { "{t.summary}" }
+                            p { class: "xs muted entry-gives",
+                                "Image: "
+                                span { class: "mono", "{t.image}" }
+                                " · {t.vcpus} vCPU · {t.memory_mib} MiB · {t.size_gib} GiB · user "
+                                span { class: "mono", "{t.user}" }
+                            }
+                        }
                     }
                 }
             }

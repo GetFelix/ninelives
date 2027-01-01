@@ -104,7 +104,7 @@ impl Item {
             Route::Apps {} => Item::Apps,
             Route::Connections { .. } => Item::Connections,
             Route::Library { .. } | Route::Entry { .. } | Route::Start { .. } => Item::Library,
-            Route::Run {} | Route::Create { .. } => Item::Run,
+            Route::Run {} | Route::Create { .. } | Route::CreateVmTemplate { .. } => Item::Run,
             Route::Machines { .. }
             | Route::Node { .. }
             | Route::Cluster {}

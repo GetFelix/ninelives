@@ -364,12 +364,70 @@ fn vm_create_preview(
     }
 }
 
+/// Built-in operating system VM templates advertised in the Library.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct OsVmTemplate {
+    pub(crate) id: &'static str,
+    pub(crate) name: &'static str,
+    pub(crate) badge: &'static str,
+    pub(crate) image: &'static str,
+    pub(crate) default_name: &'static str,
+    pub(crate) user: &'static str,
+    pub(crate) vcpus: &'static str,
+    pub(crate) memory_mib: &'static str,
+    pub(crate) size_gib: &'static str,
+    pub(crate) summary: &'static str,
+}
+
+pub(crate) const OS_VM_TEMPLATES: [OsVmTemplate; 3] = [
+    OsVmTemplate {
+        id: "debian-13",
+        name: "Debian 13 (Trixie)",
+        badge: "DE",
+        image: "default/debian-13",
+        default_name: "debian-vm",
+        user: "debian",
+        vcpus: "2",
+        memory_mib: "2048",
+        size_gib: "20",
+        summary: "Minimal Debian 13 cloud server VM with virtio-net, cloud-init SSH, and persistent XFS boot disk.",
+    },
+    OsVmTemplate {
+        id: "ubuntu-24.04",
+        name: "Ubuntu 24.04 LTS (Noble)",
+        badge: "UB",
+        image: "default/ubuntu-24.04",
+        default_name: "ubuntu-vm",
+        user: "ubuntu",
+        vcpus: "2",
+        memory_mib: "2048",
+        size_gib: "20",
+        summary: "Ubuntu 24.04 LTS Server cloud VM with cloud-init SSH, systemd, and persistent XFS boot disk.",
+    },
+    OsVmTemplate {
+        id: "fedora-41",
+        name: "Fedora 41 Cloud",
+        badge: "FE",
+        image: "default/fedora-41",
+        default_name: "fedora-vm",
+        user: "fedora",
+        vcpus: "2",
+        memory_mib: "2048",
+        size_gib: "20",
+        summary: "Fedora 41 Cloud Base VM with SELinux enforcing, cloud-init SSH, and persistent XFS boot disk.",
+    },
+];
+
+pub(crate) fn os_vm_template(id: &str) -> Option<&'static OsVmTemplate> {
+    OS_VM_TEMPLATES.iter().find(|t| t.id == id)
+}
+
 #[component]
 pub(crate) fn Create(noun: String) -> Element {
     let feed = use_context::<Feed>();
     if !feed.whole {
         match noun.as_str() {
-            "vm" => return rsx! { LiveCreateVm {} },
+            "vm" => return rsx! { LiveCreateVm { template: None } },
             "volume" => return rsx! { LiveCreateVolume {} },
             "network" => return rsx! { LiveCreateNetwork {} },
             _ => {}
@@ -378,26 +436,57 @@ pub(crate) fn Create(noun: String) -> Element {
     rsx! { SampleCreate { noun } }
 }
 
+/// Pre-filled Create VM wizard launched from an OS VM entry in the Library.
+#[component]
+pub(crate) fn CreateVmTemplate(template: String) -> Element {
+    let feed = use_context::<Feed>();
+    if !feed.whole {
+        return rsx! { LiveCreateVm { template: Some(template) } };
+    }
+    rsx! { SampleCreate { noun: "vm".to_string() } }
+}
+
 /// Live VM creation form submitting `ninelives:vm/create@1` through `VmActor`.
 #[component]
-fn LiveCreateVm() -> Element {
+fn LiveCreateVm(#[props(default)] template: Option<String>) -> Element {
     let feed = use_context::<Feed>();
     let place = use_context::<Place>();
     let actor = use_context::<VmActor>();
     let first = use_context::<connect::First>();
     let can_send = first.cluster.read().is_some();
 
-    let mut name = use_signal(|| "app-vm".to_string());
-    let mut vcpus = use_signal(|| "2".to_string());
-    let mut memory_mib = use_signal(|| "1024".to_string());
+    let preset = template.as_deref().and_then(os_vm_template);
+    let mut name = use_signal(|| {
+        preset
+            .map(|t| t.default_name.to_string())
+            .unwrap_or_else(|| "app-vm".to_string())
+    });
+    let mut vcpus = use_signal(|| {
+        preset
+            .map(|t| t.vcpus.to_string())
+            .unwrap_or_else(|| "2".to_string())
+    });
+    let mut memory_mib = use_signal(|| {
+        preset
+            .map(|t| t.memory_mib.to_string())
+            .unwrap_or_else(|| "1024".to_string())
+    });
     let mut disk_mode = use_signal(|| "new".to_string());
-    let mut size_gib = use_signal(|| "10".to_string());
-    let mut image = use_signal(String::new);
+    let mut size_gib = use_signal(|| {
+        preset
+            .map(|t| t.size_gib.to_string())
+            .unwrap_or_else(|| "10".to_string())
+    });
+    let mut image = use_signal(|| preset.map(|t| t.image.to_string()).unwrap_or_default());
     let mut vol_name = use_signal(String::new);
     let mut existing_vol = use_signal(String::new);
     let mut network = use_signal(String::new);
     let mut address = use_signal(String::new);
-    let mut user = use_signal(|| "ops".to_string());
+    let mut user = use_signal(|| {
+        preset
+            .map(|t| t.user.to_string())
+            .unwrap_or_else(|| "ops".to_string())
+    });
     let mut ssh_key = use_signal(String::new);
     let mut machine = use_signal(String::new);
     let mut priority = use_signal(|| "normal".to_string());
@@ -1028,32 +1117,81 @@ fn LiveCreateVolume() -> Element {
 fn LiveCreateNetwork() -> Element {
     let place = use_context::<Place>();
     let actor = use_context::<VmActor>();
+    let feed = use_context::<Feed>();
     let first = use_context::<connect::First>();
     let can_send = first.cluster.read().is_some();
 
-    let mut name = use_signal(|| "app-net".to_string());
-    let mut kind = use_signal(|| "private".to_string());
-    let mut subnet = use_signal(|| "10.20.0.0/24".to_string());
-    let mut pool_first = use_signal(|| "10.20.0.10".to_string());
-    let mut pool_last = use_signal(|| "10.20.0.250".to_string());
-    let mut gateway = use_signal(|| "10.20.0.1".to_string());
+    let (default_name, default_vlan, default_octet) = {
+        let nets = feed.networks.read();
+        let used_names: std::collections::BTreeSet<String> = nets
+            .value()
+            .map(|n| n.networks.iter().map(|e| e.name.clone()).collect())
+            .unwrap_or_default();
+        let used_vlans: std::collections::BTreeSet<u64> = nets
+            .value()
+            .map(|n| {
+                n.networks
+                    .iter()
+                    .filter_map(|e| e.record.as_ref().ok().map(|r| r.vlan))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let used_subnets: std::collections::BTreeSet<String> = nets
+            .value()
+            .map(|n| {
+                n.networks
+                    .iter()
+                    .filter_map(|e| e.record.as_ref().ok().map(|r| r.subnet.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let pick_name = if !used_names.contains("app-net") {
+            "app-net".to_string()
+        } else {
+            (1u16..100)
+                .map(|i| format!("lab-{i}"))
+                .find(|candidate| !used_names.contains(candidate))
+                .unwrap_or_else(|| "lab".to_string())
+        };
+        let pick_vlan = (120u64..=4094)
+            .find(|v| !used_vlans.contains(v))
+            .unwrap_or(120) as u16;
+        let pick_octet = (20u8..=250)
+            .find(|o| !used_subnets.contains(&format!("10.{o}.0.0/24")))
+            .unwrap_or(20);
+        (pick_name, pick_vlan, pick_octet)
+    };
+
+    let mut name = use_signal(move || default_name);
+    // Plain-English mode: "vlan" (default, host-reachable), "tunnel" (cluster-internal only), or "lan".
+    let mut mode = use_signal(|| "vlan".to_string());
+    let mut subnet = use_signal(move || format!("10.{default_octet}.0.0/24"));
+    let mut pool_first = use_signal(move || format!("10.{default_octet}.0.10"));
+    let mut pool_last = use_signal(move || format!("10.{default_octet}.0.250"));
+    let mut gateway = use_signal(move || format!("10.{default_octet}.0.1"));
     let mut dns = use_signal(String::new);
-    let mut vlan = use_signal(String::new);
+    let mut vlan = use_signal(move || default_vlan.to_string());
     let mut form_err = use_signal(|| None::<String>);
 
     let last = actor.last.read().clone();
     let net_name_trimmed = name.read().trim().to_string();
     let asking = actor.asking();
+    let cur_mode = mode.read().clone();
+    let api_kind = if cur_mode == "lan" { "lan" } else { "private" };
 
     let cli_preview = {
         let mut cmd = format!(
-            "fx network create {} --kind {} --subnet {} --pool {}-{}",
+            "fx network create {} {} --subnet {} --pool {}-{}",
             if net_name_trimmed.is_empty() {
                 "<name>"
             } else {
                 &net_name_trimmed
             },
-            kind.read().trim(),
+            if cur_mode == "lan" {
+                "--lan"
+            } else {
+                "--private"
+            },
             subnet.read().trim(),
             pool_first.read().trim(),
             pool_last.read().trim(),
@@ -1069,19 +1207,21 @@ fn LiveCreateNetwork() -> Element {
         {
             cmd.push_str(&format!(" --dns {d}"));
         }
-        if *kind.read() == "private" && !vlan.read().trim().is_empty() {
+        if cur_mode == "vlan" && !vlan.read().trim().is_empty() {
             cmd.push_str(&format!(" --vlan {}", vlan.read().trim()));
         }
         cmd
     };
 
     let submit = move |_| {
-        let parsed_vlan = if *kind.read() == "private" && !vlan.read().trim().is_empty() {
+        let m = mode.read().clone();
+        let parsed_vlan = if m == "vlan" {
             match vlan.read().trim().parse::<u16>() {
                 Ok(v) if (1..=4094).contains(&v) => Some(v),
                 _ => {
                     form_err.set(Some(
-                        "VLAN ID must be a whole number from 1 to 4094.".to_string(),
+                        "VLAN ID must be a whole number from 1 to 4094 (for example 120)."
+                            .to_string(),
                     ));
                     return;
                 }
@@ -1098,7 +1238,11 @@ fn LiveCreateNetwork() -> Element {
         form_err.set(None);
         actor.send.call(VmAsk::NetworkCreate(CreateNetworkForm {
             name: name.read().trim().to_string(),
-            kind: kind.read().trim().to_string(),
+            kind: if m == "lan" {
+                "lan".to_string()
+            } else {
+                "private".to_string()
+            },
             subnet: subnet.read().trim().to_string(),
             pool_first: pool_first.read().trim().to_string(),
             pool_last: pool_last.read().trim().to_string(),
@@ -1176,13 +1320,39 @@ fn LiveCreateNetwork() -> Element {
                         placeholder: "app-net",
                         oninput: move |e| name.set(e.value()),
                     }
-                    label { r#for: "net-kind", class: "muted", "Kind" }
+                    label { r#for: "net-mode", class: "muted", "Reachability" }
                     select {
-                        id: "net-kind",
+                        id: "net-mode",
                         class: "input",
-                        onchange: move |e| kind.set(e.value()),
-                        option { value: "private", selected: *kind.read() == "private", "Private (isolated overlay / VLAN)" }
-                        option { value: "lan", selected: *kind.read() == "lan", "LAN (shared host wire)" }
+                        onchange: move |e| mode.set(e.value()),
+                        option {
+                            value: "vlan",
+                            selected: cur_mode == "vlan",
+                            "VLAN — reachable from host / switch (recommended)"
+                        }
+                        option {
+                            value: "tunnel",
+                            selected: cur_mode == "tunnel",
+                            "Private tunnel — cluster-internal only"
+                        }
+                        option {
+                            value: "lan",
+                            selected: cur_mode == "lan",
+                            "LAN — shared host wire"
+                        }
+                    }
+                    if cur_mode == "vlan" {
+                        label { r#for: "net-vlan", class: "muted", "VLAN ID (1–4094)" }
+                        input {
+                            id: "net-vlan",
+                            class: "input mono",
+                            r#type: "number",
+                            min: "1",
+                            max: "4094",
+                            value: "{vlan}",
+                            placeholder: "120",
+                            oninput: move |e| vlan.set(e.value()),
+                        }
                     }
                     label { r#for: "net-subnet", class: "muted", "Subnet (CIDR)" }
                     input {
@@ -1224,26 +1394,38 @@ fn LiveCreateNetwork() -> Element {
                         placeholder: "1.1.1.1, 8.8.8.8",
                         oninput: move |e| dns.set(e.value()),
                     }
-                    if *kind.read() == "private" {
-                        label { r#for: "net-vlan", class: "muted", "VLAN ID (optional)" }
-                        input {
-                            id: "net-vlan",
-                            class: "input mono",
-                            r#type: "number",
-                            min: "1",
-                            max: "4094",
-                            value: "{vlan}",
-                            placeholder: "Auto-assigned tunnel",
-                            oninput: move |e| vlan.set(e.value()),
-                        }
+                }
+                div {
+                    class: if cur_mode == "tunnel" { "callout warn" } else { "callout calm" },
+                    style: "margin-top:var(--space-3)",
+                    match cur_mode.as_str() {
+                        "vlan" => rsx! {
+                            span { class: "strong", "Host-reachable 802.1Q VLAN: " }
+                            "Tags guest traffic on the cluster switch so apps like OpenBao, Forgejo, and Caddy can be opened directly in your browser via Mission Control or "
+                            span { class: "mono", "tools/cluster.sh forward" }
+                            "."
+                        },
+                        "tunnel" => rsx! {
+                            span { class: "strong", "Cluster-internal encrypted tunnel (VLAN ≥ 4096): " }
+                            "Great for private backend traffic between VMs (such as a database), but isolated from your computer — pick "
+                            span { class: "strong", "VLAN" }
+                            " instead if you want browser or localhost access."
+                        },
+                        _ => rsx! {
+                            span { class: "strong", "Shared host LAN (untagged): " }
+                            "Bridges guests directly onto the physical host LAN. Requires an operator-configured LAN range."
+                        },
                     }
                 }
             }
             Panel { title: "What will be asked for".to_string(),
                 p { class: "muted", style: "margin-top:0",
-                    "One typed request to admission, settled by ipam. Equivalent CLI command:"
+                    "One typed request to admission (kind: {api_kind}), settled by ipam. Equivalent CLI command:"
                 }
-                pre { class: "code", "{cli_preview}" }
+                crate::copy::CodeBlock {
+                    code: cli_preview,
+                    aria_label: Some("Copy fx network create command".to_string()),
+                }
                 div { class: "actions", style: "margin-top:var(--space-3)",
                     button {
                         class: if can_send && !asking { "btn primary" } else { "btn off" },

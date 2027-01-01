@@ -642,6 +642,47 @@ pub(crate) struct AppLogLineView {
     pub(crate) text: String,
 }
 
+/// One container definition from the VM's granted `app.containers` spec
+/// (`fx vm describe`).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct AppContainerSpecView {
+    pub(crate) name: String,
+    pub(crate) disk: Option<String>,
+    pub(crate) args: Vec<String>,
+    pub(crate) dir: Option<String>,
+    pub(crate) user: Option<String>,
+    pub(crate) check_kind: Option<String>,
+    pub(crate) check_port: Option<u16>,
+    pub(crate) check_path: Option<String>,
+    pub(crate) check_every_s: Option<u64>,
+    pub(crate) volumes: Vec<(String, String)>,
+    pub(crate) env: Vec<(String, String)>,
+}
+
+/// One disk entry from the VM's granted `disks` spec (`fx vm describe`).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct VmSpecDiskView {
+    pub(crate) serial: Option<String>,
+    pub(crate) source: String,
+    pub(crate) is_image: bool,
+    pub(crate) boot: bool,
+    pub(crate) read_only: bool,
+}
+
+/// Granted VM & container-app specification from `wl.admission.out`
+/// (the same record printed by `fx vm describe <vm>`).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct VmSpecView {
+    pub(crate) decision: u64,
+    pub(crate) seen: u64,
+    pub(crate) vcpus: Option<u64>,
+    pub(crate) memory_mib: Option<u64>,
+    pub(crate) disks: Vec<VmSpecDiskView>,
+    pub(crate) nics: Vec<String>,
+    pub(crate) containers: Vec<AppContainerSpecView>,
+    pub(crate) pretty_json: String,
+}
+
 /// Snapshot of live `nl-runner` state and recent logs for one app VM.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct AppRuntimeSnapshot {
@@ -650,6 +691,7 @@ pub(crate) struct AppRuntimeSnapshot {
     pub(crate) figures: Option<AppFiguresView>,
     pub(crate) logs: Vec<AppLogLineView>,
     pub(crate) total_dropped: u64,
+    pub(crate) spec: Option<Box<VmSpecView>>,
 }
 
 /// Loaded `nl-runner` app runtime state for one VM.

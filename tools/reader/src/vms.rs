@@ -249,6 +249,183 @@ pub fn provenance(body: &Value) -> Option<Provenance> {
     })
 }
 
+/// One container entry from a granted VM's `app.containers` list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppContainerSpec {
+    pub name: String,
+    pub disk: Option<String>,
+    pub args: Vec<String>,
+    pub dir: Option<String>,
+    pub user: Option<String>,
+    pub check_kind: Option<String>,
+    pub check_port: Option<u16>,
+    pub check_path: Option<String>,
+    pub check_every_s: Option<u64>,
+    pub volumes: Vec<(String, String)>,
+    pub env: Vec<(String, String)>,
+}
+
+/// One disk entry from a granted VM's `disks` list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VmSpecDisk {
+    pub serial: Option<String>,
+    pub source: String,
+    pub is_image: bool,
+    pub boot: bool,
+    pub read_only: bool,
+}
+
+/// Structured view of a granted VM description (matching `fx vm describe`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VmSpec {
+    pub decision: u64,
+    pub seen: u64,
+    pub vcpus: Option<u64>,
+    pub memory_mib: Option<u64>,
+    pub disks: Vec<VmSpecDisk>,
+    pub nics: Vec<String>,
+    pub containers: Vec<AppContainerSpec>,
+    pub pretty_json: String,
+}
+
+/// Extracts structured container, disk, NIC, health-check, and pretty JSON
+/// details from a [`Described`] VM record.
+#[must_use]
+pub fn spec(described: &Described) -> VmSpec {
+    let body = &described.body;
+    let vcpus = body.get("vcpus").and_then(Value::as_u64);
+    let memory_mib = body.get("memory_mib").and_then(Value::as_u64);
+    let disks = body
+        .get("disks")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|d| {
+                    let obj = d.as_object()?;
+                    let serial = obj.get("serial").and_then(Value::as_str).map(str::to_owned);
+                    let (source, is_image) =
+                        if let Some(img) = obj.get("image").and_then(Value::as_str) {
+                            (img.to_owned(), true)
+                        } else {
+                            let vol = obj.get("volume").and_then(Value::as_str)?;
+                            (vol.to_owned(), false)
+                        };
+                    Some(VmSpecDisk {
+                        serial,
+                        source,
+                        is_image,
+                        boot: obj.get("boot").and_then(Value::as_bool).unwrap_or(false),
+                        read_only: obj
+                            .get("read_only")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let nics = body
+        .get("nics")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|n| n.get("network").and_then(Value::as_str).map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    let containers = body
+        .get("app")
+        .and_then(|a| a.get("containers"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|c| {
+                    let obj = c.as_object()?;
+                    let name = obj.get("name").and_then(Value::as_str)?.to_owned();
+                    let disk = obj.get("disk").and_then(Value::as_str).map(str::to_owned);
+                    let args = obj
+                        .get("args")
+                        .and_then(Value::as_array)
+                        .map(|xs| {
+                            xs.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let dir = obj.get("dir").and_then(Value::as_str).map(str::to_owned);
+                    let user = obj.get("user").and_then(Value::as_str).map(str::to_owned);
+                    let check = obj.get("check").and_then(Value::as_object);
+                    let (check_kind, check_port) = match check {
+                        Some(chk) if chk.get("http").and_then(Value::as_u64).is_some() => (
+                            Some("http".to_owned()),
+                            chk.get("http")
+                                .and_then(Value::as_u64)
+                                .and_then(|p| u16::try_from(p).ok()),
+                        ),
+                        Some(chk) if chk.get("tcp").and_then(Value::as_u64).is_some() => (
+                            Some("tcp".to_owned()),
+                            chk.get("tcp")
+                                .and_then(Value::as_u64)
+                                .and_then(|p| u16::try_from(p).ok()),
+                        ),
+                        _ => (None, None),
+                    };
+                    let check_path = check
+                        .and_then(|chk| chk.get("path"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    let check_every_s = check
+                        .and_then(|chk| chk.get("every_s"))
+                        .and_then(Value::as_u64);
+                    let volumes = obj
+                        .get("volumes")
+                        .and_then(Value::as_object)
+                        .map(|m| {
+                            m.iter()
+                                .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let env = obj
+                        .get("env")
+                        .and_then(Value::as_object)
+                        .map(|m| {
+                            m.iter()
+                                .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    Some(AppContainerSpec {
+                        name,
+                        disk,
+                        args,
+                        dir,
+                        user,
+                        check_kind,
+                        check_port,
+                        check_path,
+                        check_every_s,
+                        volumes,
+                        env,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let pretty_json = serde_json::to_string_pretty(body).unwrap_or_else(|_| body.to_string());
+    VmSpec {
+        decision: described.decision,
+        seen: described.seen,
+        vcpus,
+        memory_mib,
+        disks,
+        nics,
+        containers,
+        pretty_json,
+    }
+}
+
 /// What a look for a VM's description found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Found {

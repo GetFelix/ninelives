@@ -1029,6 +1029,10 @@ pub(crate) fn Shell() -> Element {
             onmounted: move |e| console.set(Some(e.data())),
             onpointermove: move |e| {
                 if resizing() {
+                    if e.held_buttons().is_empty() {
+                        resizing.set(false);
+                        return;
+                    }
                     let x = e.client_coordinates().x.round() as i32;
                     sidebar_w.set(x.clamp(MIN_SIDEBAR_W, MAX_SIDEBAR_W));
                 }
@@ -1038,8 +1042,18 @@ pub(crate) fn Shell() -> Element {
                     resizing.set(false);
                 }
             },
+            onmouseup: move |_| {
+                if resizing() {
+                    resizing.set(false);
+                }
+            },
             onpointercancel: move |_| {
                 if resizing() {
+                    resizing.set(false);
+                }
+            },
+            onpointerleave: move |e| {
+                if resizing() && e.held_buttons().is_empty() {
                     resizing.set(false);
                 }
             },

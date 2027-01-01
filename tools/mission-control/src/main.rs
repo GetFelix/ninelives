@@ -16,6 +16,7 @@ mod data;
 mod feed;
 #[cfg(all(feature = "desktop", unix))]
 mod follow;
+mod forward;
 mod ha_sim;
 mod inputs;
 mod library;
@@ -63,9 +64,9 @@ use dioxus::prelude::*;
 
 use library::find::Find;
 use pages::{
-    Access, Activity, Apps, Audit, Capacity, Cluster, Connections, Create, Entry, Library,
-    Machines, Names, Node, Overview, Program, Programs, Resource, Resources, Run, Start, Stats,
-    Why,
+    Access, Activity, Apps, Audit, Capacity, Cluster, Connections, Create, CreateVmTemplate, Entry,
+    Library, Machines, Names, Node, Overview, Program, Programs, Resource, Resources, Run, Start,
+    Stats, Why,
 };
 use shell::Shell;
 use view::View;
@@ -124,6 +125,9 @@ mod route {
             // A plugin's create wizard, on Run (#334).
             #[route("/run/:noun")]
             Create { noun: String },
+            // Pre-filled OS VM template launched from the Library.
+            #[route("/run/vm/template/:template")]
+            CreateVmTemplate { template: String },
             #[route("/activity")]
             Activity {},
             #[route("/stats")]
@@ -220,8 +224,43 @@ fn desktop_page(title: &str) -> String {
         .replace("<head>", &policy)
 }
 
-/// The desktop window opens at a size where the sidebar and two columns fit,
-/// with no menu bar: the app has nothing to put in one.
+/// Minimal macOS menu bar with an Edit submenu so native clipboard shortcuts
+/// (`Cmd+C`, `Cmd+V`, `Cmd+X`, `Cmd+A`, `Cmd+Z`) reach WKWebView.
+#[cfg(all(feature = "desktop", target_os = "macos"))]
+fn desktop_menu() -> Option<dioxus::desktop::muda::Menu> {
+    use dioxus::desktop::muda::{Menu, PredefinedMenuItem, Submenu};
+    let menu = Menu::new();
+    let app = Submenu::new("NineLives", true);
+    let _ = app.append_items(&[
+        &PredefinedMenuItem::about(None, None),
+        &PredefinedMenuItem::separator(),
+        &PredefinedMenuItem::hide(None),
+        &PredefinedMenuItem::hide_others(None),
+        &PredefinedMenuItem::show_all(None),
+        &PredefinedMenuItem::separator(),
+        &PredefinedMenuItem::quit(None),
+    ]);
+    let edit = Submenu::new("Edit", true);
+    let _ = edit.append_items(&[
+        &PredefinedMenuItem::undo(None),
+        &PredefinedMenuItem::redo(None),
+        &PredefinedMenuItem::separator(),
+        &PredefinedMenuItem::cut(None),
+        &PredefinedMenuItem::copy(None),
+        &PredefinedMenuItem::paste(None),
+        &PredefinedMenuItem::select_all(None),
+    ]);
+    let _ = menu.append(&app);
+    let _ = menu.append(&edit);
+    Some(menu)
+}
+
+#[cfg(all(feature = "desktop", not(target_os = "macos")))]
+fn desktop_menu() -> Option<dioxus::desktop::muda::Menu> {
+    None
+}
+
+/// The desktop window opens at a size where the sidebar and two columns fit.
 #[cfg(feature = "desktop")]
 fn main() {
     use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
@@ -231,7 +270,7 @@ fn main() {
         .with_inner_size(LogicalSize::new(1440.0, 900.0))
         .with_min_inner_size(LogicalSize::new(390.0, 600.0));
     let config = Config::new()
-        .with_menu(None)
+        .with_menu(desktop_menu())
         .with_window(window)
         .with_custom_index(desktop_page(TITLE))
         // Asked about addresses that are neither the app's nor the web's, such

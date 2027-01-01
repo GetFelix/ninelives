@@ -5,8 +5,11 @@ use dioxus::prelude::*;
 
 use super::PageHead;
 use crate::access::Act;
+use crate::copy::CodeBlock;
 use crate::feed::{Feed, Place, Read};
-use crate::names::{self, Bound, Known, Line, Name, Nothing, Shown, To};
+use crate::names::{
+    self, Bound, Known, Line, Name, Nothing, ReadValueView, Shown, To, ValueTarget,
+};
 use crate::shell::{lost_machines, things_of_machines, things_of_workloads};
 use crate::teams::Session;
 use crate::ui::{Panel, ReadNotice, Scroll};
@@ -62,7 +65,7 @@ pub(crate) fn Names(path: Vec<String>) -> Element {
         Where { parts: parts.clone() }
         ReadNotice { notice }
         match found {
-            Ok(shown) => rsx! { Found { shown } },
+            Ok(shown) => rsx! { Found { parts: parts.clone(), shown } },
             Err(Nothing::Absent(why)) => rsx! {
                 Panel { title: "Nothing here",
                     p { "{why}" }
@@ -131,12 +134,13 @@ fn Where(parts: Vec<String>) -> Element {
 }
 
 #[component]
-fn Found(shown: Shown) -> Element {
+fn Found(parts: Vec<String>, shown: Shown) -> Element {
     let any_bound = shown.lines.iter().any(|l| l.bound.is_some());
     let count = match shown.lines.len() {
         1 => "1 entry".to_string(),
         n => format!("{n} entries"),
     };
+    let target = names::value_target(&parts, &shown);
     rsx! {
         if let Some(name) = shown.bound.clone() {
             BoundTo { name }
@@ -181,6 +185,12 @@ fn Found(shown: Shown) -> Element {
                 }
             }
         }
+        if let Some(val_target) = target {
+            NameValuePanel {
+                path: shown.path.clone(),
+                target: val_target,
+            }
+        }
         if let Some(note) = &shown.note {
             p { class: "note", "{note}" }
         }
@@ -188,6 +198,137 @@ fn Found(shown: Shown) -> Element {
             p { class: "note",
                 "In a terminal: "
                 code { class: "mono", "{fx}" }
+            }
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum ValueLoad {
+    Loading,
+    Ready(ReadValueView),
+    #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+    Error(String),
+}
+
+#[component]
+fn NameValuePanel(path: String, target: ValueTarget) -> Element {
+    let place = use_context::<Place>();
+    let mut refresh = use_signal(|| 0u32);
+    let mut state = use_signal(|| ValueLoad::Loading);
+
+    let path_key = path.clone();
+    let target_for_fx = target.clone();
+    let sample_mode = place.sample();
+
+    #[cfg(feature = "desktop")]
+    let first = use_context::<crate::connect::First>();
+
+    use_effect(use_reactive((&path_key, &target_for_fx), move |(p, t)| {
+        let _tick = refresh();
+        if sample_mode {
+            state.set(ValueLoad::Ready(sample_value(&p, &t)));
+            return;
+        }
+        #[cfg(feature = "desktop")]
+        {
+            let form = first.cluster.read().clone();
+            let Some(form) = form else {
+                state.set(ValueLoad::Error(
+                    "Connect to a cluster to read live values.".to_string(),
+                ));
+                return;
+            };
+            state.set(ValueLoad::Loading);
+            spawn(async move {
+                match crate::starting::read_name_value(form, t).await {
+                    Ok(view) => state.set(ValueLoad::Ready(view)),
+                    Err(e) => state.set(ValueLoad::Error(e)),
+                }
+            });
+        }
+        #[cfg(not(feature = "desktop"))]
+        {
+            state.set(ValueLoad::Ready(sample_value(&p, &t)));
+        }
+    }));
+
+    let meta = match state.read().clone() {
+        ValueLoad::Loading => "Reading…".to_string(),
+        ValueLoad::Ready(ref v) if v.bytes > 0 => {
+            format!("{} · {} B · {}", v.format, v.bytes, v.source)
+        }
+        ValueLoad::Ready(ref v) => format!("{} · {}", v.format, v.source),
+        ValueLoad::Error(_) => "Read error".to_string(),
+    };
+
+    rsx! {
+        Panel { title: "Value", meta,
+            div { class: "acts", style: "margin-bottom:10px",
+                button {
+                    r#type: "button",
+                    class: "btn btn-sm",
+                    onclick: move |_| refresh.set(refresh().saturating_add(1)),
+                    "Refresh"
+                }
+            }
+            match state.read().clone() {
+                ValueLoad::Loading => rsx! {
+                    p { class: "note", style: "margin:0", "Reading live value from Felix…" }
+                },
+                ValueLoad::Error(msg) => rsx! {
+                    p { class: "note", style: "margin:0;color:var(--bad)", "{msg}" }
+                },
+                ValueLoad::Ready(v) => rsx! {
+                    CodeBlock {
+                        code: v.body,
+                        aria_label: Some(format!("Copy value of {path}")),
+                    }
+                },
+            }
+        }
+    }
+}
+
+fn sample_value(path: &str, target: &ValueTarget) -> ReadValueView {
+    match target {
+        ValueTarget::Cache {
+            namespace,
+            cache,
+            key,
+        } => {
+            let ns = namespace.as_deref().unwrap_or("default");
+            let body = format!(
+                "{{\n  \"path\": \"{path}\",\n  \"cache\": \"{cache}\",\n  \"key\": \"{key}\",\n  \"namespace\": \"{ns}\",\n  \"note\": \"Connect to a live cluster in Mission Control desktop to inspect the real bytes stored here.\"\n}}"
+            );
+            let bytes = body.len();
+            ReadValueView {
+                source: format!("cache {cache} key {key} in {ns} (sample)"),
+                format: "JSON".to_string(),
+                body,
+                bytes,
+            }
+        }
+        ValueTarget::Stream {
+            namespace,
+            stream,
+            filter,
+        } => {
+            let ns = namespace.as_deref().unwrap_or("default");
+            let body = match filter.as_deref() {
+                Some(f) => format!(
+                    "@0\n{{\n  \"stream\": \"{stream}\",\n  \"namespace\": \"{ns}\",\n  \"filter\": \"{f}\",\n  \"note\": \"Connect to a live cluster in Mission Control desktop to read live records.\"\n}}"
+                ),
+                None => format!(
+                    "@0\n{{\n  \"stream\": \"{stream}\",\n  \"namespace\": \"{ns}\",\n  \"note\": \"Connect to a live cluster in Mission Control desktop to read live records.\"\n}}"
+                ),
+            };
+            let bytes = body.len();
+            ReadValueView {
+                source: format!("stream {stream} in {ns} (sample)"),
+                format: "Stream".to_string(),
+                body,
+                bytes,
             }
         }
     }

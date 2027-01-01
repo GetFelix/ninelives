@@ -32,7 +32,7 @@ pub(crate) use audit::Audit;
 pub(crate) use capacity::Capacity;
 pub(crate) use cluster::Cluster;
 pub(crate) use connections::Connections;
-pub(crate) use create::Create;
+pub(crate) use create::{Create, CreateVmTemplate, OS_VM_TEMPLATES, OsVmTemplate};
 pub(crate) use library::{Entry, Library};
 pub(crate) use machines::Machines;
 pub(crate) use names::Names;
@@ -82,6 +82,7 @@ pub(crate) fn waits(route: &Route) -> Option<(&'static str, &'static str)> {
         Route::Create { noun } if matches!(noun.as_str(), "vm" | "volume" | "network") => {
             return None;
         }
+        Route::CreateVmTemplate { .. } => return None,
         Route::Create { .. } => (
             "Resources",
             "Only virtual machines, volumes and networks can be created from here.",

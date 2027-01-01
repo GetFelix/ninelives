@@ -41,11 +41,30 @@ fn Fill(entry: Entry, from: String, like: String) -> Element {
             let workloads = feed.workloads.peek();
             let listed = workloads.value().map_or(&[][..], Vec::as_slice);
             let taken = |id: &str| listed.iter().any(|w| w.name == id);
-            let form = Form::of(&entry, taken).reading(&entry, &from);
-            match listed.iter().find(|w| w.name == like) {
-                Some(w) => form.like(&entry, &like, &w.ties.settings, taken),
-                None => form,
+            let mut form = Form::of(&entry, taken).reading(&entry, &from);
+            if let Some(w) = listed.iter().find(|w| w.name == like) {
+                form = form.like(&entry, &like, &w.ties.settings, taken);
             }
+            // Pre-select the first host-reachable VLAN/LAN network for container apps
+            // so users can launch apps in one click without picking an isolated tunnel.
+            if let Some(preferred_net) = feed.networks.peek().value().and_then(|nets| {
+                nets.networks.iter().find_map(|e| {
+                    let rec = e.record.as_ref().ok()?;
+                    let is_tunnel = rec.kind == "private" && rec.vlan >= 4096;
+                    (!is_tunnel).then(|| e.name.clone())
+                })
+            }) {
+                for program in &entry.programs {
+                    if program.settings.iter().any(|s| s.id == "network") {
+                        let key = form::setting(program, "network");
+                        let empty = form.settings.get(&key).is_none_or(|v| v.trim().is_empty());
+                        if empty {
+                            form.settings.insert(key, preferred_net.clone());
+                        }
+                    }
+                }
+            }
+            form
         }
     };
     let mut form = use_signal(open.clone());
@@ -612,6 +631,105 @@ fn SettingField(
                                 form.write().settings.insert(at.clone(), next.to_string());
                                 see(form, &left);
                             },
+                        }
+                    }
+                    span { class: "hint", id: "{id}-hint", {hint.join(" ")} }
+                    if let Some(why) = &fault {
+                        span { class: "fault", id: "{id}-fault", {form::fault(why)} }
+                    }
+                }
+            }
+        };
+    }
+    if setting.id == "network" && matches!(setting.kind, Kind::Text) {
+        let feed = use_context::<Feed>();
+        let available: Vec<(String, String, bool)> = feed
+            .networks
+            .read()
+            .value()
+            .map(|nets| {
+                let mut rows: Vec<(String, String, bool)> = nets
+                    .networks
+                    .iter()
+                    .filter_map(|e| {
+                        let rec = e.record.as_ref().ok()?;
+                        let is_tunnel = rec.kind == "private" && rec.vlan >= 4096;
+                        let label = if is_tunnel {
+                            format!(
+                                "{} — Private tunnel (VLAN {}, {} · cluster-internal only)",
+                                e.name, rec.vlan, rec.subnet
+                            )
+                        } else if rec.kind == "lan" || rec.vlan == 0 {
+                            format!("{} — LAN ({} · reachable)", e.name, rec.subnet)
+                        } else {
+                            format!(
+                                "{} — VLAN {} ({} · reachable from host)",
+                                e.name, rec.vlan, rec.subnet
+                            )
+                        };
+                        Some((e.name.clone(), label, is_tunnel))
+                    })
+                    .collect();
+                // Sort host-reachable VLAN/LAN networks ahead of private tunnels.
+                rows.sort_by_key(|(n, _, is_tunnel)| (*is_tunnel, n.clone()));
+                rows
+            })
+            .unwrap_or_default();
+        let current = value.clone().unwrap_or_default();
+        let selected_tunnel = available
+            .iter()
+            .find(|(n, _, _)| n == &current)
+            .is_some_and(|(_, _, is_tunnel)| *is_tunnel);
+        let id = place.replace('.', "-");
+        let needed = setting.required || one_of;
+        return rsx! {
+            div { class: "setting-with",
+                div { class: "setting",
+                    label { r#for: "{id}",
+                        {setting.label.clone()}
+                        if !needed {
+                            span { class: "muted", " (optional)" }
+                        }
+                    }
+                    if available.is_empty() {
+                        div { class: "callout warn", style: "margin-top:var(--space-2)",
+                            span { class: "strong", "No cluster networks yet. " }
+                            "Create a VLAN network (for example VLAN 120) so this app gets an IP address and can be opened in your browser. "
+                            Link { class: "mono", to: Route::Create { noun: "network".to_string() }, "Create VLAN network →" }
+                        }
+                    } else {
+                        select {
+                            id: "{id}",
+                            class: "input",
+                            onchange: {
+                                let at = at.clone();
+                                let left = left.clone();
+                                move |e| {
+                                    form.write().settings.insert(at.clone(), e.value());
+                                    see(form, &left);
+                                }
+                            },
+                            option {
+                                value: "",
+                                selected: current.is_empty(),
+                                "No network (isolated VM — no browser access)"
+                            }
+                            for (net_name, label, _) in available.iter() {
+                                option {
+                                    key: "{net_name}",
+                                    value: "{net_name}",
+                                    selected: current == *net_name,
+                                    "{label}"
+                                }
+                            }
+                        }
+                    }
+                    if selected_tunnel {
+                        div { class: "callout warn", style: "margin-top:var(--space-2)",
+                            span { class: "strong", "Private tunnel selected: " }
+                            "“{current}” is an encrypted cluster-internal tunnel (VLAN ≥ 4096) and cannot be opened from your computer. Pick a VLAN network or "
+                            Link { class: "mono", to: Route::Create { noun: "network".to_string() }, "create a VLAN network" }
+                            " for browser access."
                         }
                     }
                     span { class: "hint", id: "{id}-hint", {hint.join(" ")} }

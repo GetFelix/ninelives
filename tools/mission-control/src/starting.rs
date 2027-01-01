@@ -1428,6 +1428,48 @@ pub(crate) async fn vm_app_runtime(
         Err(why) => return AppRuntimeState::Unavailable(sentence(&format!("{why:#}"))),
     };
     let control = reader.beside(ninelives_reader::resources::SYSTEM);
+    let spec = match ninelives_reader::vms::described(&control, &name).await {
+        Ok(ninelives_reader::vms::Found::There(d)) => {
+            let parsed = ninelives_reader::vms::spec(&d);
+            Some(Box::new(crate::vm_ops::VmSpecView {
+                decision: parsed.decision,
+                seen: parsed.seen,
+                vcpus: parsed.vcpus,
+                memory_mib: parsed.memory_mib,
+                disks: parsed
+                    .disks
+                    .into_iter()
+                    .map(|disk| crate::vm_ops::VmSpecDiskView {
+                        serial: disk.serial,
+                        source: disk.source,
+                        is_image: disk.is_image,
+                        boot: disk.boot,
+                        read_only: disk.read_only,
+                    })
+                    .collect(),
+                nics: parsed.nics,
+                containers: parsed
+                    .containers
+                    .into_iter()
+                    .map(|c| crate::vm_ops::AppContainerSpecView {
+                        name: c.name,
+                        disk: c.disk,
+                        args: c.args,
+                        dir: c.dir,
+                        user: c.user,
+                        check_kind: c.check_kind,
+                        check_port: c.check_port,
+                        check_path: c.check_path,
+                        check_every_s: c.check_every_s,
+                        volumes: c.volumes,
+                        env: c.env,
+                    })
+                    .collect(),
+                pretty_json: parsed.pretty_json,
+            }))
+        }
+        _ => None,
+    };
     match ninelives_reader::app_runtime::read(&control, &name).await {
         Ok(rt) => {
             let channel = match rt.channel {
@@ -1487,8 +1529,17 @@ pub(crate) async fn vm_app_runtime(
                 figures,
                 logs,
                 total_dropped: rt.total_dropped,
+                spec,
             })
         }
+        Err(_) if spec.is_some() => AppRuntimeState::Ready(AppRuntimeSnapshot {
+            channel: AppChannelView::Waiting,
+            containers: Vec::new(),
+            figures: None,
+            logs: Vec::new(),
+            total_dropped: 0,
+            spec,
+        }),
         Err(why) => AppRuntimeState::Unavailable(sentence(&format!("{why:?}"))),
     }
 }
@@ -1758,6 +1809,46 @@ pub(crate) async fn vm_screen_run(
             }
         }
     }
+}
+
+/// Reads the live value of a path in the tree of names directly from Felix.
+pub(crate) async fn read_name_value(
+    on: connect::Form,
+    target: crate::names::ValueTarget,
+) -> Result<crate::names::ReadValueView, String> {
+    let conn =
+        crate::live::conn(&on).map_err(|_| "Connection settings are not complete.".to_string())?;
+    let reader = Felix::connect(&conn)
+        .await
+        .map_err(|why| sentence(&format!("{why:#}")))?;
+    let query = match target {
+        crate::names::ValueTarget::Cache {
+            namespace,
+            cache,
+            key,
+        } => ninelives_reader::names::ValueQuery::Cache {
+            namespace,
+            cache,
+            key,
+        },
+        crate::names::ValueTarget::Stream {
+            namespace,
+            stream,
+            filter,
+        } => ninelives_reader::names::ValueQuery::Stream {
+            namespace,
+            stream,
+            filter,
+            limit: 25,
+        },
+    };
+    let val = ninelives_reader::names::read_value(&reader, &query).await?;
+    Ok(crate::names::ReadValueView {
+        source: val.source,
+        format: val.format.to_string(),
+        body: val.body,
+        bytes: val.bytes,
+    })
 }
 
 #[cfg(test)]

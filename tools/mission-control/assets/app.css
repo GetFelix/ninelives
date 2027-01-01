@@ -112,7 +112,7 @@ a.chip,button.chip{cursor:pointer}
 .crumbs a,.page p a,.panel>.muted+a{text-decoration:underline;text-underline-offset:2px}
 .page-title{font:var(--weight-bold) var(--text-3xl)/var(--line-tight) var(--font-sans);letter-spacing:var(--tracking-number);color:var(--text);margin:var(--space-1) 0 0;overflow-wrap:anywhere}
 .page-lede{margin:var(--space-2) 0 0;color:var(--muted);max-width:760px}
-.actions{display:flex;flex-wrap:wrap;gap:var(--space-2);align-items:center;max-width:100%}
+.actions,.acts{display:flex;flex-wrap:wrap;gap:var(--space-2);align-items:center;max-width:100%}
 /* card */
 .connect{max-width:720px;margin:0 auto;padding:var(--space-6) var(--space-4)}
 .connect .logo{height:28px;width:auto;margin-bottom:var(--space-5)}

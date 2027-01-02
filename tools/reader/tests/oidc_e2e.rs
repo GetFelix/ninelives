@@ -2,6 +2,8 @@
 //! callback -> authorization code exchange -> Felix control-plane token
 //! exchange -> live group-scoped RBAC reads (#338).
 
+#![deny(unsafe_code)]
+
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};

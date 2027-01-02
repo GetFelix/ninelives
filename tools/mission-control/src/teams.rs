@@ -241,7 +241,7 @@ impl Session {
     }
 
     /// Creates a session initialized from a live cluster / OIDC connection.
-    #[cfg_attr(not(any(test, all(feature = "desktop", unix))), allow(dead_code))]
+    #[cfg_attr(not(all(feature = "desktop", unix)), allow(dead_code))]
     pub(crate) fn from_live(tenant: String, live: LiveSession) -> Session {
         Session {
             who: "gabriel@getfelix.dev",

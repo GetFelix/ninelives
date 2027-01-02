@@ -211,16 +211,21 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
                 degraded = Some(f);
             }
             // A machine whose data partition couldn't grow has what it had,
-            // so it goes on; the record says why.
-            Ok(()) => match ops.grow_data(&c.machine) {
-                Ok(false) => {}
-                Ok(true) => ops.record(&Record {
-                    step: Some(data::grow::STEP),
-                    result: Some("grown"),
-                    ..Record::new(MachineState::Booting)
-                }),
-                Err(f) => ops.record(&booting(f.step, f.errno)),
-            },
+            // so it goes on; the record says why. When S16 encryption is on,
+            // the filesystem sits inside a LUKS2 mapping rather than the raw
+            // partition, so raw partition-size grow is skipped here.
+            Ok(()) if c.machine.data_encryption == config::DataEncryption::Off => {
+                match ops.grow_data(&c.machine) {
+                    Ok(false) => {}
+                    Ok(true) => ops.record(&Record {
+                        step: Some(data::grow::STEP),
+                        result: Some("grown"),
+                        ..Record::new(MachineState::Booting)
+                    }),
+                    Err(f) => ops.record(&booting(f.step, f.errno)),
+                }
+            }
+            Ok(()) => {}
         }
     }
     // Step 4 on a first boot: the config partition, for the join, which

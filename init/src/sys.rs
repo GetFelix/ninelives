@@ -208,6 +208,17 @@ pub(crate) fn dm_call(control: impl AsFd, request: u32, message: &mut [u8]) -> i
     Ok(())
 }
 
+/// Overwrites `bytes` with zeros using volatile writes and a compiler fence
+/// so the optimizer cannot elide clearing key material in memory (S16).
+pub(crate) fn zeroize(bytes: &mut [u8]) {
+    for b in bytes.iter_mut() {
+        // SAFETY: `b` is a valid, aligned, uniquely borrowed mutable reference
+        // inside `bytes`, so a volatile write of `0u8` is sound.
+        unsafe { ptr::write_volatile(b, 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
 /// Tells the kernel that partition `number` of `disk`, which starts at byte
 /// `start`, is `length` bytes long. The disk isn't written.
 pub(crate) fn partition_resized(

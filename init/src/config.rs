@@ -215,6 +215,18 @@ pub(crate) struct Config {
     pub(crate) services: Vec<Service>,
 }
 
+/// S16: encryption policy for the data partition (`[machine].data_encryption`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DataEncryption {
+    /// Pre-M4 plaintext mount (default when omitted).
+    Off,
+    /// Production S16: LUKS2 encrypted, key sealed to TPM 2.0 PCR policy.
+    Tpm,
+    /// Explicit dev-only fallback: uses TPM when present (never bypassing PCR
+    /// mismatch), falls back to an explicit keyfile only when no TPM exists.
+    DevFallback,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Machine {
     pub(crate) init_uid: u32,
@@ -223,6 +235,14 @@ pub(crate) struct Machine {
     pub(crate) data_fstype: String,
     pub(crate) data_mount: String,
     pub(crate) data_wait_s: u32,
+    /// S16: data partition encryption mode (`"off"`, `"tpm"`, `"dev-fallback"`).
+    pub(crate) data_encryption: DataEncryption,
+    /// S16: SHA-256 PCR indices bound when sealing to TPM (default `[7, 11, 12, 13]`).
+    pub(crate) data_encryption_pcrs: Vec<u8>,
+    /// S16: explicit dev-only fallback keyfile path (allowed only with `"dev-fallback"`).
+    pub(crate) data_encryption_dev_keyfile: Option<String>,
+    /// S16 / ADR 0037: whether LUKS2 enables `hmac-sha256` dm-integrity under dm-crypt.
+    pub(crate) data_encryption_integrity: bool,
     pub(crate) hostname: String,
     pub(crate) watchdog_s: u32,
     /// 0 means the platform sets no limit.
@@ -240,6 +260,36 @@ pub(crate) struct Machine {
     /// reads `$DATA/join/role` and runs no join. Only `issuer` (issuer.md,
     /// "Where it runs"); `None` on a machine the join gives its role.
     pub(crate) role: Option<Role>,
+}
+
+impl Machine {
+    /// Converts `[machine]` encryption fields into a validated S16 policy.
+    pub(crate) fn encryption_policy(
+        &self,
+    ) -> Result<crate::data::crypt::EncryptionPolicy, crate::data::crypt::CryptError> {
+        use crate::data::crypt::{CryptError, EncryptionPolicy};
+        use crate::data::tpm_seal::PcrPolicy;
+        match self.data_encryption {
+            DataEncryption::Off => Ok(EncryptionPolicy::Off),
+            DataEncryption::Tpm => Ok(EncryptionPolicy::TpmRequired {
+                pcrs: PcrPolicy::new(&self.data_encryption_pcrs)?,
+                integrity: self.data_encryption_integrity,
+            }),
+            DataEncryption::DevFallback => {
+                let path = self
+                    .data_encryption_dev_keyfile
+                    .as_ref()
+                    .filter(|p| !p.is_empty())
+                    .ok_or(CryptError::InvalidPolicy)?
+                    .clone();
+                Ok(EncryptionPolicy::DevFallback {
+                    pcrs: PcrPolicy::new(&self.data_encryption_pcrs)?,
+                    keyfile_path: path,
+                    integrity: self.data_encryption_integrity,
+                })
+            }
+        }
+    }
 }
 
 /// What the guests' filter needs to know (guest-network.md, "The rules").
@@ -768,6 +818,10 @@ fn parse_machine(t: &Table, p: &mut Problems) -> Option<Machine> {
             "data_fstype",
             "data_mount",
             "data_wait_s",
+            "data_encryption",
+            "data_encryption_pcrs",
+            "data_encryption_dev_keyfile",
+            "data_encryption_integrity",
             "hostname",
             "watchdog_s",
             "shutdown_budget_s",
@@ -784,6 +838,23 @@ fn parse_machine(t: &Table, p: &mut Problems) -> Option<Machine> {
     let data_fstype = f.string("data_fstype", true, p);
     let data_mount = f.string("data_mount", true, p);
     let data_wait_s = f.int("data_wait_s", true, p);
+    let data_encryption = match f.string("data_encryption", false, p).as_deref() {
+        None | Some("off") => Some(DataEncryption::Off),
+        Some("tpm") => Some(DataEncryption::Tpm),
+        Some("dev-fallback") => Some(DataEncryption::DevFallback),
+        Some(other) => {
+            p.add(
+                "machine.data_encryption",
+                format!("`{other}` is not valid: expected `off`, `tpm`, or `dev-fallback`"),
+            );
+            None
+        }
+    };
+    let explicit_pcrs = t.contains_key("data_encryption_pcrs");
+    let data_encryption_pcrs = parse_pcrs(&f, "data_encryption_pcrs", p);
+    let data_encryption_dev_keyfile = f.string("data_encryption_dev_keyfile", false, p);
+    let explicit_integrity = t.contains_key("data_encryption_integrity");
+    let data_encryption_integrity = f.boolean("data_encryption_integrity", p).unwrap_or(false);
     let hostname = f.string("hostname", true, p);
     let watchdog_s = f.int("watchdog_s", true, p);
     let shutdown_budget_s = f.int("shutdown_budget_s", true, p);
@@ -800,6 +871,20 @@ fn parse_machine(t: &Table, p: &mut Problems) -> Option<Machine> {
             None
         }
     };
+    if data_encryption == Some(DataEncryption::Off) {
+        if explicit_pcrs {
+            p.add(
+                "machine.data_encryption_pcrs",
+                "set while `machine.data_encryption` is off",
+            );
+        }
+        if explicit_integrity {
+            p.add(
+                "machine.data_encryption_integrity",
+                "set while `machine.data_encryption` is off",
+            );
+        }
+    }
     Some(Machine {
         init_uid: init_uid?,
         init_gid: init_gid?,
@@ -807,6 +892,10 @@ fn parse_machine(t: &Table, p: &mut Problems) -> Option<Machine> {
         data_fstype: data_fstype?,
         data_mount: data_mount?,
         data_wait_s: data_wait_s?,
+        data_encryption: data_encryption?,
+        data_encryption_pcrs: data_encryption_pcrs?,
+        data_encryption_dev_keyfile,
+        data_encryption_integrity,
         hostname: hostname?,
         watchdog_s: watchdog_s?,
         shutdown_budget_s: shutdown_budget_s?,
@@ -814,6 +903,42 @@ fn parse_machine(t: &Table, p: &mut Problems) -> Option<Machine> {
         nts_servers: nts_servers?,
         role: role?,
     })
+}
+
+/// Parses `[machine].data_encryption_pcrs`, defaulting to
+/// `crate::data::tpm_seal::DEFAULT_PCRS` when absent.
+fn parse_pcrs(f: &Fields<'_>, key: &str, p: &mut Problems) -> Option<Vec<u8>> {
+    let Some(v) = f.value(key, false, p) else {
+        return Some(crate::data::tpm_seal::DEFAULT_PCRS.to_vec());
+    };
+    let Value::Array(items) = v else {
+        p.add(&f.at(key), "must be an array of PCR indices (0..=23)");
+        return None;
+    };
+    if items.is_empty() {
+        p.add(&f.at(key), "must list at least one PCR");
+        return None;
+    }
+    let mut out = Vec::with_capacity(items.len());
+    let mut ok = true;
+    for item in items {
+        match item {
+            Value::Integer(n) if (0..24).contains(n) => {
+                let pcr = u8::try_from(*n).unwrap_or(24);
+                if out.contains(&pcr) {
+                    p.add(&f.at(key), format!("duplicate PCR {pcr}"));
+                    ok = false;
+                } else {
+                    out.push(pcr);
+                }
+            }
+            _ => {
+                p.add(&f.at(key), "every entry must be an integer 0..=23");
+                ok = false;
+            }
+        }
+    }
+    ok.then_some(out)
 }
 
 fn parse_guest(t: &Table, p: &mut Problems) -> Option<Guest> {
@@ -1625,6 +1750,30 @@ fn check_machine(m: &Machine, p: &mut Problems) {
     }
     if !(watchdog::MIN_TIMEOUT_S..=watchdog::MAX_TIMEOUT_S).contains(&m.watchdog_s) {
         p.add("machine.watchdog_s", "must be 10 to 3600");
+    }
+    match (m.data_encryption, &m.data_encryption_dev_keyfile) {
+        (DataEncryption::DevFallback, Some(path)) => {
+            check_path(path, "machine.data_encryption_dev_keyfile", p);
+            if overlaps(path, &m.data_mount) {
+                p.add(
+                    "machine.data_encryption_dev_keyfile",
+                    "must not lie inside `machine.data_mount` (not mounted yet before unlock)",
+                );
+            }
+        }
+        (DataEncryption::DevFallback, None) => {
+            p.add(
+                "machine.data_encryption_dev_keyfile",
+                "required when `machine.data_encryption` is `dev-fallback`",
+            );
+        }
+        (DataEncryption::Off | DataEncryption::Tpm, Some(_)) => {
+            p.add(
+                "machine.data_encryption_dev_keyfile",
+                "allowed only when `machine.data_encryption` is `dev-fallback`",
+            );
+        }
+        (DataEncryption::Off | DataEncryption::Tpm, None) => {}
     }
 }
 

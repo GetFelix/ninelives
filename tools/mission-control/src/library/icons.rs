@@ -110,7 +110,7 @@ pub(crate) fn badge(entry_name: &str) -> Badge {
             tint: "rgba(234, 88, 12, 0.12)",
             border: "rgba(234, 88, 12, 0.28)",
         },
-        // --- Industrial & IoT sensor Wasm entries ---
+        // --- Industrial & IoT sensor durable Wasm suite ---
         "calibrate-scale" => Badge {
             key: "calibrate-scale",
             color: "#0284c7",
@@ -129,17 +129,47 @@ pub(crate) fn badge(entry_name: &str) -> Badge {
             tint: "rgba(220, 38, 38, 0.12)",
             border: "rgba(220, 38, 38, 0.28)",
         },
+        "heartbeat-watch" => Badge {
+            key: "heartbeat-watch",
+            color: "#16a34a",
+            tint: "rgba(22, 163, 74, 0.12)",
+            border: "rgba(22, 163, 74, 0.28)",
+        },
         "machine-state" => Badge {
             key: "machine-state",
             color: "#0f766e",
             tint: "rgba(15, 118, 110, 0.12)",
             border: "rgba(15, 118, 110, 0.28)",
         },
+        "mqtt-normalize" => Badge {
+            key: "mqtt-normalize",
+            color: "#0891b2",
+            tint: "rgba(8, 145, 178, 0.12)",
+            border: "rgba(8, 145, 178, 0.28)",
+        },
+        "rate-of-change" => Badge {
+            key: "rate-of-change",
+            color: "#d97706",
+            tint: "rgba(217, 119, 6, 0.12)",
+            border: "rgba(217, 119, 6, 0.28)",
+        },
         "sensor-correlate" => Badge {
             key: "sensor-correlate",
             color: "#9333ea",
             tint: "rgba(147, 51, 234, 0.12)",
             border: "rgba(147, 51, 234, 0.28)",
+        },
+        "sensor-quality" => Badge {
+            key: "sensor-quality",
+            color: "#059669",
+            tint: "rgba(5, 150, 105, 0.12)",
+            border: "rgba(5, 150, 105, 0.28)",
+        },
+        "smooth-signal" => Badge {
+            key: "smooth-signal",
+            color: "#0284c7",
+            tint: "rgba(2, 132, 199, 0.12)",
+            border: "rgba(2, 132, 199, 0.28)",
         },
         _ => Badge {
             key: "default",
@@ -444,6 +474,19 @@ fn glyph(key: &str) -> Element {
                 path { d: "M15.5 9.5V12l1.8 1.2" }
             }
         },
+        // Heartbeat watch: live ECG pulse wave with active indicator dot.
+        "heartbeat-watch" => rsx! {
+            svg {
+                view_box: "0 0 24 24",
+                fill: "none",
+                stroke: "currentColor",
+                stroke_width: "1.95",
+                stroke_linecap: "round",
+                stroke_linejoin: "round",
+                path { d: "M3 12.5h3.8l2-5.5 3.1 10 2.3-6 1.8 1.5H21" }
+                circle { cx: "19.5", cy: "6.5", r: "2", fill: "currentColor" }
+            }
+        },
         // Machine state tracker: equipment gear hub with active cycle pulse ring.
         "machine-state" => rsx! {
             svg {
@@ -457,6 +500,38 @@ fn glyph(key: &str) -> Element {
                 path { d: "M12 3.5v2.3M12 18.2v2.3M3.5 12h2.3M18.2 12h2.3" }
                 path { d: "M6 6l1.7 1.7M16.3 16.3L18 18M18 6l-1.7 1.7M7.7 16.3L6 18" }
                 circle { cx: "12", cy: "12", r: "1.1", fill: "currentColor" }
+            }
+        },
+        // MQTT normalize: incoming broadcast arcs feeding clean flat record lines.
+        "mqtt-normalize" => rsx! {
+            svg {
+                view_box: "0 0 24 24",
+                fill: "none",
+                stroke: "currentColor",
+                stroke_width: "1.9",
+                stroke_linecap: "round",
+                stroke_linejoin: "round",
+                path { d: "M4.5 9a5 5 0 0 1 5-5" }
+                path { d: "M4.5 13a9 9 0 0 1 9-9" }
+                circle { cx: "5.5", cy: "17.5", r: "1.8", fill: "currentColor" }
+                path { d: "M11.5 12.5h8.5" }
+                path { d: "M11.5 16.5h8.5" }
+                path { d: "M11.5 20h6" }
+            }
+        },
+        // Rate of change: steep rising slope curve with tangent alert marker.
+        "rate-of-change" => rsx! {
+            svg {
+                view_box: "0 0 24 24",
+                fill: "none",
+                stroke: "currentColor",
+                stroke_width: "1.95",
+                stroke_linecap: "round",
+                stroke_linejoin: "round",
+                path { d: "M3.5 18.5h17", opacity: "0.45" }
+                path { d: "M4 16.5c3.5 0 5.5-.5 7.5-3.5l5.5-7" }
+                path { d: "M13.5 6h3.8v3.8" }
+                circle { cx: "11.5", cy: "13", r: "1.8", fill: "currentColor" }
             }
         },
         // Sensor correlation: dual sensor tracks converging on a fault comparator node.
@@ -473,6 +548,32 @@ fn glyph(key: &str) -> Element {
                 path { d: "M7.5 7h4.2l2.8 5" }
                 path { d: "M7.5 17h4.2l2.8-5" }
                 circle { cx: "17.5", cy: "12", r: "2.6", fill: "currentColor" }
+            }
+        },
+        // Sensor quality: protective shield enclosing a verified pulse check.
+        "sensor-quality" => rsx! {
+            svg {
+                view_box: "0 0 24 24",
+                fill: "none",
+                stroke: "currentColor",
+                stroke_width: "1.9",
+                stroke_linecap: "round",
+                stroke_linejoin: "round",
+                path { d: "M12 3l7.5 3.2v5.3c0 4.6-3.1 8-7.5 9.5-4.4-1.5-7.5-4.9-7.5-9.5V6.2L12 3Z" }
+                path { d: "M8.8 12.2l2.1 2.2 4.4-4.6", stroke_width: "2.1" }
+            }
+        },
+        // Smooth signal: jagged dashed raw signal calmed into a smooth curve.
+        "smooth-signal" => rsx! {
+            svg {
+                view_box: "0 0 24 24",
+                fill: "none",
+                stroke: "currentColor",
+                stroke_width: "1.95",
+                stroke_linecap: "round",
+                stroke_linejoin: "round",
+                path { d: "M3.5 15l2.5-6 3 9 3.5-11 3 8 2.5-4 2.5 2", stroke_dasharray: "2 2.5", opacity: "0.45" }
+                path { d: "M3.5 14.5C7 14.5 9 9.5 12 9.5s5 4 8.5 4", stroke_width: "2.2" }
             }
         },
         // Generic fallback for any future or user-supplied library entry.

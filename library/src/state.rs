@@ -213,6 +213,89 @@ impl State {
         self.list(lines, at)
     }
 
+    /// As [`State::ship_hashed`], returning pre-serialized JSON bytes for each
+    /// view change using compile-time view templates when available so the Wasm
+    /// `library` workload stays far below per-step fuel limits on step 0 even
+    /// with dozens of shipped entries.
+    pub fn ship_hashed_bytes(
+        &mut self,
+        manifests: &[&str],
+        hashes: &[&str],
+        all: &str,
+        at: u64,
+    ) -> Vec<(String, Vec<u8>)> {
+        if self.shipped.as_deref() == Some(all) {
+            return Vec::new();
+        }
+        self.shipped = Some(all.to_owned());
+        let mut changed = BTreeSet::new();
+        for (text, hash) in manifests.iter().zip(hashes) {
+            let entry = match crate::shipped::prebuilt_for(text) {
+                Some((entry, _)) => entry,
+                None => match manifest::read(text.as_bytes()) {
+                    Ok(entry) => entry,
+                    Err(_) => continue,
+                },
+            };
+            let id = entry.id.clone();
+            let version = entry.version;
+            let hash_owned = (*hash).to_owned();
+            let known = self.manifest_of(&id, version).is_some();
+            if self.indexes.contains_key(&id.publisher) || known {
+                continue;
+            }
+            self.seen = self.seen.saturating_add(1);
+            let kept = Kept {
+                text: (*text).to_owned(),
+                entry,
+                seen: self.seen,
+            };
+            self.manifests.entry(hash_owned.clone()).or_insert(kept);
+            let versions = self.entries.entry(id.clone()).or_default();
+            let since = versions.get(&version).map_or(at, |was| was.since);
+            let now = Listed {
+                manifest: hash_owned,
+                state: view::State::Offered,
+                since,
+            };
+            if versions.get(&version) != Some(&now) {
+                versions.insert(version, now);
+                changed.insert(id);
+            }
+        }
+        let mut out = Vec::with_capacity(changed.len().saturating_mul(2));
+        for id in &changed {
+            if let Some(versions) = self.entries.get(id)
+                && versions.len() == 1
+                && let Some((version, listed)) = versions.iter().next()
+                && listed.state == view::State::Offered
+                && self.showable(id, *version, listed).is_some()
+                && let Some((p0, p1, p2)) = crate::shipped::prebuilt_view_for(&listed.manifest)
+            {
+                let since = time::text(listed.since);
+                let cap = p0
+                    .len()
+                    .saturating_add(listed.manifest.len())
+                    .saturating_add(p1.len())
+                    .saturating_add(since.len())
+                    .saturating_add(p2.len());
+                let mut bytes = Vec::with_capacity(cap);
+                bytes.extend_from_slice(p0.as_bytes());
+                bytes.extend_from_slice(listed.manifest.as_bytes());
+                bytes.extend_from_slice(p1.as_bytes());
+                bytes.extend_from_slice(since.as_bytes());
+                bytes.extend_from_slice(p2.as_bytes());
+                out.push((id.to_string(), bytes.clone()));
+                out.push((format!("{id}@{version}"), bytes));
+                continue;
+            }
+            for (key, value) in self.shown(id) {
+                out.push((key, value.to_string().into_bytes()));
+            }
+        }
+        out
+    }
+
     /// Takes a record of admission's output, appended at `at`: a decision on
     /// any request there is, of which only accepted offers and withdrawals
     /// concern the library.

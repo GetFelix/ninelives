@@ -1,0 +1,167 @@
+# The module is library/modules/rate-of-change.wasm, built from library/programs/rate-of-change by
+# scripts/library_modules.sh. CI builds it again and holds this hash to what it gets.
+format = 1
+id = "getfelix/rate-of-change"
+version = "1.0.0"
+name = "Rate of change"
+summary = "Computes slope per minute and Welford baseline drift sigma per sensor, alerting on rapid ramps, drops, or drift."
+licence = "MIT"
+category = "sensors"
+for = ["home", "company"]
+needs-client = 2
+
+[needs]
+level = 12
+
+[[program]]
+name = "slope"
+kind = "stream"
+module = "sha256:7fae5831b62402ba791400210c6b0e10204f24e4e3cae9f392cdf4011bef53b7"
+view = "out"
+one-of = [["max-rise", "max-fall", "drift-sigma"]]
+
+[program.names]
+in = { read = "?", label = "Sensor readings" }
+
+[[program.setting]]
+id = "key"
+type = "field"
+label = "Device field"
+help = "Where a record names the sensor or device."
+default = "/device"
+
+[[program.setting]]
+id = "value"
+type = "field"
+label = "Value field"
+help = "Where the numeric measurement is stored."
+default = "/value"
+
+[[program.setting]]
+id = "max-rise"
+type = "number"
+label = "Max rise per minute"
+help = "Alert when the positive slope per minute exceeds this limit."
+min = 0.000001
+
+[[program.setting]]
+id = "max-fall"
+type = "number"
+label = "Max fall per minute"
+help = "Alert when the downward slope per minute exceeds this limit."
+min = 0.000001
+
+[[program.setting]]
+id = "drift-sigma"
+type = "number"
+label = "Baseline drift threshold (sigma)"
+help = "Alert when a reading drifts past this many standard deviations from its Welford baseline."
+min = 0.5
+max = 20.0
+
+[[program.setting]]
+id = "warmup"
+type = "number"
+label = "Baseline warmup samples"
+help = "Minimum samples collected per sensor before evaluating baseline drift."
+default = "5"
+min = 2
+max = 1000
+whole = true
+
+[[program.setting]]
+id = "max-keys"
+type = "number"
+label = "Most sensors to track"
+help = "One more is rejected."
+default = "1000"
+min = 1
+max = 10000
+whole = true
+
+[example]
+say = "A pump temperature climbs gently by 2 per minute, then jumps by 8 in one minute, exceeding the max-rise limit of 5."
+
+[example.set]
+key = "/device"
+value = "/value"
+max-rise = "5"
+max-fall = "5"
+
+[[example.step]]
+in = '{"device":"pump-1","metric":"temp","value":60.0}'
+out = ['{"device":"pump-1","metric":"temp","value":60.0,"slope_per_min":0.0,"drift_sigma":0.0,"state":"ok"}']
+
+[[example.step]]
+in = '{"device":"pump-1","metric":"temp","value":62.0}'
+out = ['{"device":"pump-1","metric":"temp","value":62.0,"slope_per_min":2.0,"drift_sigma":0.0,"state":"ok"}']
+
+[[example.step]]
+in = '{"device":"pump-1","metric":"temp","value":70.0}'
+out = [
+  '{"device":"pump-1","metric":"temp","value":70.0,"slope_per_min":8.0,"state":"alert"}',
+  '{"device":"pump-1","metric":"temp","value":70.0,"slope_per_min":8.0,"state":"alert","alert":true}',
+]
+
+[watch]
+healthy = "behind < 100 and last-input < 5m"
+
+[[watch.figure]]
+id = "alerting"
+label = "Sensors alerting now"
+show = "count"
+of = "state"
+is = "alert"
+bad = "> 0"
+
+[[watch.figure]]
+id = "sensors"
+label = "Sensors watched"
+show = "count"
+
+[watch.table]
+first = { field = "state", is = "alert" }
+
+[[watch.table.column]]
+field = "device"
+label = "Device"
+type = "text"
+
+[[watch.table.column]]
+field = "metric"
+label = "Metric"
+type = "text"
+
+[[watch.table.column]]
+field = "value"
+label = "Value"
+type = "number"
+
+[[watch.table.column]]
+field = "slope_per_min"
+label = "Slope / min"
+type = "number"
+
+[[watch.table.column]]
+field = "drift_sigma"
+label = "Drift (sigma)"
+type = "number"
+
+[[watch.table.column]]
+field = "state"
+label = "State"
+type = "state"
+
+[[watch.table.column]]
+field = "reason"
+label = "Reason"
+type = "text"
+
+[[watch.table.column]]
+field = "ts"
+label = "Updated"
+type = "time"
+
+[[watch.alert]]
+when = "alerting > 0"
+say = "{key} rate of change or drift exceeded"

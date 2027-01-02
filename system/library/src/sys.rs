@@ -16,7 +16,7 @@ use exports::felixd::workload::step::{
 };
 use nl_library::state::State;
 
-use crate::{ENTRY, Refused, inspect, step};
+use crate::{ENTRY, Refused, inspect, step_bytes};
 
 // The layout of its snapshots, so that a later module that keeps the library
 // the same way can start from them (felixd's contract, "Snapshot layouts").
@@ -61,29 +61,22 @@ impl step::Guest for Component {
         };
         let changes = LIBRARY.with_borrow_mut(|library| {
             let stream = &input.source.stream;
-            step(library, stream, &record.payload, input.timestamp_micros)
+            step_bytes(library, stream, &record.payload, input.timestamp_micros)
         });
         let changes = changes.map_err(|refused| match refused {
             Refused::Rejected { code, why } => StepError::Reject(ErrorCode { code, detail: why }),
             Refused::Input(stream) => StepError::Poison(format!("library doesn't read {stream}")),
         })?;
-        let mut written = Vec::with_capacity(changes.len());
-        let mut last: Option<(_, Vec<u8>)> = None;
-        for (key, value) in changes {
-            let payload = match &last {
-                Some((prev, bytes)) if *prev == value => bytes.clone(),
-                _ => {
-                    let bytes = value.to_string().into_bytes();
-                    last = Some((value, bytes.clone()));
-                    bytes
-                }
-            };
-            written.push(Output::Record(Addressed {
-                name: ENTRY.to_owned(),
-                key: Some(key.into_bytes()),
-                payload,
-            }));
-        }
+        let written = changes
+            .into_iter()
+            .map(|(key, payload)| {
+                Output::Record(Addressed {
+                    name: ENTRY.to_owned(),
+                    key: Some(key.into_bytes()),
+                    payload,
+                })
+            })
+            .collect();
         Ok(written)
     }
 }

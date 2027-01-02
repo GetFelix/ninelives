@@ -1,0 +1,137 @@
+# The module is library/modules/smooth-signal.wasm, built from library/programs/smooth-signal by
+# scripts/library_modules.sh. CI builds it again and holds this hash to what it gets.
+format = 1
+id = "getfelix/smooth-signal"
+version = "1.0.0"
+name = "Smooth signal"
+summary = "Denoises sensor readings per key with EWMA, rolling median, or Hampel outlier filtering while keeping raw_value."
+licence = "MIT"
+category = "sensors"
+for = ["home", "company"]
+needs-client = 2
+
+[needs]
+level = 12
+
+[[program]]
+name = "smooth"
+kind = "stream"
+module = "sha256:3cef20774745979a2aab392e8c63ed16e2c3487437eddc94c4bcaa7d7e504d97"
+view = "out"
+
+[program.names]
+in = { read = "?", label = "Sensor readings" }
+
+[[program.setting]]
+id = "key"
+type = "field"
+label = "Device field"
+help = "Where a record names the sensor or device."
+default = "/device"
+
+[[program.setting]]
+id = "value"
+type = "field"
+label = "Value field"
+help = "Where the numeric measurement is stored and replaced with the smoothed value."
+default = "/value"
+
+[[program.setting]]
+id = "method"
+type = "text"
+label = "Smoothing method"
+help = "EWMA for gentle tracking, median for spike immunity, or Hampel to replace only outliers."
+default = "ewma"
+choices = ["ewma", "median", "hampel"]
+
+[[program.setting]]
+id = "alpha"
+type = "number"
+label = "EWMA smoothing factor"
+help = "Weight of each new sample for EWMA, from 0.01 (heaviest smoothing) to 1.0 (no smoothing)."
+default = "0.3"
+min = 0.01
+max = 1.0
+
+[[program.setting]]
+id = "window"
+type = "number"
+label = "Window size"
+help = "Number of recent samples kept for median or Hampel filtering."
+default = "5"
+min = 3
+max = 25
+whole = true
+
+[[program.setting]]
+id = "hampel-sigma"
+type = "number"
+label = "Hampel outlier threshold"
+help = "MAD-scaled sigma cutoff above which a reading is replaced by the window median."
+default = "3.0"
+min = 0.5
+max = 10.0
+
+[[program.setting]]
+id = "max-keys"
+type = "number"
+label = "Most sensors to track"
+help = "One more is rejected."
+default = "1000"
+min = 1
+max = 10000
+whole = true
+
+[example]
+say = "A temperature sensor steps from 40 to 50. EWMA with alpha 0.5 eases the jump while preserving the raw reading."
+
+[example.set]
+key = "/device"
+value = "/value"
+method = "ewma"
+alpha = "0.5"
+
+[[example.step]]
+in = '{"device":"pump-1","metric":"temp","value":40.0,"quality":"ok"}'
+out = ['{"device":"pump-1","metric":"temp","value":40.0,"raw_value":40.0,"quality":"ok"}']
+
+[[example.step]]
+in = '{"device":"pump-1","metric":"temp","value":50.0,"quality":"ok"}'
+out = ['{"device":"pump-1","metric":"temp","value":45.0,"raw_value":50.0,"quality":"ok"}']
+
+[[example.step]]
+in = '{"device":"pump-1","metric":"temp","value":50.0,"quality":"ok"}'
+out = ['{"device":"pump-1","metric":"temp","value":47.5,"raw_value":50.0,"quality":"ok"}']
+
+[watch]
+healthy = "behind < 100 and last-input < 5m"
+
+[[watch.figure]]
+id = "sensors"
+label = "Sensors smoothed"
+show = "count"
+
+[[watch.table.column]]
+field = "device"
+label = "Device"
+type = "text"
+
+[[watch.table.column]]
+field = "metric"
+label = "Metric"
+type = "text"
+
+[[watch.table.column]]
+field = "value"
+label = "Smoothed"
+type = "number"
+
+[[watch.table.column]]
+field = "raw_value"
+label = "Raw"
+type = "number"
+
+[[watch.table.column]]
+field = "ts"
+label = "Updated"
+type = "time"

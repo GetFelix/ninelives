@@ -81,6 +81,45 @@ pub fn step(state: &mut State, stream: &str, record: &[u8], at: u64) -> Result<C
     Ok(changes)
 }
 
+/// As [`step`], returning pre-serialized JSON payloads so the Wasm component
+/// uses compile-time view templates for shipped entries on step 0.
+pub fn step_bytes(
+    state: &mut State,
+    stream: &str,
+    record: &[u8],
+    at: u64,
+) -> Result<Vec<(String, Vec<u8>)>, Refused> {
+    let mut out = state.ship_hashed_bytes(&SHIPPED, &SHIPPED_HASHES, SHIPPED_ALL, at);
+    let taken = match stream {
+        STREAM => state.step(record, at, publishers(), &NoKeys),
+        DECISIONS => state.decided(record, at, publishers()),
+        other => return Err(Refused::Input(other.to_owned())),
+    };
+    let dynamic = match taken {
+        Ok(more) => more,
+        Err(no) if out.is_empty() && no.changes.is_empty() => {
+            return Err(Refused::Rejected {
+                code: no.code,
+                why: no.why,
+            });
+        }
+        Err(no) => no.changes,
+    };
+    let mut last: Option<(_, Vec<u8>)> = None;
+    for (key, value) in dynamic {
+        let payload = match &last {
+            Some((prev, bytes)) if *prev == value => bytes.clone(),
+            _ => {
+                let bytes = value.to_string().into_bytes();
+                last = Some((value, bytes.clone()));
+                bytes
+            }
+        };
+        out.push((key, payload));
+    }
+    Ok(out)
+}
+
 /// The state for a person, as JSON: how many entries and manifests it holds.
 pub fn inspect(state: &State) -> String {
     let (entries, versions, manifests) = state.counts();

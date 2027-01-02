@@ -50,17 +50,22 @@ fn each_entry_is_where_its_id_says() {
             "getfelix/excursion-budget",
             "getfelix/filter-and-route",
             "getfelix/forgejo",
+            "getfelix/heartbeat-watch",
             "getfelix/join-streams",
             "getfelix/latest-value",
             "getfelix/machine-state",
             "getfelix/mask-fields",
+            "getfelix/mqtt-normalize",
             "getfelix/only-changes",
             "getfelix/openbao",
             "getfelix/order-check",
             "getfelix/postgres",
+            "getfelix/rate-of-change",
             "getfelix/remove-duplicates",
             "getfelix/rolling-summary",
             "getfelix/sensor-correlate",
+            "getfelix/sensor-quality",
+            "getfelix/smooth-signal",
             "getfelix/threshold-alert"
         ]
     );
@@ -150,6 +155,15 @@ fn the_settings_felixd_shows_for_each_are_accepted() {
             given(&[("domain", "git.example.com"), ("network", "lan")]),
         ),
         (
+            "getfelix/heartbeat-watch",
+            given(&[
+                ("key", "/device"),
+                ("timeout", "2m"),
+                ("lwt-field", "/status"),
+                ("lwt-value", "NDEATH"),
+            ]),
+        ),
+        (
             "getfelix/join-streams",
             given(&[
                 ("key", "/sku"),
@@ -176,6 +190,14 @@ fn the_settings_felixd_shows_for_each_are_accepted() {
             ]),
         ),
         (
+            "getfelix/mqtt-normalize",
+            given(&[
+                ("topic-field", "/topic"),
+                ("payload-field", "/payload"),
+                ("pattern", "{site}/{zone}/{device}/{metric}"),
+            ]),
+        ),
+        (
             "getfelix/only-changes",
             given(&[("key", "/door"), ("value", "/state")]),
         ),
@@ -190,6 +212,15 @@ fn the_settings_felixd_shows_for_each_are_accepted() {
         (
             "getfelix/postgres",
             given(&[("database", "forgejo"), ("user", "forgejo")]),
+        ),
+        (
+            "getfelix/rate-of-change",
+            given(&[
+                ("key", "/device"),
+                ("value", "/value"),
+                ("max-rise", "5"),
+                ("drift-sigma", "3.5"),
+            ]),
         ),
         (
             "getfelix/remove-duplicates",
@@ -207,6 +238,23 @@ fn the_settings_felixd_shows_for_each_are_accepted() {
                 ("guard", "/door"),
                 ("guard-value", "closed"),
                 ("above", "-15"),
+            ]),
+        ),
+        (
+            "getfelix/sensor-quality",
+            given(&[
+                ("min", "-40"),
+                ("max", "120"),
+                ("max-step", "15"),
+                ("stuck-count", "5"),
+            ]),
+        ),
+        (
+            "getfelix/smooth-signal",
+            given(&[
+                ("method", "hampel"),
+                ("window", "5"),
+                ("hampel-sigma", "3.0"),
             ]),
         ),
         (
@@ -535,6 +583,63 @@ fn nothing_a_released_module_refuses_gets_through() {
                 &[("max-keys", "10001")],
             ],
         ),
+        (
+            "getfelix/mqtt-normalize",
+            &[
+                &[("topic-field", "topic")],
+                &[("payload-field", "payload")],
+                &[("device-field", "device")],
+                &[("value-field", "value")],
+                &[("unknown", "1")],
+            ],
+        ),
+        (
+            "getfelix/heartbeat-watch",
+            &[
+                &[("key", "device")],
+                &[("lwt-field", "status")],
+                &[("timeout", "0s")],
+                &[("timeout", "5")],
+                &[("max-keys", "0")],
+                &[("max-keys", "10001")],
+            ],
+        ),
+        (
+            "getfelix/sensor-quality",
+            &[
+                &[("key", "device")],
+                &[("value", "val")],
+                &[("min", "50"), ("max", "10")],
+                &[("max-step", "0")],
+                &[("stuck-count", "1")],
+                &[("stuck-for", "0s")],
+                &[("pass-bad", "keep")],
+                &[("max-keys", "0")],
+            ],
+        ),
+        (
+            "getfelix/smooth-signal",
+            &[
+                &[("method", "kalman")],
+                &[("alpha", "0")],
+                &[("alpha", "1.5")],
+                &[("window", "2")],
+                &[("window", "26")],
+                &[("hampel-sigma", "0.1")],
+                &[("max-keys", "10001")],
+            ],
+        ),
+        (
+            "getfelix/rate-of-change",
+            &[
+                &[],
+                &[("max-rise", "0")],
+                &[("max-fall", "-1")],
+                &[("drift-sigma", "0.2")],
+                &[("max-rise", "5"), ("warmup", "1")],
+                &[("max-rise", "5"), ("max-keys", "0")],
+            ],
+        ),
     ];
     let entries = entries();
     for (id, cases) in refused {
@@ -644,6 +749,36 @@ fn the_edges_a_released_module_takes_are_taken() {
                 ("below", "10"),
                 ("max-keys", "10000"),
             ],
+        ),
+        (
+            "getfelix/mqtt-normalize",
+            &[("pattern", "{device}/{metric}")],
+        ),
+        (
+            "getfelix/heartbeat-watch",
+            &[("timeout", "1s"), ("max-keys", "10000")],
+        ),
+        (
+            "getfelix/sensor-quality",
+            &[
+                ("min", "0"),
+                ("max", "0"),
+                ("stuck-count", "2"),
+                ("pass-bad", "tag"),
+            ],
+        ),
+        (
+            "getfelix/smooth-signal",
+            &[
+                ("method", "median"),
+                ("alpha", "0.01"),
+                ("window", "25"),
+                ("hampel-sigma", "10.0"),
+            ],
+        ),
+        (
+            "getfelix/rate-of-change",
+            &[("drift-sigma", "0.5"), ("warmup", "2")],
         ),
     ];
     let entries = entries();

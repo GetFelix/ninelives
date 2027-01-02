@@ -165,3 +165,178 @@ fn the_modules_nine_lives_brings_have_their_hashes() {
     }
     assert_eq!(count, shipped::MODULES.len());
 }
+
+/// End-to-end cross-module composition test in `felixd-runtime`: proves a raw
+/// native Felix MQTT message (`key = topic`, raw scalar payload) flows cleanly
+/// through `mqtt-normalize -> sensor-quality -> smooth-signal -> rate-of-change`
+/// AND branches into `heartbeat-watch`, using only the default `"out"` stream.
+#[test]
+fn sensor_pipeline_composes_end_to_end_in_wasm_runtime() {
+    let runtime = Runtime::new().unwrap();
+    let entries: Vec<Entry> = SHIPPED
+        .iter()
+        .map(|text| nl_library::read(text.as_bytes()).unwrap())
+        .collect();
+    let load = |id: &str, settings: &[(&str, &str)]| {
+        let entry = entries.iter().find(|e| e.id.to_string() == id).unwrap();
+        let bytes = shipped::module(&entry.programs[0].module).unwrap();
+        let map: BTreeMap<String, String> = settings
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        let given: Given = felixd_core::guest_settings::GuestSettings::try_from(map)
+            .unwrap()
+            .into();
+        runtime.load_with(bytes, Limits::default(), &given).unwrap()
+    };
+
+    let mut normalize = load("getfelix/mqtt-normalize", &[]);
+    let mut quality = load(
+        "getfelix/sensor-quality",
+        &[("min", "0"), ("max", "100"), ("max-step", "20")],
+    );
+    let mut smooth = load(
+        "getfelix/smooth-signal",
+        &[("method", "ewma"), ("alpha", "0.5")],
+    );
+    let mut roc = load("getfelix/rate-of-change", &[("max-rise", "4")]);
+    let mut heartbeat = load("getfelix/heartbeat-watch", &[("timeout", "2m")]);
+
+    let run = |w: &mut felixd_runtime::Workload,
+               stream: &str,
+               offset: u64,
+               ts: u64,
+               key: Option<&[u8]>,
+               payload: &[u8]|
+     -> Vec<(String, Option<Vec<u8>>, Vec<u8>)> {
+        let input = Input {
+            stream,
+            incarnation: 0,
+            offset,
+            timestamp_micros: ts,
+            key,
+            payload,
+            publisher: Some("p:mqtt"),
+            response: None,
+            asker: None,
+            step_offset: offset,
+        };
+        match w.step(input).unwrap() {
+            Stepped::Outputs(all) => all
+                .into_iter()
+                .map(|emit| match emit {
+                    Emit::Record(o) => (o.name, o.key, o.payload),
+                    Emit::Request(r) => panic!("unexpected effect {}", r.kind),
+                })
+                .collect(),
+            Stepped::Rejected { code, detail } => panic!("{stream} rejected ({code}): {detail}"),
+        }
+    };
+
+    // Native Felix MQTT stream inputs:
+    // t=0m: 40.0 (clean)
+    // t=1m: 999.0 (out of range -> quarantined by sensor-quality, dropped from out)
+    // t=2m: 85.0 (EMI spike -> quarantined by sensor-quality, dropped from out)
+    // t=3m: 42.0 (clean -> ewma 41.0 -> gentle slope)
+    // t=4m: 58.0 (clean -> ewma 49.5 -> slope +8.5/min > 4 -> rate-of-change alert!)
+    let feed = [
+        (
+            0_u64,
+            b"plant1/line2/pump04/temp".as_slice(),
+            b"40.0".as_slice(),
+        ),
+        (
+            1,
+            b"plant1/line2/pump04/temp".as_slice(),
+            b"999.0".as_slice(),
+        ),
+        (
+            2,
+            b"plant1/line2/pump04/temp".as_slice(),
+            b"85.0".as_slice(),
+        ),
+        (
+            3,
+            b"plant1/line2/pump04/temp".as_slice(),
+            b"42.0".as_slice(),
+        ),
+        (
+            4,
+            b"plant1/line2/pump04/temp".as_slice(),
+            b"58.0".as_slice(),
+        ),
+    ];
+
+    let mut quarantined = Vec::new();
+    let mut roc_alerts = Vec::new();
+    let mut final_out = Vec::new();
+    let mut hb_out = Vec::new();
+
+    for (n, topic, payload) in feed {
+        let ts = START.saturating_add(MINUTE.saturating_mul(n));
+        let norm_records = run(&mut normalize, "mqtt.raw", n, ts, Some(topic), payload);
+        assert_eq!(norm_records.len(), 1);
+        for (name, key, bytes) in norm_records {
+            assert_eq!(name, "out");
+            assert_eq!(key.as_deref(), Some(b"pump04".as_slice()));
+
+            // Fan-out branch A: heartbeat-watch reads mqtt-normalize `out`
+            let hb = run(&mut heartbeat, "wl.norm.out", n, ts, key.as_deref(), &bytes);
+            hb_out.extend(hb);
+
+            // Pipeline stage 2: sensor-quality reads mqtt-normalize `out`
+            let qual = run(&mut quality, "wl.norm.out", n, ts, key.as_deref(), &bytes);
+            for (q_name, q_key, q_bytes) in qual {
+                if q_name == "quarantine" {
+                    quarantined.push(serde_json::from_slice::<Value>(&q_bytes).unwrap());
+                    continue;
+                }
+                assert_eq!(q_name, "out");
+                // Pipeline stage 3: smooth-signal reads sensor-quality `out`
+                let sm = run(
+                    &mut smooth,
+                    "wl.qual.out",
+                    n,
+                    ts,
+                    q_key.as_deref(),
+                    &q_bytes,
+                );
+                for (s_name, s_key, s_bytes) in sm {
+                    assert_eq!(s_name, "out");
+                    // Pipeline stage 4: rate-of-change reads smooth-signal `out`
+                    let rc = run(&mut roc, "wl.smooth.out", n, ts, s_key.as_deref(), &s_bytes);
+                    for (r_name, _, r_bytes) in rc {
+                        let parsed: Value = serde_json::from_slice(&r_bytes).unwrap();
+                        if r_name == "alert" {
+                            roc_alerts.push(parsed);
+                        } else {
+                            assert_eq!(r_name, "out");
+                            final_out.push(parsed);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    assert_eq!(quarantined.len(), 2);
+    assert_eq!(quarantined[0]["quality"], "out_of_range");
+    assert_eq!(quarantined[1]["quality"], "spike");
+
+    assert_eq!(final_out.len(), 3);
+    assert_eq!(final_out[0]["device"], "pump04");
+    assert_eq!(final_out[0]["site"], "plant1");
+    assert_eq!(final_out[0]["metric"], "temp");
+    assert_eq!(final_out[0]["value"], 40.0);
+    assert_eq!(final_out[1]["value"], 41.0);
+    assert_eq!(final_out[1]["raw_value"], 42.0);
+    assert_eq!(final_out[2]["value"], 49.5);
+    assert_eq!(final_out[2]["raw_value"], 58.0);
+    assert_eq!(final_out[2]["state"], "alert");
+    assert_eq!(final_out[2]["slope_per_min"], 8.5);
+
+    assert_eq!(roc_alerts.len(), 1);
+    assert_eq!(roc_alerts[0]["alert"], true);
+    assert!(roc_alerts[0]["reason"].as_str().unwrap().contains("Rising"));
+    assert_eq!(hb_out.len(), 5);
+}

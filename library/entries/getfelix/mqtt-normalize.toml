@@ -1,0 +1,111 @@
+# The module is library/modules/mqtt-normalize.wasm, built from library/programs/mqtt-normalize by
+# scripts/library_modules.sh. CI builds it again and holds this hash to what it gets.
+format = 1
+id = "getfelix/mqtt-normalize"
+version = "1.0.0"
+name = "MQTT normalize"
+summary = "Turns raw MQTT topics, scalar or nested JSON payloads, and Sparkplug B metrics into flat keyed sensor records."
+licence = "MIT"
+category = "sensors"
+for = ["home", "company"]
+needs-client = 2
+
+[needs]
+level = 12
+
+[[program]]
+name = "normalize"
+kind = "stream"
+module = "sha256:3024b265e6d290e0010b5e7eaf6b1742824c9687428b7e41d00c728d6c77cb51"
+view = "out"
+
+[program.names]
+in = { read = "?", label = "Raw MQTT records" }
+
+[[program.setting]]
+id = "topic-field"
+type = "field"
+label = "Topic field"
+help = "Fallback JSON pointer for the MQTT topic when the broker record key is empty."
+default = "/topic"
+
+[[program.setting]]
+id = "payload-field"
+type = "field"
+label = "Payload field"
+help = "JSON pointer to the payload inside a wrapped MQTT envelope."
+default = "/payload"
+
+[[program.setting]]
+id = "pattern"
+type = "text"
+label = "Topic pattern"
+help = "Slash-separated template extracting fields from MQTT topics, such as {site}/{zone}/{device}/{metric}."
+default = "{site}/{zone}/{device}/{metric}"
+
+[[program.setting]]
+id = "device-field"
+type = "field"
+label = "Device field"
+help = "Fallback JSON pointer for the device id if the topic pattern does not capture one."
+default = "/device"
+
+[[program.setting]]
+id = "value-field"
+type = "field"
+label = "Value field"
+help = "JSON pointer for a single-metric payload value before multi-key flattening."
+default = "/value"
+
+[example]
+say = "A scalar topic message and a two-metric Sparkplug B payload are unpacked into flat records keyed by device."
+
+[[example.step]]
+in = '{"topic":"plant1/line2/pump04/temp","payload":42.5}'
+out = ['{"device":"pump04","site":"plant1","zone":"line2","metric":"temp","value":42.5,"quality":"ok","ts":"2026-12-25T00:00:00Z"}']
+
+[[example.step]]
+in = '{"topic":"plant1/line2/pump04/telemetry","payload":{"metrics":[{"name":"temp","value":43.1,"unit":"C"},{"name":"rpm","value":1800,"unit":"rpm"}]}}'
+out = [
+  '{"device":"pump04","metric":"temp","value":43.1,"unit":"C","quality":"ok"}',
+  '{"device":"pump04","metric":"rpm","value":1800,"unit":"rpm","quality":"ok"}',
+]
+
+[watch]
+healthy = "behind < 100 and last-input < 5m"
+
+[[watch.figure]]
+id = "devices"
+label = "Devices seen"
+show = "count"
+of = "device"
+
+[[watch.table.column]]
+field = "device"
+label = "Device"
+type = "text"
+
+[[watch.table.column]]
+field = "metric"
+label = "Metric"
+type = "text"
+
+[[watch.table.column]]
+field = "value"
+label = "Value"
+type = "number"
+
+[[watch.table.column]]
+field = "site"
+label = "Site"
+type = "text"
+
+[[watch.table.column]]
+field = "zone"
+label = "Zone"
+type = "text"
+
+[[watch.table.column]]
+field = "ts"
+label = "Updated"
+type = "time"

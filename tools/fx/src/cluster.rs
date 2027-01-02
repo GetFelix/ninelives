@@ -17,6 +17,7 @@
 //! This is the one module that starts a process (I13).
 
 pub(crate) mod logs;
+pub(crate) mod policy;
 pub(crate) mod programs;
 
 use std::ffi::OsString;
@@ -614,6 +615,15 @@ pub(crate) fn init<L: Link + crate::tokens::Issuer>(
     // Asked for before anything is changed, so a cluster with no core machine
     // is left as it is.
     let copiers = if init.namespace == SYSTEM {
+        let separation = policy::cluster_role_policies(&c.control_plane.tenant);
+        if let Err(violations) =
+            policy::verify_policy_separation(&c.control_plane.tenant, &separation)
+        {
+            return Err(format!(
+                "system/worker RBAC policy separation check failed: {}",
+                violations.join("; ")
+            ));
+        }
         copiers(link, &c.issuer.name)?
     } else {
         Vec::new()
@@ -638,6 +648,9 @@ pub(crate) fn init<L: Link + crate::tokens::Issuer>(
     {
         let held = tokens(link)?;
         let args = programs::names_run_args(c, init, &held, names_module);
+        if init.namespace == SYSTEM {
+            policy::verify_system_program_args(&args)?;
+        }
         ended = Ended {
             last: format!("felixd run for {}", programs::NAMES_ID),
             exit: runner.run(&init.felixd, &args)?,
@@ -663,6 +676,7 @@ pub(crate) fn init<L: Link + crate::tokens::Issuer>(
             }
         }
         let args = programs::run_args(c, init, dir, &held, program);
+        policy::verify_system_program_args(&args)?;
         ended = Ended {
             last: format!("felixd run for {}", program.id),
             exit: runner.run(&init.felixd, &args)?,

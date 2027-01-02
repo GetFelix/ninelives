@@ -139,6 +139,7 @@ impl Program {
 pub(crate) const NAMES_ID: &str = "names";
 
 /// `felixd run`'s arguments for the name service, after felixd itself.
+/// In `system`, pins placement strictly to control (`core`) machines (#273).
 pub(crate) fn names_run_args(
     c: &Cluster,
     init: &Init,
@@ -150,6 +151,9 @@ pub(crate) fn names_run_args(
     pair("--id", NAMES_ID.to_owned());
     pair("--input", nl_names::REQUESTS.to_owned());
     pair("--view", nl_names::ENTRY.to_owned());
+    if init.namespace == super::SYSTEM {
+        pair("--on", super::policy::CONTROL_NODE_LABEL.to_owned());
+    }
     args.push("--render".into());
     args.push(module.into());
     args
@@ -204,6 +208,8 @@ pub(crate) fn selected(dir: &Path) -> Vec<&'static Program> {
 }
 
 /// `felixd run`'s arguments for `program`, after felixd itself.
+/// Every system program pins placement strictly to control (`core`) machines
+/// (`--on role=core`, #273).
 pub(crate) fn run_args(
     c: &Cluster,
     init: &Init,
@@ -230,6 +236,7 @@ pub(crate) fn run_args(
     for effect in program.effects {
         pair("--effect", (*effect).to_owned());
     }
+    pair("--on", super::policy::CONTROL_NODE_LABEL.to_owned());
     pair("--wait-secs", WAIT_SECS.to_string());
     args.push(program.file(dir).into());
     args

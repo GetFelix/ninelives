@@ -68,11 +68,12 @@ pub(crate) const COPY_SEEDERS: &[&str] = &[COPY_SEEDER];
 /// Grants needed alongside `app.copy` when a copy includes Wasm programs.
 pub(crate) const COPY_ALSO: &[&str] = &[COPY, RUN];
 
-/// Refuses a felixd workload that whoever asks may not run here, or whose
-/// placement violates their trust class (#348).
+/// Refuses a felixd workload that whoever asks may not run here, violates
+/// system-tenant isolation (#273), or violates their trust class (#348).
 fn may_run(asked: &Asked, item: &Item) -> Result<(), Refusal> {
     match item {
         Item::Workload { id, request, .. } => {
+            crate::system_tenant::check_tenant_app_workload(id, request)?;
             asked.holds(RUN, &format!("system_{id}"))?;
             trust::check_workload_value(asked.resources, asked.requester, request)
         }

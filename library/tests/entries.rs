@@ -44,11 +44,15 @@ fn each_entry_is_where_its_id_says() {
         ids,
         [
             "getfelix/caddy",
+            "getfelix/calibrate-scale",
             "getfelix/check-records",
+            "getfelix/counter-totalizer",
+            "getfelix/excursion-budget",
             "getfelix/filter-and-route",
             "getfelix/forgejo",
             "getfelix/join-streams",
             "getfelix/latest-value",
+            "getfelix/machine-state",
             "getfelix/mask-fields",
             "getfelix/only-changes",
             "getfelix/openbao",
@@ -56,6 +60,7 @@ fn each_entry_is_where_its_id_says() {
             "getfelix/postgres",
             "getfelix/remove-duplicates",
             "getfelix/rolling-summary",
+            "getfelix/sensor-correlate",
             "getfelix/threshold-alert"
         ]
     );
@@ -109,8 +114,29 @@ fn the_settings_felixd_shows_for_each_are_accepted() {
             ]),
         ),
         (
+            "getfelix/calibrate-scale",
+            given(&[("preset", "c-to-f"), ("offset", "-0.5"), ("decimals", "1")]),
+        ),
+        (
             "getfelix/check-records",
             given(&[("schema", r#"{"type":"object","required":["id"]}"#)]),
+        ),
+        (
+            "getfelix/counter-totalizer",
+            given(&[
+                ("mode", "integrate"),
+                ("rate-unit", "per-hour"),
+                ("unit", "kWh"),
+            ]),
+        ),
+        (
+            "getfelix/excursion-budget",
+            given(&[
+                ("above", "-15"),
+                ("window", "24h"),
+                ("budget", "30m"),
+                ("max-degree-minutes", "120"),
+            ]),
         ),
         (
             "getfelix/filter-and-route",
@@ -132,6 +158,15 @@ fn the_settings_felixd_shows_for_each_are_accepted() {
             ]),
         ),
         ("getfelix/latest-value", given(&[("key", "/id")])),
+        (
+            "getfelix/machine-state",
+            given(&[
+                ("idle-above", "0.5"),
+                ("run-above", "5"),
+                ("fault-above", "25"),
+                ("debounce", "10s"),
+            ]),
+        ),
         (
             "getfelix/mask-fields",
             given(&[
@@ -163,6 +198,16 @@ fn the_settings_felixd_shows_for_each_are_accepted() {
         (
             "getfelix/rolling-summary",
             given(&[("value", "/temp"), ("key", "/room"), ("every", "5m")]),
+        ),
+        (
+            "getfelix/sensor-correlate",
+            given(&[
+                ("mode", "guarded"),
+                ("primary", "/value"),
+                ("guard", "/door"),
+                ("guard-value", "closed"),
+                ("above", "-15"),
+            ]),
         ),
         (
             "getfelix/threshold-alert",
@@ -423,6 +468,73 @@ fn nothing_a_released_module_refuses_gets_through() {
                 &[("key", "/id"), ("max-keys", "5001")],
             ],
         ),
+        (
+            "getfelix/calibrate-scale",
+            &[
+                &[("value", "value")],
+                &[("key", "device")],
+                &[("preset", "k-to-c")],
+                &[("scale", "inf")],
+                &[("offset", "abc")],
+                &[("clamp-min", "10"), ("clamp-max", "5")],
+                &[("decimals", "-1")],
+                &[("decimals", "7")],
+                &[("decimals", "1.5")],
+                &[("unknown", "1")],
+            ],
+        ),
+        (
+            "getfelix/counter-totalizer",
+            &[
+                &[("mode", "sum")],
+                &[("value", "value")],
+                &[("key", "device")],
+                &[("rate-unit", "per-day")],
+                &[("bucket", "0s")],
+                &[("bucket", "5")],
+                &[("max-keys", "0")],
+                &[("max-keys", "10001")],
+                &[("max-keys", "1.5")],
+            ],
+        ),
+        (
+            "getfelix/machine-state",
+            &[
+                &[("value", "value")],
+                &[("key", "device")],
+                &[("idle-above", "10"), ("run-above", "5")],
+                &[("run-above", "20"), ("fault-above", "10")],
+                &[("debounce", "soon")],
+                &[("max-keys", "0")],
+                &[("max-keys", "10001")],
+            ],
+        ),
+        (
+            "getfelix/excursion-budget",
+            &[
+                &[],
+                &[("above", "5"), ("below", "10")],
+                &[("above", "5"), ("window", "30s")],
+                &[("above", "5"), ("budget", "0s")],
+                &[("above", "5"), ("max-degree-minutes", "0")],
+                &[("above", "5"), ("max-keys", "0")],
+                &[("above", "5"), ("max-keys", "10001")],
+            ],
+        ),
+        (
+            "getfelix/sensor-correlate",
+            &[
+                &[("mode", "other")],
+                &[("key", "device")],
+                &[("primary", "value")],
+                &[("secondary", "backup")],
+                &[("guard", "door")],
+                &[("max-diff", "0")],
+                &[("above", "1"), ("below", "5")],
+                &[("max-keys", "0")],
+                &[("max-keys", "10001")],
+            ],
+        ),
     ];
     let entries = entries();
     for (id, cases) in refused {
@@ -488,6 +600,50 @@ fn the_edges_a_released_module_takes_are_taken() {
         (
             "getfelix/join-streams",
             &[("key", "/id"), ("missing", "reject"), ("max-keys", "5000")],
+        ),
+        (
+            "getfelix/calibrate-scale",
+            &[
+                ("preset", "w-to-kw"),
+                ("clamp-min", "0"),
+                ("clamp-max", "0"),
+                ("decimals", "0"),
+            ],
+        ),
+        (
+            "getfelix/counter-totalizer",
+            &[("mode", "counter"), ("bucket", "1s"), ("max-keys", "10000")],
+        ),
+        (
+            "getfelix/machine-state",
+            &[
+                ("idle-above", "5"),
+                ("run-above", "5"),
+                ("fault-above", "5"),
+                ("debounce", "0s"),
+                ("max-keys", "10000"),
+            ],
+        ),
+        (
+            "getfelix/excursion-budget",
+            &[
+                ("above", "20"),
+                ("below", "20"),
+                ("window", "1m"),
+                ("budget", "1s"),
+                ("max-degree-minutes", "0.000001"),
+                ("max-keys", "10000"),
+            ],
+        ),
+        (
+            "getfelix/sensor-correlate",
+            &[
+                ("mode", "divergence"),
+                ("max-diff", "0.000001"),
+                ("above", "10"),
+                ("below", "10"),
+                ("max-keys", "10000"),
+            ],
         ),
     ];
     let entries = entries();

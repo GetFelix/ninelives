@@ -15,7 +15,7 @@ const OTHER: &str = "other";
 
 /// The categories this build has words for, in the order they are shown. An
 /// entry may name another, which is shown after them under its own id.
-const KNOWN: [(&str, &str, &str); 6] = [
+const KNOWN: [(&str, &str, &str); 7] = [
     (
         "apps",
         "Apps",
@@ -41,6 +41,11 @@ const KNOWN: [(&str, &str, &str); 6] = [
         "checks",
         "Checks and privacy",
         "Refuse what is wrong, and take out what is private.",
+    ),
+    (
+        "sensors",
+        "Sensors",
+        "Calibrate, totalize, and monitor industrial and IoT telemetry streams.",
     ),
 ];
 

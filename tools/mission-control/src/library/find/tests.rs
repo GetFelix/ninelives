@@ -38,6 +38,16 @@ fn every_entry_is_under_what_it_does() {
                 ]
             ),
             ("checks", vec!["check-records", "mask-fields"]),
+            (
+                "sensors",
+                vec![
+                    "calibrate-scale",
+                    "counter-totalizer",
+                    "excursion-budget",
+                    "machine-state",
+                    "sensor-correlate",
+                ],
+            ),
         ]
     );
     for section in &sections {
@@ -64,6 +74,7 @@ fn a_category_this_build_does_not_know_is_shown_by_its_id() {
             "Summaries",
             "Routing",
             "Checks and privacy",
+            "Sensors",
             "Home automation",
             "Other"
         ]
@@ -73,7 +84,10 @@ fn a_category_this_build_does_not_know_is_shown_by_its_id() {
 
 #[test]
 fn a_search_holds_every_word_wherever_it_is() {
-    assert_eq!(find("alert"), ["threshold-alert"]);
+    assert_eq!(
+        find("alert"),
+        ["threshold-alert", "excursion-budget", "sensor-correlate"]
+    );
     assert_eq!(find("DEDUPE"), ["remove-duplicates"], "a program's name");
     assert_eq!(find("json schema"), ["check-records"], "a setting's help");
     assert_eq!(find("personal digest"), ["mask-fields"], "the summary");
@@ -114,7 +128,7 @@ fn an_empty_category_keeps_its_place() {
         .iter()
         .map(|s| s.entries.len())
         .collect();
-    assert_eq!(counts, [0, 0, 1, 0, 0, 0]);
+    assert_eq!(counts, [0, 0, 1, 0, 0, 0, 2]);
 }
 
 /// I11: a search survives its own address.

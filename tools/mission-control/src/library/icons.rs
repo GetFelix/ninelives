@@ -110,6 +110,37 @@ pub(crate) fn badge(entry_name: &str) -> Badge {
             tint: "rgba(234, 88, 12, 0.12)",
             border: "rgba(234, 88, 12, 0.28)",
         },
+        // --- Industrial & IoT sensor Wasm entries ---
+        "calibrate-scale" => Badge {
+            key: "calibrate-scale",
+            color: "#0284c7",
+            tint: "rgba(2, 132, 199, 0.12)",
+            border: "rgba(2, 132, 199, 0.28)",
+        },
+        "counter-totalizer" => Badge {
+            key: "counter-totalizer",
+            color: "#6366f1",
+            tint: "rgba(99, 102, 241, 0.12)",
+            border: "rgba(99, 102, 241, 0.28)",
+        },
+        "excursion-budget" => Badge {
+            key: "excursion-budget",
+            color: "#dc2626",
+            tint: "rgba(220, 38, 38, 0.12)",
+            border: "rgba(220, 38, 38, 0.28)",
+        },
+        "machine-state" => Badge {
+            key: "machine-state",
+            color: "#0f766e",
+            tint: "rgba(15, 118, 110, 0.12)",
+            border: "rgba(15, 118, 110, 0.28)",
+        },
+        "sensor-correlate" => Badge {
+            key: "sensor-correlate",
+            color: "#9333ea",
+            tint: "rgba(147, 51, 234, 0.12)",
+            border: "rgba(147, 51, 234, 0.28)",
+        },
         _ => Badge {
             key: "default",
             color: "var(--accent)",
@@ -364,6 +395,84 @@ fn glyph(key: &str) -> Element {
                 path { d: "M3.5 9.5h17", stroke_dasharray: "2.5 2.5", opacity: "0.6" }
                 path { d: "M3.5 17.5l4.2-3 3.5 1.5 4.3-9.5 4.5 7.5" }
                 circle { cx: "15.5", cy: "6.5", r: "2", fill: "currentColor" }
+            }
+        },
+        // Calibrate and scale: precision calibration sliders / unit conversion ticks.
+        "calibrate-scale" => rsx! {
+            svg {
+                view_box: "0 0 24 24",
+                fill: "none",
+                stroke: "currentColor",
+                stroke_width: "1.95",
+                stroke_linecap: "round",
+                stroke_linejoin: "round",
+                path { d: "M4 7h16" }
+                circle { cx: "9.5", cy: "7", r: "2.2", fill: "currentColor" }
+                path { d: "M4 12h16" }
+                circle { cx: "15.5", cy: "12", r: "2.2", fill: "currentColor" }
+                path { d: "M4 17h16" }
+                circle { cx: "11", cy: "17", r: "2.2", fill: "currentColor" }
+            }
+        },
+        // Counter and totalizer: cumulative area-under-curve integration with sigma counter bar.
+        "counter-totalizer" => rsx! {
+            svg {
+                view_box: "0 0 24 24",
+                fill: "none",
+                stroke: "currentColor",
+                stroke_width: "1.95",
+                stroke_linecap: "round",
+                stroke_linejoin: "round",
+                path { d: "M4 18.5h16" }
+                path { d: "M5 18.5V13l4.5-3.5L14 11l5-5.5v13", fill: "currentColor", fill_opacity: "0.18" }
+                path { d: "M5 13l4.5-3.5L14 11l5-5.5" }
+                circle { cx: "19", cy: "5.5", r: "1.8", fill: "currentColor" }
+            }
+        },
+        // Excursion budget: cold-chain thermometer paired with cumulative budget arc.
+        "excursion-budget" => rsx! {
+            svg {
+                view_box: "0 0 24 24",
+                fill: "none",
+                stroke: "currentColor",
+                stroke_width: "1.95",
+                stroke_linecap: "round",
+                stroke_linejoin: "round",
+                path { d: "M9 4.5a2 2 0 0 1 2 2v6.6a3.5 3.5 0 1 1-4 0V6.5a2 2 0 0 1 2-2Z" }
+                circle { cx: "9", cy: "16", r: "1.4", fill: "currentColor" }
+                path { d: "M15.5 7.5a4.5 4.5 0 1 1-1 8.8" }
+                path { d: "M15.5 9.5V12l1.8 1.2" }
+            }
+        },
+        // Machine state tracker: equipment gear hub with active cycle pulse ring.
+        "machine-state" => rsx! {
+            svg {
+                view_box: "0 0 24 24",
+                fill: "none",
+                stroke: "currentColor",
+                stroke_width: "1.9",
+                stroke_linecap: "round",
+                stroke_linejoin: "round",
+                circle { cx: "12", cy: "12", r: "3.2" }
+                path { d: "M12 3.5v2.3M12 18.2v2.3M3.5 12h2.3M18.2 12h2.3" }
+                path { d: "M6 6l1.7 1.7M16.3 16.3L18 18M18 6l-1.7 1.7M7.7 16.3L6 18" }
+                circle { cx: "12", cy: "12", r: "1.1", fill: "currentColor" }
+            }
+        },
+        // Sensor correlation: dual sensor tracks converging on a fault comparator node.
+        "sensor-correlate" => rsx! {
+            svg {
+                view_box: "0 0 24 24",
+                fill: "none",
+                stroke: "currentColor",
+                stroke_width: "1.95",
+                stroke_linecap: "round",
+                stroke_linejoin: "round",
+                circle { cx: "5.5", cy: "7", r: "2" }
+                circle { cx: "5.5", cy: "17", r: "2" }
+                path { d: "M7.5 7h4.2l2.8 5" }
+                path { d: "M7.5 17h4.2l2.8-5" }
+                circle { cx: "17.5", cy: "12", r: "2.6", fill: "currentColor" }
             }
         },
         // Generic fallback for any future or user-supplied library entry.

@@ -145,7 +145,8 @@ fn an_entrys_example_is_what_its_module_writes() {
             checked += 1;
         }
     }
-    let most = std::env::var_os("NL_LIBRARY_MODULES").map_or(3, |_| stream_entries);
+    let most = std::env::var_os("NL_LIBRARY_MODULES")
+        .map_or(shipped::MODULES.len() + 2, |_| stream_entries);
     assert_eq!(checked, most);
 }
 
@@ -162,5 +163,5 @@ fn the_modules_nine_lives_brings_have_their_hashes() {
         assert_eq!(&felixd_core::module::hash(bytes), hash);
         count += 1;
     }
-    assert_eq!(count, 1);
+    assert_eq!(count, shipped::MODULES.len());
 }

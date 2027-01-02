@@ -1,0 +1,174 @@
+# The module is library/modules/sensor-correlate.wasm, built from library/programs/sensor-correlate by
+# scripts/library_modules.sh. CI builds it again and holds this hash to what it gets.
+format = 1
+id = "getfelix/sensor-correlate"
+version = "1.0.0"
+name = "Sensor correlation"
+summary = "Cross-sensor redundant probe divergence and guarded fault detection per device with plain-English root-cause alerts."
+licence = "MIT"
+category = "sensors"
+for = ["home", "company"]
+needs-client = 2
+
+[needs]
+level = 12
+
+[[program]]
+name = "correlate"
+kind = "stream"
+module = "sha256:16e0e2ce0572c22f0de580d776d64333a126a2866acb1fc227f34fe2eba52cc6"
+view = "out"
+ordered = [["below", "above"]]
+
+[program.names]
+in = { read = "?", label = "Readings" }
+
+[[program.setting]]
+id = "mode"
+type = "text"
+label = "Correlation mode"
+help = "Compare redundant probes (divergence) or check a primary limit under a guard condition (guarded)."
+default = "divergence"
+choices = ["divergence", "guarded"]
+
+[[program.setting]]
+id = "key"
+type = "field"
+label = "Name of the device"
+help = "Where a record names the asset."
+default = "/device"
+
+[[program.setting]]
+id = "primary"
+type = "field"
+label = "Primary sensor field"
+help = "Where the primary numeric reading is in a record."
+default = "/value"
+
+[[program.setting]]
+id = "secondary"
+type = "field"
+label = "Secondary probe field"
+help = "Where the redundant numeric reading is in divergence mode."
+default = "/secondary"
+
+[[program.setting]]
+id = "max-diff"
+type = "number"
+label = "Maximum probe divergence"
+help = "Alert in divergence mode when |primary - secondary| exceeds this."
+default = "2"
+min = 0.000001
+
+[[program.setting]]
+id = "guard"
+type = "field"
+label = "Guard condition field"
+help = "Where the guard state (such as /door or /flow) is in guarded mode."
+default = "/guard"
+
+[[program.setting]]
+id = "guard-value"
+type = "text"
+label = "Guard trigger value"
+help = "Value of the guard field that arms the fault check, such as closed or 0."
+default = "closed"
+
+[[program.setting]]
+id = "above"
+type = "number"
+label = "Fault above"
+help = "In guarded mode, alert when primary exceeds this while guard matches."
+
+[[program.setting]]
+id = "below"
+type = "number"
+label = "Fault below"
+help = "In guarded mode, alert when primary falls below this while guard matches."
+
+[[program.setting]]
+id = "max-keys"
+type = "number"
+label = "Most devices tracked"
+help = "One more is rejected."
+default = "1000"
+min = 1
+max = 10000
+whole = true
+
+[example]
+say = "A freezer warms to -10 C while the door is open (no fault). When it stays at -10 C with the door closed, a compressor fault fires on alert."
+
+[example.set]
+mode = "guarded"
+primary = "/value"
+guard = "/door"
+guard-value = "closed"
+above = "-15"
+
+[[example.step]]
+in = '{"device":"freezer-1","value":-10.0,"door":"open","ts":"2026-12-25T00:00:00Z"}'
+out = ['{"device":"freezer-1","fault_count":0,"guard":"open","mode":"guarded","primary":-10.0,"reason":"Operating within correlated limits.","state":"ok","ts":"2026-12-25T00:00:00Z","value":-10.0}']
+
+[[example.step]]
+in = '{"device":"freezer-1","value":-10.0,"door":"closed","ts":"2026-12-25T00:01:00Z"}'
+out = ['{"device":"freezer-1","fault_count":1,"guard":"closed","mode":"guarded","primary":-10.0,"reason":"freezer-1: primary reading -10 exceeded -15 while /door is closed.","state":"alert","ts":"2026-12-25T00:01:00Z","value":-10.0}', '{"device":"freezer-1","state":"alert","value":-10.0,"reason":"freezer-1: primary reading -10 exceeded -15 while /door is closed."}']
+
+[watch]
+healthy = "behind < 100 and last-input < 5m"
+
+[[watch.figure]]
+id = "faulting"
+label = "Devices faulting"
+show = "count"
+of = "state"
+is = "alert"
+bad = "> 0"
+
+[[watch.figure]]
+id = "devices"
+label = "Devices monitored"
+show = "count"
+
+[[watch.figure]]
+id = "faults"
+label = "Faults detected"
+show = "sum"
+of = "fault_count"
+
+[watch.table]
+first = { field = "state", is = "alert" }
+
+[[watch.table.column]]
+field = "device"
+label = "Device"
+type = "text"
+
+[[watch.table.column]]
+field = "state"
+label = "Status"
+type = "state"
+
+[[watch.table.column]]
+field = "value"
+label = "Primary"
+type = "number"
+
+[[watch.table.column]]
+field = "reason"
+label = "Diagnosis"
+type = "text"
+
+[[watch.table.column]]
+field = "fault_count"
+label = "Faults"
+type = "number"
+
+[[watch.table.column]]
+field = "ts"
+label = "Updated"
+type = "time"
+
+[[watch.alert]]
+when = "faulting > 0"
+say = "{key} reported a correlated sensor fault"

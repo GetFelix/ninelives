@@ -144,7 +144,10 @@ class TestDevForward(unittest.TestCase):
         self.assertEqual(fwd.guess_app_ports("openbao-vault")[0][:2], (8200, 8200))
         self.assertEqual(fwd.guess_app_ports("repo-forgejo")[0][:2], (3000, 3000))
         self.assertEqual(fwd.guess_app_ports("db-postgres")[0][:2], (5432, 5432))
-        self.assertEqual(fwd.guess_app_ports("plain-debian"), [])
+        self.assertEqual(fwd.guess_app_ports("debian-vm")[0][:2], (22, 2222))
+        self.assertEqual(fwd.guess_app_ports("ubuntu-vm")[0][:2], (22, 2222))
+        self.assertEqual(fwd.guess_app_ports("fedora-vm")[0][:2], (22, 2222))
+        self.assertEqual(fwd.guess_app_ports("custom-box"), [])
 
     def test_parse_ipam_records_vlan_lan_and_tunnel(self):
         records = [

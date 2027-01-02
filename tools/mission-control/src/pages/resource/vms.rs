@@ -1807,6 +1807,27 @@ fn app_endpoints(vm_name: &str) -> &'static [AppEndpointHint] {
                 url: "http://127.0.0.1:2019/config/",
             },
         ]
+    } else if low.contains("debian") {
+        &[AppEndpointHint {
+            label: "SSH (Debian)",
+            remote_port: 22,
+            local_port: 2222,
+            url: "ssh debian@127.0.0.1 -p 2222",
+        }]
+    } else if low.contains("ubuntu") {
+        &[AppEndpointHint {
+            label: "SSH (Ubuntu)",
+            remote_port: 22,
+            local_port: 2222,
+            url: "ssh ubuntu@127.0.0.1 -p 2222",
+        }]
+    } else if low.contains("fedora") {
+        &[AppEndpointHint {
+            label: "SSH (Fedora)",
+            remote_port: 22,
+            local_port: 2222,
+            url: "ssh fedora@127.0.0.1 -p 2222",
+        }]
     } else {
         &[]
     }
@@ -2132,6 +2153,9 @@ fn ShortLivedSshView(vm_name: String, is_app_runner: bool) -> Element {
     );
 
     rsx! {
+        if !app_endpoints(&vm_name).is_empty() {
+            AppConnectPanel { vm_name: vm_name.clone(), spec: None }
+        }
         Panel {
             title: "Short-lived certificate SSH (zero static keys)".to_string(),
             meta: "nl-credentials · Ed25519 OpenSSH user certificates (PROTOCOL.certkeys)".to_string(),

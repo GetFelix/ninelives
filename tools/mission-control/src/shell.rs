@@ -1051,11 +1051,8 @@ pub(crate) fn Shell() -> Element {
         div {
             class: "console",
             "data-theme": if light_theme() { Some("light") } else { None },
-            style: format!(
-                "--sidebar-width:{}px;{}",
-                sidebar_w(),
-                if resizing() { "user-select:none;cursor:col-resize;" } else { "" }
-            ),
+            "data-resizing": if resizing() { "1" } else { "0" },
+            style: format!("--sidebar-width:{}px;", sidebar_w()),
             onmounted: move |e| console.set(Some(e.data())),
             onpointermove: move |e| {
                 if resizing() {
@@ -1065,6 +1062,11 @@ pub(crate) fn Shell() -> Element {
                     }
                     let x = e.client_coordinates().x.round() as i32;
                     sidebar_w.set(x.clamp(MIN_SIDEBAR_W, MAX_SIDEBAR_W));
+                }
+            },
+            onmousemove: move |e| {
+                if resizing() && e.held_buttons().is_empty() {
+                    resizing.set(false);
                 }
             },
             onpointerup: move |_| {
@@ -1095,6 +1097,32 @@ pub(crate) fn Shell() -> Element {
                 Explorer::Closed => "closed",
             },
             "data-search": if search_open() { "open" } else { "closed" },
+            if resizing() {
+                div {
+                    class: "resize-shield",
+                    "aria-hidden": "true",
+                    onpointermove: move |e| {
+                        if e.held_buttons().is_empty() {
+                            resizing.set(false);
+                            return;
+                        }
+                        let x = e.client_coordinates().x.round() as i32;
+                        sidebar_w.set(x.clamp(MIN_SIDEBAR_W, MAX_SIDEBAR_W));
+                    },
+                    onmousemove: move |e| {
+                        if e.held_buttons().is_empty() {
+                            resizing.set(false);
+                            return;
+                        }
+                        let x = e.client_coordinates().x.round() as i32;
+                        sidebar_w.set(x.clamp(MIN_SIDEBAR_W, MAX_SIDEBAR_W));
+                    },
+                    onpointerup: move |_| resizing.set(false),
+                    onmouseup: move |_| resizing.set(false),
+                    onpointercancel: move |_| resizing.set(false),
+                    onclick: move |_| resizing.set(false),
+                }
+            }
             header { class: "top",
                 // The first stop of the Tab key, seen only then: past the top
                 // bar, the entries and the tree.

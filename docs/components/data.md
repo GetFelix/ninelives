@@ -190,33 +190,77 @@ identity after each crash.
 | The disk is too small for the workload | Services hit their quotas or the disk fills | A larger disk is used from the next boot on, where the partition is the last. |
 | A new e2fsprogs or profile change adds a feature | The image check fails the build | The feature list is exact. |
 
+### Encryption at rest (S16, #60)
+
+When `[machine].data_encryption` is configured in `init.toml` (`"tpm"` in
+production, or explicit opt-in `"dev-fallback"` with `data_encryption_dev_keyfile`
+for no-TPM development images; checked strictly by `init check`), PID 1
+provisions or unlocks the data partition before mounting it
+(`init/src/data/crypt.rs`, `init/src/data/tpm_seal.rs`,
+`init/src/data/crypt_linux.rs`):
+
+- **Cipher and container:** LUKS2 with `aes-xts-plain64`, 512-bit key (256-bit
+  effective AES-XTS), 4096-byte sectors, Argon2id PBKDF, and optional
+  `hmac-sha256` dm-integrity per [0037](../decisions/0037-encryption-at-rest.md)
+  (`data_encryption_integrity = true`).
+- **First boot:** only a partition whose first 4 KiB are all zeros or the
+  explicit unformatted marker (`ninelives data partition, not formatted, v1\n`)
+  is provisioned. PID 1 draws a 64-byte CSPRNG key (`getrandom`), seals it to
+  the machine's TPM 2.0 under the SRK bound to the configured SHA-256 PCR
+  policy (default `[7, 11, 12, 13]`: Secure Boot, UKI, kernel command line,
+  sysext/addons) with `ADMIN_WITH_POLICY` and without `USER_WITH_AUTH`, formats
+  LUKS2 storing the `NLSEAL1` sealed blob as a LUKS2 JSON token, unlocks
+  `/dev/mapper/nl-data`, immediately volatile-zeroizes the key in memory
+  (`sys::zeroize`), formats the hardened ext4 filesystem inside the decrypted
+  mapping, and mounts it with `nosuid,nodev,noexec,prjquota,resuid=<init_uid>`.
+- **Subsequent boots:** PID 1 validates the LUKS2 binary header and its SHA-256
+  checksum, reads the sealed token, unseals the key from `/dev/tpmrm0` under a
+  live `TPM2_PolicyPCR` session, unlocks `/dev/mapper/nl-data`, and immediately
+  zeroizes the key. Any PCR mismatch (`TPM_RC_POLICY_FAIL`), absent TPM under
+  `tpm` policy, corrupted LUKS header, existing plaintext ext4 partition,
+  wiped tombstone, or unrecognized non-empty partition fails closed (`degraded`)
+  and never falls back to plaintext or formats over existing bytes.
+- **S25 cryptographic wipe:** `init wipe-data <devname> --confirm-wipe` closes
+  `nl-data`, erases all LUKS2 keyslots, shreds the primary header and token
+  metadata, removes any explicit dev keyfile, and writes the `NLWIPED1`
+  tombstone so prior ciphertext is permanently unrecoverable and never mistaken
+  for a blank partition.
+
 ## Security
 
-**What runs.** Nothing on the machine. `mke2fs` runs in the image build, in
-the tools set, on no input but its fixed arguments. Moving it out of the
-machine removes a program that would otherwise run before the drop and
-parse a disk an attacker may have written (T68).
+**What runs.** On pre-M4 plaintext images (`data_encryption = "off"`), nothing
+formats on the machine: `mke2fs` runs in the image build, in the tools set, on
+no input but its fixed arguments. Moving it out of the machine removes a
+program that would otherwise run before the drop and parse a disk an attacker
+may have written (T68). When S16 encryption is enabled, PID 1 validates the
+4 KiB header before running `cryptsetup` or first-boot `mke2fs` and passes raw
+key material strictly over stdin pipes, wiping buffers immediately with
+volatile writes (`sys::zeroize`).
 
-**What the kernel parses.** On first boot, only metadata the build wrote.
-On later boots, whatever earlier boots wrote, and offline tampering (X7)
-can reach the kernel's ext4 parser before the drop. That gap is unchanged
-by this page: S16 closes it at M4 (T52, T68). The exact feature list keeps
-the parser's reach to what the init needs. `metadata_csum` catches
+**What the kernel parses.** On pre-M4 plaintext images, offline tampering (X7)
+can reach the kernel's ext4 parser before the drop. With S16 enabled
+(`data_encryption = "tpm"` and `data_encryption_integrity = true`), the
+filesystem lives inside LUKS2 with keyed checksums (`0037`) and a key sealed to
+the machine's TPM 2.0 measured boot (T52, T68). The exact ext4 feature list
+keeps the parser's reach to what the init needs. `metadata_csum` catches
 accidental corruption, not tampering, since a writer can recompute the
 checksums.
 
 **Shared values.** Every machine of one release and architecture has the
-same filesystem UUID and directory hash seed. Neither is a secret, and the
-machine's identity lives in the files the join writes, not in the
-filesystem. A known hash seed lets someone who chooses many names in one
-directory make them collide, which slows lookups in that directory or
-fills its index early. Every directory on the partition belongs to one
+same filesystem UUID and directory hash seed on pre-M4 plaintext images.
+Neither is a secret, and the machine's identity lives in the files the join
+writes, not in the filesystem. A known hash seed lets someone who chooses many
+names in one directory make them collide, which slows lookups in that directory
+or fills its index early. Every directory on the partition belongs to one
 service and sits under that service's quota, so a service can only slow
 itself. This is revisited if Felix ever names files from client input.
 
 **Requirements.** S3 (`noexec`, `nosuid`, `nodev`, with the init), S8 and
-S11 (where credentials and records live), S16 later. **Threats.** T68
-(less code before the drop), T19 and T52 unchanged until S16.
+S11 (where credentials and records live), S16 (`init/src/data/crypt.rs`,
+`init/src/data/tpm_seal.rs`, `init/src/data/crypt_linux.rs`; default-on in M4
+images with S13). **Threats.** T68 (less code before the drop; closed against
+offline tampering with S16 + S13), T52 (closed by S16 once enabled in M4
+images), T19 unchanged (root on a running machine reaches the unlocked device).
 
 ## Test plan
 
@@ -231,11 +275,13 @@ S11 (where credentials and records live), S16 later. **Threats.** T68
 | The table for a larger disk, for one as large as the image, for a partition that isn't the last, damaged tables; the boot after a cut at each step | Unit (`volumes/table/tests.rs`, `data/grow.rs`) | [Growing](#growing) |
 | A storage machine on a 12 GiB disk: the partition and the filesystem fill it, and stay so | The cluster test with VMs | [Growing](#growing) |
 | Corrupt one metadata block in a copy and boot: the filesystem goes read-only or fails to mount, and the machine is `degraded` | qemu fault test ([#50](https://github.com/GetFelix/ninelives/issues/50)) | the corruption rows |
+| S16 first-boot LUKS2 provision + TPM2 PCR seal -> unlock -> mount; subsequent-boot unseal -> unlock; PCR mismatch hard fail (even under dev-fallback); absent TPM refusal; corrupted/unknown/plaintext partition refusal; volatile key zeroization; S25 cryptographic wipe & replay refusal; TPM 2.0 Library Part 3 wire-protocol roundtrip; `init check` policy validation | Unit (`init/src/data/crypt/tests.rs`, `init/src/data/tpm_seal/tests.rs`, `init/src/config/tests.rs`) | S16, S25 wipe |
+| End-to-end qemu with `swtpm`: disk read elsewhere or booted with modified UKI yields no plaintext and fails unseal | qemu + `swtpm` (with S13 M4 images) | S16, S13 |
 
 ## Open questions
 
 | Question | Proposal | Decides | Needed by |
 |---|---|---|---|
-| Encryption at rest needs a key that exists only on the machine, so the filesystem inside it cannot come from the build | At M4 a short-lived program formats the opened mapping on first boot. It runs under its own uid with no capabilities and writes only the one device node PID 1 hands it; the build-time filesystem is then dropped. | [#60](https://github.com/GetFelix/ninelives/issues/60) | M4 |
+| Encryption at rest needs a key that exists only on the machine, so the filesystem inside it cannot come from the build | Implemented in `init/src/data/crypt.rs` and `init/src/data/tpm_seal.rs` ([#60](https://github.com/GetFelix/ninelives/issues/60)); M4 images will flip `data_encryption = "tpm"` on once S13 signed UKIs and `swtpm` boot checks land. | [#60](https://github.com/GetFelix/ninelives/issues/60), [#9](https://github.com/GetFelix/ninelives/issues/9) | M4 |
 | Room for the data partition on the compute image, where the volumes lie behind it | A larger `data_mib` for the profile, or the volumes moved back when the machine first boots, before they hold anything | A machine that runs VMs and keeps streams | A cluster of one machine |
 | A journal as large as the disk deserves | Measure a storage machine's writes on the small one first | Felix's writes on a real disk | Bare metal |

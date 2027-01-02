@@ -654,3 +654,23 @@ fn firewall_load_refuses_what_init_filters_did_not_write() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn wipe_data_requires_confirmation_and_plain_device_name() {
+    let missing_confirm = Command::new(INIT)
+        .args(["wipe-data", "vda7"])
+        .output()
+        .unwrap();
+    assert_eq!(missing_confirm.status.code(), Some(2));
+
+    let bad_dev = Command::new(INIT)
+        .args(["wipe-data", "../vda7", "--confirm-wipe"])
+        .output()
+        .unwrap();
+    assert_eq!(bad_dev.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&bad_dev.stderr).contains("plain /dev entry"),
+        "{}",
+        String::from_utf8_lossy(&bad_dev.stderr)
+    );
+}

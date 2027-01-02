@@ -43,6 +43,27 @@ impl DataOps for Sysfs {
             .is_ok_and(|s| FileType::from_raw_mode(s.st_mode) == FileType::BlockDevice)
     }
 
+    fn unlock(&mut self, name: &str, machine: &Machine) -> Result<String, crate::machine::Failure> {
+        let policy = machine
+            .encryption_policy()
+            .map_err(super::crypt::CryptError::to_failure)?;
+        if policy == super::crypt::EncryptionPolicy::Off {
+            return Ok(name.to_owned());
+        }
+        let mut backend = super::crypt_linux::LinuxCryptBackend;
+        let mut tpm =
+            super::tpm_seal::Tpm2Sealer::new(super::crypt_linux::LinuxTpmTransport::default());
+        let outcome = super::crypt::provision_or_unlock(
+            &mut backend,
+            &mut tpm,
+            name,
+            &machine.data_partition,
+            &policy,
+        )
+        .map_err(super::crypt::CryptError::to_failure)?;
+        Ok(outcome.mount_device().to_owned())
+    }
+
     fn mount(&mut self, name: &str, machine: &Machine) -> Result<(), i32> {
         let data =
             CString::new(super::options(machine)).map_err(|_| Errno::INVAL.raw_os_error())?;

@@ -581,7 +581,7 @@ against them ([0015](decisions/0015-plugins.md)).
 | T49 | A production machine boots a development image with a console shell | X6, X7 | B6 | Production refuses development images | gap: S22 |
 | T50 | A malicious, old, withheld or badly timed update | X6, X1 | B6 | Signed, fresh, staged updates; versions reported | gap: S22 |
 | T51 | A rollback onto a Felix that cannot read the data | X6, X4 | B6 | Rollback limited to images whose Felix reads the data partition | gap: S22 |
-| T52 | Read the data partition from a stolen disk or a cloud snapshot: credentials, signing seeds, the log | X7 | B1 | Encryption at rest with the key sealed to the machine's boot state | gap: S16 (M4); accepted before M4 |
+| T52 | Read the data partition from a stolen disk or a cloud snapshot: credentials, signing seeds, the log | X7 | B1 | Encryption at rest with LUKS2 (`aes-xts-plain64`, 512-bit key, optional `hmac-sha256` integrity per [0037](decisions/0037-encryption-at-rest.md)) and the key sealed to the machine's TPM 2.0 PCR policy (`init/src/data/crypt.rs`, `init/src/data/tpm_seal.rs`, `init check`, S25 `init wipe-data`) | S16 (`init/src/data/crypt/tests.rs`, `init/src/data/tpm_seal/tests.rs`, `init/src/config/tests.rs`); default-on + qemu `swtpm` check follow with M4 S13 images ([#60](https://github.com/GetFelix/ninelives/issues/60)) |
 | T53 | A console login | X7 | B1 | No shell in production images | S1 |
 | T54 | DMA from a device | X7 | B1 | IOMMU on in strict mode, through the hardening config | S2 |
 | T55 | Firmware or bootloader implants, cold-boot memory reads | X7 | B1 | None | accepted (hardware and firmware are trusted) |
@@ -635,7 +635,7 @@ These are tracked from [#74](https://github.com/GetFelix/ninelives/issues/74), w
 Closed by new requirements on this repository:
 
 - **S15** ([#59](https://github.com/GetFelix/ninelives/issues/59)) authenticated time (T7, T63): the hypervisor clock is built, with a qemu check that a plain NTP server on the machine's network cannot move its clock or be asked (boot-test, `boot_image.py --rogue-ntp`); NTS for physical machines, which have none, is not, and a physical machine cannot join until it is
-- **S16** ([#60](https://github.com/GetFelix/ninelives/issues/60)) encryption at rest (T24 offline, T52)
+- **S16** ([#60](https://github.com/GetFelix/ninelives/issues/60)) encryption at rest (T24 offline, T52): LUKS2 (`aes-xts-plain64`, 512-bit key, optional `hmac-sha256` integrity per [0037](decisions/0037-encryption-at-rest.md)), TPM 2.0 PCR-bound key sealing/unsealing, volatile key zeroization, `init check` policy validation, and S25 `init wipe-data` are built and unit-tested (`init/src/data/crypt.rs`, `init/src/data/tpm_seal.rs`, `init/src/data/crypt_linux.rs`); enabling `data_encryption = "tpm"` by default and end-to-end qemu `swtpm` verification land with M4 S13 images
 - **S17** ([#61](https://github.com/GetFelix/ninelives/issues/61)) CPU microcode and mitigations (T47, T56)
 - **S18** ([#62](https://github.com/GetFelix/ninelives/issues/62)) egress limited per service (T18)
 - **S19** ([#63](https://github.com/GetFelix/ninelives/issues/63)) credentials per machine, certificates at most 24 h and renewed on the machine, shared secrets listed (T4, T30, T31, T32). Gated on where the CA keys live ([#16](https://github.com/GetFelix/ninelives/issues/16)). Narrowing a machine to its role's needs is blocked upstream.

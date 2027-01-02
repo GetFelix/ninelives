@@ -38,6 +38,20 @@ pub(crate) trait DataOps {
     /// Whether `/dev/<name>` is there yet: sysfs can list a partition a
     /// moment before devtmpfs has its node.
     fn node_ready(&mut self, name: &str) -> bool;
+    /// When S16 encryption is enabled on `machine`, provisions (first boot on a
+    /// blank partition) or unlocks the LUKS2 volume and returns the decrypted
+    /// block device name under `/dev` (e.g. `"mapper/nl-data"`). When
+    /// encryption is off, returns `Ok(name.to_owned())`.
+    fn unlock(&mut self, name: &str, machine: &Machine) -> Result<String, Failure> {
+        if machine.data_encryption == crate::config::DataEncryption::Off {
+            Ok(name.to_owned())
+        } else {
+            Err(Failure {
+                step: crypt::STEP_OPEN,
+                errno: ENODEV,
+            })
+        }
+    }
     /// Mounts `/dev/<name>` with `options(machine)`.
     fn mount(&mut self, name: &str, machine: &Machine) -> Result<(), i32>;
     /// Opens the mounted `data_mount` and keeps the fd (`$DATA`).
@@ -70,9 +84,10 @@ pub(crate) fn options(machine: &Machine) -> String {
     format!("prjquota,resuid={}", machine.init_uid)
 }
 
-/// Finds and mounts the data partition. Any failure leaves it unmounted
-/// and makes the machine `degraded`; nothing is ever formatted, and there
-/// is no retry in this boot.
+/// Finds and mounts the data partition (provisioning or unlocking LUKS2 first
+/// when S16 encryption is configured). Any failure leaves it unmounted and
+/// makes the machine `degraded`; a non-blank unknown or corrupted partition is
+/// never formatted, and there is no retry in this boot.
 pub(crate) fn mount(ops: &mut impl DataOps, machine: &Machine) -> Result<(), Failure> {
     let fail = |step, errno| Failure { step, errno };
     let disks = ops.root_disks().map_err(|e| fail(ROOT_DISK, e))?;
@@ -86,7 +101,8 @@ pub(crate) fn mount(ops: &mut impl DataOps, machine: &Machine) -> Result<(), Fai
             [] => {}
             [one] => {
                 if ops.node_ready(one) {
-                    ops.mount(one, machine).map_err(|e| fail(MOUNT, e))?;
+                    let target = ops.unlock(one, machine)?;
+                    ops.mount(&target, machine).map_err(|e| fail(MOUNT, e))?;
                     return ops.open(machine).map_err(|e| fail(OPEN, e));
                 }
             }
@@ -365,9 +381,13 @@ pub(crate) fn dir_step(dir: &Dir, stage: Stage) -> &'static str {
 
 #[cfg(target_os = "linux")]
 pub(crate) mod beneath;
+pub(crate) mod crypt;
+#[cfg(all(target_os = "linux", not(test)))]
+pub(crate) mod crypt_linux;
 pub(crate) mod grow;
 #[cfg(all(target_os = "linux", not(test)))]
 pub(crate) mod linux;
+pub(crate) mod tpm_seal;
 
 #[cfg(test)]
 mod tests;

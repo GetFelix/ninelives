@@ -51,11 +51,30 @@ const JOURNAL_SECTORS: u64 = 2048;
 /// dm-integrity's superblock's room, which has to be zeros before it formats.
 pub(crate) const SUPERBLOCK: usize = 4096;
 
+/// Overwrites key material in `bytes` with zeros so it does not linger in
+/// memory after use (S16). Uses volatile writes in `sys` on Linux.
+pub(crate) fn wipe(bytes: &mut [u8]) {
+    #[cfg(target_os = "linux")]
+    crate::sys::zeroize(bytes);
+    #[cfg(not(target_os = "linux"))]
+    {
+        bytes.fill(0);
+        std::hint::black_box(bytes);
+    }
+}
+
 /// The machine's keys for the volumes partition.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Keys {
     pub(crate) xts: [u8; XTS_KEY],
     pub(crate) hmac: [u8; HMAC_KEY],
+}
+
+impl Drop for Keys {
+    fn drop(&mut self) {
+        wipe(&mut self.xts);
+        wipe(&mut self.hmac);
+    }
 }
 
 impl std::fmt::Debug for Keys {
@@ -154,6 +173,13 @@ pub(crate) struct Target {
     pub(crate) kind: &'static str,
     pub(crate) length: u64,
     pub(crate) params: String,
+}
+
+impl Drop for Target {
+    fn drop(&mut self) {
+        let mut bytes = std::mem::take(&mut self.params).into_bytes();
+        wipe(&mut bytes);
+    }
 }
 
 impl std::fmt::Debug for Target {

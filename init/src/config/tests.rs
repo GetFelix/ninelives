@@ -2931,3 +2931,97 @@ fn a_renewal_helper_may_write_its_services_restart_fifo_and_no_other() {
         "a renewal helper's Landlock write list must be exactly [\"/var/lib/ninelives/credentials/felix-broker\"]",
     );
 }
+
+#[test]
+fn data_encryption_policy_is_strictly_validated() {
+    let with_machine =
+        |extra: &str| VALID.replace("data_wait_s = 60\n", &format!("data_wait_s = 60\n{extra}"));
+
+    // Default (omitted) is Off with default measured-boot PCRs.
+    let default = load(VALID.as_bytes()).unwrap_or_else(|p| panic!("{p:#?}"));
+    assert_eq!(default.machine.data_encryption, DataEncryption::Off);
+    assert_eq!(default.machine.data_encryption_pcrs, vec![7, 11, 12, 13]);
+    assert_eq!(default.machine.data_encryption_dev_keyfile, None);
+    assert!(!default.machine.data_encryption_integrity);
+
+    // Production TPM mode with default PCRs and optional integrity.
+    let tpm = load(
+        with_machine("data_encryption = \"tpm\"\ndata_encryption_integrity = true\n").as_bytes(),
+    )
+    .unwrap_or_else(|p| panic!("{p:#?}"));
+    assert_eq!(tpm.machine.data_encryption, DataEncryption::Tpm);
+    assert!(tpm.machine.data_encryption_integrity);
+    assert!(tpm.machine.encryption_policy().is_ok());
+
+    // Custom PCRs accepted under tpm mode.
+    let custom = load(
+        with_machine("data_encryption = \"tpm\"\ndata_encryption_pcrs = [7, 11]\n").as_bytes(),
+    )
+    .unwrap_or_else(|p| panic!("{p:#?}"));
+    assert_eq!(custom.machine.data_encryption_pcrs, vec![7, 11]);
+
+    // Explicit dev-fallback requires an explicit keyfile outside data_mount.
+    let dev = load(
+        with_machine(
+            "data_encryption = \"dev-fallback\"\n\
+             data_encryption_dev_keyfile = \"/run/dev-data.key\"\n",
+        )
+        .as_bytes(),
+    )
+    .unwrap_or_else(|p| panic!("{p:#?}"));
+    assert_eq!(dev.machine.data_encryption, DataEncryption::DevFallback);
+    assert!(dev.machine.encryption_policy().is_ok());
+
+    // Invalid mode refused.
+    refused(
+        &with_machine("data_encryption = \"plaintext\"\n"),
+        "expected `off`, `tpm`, or `dev-fallback`",
+    );
+    // dev_keyfile refused under production `tpm` and under `off`.
+    refused(
+        &with_machine(
+            "data_encryption = \"tpm\"\n\
+             data_encryption_dev_keyfile = \"/run/dev-data.key\"\n",
+        ),
+        "allowed only when `machine.data_encryption` is `dev-fallback`",
+    );
+    refused(
+        &with_machine("data_encryption_dev_keyfile = \"/run/dev-data.key\"\n"),
+        "allowed only when `machine.data_encryption` is `dev-fallback`",
+    );
+    // dev-fallback without a keyfile is refused.
+    refused(
+        &with_machine("data_encryption = \"dev-fallback\"\n"),
+        "required when `machine.data_encryption` is `dev-fallback`",
+    );
+    // dev-fallback keyfile inside data_mount is refused.
+    refused(
+        &with_machine(
+            "data_encryption = \"dev-fallback\"\n\
+             data_encryption_dev_keyfile = \"/var/lib/ninelives/dev.key\"\n",
+        ),
+        "must not lie inside `machine.data_mount`",
+    );
+    // PCRs / integrity set while encryption is off are refused.
+    refused(
+        &with_machine("data_encryption_pcrs = [7, 11]\n"),
+        "set while `machine.data_encryption` is off",
+    );
+    refused(
+        &with_machine("data_encryption_integrity = true\n"),
+        "set while `machine.data_encryption` is off",
+    );
+    // Invalid PCR values (empty, out of range, duplicate) are refused.
+    refused(
+        &with_machine("data_encryption = \"tpm\"\ndata_encryption_pcrs = []\n"),
+        "must list at least one PCR",
+    );
+    refused(
+        &with_machine("data_encryption = \"tpm\"\ndata_encryption_pcrs = [24]\n"),
+        "every entry must be an integer 0..=23",
+    );
+    refused(
+        &with_machine("data_encryption = \"tpm\"\ndata_encryption_pcrs = [7, 7]\n"),
+        "duplicate PCR 7",
+    );
+}

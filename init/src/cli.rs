@@ -27,6 +27,7 @@ and its users against the image's; \
 `init host-clock` marks the clock synchronized and keeps it so; \
 `init boot-slot begin <state-file>` decrements trial boot attempts; \
 `init boot-slot confirm <state-file> <init-state.json>` confirms a healthy trial boot; \
+`init wipe-data <devname> --confirm-wipe [--dev-keyfile <path>]` cryptographically wipes a LUKS2 data partition (S25); \
 `init firewall load <dir> <scope>` loads the one `init filters` wrote \
 (scope: first-boot|core|storage|worker|issuer)";
 
@@ -57,6 +58,12 @@ pub(crate) fn run(args: impl IntoIterator<Item = OsString>) -> i32 {
         }
         [cmd, action, state_file, init_state] if cmd == "boot-slot" && action == "confirm" => {
             boot_slot_confirm(state_file, init_state)
+        }
+        [cmd, dev, flag] if cmd == "wipe-data" && flag == "--confirm-wipe" => wipe_data(dev, None),
+        [cmd, dev, flag, kf_flag, kf_path]
+            if cmd == "wipe-data" && flag == "--confirm-wipe" && kf_flag == "--dev-keyfile" =>
+        {
+            wipe_data(dev, Some(kf_path))
         }
         [cmd, action, path, scope] if cmd == "firewall" => {
             let Some(scope) = parse_scope(scope) else {
@@ -184,6 +191,57 @@ fn boot_slot_confirm(state_file: &OsString, init_state: &OsString) -> i32 {
         confirmed.new_min_epoch
     );
     0
+}
+
+/// `init wipe-data`: S25 cryptographic wipe of an encrypted data partition.
+#[allow(clippy::print_stdout, clippy::print_stderr)]
+fn wipe_data(dev: &OsString, dev_keyfile: Option<&OsString>) -> i32 {
+    let Some(device) = dev.to_str() else {
+        eprintln!("init wipe-data: invalid device name");
+        return 2;
+    };
+    if !crate::data::plain_name(device.as_bytes()) {
+        eprintln!("init wipe-data: device name must be a plain /dev entry (e.g. vda7)");
+        return 2;
+    }
+    let policy = match dev_keyfile {
+        Some(path) => {
+            let Some(p) = path.to_str() else {
+                eprintln!("init wipe-data: invalid dev-keyfile path");
+                return 2;
+            };
+            crate::data::crypt::EncryptionPolicy::DevFallback {
+                pcrs: crate::data::tpm_seal::PcrPolicy::measured_boot(),
+                keyfile_path: p.to_owned(),
+                integrity: false,
+            }
+        }
+        None => crate::data::crypt::EncryptionPolicy::TpmRequired {
+            pcrs: crate::data::tpm_seal::PcrPolicy::measured_boot(),
+            integrity: false,
+        },
+    };
+    #[cfg(all(target_os = "linux", not(test)))]
+    {
+        let mut backend = crate::data::crypt_linux::LinuxCryptBackend;
+        match crate::data::crypt::wipe_data_partition(&mut backend, device, &policy) {
+            Ok(()) => {
+                println!("init wipe-data: /dev/{device}: wiped");
+                0
+            }
+            Err(e) => {
+                let f = e.to_failure();
+                eprintln!("init wipe-data: {}: errno {}", f.step, f.errno);
+                1
+            }
+        }
+    }
+    #[cfg(not(all(target_os = "linux", not(test))))]
+    {
+        let _ = (device, policy);
+        eprintln!("init wipe-data: runs only on Linux");
+        2
+    }
 }
 
 /// `init host-clock` (`ptp`): it ends only when the kernel refuses.

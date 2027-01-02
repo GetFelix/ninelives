@@ -250,5 +250,6 @@ sudo ip link set nldev0 up
 ## If it doesn't work, or you want to know more
 
 - [A cluster on your own computer](https://github.com/GetFelix/ninelives/blob/main/docs/guides/cluster-in-vms.md) explains what runs where, what each step does, how `forward` and `seed-os` work, and how to troubleshoot common errors.
+- **Exploring `v0.1.0-preview.6` (staged on `main`):** check out the new [MQTT & Sensor Pipelines](/sensors/) guide covering the 10-module **Sensors & IoT** Durable Wasm Suite and `fx stream mount` ([full guide](https://github.com/GetFelix/ninelives/blob/main/docs/guides/mqtt-sensors.md)), plus per-VM NIC firewall rules & security groups (`fx vm firewall`), the stateless `nl-web` edge gateway (`fx web open`), human-in-the-loop approvals (`fx waiting` / `fx say`), and call-level update comparisons (`fx try`).
 - It is for trying things out. The keys are throwaway ones, there is one copy of the log, and only your computer can reach the machines.
 - Something odd? Say so in [Discussions](https://github.com/GetFelix/ninelives/discussions).

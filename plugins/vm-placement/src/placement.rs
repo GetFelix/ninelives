@@ -283,6 +283,25 @@ pub enum Input {
         number: u64,
         machine: String,
     },
+    /// vm-qemu on `host` reported progress/completion/rollback for its side of
+    /// a live migration (`vm-qemu.migrate.<vm>.<host>`, `#337`).
+    Migrated {
+        host: String,
+        vm: String,
+        start: u64,
+        said: MigrationSaid,
+    },
+}
+
+/// What a `vm-qemu` driver reports for its side of a live migration (`#337`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MigrationSaid {
+    /// Target spawned `-incoming defer` and is listening for the mTLS stream.
+    Ready,
+    /// Target completed RAM transfer, enforced epoch fencing, and resumed the guest.
+    Completed,
+    /// Live migration failed or was cancelled cleanly before target resumed.
+    Failed(String),
 }
 
 /// What volume-copies says of a volume of two copies.
@@ -752,6 +771,8 @@ pub struct Whereabouts {
     pub made: u64,
     /// What its machine refuses to do for it now, and why. It is tried again.
     pub refused: Option<String>,
+    /// Source machine while a planned live migration (`#337`) is in flight.
+    pub migrating_from: Option<String>,
 }
 
 impl Whereabouts {
@@ -759,8 +780,13 @@ impl Whereabouts {
     pub fn write(&self) -> Vec<u8> {
         let mut v = json!({"format": 1, "host": self.host, "owner": self.owner,
             "made": self.made});
-        if let (Some(why), Some(map)) = (&self.refused, v.as_object_mut()) {
-            map.insert("refused".to_owned(), json!(why));
+        if let Some(map) = v.as_object_mut() {
+            if let Some(why) = &self.refused {
+                map.insert("refused".to_owned(), json!(why));
+            }
+            if let Some(from) = &self.migrating_from {
+                map.insert("migrating_from".to_owned(), json!(from));
+            }
         }
         v.to_string().into_bytes()
     }
@@ -1208,6 +1234,29 @@ struct RareVm {
     /// lifecycle operations only touch real volumes.
     #[serde(default)]
     image_disks: BTreeMap<u8, (String, String)>,
+    /// Active inter-node live migration coordination state (`#337`).
+    #[serde(default)]
+    migration: Option<Migration>,
+}
+
+/// Active inter-node live migration coordination state (`#337`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Migration {
+    /// Source machine running the VM before handover.
+    from: String,
+    /// Target machine receiving the live migration (`-incoming defer`).
+    to: String,
+    /// Monotonic start/fencing generation allocated for the handover.
+    start: u64,
+    /// Target machine's advertised mTLS migration listener `IP:PORT`, if known.
+    #[serde(default)]
+    target_addr: Option<String>,
+    /// Highest observed claim epoch from source's migration coordination resource.
+    #[serde(default)]
+    from_epoch: u64,
+    /// Highest observed claim epoch from target's migration coordination resource.
+    #[serde(default)]
+    to_epoch: u64,
 }
 
 impl Few for RareVm {
@@ -1221,6 +1270,7 @@ impl Few for RareVm {
         restarts: 0,
         arm: false,
         image_disks: BTreeMap::new(),
+        migration: None,
     };
 }
 
@@ -1233,6 +1283,7 @@ impl Vm {
             owner: self.owner.clone(),
             made: self.made,
             refused: self.rare.says.clone(),
+            migrating_from: self.rare.migration.as_ref().map(|m| m.from.clone()),
         })
     }
 
@@ -1348,6 +1399,9 @@ struct Lists {
     /// Its part of each copy that is being made, as its key has it.
     #[serde(deserialize_with = "crate::sorted::set")]
     copies: BTreeSet<String>,
+    /// Its part of each active live migration (`<vm>.<host>`), as its key has it.
+    #[serde(default, deserialize_with = "crate::sorted::set")]
+    migrations: BTreeSet<String>,
     /// Every volume there, by id, until storage-local reports it gone.
     #[serde(deserialize_with = "crate::sorted::set")]
     volumes: BTreeSet<String>,
@@ -1440,6 +1494,18 @@ pub fn vm_key(name: &str) -> String {
 /// drivers' events.
 pub(crate) const VM: &str = "vm-qemu.vm.";
 pub(crate) const VOLUME: &str = "storage-local.volume.";
+/// Per-host live migration coordination key prefix: `vm-qemu.migrate.<vm>.<host>` (`#337`).
+pub(crate) const MIGRATE_PART: &str = "vm-qemu.migrate.";
+
+/// Desired/claim key for `host`'s side of live migration of `vm`.
+pub fn migrate_key(vm: &str, host: &str) -> String {
+    format!("{MIGRATE_PART}{vm}.{host}")
+}
+
+/// Host-list identifier for `host`'s side of live migration of `vm`.
+fn migrate_listed(vm: &str, host: &str) -> String {
+    format!("{vm}.{host}")
+}
 
 pub fn host_key(host: &str) -> String {
     format!("vm-qemu.host.{host}")
@@ -1486,11 +1552,23 @@ impl Placement {
     /// Forgets the claim epochs of the resources of `plugin` on `host`, for
     /// another machine that has its name now.
     pub fn forget_epochs(&mut self, host: &str, plugin: &str) {
-        for vm in self.vms.values_mut().filter(|vm| vm.host == host) {
-            if VM.starts_with(plugin) {
-                vm.epoch = 0;
-            } else if VOLUME.starts_with(plugin) {
-                vm.vars_file.epoch = 0;
+        for vm in self.vms.values_mut() {
+            if vm.host == host {
+                if VM.starts_with(plugin) {
+                    vm.epoch = 0;
+                } else if VOLUME.starts_with(plugin) {
+                    vm.vars_file.epoch = 0;
+                }
+            }
+            if VM.starts_with(plugin)
+                && let Some(m) = vm.rare.migration.as_mut()
+            {
+                if m.from == host {
+                    m.from_epoch = 0;
+                }
+                if m.to == host {
+                    m.to_epoch = 0;
+                }
             }
         }
         if VM.starts_with(plugin) {
@@ -1514,6 +1592,18 @@ impl Placement {
         if let Some(vm) = resource.strip_prefix(VM) {
             let vm = self.vms.get_mut(vm).filter(|vm| vm.host == host)?;
             return Some(&mut vm.epoch);
+        }
+        if let Some(part) = resource.strip_prefix(MIGRATE_PART) {
+            let vm_name = id_of(host, part)?;
+            let vm = self.vms.get_mut(vm_name)?;
+            let m = vm.rare.migration.as_mut()?;
+            if m.from == host {
+                return Some(&mut m.from_epoch);
+            }
+            if m.to == host {
+                return Some(&mut m.to_epoch);
+            }
+            return None;
         }
         if let Some(part) = resource.strip_prefix(COPY) {
             return self.part_epoch(host, part);
@@ -1721,6 +1811,12 @@ impl Placement {
                 number,
                 machine,
             } => self.moved(&mut step, &vm, number, machine),
+            Input::Migrated {
+                host,
+                vm,
+                start,
+                said,
+            } => self.migrated(&mut step, &host, &vm, start, said),
         }
         self.settle(&mut step);
         step.out
@@ -1829,6 +1925,9 @@ impl Placement {
                 if let Some(vm) = self.vm_mut(step, &name) {
                     vm.on = stop.is_none();
                     vm.rare.stop = stop;
+                    if stop.is_some() {
+                        vm.rare.migration = None;
+                    }
                 }
                 Ok(Outcome::Changed)
             }
@@ -1954,6 +2053,7 @@ impl Placement {
     ) {
         if let Some(vm) = self.vm_mut(step, name) {
             let written = vm.written.take().is_some();
+            vm.rare.migration = None;
             vm.phase = Phase::Deleting {
                 cause: cause.clone(),
                 volumes,
@@ -2984,6 +3084,7 @@ impl Placement {
             vm.written = None;
             vm.epoch = 0;
             vm.rare.refused = None;
+            vm.rare.migration = None;
         }
         vm.start = number;
         let at = vm.at();
@@ -3125,6 +3226,7 @@ impl Placement {
 
         let number = self.next_start();
         let arm = self.is_arm(&to);
+        let target_addr = self.machines.get(&to).and_then(|m| m.migrate_addr.clone());
         if let Some(vm) = self.vm_mut(step, name) {
             vm.host = to.clone();
             vm.rare.arm = arm;
@@ -3134,6 +3236,14 @@ impl Placement {
             vm.written = None;
             vm.epoch = 0;
             vm.rare.refused = None;
+            vm.rare.migration = vm.on.then(|| Migration {
+                from: from.clone(),
+                to: to.clone(),
+                start: number,
+                target_addr,
+                from_epoch: 0,
+                to_epoch: 0,
+            });
             let at = vm.at();
             step.out.push(Output::Where {
                 vm: name.to_owned(),
@@ -3155,9 +3265,94 @@ impl Placement {
         }
     }
 
+    /// Handles a `vm-qemu` driver's observed migration coordination event
+    /// (`vm-qemu.migrate.<vm>.<host>`).
+    ///
+    /// - Target reporting [`MigrationSaid::Completed`] finalizes the handover:
+    ///   clears the migration coordination state and drops both peers'
+    ///   `vm-qemu.migrate.*` entries.
+    /// - Either peer reporting [`MigrationSaid::Failed`] before handover rolls
+    ///   placement back cleanly to `from` with a higher `start` epoch so the
+    ///   running source VM stays placed without restart.
+    fn migrated(
+        &mut self,
+        step: &mut Step,
+        host: &str,
+        name: &str,
+        start: u64,
+        said: MigrationSaid,
+    ) {
+        let Some(mig) = self
+            .vms
+            .get(name)
+            .filter(|vm| vm.phase == Phase::Live)
+            .and_then(|vm| vm.rare.migration.clone())
+        else {
+            return;
+        };
+        if mig.start != start || (host != mig.from && host != mig.to) {
+            return;
+        }
+        match said {
+            MigrationSaid::Ready => {}
+            MigrationSaid::Completed => {
+                // Only the target may confirm handover completion (after QMP `cont`).
+                if host != mig.to {
+                    return;
+                }
+                if let Some(vm) = self.vm_mut(step, name) {
+                    vm.rare.migration = None;
+                    let at = vm.at();
+                    step.out.push(Output::Where {
+                        vm: name.to_owned(),
+                        at,
+                    });
+                }
+            }
+            MigrationSaid::Failed(why) => {
+                let rollback_start = self.next_start();
+                let arm = self.is_arm(&mig.from);
+                let disks = self
+                    .vms
+                    .get(name)
+                    .map(|vm| vm.disks.clone())
+                    .unwrap_or_default();
+                let reason = if why.is_empty() {
+                    format!("live migration to {} failed; rolled back", mig.to)
+                } else {
+                    format!("live migration to {} failed: {why}", mig.to)
+                };
+                if let Some(vm) = self.vm_mut(step, name) {
+                    vm.host = mig.from.clone();
+                    vm.rare.arm = arm;
+                    vm.start = rollback_start;
+                    vm.vars_written = false;
+                    vm.vars_file = File::default();
+                    vm.written = None;
+                    vm.epoch = 0;
+                    vm.rare.migration = None;
+                    vm.rare.refused = Some(reason);
+                    let at = vm.at();
+                    step.out.push(Output::Where {
+                        vm: name.to_owned(),
+                        at,
+                    });
+                }
+                for disk in &disks {
+                    if self.vols.get(disk).is_some_and(|v| v.rare.boxed.is_some()) {
+                        self.touch_vol(step, disk);
+                    }
+                }
+            }
+        }
+    }
+
     fn can_migrate_vm(&self, vm: &Vm) -> Result<(), Refusal> {
         if vm.rare.copy.is_some() {
             return Err(Refusal::NotOffered("migrating an app copy VM"));
+        }
+        if vm.rare.migration.is_some() {
+            return Err(Refusal::NotOffered("VM is already migrating"));
         }
         if vm.ask.machine.is_some() {
             return Err(Refusal::NotOffered("migrating a VM pinned to a machine"));
@@ -3495,6 +3690,54 @@ impl Placement {
             {
                 self.left_copy(&copy.name, &name, step);
             }
+            fn mig_wire(vm: &Option<Vm>) -> Option<(&str, &str, u64, Option<&str>)> {
+                let m = vm
+                    .as_ref()
+                    .filter(|v| v.phase == Phase::Live)?
+                    .rare
+                    .migration
+                    .as_ref()?;
+                Some((
+                    m.from.as_str(),
+                    m.to.as_str(),
+                    m.start,
+                    m.target_addr.as_deref(),
+                ))
+            }
+            let (was_mig, now_mig) = (mig_wire(&was), mig_wire(&now));
+            if was_mig != now_mig {
+                if let Some((from, to, _, _)) = was_mig {
+                    for host in [from, to] {
+                        let listed = migrate_listed(&name, host);
+                        self.lists_mut(&mut lists, host).migrations.remove(&listed);
+                        step.out.push(Output::Desired {
+                            key: migrate_key(&name, host),
+                            value: None,
+                        });
+                    }
+                }
+                if let Some((from, to, start, target_addr)) = now_mig {
+                    for (host, role) in [(from, "source"), (to, "target")] {
+                        let listed = migrate_listed(&name, host);
+                        self.lists_mut(&mut lists, host).migrations.insert(listed);
+                        let mut body = json!({
+                            "format": 1,
+                            "vm": name,
+                            "role": role,
+                            "from": from,
+                            "to": to,
+                            "start": start,
+                        });
+                        if let (Some(addr), Some(map)) = (target_addr, body.as_object_mut()) {
+                            map.insert("target_addr".to_owned(), json!(addr));
+                        }
+                        step.out.push(Output::Desired {
+                            key: migrate_key(&name, host),
+                            value: serde_json::to_vec(&body).ok(),
+                        });
+                    }
+                }
+            }
             if let Some(was) = &was {
                 self.unlist(&mut lists, Some(&was.host), Some(&name), &was.vars);
                 self.promise(Some(&was.host), |p| {
@@ -3644,36 +3887,43 @@ impl Placement {
 
     /// Writes each machine's list of VMs, then of volumes, where it changed.
     fn write_lists(&self, was: BTreeMap<String, Lists>, out: &mut Vec<Output>) {
-        let entry = |what: &str, names: &BTreeSet<String>, copies: &BTreeSet<String>| {
+        let entry = |what: &str,
+                     names: &BTreeSet<String>,
+                     copies: &BTreeSet<String>,
+                     migrations: &BTreeSet<String>| {
             let mut entry = serde_json::Map::new();
             entry.insert("format".to_owned(), json!(1));
             entry.insert(what.to_owned(), json!(names));
             if !copies.is_empty() {
                 entry.insert("copies".to_owned(), json!(copies));
             }
+            if !migrations.is_empty() {
+                entry.insert("migrations".to_owned(), json!(migrations));
+            }
             serde_json::to_vec(&entry).ok()
         };
         let mut volumes = Vec::new();
+        let empty = BTreeSet::new();
         for (host, was) in was {
             let Some(now) = self.lists.get(&host) else {
                 continue;
             };
-            if now.vms != was.vms || now.copies != was.copies {
+            if now.vms != was.vms || now.copies != was.copies || now.migrations != was.migrations {
                 out.push(Output::Desired {
                     key: host_key(&host),
-                    value: entry("vms", &now.vms, &now.copies),
+                    value: entry("vms", &now.vms, &now.copies, &now.migrations),
                 });
             }
             if now.volumes != was.volumes {
                 volumes.push(Output::Desired {
                     key: volumes_key(&host),
-                    value: entry("volumes", &now.volumes, &BTreeSet::new()),
+                    value: entry("volumes", &now.volumes, &empty, &empty),
                 });
             }
             if now.boxed != was.boxed {
                 volumes.push(Output::Desired {
                     key: boxes_key(&host),
-                    value: entry("volumes", &now.boxed, &BTreeSet::new()),
+                    value: entry("volumes", &now.boxed, &empty, &empty),
                 });
             }
         }
@@ -4200,6 +4450,17 @@ fn vm_entry(
     let mut entry = json!({"format": 1, "power": power(vm.on), "spec": spec});
     if let (true, Some(map)) = (vm.rare.restarts > 0, entry.as_object_mut()) {
         map.insert("restarts".to_owned(), vm.rare.restarts.into());
+    }
+    if let (Some(mig), Some(map)) = (&vm.rare.migration, entry.as_object_mut()) {
+        let mut m = json!({
+            "from": mig.from,
+            "to": mig.to,
+            "start": mig.start,
+        });
+        if let (Some(addr), Some(mmap)) = (&mig.target_addr, m.as_object_mut()) {
+            mmap.insert("target_addr".to_owned(), json!(addr));
+        }
+        map.insert("migration".to_owned(), m);
     }
     set_stop(&mut entry, vm.rare.stop);
     Ok(entry.to_string())

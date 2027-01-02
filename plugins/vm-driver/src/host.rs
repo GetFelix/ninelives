@@ -23,6 +23,7 @@ pub use nl_driver_host::{
 };
 
 use crate::copy;
+use crate::migration;
 use crate::plugin::{Hypervisor, Seen, VmPlugin};
 use crate::wire;
 
@@ -44,7 +45,13 @@ impl<H: Hypervisor + 'static> HostPlugin for VmPlugin<H> {
     fn list(&self, value: &[u8]) -> Result<BTreeSet<String>> {
         let vms = wire::host_vms(value)?;
         let copies = wire::host_copies(value)?;
-        Ok(vms.iter().map(wire::vm_key).chain(copies).collect())
+        let migrations = wire::host_migrations(value)?;
+        Ok(vms
+            .iter()
+            .map(wire::vm_key)
+            .chain(copies)
+            .chain(migrations)
+            .collect())
     }
 
     async fn on_host(&self, key: &str) -> Result<OnHost> {
@@ -52,6 +59,12 @@ impl<H: Hypervisor + 'static> HostPlugin for VmPlugin<H> {
             // What it holds goes on by itself, whoever has its claim.
             return Ok(OnHost {
                 here: self.host.see_copy(key) != copy::Seen::default(),
+                fenced: false,
+            });
+        }
+        if migration::is(key) {
+            return Ok(OnHost {
+                here: self.host.see_migration(key) != migration::Seen::default(),
                 fenced: false,
             });
         }
@@ -71,12 +84,17 @@ impl<H: Hypervisor + 'static> HostPlugin for VmPlugin<H> {
             .iter()
             .map(wire::vm_key)
             .chain(self.host.copies())
+            .chain(self.host.migrations())
             .collect())
     }
 
     async fn drain(&self, key: &str, epoch: u64, step: &ActionKey) -> Result<Verdict> {
         if copy::is(key) {
             self.host.let_go(key);
+            return Ok(Verdict::Done);
+        }
+        if migration::is(key) {
+            self.host.forget_migration(key);
             return Ok(Verdict::Done);
         }
         let id = wire::vm_of(key).with_context(|| format!("{key} is not a VM's key"))?;

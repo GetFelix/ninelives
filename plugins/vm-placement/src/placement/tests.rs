@@ -27,6 +27,7 @@ pub(super) fn machine(memory_mib: u64) -> Machine {
         heard: BTreeMap::new(),
         arm: false,
         stops_ms: 0,
+        migrate_addr: None,
     }
 }
 
@@ -924,6 +925,20 @@ pub(super) fn whole(p: &Placement) {
         }
         if vm.phase == Phase::Live && vm.written.is_some() {
             l.vms.insert(name.clone());
+        }
+        if let Some(m) = &vm.rare.migration
+            && vm.phase == Phase::Live
+        {
+            lists
+                .entry(m.from.clone())
+                .or_default()
+                .migrations
+                .insert(format!("{name}.{}", m.from));
+            lists
+                .entry(m.to.clone())
+                .or_default()
+                .migrations
+                .insert(format!("{name}.{}", m.to));
         }
     }
     for (name, v) in &p.vols {
@@ -2035,6 +2050,7 @@ fn a_volume_of_two_copies_and_its_vm() {
                 owner: "ann".to_owned(),
                 made: 4,
                 refused: None,
+                migrating_from: None,
             })
         )]
     );
@@ -2979,4 +2995,205 @@ fn imported_vm_keeps_mac_provenance_and_refuses_duplicate_mac() {
     });
     let out = p.step(decision(7, "shop", "ninelives:vm/reconfigure@1", reconf2));
     assert_eq!(answers(&out)[0].outcome, Outcome::Changed);
+}
+
+#[test]
+fn live_migration_coordination_handover_and_rollback() {
+    let mut p = Placement::new();
+    for (host, mem, addr) in [("a", 16_384, "10.0.0.1:7440"), ("b", 8192, "10.0.0.2:7440")] {
+        let mut facts = machine(mem);
+        facts.migrate_addr = Some(addr.to_owned());
+        p.step(Input::Machine {
+            host: host.to_owned(),
+            facts: Some(facts),
+        });
+    }
+
+    // Create a replicated 2-copy volume and a running VM on `a`.
+    p.step(decision(
+        1,
+        "ha-disk",
+        "ninelives:volume/create@1",
+        json!({"size_gib": 1, "copies": 2}),
+    ));
+    p.step(Input::Copies {
+        id: "v1".to_owned(),
+        copies: Some(Copied {
+            placed: BTreeSet::from(["a".to_owned(), "b".to_owned()]),
+            hosts: BTreeSet::from(["a".to_owned(), "b".to_owned()]),
+        }),
+    });
+    let repl_vm = json!({
+        "vcpus": 1,
+        "memory_mib": 1024,
+        "disks": [{"volume": "ha-disk", "boot": true}]
+    });
+    let out = p.step(decision(2, "ha-vm", "ninelives:vm/create@1", repl_vm));
+    assert!(matches!(&answers(&out)[0].outcome, Outcome::Placed { host } if host == "a"));
+
+    // Mark vars volume ready so the VM is written and live on `a`.
+    let vars_id = p.vms["ha-vm"].vars.clone();
+    p.step(volume("a", &vars_id, Some(crate::VARS_BYTES), "ha-vm"));
+    assert!(p.vms["ha-vm"].written.is_some());
+
+    // Migrate `ha-vm` from `a` to `b`.
+    let out = p.step(decision(3, "ha-vm", MIGRATE, json!({"to": "b"})));
+    assert_eq!(
+        answers(&out)[0].outcome,
+        Outcome::Migrating {
+            from: "a".to_owned(),
+            to: "b".to_owned(),
+        }
+    );
+    let mig_start = p.vms["ha-vm"].start;
+
+    // Coordination desired entries are emitted for both source (`a`) and target (`b`).
+    let desired_map: BTreeMap<String, Option<serde_json::Value>> = out
+        .iter()
+        .filter_map(|o| match o {
+            Output::Desired { key, value } => Some((
+                key.clone(),
+                value.as_ref().map(|v| serde_json::from_slice(v).unwrap()),
+            )),
+            _ => None,
+        })
+        .collect();
+    let src_entry = desired_map[&crate::migrate_key("ha-vm", "a")]
+        .as_ref()
+        .unwrap();
+    assert_eq!(src_entry["role"], "source");
+    assert_eq!(src_entry["from"], "a");
+    assert_eq!(src_entry["to"], "b");
+    assert_eq!(src_entry["start"], mig_start);
+    assert_eq!(src_entry["target_addr"], "10.0.0.2:7440");
+
+    let dst_entry = desired_map[&crate::migrate_key("ha-vm", "b")]
+        .as_ref()
+        .unwrap();
+    assert_eq!(dst_entry["role"], "target");
+    assert_eq!(dst_entry["from"], "a");
+    assert_eq!(dst_entry["to"], "b");
+    assert_eq!(dst_entry["start"], mig_start);
+    assert_eq!(dst_entry["target_addr"], "10.0.0.2:7440");
+
+    // Both host lists advertise the migration resource.
+    assert_eq!(
+        desired_map["vm-qemu.host.a"].as_ref().unwrap()["migrations"],
+        json!(["ha-vm.a"])
+    );
+    assert_eq!(
+        desired_map["vm-qemu.host.b"].as_ref().unwrap()["migrations"],
+        json!(["ha-vm.b"])
+    );
+
+    // Whereabouts reports `migrating_from: Some("a")`.
+    assert!(out.iter().any(|o| matches!(
+        o,
+        Output::Where { vm, at: Some(w) }
+            if vm == "ha-vm" && w.host == "b" && w.migrating_from.as_deref() == Some("a")
+    )));
+    whole(&p);
+
+    // Once target's UEFI vars volume is ready, the VM desired entry carries the
+    // `migration` block so target spawns QEMU with `-incoming defer`.
+    p.step(volume("b", &vars_id, Some(crate::VARS_BYTES), "ha-vm"));
+    let vm_entry: serde_json::Value =
+        serde_json::from_str(&p.vm_entry_of("ha-vm").unwrap()).unwrap();
+    assert_eq!(vm_entry["migration"]["from"], "a");
+    assert_eq!(vm_entry["migration"]["to"], "b");
+    assert_eq!(vm_entry["migration"]["start"], mig_start);
+    assert_eq!(vm_entry["migration"]["target_addr"], "10.0.0.2:7440");
+    whole(&p);
+
+    // A second concurrent migrate request is refused while the first is in flight.
+    let out = p.step(decision(4, "ha-vm", MIGRATE, json!({"to": "a"})));
+    assert!(matches!(
+        &answers(&out)[0].outcome,
+        Outcome::Refused(Refusal::NotOffered(why)) if why.contains("already migrating")
+    ));
+
+    // Source reporting Completed (or target reporting a stale start) does NOT clear migration.
+    let out = p.step(Input::Migrated {
+        vm: "ha-vm".to_owned(),
+        host: "a".to_owned(),
+        start: mig_start,
+        said: crate::MigrationSaid::Completed,
+    });
+    assert!(out.is_empty());
+    assert!(p.vms["ha-vm"].rare.migration.is_some());
+
+    let out = p.step(Input::Migrated {
+        vm: "ha-vm".to_owned(),
+        host: "b".to_owned(),
+        start: mig_start - 1,
+        said: crate::MigrationSaid::Completed,
+    });
+    assert!(out.is_empty());
+    assert!(p.vms["ha-vm"].rare.migration.is_some());
+
+    // Target reporting Completed for the current start clears migration state cleanly.
+    let out = p.step(Input::Migrated {
+        vm: "ha-vm".to_owned(),
+        host: "b".to_owned(),
+        start: mig_start,
+        said: crate::MigrationSaid::Completed,
+    });
+    assert!(p.vms["ha-vm"].rare.migration.is_none());
+    assert_eq!(p.vms["ha-vm"].host, "b");
+    let retracted: BTreeMap<String, bool> = out
+        .iter()
+        .filter_map(|o| match o {
+            Output::Desired { key, value } => Some((key.clone(), value.is_none())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        retracted.get(&crate::migrate_key("ha-vm", "a")),
+        Some(&true)
+    );
+    assert_eq!(
+        retracted.get(&crate::migrate_key("ha-vm", "b")),
+        Some(&true)
+    );
+    let vm_entry: serde_json::Value =
+        serde_json::from_str(&p.vm_entry_of("ha-vm").unwrap()).unwrap();
+    assert!(vm_entry.get("migration").is_none());
+    assert!(out.iter().any(|o| matches!(
+        o,
+        Output::Where { vm, at: Some(w) }
+            if vm == "ha-vm" && w.host == "b" && w.migrating_from.is_none()
+    )));
+    whole(&p);
+
+    // Now migrate back from `b` to `a`, and fail mid-flight -> rolls back to `b` with bumped start.
+    let out = p.step(decision(5, "ha-vm", MIGRATE, json!({"to": "a"})));
+    assert_eq!(
+        answers(&out)[0].outcome,
+        Outcome::Migrating {
+            from: "b".to_owned(),
+            to: "a".to_owned(),
+        }
+    );
+    let second_start = p.vms["ha-vm"].start;
+    assert_eq!(p.vms["ha-vm"].host, "a");
+    let out = p.step(Input::Migrated {
+        vm: "ha-vm".to_owned(),
+        host: "b".to_owned(),
+        start: second_start,
+        said: crate::MigrationSaid::Failed("transport reset".to_owned()),
+    });
+    assert!(p.vms["ha-vm"].rare.migration.is_none());
+    assert_eq!(p.vms["ha-vm"].host, "b");
+    assert!(p.vms["ha-vm"].start > second_start);
+    assert!(out.iter().any(|o| matches!(
+        o,
+        Output::Start { id, number, machine }
+            if id == "v1" && *number == p.vms["ha-vm"].start && machine == "b"
+    )));
+    assert!(out.iter().any(|o| matches!(
+        o,
+        Output::Where { vm, at: Some(w) }
+            if vm == "ha-vm" && w.host == "b" && w.migrating_from.is_none()
+    )));
+    whole(&p);
 }

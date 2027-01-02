@@ -3,6 +3,7 @@
 //! else, and no VM is placed here until it did.
 
 use std::collections::BTreeSet;
+use std::net::SocketAddr;
 
 use nl_driver_host::Has;
 use nl_vm_qemu::{Board, VmId};
@@ -24,6 +25,8 @@ pub struct Machine {
     vcpus: u32,
     memory_mib: u64,
     labels: BTreeSet<String>,
+    /// Cluster-reachable `IP:PORT` of this node's mTLS live migration listener (`#337`).
+    migrate_addr: Option<SocketAddr>,
 }
 
 impl Machine {
@@ -64,7 +67,16 @@ impl Machine {
             vcpus: processors.saturating_sub(keep.vcpus),
             memory_mib: mib.saturating_sub(keep.memory_mib),
             labels,
+            migrate_addr: None,
         })
+    }
+
+    /// Sets the cluster-reachable `IP:PORT` advertised for this machine's mTLS
+    /// live migration listener (`#337`).
+    #[must_use]
+    pub fn with_migrate_addr(mut self, addr: Option<SocketAddr>) -> Self {
+        self.migrate_addr = addr;
+        self
     }
 
     /// As the controller reads it.
@@ -74,6 +86,9 @@ impl Machine {
         has.insert("memory_mib".to_owned(), self.memory_mib.into());
         has.insert("processor".to_owned(), Board::HERE.processor().into());
         has.insert("labels".to_owned(), self.labels.iter().cloned().collect());
+        if let Some(addr) = self.migrate_addr {
+            has.insert("migrate_addr".to_owned(), addr.to_string().into());
+        }
         has
     }
 }

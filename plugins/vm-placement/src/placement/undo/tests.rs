@@ -38,6 +38,7 @@ impl Cluster {
                     heard: std::collections::BTreeMap::new(),
                     arm: false,
                     stops_ms: 0,
+                    migrate_addr: None,
                 }),
             });
         }

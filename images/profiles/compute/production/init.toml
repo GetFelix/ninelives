@@ -371,7 +371,7 @@ name = "vm-qemu"
 roles = ["worker"]
 phase = 6
 kind = "long-running"
-exec = ["/usr/lib/ninelives/nl-vm-driver", "--state", "/var/lib/ninelives/vm-qemu", "--slots", "64", "--children", "/sys/fs/cgroup/ninelives/system/vm-qemu/children", "--run", "/run/ninelives/vm-qemu", "--storage", "/run/ninelives/storage-local/attach", "--taps", "/run/ninelives/net-bridge/taps", "--io-device", "auto", "--console-proxy", "1323", "--app-peer", "1321", "--metrics", "127.0.0.1:9102"]
+exec = ["/usr/lib/ninelives/nl-vm-driver", "--state", "/var/lib/ninelives/vm-qemu", "--slots", "64", "--children", "/sys/fs/cgroup/ninelives/system/vm-qemu/children", "--run", "/run/ninelives/vm-qemu", "--storage", "/run/ninelives/storage-local/attach", "--taps", "/run/ninelives/net-bridge/taps", "--io-device", "auto", "--console-proxy", "1323", "--app-peer", "1321", "--metrics", "127.0.0.1:9102", "--migrate-listen", "0.0.0.0:7440"]
 uid = 1304
 gid = 1304
 groups = [1302, 1307, 1314, 1320]
@@ -383,7 +383,8 @@ join_env = ["FELIXD_NODE_ID", "FELIX_AUTH_TENANT", "FELIX_BROKERS", "FELIX_SERVE
 brokers_file = "/var/lib/ninelives/credentials/vm-qemu/brokers"
 seccomp = "/usr/lib/ninelives/seccomp/vm-qemu.bpf"
 landlock = { execute = ["/usr/lib"], read = ["/etc/ld.so.cache", "/proc", "/sys/devices/system/cpu", "/sys/class/net", "/sys/devices/virtual/net", "{firmware_dir}", "/var/lib/ninelives/trust", "/var/lib/ninelives/credentials/vm-qemu"], write = ["/var/lib/ninelives/vm-qemu", "/run/ninelives/vm-qemu", "/sys/fs/cgroup/ninelives/system/vm-qemu/children"] }
-connect = ["udp/5000"]
+listen = ["tcp/7440"]
+connect = ["udp/5000", "tcp/7440"]
 # Each VM's figures for nl-figures, on loopback only; the taps' counters are
 # read from /sys/class/net.
 listen_local = ["tcp/9102"]

@@ -560,6 +560,7 @@ impl Controller {
             arm: of("vm-qemu").and_then(Facts::board) == Some(Board::Virt),
             stops_ms: drivers.values().map(|d| d.stops_ms).max().unwrap_or(0),
             heard: (drivers.iter().map(|(p, d)| (p.clone(), d.heard_ms))).collect(),
+            migrate_addr: of("vm-qemu").and_then(|f| f.migrate_addr.clone()),
         };
         self.placement.step(Input::Machine {
             host: host.to_owned(),

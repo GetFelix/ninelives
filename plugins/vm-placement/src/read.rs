@@ -14,12 +14,15 @@
 //! [`controller`]: crate::controller
 
 use std::collections::BTreeSet;
+use std::net::SocketAddr;
 
 use nl_vm_qemu::Board;
 use serde::{Deserialize, Serialize};
 
 use crate::body::vm_name_ok;
-use crate::placement::{BOXED, BoxSaid, COPY, Has, Input, Said, VM, VOLUME, id_of};
+use crate::placement::{
+    BOXED, BoxSaid, COPY, Has, Input, MIGRATE_PART, MigrationSaid, Said, VM, VOLUME, id_of,
+};
 
 /// The format of the records this build reads.
 pub const FORMAT: u32 = 1;
@@ -114,6 +117,22 @@ pub fn input(e: &Event) -> Option<Input> {
             here,
             why: why(&e.status),
             guest_off: e.status.get("by").and_then(|b| b.as_str()) == Some("guest"),
+        });
+    }
+    if let Some(part) = e.resource.strip_prefix(MIGRATE_PART) {
+        let state = e.status.get("state").and_then(|v| v.as_str())?;
+        let start = e.status.get("start").and_then(|v| v.as_u64())?;
+        let said = match state {
+            "ready" => MigrationSaid::Ready,
+            "completed" => MigrationSaid::Completed,
+            "failed" => MigrationSaid::Failed(why(&e.status).unwrap_or_default()),
+            _ => return None,
+        };
+        return Some(Input::Migrated {
+            host: e.host.clone(),
+            vm: id_of(&e.host, part)?.to_owned(),
+            start,
+            said,
         });
     }
     if let Some(part) = e.resource.strip_prefix(COPY) {
@@ -229,6 +248,10 @@ pub struct Facts {
     /// is on the first.
     #[serde(default)]
     pub processor: Option<String>,
+    /// Cluster-reachable `IP:PORT` of this machine's mTLS live migration
+    /// listener (`#337`), if advertised by `nl-vm-driver`.
+    #[serde(default)]
+    pub migrate_addr: Option<String>,
 }
 
 impl Facts {
@@ -251,7 +274,12 @@ pub fn host(plugin: &str, e: &Event) -> Option<Result<Host, &'static str>> {
     let facts = Facts::deserialize(&e.status)
         .ok()
         .filter(|f| f.board().is_some())
-        .filter(|f| f.labels.len() <= MAX_LABELS && f.labels.iter().all(|l| vm_name_ok(l)));
+        .filter(|f| f.labels.len() <= MAX_LABELS && f.labels.iter().all(|l| vm_name_ok(l)))
+        .filter(|f| {
+            f.migrate_addr
+                .as_deref()
+                .is_none_or(|a| a.parse::<SocketAddr>().is_ok())
+        });
     let said = incarnation.zip(facts).map(|(incarnation, facts)| Host {
         incarnation: incarnation.to_owned(),
         facts,

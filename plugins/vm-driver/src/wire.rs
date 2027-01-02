@@ -57,6 +57,10 @@ struct HostEntry {
     /// key has it.
     #[serde(default)]
     copies: Vec<String>,
+    /// This machine's part of active live migrations ([`crate::migration`]),
+    /// each as `<vm>.<host>`.
+    #[serde(default)]
+    migrations: Vec<String>,
 }
 
 /// The copies a host's entry lists, by key.
@@ -70,6 +74,25 @@ pub fn host_copies(bytes: &[u8]) -> Result<Vec<String>> {
         Ok(crate::copy::key(copy))
     };
     copies.iter().map(one).collect()
+}
+
+/// The active live migration coordination entries a host's entry lists, by key.
+pub fn host_migrations(bytes: &[u8]) -> Result<Vec<String>> {
+    let migrations = host_entry(bytes)?.migrations;
+    if migrations.len() > MAX_VMS {
+        bail!(
+            "host entry lists {} migrations, over {MAX_VMS}",
+            migrations.len()
+        );
+    }
+    let one = |item: &String| {
+        anyhow::ensure!(
+            crate::migration::listed(item),
+            "{item:?} is no migration key"
+        );
+        Ok(crate::migration::key(item))
+    };
+    migrations.iter().map(one).collect()
 }
 
 /// The VMs a host's entry lists, sorted, each once.
@@ -240,6 +263,25 @@ struct SpecWire {
     app: Option<serde_json::Value>,
 }
 
+/// Active live migration metadata emitted on a target VM's desired entry (`#337`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VmMigration {
+    pub from: String,
+    pub to: String,
+    pub start: u64,
+    pub target_addr: Option<std::net::SocketAddr>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MigrationWire {
+    from: String,
+    to: String,
+    start: u64,
+    #[serde(default)]
+    target_addr: Option<String>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct VmEntry {
@@ -252,6 +294,10 @@ struct VmEntry {
     /// fewer is stopped by `stop` and started again.
     #[serde(default)]
     restarts: u64,
+    /// Present while a planned live migration (`#337`) is in flight so the
+    /// target spawns QEMU with `-incoming defer`.
+    #[serde(default)]
+    migration: Option<MigrationWire>,
 }
 
 fn mac(s: &str) -> Result<Mac> {
@@ -409,6 +455,49 @@ pub fn vm_desired(id: &VmId, version: u64, bytes: &[u8]) -> Result<Desired> {
         stop,
         restarts: e.restarts,
     })
+}
+
+/// Reads the optional live migration metadata from a VM's desired entry,
+/// telling the target host to start QEMU with `-incoming defer` (`#337`).
+pub fn vm_migration(bytes: &[u8]) -> Result<Option<VmMigration>> {
+    if bytes.len() > MAX_ENTRY {
+        bail!("VM entry is {} bytes, over {MAX_ENTRY}", bytes.len());
+    }
+    let e: VmEntry = serde_json::from_slice(bytes).context("a VM entry")?;
+    if e.format != FORMAT {
+        bail!("VM entry format {}, this build reads {FORMAT}", e.format);
+    }
+    let Some(m) = e.migration else {
+        return Ok(None);
+    };
+    if m.start == 0 {
+        bail!("VM migration start generation must be non-zero");
+    }
+    let from = VmId::new(&m.from)
+        .map_err(|err| anyhow::anyhow!("migration from {:?}: {err}", m.from))?
+        .as_str()
+        .to_owned();
+    let to = VmId::new(&m.to)
+        .map_err(|err| anyhow::anyhow!("migration to {:?}: {err}", m.to))?
+        .as_str()
+        .to_owned();
+    if from == to {
+        bail!("VM migration source and target cannot be the same host ({from})");
+    }
+    let target_addr = m
+        .target_addr
+        .as_deref()
+        .map(|s| {
+            s.parse::<std::net::SocketAddr>()
+                .with_context(|| format!("migration target_addr {s:?}"))
+        })
+        .transpose()?;
+    Ok(Some(VmMigration {
+        from,
+        to,
+        start: m.start,
+        target_addr,
+    }))
 }
 
 /// A VM's status for its observed entry: what QEMU is doing, the desired

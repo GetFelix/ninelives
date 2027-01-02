@@ -71,6 +71,7 @@ fn machine(memory_mib: u64, pool_gib: u64) -> Machine {
         heard: BTreeMap::new(),
         arm: false,
         stops_ms: 0,
+        migrate_addr: None,
     }
 }
 

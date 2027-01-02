@@ -247,6 +247,8 @@ struct FakeHost {
     calls: StdMutex<Vec<String>>,
     /// Its volumes were closed.
     closed: StdMutex<bool>,
+    /// Whether an outgoing live migration is active for any VM.
+    outgoing_migration: StdMutex<bool>,
 }
 
 impl Hypervisor for FakeHost {
@@ -281,6 +283,28 @@ impl Hypervisor for FakeHost {
         ));
         *self.qemu.lock().unwrap() = Some(Qemu::Running { version: v });
         Ok(Verdict::Done)
+    }
+    async fn start_incoming_entry(
+        &self,
+        spec: &VmSpec,
+        _entry: &[u8],
+        v: u64,
+        e: u64,
+        k: &ActionKey,
+    ) -> Result<Verdict> {
+        self.calls.lock().unwrap().push(format!(
+            "start-incoming {} vcpus {} v{v} e{e} {k}",
+            spec.id.as_str(),
+            spec.vcpus
+        ));
+        *self.qemu.lock().unwrap() = Some(Qemu::Starting {
+            since: 1_000,
+            version: v,
+        });
+        Ok(Verdict::Done)
+    }
+    fn has_active_outgoing_migration(&self, _id: &VmId) -> bool {
+        *self.outgoing_migration.lock().unwrap()
     }
     async fn power_down(&self, _: &VmId, k: &ActionKey) -> Result<Verdict> {
         self.calls.lock().unwrap().push(format!("power-down {k}"));
@@ -613,4 +637,60 @@ fn a_restart_is_a_power_down_first() {
             "{restarted:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn migration_incoming_dispatch_and_source_suppression() {
+    let plugin = VmPlugin::new(FakeHost::default(), machine());
+
+    // 1. A VM desired entry carrying a `migration` block dispatches `start_incoming_entry`
+    //    so QEMU launches with `-incoming defer`.
+    let mut entry: serde_json::Value = serde_json::from_slice(&spec_json("on", 1)).unwrap();
+    entry["migration"] = serde_json::json!({
+        "from": "node-a",
+        "to": "node-b",
+        "start": 7,
+        "target_addr": "10.0.0.2:7440"
+    });
+    let desired = desired::Desired::Set {
+        version: 3,
+        value: entry.to_string().into_bytes(),
+    };
+    let key = ActionKey {
+        resource: VM.to_owned(),
+        desired_version: 3,
+        step: "start".to_owned(),
+        intent: 1,
+    };
+    assert_eq!(
+        plugin
+            .act(VM, "start", Some(&desired), 3, 4, &key)
+            .await
+            .unwrap(),
+        Verdict::Done
+    );
+    let calls = plugin.host.calls.lock().unwrap().clone();
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.starts_with("start-incoming vm-1 vcpus 1 v3 e4")),
+        "expected start-incoming call, got {calls:?}"
+    );
+
+    // 2. While an outgoing live migration is active on the source host, leaving the host's
+    //    `vms` list does NOT trigger cold `power-down` (suppresses until handover completes).
+    *plugin.host.qemu.lock().unwrap() = Some(Qemu::Running { version: 3 });
+    *plugin.host.outgoing_migration.lock().unwrap() = true;
+    let current = plugin.see(VM).await.unwrap();
+    assert_eq!(
+        plugin.next(VM, Some(&desired), &current, &State::Held, 3, false),
+        Next::Wait
+    );
+
+    // Once outgoing migration finishes (or rolls back), normal unplaced power-down resumes.
+    *plugin.host.outgoing_migration.lock().unwrap() = false;
+    assert_eq!(
+        plugin.next(VM, Some(&desired), &current, &State::Held, 3, false),
+        Next::Step("power-down".to_owned())
+    );
 }

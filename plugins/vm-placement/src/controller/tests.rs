@@ -930,3 +930,114 @@ fn vm_snapshot_and_undo_metadata_through_controller() {
     );
     assert_eq!(on(&out, To::Answers)[0].1["outcome"], "changed");
 }
+
+#[test]
+fn live_migration_wires_migrate_addr_and_observed_events_through_controller() {
+    let mut run = cluster();
+    // Both hosts advertise their mTLS migration listener address.
+    for (host, mib, addr) in [("a", 4096, "10.0.0.1:7440"), ("b", 8192, "10.0.0.2:7440")] {
+        let has = json!({
+            "incarnation": INC,
+            "vcpus": 8,
+            "memory_mib": mib,
+            "labels": ["ssd"],
+            "migrate_addr": addr
+        });
+        run.said(VMS, host, &format!("vm-qemu.host.{host}"), has);
+    }
+
+    // Create a replicated volume with current copies on both `a` and `b`.
+    run.asked("volume/create", "data", json!({"size_gib": 1, "copies": 2}));
+    let id = format!("v{:x}", run.offset);
+    let record = json!({
+        "format": 1,
+        "hosts": ["a", "b"],
+        "record": {
+            "length": 1u64 << 30,
+            "placed": ["a", "b"],
+            "copies": {},
+            "current": ["a", "b"]
+        }
+    });
+    run.take(COPIES, &format!("volume/{id}"), &record, None)
+        .unwrap();
+
+    // Place a VM on `b` (more memory) and mark its vars volume ready.
+    let body = json!({
+        "vcpus": 1,
+        "memory_mib": 1024,
+        "disks": [{"volume": "data", "boot": true}],
+        "nics": [{"network": "prod"}]
+    });
+    run.asked("vm/create", "web", body);
+    let vm_made = run.offset;
+    let vars = format!("storage-local.volume.v{vm_made:x}-vars");
+    run.said(
+        VOLUMES,
+        "b",
+        &vars,
+        json!({"state": "present", "length": crate::VARS_BYTES, "owner": "web"}),
+    );
+
+    // Initiate live migration from `b` to `a`.
+    let out = run.asked("vm/migrate", "web", json!({"to": "a"}));
+    assert_eq!(on(&out, To::Answers)[0].1["outcome"], "migrating");
+    let desired = on(&out, To::Desired);
+    let src = desired
+        .iter()
+        .find(|(k, _)| *k == "vm-qemu.migrate.web.b")
+        .unwrap()
+        .1;
+    let dst = desired
+        .iter()
+        .find(|(k, _)| *k == "vm-qemu.migrate.web.a")
+        .unwrap()
+        .1;
+    assert_eq!(src["role"], "source");
+    assert_eq!(dst["role"], "target");
+    assert_eq!(src["target_addr"], "10.0.0.1:7440");
+    assert_eq!(dst["target_addr"], "10.0.0.1:7440");
+    let start = src["start"].as_u64().unwrap();
+
+    // Target reports completed -> both coordination entries are retracted.
+    let out = run.said(
+        VMS,
+        "a",
+        "vm-qemu.migrate.web.a",
+        json!({"state": "completed", "start": start}),
+    );
+    let desired = on(&out, To::Desired);
+    assert!(
+        desired
+            .iter()
+            .any(|(k, v)| *k == "vm-qemu.migrate.web.a" && v.is_null())
+    );
+    assert!(
+        desired
+            .iter()
+            .any(|(k, v)| *k == "vm-qemu.migrate.web.b" && v.is_null())
+    );
+
+    // Start a second migration back to `b` and report failure from source `a` -> rolls back to `a`.
+    let out = run.asked("vm/migrate", "web", json!({"to": "b"}));
+    let start2 = on(&out, To::Desired)
+        .iter()
+        .find(|(k, _)| *k == "vm-qemu.migrate.web.a")
+        .unwrap()
+        .1["start"]
+        .as_u64()
+        .unwrap();
+    let out = run.said(
+        VMS,
+        "a",
+        "vm-qemu.migrate.web.a",
+        json!({"state": "failed", "start": start2, "why": "peer closed"}),
+    );
+    let where_out = on(&out, To::Out)
+        .into_iter()
+        .find(|(k, _)| *k == "vm/web")
+        .unwrap()
+        .1;
+    assert_eq!(where_out["host"], "a");
+    assert!(where_out.get("migrating_from").is_none());
+}

@@ -461,15 +461,15 @@ fn caddy_container_app_expands_settings_in_args() {
         module_bytes: 0,
     };
     let desc = nl_library::start::app_description(&entry.programs[0], &given.settings).unwrap();
-    assert_eq!(
-        desc["containers"][0]["args"],
-        json!([
-            "caddy",
-            "reverse-proxy",
-            "--from",
-            "vault.internal",
-            "--to",
-            "10.20.0.10:8200"
-        ])
+    let args = desc["containers"][0]["args"].as_array().unwrap();
+    assert_eq!(args[0], "/bin/sh");
+    assert_eq!(args[1], "-c");
+    let script = args[2].as_str().unwrap();
+    assert!(script.contains("admin 127.0.0.1:2019"), "{script}");
+    assert!(script.contains("vault.internal"), "{script}");
+    assert!(script.contains("reverse_proxy 10.20.0.10:8200"), "{script}");
+    assert!(
+        script.contains("caddy run --config /tmp/Caddyfile"),
+        "{script}"
     );
 }

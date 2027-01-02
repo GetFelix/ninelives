@@ -22,13 +22,18 @@ memory = "512MiB"
 [[program.container]]
 name = "caddy"
 image = "docker.io/library/caddy@sha256:2c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d"
-args = ["caddy", "reverse-proxy", "--from", "${domain}", "--to", "${upstream}"]
+args = [
+  "/bin/sh",
+  "-c",
+  "mkdir -p /data/config && printf '{\\n\\tadmin 127.0.0.1:2019\\n}\\n${domain} {\\n\\treverse_proxy ${upstream}\\n}\\n' > /tmp/Caddyfile && exec caddy run --config /tmp/Caddyfile --adapter caddyfile",
+]
 dir = "/data"
 volumes = { data = "/data" }
 check = { http = 2019, path = "/config/", every_s = 15 }
 
 [program.container.env]
 XDG_DATA_HOME = "/data"
+XDG_CONFIG_HOME = "/data/config"
 CADDY_ADMIN = "127.0.0.1:2019"
 
 [program.volume.data]

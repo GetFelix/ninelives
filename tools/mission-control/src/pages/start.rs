@@ -68,6 +68,34 @@ fn Fill(entry: Entry, from: String, like: String) -> Element {
         }
     };
     let mut form = use_signal(open.clone());
+    let network_keys: Vec<String> = entry
+        .programs
+        .iter()
+        .filter(|p| p.settings.iter().any(|s| s.id == "network"))
+        .map(|p| form::setting(p, "network"))
+        .collect();
+    let mut auto_net_applied = use_signal(|| false);
+    use_effect(move || {
+        if *auto_net_applied.read() || network_keys.is_empty() {
+            return;
+        }
+        let preferred = feed.networks.read().value().and_then(|nets| {
+            nets.networks.iter().find_map(|e| {
+                let rec = e.record.as_ref().ok()?;
+                let is_tunnel = rec.kind == "private" && rec.vlan >= 4096;
+                (!is_tunnel).then(|| e.name.clone())
+            })
+        });
+        if let Some(preferred_net) = preferred {
+            let mut w = form.write();
+            for key in &network_keys {
+                if w.settings.get(key).is_none_or(|v| v.trim().is_empty()) {
+                    w.settings.insert(key.clone(), preferred_net.clone());
+                }
+            }
+            auto_net_applied.set(true);
+        }
+    });
     // The newest record of each stream that another program writes, by the
     // field that names the stream.
     let newest = use_signal(BTreeMap::<String, Written>::new);

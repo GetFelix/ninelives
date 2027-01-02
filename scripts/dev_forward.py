@@ -62,6 +62,9 @@ KNOWN_APP_PORTS: tuple[tuple[str, tuple[tuple[int, int, str], ...]], ...] = (
     ("forgejo", ((3000, 3000, "http://127.0.0.1:3000/"),)),
     ("postgres", ((5432, 5432, "postgresql://postgres@127.0.0.1:5432/"),)),
     ("caddy", ((80, 8080, "http://127.0.0.1:8080/"), (2019, 2019, "http://127.0.0.1:2019/config/"))),
+    ("debian", ((22, 2222, "ssh debian@127.0.0.1 -p 2222"),)),
+    ("ubuntu", ((22, 2222, "ssh ubuntu@127.0.0.1 -p 2222"),)),
+    ("fedora", ((22, 2222, "ssh fedora@127.0.0.1 -p 2222"),)),
 )
 
 

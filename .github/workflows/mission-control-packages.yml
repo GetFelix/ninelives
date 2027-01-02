@@ -160,7 +160,17 @@ jobs:
         working-directory: tools/mission-control
         run: |
           rustup toolchain install
-          dx bundle --platform desktop --release --locked --package-types dmg --out-dir "$RUNNER_TEMP/package"
+          for attempt in 1 2 3; do
+            rm -rf "$RUNNER_TEMP/package"
+            if dx bundle --platform desktop --release --locked --package-types dmg --out-dir "$RUNNER_TEMP/package"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "DMG bundle failed (attempt $attempt, often transient macOS hdiutil busy); retrying in 5s…"
+            sleep 5
+          done
           cd "$RUNNER_TEMP/package"
           ls -l
           shasum -a 256 -- *.dmg | tee SHA256SUMS-dmg

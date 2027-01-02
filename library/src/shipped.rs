@@ -24,7 +24,7 @@ pub const SHIPPED: [&str; 14] = [
 /// so the `library` workload does not hash all shipped manifests on every step.
 /// `library/tests/entries.rs` checks every hash against [`SHIPPED`].
 pub const SHIPPED_HASHES: [&str; 14] = [
-    "4dcc9b79a46fc8cfe6ce4137644a8338090a9c4962868a7dc8ba48281fea0abf",
+    "00be2ea32a6eeb0f3726c38890d4e29c943c4647f0498476fd6f22b26caeb5d5",
     "f0b31f0ce77abb50bc969500ea129088d57d42f932e71547140f3540c4f7df45",
     "b37f6567606410400d24dc0fa46b0f720fb03c911988f8e69b806ef179913226",
     "d12048807b99e2a84faefc7f001fe7a1f3e17337759a7f444ff04e52112d1f40",
@@ -42,7 +42,7 @@ pub const SHIPPED_HASHES: [&str; 14] = [
 
 /// The combined SHA-256 hex digest of [`SHIPPED`] (SHA-256 of the raw digest
 /// bytes in order), checked by `library/tests/entries.rs`.
-pub const SHIPPED_ALL: &str = "6d49da917390194607b13407e29f814c85995dba482b88ed79ef5c29e90ca80f";
+pub const SHIPPED_ALL: &str = "0c417eac98ec8f304e766b30815486bddc850c897ce38c9f3839442441807934";
 
 /// The modules that are built from this repository (`library/programs/`,
 /// `scripts/library_modules.sh`), each with its sha256. The others come from

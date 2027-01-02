@@ -22,6 +22,11 @@ const KNOWN: [(&str, &str, &str); 7] = [
         "Self-hosted applications that run in their own isolated VM.",
     ),
     (
+        "sensors",
+        "Sensors & IoT",
+        "Normalize MQTT telemetry, calibrate, clean, totalize, and monitor industrial and IoT streams.",
+    ),
+    (
         "decisions",
         "Decisions",
         "Decide about each record by rules, and say why.",
@@ -41,11 +46,6 @@ const KNOWN: [(&str, &str, &str); 7] = [
         "checks",
         "Checks and privacy",
         "Refuse what is wrong, and take out what is private.",
-    ),
-    (
-        "sensors",
-        "Sensors",
-        "Calibrate, totalize, and monitor industrial and IoT telemetry streams.",
     ),
 ];
 

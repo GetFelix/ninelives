@@ -1,0 +1,162 @@
+# The module is library/modules/sensor-quality.wasm, built from library/programs/sensor-quality by
+# scripts/library_modules.sh. CI builds it again and holds this hash to what it gets.
+format = 1
+id = "getfelix/sensor-quality"
+version = "1.0.0"
+name = "Sensor quality"
+summary = "Checks physical range bounds, EMI spikes, and stuck probes, sending clean readings to out and faults to quarantine."
+licence = "MIT"
+category = "sensors"
+for = ["home", "company"]
+needs-client = 2
+
+[needs]
+level = 12
+
+[[program]]
+name = "quality"
+kind = "stream"
+module = "sha256:08d0fb678c13738db2e455944ff3bc9b10771e7d74beded04b20188f8802cab3"
+view = "out"
+ordered = [["min", "max"]]
+
+[program.names]
+in = { read = "?", label = "Sensor readings" }
+
+[[program.setting]]
+id = "key"
+type = "field"
+label = "Device field"
+help = "Where a record names the sensor or device."
+default = "/device"
+
+[[program.setting]]
+id = "value"
+type = "field"
+label = "Value field"
+help = "Where the numeric measurement is stored."
+default = "/value"
+
+[[program.setting]]
+id = "min"
+type = "number"
+label = "Minimum valid value"
+help = "Readings below this physical bound are quarantined as out_of_range."
+
+[[program.setting]]
+id = "max"
+type = "number"
+label = "Maximum valid value"
+help = "Readings above this physical bound are quarantined as out_of_range."
+
+[[program.setting]]
+id = "max-step"
+type = "number"
+label = "Max single-step jump"
+help = "A jump larger than this from the last good reading is quarantined as a spike."
+min = 0.000001
+
+[[program.setting]]
+id = "stuck-count"
+type = "number"
+label = "Stuck after same readings"
+help = "Quarantine as stuck after this many consecutive identical values."
+min = 2
+max = 1000
+whole = true
+
+[[program.setting]]
+id = "stuck-for"
+type = "duration"
+label = "Stuck after flat duration"
+help = "Quarantine as stuck if the reading does not change for this long."
+min = "1s"
+
+[[program.setting]]
+id = "pass-bad"
+type = "text"
+label = "Bad readings on main output"
+help = "Drop keeps out clean for downstream stages; tag also emits faulty records on out."
+default = "drop"
+choices = ["drop", "tag"]
+
+[[program.setting]]
+id = "max-keys"
+type = "number"
+label = "Most sensors to track"
+help = "One more is rejected."
+default = "1000"
+min = 1
+max = 10000
+whole = true
+
+[example]
+say = "A temperature probe reports a clean reading, an out-of-range fault, an EMI spike, and then freezes at 42.0 until flagged stuck."
+
+[example.set]
+key = "/device"
+value = "/value"
+min = "0"
+max = "100"
+max-step = "15"
+stuck-count = "3"
+
+[[example.step]]
+in = '{"device":"pump-1","metric":"temp","value":42.0}'
+out = ['{"device":"pump-1","metric":"temp","value":42.0,"quality":"ok"}']
+
+[[example.step]]
+in = '{"device":"pump-1","metric":"temp","value":999.0}'
+out = ['{"device":"pump-1","metric":"temp","value":999.0,"quality":"out_of_range","quarantined":true}']
+
+[[example.step]]
+in = '{"device":"pump-1","metric":"temp","value":75.0}'
+out = ['{"device":"pump-1","metric":"temp","value":75.0,"quality":"spike","quarantined":true}']
+
+[[example.step]]
+in = '{"device":"pump-1","metric":"temp","value":42.0}'
+out = ['{"device":"pump-1","metric":"temp","value":42.0,"quality":"ok"}']
+
+[[example.step]]
+in = '{"device":"pump-1","metric":"temp","value":42.0}'
+out = ['{"device":"pump-1","metric":"temp","value":42.0,"quality":"stuck","quarantined":true}']
+
+[watch]
+healthy = "behind < 100 and last-input < 5m"
+
+[[watch.figure]]
+id = "sensors"
+label = "Sensors passing"
+show = "count"
+
+[[watch.figure]]
+id = "ok"
+label = "Healthy readings"
+show = "count"
+of = "quality"
+is = "ok"
+
+[[watch.table.column]]
+field = "device"
+label = "Device"
+type = "text"
+
+[[watch.table.column]]
+field = "metric"
+label = "Metric"
+type = "text"
+
+[[watch.table.column]]
+field = "value"
+label = "Value"
+type = "number"
+
+[[watch.table.column]]
+field = "quality"
+label = "Quality"
+type = "state"
+
+[[watch.table.column]]
+field = "ts"
+label = "Updated"
+type = "time"

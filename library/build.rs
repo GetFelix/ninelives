@@ -23,6 +23,9 @@ mod settings;
 #[allow(dead_code, unreachable_pub)]
 #[path = "src/text.rs"]
 mod text;
+#[allow(dead_code, unreachable_pub)]
+#[path = "src/view/render.rs"]
+mod view_render;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Problem {
@@ -45,12 +48,16 @@ fn rerun_if_changed(path: &str) {
     println!("cargo:rerun-if-changed={path}");
 }
 
+const SHA_MARK: &str = "__NL_PREBUILT_SHA256__";
+const SINCE_MARK: &str = "__NL_PREBUILT_SINCE__";
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR")?);
     let out_dir = PathBuf::from(std::env::var("OUT_DIR")?);
     let entries_dir = manifest_dir.join("entries").join("getfelix");
 
     rerun_if_changed("entries/getfelix");
+    rerun_if_changed("src/view/render.rs");
 
     let mut files: Vec<PathBuf> = Vec::new();
     for item in std::fs::read_dir(&entries_dir)? {
@@ -66,6 +73,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     out.push_str("pub(crate) fn prebuilt(index: usize) -> Option<crate::entry::Entry> {\n");
     out.push_str("    match index {\n");
 
+    let mut views = String::new();
+    views.push_str(
+        "pub(crate) fn prebuilt_view(index: usize) -> Option<(&'static str, &'static str, &'static str)> {\n",
+    );
+    views.push_str("    match index {\n");
+
     for (idx, path) in files.iter().enumerate() {
         if let Ok(rel) = path.strip_prefix(&manifest_dir)
             && let Some(rel_str) = rel.to_str()
@@ -73,6 +86,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             rerun_if_changed(rel_str);
         }
         let bytes = std::fs::read(path)?;
+        let text_str = std::str::from_utf8(&bytes)?;
         let parsed = manifest::read(&bytes).map_err(|problems| {
             let msg: Vec<String> = problems.iter().map(ToString::to_string).collect();
             format!(
@@ -82,11 +96,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             )
         })?;
         let _ = writeln!(out, "        {idx} => Some({}),", emit_entry(&parsed));
+
+        let mut value = view_render::json(&parsed, &view_render::State::Offered, SINCE_MARK);
+        if let Some(fields) = value.as_object_mut() {
+            fields.insert(
+                "manifest".to_owned(),
+                serde_json::json!({"sha256": SHA_MARK, "text": text_str}),
+            );
+        }
+        let rendered = value.to_string();
+        let (p0, rest) = rendered
+            .split_once(SHA_MARK)
+            .ok_or("missing sha256 placeholder in rendered view")?;
+        let (p1, p2) = rest
+            .split_once(SINCE_MARK)
+            .ok_or("missing since placeholder in rendered view")?;
+        let _ = writeln!(views, "        {idx} => Some(({p0:?}, {p1:?}, {p2:?})),");
     }
 
     out.push_str("        _ => None,\n");
     out.push_str("    }\n");
-    out.push_str("}\n");
+    out.push_str("}\n\n");
+    views.push_str("        _ => None,\n");
+    views.push_str("    }\n");
+    views.push_str("}\n");
+    out.push_str(&views);
 
     write_if_changed(&out_dir.join("shipped_entries.rs"), out.as_bytes())?;
     Ok(())

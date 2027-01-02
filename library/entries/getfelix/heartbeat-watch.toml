@@ -1,0 +1,141 @@
+# The module is library/modules/heartbeat-watch.wasm, built from library/programs/heartbeat-watch by
+# scripts/library_modules.sh. CI builds it again and holds this hash to what it gets.
+format = 1
+id = "getfelix/heartbeat-watch"
+version = "1.0.0"
+name = "Heartbeat watch"
+summary = "Tracks when each sensor last reported, flags silent devices or MQTT LWT offline markers, and announces recoveries."
+licence = "MIT"
+category = "sensors"
+for = ["home", "company"]
+needs-client = 2
+
+[needs]
+level = 12
+
+[[program]]
+name = "heartbeat"
+kind = "stream"
+module = "sha256:3bf50b20f4b4f65f101b0953d7a2807cb85d5ac039dd751a4bca286f89da03bf"
+view = "out"
+
+[program.names]
+in = { read = "?", label = "Sensor readings" }
+
+[[program.setting]]
+id = "key"
+type = "field"
+label = "Device field"
+help = "Where a record names the device to watch."
+default = "/device"
+
+[[program.setting]]
+id = "timeout"
+type = "duration"
+label = "Silence timeout"
+help = "How long a device may go quiet before it is marked offline."
+default = "2m"
+min = "1s"
+
+[[program.setting]]
+id = "lwt-field"
+type = "field"
+label = "Offline marker field"
+help = "Optional field carrying an MQTT LWT or Sparkplug NDEATH status."
+default = "not checked"
+
+[[program.setting]]
+id = "lwt-value"
+type = "text"
+label = "Offline marker value"
+help = "Case-insensitive value on the marker field that marks the device offline immediately."
+default = "offline"
+
+[[program.setting]]
+id = "max-keys"
+type = "number"
+label = "Most devices to track"
+help = "One more is rejected."
+default = "1000"
+min = 1
+max = 10000
+whole = true
+
+[example]
+say = "Pump 1 goes silent for two minutes while pump 2 keeps reporting, triggering an offline alert, then pump 1 recovers."
+
+[example.set]
+key = "/device"
+timeout = "2m"
+
+[[example.step]]
+in = '{"device":"pump-1","metric":"temp","value":42.5}'
+out = ['{"device":"pump-1","state":"online","silent_secs":0,"last_seen":"2026-12-25T00:00:00Z"}']
+
+[[example.step]]
+in = '{"device":"pump-2","metric":"temp","value":41.0}'
+out = ['{"device":"pump-2","state":"online","silent_secs":0,"last_seen":"2026-12-25T00:01:00Z"}']
+
+[[example.step]]
+in = '{"device":"pump-2","metric":"temp","value":41.2}'
+out = [
+  '{"device":"pump-2","state":"online","silent_secs":0}',
+  '{"device":"pump-1","state":"offline","silent_secs":120}',
+  '{"device":"pump-1","state":"offline","silent_secs":120,"alert":true}',
+]
+
+[[example.step]]
+in = '{"device":"pump-1","metric":"temp","value":42.0}'
+out = [
+  '{"device":"pump-1","state":"recovered","silent_secs":180}',
+  '{"device":"pump-1","state":"recovered","silent_secs":180,"alert":true}',
+]
+
+[watch]
+healthy = "behind < 100 and last-input < 5m"
+
+[[watch.figure]]
+id = "offline"
+label = "Devices offline now"
+show = "count"
+of = "state"
+is = "offline"
+bad = "> 0"
+
+[[watch.figure]]
+id = "tracked"
+label = "Devices tracked"
+show = "count"
+of = "device"
+
+[watch.table]
+first = { field = "state", is = "offline" }
+
+[[watch.table.column]]
+field = "device"
+label = "Device"
+type = "text"
+
+[[watch.table.column]]
+field = "state"
+label = "State"
+type = "state"
+
+[[watch.table.column]]
+field = "silent_secs"
+label = "Silent (s)"
+type = "number"
+
+[[watch.table.column]]
+field = "last_seen"
+label = "Last seen"
+type = "time"
+
+[[watch.table.column]]
+field = "reason"
+label = "Reason"
+type = "text"
+
+[[watch.alert]]
+when = "offline > 0"
+say = "{key} stopped reporting"

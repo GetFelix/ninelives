@@ -27,7 +27,7 @@ mod why;
 
 pub(crate) use access::Access;
 pub(crate) use activity::Activity;
-pub(crate) use apps::Apps;
+pub(crate) use apps::{AppDetail, Apps};
 pub(crate) use audit::Audit;
 pub(crate) use capacity::Capacity;
 pub(crate) use cluster::Cluster;
@@ -63,6 +63,7 @@ pub(crate) fn waits(route: &Route) -> Option<(&'static str, &'static str)> {
         | Route::Programs {}
         | Route::Program { .. }
         | Route::Apps {}
+        | Route::AppDetail { .. }
         | Route::Connections { .. }
         | Route::Why { .. }
         | Route::Activity {}
@@ -115,14 +116,15 @@ pub(crate) fn NotYet(title: String, why: String) -> Element {
     }
 }
 
-/// The heading every page opens with: where it sits, its title, one line on
-/// what it answers, and the page's own actions. The cluster and tenant are in
-/// the top bar, so the heading repeats them only on a phone, where the bar
-/// has no room for them.
+/// The heading every page opens with: where it sits, its title, optional
+/// copyable canonical path pill (`#507`), one line on what it answers, and the
+/// page's own actions. The cluster and tenant are in the top bar, so the
+/// heading repeats them only on a phone, where the bar has no room for them.
 #[component]
 fn PageHead(
     title: String,
     lede: String,
+    #[props(default)] path: Option<String>,
     #[props(default = VNode::empty())] icon: Element,
     #[props(default = VNode::empty())] actions: Element,
 ) -> Element {
@@ -156,7 +158,12 @@ fn PageHead(
                 div { class: "page-title-row",
                     {icon}
                     div {
-                        h1 { class: "page-title", {title.clone()} }
+                        div { class: "page-title-head",
+                            h1 { class: "page-title", {title.clone()} }
+                            if let Some(canonical) = path {
+                                crate::copy::PathPill { path: canonical }
+                            }
+                        }
                         p { class: "page-lede", {lede} }
                     }
                 }

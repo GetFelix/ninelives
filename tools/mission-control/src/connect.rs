@@ -267,6 +267,27 @@ pub(crate) fn follow(form: Form) -> Feed {
     feed
 }
 
+/// A local cluster configuration discovered on the host (desktop build only).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct DiscoveredCluster {
+    pub(crate) title: String,
+    pub(crate) badge: String,
+    pub(crate) ready: bool,
+    pub(crate) source: String,
+    pub(crate) summary: String,
+    pub(crate) form: Form,
+}
+
+#[cfg(all(feature = "desktop", unix))]
+fn discover() -> Vec<DiscoveredCluster> {
+    crate::live::discover_clusters()
+}
+
+#[cfg(not(all(feature = "desktop", unix)))]
+fn discover() -> Vec<DiscoveredCluster> {
+    Vec::new()
+}
+
 /// Never called: only the desktop build's check can pass.
 #[cfg(not(all(feature = "desktop", unix)))]
 pub(crate) fn follow(_: Form) -> Feed {
@@ -275,7 +296,12 @@ pub(crate) fn follow(_: Form) -> Feed {
 
 #[component]
 pub(crate) fn Connect(form: Form) -> Element {
+    let discovered = use_hook(discover);
+    let has_discovered = !discovered.is_empty();
+    let initial_manual_open = !has_discovered || matches!(form.check, Check::Failed(_));
     let mut form = use_signal(|| form);
+    let mut form_rev = use_signal(|| 0u32);
+    let mut manual_open = use_signal(|| initial_manual_open);
     let mut task = use_signal(|| None::<Task>);
     let mut stop = move || {
         if let Some(t) = task.write().take() {
@@ -290,6 +316,9 @@ pub(crate) fn Connect(form: Form) -> Element {
             let answer = run(asked).await;
             // Nothing more to say, so straight on to the cluster.
             let on = matches!(answer, Check::Passed { kept: true, .. });
+            if matches!(answer, Check::Failed(_)) {
+                manual_open.set(true);
+            }
             form.write().check = answer;
             if on {
                 let passed = form.peek().clone();
@@ -307,6 +336,7 @@ pub(crate) fn Connect(form: Form) -> Element {
     });
     let f = form.read();
     let running = f.check == Check::Running;
+    let rev = form_rev();
     rsx! {
         main { class: "connect",
             img { class: "logo logo-dark", src: LOGO_DARK, alt: "NineLives" }
@@ -318,86 +348,205 @@ pub(crate) fn Connect(form: Form) -> Element {
             p {
                 "Mission control reads the cluster as you, with your own Felix token. These are the settings fx uses. The app keeps the paths, and never what is in the token or key file."
             }
-            form {
-                onsubmit: move |e| {
-                    e.prevent_default();
-                    begin();
-                },
-                for (i, field) in FIELDS.into_iter().enumerate() {
-                    Setting {
-                        key: "{field.var}",
-                        field,
-                        value: f.values.get(i).cloned().unwrap_or_default(),
-                        fault: f.fault(field.var).map(str::to_string),
-                        onchange: move |text: String| {
-                            // The check that runs is of the old settings.
-                            stop();
-                            let mut form = form.write();
-                            if let Some(v) = form.values.get_mut(i) {
-                                *v = text;
+            if has_discovered {
+                div { class: "connect-discovered-list",
+                    for cluster in discovered.iter() {
+                        {
+                            let target_form = cluster.form.clone();
+                            rsx! {
+                                section {
+                                    key: "{cluster.source}",
+                                    class: "panel connect-discovered",
+                                    "aria-label": "{cluster.title}",
+                                    div { class: "connect-discovered-head",
+                                        span {
+                                            class: if cluster.ready { "t-dot ok" } else { "t-dot dim" },
+                                            "aria-hidden": "true",
+                                        }
+                                        span { class: "strong", "{cluster.badge}" }
+                                    }
+                                    p { class: "mono xs muted", style: "margin:var(--space-1) 0 var(--space-1)", "{cluster.summary}" }
+                                    p { class: "mono xs dim", style: "margin:0 0 var(--space-3)", "{cluster.source}" }
+                                    div { class: "acts",
+                                        button {
+                                            r#type: "button",
+                                            class: "btn primary",
+                                            disabled: running,
+                                            onclick: move |_| {
+                                                stop();
+                                                form.set(target_form.clone());
+                                                form_rev.set(form_rev().wrapping_add(1));
+                                                begin();
+                                            },
+                                            if running { "Connecting…" } else { "Connect to {cluster.title}" }
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: "btn",
+                                            onclick: move |_| {
+                                                let now = form.peek().clone();
+                                                leave(now, true);
+                                            },
+                                            "Open the sample cluster"
+                                        }
+                                    }
+                                }
                             }
-                            // A fault goes when its setting changes.
-                            if let Check::Failed(all) = &mut form.check {
-                                all.retain(|(v, _)| *v != field.var);
+                        }
+                    }
+                }
+            }
+            if has_discovered {
+                details {
+                    class: "connect-manual",
+                    open: manual_open(),
+                    ontoggle: move |_| manual_open.toggle(),
+                    summary { "Manual / Custom Cluster" }
+                    form {
+                        onsubmit: move |e| {
+                            e.prevent_default();
+                            begin();
+                        },
+                        for (i, field) in FIELDS.into_iter().enumerate() {
+                            Setting {
+                                key: "{rev}-{field.var}",
+                                field,
+                                value: f.values.get(i).cloned().unwrap_or_default(),
+                                fault: f.fault(field.var).map(str::to_string),
+                                onchange: move |text: String| {
+                                    // The check that runs is of the old settings.
+                                    stop();
+                                    let mut form = form.write();
+                                    if let Some(v) = form.values.get_mut(i) {
+                                        *v = text;
+                                    }
+                                    // A fault goes when its setting changes.
+                                    if let Check::Failed(all) = &mut form.check {
+                                        all.retain(|(v, _)| *v != field.var);
+                                    } else {
+                                        form.check = Check::Ready;
+                                    }
+                                },
+                            }
+                        }
+                        div { class: "acts",
+                            if running {
+                                button {
+                                    class: "btn primary",
+                                    r#type: "button",
+                                    onclick: move |_| {
+                                        stop();
+                                        form.write().check = Check::Ready;
+                                    },
+                                    "Stop checking"
+                                }
+                            } else if matches!(f.check, Check::Passed { .. }) {
+                                button {
+                                    class: "btn primary",
+                                    r#type: "button",
+                                    onclick: move |_| {
+                                        let passed = form.peek().clone();
+                                        leave(passed, false);
+                                    },
+                                    "Open the cluster"
+                                }
                             } else {
-                                form.check = Check::Ready;
+                                button { class: "btn primary", r#type: "submit", "Check the connection" }
                             }
-                        },
+                            button {
+                                class: "btn",
+                                r#type: "button",
+                                onclick: move |_| {
+                                    let now = form.peek().clone();
+                                    leave(now, true);
+                                },
+                                "Open the sample cluster"
+                            }
+                        }
                     }
                 }
-                div { class: "acts",
-                    if running {
-                        button {
-                            class: "btn primary",
-                            r#type: "button",
-                            onclick: move |_| {
+            } else {
+                form {
+                    onsubmit: move |e| {
+                        e.prevent_default();
+                        begin();
+                    },
+                    for (i, field) in FIELDS.into_iter().enumerate() {
+                        Setting {
+                            key: "{rev}-{field.var}",
+                            field,
+                            value: f.values.get(i).cloned().unwrap_or_default(),
+                            fault: f.fault(field.var).map(str::to_string),
+                            onchange: move |text: String| {
+                                // The check that runs is of the old settings.
                                 stop();
-                                form.write().check = Check::Ready;
+                                let mut form = form.write();
+                                if let Some(v) = form.values.get_mut(i) {
+                                    *v = text;
+                                }
+                                // A fault goes when its setting changes.
+                                if let Check::Failed(all) = &mut form.check {
+                                    all.retain(|(v, _)| *v != field.var);
+                                } else {
+                                    form.check = Check::Ready;
+                                }
                             },
-                            "Stop checking"
                         }
-                    } else if matches!(f.check, Check::Passed { .. }) {
+                    }
+                    div { class: "acts",
+                        if running {
+                            button {
+                                class: "btn primary",
+                                r#type: "button",
+                                onclick: move |_| {
+                                    stop();
+                                    form.write().check = Check::Ready;
+                                },
+                                "Stop checking"
+                            }
+                        } else if matches!(f.check, Check::Passed { .. }) {
+                            button {
+                                class: "btn primary",
+                                r#type: "button",
+                                onclick: move |_| {
+                                    let passed = form.peek().clone();
+                                    leave(passed, false);
+                                },
+                                "Open the cluster"
+                            }
+                        } else {
+                            button { class: "btn primary", r#type: "submit", "Check the connection" }
+                        }
                         button {
-                            class: "btn primary",
+                            class: "btn",
                             r#type: "button",
                             onclick: move |_| {
-                                let passed = form.peek().clone();
-                                leave(passed, false);
+                                let now = form.peek().clone();
+                                leave(now, true);
                             },
-                            "Open the cluster"
+                            "Open the sample cluster"
                         }
-                    } else {
-                        button { class: "btn primary", r#type: "submit", "Check the connection" }
-                    }
-                    button {
-                        class: "btn",
-                        r#type: "button",
-                        onclick: move |_| {
-                            let now = form.peek().clone();
-                            leave(now, true);
-                        },
-                        "Open the sample cluster"
                     }
                 }
-                div { role: "status",
-                    match &f.check {
-                        Check::Running => rsx! {
-                            div { class: "callout calm", "Checking the connection…" }
-                        },
-                        Check::Failed(all) if !all.is_empty() => rsx! {
-                            div { class: "callout",
-                                span { class: "strong", "Not connected." }
-                                " Look at the settings marked above."
-                            }
-                        },
-                        Check::Passed { said, .. } => rsx! {
-                            div { class: "callout calm",
-                                span { class: "strong", "Connected." }
-                                " {said}"
-                            }
-                        },
-                        _ => rsx! {},
-                    }
+            }
+            div { role: "status", style: "margin-top:var(--space-3)",
+                match &f.check {
+                    Check::Running => rsx! {
+                        div { class: "callout calm", "Checking the connection…" }
+                    },
+                    Check::Failed(all) if !all.is_empty() => rsx! {
+                        div { class: "callout",
+                            span { class: "strong", "Not connected." }
+                            " Look at the settings marked above."
+                        }
+                    },
+                    Check::Passed { said, .. } => rsx! {
+                        div { class: "callout calm",
+                            span { class: "strong", "Connected." }
+                            " {said}"
+                        }
+                    },
+                    _ => rsx! {},
                 }
             }
         }

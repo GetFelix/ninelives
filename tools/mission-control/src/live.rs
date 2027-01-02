@@ -129,11 +129,138 @@ fn kept_at() -> Option<PathBuf> {
     Some(base.join("ninelives/mission-control.env"))
 }
 
-/// One `VARIABLE=value` a line.
+/// One `VARIABLE=value` a line, tolerating an optional leading `export ` and
+/// surrounding single or double quotes.
 fn kept_value(kept: &str, var: &str) -> Option<String> {
-    kept.lines()
-        .find_map(|l| l.strip_prefix(var)?.strip_prefix('='))
-        .map(str::to_string)
+    kept.lines().find_map(|line| {
+        let trimmed = line.trim();
+        let body = trimmed.strip_prefix("export ").unwrap_or(trimmed).trim();
+        let raw = body.strip_prefix(var)?.strip_prefix('=')?.trim();
+        let unquoted = raw
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .or_else(|| raw.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+            .unwrap_or(raw);
+        (!unquoted.is_empty()).then(|| unquoted.to_string())
+    })
+}
+
+/// Auto-discovers local NineLives dev clusters (`$NINELIVES_DEV` /
+/// `~/.ninelives-dev`) and saved `fx` / Mission Control config files on the
+/// local machine. Desktop-only (I2: web builds never inspect host paths).
+pub(crate) fn discover_clusters() -> Vec<crate::connect::DiscoveredCluster> {
+    let dev_dir = std::env::var_os("NINELIVES_DEV")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|h| PathBuf::from(h).join(".ninelives-dev"))
+        });
+
+    let mut configs = Vec::new();
+    if let Some(p) = kept_at() {
+        configs.push(p);
+    }
+    let xdg = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .map(|h| h.join(".config"))
+        });
+    if let Some(base) = xdg {
+        for rel in ["ninelives/fx.env", "fx/env", "fx/config.env"] {
+            let candidate = base.join(rel);
+            if !configs.contains(&candidate) {
+                configs.push(candidate);
+            }
+        }
+    }
+    discover_in(dev_dir.as_deref(), &configs)
+}
+
+fn discover_in(
+    dev_dir: Option<&Path>,
+    config_files: &[PathBuf],
+) -> Vec<crate::connect::DiscoveredCluster> {
+    let mut found: Vec<crate::connect::DiscoveredCluster> = Vec::new();
+
+    if let Some(root) = dev_dir {
+        let op = root.join("operator");
+        let ca = op.join("cluster.pem");
+        let token = op.join("tokens").join("dev-cluster").join("broker.jwt");
+        if ca.is_file() && token.is_file() {
+            let cert = op.join("tokens").join("dev-cluster").join("operator.pem");
+            let key = op.join("operator-key.pem");
+            let has_mtls = cert.is_file() && key.is_file();
+            let switch_up = root.join("run").join("switch.sock").exists();
+            let ca_s = ca.to_string_lossy().into_owned();
+            let tok_s = token.to_string_lossy().into_owned();
+            let cert_s = has_mtls.then(|| cert.to_string_lossy().into_owned());
+            let key_s = has_mtls.then(|| key.to_string_lossy().into_owned());
+            let form = Form::of(|var| match var {
+                "FX_BROKERS" => Some("10.77.0.21:5000".to_string()),
+                "FX_SERVER_NAME" => Some("broker.issuer.dev-cluster.internal".to_string()),
+                "FX_TENANT" => Some("dev-cluster".to_string()),
+                "FX_NAMESPACE" => Some("system".to_string()),
+                "FX_TOKEN_FILE" => Some(tok_s.clone()),
+                "FX_CA_FILE" => Some(ca_s.clone()),
+                "FX_CERT_FILE" => cert_s.clone(),
+                "FX_KEY_FILE" => key_s.clone(),
+                _ => None,
+            });
+            found.push(crate::connect::DiscoveredCluster {
+                title: "Local Dev Cluster".to_string(),
+                badge: if switch_up {
+                    "Local Dev Cluster · Ready to connect".to_string()
+                } else {
+                    "Local Dev Cluster · Configured".to_string()
+                },
+                ready: switch_up,
+                source: root.to_string_lossy().into_owned(),
+                summary: "10.77.0.21:5000 · dev-cluster / system".to_string(),
+                form,
+            });
+        }
+    }
+
+    for path in config_files {
+        let Ok(raw) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        let form = Form::of(|var| kept_value(&raw, var));
+        if !form.complete() {
+            continue;
+        }
+        let brokers = form.get("FX_BROKERS").unwrap_or_default();
+        let tenant = form.get("FX_TENANT").unwrap_or_default();
+        let namespace = form
+            .get("FX_NAMESPACE")
+            .unwrap_or_else(|| "default".to_string());
+        let dup = found.iter().any(|c| {
+            c.form.get("FX_BROKERS").as_deref() == Some(brokers.as_str())
+                && c.form.get("FX_TENANT").as_deref() == Some(tenant.as_str())
+        });
+        if dup {
+            continue;
+        }
+        let server = form
+            .get("FX_SERVER_NAME")
+            .unwrap_or_else(|| "Saved cluster".to_string());
+        found.push(crate::connect::DiscoveredCluster {
+            title: server,
+            badge: "Saved Cluster · Ready to connect".to_string(),
+            ready: true,
+            source: path.to_string_lossy().into_owned(),
+            summary: format!("{brokers} · {tenant} / {namespace}"),
+            form,
+        });
+    }
+
+    found
 }
 
 /// Keeps the settings for the next start: names and paths, no secret. Written
@@ -216,5 +343,47 @@ mod tests {
         let again = Form::of(|var| kept_value(&kept, var));
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(again, form);
+    }
+
+    #[test]
+    fn discovers_local_dev_cluster_and_fx_config_files() {
+        let dir =
+            std::env::temp_dir().join(format!("mission-control-discover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let dev = dir.join("ninelives-dev");
+        let tokens = dev.join("operator/tokens/dev-cluster");
+        std::fs::create_dir_all(&tokens).unwrap();
+        std::fs::create_dir_all(dev.join("run")).unwrap();
+        std::fs::write(dev.join("operator/cluster.pem"), "ca").unwrap();
+        std::fs::write(tokens.join("broker.jwt"), "tok").unwrap();
+        std::fs::write(dev.join("run/switch.sock"), "").unwrap();
+
+        let env_file = dir.join("fx.env");
+        std::fs::write(
+            &env_file,
+            "export FX_BROKERS=\"10.0.0.11:5000\"\nFX_SERVER_NAME=lab-west\nFX_TENANT=getfelix\nFX_TOKEN_FILE=/tmp/tok\nFX_CA_FILE=/tmp/ca.pem\n",
+        )
+        .unwrap();
+
+        let found = discover_in(Some(&dev), &[env_file]);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(found.len(), 2);
+        let first = found.first().unwrap();
+        assert_eq!(first.badge, "Local Dev Cluster · Ready to connect");
+        assert!(first.ready);
+        assert_eq!(
+            first.form.get("FX_BROKERS").as_deref(),
+            Some("10.77.0.21:5000")
+        );
+        assert_eq!(first.form.get("FX_TENANT").as_deref(), Some("dev-cluster"));
+
+        let second = found.get(1).unwrap();
+        assert_eq!(second.title, "lab-west");
+        assert_eq!(second.badge, "Saved Cluster · Ready to connect");
+        assert_eq!(
+            second.form.get("FX_BROKERS").as_deref(),
+            Some("10.0.0.11:5000")
+        );
     }
 }

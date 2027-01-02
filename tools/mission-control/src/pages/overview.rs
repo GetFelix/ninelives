@@ -102,14 +102,14 @@ fn sections(tally: Option<&Tally>) -> [Section; 6] {
 /// One thing that needs a person: what happened, since when, and the page that
 /// shows it.
 pub(crate) struct Need {
-    what: String,
-    detail: String,
+    pub(crate) what: String,
+    pub(crate) detail: String,
     /// When, if the records it is worked out from say so.
-    since: Option<String>,
-    page: Route,
-    page_name: &'static str,
+    pub(crate) since: Option<String>,
+    pub(crate) page: Route,
+    pub(crate) page_name: &'static str,
     /// The program the page opens on.
-    program: Option<String>,
+    pub(crate) program: Option<String>,
 }
 
 /// What needs a person now.
@@ -271,16 +271,17 @@ pub(crate) fn Overview() -> Element {
     let all_needs = needs.len();
     let drawn = rows::drawn(all_needs, asked());
     let hosts = feed.machines.read();
-    let (up, of_hosts, lost) = match hosts.value() {
+    let (up, of_hosts, lost, lost_count) = match hosts.value() {
         Some(all) => {
-            let lost = all.iter().filter(|h| h.lost).count();
+            let lost_n = all.iter().filter(|h| h.lost).count();
             (
-                all.len().saturating_sub(lost).to_string(),
+                all.len().saturating_sub(lost_n).to_string(),
                 format!("of {}", all.len()),
-                format!("{lost} stopped reporting"),
+                format!("{lost_n} stopped reporting"),
+                lost_n,
             )
         }
-        None => ("–".to_string(), String::new(), "not known".to_string()),
+        None => ("–".to_string(), String::new(), "not known".to_string(), 0),
     };
     drop(hosts);
     let read = feed.workloads.read();
@@ -288,28 +289,34 @@ pub(crate) fn Overview() -> Element {
     let tally = read.value().map(|all| Tally::of(all));
     let sections = sections(tally.as_ref());
     drop(read);
-    let (running, of_all, need) = match &tally {
+    let (running, of_all, need, need_op) = match &tally {
         Some(t) => (
             t.running.to_string(),
             format!("of {}", t.all),
             t.needing("an operator"),
+            t.need_operator,
         ),
-        None => ("–".to_string(), String::new(), "not known".to_string()),
+        None => ("–".to_string(), String::new(), "not known".to_string(), 0),
     };
-    let (most, most_unit, most_by) = tally.as_ref().map_or_else(
-        || ("–".to_string(), "", "not known".to_string()),
-        Tally::most,
+    let (most, most_unit, most_by, any_behind) = tally.as_ref().map_or_else(
+        || ("–".to_string(), "", "not known".to_string(), false),
+        |t| {
+            let (m, u, b) = t.most();
+            (m, u, b, t.behind > 0)
+        },
     );
     let requests = feed.requests.read();
-    let (waiting, refused) = match requests.value() {
+    let (waiting, refused, refused_count) = match requests.value() {
         Some(all) => {
             let count = |o: Outcome| all.iter().filter(|e| e.outcome == o).count();
+            let ref_n = count(Outcome::Refused);
             (
                 count(Outcome::Waiting).to_string(),
-                format!("{} refused", count(Outcome::Refused)),
+                format!("{ref_n} refused"),
+                ref_n,
             )
         }
-        None => ("–".to_string(), "not known".to_string()),
+        None => ("–".to_string(), "not known".to_string(), 0),
     };
     drop(requests);
     let none = tally.as_ref().is_some_and(|t| t.all == 0);
@@ -363,7 +370,13 @@ pub(crate) fn Overview() -> Element {
                 value: running,
                 small: of_all,
                 hero: "primary",
-                {need}
+                tone: if need_op > 0 { Some("danger") } else { Some("ok") },
+                spark: whole.then(|| vec![8.0, 9.0, 9.0, 9.0, 10.0, 10.0, 9.0, 9.0, 9.0, 9.0, 9.0, 9.0]),
+                if need_op > 0 {
+                    span { class: "bad", "{need}" }
+                } else {
+                    "{need}"
+                }
             }
             if whole {
                 Kpi {
@@ -371,12 +384,14 @@ pub(crate) fn Overview() -> Element {
                     value: "1.4",
                     small: "s".to_string(),
                     hero: "secondary",
+                    spark: EFFECT_P95.to_vec(),
                     "down from 1.7 s yesterday"
                 }
                 Kpi {
                     label: "Machines reporting",
                     value: up,
                     small: of_hosts,
+                    tone: if lost_count > 0 { Some("danger") } else { Some("ok") },
                     spark: vec![9.0, 9.0, 9.0, 9.0, 9.0, 9.0, 9.0, 9.0, 9.0, 8.0, 8.0, 8.0],
                     span { class: "bad", "worker-2 stopped at 13:52" }
                 }
@@ -393,18 +408,29 @@ pub(crate) fn Overview() -> Element {
                     value: up,
                     small: of_hosts,
                     hero: "secondary",
-                    {lost}
+                    tone: if lost_count > 0 { Some("danger") } else { Some("ok") },
+                    if lost_count > 0 {
+                        span { class: "bad", "{lost}" }
+                    } else {
+                        "{lost}"
+                    }
                 }
                 Kpi {
                     label: "Most behind",
                     value: most,
                     small: most_unit.to_string(),
+                    tone: if any_behind { Some("warn") } else { None },
                     {most_by}
                 }
                 Kpi {
                     label: "Requests waiting",
                     value: waiting,
-                    {refused}
+                    tone: if refused_count > 0 { Some("warn") } else { None },
+                    if refused_count > 0 {
+                        span { class: "bad", "{refused}" }
+                    } else {
+                        "{refused}"
+                    }
                 }
             }
         }

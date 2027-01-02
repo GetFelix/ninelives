@@ -20,11 +20,11 @@ use crate::ui::Scroll;
 use crate::view::View;
 use crate::{LOGO_DARK, LOGO_LIGHT, Moment, Route};
 
-/// Whether the request strip shows its rows. `Auto` leaves it to the width:
-/// open beside a desktop page, folded to one line on a phone, where the page
-/// needs the room. A press picks `Open` or `Closed` from then on.
-#[derive(Clone, Copy, PartialEq)]
-enum Strip {
+/// Whether the sidebar Explorer resource tree is expanded. `Auto` shows it on
+/// desktop (> 900 px) and keeps it collapsed by default on narrow viewports so
+/// the product navigation rail stays uncluttered.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Explorer {
     Auto,
     Open,
     Closed,
@@ -44,6 +44,38 @@ fn Said() -> Element {
     let Opened(title) = use_context();
     rsx! {
         p { class: "sr", role: "status", "{title}" }
+    }
+}
+
+fn resource_icon(noun: &str) -> Element {
+    let inner = match noun {
+        "vm" => rsx! {
+            rect { x: "3", y: "4", width: "18", height: "12", rx: "2" }
+            path { d: "M8 20h8M12 16v4" }
+        },
+        "volume" => rsx! {
+            ellipse { cx: "12", cy: "6", rx: "7", ry: "3" }
+            path { d: "M5 6v12c0 1.7 3.1 3 7 3s7-1.3 7-3V6" }
+            path { d: "M5 12c0 1.7 3.1 3 7 3s7-1.3 7-3" }
+        },
+        "network" => rsx! {
+            circle { cx: "12", cy: "12", r: "8" }
+            path { d: "M4 12h16M12 4a12 12 0 0 1 0 16M12 4a12 12 0 0 0 0 16" }
+        },
+        _ => rsx! {
+            rect { x: "4", y: "3", width: "16", height: "18", rx: "2" }
+            path { d: "M8 7h8M8 11h8M8 17h.01" }
+        },
+    };
+    rsx! {
+        svg {
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.8",
+            "aria-hidden": "true",
+            {inner}
+        }
     }
 }
 
@@ -712,7 +744,8 @@ pub(crate) fn Shell() -> Element {
     let mut tree_open = use_signal(|| false);
     let mut sidebar_w = use_signal(|| DEFAULT_SIDEBAR_W);
     let mut resizing = use_signal(|| false);
-    let mut strip = use_signal(|| Strip::Auto);
+    let mut strip_open = use_signal(|| false);
+    let mut explorer = use_signal(|| Explorer::Auto);
     let mut search_open = use_signal(|| false);
     let mut palette_open = use_signal(|| false);
     let mut palette_idx = use_signal(|| 0usize);
@@ -877,21 +910,16 @@ pub(crate) fn Shell() -> Element {
     let initial = s.who.chars().next().unwrap_or('?').to_ascii_uppercase();
     let needs = crate::pages::needs(&feed);
     let needs_you = needs.items.len();
-    let needs_class = if needs_you > 0 {
-        "chip danger needs"
-    } else {
-        "chip needs"
-    };
     let needs_verb = if needs_you == 1 { "needs" } else { "need" };
     let (needs_title, needs_label) = if needs.sure {
         (
-            "What needs you, listed on Overview",
-            format!("{needs_you} {needs_verb} you"),
+            format!("Operations & alerts · {needs_you} {needs_verb} you"),
+            format!("Operations and alerts, {needs_you} {needs_verb} you"),
         )
     } else {
         (
-            "This count may be wrong: not everything is read or current",
-            format!("{needs_you} {needs_verb} you, but this may be wrong"),
+            "Operations & alerts · count may be incomplete while reading".to_string(),
+            format!("Operations and alerts, {needs_you} {needs_verb} you, count may be incomplete"),
         )
     };
     let needs_count = match (needs_you, needs.sure) {
@@ -1060,10 +1088,11 @@ pub(crate) fn Shell() -> Element {
                 }
             },
             "data-tree": if tree_open() { "open" } else { "closed" },
-            "data-strip": match strip() {
-                Strip::Auto => "auto",
-                Strip::Open => "open",
-                Strip::Closed => "closed",
+            "data-strip": if strip_open() { "open" } else { "closed" },
+            "data-explorer": match explorer() {
+                Explorer::Auto => "auto",
+                Explorer::Open => "open",
+                Explorer::Closed => "closed",
             },
             "data-search": if search_open() { "open" } else { "closed" },
             header { class: "top",
@@ -1118,23 +1147,27 @@ pub(crate) fn Shell() -> Element {
                     span { "Products" }
                 }
                 div { class: "scope",
-                    span { class: "chip", title: "Cluster", {place.name()} }
-                    if let Place::Cluster { tenant, namespace, .. } = &place {
-                        span { class: "chip", title: "Tenant and namespace", "{tenant} / {namespace}" }
-                    } else {
-                        label { class: "select-chip", title: "Tenant: switching signs in to that tenant",
-                            select {
-                                "aria-label": "Tenant",
-                                onchange: move |e| {
-                                    session.write().switch_tenant(&e.value());
-                                    moment.workload.set(None);
-                                },
-                                for t in tenants.iter() {
-                                    option {
-                                        key: "{t.id}",
-                                        value: t.id,
-                                        selected: t.id == s.tenant,
-                                        "{t.id}"
+                    div { class: "scope-pill",
+                        span { class: "scope-cluster", title: "Cluster", {place.name()} }
+                        span { class: "scope-sep", "aria-hidden": "true", "/" }
+                        if let Place::Cluster { tenant, namespace, .. } = &place {
+                            span { class: "scope-tenant mono", title: "Tenant and namespace", "{tenant} / {namespace}" }
+                        } else {
+                            label { class: "scope-select-wrap", title: "Tenant: switching signs in to that tenant",
+                                select {
+                                    class: "scope-select",
+                                    "aria-label": "Tenant",
+                                    onchange: move |e| {
+                                        session.write().switch_tenant(&e.value());
+                                        moment.workload.set(None);
+                                    },
+                                    for t in tenants.iter() {
+                                        option {
+                                            key: "{t.id}",
+                                            value: t.id,
+                                            selected: t.id == s.tenant,
+                                            "{t.id}"
+                                        }
                                     }
                                 }
                             }
@@ -1257,7 +1290,7 @@ pub(crate) fn Shell() -> Element {
                 div { class: "top-end",
                     button {
                         r#type: "button",
-                        class: "icon-btn",
+                        class: "icon-btn quiet",
                         title: if light_theme() {
                             "Switch to Midnight Sky dark theme"
                         } else {
@@ -1268,7 +1301,11 @@ pub(crate) fn Shell() -> Element {
                         } else {
                             "Switch to Cloud Light theme"
                         },
-                        onclick: move |_| light_theme.toggle(),
+                        onclick: move |_| {
+                            let next = !*light_theme.peek();
+                            light_theme.set(next);
+                            crate::page::set_theme(next);
+                        },
                         if light_theme() {
                             svg {
                                 view_box: "0 0 24 24",
@@ -1297,9 +1334,9 @@ pub(crate) fn Shell() -> Element {
                     div { class: "gcp-bell-wrap",
                         button {
                             r#type: "button",
-                            class: "icon-btn",
-                            title: "Recent operations (sys.intake)",
-                            "aria-label": "Recent operations",
+                            class: "icon-btn quiet",
+                            title: "{needs_title}",
+                            "aria-label": "{needs_label}",
                             "aria-expanded": bell_open(),
                             onclick: move |_| {
                                 products_open.set(false);
@@ -1316,43 +1353,36 @@ pub(crate) fn Shell() -> Element {
                                 path { d: "M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" }
                                 path { d: "M13.73 21a2 2 0 0 1-3.46 0" }
                             }
-                            if !requests.is_empty() {
+                            if needs_you > 0 || !needs.sure {
+                                span {
+                                    class: if needs_you > 0 { "gcp-bell-badge danger" } else { "gcp-bell-badge" },
+                                    "aria-hidden": "true",
+                                    "{needs_count}"
+                                }
+                            } else if !requests.is_empty() {
                                 span { class: "gcp-bell-dot", "aria-hidden": "true" }
                             }
                         }
                     }
-                    Link {
-                        class: "{needs_class}",
-                        to: Route::Overview {},
-                        title: "{needs_title}",
-                        "aria-label": "{needs_label}",
-                        span {
-                            {needs_count}
-                        }
-                        span { class: "needs-word", " {needs_verb} you" }
-                    }
-                    if !place.sample() {
-                        button {
-                            class: "chip",
-                            title: "Go to the connection settings",
-                            onclick: move |_| connect::again(),
-                            "Connection"
-                        }
-                    } else if connect::CONNECTS {
-                        button {
-                            class: "chip new",
-                            title: "Every figure is a fixed sample. Go to the connection settings",
-                            onclick: move |_| connect::again(),
-                            "Sample data"
-                        }
-                    } else {
-                        span {
-                            class: "chip new",
-                            title: "Every figure in this build is a fixed sample",
-                            "Sample data"
+                    if place.sample() {
+                        if connect::CONNECTS {
+                            button {
+                                r#type: "button",
+                                class: "chip new quiet-chip",
+                                title: "Every figure is a fixed sample. Go to the connection settings",
+                                onclick: move |_| connect::again(),
+                                "Sample data"
+                            }
+                        } else {
+                            span {
+                                class: "chip new quiet-chip",
+                                title: "Every figure in this build is a fixed sample",
+                                "Sample data"
+                            }
                         }
                     }
                     button {
+                        r#type: "button",
                         class: "{pos_class}",
                         title: pos_title,
                         // A cluster has no other moment to come back from.
@@ -1374,7 +1404,8 @@ pub(crate) fn Shell() -> Element {
                         }
                     }
                     button {
-                        class: "icon-btn search-toggle",
+                        r#type: "button",
+                        class: "icon-btn quiet search-toggle",
                         "aria-label": "Search",
                         "aria-expanded": search_open(),
                         onclick: move |_| search_open.toggle(),
@@ -1412,10 +1443,22 @@ pub(crate) fn Shell() -> Element {
                                 }
                             }
                         }
+                    } else {
+                        button {
+                            r#type: "button",
+                            class: "gcp-user-btn",
+                            title: "Cluster connection settings",
+                            onclick: move |_| connect::again(),
+                            span { class: "avatar", "C" }
+                            span { class: "who-text",
+                                span { class: "who-name", "Connection" }
+                            }
+                        }
                     }
                 }
                 // Last in the bar: the logo keeps the top left.
                 button {
+                    r#type: "button",
                     class: "btn tree-toggle",
                     "aria-expanded": tree_open(),
                     "aria-label": "Menu",
@@ -1564,7 +1607,43 @@ pub(crate) fn Shell() -> Element {
                 div {
                     class: "gcp-bell-pop",
                     role: "dialog",
-                    "aria-label": "Recent operations",
+                    "aria-label": "Operations and alerts",
+                    if !needs.items.is_empty() {
+                        div { class: "gcp-bell-head",
+                            span { class: "bad", "Needs you ({needs_count})" }
+                            Link {
+                                to: Route::Overview {},
+                                onclick: move |_| bell_open.set(false),
+                                "Overview"
+                            }
+                        }
+                        div { class: "gcp-bell-list",
+                            for n in needs.items.iter().take(4) {
+                                {
+                                    let dest = n.page.clone();
+                                    let prog = n.program.clone();
+                                    rsx! {
+                                        div { key: "need-{n.what}", class: "gcp-bell-item",
+                                            div { style: "display:flex;justify-content:space-between;gap:8px;align-items:baseline",
+                                                span { class: "strong", "{n.what}" }
+                                                Link {
+                                                    to: dest,
+                                                    onclick: move |_| {
+                                                        if let Some(p) = prog.clone() {
+                                                            moment.workload.set(Some(p));
+                                                        }
+                                                        bell_open.set(false);
+                                                    },
+                                                    "{n.page_name}"
+                                                }
+                                            }
+                                            span { class: "muted", "{n.detail}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     div { class: "gcp-bell-head",
                         span { "Recent Operations (sys.intake)" }
                         Link {
@@ -1743,6 +1822,9 @@ pub(crate) fn Shell() -> Element {
                 }
                 for (group , items) in nav::GROUPS {
                     nav { class: "nav", "aria-label": group,
+                        if group != "Overview" {
+                            div { class: "nav-group-label", "aria-hidden": "true", "{group}" }
+                        }
                         for item in items.iter().copied() {
                             Link {
                                 key: "{item.name()}",
@@ -1753,18 +1835,16 @@ pub(crate) fn Shell() -> Element {
                                 {item.name()}
                             }
                         }
-                    }
-                    // The resource types the plugins declare, in their groups.
-                    if items.contains(&Item::Machines) {
-                        for (group , kinds) in crate::plugins::nav_groups(&plugins) {
-                            nav { class: "nav", "aria-label": group,
+                        // The resource types the plugins declare sit under Infrastructure right after Machines.
+                        if items.contains(&Item::Machines) {
+                            for (_pgroup , kinds) in crate::plugins::nav_groups(&plugins) {
                                 for k in kinds {
                                     Link {
                                         key: "{k.noun}",
                                         to: Route::Resources { noun: k.noun.to_string() },
                                         class: if nav::lists(&route, k.noun) { "on" },
                                         onclick: move |_| tree_open.set(false),
-                                        {icon(Item::Machines)}
+                                        {resource_icon(k.noun)}
                                         {crate::ui::capitalize(k.plural)}
                                     }
                                 }
@@ -1772,6 +1852,44 @@ pub(crate) fn Shell() -> Element {
                         }
                     }
                 }
+                div { class: "explorer-head",
+                    button {
+                        r#type: "button",
+                        class: "explorer-toggle explorer-wide",
+                        "aria-expanded": explorer() != Explorer::Closed,
+                        onclick: move |_| {
+                            let next = if explorer() == Explorer::Closed {
+                                Explorer::Open
+                            } else {
+                                Explorer::Closed
+                            };
+                            explorer.set(next);
+                        },
+                        span { class: "explorer-title", "Explorer" }
+                        span { class: "explorer-chev", "aria-hidden": "true",
+                            if explorer() == Explorer::Closed { "▸" } else { "▾" }
+                        }
+                    }
+                    button {
+                        r#type: "button",
+                        class: "explorer-toggle explorer-narrow",
+                        "aria-expanded": explorer() == Explorer::Open,
+                        onclick: move |_| {
+                            let next = if explorer() == Explorer::Open {
+                                Explorer::Closed
+                            } else {
+                                Explorer::Open
+                            };
+                            explorer.set(next);
+                        },
+                        span { class: "explorer-title", "Explorer" }
+                        span { class: "explorer-chev", "aria-hidden": "true",
+                            if explorer() == Explorer::Open { "▾" } else { "▸" }
+                        }
+                    }
+                }
+                if explorer() != Explorer::Closed {
+                div { class: "explorer-body",
                 div {
                     class: "seg tree-by",
                     role: "group",
@@ -2146,6 +2264,8 @@ pub(crate) fn Shell() -> Element {
                         }
                     }
                 }
+                }
+                }
                 div { class: "me",
                     if place.sample() {
                         "Signed in through {teams::ISSUER} as {role_name} in {tenant}."
@@ -2205,20 +2325,15 @@ pub(crate) fn Shell() -> Element {
             if !nav::lists_requests(&route) {
                 footer { class: "reqs", "aria-label": "Requests",
                     div { class: "reqs-head",
-                        // Two buttons, one per width, so each says what a press
-                        // does there while the strip is still left to the width.
-                        button {
-                            class: "btn reqs-wide",
-                            "aria-expanded": strip() != Strip::Closed,
-                            onclick: move |_| {
-                                let next = if strip() == Strip::Closed { Strip::Open } else { Strip::Closed };
-                                strip.set(next);
-                            },
-                            if strip() == Strip::Closed {
-                                "Show"
+                        span {
+                            class: if refused > 0 {
+                                "t-dot bad"
+                            } else if requests_known && !requests_stale {
+                                "t-dot ok"
                             } else {
-                                "Hide"
-                            }
+                                "t-dot dim"
+                            },
+                            "aria-hidden": "true",
                         }
                         span { class: "strong reqs-title", "Requests" }
                         span { class: "muted xs reqs-sum",
@@ -2235,33 +2350,24 @@ pub(crate) fn Shell() -> Element {
                             } else {
                                 "not known"
                             }
-                            span { class: "reqs-note", " · each request and admission's answer is a record" }
                         }
                         Link { class: "xs reqs-all", to: Route::Activity {}, "All in Activity" }
                         button {
-                            class: "icon-btn reqs-narrow",
-                            "aria-label": "Requests",
-                            "aria-expanded": strip() == Strip::Open,
-                            onclick: move |_| {
-                                let next = if strip() == Strip::Open { Strip::Closed } else { Strip::Open };
-                                strip.set(next);
-                            },
-                            svg {
-                                class: "chev",
-                                view_box: "0 0 24 24",
-                                width: "18",
-                                height: "18",
-                                fill: "none",
-                                stroke: "currentColor",
-                                stroke_width: "2",
-                                "aria-hidden": "true",
-                                path { d: "M6 15l6-6 6 6" }
+                            r#type: "button",
+                            class: "btn reqs-toggle",
+                            "aria-expanded": strip_open(),
+                            "aria-label": if strip_open() { "Hide requests tray" } else { "Show requests tray" },
+                            onclick: move |_| strip_open.toggle(),
+                            if strip_open() {
+                                "Hide"
+                            } else {
+                                "Show"
                             }
                         }
                     }
-                    if strip() != Strip::Closed {
+                    if strip_open() {
                         if let Some(n) = requests_notice {
-                            p { class: "xs muted", role: "status", style: "margin:0;padding:0 var(--space-4) var(--space-2)", "{n.title} {n.detail}" }
+                            p { class: "xs muted", role: "status", style: "margin:0;padding:var(--space-1) var(--space-4) var(--space-2)", "{n.title} {n.detail}" }
                         }
                         div { class: "scroll reqs-body",
                             table { class: "table dense",

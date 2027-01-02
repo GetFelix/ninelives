@@ -146,6 +146,7 @@ fn Sample(id: String) -> Element {
     rsx! {
         PageHead {
             title: m.id.to_string(),
+            path: Some(format!("/node/{}", m.id)),
             lede: format!("{}. Each operation is a request made with your own credentials and decided by admission, the same request fx node makes.", m.role_text),
             actions: ops,
         }

@@ -272,7 +272,12 @@ pub(super) fn Volume(name: String) -> Element {
         Link { class: "btn", to: Route::Resources { noun: "volume".to_string() }, "All volumes" }
     };
     rsx! {
-        PageHead { title: name.clone(), lede: "One volume.".to_string(), actions: back }
+        PageHead {
+            title: name.clone(),
+            path: Some(format!("/vol/{name}")),
+            lede: "One volume.".to_string(),
+            actions: back,
+        }
         if let Some(last) = &last {
             if last.is_of(&place, &name) {
                 match &last.outcome {

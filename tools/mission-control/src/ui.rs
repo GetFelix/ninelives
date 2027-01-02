@@ -6,19 +6,21 @@ use dioxus::prelude::*;
 use crate::chart;
 use crate::feed::Notice;
 
-/// A KPI card. `hero` is `"primary"` or `"secondary"` for the two lit cards.
+/// A KPI card. `hero` is `"primary"` or `"secondary"` for accent-hairline cards,
+/// and `tone` is `"ok"`, `"warn"`, or `"danger"` for semantic status accents.
 #[component]
 pub(crate) fn Kpi(
     label: String,
     value: String,
     #[props(default)] small: Option<String>,
     #[props(default)] hero: Option<&'static str>,
+    #[props(default)] tone: Option<&'static str>,
     #[props(default)] spark: Option<Vec<f64>>,
     children: Element,
 ) -> Element {
     let class = if hero.is_some() { "kpi hero" } else { "kpi" };
     rsx! {
-        div { class, "data-hero": hero,
+        div { class, "data-hero": hero, "data-tone": tone,
             span { class: "label", {label} }
             span { class: "stat-value",
                 {value}
@@ -30,6 +32,12 @@ pub(crate) fn Kpi(
             if let Some(values) = spark.filter(|v| !v.is_empty()) {
                 {
                     let end = chart::spark_end(&values);
+                    let stroke = match tone {
+                        Some("danger") => "var(--danger)",
+                        Some("warn") => "var(--warn)",
+                        Some("ok") => "var(--ok)",
+                        _ => "var(--series-1)",
+                    };
                     rsx! {
                         svg {
                             view_box: "0 0 100 32",
@@ -37,12 +45,12 @@ pub(crate) fn Kpi(
                             "aria-hidden": "true",
                             polygon {
                                 points: chart::spark_area(&values),
-                                style: "fill:var(--series-1);fill-opacity:0.12",
+                                style: "fill:{stroke};fill-opacity:0.12",
                             }
                             polyline {
                                 points: chart::spark(&values),
                                 fill: "none",
-                                style: "stroke:var(--series-1)",
+                                style: "stroke:{stroke}",
                                 stroke_width: "1.6",
                                 stroke_linecap: "round",
                                 stroke_linejoin: "round",
@@ -53,7 +61,7 @@ pub(crate) fn Kpi(
                                     cx: "{ex:.1}",
                                     cy: "{ey:.1}",
                                     r: "2.2",
-                                    style: "fill:var(--series-1)",
+                                    style: "fill:{stroke}",
                                 }
                             }
                         }

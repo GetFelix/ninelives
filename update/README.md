@@ -40,6 +40,11 @@ fresh, anti-rollback, quorum-safe updates
     storage node at a time, refuses to advance while quorum is degraded or when
     any canary/wave node rolled back or became unhealthy, and plans canary ->
     wave -> remainder progression for compute nodes.
+- **UEFI Secure Boot UKI & `dbx` verification (`secure_boot`, #9):**
+  - Validates PE32/PE32+ headers, Authenticode `WIN_CERTIFICATE` bounds, and
+    Microsoft PE/COFF Authenticode SHA-256 digests.
+  - Enforces `dbx` SHA-256 revocations (loading JSON, UEFI `.esl`, or `.auth`)
+    and `dm-verity` root-hash binding inside the UKI's `.cmdline` section.
 - **Zero `unsafe` code:** built with `#![deny(unsafe_code)]` across the entire
   crate.
 
@@ -48,7 +53,7 @@ fresh, anti-rollback, quorum-safe updates
 ```text
 nl-update keygen     --signer-id <id> --out <key>
 nl-update sign       --manifest <path> --key <key> [--key <key>...] [--out <path>]
-nl-update verify     --bundle <path> --policy <path> [--artifacts-dir <dir>] [--state-dir <dir>] [--now <unix>]
+nl-update verify     --bundle <path> --policy <path> [--artifacts-dir <dir>] [--state-dir <dir>] [--now <unix>] [--secure-boot] [--dbx <path>] [--require-cmdline-hardening]
 nl-update stage      --bundle <path> --policy <path> --artifacts-dir <dir> --state-dir <dir> --slots-dir <dir> [--now <unix>]
 nl-update boot-begin --state-dir <dir>
 nl-update confirm    --state-dir <dir> [--init-state <path>] [--now <unix>] [--raise-floor <epoch>]

@@ -380,6 +380,9 @@ pub struct VerifiedUpdate {
     pub verified_signers: Vec<String>,
     /// Verified artifact file hashes if artifact verification was executed.
     pub artifacts_verified: bool,
+    /// Optional Secure Boot UKI & `dbx` verification summary (#9, S13).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secure_boot: Option<crate::secure_boot::UkiVerification>,
 }
 
 /// S9 patch-deadline compliance state for a running machine.
@@ -1052,6 +1055,7 @@ pub fn verify_update(
         manifest_sha256_hex,
         verified_signers,
         artifacts_verified: false,
+        secure_boot: None,
     })
 }
 

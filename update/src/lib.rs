@@ -18,6 +18,9 @@
 //!   tolerance (never updating more than one core/storage node concurrently,
 //!   halting immediately on degraded quorum or canary rollback/unhealthiness,
 //!   and reporting S9 overdue nodes).
+//! - [`secure_boot`]: UEFI Secure Boot UKI PE/COFF Authenticode digest &
+//!   certificate-table validation, `dbx` SHA-256 revocation enforcement
+//!   (JSON / UEFI `.esl` / `.auth`), and `dm-verity` root-hash cmdline binding (#9).
 //! - [`cli`]: Single-purpose `nl-update` command-line interface with structured
 //!   JSON output and zero `unsafe` code.
 #![deny(unsafe_code)]
@@ -25,4 +28,5 @@
 pub mod cli;
 pub mod manifest;
 pub mod rollout;
+pub mod secure_boot;
 pub mod slots;

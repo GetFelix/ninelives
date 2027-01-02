@@ -3478,7 +3478,7 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=5 update
           sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
-            dosfstools e2fsprogs mtools systemd-boot-efi systemd-ukify
+            busybox-static dosfstools e2fsprogs erofs-utils mtools ovmf qemu-system-x86 systemd-boot-efi systemd-ukify
       - name: Build static nl-runner
         working-directory: plugins/vm-runner
         run: |
@@ -3501,6 +3501,13 @@ jobs:
             --out "$RUNNER_TEMP/runner/out"
           (cd "$RUNNER_TEMP/runner/out" && sha256sum -c nl-runner-x86_64.sha256)
           test -s "$RUNNER_TEMP/runner/out/nl-runner-x86_64.efi"
+      - name: Boot nl-runner and verify non-root container HTTP health check
+        run: |
+          python3 scripts/runner_boot_test.py --self-test
+          python3 scripts/runner_boot_test.py \
+            --image "$RUNNER_TEMP/runner/out/nl-runner-x86_64.raw" \
+            --arch x86_64 \
+            --timeout 120
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: image-runner-x86_64
@@ -5883,7 +5890,7 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=5 update
           sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
-            dosfstools e2fsprogs mtools systemd-boot-efi systemd-ukify
+            busybox-static dosfstools e2fsprogs erofs-utils mtools qemu-efi-aarch64 qemu-system-arm systemd-boot-efi systemd-ukify
       - name: Build static nl-runner
         working-directory: plugins/vm-runner
         run: |
@@ -5906,6 +5913,13 @@ jobs:
             --out "$RUNNER_TEMP/runner/out"
           (cd "$RUNNER_TEMP/runner/out" && sha256sum -c nl-runner-aarch64.sha256)
           test -s "$RUNNER_TEMP/runner/out/nl-runner-aarch64.efi"
+      - name: Boot nl-runner and verify non-root container HTTP health check
+        run: |
+          python3 scripts/runner_boot_test.py --self-test
+          python3 scripts/runner_boot_test.py \
+            --image "$RUNNER_TEMP/runner/out/nl-runner-aarch64.raw" \
+            --arch aarch64 \
+            --timeout 120
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: image-runner-aarch64

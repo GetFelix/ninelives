@@ -266,6 +266,10 @@ mod linux_main {
                     });
                     match start_slot(&slot.launch, &hostname, &resolv_conf) {
                         Ok(spawned) => {
+                            log_console(&format!(
+                                "{}: started pid={}",
+                                slot.launch.name, spawned.pid
+                            ));
                             slot.running = Some(spawned);
                             slot.healthy = None;
                             slot.next_check = slot.check.as_ref().map(|ch| {
@@ -350,6 +354,10 @@ mod linux_main {
                         .unwrap_or(u64::MAX);
                     match slot.restarts.ended(elapsed_ms) {
                         Next::StartIn(ms) => {
+                            log_console(&format!(
+                                "{}: exited code={code}, restarting in {ms}ms",
+                                slot.launch.name
+                            ));
                             slot.next_start = now.checked_add(Duration::from_millis(ms));
                             chan.send(&FromGuest::State {
                                 container: slot.launch.name.clone(),
@@ -357,13 +365,11 @@ mod linux_main {
                             });
                         }
                         Next::Failed => {
+                            let reason = format!("exited 5 times in 10 minutes (last code {code})");
+                            log_console(&format!("{}: failed: {reason}", slot.launch.name));
                             chan.send(&FromGuest::State {
                                 container: slot.launch.name.clone(),
-                                state: ContainerState::Failed {
-                                    reason: format!(
-                                        "exited 5 times in 10 minutes (last code {code})"
-                                    ),
-                                },
+                                state: ContainerState::Failed { reason },
                             });
                         }
                     }
@@ -382,6 +388,13 @@ mod linux_main {
                     let ok = http::health_check(ch.http, &ch.path, Duration::from_secs(3));
                     if slot.healthy != Some(ok) {
                         slot.healthy = Some(ok);
+                        log_console(&format!(
+                            "{}: health check http :{}{}: {}",
+                            slot.launch.name,
+                            ch.http,
+                            ch.path,
+                            if ok { "well" } else { "ill" }
+                        ));
                         chan.send(&FromGuest::State {
                             container: slot.launch.name.clone(),
                             state: if ok {
@@ -650,6 +663,13 @@ mod linux_main {
                 Ok(0) => break,
                 Ok(n) => {
                     let text = buf.get(..n).unwrap_or_default().to_vec();
+                    if matches!(stream, LogStream::Stderr) {
+                        for line in String::from_utf8_lossy(&text).lines().take(8) {
+                            if !line.trim().is_empty() {
+                                log_console(&format!("{container} [stderr]: {line}"));
+                            }
+                        }
+                    }
                     let prev_dropped = *dropped;
                     *dropped = 0;
                     chan.send(&FromGuest::Log {

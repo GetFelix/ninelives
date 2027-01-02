@@ -34,7 +34,7 @@ pub const SHIPPED_HASHES: [&str; 14] = [
     "37bf17a3d5cf329486ca6717d8a95a6e2342fb918bf4f56aa2fb05a29dbda202",
     "e32c1ceb54f1937b02782f53ad14ceb8f8ccef7325aa6771d2ae7c79c397c8cc",
     "8dbf89c540f5a9cba03eac96588313ffb4fa77dc49408005c65fdbc43249627a",
-    "a6127d3188cc5b9763904dd8bd4b8c2c662d9eabd75743d127d21baaa3afc5a7",
+    "d0b1e00ea8c62a781ba0f304d627df3ef5f1043e1a97990d6ce6e8a32f5996cf",
     "c6732a9bd5ba1f1fa5dd0395a7fa7622636327803893f66af519460788c7993f",
     "6cb5971363a8c005814fdccbc7d37b5891e3839080e79735ed62fee5c2524c83",
     "ed0d4333a7c35092cb7b669e2f2354f231c9b323d89bb0434051b58182bee5e3",
@@ -42,7 +42,7 @@ pub const SHIPPED_HASHES: [&str; 14] = [
 
 /// The combined SHA-256 hex digest of [`SHIPPED`] (SHA-256 of the raw digest
 /// bytes in order), checked by `library/tests/entries.rs`.
-pub const SHIPPED_ALL: &str = "9a8d1e413ffbebb3e2c502e14a3b91e3659bfe672852f4dd71d043923f4cb676";
+pub const SHIPPED_ALL: &str = "bca8dc88fbc84a32217ab29f214b144278be2cd07cde0c4ca1b13edf39355b1f";
 
 /// The modules that are built from this repository (`library/programs/`,
 /// `scripts/library_modules.sh`), each with its sha256. The others come from

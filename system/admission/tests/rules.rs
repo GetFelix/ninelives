@@ -2514,3 +2514,104 @@ fn programs_in_a_copy_use_start_from_and_stay_isolated() {
         "no_grant"
     );
 }
+
+#[test]
+fn vm_firewall_rules_and_security_groups_flow_through_admission() {
+    let mut admission = Admission::new(&[
+        (
+            ANA,
+            &[
+                "vm.create=.*",
+                "vm.reconfigure=.*",
+                "network.attach=office",
+                "volume.attach=.*",
+                "image.read=.*",
+            ],
+        ),
+        (
+            BEN,
+            &[
+                "vm.create=.*",
+                "network.attach=office",
+                "volume.attach=.*",
+                "image.read=.*",
+            ],
+        ),
+    ]);
+
+    // Create with valid security groups and per-NIC firewall rules succeeds.
+    let mut body = vm();
+    body["nics"] = json!([{
+        "network": "office",
+        "security_groups": ["web", "ssh"],
+        "firewall": [
+            {
+                "direction": "ingress",
+                "action": "allow",
+                "protocol": "tcp",
+                "ports": "443",
+                "cidr": "0.0.0.0/0",
+                "comment": "https"
+            },
+            {
+                "direction": "ingress",
+                "action": "drop",
+                "protocol": "tcp",
+                "ports": "8000-8080",
+                "cidr": "10.20.0.0/16"
+            }
+        ]
+    }]);
+    assert_eq!(
+        admission.ask(ANA, "vm/create", "web-fw", body.clone()),
+        "ok"
+    );
+
+    // Reconfiguring firewall rules requires `vm.reconfigure` + `network.attach`.
+    let mut reconf = body.clone();
+    reconf["nics"][0]["firewall"] = json!([{
+        "direction": "ingress",
+        "action": "drop",
+        "protocol": "tcp",
+        "ports": "22",
+        "cidr": "0.0.0.0/0",
+        "comment": "block ssh"
+    }]);
+    // BEN lacks `vm.reconfigure`.
+    assert_eq!(
+        admission.ask(BEN, "vm/reconfigure", "web-fw", reconf.clone()),
+        "no_grant"
+    );
+    // ANA holds `vm.reconfigure` and `network.attach=office`.
+    assert_eq!(
+        admission.ask(ANA, "vm/reconfigure", "web-fw", reconf.clone()),
+        "ok"
+    );
+    // Attaching a NIC on an unauthorized network is refused even when changing firewall rules.
+    let mut wrong_net = reconf.clone();
+    wrong_net["nics"][0]["network"] = json!("prod");
+    assert_eq!(
+        admission.ask(ANA, "vm/reconfigure", "web-fw", wrong_net),
+        "no_grant"
+    );
+
+    // Invalid CIDRs, port ranges, protocol/port combos, security group names, and excessive counts are refused.
+    for bad_nics in [
+        json!([{"network": "office", "firewall": [{"direction": "ingress", "action": "drop", "cidr": "10.0.0.5/24"}]}]),
+        json!([{"network": "office", "firewall": [{"direction": "ingress", "action": "drop", "cidr": "10.0.0.0/33"}]}]),
+        json!([{"network": "office", "firewall": [{"direction": "ingress", "action": "allow", "protocol": "tcp", "ports": "0"}]}]),
+        json!([{"network": "office", "firewall": [{"direction": "ingress", "action": "allow", "protocol": "tcp", "ports": "443-80"}]}]),
+        json!([{"network": "office", "firewall": [{"direction": "ingress", "action": "allow", "protocol": "icmp", "ports": "80"}]}]),
+        json!([{"network": "office", "security_groups": ["Bad_Group"]}]),
+        json!([{"network": "office", "security_groups": ["web", "web"]}]),
+        json!([{"network": "office", "firewall": (0..65).map(|_| json!({"direction": "ingress", "action": "drop"})).collect::<Vec<_>>()}]),
+    ] {
+        let mut bad = reconf.clone();
+        bad["nics"] = bad_nics.clone();
+        assert_eq!(
+            admission.ask(ANA, "vm/reconfigure", "web-fw", bad),
+            "invalid_body",
+            "expected invalid_body for {bad_nics}"
+        );
+    }
+}

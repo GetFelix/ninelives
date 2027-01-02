@@ -15,6 +15,8 @@ fn nics(n: u8) -> Vec<Nic> {
         .map(|i| Nic {
             mac: Mac::new([0x52, 0x54, 0, 0, 0, i + 1]).unwrap(),
             vlan: Some(120),
+            security_groups: Vec::new(),
+            firewall: Vec::new(),
         })
         .collect()
 }

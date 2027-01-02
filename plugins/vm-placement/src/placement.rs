@@ -4261,10 +4261,15 @@ fn spec(
     let nics = vm
         .nics
         .iter()
-        .map(|(mac, vlan)| {
+        .zip(&vm.ask.nics)
+        .map(|((mac, vlan), ask)| {
+            let firewall = body::check_nic_firewall_ask(&ask.security_groups, &ask.firewall)
+                .map_err(|e| e.to_string())?;
             Ok(Nic {
                 mac: Mac::new(*mac).map_err(|e| e.to_string())?,
                 vlan: *vlan,
+                security_groups: ask.security_groups.clone(),
+                firewall,
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -4409,7 +4414,41 @@ fn vm_entry(
     let nics: Vec<_> = s
         .nics
         .iter()
-        .map(|n| json!({"mac": n.mac.to_string(), "vlan": n.vlan}))
+        .map(|n| {
+            let mut nic = json!({"mac": n.mac.to_string(), "vlan": n.vlan});
+            if let Some(map) = nic.as_object_mut() {
+                if !n.security_groups.is_empty() {
+                    map.insert("security_groups".to_owned(), json!(n.security_groups));
+                }
+                if !n.firewall.is_empty() {
+                    let rules: Vec<_> = n
+                        .firewall
+                        .iter()
+                        .map(|r| {
+                            let mut rule = json!({
+                                "direction": r.direction.as_str(),
+                                "action": r.action.as_str(),
+                                "protocol": r.protocol.as_str(),
+                            });
+                            if let Some(rmap) = rule.as_object_mut() {
+                                if let Some(ports) = r.ports {
+                                    rmap.insert("ports".to_owned(), json!(ports.to_string()));
+                                }
+                                if let Some(cidr) = r.cidr {
+                                    rmap.insert("cidr".to_owned(), json!(cidr.to_string()));
+                                }
+                                if let Some(comment) = &r.comment {
+                                    rmap.insert("comment".to_owned(), json!(comment));
+                                }
+                            }
+                            rule
+                        })
+                        .collect();
+                    map.insert("firewall".to_owned(), json!(rules));
+                }
+            }
+            nic
+        })
         .collect();
     let mut spec = json!({
         "vcpus": s.vcpus,

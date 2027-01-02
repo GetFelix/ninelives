@@ -884,6 +884,7 @@ pub(super) fn One(name: String) -> Element {
                     VmTab::StorageNetwork => rsx! {
                         Disks { vm: vm.clone() }
                         Cards { vm: vm.clone() }
+                        FirewallPanel { vm: vm.clone() }
                         SnapshotsPanel { vm: vm.clone() }
                     },
                     VmTab::Spec => rsx! {
@@ -2598,7 +2599,31 @@ fn VmSpecPanel(vm_name: String, spec: vm_ops::VmSpecView) -> Element {
                     dt { "Sizing" }
                     dd { class: "mono xs", "{vcpus} vCPU · {mem} MiB RAM" }
                 }
-                if !spec.nics.is_empty() {
+                if !spec.nic_details.is_empty() {
+                    dt { "Networks" }
+                    dd {
+                        ul { class: "plain mono xs", style: "margin:0",
+                            for (i, n) in spec.nic_details.iter().enumerate() {
+                                li { key: "{i}-{n.network}",
+                                    {format!(
+                                        "nic{i}: {}{}{}",
+                                        n.network,
+                                        if n.security_groups.is_empty() {
+                                            String::new()
+                                        } else {
+                                            format!(" · sg:[{}]", n.security_groups.join(", "))
+                                        },
+                                        if n.firewall.is_empty() {
+                                            String::new()
+                                        } else {
+                                            format!(" · {} firewall rule(s)", n.firewall.len())
+                                        }
+                                    )}
+                                }
+                            }
+                        }
+                    }
+                } else if !spec.nics.is_empty() {
                     dt { "Networks" }
                     dd { class: "mono xs", "{spec.nics.join(\", \")}" }
                 }
@@ -3327,6 +3352,393 @@ fn Cards(vm: Vm) -> Element {
                                 "Attach network"
                             }
                             Link { class: "btn", to: Route::Create { noun: "network".to_string() }, "+ New network" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Per-NIC firewall rules & named security groups (#340) on the VM's Storage &
+/// Network tab, read from `wl.admission.out` and mutated via
+/// `ninelives:vm/reconfigure@1` so every change traces back with `fx why`.
+#[component]
+fn FirewallPanel(vm: Vm) -> Element {
+    let place = use_context::<Place>();
+    let first = use_context::<connect::First>();
+    let actor = use_context::<VmActor>();
+    let can_send =
+        !place.sample() && first.cluster.read().is_some() && cfg!(all(feature = "desktop", unix));
+    let asking = actor.asking();
+
+    let mut tick = use_signal(|| 0u32);
+    let mut spec_state = use_signal(|| vm_ops::VmSpecState::Loading);
+    let mut nic_idx = use_signal(|| 0usize);
+    let mut direction = use_signal(|| "ingress".to_string());
+    let mut action = use_signal(|| "drop".to_string());
+    let mut protocol = use_signal(|| "tcp".to_string());
+    let mut ports = use_signal(String::new);
+    let mut cidr = use_signal(String::new);
+    let mut comment = use_signal(String::new);
+    let mut group_input = use_signal(|| "web".to_string());
+    let mut form_err = use_signal(|| None::<String>);
+
+    let vm_for_effect = vm.name.clone();
+    use_effect(move || {
+        let on = first.cluster.read().clone();
+        let _refresh = tick();
+        let _last = actor.last.read().clone();
+        let vm_name = vm_for_effect.clone();
+        spec_state.set(vm_ops::VmSpecState::Loading);
+        spawn(async move {
+            let Some(on) = on else {
+                spec_state.set(vm_ops::VmSpecState::Unavailable(
+                    "Connect to a live cluster to inspect and edit per-NIC firewall rules."
+                        .to_string(),
+                ));
+                return;
+            };
+            let state = vm_ops::vm_spec(on, vm_name).await;
+            spec_state.set(state);
+        });
+    });
+
+    let vm_name = vm.name.clone();
+    let fx_hint = format!(
+        "fx vm firewall list {vm_name}\n\
+         fx vm firewall deny {vm_name} --direction ingress --proto tcp --port 22 --cidr 0.0.0.0/0 --comment \"block ssh\"\n\
+         fx vm firewall group {vm_name} --add web"
+    );
+
+    rsx! {
+        Panel {
+            title: "Firewall & Security Groups".to_string(),
+            meta: "per-NIC · nl-net-bridge · admission".to_string(),
+            div { class: "actions", style: "margin-bottom:var(--space-2);justify-content:flex-end",
+                button {
+                    class: "btn",
+                    onclick: move |_| tick.set(tick().wrapping_add(1)),
+                    "Refresh"
+                }
+            }
+            match spec_state() {
+                vm_ops::VmSpecState::Loading => rsx! {
+                    p { class: "muted", style: "margin:0", "Reading per-NIC firewall rules from wl.admission.out…" }
+                },
+                vm_ops::VmSpecState::Unavailable(why) => rsx! {
+                    p { class: "note", style: "margin:0 0 var(--space-2) 0", "{why}" }
+                    CodeBlock {
+                        code: fx_hint.clone(),
+                        aria_label: Some(format!("Copy fx vm firewall commands for {vm_name}")),
+                    }
+                },
+                vm_ops::VmSpecState::Ready(spec) => {
+                    let nics = spec.nic_details.clone();
+                    let decision_ref = format!("/proc/admission@{}", spec.decision);
+                    let total_rules: usize = nics.iter().map(|n| n.firewall.len()).sum();
+                    let total_groups: usize = nics.iter().map(|n| n.security_groups.len()).sum();
+                    let selected_nic = nic_idx().min(nics.len().saturating_sub(1));
+                    rsx! {
+                        p { class: "xs muted", style: "margin:0 0 var(--space-3) 0",
+                            "Enforced per tap alongside bridge anti-spoofing and host packet filter. Last spec decision: "
+                            Link { class: "mono", to: Route::Why { from: decision_ref.clone() }, "{decision_ref}" }
+                            " (seen @{spec.seen})."
+                        }
+                        if nics.is_empty() {
+                            p { class: "note", style: "margin:0", "Attach a network card above to configure per-NIC firewall rules." }
+                        } else {
+                            for (i, nic) in nics.iter().enumerate() {
+                                {
+                                    let nic_net = nic.network.clone();
+                                    let nic_groups = nic.security_groups.clone();
+                                    let nic_rules = nic.firewall.clone();
+                                    let vm_for_clear = vm_name.clone();
+                                    rsx! {
+                                        div {
+                                            key: "{i}-{nic_net}",
+                                            class: "callout calm",
+                                            style: "margin-bottom:var(--space-3)",
+                                            div {
+                                                class: "actions",
+                                                style: "justify-content:space-between;align-items:center;margin-bottom:var(--space-2)",
+                                                span {
+                                                    strong { class: "mono", "nic{i} ({nic_net})" }
+                                                    " "
+                                                    if nic_groups.is_empty() && nic_rules.is_empty() {
+                                                        span { class: "chip", "host floor only" }
+                                                    } else {
+                                                        span { class: "chip ok",
+                                                            {format!("{} group(s) · {} rule(s)", nic_groups.len(), nic_rules.len())}
+                                                        }
+                                                    }
+                                                }
+                                                if can_send && (!nic_groups.is_empty() || !nic_rules.is_empty()) {
+                                                    button {
+                                                        class: if asking { "btn off" } else { "btn" },
+                                                        disabled: asking,
+                                                        onclick: move |_| {
+                                                            actor.send.call(VmAsk::VmFirewallClear {
+                                                                vm: vm_for_clear.clone(),
+                                                                nic_index: i,
+                                                                all_nics: false,
+                                                            });
+                                                        },
+                                                        "Clear NIC rules"
+                                                    }
+                                                }
+                                            }
+                                            div { class: "actions", style: "margin-bottom:var(--space-2);flex-wrap:wrap;align-items:center",
+                                                span { class: "xs muted", "Security groups:" }
+                                                if nic_groups.is_empty() {
+                                                    span { class: "xs muted mono", "none" }
+                                                } else {
+                                                    for sg in nic_groups.iter() {
+                                                        {
+                                                            let sg_rm = sg.clone();
+                                                            let vm_rm_sg = vm_name.clone();
+                                                            rsx! {
+                                                                span { key: "{sg}", class: "chip mono",
+                                                                    "{sg}"
+                                                                    if can_send {
+                                                                        " "
+                                                                        button {
+                                                                            r#type: "button",
+                                                                            class: "btn",
+                                                                            style: "padding:0 4px;height:18px;font-size:11px",
+                                                                            disabled: asking,
+                                                                            title: "Remove security group",
+                                                                            onclick: move |_| {
+                                                                                actor.send.call(VmAsk::VmFirewallRemoveGroup {
+                                                                                    vm: vm_rm_sg.clone(),
+                                                                                    nic_index: i,
+                                                                                    group: sg_rm.clone(),
+                                                                                });
+                                                                            },
+                                                                            "×"
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            if !nic_rules.is_empty() {
+                                                Scroll { label: "NIC firewall rules",
+                                                    table { class: "table dense",
+                                                        thead {
+                                                            tr {
+                                                                th { "#" }
+                                                                th { "Direction" }
+                                                                th { "Action" }
+                                                                th { "Proto" }
+                                                                th { "Ports" }
+                                                                th { "CIDR" }
+                                                                th { "Comment" }
+                                                                if can_send {
+                                                                    th { "Actions" }
+                                                                }
+                                                            }
+                                                        }
+                                                        tbody {
+                                                            for (r_idx, r) in nic_rules.iter().enumerate() {
+                                                                {
+                                                                    let vm_rm_rule = vm_name.clone();
+                                                                    let act_cls = if r.action == "allow" { "chip ok" } else { "chip bad" };
+                                                                    rsx! {
+                                                                        tr { key: "{r_idx}",
+                                                                            td { class: "mono xs muted", "{r_idx}" }
+                                                                            td { class: "mono xs", "{r.direction}" }
+                                                                            td {
+                                                                                span { class: "{act_cls}", "{r.action}" }
+                                                                            }
+                                                                            td { class: "mono xs", "{r.protocol}" }
+                                                                            td { class: "mono xs",
+                                                                                {r.ports.as_deref().unwrap_or("*").to_string()}
+                                                                            }
+                                                                            td { class: "mono xs",
+                                                                                {r.cidr.as_deref().unwrap_or("0.0.0.0/0").to_string()}
+                                                                            }
+                                                                            td { class: "xs muted",
+                                                                                {r.comment.as_deref().unwrap_or("–").to_string()}
+                                                                            }
+                                                                            if can_send {
+                                                                                td {
+                                                                                    button {
+                                                                                        class: if asking { "btn off" } else { "btn" },
+                                                                                        disabled: asking,
+                                                                                        onclick: move |_| {
+                                                                                            actor.send.call(VmAsk::VmFirewallRemove {
+                                                                                                vm: vm_rm_rule.clone(),
+                                                                                                nic_index: i,
+                                                                                                rule_index: r_idx,
+                                                                                            });
+                                                                                        },
+                                                                                        "Remove"
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if can_send {
+                                div { style: "margin-top:var(--space-3);padding-top:var(--space-3);border-top:1px solid var(--line)",
+                                    if let Some(err) = form_err() {
+                                        p { class: "bad", style: "margin:0 0 var(--space-2) 0", "{err}" }
+                                    }
+                                    div { class: "vm-row-actions", style: "margin-bottom:var(--space-2);flex-wrap:wrap",
+                                        select {
+                                            class: "input mono",
+                                            "aria-label": "Target NIC",
+                                            onchange: move |e| {
+                                                if let Ok(idx) = e.value().parse::<usize>() {
+                                                    nic_idx.set(idx);
+                                                }
+                                            },
+                                            for (i, n) in nics.iter().enumerate() {
+                                                option { key: "{i}", value: "{i}", selected: selected_nic == i, "nic{i} ({n.network})" }
+                                            }
+                                        }
+                                        select {
+                                            class: "input mono",
+                                            "aria-label": "Direction",
+                                            onchange: move |e| direction.set(e.value()),
+                                            option { value: "ingress", selected: *direction.read() == "ingress", "ingress" }
+                                            option { value: "egress", selected: *direction.read() == "egress", "egress" }
+                                        }
+                                        select {
+                                            class: "input mono",
+                                            "aria-label": "Action",
+                                            onchange: move |e| action.set(e.value()),
+                                            option { value: "drop", selected: *action.read() == "drop", "drop" }
+                                            option { value: "allow", selected: *action.read() == "allow", "allow" }
+                                        }
+                                        select {
+                                            class: "input mono",
+                                            "aria-label": "Protocol",
+                                            onchange: move |e| protocol.set(e.value()),
+                                            option { value: "tcp", selected: *protocol.read() == "tcp", "tcp" }
+                                            option { value: "udp", selected: *protocol.read() == "udp", "udp" }
+                                            option { value: "icmp", selected: *protocol.read() == "icmp", "icmp" }
+                                            option { value: "any", selected: *protocol.read() == "any", "any" }
+                                        }
+                                        input {
+                                            class: "input mono",
+                                            style: "max-width:120px",
+                                            placeholder: "Ports (e.g. 22)",
+                                            "aria-label": "Destination port or range",
+                                            value: "{ports}",
+                                            oninput: move |e| ports.set(e.value()),
+                                        }
+                                        input {
+                                            class: "input mono",
+                                            style: "max-width:160px",
+                                            placeholder: "CIDR (0.0.0.0/0)",
+                                            "aria-label": "Peer IPv4 CIDR",
+                                            value: "{cidr}",
+                                            oninput: move |e| cidr.set(e.value()),
+                                        }
+                                        input {
+                                            class: "input",
+                                            style: "max-width:180px",
+                                            placeholder: "Comment (optional)",
+                                            "aria-label": "Rule comment",
+                                            value: "{comment}",
+                                            oninput: move |e| comment.set(e.value()),
+                                        }
+                                        button {
+                                            class: if asking { "btn off" } else { "btn primary" },
+                                            disabled: asking,
+                                            onclick: {
+                                                let target_vm = vm_name.clone();
+                                                move |_| {
+                                                    let p = ports.read().trim().to_string();
+                                                    let proto = protocol.read().clone();
+                                                    if !p.is_empty() && proto != "tcp" && proto != "udp" {
+                                                        form_err.set(Some("Ports require protocol tcp or udp.".to_string()));
+                                                        return;
+                                                    }
+                                                    form_err.set(None);
+                                                    let c = cidr.read().trim().to_string();
+                                                    let cm = comment.read().trim().to_string();
+                                                    actor.send.call(VmAsk::VmFirewallAdd {
+                                                        vm: target_vm.clone(),
+                                                        nic_index: selected_nic,
+                                                        direction: direction.read().clone(),
+                                                        action: action.read().clone(),
+                                                        protocol: proto,
+                                                        ports: (!p.is_empty()).then_some(p),
+                                                        cidr: (!c.is_empty()).then_some(c),
+                                                        comment: (!cm.is_empty()).then_some(cm),
+                                                    });
+                                                    ports.set(String::new());
+                                                    cidr.set(String::new());
+                                                    comment.set(String::new());
+                                                }
+                                            },
+                                            "Add rule"
+                                        }
+                                    }
+                                    div { class: "vm-row-actions", style: "flex-wrap:wrap",
+                                        input {
+                                            class: "input mono",
+                                            style: "max-width:200px",
+                                            placeholder: "Security group (web, ssh, isolated…)",
+                                            "aria-label": "Security group name",
+                                            value: "{group_input}",
+                                            oninput: move |e| group_input.set(e.value()),
+                                        }
+                                        button {
+                                            class: if asking { "btn off" } else { "btn" },
+                                            disabled: asking,
+                                            onclick: {
+                                                let target_vm = vm_name.clone();
+                                                move |_| {
+                                                    let g = group_input.read().trim().to_string();
+                                                    if g.is_empty() {
+                                                        form_err.set(Some("Enter a security group name.".to_string()));
+                                                        return;
+                                                    }
+                                                    form_err.set(None);
+                                                    actor.send.call(VmAsk::VmFirewallAddGroup {
+                                                        vm: target_vm.clone(),
+                                                        nic_index: selected_nic,
+                                                        group: g,
+                                                    });
+                                                }
+                                            },
+                                            "Attach group"
+                                        }
+                                        if total_rules > 0 || total_groups > 0 {
+                                            button {
+                                                class: if asking { "btn off" } else { "btn" },
+                                                disabled: asking,
+                                                onclick: {
+                                                    let target_vm = vm_name.clone();
+                                                    move |_| {
+                                                        actor.send.call(VmAsk::VmFirewallClear {
+                                                            vm: target_vm.clone(),
+                                                            nic_index: 0,
+                                                            all_nics: true,
+                                                        });
+                                                    }
+                                                },
+                                                "Clear all NICs"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

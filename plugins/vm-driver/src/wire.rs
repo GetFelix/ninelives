@@ -202,12 +202,31 @@ struct DiskWire {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct FirewallRuleWire {
+    direction: String,
+    action: String,
+    #[serde(default)]
+    protocol: Option<String>,
+    #[serde(default)]
+    ports: Option<String>,
+    #[serde(default)]
+    cidr: Option<String>,
+    #[serde(default)]
+    comment: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct NicWire {
     mac: String,
     /// `null` is a card with its cable out. It has to be there: an entry that
     /// says nothing is a mistake.
     #[serde(deserialize_with = "number_or_null")]
     vlan: Option<u16>,
+    #[serde(default)]
+    security_groups: Vec<String>,
+    #[serde(default)]
+    firewall: Vec<FirewallRuleWire>,
 }
 
 fn number_or_null<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u16>, D::Error> {
@@ -298,6 +317,44 @@ struct VmEntry {
     /// target spawns QEMU with `-incoming defer`.
     #[serde(default)]
     migration: Option<MigrationWire>,
+}
+
+fn firewall_rule(r: &FirewallRuleWire) -> Result<nl_vm_qemu::FirewallRule> {
+    let direction = nl_vm_qemu::FirewallDirection::parse(&r.direction)
+        .map_err(|e| anyhow::anyhow!("firewall direction {:?}: {e}", r.direction))?;
+    let action = nl_vm_qemu::FirewallAction::parse(&r.action)
+        .map_err(|e| anyhow::anyhow!("firewall action {:?}: {e}", r.action))?;
+    let protocol = match &r.protocol {
+        None => nl_vm_qemu::FirewallProtocol::Any,
+        Some(p) => nl_vm_qemu::FirewallProtocol::parse(p)
+            .map_err(|e| anyhow::anyhow!("firewall protocol {p:?}: {e}"))?,
+    };
+    let ports = r
+        .ports
+        .as_deref()
+        .map(|p| {
+            nl_vm_qemu::PortRange::parse(p)
+                .map_err(|e| anyhow::anyhow!("firewall ports {p:?}: {e}"))
+        })
+        .transpose()?;
+    let cidr = r
+        .cidr
+        .as_deref()
+        .map(|c| {
+            nl_vm_qemu::CidrV4::parse(c).map_err(|e| anyhow::anyhow!("firewall cidr {c:?}: {e}"))
+        })
+        .transpose()?;
+    let rule = nl_vm_qemu::FirewallRule {
+        direction,
+        action,
+        protocol,
+        ports,
+        cidr,
+        comment: r.comment.clone(),
+    };
+    rule.check()
+        .map_err(|e| anyhow::anyhow!("firewall rule: {e}"))?;
+    Ok(rule)
 }
 
 fn mac(s: &str) -> Result<Mac> {
@@ -413,7 +470,20 @@ pub fn vm_desired(id: &VmId, version: u64, bytes: &[u8]) -> Result<Desired> {
             .spec
             .nics
             .iter()
-            .map(|n| mac(&n.mac).map(|mac| Nic { mac, vlan: n.vlan }))
+            .map(|n| {
+                let mac = mac(&n.mac)?;
+                let firewall = n
+                    .firewall
+                    .iter()
+                    .map(firewall_rule)
+                    .collect::<Result<Vec<_>>>()?;
+                Ok(Nic {
+                    mac,
+                    vlan: n.vlan,
+                    security_groups: n.security_groups.clone(),
+                    firewall,
+                })
+            })
             .collect::<Result<_>>()?,
         firmware: match (e.spec.firmware, e.spec.vars) {
             (FirmwareWire::Uefi, Some(vars)) => Firmware::Uefi { vars },

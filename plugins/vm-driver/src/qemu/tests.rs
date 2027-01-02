@@ -380,6 +380,8 @@ pub(super) fn spec() -> VmSpec {
         nics: vec![Nic {
             mac: Mac::new([0x52, 0x54, 0, 0, 0, 1]).unwrap(),
             vlan: Some(120),
+            security_groups: Vec::new(),
+            firewall: Vec::new(),
         }],
         firmware: nl_vm_qemu::Firmware::Uefi {
             vars: "web-1-vars".into(),

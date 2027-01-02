@@ -348,3 +348,83 @@ fn undo_metadata_is_validated_on_create_and_reconfigure() {
         assert!(reconfigure(&b).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn nic_firewall_rules_and_security_groups_validate_and_round_trip() {
+    let mut body = web();
+    body["nics"] = json!([{
+        "network": "prod",
+        "security_groups": ["web", "ssh"],
+        "firewall": [
+            {
+                "direction": "ingress",
+                "action": "allow",
+                "protocol": "tcp",
+                "ports": "8000-8080",
+                "cidr": "10.20.0.0/16",
+                "comment": "app traffic"
+            },
+            {
+                "direction": "egress",
+                "action": "drop",
+                "protocol": "icmp",
+                "cidr": "192.168.1.5/32"
+            }
+        ]
+    }]);
+    let ask = vm(&body).unwrap();
+    assert_eq!(ask.nics[0].security_groups, vec!["web", "ssh"]);
+    assert_eq!(ask.nics[0].firewall.len(), 2);
+    assert_eq!(vm(&ask.write()).unwrap(), ask);
+
+    // Default empty firewall fields are omitted in VmAsk::write().
+    let plain = vm(&web()).unwrap();
+    let written = plain.write();
+    assert!(written["nics"][0].get("security_groups").is_none());
+    assert!(written["nics"][0].get("firewall").is_none());
+
+    // Invalid rules and limits are rejected.
+    let bad_nics = [
+        // Non-canonical CIDR (host bits set)
+        json!([{"network": "prod", "firewall": [{"direction": "ingress", "action": "allow", "cidr": "10.20.0.5/24"}]}]),
+        // Prefix > 32
+        json!([{"network": "prod", "firewall": [{"direction": "ingress", "action": "allow", "cidr": "10.20.0.0/33"}]}]),
+        // Port 0
+        json!([{"network": "prod", "firewall": [{"direction": "ingress", "action": "allow", "protocol": "tcp", "ports": "0"}]}]),
+        // Reversed port range
+        json!([{"network": "prod", "firewall": [{"direction": "ingress", "action": "allow", "protocol": "udp", "ports": "9000-8000"}]}]),
+        // Ports with icmp
+        json!([{"network": "prod", "firewall": [{"direction": "ingress", "action": "allow", "protocol": "icmp", "ports": "80"}]}]),
+        // Ports with default protocol (any)
+        json!([{"network": "prod", "firewall": [{"direction": "ingress", "action": "drop", "ports": "443"}]}]),
+        // Bad comment with quotes
+        json!([{"network": "prod", "firewall": [{"direction": "ingress", "action": "drop", "comment": "bad \"quote\""}]}]),
+        // Bad security group name
+        json!([{"network": "prod", "security_groups": ["Web_Prod"]}]),
+        // Duplicate security group
+        json!([{"network": "prod", "security_groups": ["web", "web"]}]),
+        // Unknown rule field
+        json!([{"network": "prod", "firewall": [{"direction": "ingress", "action": "allow", "extra": 1}]}]),
+    ];
+    for nics in bad_nics {
+        let mut b = web();
+        b["nics"] = nics.clone();
+        assert!(vm(&b).is_err(), "expected error for {nics}");
+    }
+
+    // Excessive rule count (> 64) rejected.
+    let too_many_rules: Vec<_> = (0..=nl_vm_qemu::MAX_FIREWALL_RULES)
+        .map(|_| json!({"direction": "ingress", "action": "drop"}))
+        .collect();
+    let mut b = web();
+    b["nics"] = json!([{"network": "prod", "firewall": too_many_rules}]);
+    assert!(matches!(vm(&b), Err(BodyError::Limit(_))));
+
+    // Excessive security group count (> 16) rejected.
+    let too_many_sgs: Vec<_> = (0..=nl_vm_qemu::MAX_SECURITY_GROUPS)
+        .map(|i| format!("sg-{i}"))
+        .collect();
+    let mut b = web();
+    b["nics"] = json!([{"network": "prod", "security_groups": too_many_sgs}]);
+    assert!(matches!(vm(&b), Err(BodyError::Limit(_))));
+}

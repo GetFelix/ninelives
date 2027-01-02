@@ -115,6 +115,8 @@ pub(crate) enum Command {
     Image(Box<crate::image::Given>),
     /// `fx vm describe <name>`: a VM's description, read.
     VmDescribe(Box<crate::vm::Describe>),
+    /// `fx vm firewall list <name>`: per-NIC firewall rules & security groups, read.
+    VmFirewallList(Box<crate::vm::FirewallList>),
     /// `fx vm ha`: deterministic N+1 failover readiness simulator.
     VmHa(Box<crate::ha::Ask>),
     /// `fx credential ...`: a stored password or key set, made, ended,
@@ -293,6 +295,14 @@ usage: fx why <path>@<offset> [--json] [settings]
              [--json] [settings]
        fx vm snapshot <name> <snapshot> [--wait-secs <n>] [--json] [settings]
        fx vm describe <name> [--json] [settings]
+       fx vm firewall list <name> [--nic <n|net>] [--json] [settings]
+       fx vm firewall allow|deny <name> [--nic <n|net>] [--direction ingress|egress]
+             [--proto any|tcp|udp|icmp] [--port <p|a-b>] [--cidr <a.b.c.d/p>]
+             [--comment <text>] [--if <request>] [--wait-secs <n>] [--json] [settings]
+       fx vm firewall clear <name> [--nic <n|net> | --all] [--if <request>]
+             [--wait-secs <n>] [--json] [settings]
+       fx vm firewall group <name> (--add <sg> | --remove <sg>) [--nic <n|net>]
+             [--if <request>] [--wait-secs <n>] [--json] [settings]
        fx backup now <vm> [--wait-secs <n>] [--json] [settings]
        fx backup schedule <vm> --every <n>h|<n>d|<n>w [--keep-last <n>]
              [--keep-daily <n>] [--keep-weekly <n>] [--keep-monthly <n>]

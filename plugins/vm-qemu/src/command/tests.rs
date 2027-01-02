@@ -24,6 +24,8 @@ fn spec(disks: usize, nics: usize) -> VmSpec {
             .map(|i| Nic {
                 mac: Mac::new([0x52, 0x54, 0, 0, 0, (i as u8).wrapping_add(1)]).unwrap(),
                 vlan: Some(120),
+                security_groups: Vec::new(),
+                firewall: Vec::new(),
             })
             .collect(),
         firmware: crate::Firmware::Uefi {

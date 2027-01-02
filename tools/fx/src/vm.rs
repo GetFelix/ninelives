@@ -154,6 +154,9 @@ pub(crate) fn parse(
     if args.first().map(String::as_str) == Some("ha") {
         return crate::ha::parse(args.get(1..).unwrap_or_default(), env);
     }
+    if args.first().map(String::as_str) == Some("firewall") {
+        return firewall::parse(args.get(1..).unwrap_or_default(), env);
+    }
     let mut args = args.iter();
     let mut words: Vec<&str> = Vec::new();
     let mut json = false;
@@ -986,7 +989,11 @@ pub(crate) fn check(body: &Value) -> Result<(), String> {
         let mut fixed = BTreeSet::new();
         let mut macs = BTreeSet::new();
         for (i, nic) in nics.iter().enumerate() {
-            let n = object(nic, &format!("card {i}"), &["network", "address", "mac"])?;
+            let n = object(
+                nic,
+                &format!("card {i}"),
+                &["network", "address", "mac", "security_groups", "firewall"],
+            )?;
             let network = n
                 .get("network")
                 .and_then(Value::as_str)
@@ -1004,6 +1011,20 @@ pub(crate) fn check(body: &Value) -> Result<(), String> {
                 if !macs.insert(parsed) {
                     return Err("two cards ask for one MAC".to_owned());
                 }
+            }
+            if n.contains_key("security_groups") || n.contains_key("firewall") {
+                let sgs: Vec<String> = match n.get("security_groups") {
+                    None | Some(Value::Null) => Vec::new(),
+                    Some(v) => serde_json::from_value(v.clone())
+                        .map_err(|e| format!("card {i}'s security_groups does not read: {e}"))?,
+                };
+                let rules: Vec<nl_vm_placement::body::FirewallRuleAsk> = match n.get("firewall") {
+                    None | Some(Value::Null) => Vec::new(),
+                    Some(v) => serde_json::from_value(v.clone())
+                        .map_err(|e| format!("card {i}'s firewall does not read: {e}"))?,
+                };
+                nl_vm_placement::body::check_nic_firewall_ask(&sgs, &rules)
+                    .map_err(|e| format!("card {i}: {e}"))?;
             }
             // As serde reads an `Option<Ipv4Addr>`: null, or the address as
             // a string in its one spelling.
@@ -1149,5 +1170,8 @@ pub(crate) fn described(name: &str, body: &Value, decision: u64, seen: u64, json
     serde_json::to_string_pretty(&body).unwrap_or_default() + "\n"
 }
 
+mod firewall;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use firewall::{FirewallList, render_list as firewall_listed};

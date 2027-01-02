@@ -635,6 +635,7 @@ fn run(command: Command) -> ExitCode {
         Command::Typed(given) => typed_request(&given),
         Command::Image(given) => image_library(&given),
         Command::VmDescribe(ask) => vm_describe(&ask),
+        Command::VmFirewallList(ask) => vm_firewall_list(&ask),
         Command::VmHa(ask) => vm_ha(&ask),
         Command::App(given) => app_command(&given),
         Command::Credential(given) => credential_command(&given),
@@ -1684,6 +1685,40 @@ fn vm_describe(ask: &vm::Describe) -> ExitCode {
                 out(&text, ExitCode::SUCCESS)
             }
             Err(error) => stopped("vm describe", &error, ask.json),
+        }
+    })
+}
+
+fn vm_firewall_list(ask: &vm::FirewallList) -> ExitCode {
+    if let Err(error) = conn::check_files(&ask.conn) {
+        return fail(&error);
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(&format!("start: {error}")),
+    };
+    runtime.block_on(async {
+        let felix = match felix::Felix::connect(&ask.conn).await {
+            Ok(felix) => felix,
+            Err(error) => return fail(&format!("{error:#}")),
+        };
+        let control = typed::control(&felix);
+        match typed::describe(&control, &ask.name).await {
+            Ok((body, decision, seen)) => {
+                let text = vm::firewall_listed(
+                    &ask.name,
+                    &body,
+                    decision,
+                    seen,
+                    ask.nic.as_ref(),
+                    ask.json,
+                );
+                out(&text, ExitCode::SUCCESS)
+            }
+            Err(error) => stopped("vm firewall list", &error, ask.json),
         }
     })
 }

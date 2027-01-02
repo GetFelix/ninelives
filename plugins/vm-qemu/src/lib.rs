@@ -11,6 +11,7 @@
 #![deny(unsafe_code)]
 
 mod command;
+pub mod firewall;
 /// Only on Linux, where QEMU runs: the spec and the command line are also read
 /// in felixd workloads, which have no sockets.
 #[cfg(target_os = "linux")]
@@ -22,6 +23,11 @@ mod spec;
 pub use command::{
     ARM_FIRMWARE_CODE, Board, FIRMWARE_BIOS, FIRMWARE_CODE, Fd, HOT_PORTS, MAX_ARG_BYTES, MAX_ARGS,
     args, args_incoming, args_incoming_on, args_on, fd_order,
+};
+pub use firewall::{
+    BUILTIN_SECURITY_GROUPS, CidrV4, FirewallAction, FirewallDirection, FirewallError,
+    FirewallProtocol, FirewallRule, MAX_FIREWALL_COMMENT, MAX_FIREWALL_RULES, MAX_SECURITY_GROUPS,
+    PortRange, check_nic_firewall, comment_ok, expand_security_group, security_group_name_ok,
 };
 pub use reconcile::{
     Claim, Desired, FIRST_BACKOFF_MS, History, MAX_BACKOFF_MS, Power, Qemu, START_TIMEOUT_MS,

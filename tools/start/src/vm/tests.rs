@@ -208,6 +208,53 @@ fn by_volume_is_the_description_as_a_reconfigure_names_it() {
 }
 
 #[test]
+fn firewall_reconfigure_emits_optimistic_concurrency_request() {
+    let base = described();
+    let add = Change::Firewall {
+        nic: NicSelector::Network("office".to_owned()),
+        op: FirewallOp::AddRule(FirewallRuleSpec {
+            direction: "ingress".to_owned(),
+            action: "drop".to_owned(),
+            protocol: "tcp".to_owned(),
+            ports: Some("22".to_owned()),
+            cidr: Some("10.0.0.0/8".to_owned()),
+            comment: Some("block ssh".to_owned()),
+        }),
+    };
+    let req = reconfigure_with_if("db", &base, &disks(), &add, Some(99)).unwrap();
+    assert_eq!(req.kind, RECONFIGURE);
+    assert_eq!(req.key, "db");
+    assert_eq!(req.seen, Some(99));
+    assert_eq!(req.body["nics"][0]["firewall"][0]["action"], json!("drop"));
+    assert_eq!(req.body["nics"][0]["firewall"][0]["ports"], json!("22"));
+
+    let mut with_rule = base.clone();
+    with_rule.body = req.body;
+    let sg = Change::Firewall {
+        nic: NicSelector::Index(0),
+        op: FirewallOp::AddGroup("web".to_owned()),
+    };
+    let req2 = reconfigure("db", &with_rule, &disks(), &sg).unwrap();
+    assert_eq!(req2.seen, Some(base.seen));
+    assert_eq!(req2.body["nics"][0]["security_groups"], json!(["web"]));
+
+    let mut with_both = base.clone();
+    with_both.body = req2.body;
+    let cleared = reconfigure(
+        "db",
+        &with_both,
+        &disks(),
+        &Change::Firewall {
+            nic: NicSelector::Index(0),
+            op: FirewallOp::Clear { all_nics: false },
+        },
+    )
+    .unwrap();
+    assert!(cleared.body["nics"][0].get("firewall").is_none());
+    assert!(cleared.body["nics"][0].get("security_groups").is_none());
+}
+
+#[test]
 fn snapshot_copy_and_backup_requests_match_controller_schemas() {
     let snap = volume_snapshot_request("demo-os", "pre-upgrade").unwrap();
     assert_eq!(snap.kind, VOLUME_SNAPSHOT);

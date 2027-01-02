@@ -14,6 +14,55 @@ use serde_json::Value;
 
 use crate::typed::Request;
 
+/// Selects one NIC of a VM, either by 0-based index or by its network name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NicSelector {
+    Index(usize),
+    Network(String),
+}
+
+/// One ordered per-NIC firewall rule (#340).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FirewallRuleSpec {
+    pub direction: String,
+    pub action: String,
+    pub protocol: String,
+    pub ports: Option<String>,
+    pub cidr: Option<String>,
+    pub comment: Option<String>,
+}
+
+impl FirewallRuleSpec {
+    /// Converts this rule into its JSON representation for `vm/reconfigure@1`.
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        let mut obj = serde_json::Map::new();
+        obj.insert("direction".to_owned(), self.direction.as_str().into());
+        obj.insert("action".to_owned(), self.action.as_str().into());
+        obj.insert("protocol".to_owned(), self.protocol.as_str().into());
+        if let Some(ports) = &self.ports {
+            obj.insert("ports".to_owned(), ports.as_str().into());
+        }
+        if let Some(cidr) = &self.cidr {
+            obj.insert("cidr".to_owned(), cidr.as_str().into());
+        }
+        if let Some(comment) = &self.comment {
+            obj.insert("comment".to_owned(), comment.as_str().into());
+        }
+        Value::Object(obj)
+    }
+}
+
+/// Mutation to per-NIC firewall rules or named security groups (#340).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FirewallOp {
+    AddRule(FirewallRuleSpec),
+    RemoveRule(usize),
+    AddGroup(String),
+    RemoveGroup(String),
+    Clear { all_nics: bool },
+}
+
 /// One disk or card more or less.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
@@ -50,6 +99,11 @@ pub enum Change {
         priority: Option<String>,
         grace_s: Option<u32>,
     },
+    /// Per-NIC firewall rule or security group change (#340).
+    Firewall {
+        nic: NicSelector,
+        op: FirewallOp,
+    },
 }
 
 /// `described` as a `reconfigure` names it: every disk by its volume, from
@@ -76,6 +130,18 @@ pub fn reconfigure(
     described: &Described,
     disks: &[Disk],
     change: &Change,
+) -> Result<Request, String> {
+    reconfigure_with_if(vm, described, disks, change, None)
+}
+
+/// Like [`reconfigure`], with an explicit optimistic-concurrency `if` offset
+/// when `seen_override` is `Some`; otherwise uses `described.seen`.
+pub fn reconfigure_with_if(
+    vm: &str,
+    described: &Described,
+    disks: &[Disk],
+    change: &Change,
+    seen_override: Option<u64>,
 ) -> Result<Request, String> {
     let mut disks = disks.to_vec();
     let mut nics: Vec<Value> = described
@@ -169,6 +235,9 @@ pub fn reconfigure(
                 return Err(format!("{vm} has those HA settings already"));
             }
         }
+        Change::Firewall { nic, op } => {
+            apply_firewall_op(vm, &mut nics, nic, op)?;
+        }
     }
     let mut body = by_volume(described, &disks)?;
     let Some(fields) = body.as_object_mut() else {
@@ -205,9 +274,160 @@ pub fn reconfigure(
     Ok(Request {
         kind: RECONFIGURE.to_owned(),
         key: vm.to_owned(),
-        seen: Some(described.seen),
+        seen: Some(seen_override.unwrap_or(described.seen)),
         body,
     })
+}
+
+fn select_nic(vm: &str, nics: &[Value], selector: &NicSelector) -> Result<usize, String> {
+    if nics.is_empty() {
+        return Err(format!("{vm} has no network cards"));
+    }
+    match selector {
+        NicSelector::Index(i) => {
+            if *i < nics.len() {
+                Ok(*i)
+            } else {
+                Err(format!(
+                    "{vm} has {} network card(s); NIC index {i} is out of range",
+                    nics.len()
+                ))
+            }
+        }
+        NicSelector::Network(net) => nics
+            .iter()
+            .position(|n| n.get("network").and_then(Value::as_str) == Some(net.as_str()))
+            .ok_or_else(|| format!("{vm} has no network card on {net}")),
+    }
+}
+
+fn apply_firewall_op(
+    vm: &str,
+    nics: &mut [Value],
+    selector: &NicSelector,
+    op: &FirewallOp,
+) -> Result<(), String> {
+    if let FirewallOp::Clear { all_nics: true } = op {
+        if nics.is_empty() {
+            return Err(format!("{vm} has no network cards"));
+        }
+        let mut changed = false;
+        for nic in nics.iter_mut() {
+            if let Some(obj) = nic.as_object_mut() {
+                let had_fw = obj
+                    .remove("firewall")
+                    .and_then(|v| v.as_array().map(|a| !a.is_empty()))
+                    .unwrap_or(false);
+                let had_sg = obj
+                    .remove("security_groups")
+                    .and_then(|v| v.as_array().map(|a| !a.is_empty()))
+                    .unwrap_or(false);
+                changed |= had_fw || had_sg;
+            }
+        }
+        if !changed {
+            return Err(format!(
+                "{vm} already has no firewall rules or security groups"
+            ));
+        }
+        return Ok(());
+    }
+
+    let idx = select_nic(vm, nics, selector)?;
+    let Some(obj) = nics.get_mut(idx).and_then(Value::as_object_mut) else {
+        return Err(format!("{vm}'s NIC {idx} is not an object"));
+    };
+    match op {
+        FirewallOp::AddRule(rule) => {
+            let mut list = obj
+                .get("firewall")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            if list.len() >= 64 {
+                return Err(format!("{vm}'s NIC {idx} already has 64 firewall rules"));
+            }
+            list.push(rule.to_json());
+            obj.insert("firewall".to_owned(), Value::Array(list));
+        }
+        FirewallOp::RemoveRule(rule_idx) => {
+            let mut list = obj
+                .get("firewall")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            if *rule_idx >= list.len() {
+                return Err(format!(
+                    "{vm}'s NIC {idx} has {} firewall rule(s); rule index {rule_idx} is out of range",
+                    list.len()
+                ));
+            }
+            list.remove(*rule_idx);
+            if list.is_empty() {
+                obj.remove("firewall");
+            } else {
+                obj.insert("firewall".to_owned(), Value::Array(list));
+            }
+        }
+        FirewallOp::AddGroup(group) => {
+            if !ninelives_reader::path::valid_id(group) {
+                return Err(
+                    "a security group name is 1 to 64 of a-z, 0-9 and '-', starting with a letter or digit"
+                        .to_owned(),
+                );
+            }
+            let mut list: Vec<Value> = obj
+                .get("security_groups")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            if list.iter().any(|v| v.as_str() == Some(group.as_str())) {
+                return Err(format!(
+                    "{vm}'s NIC {idx} already has security group {group}"
+                ));
+            }
+            if list.len() >= 16 {
+                return Err(format!("{vm}'s NIC {idx} already has 16 security groups"));
+            }
+            list.push(Value::String(group.clone()));
+            obj.insert("security_groups".to_owned(), Value::Array(list));
+        }
+        FirewallOp::RemoveGroup(group) => {
+            let mut list: Vec<Value> = obj
+                .get("security_groups")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let Some(pos) = list.iter().position(|v| v.as_str() == Some(group.as_str())) else {
+                return Err(format!(
+                    "{vm}'s NIC {idx} does not have security group {group}"
+                ));
+            };
+            list.remove(pos);
+            if list.is_empty() {
+                obj.remove("security_groups");
+            } else {
+                obj.insert("security_groups".to_owned(), Value::Array(list));
+            }
+        }
+        FirewallOp::Clear { all_nics: false } => {
+            let had_fw = obj
+                .remove("firewall")
+                .and_then(|v| v.as_array().map(|a| !a.is_empty()))
+                .unwrap_or(false);
+            let had_sg = obj
+                .remove("security_groups")
+                .and_then(|v| v.as_array().map(|a| !a.is_empty()))
+                .unwrap_or(false);
+            if !had_fw && !had_sg {
+                return Err(format!(
+                    "{vm}'s NIC {idx} already has no firewall rules or security groups"
+                ));
+            }
+        }
+        FirewallOp::Clear { all_nics: true } => {}
+    }
+    Ok(())
 }
 
 /// Request types for VM lifecycle actions (`plugins/vm-placement/src/body.rs`).

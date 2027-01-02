@@ -172,6 +172,36 @@ pub(crate) enum VmAsk {
         vm: String,
         network: String,
     },
+    VmFirewallAdd {
+        vm: String,
+        nic_index: usize,
+        direction: String,
+        action: String,
+        protocol: String,
+        ports: Option<String>,
+        cidr: Option<String>,
+        comment: Option<String>,
+    },
+    VmFirewallRemove {
+        vm: String,
+        nic_index: usize,
+        rule_index: usize,
+    },
+    VmFirewallAddGroup {
+        vm: String,
+        nic_index: usize,
+        group: String,
+    },
+    VmFirewallRemoveGroup {
+        vm: String,
+        nic_index: usize,
+        group: String,
+    },
+    VmFirewallClear {
+        vm: String,
+        nic_index: usize,
+        all_nics: bool,
+    },
     NodeDrain {
         id: String,
         returning: bool,
@@ -219,7 +249,12 @@ impl VmAsk {
             | VmAsk::VmAttachVolume { vm, .. }
             | VmAsk::VmDetachVolume { vm, .. }
             | VmAsk::VmAttachNetwork { vm, .. }
-            | VmAsk::VmDetachNetwork { vm, .. } => vm,
+            | VmAsk::VmDetachNetwork { vm, .. }
+            | VmAsk::VmFirewallAdd { vm, .. }
+            | VmAsk::VmFirewallRemove { vm, .. }
+            | VmAsk::VmFirewallAddGroup { vm, .. }
+            | VmAsk::VmFirewallRemoveGroup { vm, .. }
+            | VmAsk::VmFirewallClear { vm, .. } => vm,
             VmAsk::VmCopy { source_vm, .. } | VmAsk::BackupRestore { source_vm, .. } => source_vm,
             VmAsk::AppStop { app } => app,
             VmAsk::VolumeCreate(form) => &form.name,
@@ -683,6 +718,27 @@ pub(crate) struct VmSpecDiskView {
     pub(crate) read_only: bool,
 }
 
+/// One ordered per-NIC firewall rule from a granted VM spec (#340).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct VmSpecFirewallRuleView {
+    pub(crate) direction: String,
+    pub(crate) action: String,
+    pub(crate) protocol: String,
+    pub(crate) ports: Option<String>,
+    pub(crate) cidr: Option<String>,
+    pub(crate) comment: Option<String>,
+}
+
+/// One NIC entry from a granted VM spec, with security groups and firewall rules (#340).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct VmSpecNicView {
+    pub(crate) network: String,
+    pub(crate) address: Option<String>,
+    pub(crate) mac: Option<String>,
+    pub(crate) security_groups: Vec<String>,
+    pub(crate) firewall: Vec<VmSpecFirewallRuleView>,
+}
+
 /// Granted VM & container-app specification from `wl.admission.out`
 /// (the same record printed by `fx vm describe <vm>`).
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -693,8 +749,17 @@ pub(crate) struct VmSpecView {
     pub(crate) memory_mib: Option<u64>,
     pub(crate) disks: Vec<VmSpecDiskView>,
     pub(crate) nics: Vec<String>,
+    pub(crate) nic_details: Vec<VmSpecNicView>,
     pub(crate) containers: Vec<AppContainerSpecView>,
     pub(crate) pretty_json: String,
+}
+
+/// Loaded granted VM specification from `wl.admission.out` (`fx vm describe`).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum VmSpecState {
+    Loading,
+    Ready(Box<VmSpecView>),
+    Unavailable(String),
 }
 
 /// Snapshot of live `nl-runner` state and recent logs for one app VM.
@@ -759,7 +824,9 @@ pub(crate) enum VmBackupsState {
 }
 
 #[cfg(all(feature = "desktop", unix))]
-pub(crate) use crate::starting::{vm_action, vm_app_runtime, vm_backups, vm_history, vm_metrics};
+pub(crate) use crate::starting::{
+    vm_action, vm_app_runtime, vm_backups, vm_history, vm_metrics, vm_spec,
+};
 
 #[cfg(not(all(feature = "desktop", unix)))]
 pub(crate) async fn vm_action(_: connect::Form, _: VmAsk) -> VmOutcome {
@@ -791,6 +858,14 @@ pub(crate) async fn vm_history(_: connect::Form, _: String) -> VmHistoryState {
 pub(crate) async fn vm_app_runtime(_: connect::Form, _: String) -> AppRuntimeState {
     AppRuntimeState::Unavailable(
         "Live container runtime state and logs are available in the desktop app.".to_string(),
+    )
+}
+
+#[cfg(not(all(feature = "desktop", unix)))]
+pub(crate) async fn vm_spec(_: connect::Form, _: String) -> VmSpecState {
+    VmSpecState::Unavailable(
+        "Live per-NIC firewall rules are read from wl.admission.out in the desktop app."
+            .to_string(),
     )
 }
 

@@ -1,4 +1,45 @@
-# The kernel pin and the keys that may sign it. With one maintainer this is an
-# audit marker rather than a second reviewer.
+# Security-critical paths (Part of #267).
+# With one maintainer this is an audit marker today and becomes a required
+# second-identity review once #71 and the separate automation identity land.
+
+# Kernel pin and signing keys
 /kernel/VERSION @el-bri-ga
 /kernel/keys/ @el-bri-ga
+
+# PID 1 privilege, isolation, filtering, firewall, TPM, and data-at-rest crypto
+/init/src/sys.rs @el-bri-ga
+/init/src/privilege.rs @el-bri-ga
+/init/src/privilege/ @el-bri-ga
+/init/src/launcher* @el-bri-ga
+/init/src/launcher/ @el-bri-ga
+/init/src/*filter* @el-bri-ga
+/init/src/*filter*/ @el-bri-ga
+/init/src/firewall.rs @el-bri-ga
+/init/src/firewall/ @el-bri-ga
+/init/src/sandbox.rs @el-bri-ga
+/init/src/sandbox/ @el-bri-ga
+/init/src/tpm.rs @el-bri-ga
+/init/src/tpm/ @el-bri-ga
+/init/src/data/tpm_seal.rs @el-bri-ga
+/init/src/data/tpm_seal/ @el-bri-ga
+/init/src/data/crypt*.rs @el-bri-ga
+/init/src/data/crypt/ @el-bri-ga
+
+# Cluster join, trust store updates, and A/B OS updater
+/join/ @el-bri-ga
+/trust/ @el-bri-ga
+/update/ @el-bri-ga
+
+# System security boundaries: admission, web gateway, and credentials service
+/system/admission/ @el-bri-ga
+/system/web-gateway/ @el-bri-ga
+/system/credentials-service/ @el-bri-ga
+
+# Supply-chain, CI, and governance enforcement
+/.github/workflows/ @el-bri-ga
+/.github/CODEOWNERS @el-bri-ga
+/.github/rulesets/ @el-bri-ga
+/scripts/check_unsafe.py @el-bri-ga
+/scripts/check_pins.py @el-bri-ga
+/scripts/check_workflows.py @el-bri-ga
+/scripts/check_ruleset.py @el-bri-ga

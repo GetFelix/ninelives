@@ -24,6 +24,8 @@ futures-util = { version = "0.3.34", default-features = false, features = ["allo
 # The name service's paths, keys and tree, from the program's own crate, so a
 # client reads names by the rules the program writes them by (names.md).
 nl-names = { path = "../../system/names" }
+# Human-in-the-loop approval questions, canonical digests and policy (models-and-people.md, #552).
+nl-approvals = { path = "../../system/approvals" }
 # What a quota is, from the crate that the controllers read it with.
 nl-quota = { path = "../../plugins/quota" }
 # Security log mirror & boot record verification (docs/components/security-log.md, #269).

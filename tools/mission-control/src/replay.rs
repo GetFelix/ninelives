@@ -295,6 +295,434 @@ pub(crate) fn scenarios() -> Vec<ReplayScenario> {
     ]
 }
 
+// ---------------------------------------------------------------------------
+// Call-level update comparison (`fx try <app>@<version>`, #553 Piece 3)
+// ---------------------------------------------------------------------------
+
+/// Call-level verdict matching `ninelives_reader::by_call::Verdict`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TryCallVerdict {
+    Same,
+    SameAnotherWay,
+    Different,
+    /// Asked a question nobody answered in the recorded log, or follows a call
+    /// for the same key that did (U2). Never merged into Same or Different.
+    CantTell,
+    Failed,
+}
+
+impl TryCallVerdict {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            TryCallVerdict::Same => "same",
+            TryCallVerdict::SameAnotherWay => "same (order)",
+            TryCallVerdict::Different => "different",
+            TryCallVerdict::CantTell => "can't tell",
+            TryCallVerdict::Failed => "failed",
+        }
+    }
+
+    pub(crate) fn chip_class(self) -> &'static str {
+        match self {
+            TryCallVerdict::Same | TryCallVerdict::SameAnotherWay => "chip",
+            TryCallVerdict::Different => "chip ok",
+            TryCallVerdict::CantTell => "chip warn",
+            TryCallVerdict::Failed => "chip danger",
+        }
+    }
+}
+
+/// One side (recorded or candidate) of a call's complete execution trace.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CallSide {
+    pub(crate) answer: String,
+    pub(crate) records: Vec<String>,
+    /// Questions asked of models/people/services and the recorded answer (or None if unanswered).
+    pub(crate) questions: Vec<(String, Option<String>)>,
+}
+
+/// One call grouped across all its inputs, effect answers, and records.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TryCall {
+    pub(crate) id: String,
+    pub(crate) caller: String,
+    pub(crate) what: String,
+    pub(crate) key: String,
+    pub(crate) summary: String,
+    pub(crate) inputs: Vec<u64>,
+    pub(crate) verdict: TryCallVerdict,
+    pub(crate) recorded: CallSide,
+    pub(crate) candidate: CallSide,
+}
+
+/// Calls that differ in the exact same way on one answer field.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TryFieldGroup {
+    pub(crate) field: String,
+    pub(crate) before: String,
+    pub(crate) after: String,
+    pub(crate) call_ids: Vec<String>,
+}
+
+/// Explicit point where call comparison stops being exact (U2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TryDivergence {
+    pub(crate) first_unanswered_input: u64,
+    pub(crate) call_id: String,
+    pub(crate) key: String,
+    pub(crate) keys_apart: bool,
+    pub(crate) affected_calls: usize,
+}
+
+/// Four-way call counts (trying-updates.md). `cant_tell` is never merged into
+/// any other count.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TryCounts {
+    pub(crate) total: usize,
+    pub(crate) same: usize,
+    pub(crate) same_another_way: usize,
+    pub(crate) changed: usize,
+    pub(crate) cant_tell: usize,
+    pub(crate) failed: usize,
+}
+
+/// Complete call-level update report for Mission Control's Try Update inspector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TryUpdateReport {
+    pub(crate) app: String,
+    pub(crate) program: String,
+    pub(crate) from_version: String,
+    pub(crate) to_version: String,
+    pub(crate) counts: TryCounts,
+    pub(crate) divergence: Option<TryDivergence>,
+    pub(crate) grouped_diffs: Vec<TryFieldGroup>,
+    pub(crate) calls: Vec<TryCall>,
+    pub(crate) cli: String,
+}
+
+/// Deterministic call-level comparison of `receipts@1.5.0` (`desk` program)
+/// under a candidate approval ceiling (`above_usd`, baseline `$1000`) and
+/// optional prompt wording change (which demonstrates where comparison stops
+/// being exact and marks affected calls `CantTell`).
+pub(crate) fn try_receipts_update(
+    above_usd: u64,
+    prompt_changed: bool,
+    keys_apart: bool,
+) -> TryUpdateReport {
+    struct RawCall {
+        id: &'static str,
+        caller: &'static str,
+        key: &'static str,
+        amount: u64,
+        item: &'static str,
+        inputs: &'static [u64],
+        uses_model: bool,
+        reordered_in_v15: bool,
+    }
+
+    let raw = [
+        RawCall {
+            id: "r-401",
+            caller: "p/p:okta|ana",
+            key: "ana",
+            amount: 120,
+            item: "USB-C dock",
+            inputs: &[100, 101],
+            uses_model: false,
+            reordered_in_v15: false,
+        },
+        RawCall {
+            id: "r-402",
+            caller: "p/p:okta|bo",
+            key: "bo",
+            amount: 640,
+            item: "Standing desk converter",
+            inputs: &[102, 103],
+            uses_model: false,
+            reordered_in_v15: false,
+        },
+        RawCall {
+            id: "r-403",
+            caller: "p/p:okta|ana",
+            key: "ana",
+            amount: 820,
+            item: "27-inch display",
+            inputs: &[104, 105],
+            uses_model: false,
+            reordered_in_v15: false,
+        },
+        RawCall {
+            id: "r-404",
+            caller: "p/p:okta|cy",
+            key: "cy",
+            amount: 310,
+            item: "Mechanical keyboard + mouse",
+            inputs: &[106, 107],
+            uses_model: false,
+            reordered_in_v15: true,
+        },
+        RawCall {
+            id: "r-405",
+            caller: "p/p:okta|dan",
+            key: "dan",
+            amount: 950,
+            item: "Conference pass",
+            inputs: &[108, 109, 110],
+            uses_model: true,
+            reordered_in_v15: false,
+        },
+        RawCall {
+            id: "r-406",
+            caller: "p/p:okta|dan",
+            key: "dan",
+            amount: 45,
+            item: "Train ticket",
+            inputs: &[111, 112],
+            uses_model: false,
+            reordered_in_v15: false,
+        },
+        RawCall {
+            id: "r-407",
+            caller: "p/p:okta|eve",
+            key: "eve",
+            amount: 1_240,
+            item: "Two monitors",
+            inputs: &[113, 114, 115],
+            uses_model: false,
+            reordered_in_v15: false,
+        },
+        RawCall {
+            id: "r-408",
+            caller: "p/p:okta|eve",
+            key: "eve",
+            amount: 710,
+            item: "Noise-cancelling headset",
+            inputs: &[116, 117],
+            uses_model: false,
+            reordered_in_v15: false,
+        },
+    ];
+
+    let baseline_above = 1000u64;
+    let mut calls = Vec::with_capacity(raw.len());
+    let mut first_gap: Option<(u64, String, String)> = None;
+    let mut spoiled_keys: Vec<String> = Vec::new();
+    let mut groups: std::collections::BTreeMap<(String, String, String), Vec<String>> =
+        std::collections::BTreeMap::new();
+
+    for c in raw {
+        let rec_decision = if c.amount > baseline_above {
+            "ask_person"
+        } else {
+            "file"
+        };
+        let rec_answer = format!(
+            "{{\"decision\":\"{rec_decision}\",\"amount\":{},\"item\":\"{}\"}}",
+            c.amount, c.item
+        );
+        let mut rec_questions = Vec::new();
+        if c.uses_model {
+            rec_questions.push((
+                "models/ask@1: classify(v1) \"Conference pass $950\"".to_owned(),
+                Some("answered 200: {\"category\":\"travel\",\"confidence\":0.94}".to_owned()),
+            ));
+        }
+        if rec_decision == "ask_person" {
+            rec_questions.push((
+                format!(
+                    "approvals/ask@1: File a receipt over ${baseline_above}? (${} {})",
+                    c.amount, c.item
+                ),
+                Some("said: file by p:okta|lena".to_owned()),
+            ));
+        }
+        let rec_records = if c.reordered_in_v15 {
+            vec![
+                format!("ledger/{}: +${}", c.key, c.amount),
+                format!("audit/{}: filed", c.id),
+            ]
+        } else {
+            vec![format!("ledger/{}: +${}", c.key, c.amount)]
+        };
+
+        let is_invalid = above_usd == 0;
+        let asks_new_question = prompt_changed && c.uses_model;
+        let after_gap = if keys_apart {
+            spoiled_keys.iter().any(|k| k == c.key)
+        } else {
+            first_gap.is_some()
+        };
+
+        let (verdict, cand_side) = if asks_new_question {
+            let input_off = c.inputs.first().copied().unwrap_or(0);
+            if first_gap.is_none() {
+                first_gap = Some((input_off, c.id.to_owned(), c.key.to_owned()));
+            }
+            if !spoiled_keys.iter().any(|k| k == c.key) {
+                spoiled_keys.push(c.key.to_owned());
+            }
+            (
+                TryCallVerdict::CantTell,
+                CallSide {
+                    answer: "(unreplayed — waiting on new model prompt)".to_owned(),
+                    records: Vec::new(),
+                    questions: vec![(
+                        "models/ask@1: classify(v2-strict) \"Conference pass $950\"".to_owned(),
+                        None,
+                    )],
+                },
+            )
+        } else if after_gap {
+            (
+                TryCallVerdict::CantTell,
+                CallSide {
+                    answer: "(can't tell — follows unanswered question)".to_owned(),
+                    records: Vec::new(),
+                    questions: rec_questions.clone(),
+                },
+            )
+        } else if is_invalid {
+            (
+                TryCallVerdict::Failed,
+                CallSide {
+                    answer: "rejected(code=7): setting desk.above must be > 0".to_owned(),
+                    records: Vec::new(),
+                    questions: Vec::new(),
+                },
+            )
+        } else {
+            let cand_decision = if c.amount > above_usd {
+                "ask_person"
+            } else {
+                "file"
+            };
+            let cand_answer = format!(
+                "{{\"decision\":\"{cand_decision}\",\"amount\":{},\"item\":\"{}\"}}",
+                c.amount, c.item
+            );
+            let mut cand_questions = Vec::new();
+            if c.uses_model {
+                cand_questions.push((
+                    "models/ask@1: classify(v1) \"Conference pass $950\"".to_owned(),
+                    Some("answered 200: {\"category\":\"travel\",\"confidence\":0.94}".to_owned()),
+                ));
+            }
+            if cand_decision == "ask_person" {
+                let recorded_reply = if rec_decision == "ask_person" {
+                    Some("said: file by p:okta|lena".to_owned())
+                } else {
+                    Some("would ask person via /app/receipts/approvals".to_owned())
+                };
+                cand_questions.push((
+                    format!(
+                        "approvals/ask@1: File a receipt over ${above_usd}? (${} {})",
+                        c.amount, c.item
+                    ),
+                    recorded_reply,
+                ));
+            }
+            let cand_records = if c.reordered_in_v15 {
+                vec![
+                    format!("audit/{}: filed", c.id),
+                    format!("ledger/{}: +${}", c.key, c.amount),
+                ]
+            } else {
+                vec![format!("ledger/{}: +${}", c.key, c.amount)]
+            };
+
+            let v = if cand_decision != rec_decision {
+                groups
+                    .entry((
+                        "decision".to_owned(),
+                        rec_decision.to_owned(),
+                        cand_decision.to_owned(),
+                    ))
+                    .or_default()
+                    .push(c.id.to_owned());
+                TryCallVerdict::Different
+            } else if c.reordered_in_v15 {
+                TryCallVerdict::SameAnotherWay
+            } else {
+                TryCallVerdict::Same
+            };
+            (
+                v,
+                CallSide {
+                    answer: cand_answer,
+                    records: cand_records,
+                    questions: cand_questions,
+                },
+            )
+        };
+
+        calls.push(TryCall {
+            id: c.id.to_owned(),
+            caller: c.caller.to_owned(),
+            what: "d:desk/file@1".to_owned(),
+            key: c.key.to_owned(),
+            summary: format!("${} · {}", c.amount, c.item),
+            inputs: c.inputs.to_vec(),
+            verdict,
+            recorded: CallSide {
+                answer: rec_answer,
+                records: rec_records,
+                questions: rec_questions,
+            },
+            candidate: cand_side,
+        });
+    }
+
+    let mut counts = TryCounts {
+        total: calls.len(),
+        ..Default::default()
+    };
+    for call in &calls {
+        match call.verdict {
+            TryCallVerdict::Same => counts.same = counts.same.saturating_add(1),
+            TryCallVerdict::SameAnotherWay => {
+                counts.same = counts.same.saturating_add(1);
+                counts.same_another_way = counts.same_another_way.saturating_add(1);
+            }
+            TryCallVerdict::Different => counts.changed = counts.changed.saturating_add(1),
+            TryCallVerdict::CantTell => counts.cant_tell = counts.cant_tell.saturating_add(1),
+            TryCallVerdict::Failed => counts.failed = counts.failed.saturating_add(1),
+        }
+    }
+
+    let divergence = first_gap.map(|(first_unanswered_input, call_id, key)| TryDivergence {
+        first_unanswered_input,
+        call_id,
+        key,
+        keys_apart,
+        affected_calls: counts.cant_tell,
+    });
+
+    let mut grouped_diffs: Vec<TryFieldGroup> = groups
+        .into_iter()
+        .map(|((field, before, after), call_ids)| TryFieldGroup {
+            field,
+            before,
+            after,
+            call_ids,
+        })
+        .collect();
+    grouped_diffs.sort_by_key(|a| std::cmp::Reverse(a.call_ids.len()));
+
+    let cli = format!("fx try receipts@1.5.0 --program desk --set desk.above={above_usd} --json");
+
+    TryUpdateReport {
+        app: "receipts".to_owned(),
+        program: "desk".to_owned(),
+        from_version: "1.4.0".to_owned(),
+        to_version: "1.5.0".to_owned(),
+        counts,
+        divergence,
+        grouped_diffs,
+        calls,
+        cli,
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -342,5 +770,28 @@ mod tests {
             door.cli_command(&retry_rules)
                 .contains("fx what-if vault-openbao-door")
         );
+    }
+
+    #[test]
+    fn try_receipts_update_computes_four_counts_groups_and_divergence() {
+        // Lowering limit from $1000 to $500 flips 4 calls (640, 820, 950, 710) from file -> ask_person.
+        let report = try_receipts_update(500, false, true);
+        assert_eq!(report.counts.total, 8);
+        assert_eq!(report.counts.same, 4);
+        assert_eq!(report.counts.same_another_way, 1);
+        assert_eq!(report.counts.changed, 4);
+        assert_eq!(report.counts.cant_tell, 0);
+        assert_eq!(report.counts.failed, 0);
+        assert!(report.divergence.is_none());
+        assert_eq!(report.grouped_diffs.len(), 1);
+        assert_eq!(report.grouped_diffs[0].call_ids.len(), 4);
+
+        // Changing prompt triggers CantTell on r-405 and r-406 (same key "dan") when keys_apart=true.
+        let div_apart = try_receipts_update(500, true, true);
+        assert_eq!(div_apart.counts.cant_tell, 2);
+        assert_eq!(div_apart.divergence.as_ref().unwrap().call_id, "r-405");
+        // When keys_apart=false, every call from r-405 onward (r-405..r-408) is CantTell!
+        let div_together = try_receipts_update(500, true, false);
+        assert_eq!(div_together.counts.cant_tell, 4);
     }
 }

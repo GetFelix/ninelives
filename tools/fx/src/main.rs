@@ -10,6 +10,7 @@
 #![deny(unsafe_code)]
 
 mod app;
+mod approvals;
 mod at;
 mod backup;
 mod bind;
@@ -39,6 +40,7 @@ mod run;
 mod stop;
 mod storage;
 mod tokens;
+mod try_update;
 mod typed;
 mod undo;
 mod vm;
@@ -648,6 +650,119 @@ fn run(command: Command) -> ExitCode {
         Command::StorageList(ask) => storage_list(&ask),
         Command::MachineLabels(ask) => machine_labels(&ask),
         Command::Undo(given) => undo_command(&given),
+        Command::Waiting(ask) => {
+            if let Err(error) = conn::check_files(&ask.conn) {
+                return fail(&error);
+            }
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(error) => return fail(&format!("start: {error}")),
+            };
+            runtime.block_on(async {
+                let felix = match felix::Felix::connect(&ask.conn).await {
+                    Ok(felix) => felix,
+                    Err(error) => return fail(&format!("{error:#}")),
+                };
+                match ninelives_reader::approvals::waiting(&felix, ask.app.as_deref()).await {
+                    Ok(list) => {
+                        let text = if ask.json {
+                            let mut j = approvals::waiting_json(&list);
+                            j.push('\n');
+                            j
+                        } else {
+                            approvals::waiting_text(&list)
+                        };
+                        out(&text, ExitCode::SUCCESS)
+                    }
+                    Err(error) => {
+                        let why = format!("{:#}", ninelives_reader::error::said(error));
+                        stopped("waiting", &why, ask.json)
+                    }
+                }
+            })
+        }
+        Command::Say(ask) => {
+            if let Err(error) = conn::check_files(&ask.conn) {
+                return fail(&error);
+            }
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(error) => return fail(&format!("start: {error}")),
+            };
+            runtime.block_on(async {
+                let client = match felix::client(&ask.conn).await {
+                    Ok(client) => client,
+                    Err(error) => return fail(&format!("{error:#}")),
+                };
+                let felix = felix::Felix::over(client.clone(), &ask.conn);
+                let submitter = intake::Submitter::over(client, &ask.conn);
+                match approvals::send_say(&felix, &submitter, &ask).await {
+                    Ok(ans) => {
+                        let text = if ask.json {
+                            let mut j = approvals::say_json(&ans);
+                            j.push('\n');
+                            j
+                        } else {
+                            approvals::say_text(&ans)
+                        };
+                        let code = match ans.outcome {
+                            approvals::SayOutcome::Accepted { .. } => ExitCode::SUCCESS,
+                            approvals::SayOutcome::Refused { .. } => ExitCode::from(1),
+                        };
+                        out(&text, code)
+                    }
+                    Err(approvals::Stopped::Unasked(error)) => fail(&format!("fx say: {error:#}")),
+                    Err(approvals::Stopped::MayHaveAsked { asked_at, why }) => {
+                        request_stopped("say", &format!("{why:#}"), Some(asked_at), ask.json)
+                    }
+                    Err(approvals::Stopped::Unsettled { request, why }) => {
+                        request_stopped("say", &format!("{why:#}"), Some(request), ask.json)
+                    }
+                }
+            })
+        }
+        Command::Try(ask) => {
+            if let Err(error) = conn::check_files(&ask.conn) {
+                return fail(&error);
+            }
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(error) => return fail(&format!("start: {error}")),
+            };
+            runtime.block_on(async {
+                let felix = match felix::Felix::connect(&ask.conn).await {
+                    Ok(felix) => felix,
+                    Err(error) => return fail(&format!("{error:#}")),
+                };
+                let control = felix.beside(ninelives_reader::apps::NAMESPACE);
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX))
+                    .unwrap_or(0);
+                match try_update::run_try(&control, &felix, &ask, now).await {
+                    Ok(report) => {
+                        let text = if ask.json {
+                            let mut j = try_update::try_json(&report);
+                            j.push('\n');
+                            j
+                        } else {
+                            try_update::try_text(&report)
+                        };
+                        out(&text, ExitCode::SUCCESS)
+                    }
+                    Err(error) => stopped("try", &format!("{error:#}"), ask.json),
+                }
+            })
+        }
         Command::Run {
             module,
             path,

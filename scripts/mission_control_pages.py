@@ -66,6 +66,7 @@ import urllib.request
 # first column to the router, so a new route needs a line here.
 PAGES = [
     ("/", "/", "overview"),
+    ("/waiting", "/waiting", "waiting"),
     ("/cluster", "/cluster", "cluster"),
     ("/capacity", "/capacity", "capacity"),
     ("/programs", "/programs", "programs"),
@@ -273,6 +274,7 @@ TABS = {
 # names marks its own rows, and no entry.
 ENTRY_OF = {
     "/": "Overview",
+    "/waiting": "Waiting for you",
     "/programs": "Programs",
     "/programs/:name": "Programs",
     "/apps": "Apps",

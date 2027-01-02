@@ -22,6 +22,7 @@ pub(crate) fn path(route: &Route) -> String {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Item {
     Overview,
+    Waiting,
     Programs,
     Apps,
     Connections,
@@ -35,7 +36,7 @@ pub(crate) enum Item {
 
 /// The sidebar's groups: a section header name and its entries.
 pub(crate) const GROUPS: [(&str, &[Item]); 5] = [
-    ("Overview", &[Item::Overview]),
+    ("Overview", &[Item::Overview, Item::Waiting]),
     (
         "Workloads & Apps",
         &[
@@ -55,6 +56,7 @@ impl Item {
     pub(crate) fn name(self) -> &'static str {
         match self {
             Item::Overview => "Overview",
+            Item::Waiting => "Waiting for you",
             Item::Programs => "Programs",
             Item::Apps => "Apps",
             Item::Connections => "Connections",
@@ -71,6 +73,7 @@ impl Item {
     pub(crate) fn route(self) -> Route {
         match self {
             Item::Overview => Route::Overview {},
+            Item::Waiting => Route::Waiting {},
             Item::Programs => Route::Programs {},
             Item::Apps => Route::Apps {},
             Item::Connections => Route::Connections {
@@ -99,6 +102,7 @@ impl Item {
     fn of(route: &Route) -> Option<Item> {
         Some(match route {
             Route::Overview {} => Item::Overview,
+            Route::Waiting {} => Item::Waiting,
             Route::Programs {} | Route::Program { .. } => Item::Programs,
             Route::Apps {} | Route::AppDetail { .. } => Item::Apps,
             Route::Connections { .. } => Item::Connections,
@@ -248,6 +252,7 @@ pub(crate) fn named(name: &str, all: &[Plugin]) -> Option<Route> {
     match name {
         "workloads" => Some(Route::Programs {}),
         "names" => Some(Route::names("/")),
+        "waiting" | "approvals" => Some(Route::Waiting {}),
         _ => None,
     }
 }
@@ -313,6 +318,7 @@ mod tests {
             names,
             [
                 "Overview",
+                "Waiting for you",
                 "Programs",
                 "Apps",
                 "Connections",

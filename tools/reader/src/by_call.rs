@@ -129,6 +129,95 @@ pub struct Call {
     pub verdict: Verdict,
 }
 
+/// Four-way summary counts over a call-level comparison (trying-updates.md, #553).
+///
+/// `cant_tell` (calls that asked something new / unreplayed, or follow one for
+/// the same key) is never merged into `same` or `changed` (U2).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub total: usize,
+    /// Decided identically (including `same_another_way`).
+    pub same: usize,
+    /// Subset of `same` whose decisions matched in another order.
+    pub same_another_way: usize,
+    /// Decided differently, resting solely on recorded answers.
+    pub changed: usize,
+    /// Asked something new / unreplayed, or follows a call that did (U2).
+    pub cant_tell: usize,
+    /// New version refused an input that the old version accepted.
+    pub failed: usize,
+}
+
+impl Counts {
+    pub fn add(&mut self, other: Counts) {
+        self.total = self.total.saturating_add(other.total);
+        self.same = self.same.saturating_add(other.same);
+        self.same_another_way = self.same_another_way.saturating_add(other.same_another_way);
+        self.changed = self.changed.saturating_add(other.changed);
+        self.cant_tell = self.cant_tell.saturating_add(other.cant_tell);
+        self.failed = self.failed.saturating_add(other.failed);
+    }
+}
+
+/// Where the comparison stops being exact: the first input whose step asked a
+/// question that nobody answered in the recorded log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Divergence {
+    /// Step stream offset of the first unanswered request.
+    pub first_unanswered_input: u64,
+    /// Call id that made the unanswered request, if it belonged to a call.
+    pub call_id: Option<String>,
+    /// Key of that call (relevant when `keys_apart` isolates divergence per key).
+    pub key: Option<String>,
+    /// Whether the module kept keys apart so other keys stayed exact.
+    pub keys_apart: bool,
+    /// Total calls in the reported range marked `CantTell`.
+    pub affected_calls: usize,
+}
+
+/// Calls that differ in the exact same way on one JSON field of their answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldDiffGroup {
+    pub field: String,
+    pub before: String,
+    pub after: String,
+    pub call_ids: Vec<String>,
+}
+
+/// A call's decisions split into its three parts for side-by-side comparison:
+/// its answer, the records it wrote, and the questions it asked of others.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CallParts<'a> {
+    pub answers: Vec<&'a Produced>,
+    pub records: Vec<&'a Produced>,
+    pub requests: Vec<&'a Produced>,
+    pub rejections: Vec<&'a Produced>,
+}
+
+impl Call {
+    /// Splits `decisions` into answers, records, outgoing requests, and rejections.
+    pub fn split(decisions: &[Produced]) -> CallParts<'_> {
+        let mut parts = CallParts::default();
+        for decision in decisions {
+            match decision {
+                Produced::Output { name, .. } if name == ANSWER => parts.answers.push(decision),
+                Produced::Output { .. } => parts.records.push(decision),
+                Produced::Request { .. } => parts.requests.push(decision),
+                Produced::Rejection { .. } => parts.rejections.push(decision),
+            }
+        }
+        parts
+    }
+
+    pub fn recorded_parts(&self) -> CallParts<'_> {
+        Call::split(&self.recorded)
+    }
+
+    pub fn candidate_parts(&self) -> CallParts<'_> {
+        Call::split(&self.candidate)
+    }
+}
+
 /// Whether a decision is a call's answer.
 pub fn is_answer(decision: &Produced) -> bool {
     matches!(decision, Produced::Output { name, .. } if name == ANSWER)
@@ -144,11 +233,90 @@ pub struct ByCall {
     pub between_changed: u64,
     /// Calls that came before the comparison began, which are left out.
     pub earlier: u64,
+    /// Where comparison stopped being exact (first unanswered question), if any.
+    pub divergence: Option<Divergence>,
 }
 
 impl ByCall {
     pub fn count(&self, verdict: Verdict) -> usize {
         self.calls.iter().filter(|c| c.verdict == verdict).count()
+    }
+
+    /// The four-way call counts (`same`, `changed`, `cant_tell`, `failed`),
+    /// plus `same_another_way`.
+    pub fn counts(&self) -> Counts {
+        let same_exact = self.count(Verdict::Same);
+        let same_another_way = self.count(Verdict::SameAnotherWay);
+        Counts {
+            total: self.calls.len(),
+            same: same_exact.saturating_add(same_another_way),
+            same_another_way,
+            changed: self.count(Verdict::Different),
+            cant_tell: self.count(Verdict::CantTell),
+            failed: self.count(Verdict::Failed),
+        }
+    }
+
+    /// Groups differing calls when the same JSON answer field changed from the
+    /// same `before` value to the same `after` value (sorted largest group first).
+    pub fn grouped_diffs(&self) -> Vec<FieldDiffGroup> {
+        let mut groups: BTreeMap<(String, String, String), Vec<String>> = BTreeMap::new();
+        for call in &self.calls {
+            if call.verdict != Verdict::Different {
+                continue;
+            }
+            let rec_obj = answer_json_object(&call.recorded);
+            let cand_obj = answer_json_object(&call.candidate);
+            let (Some(before), Some(after)) = (rec_obj, cand_obj) else {
+                continue;
+            };
+            let mut fields: BTreeSet<&String> = before.keys().collect();
+            fields.extend(after.keys());
+            for field in fields {
+                if before.get(field) != after.get(field) {
+                    let b = format_json_field(before.get(field));
+                    let a = format_json_field(after.get(field));
+                    groups
+                        .entry((field.clone(), b, a))
+                        .or_default()
+                        .push(call.id.clone());
+                }
+            }
+        }
+        let mut out: Vec<FieldDiffGroup> = groups
+            .into_iter()
+            .map(|((field, before, after), call_ids)| FieldDiffGroup {
+                field,
+                before,
+                after,
+                call_ids,
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            b.call_ids
+                .len()
+                .cmp(&a.call_ids.len())
+                .then_with(|| a.field.cmp(&b.field))
+                .then_with(|| a.before.cmp(&b.before))
+                .then_with(|| a.after.cmp(&b.after))
+        });
+        out
+    }
+}
+
+fn answer_json_object(decisions: &[Produced]) -> Option<serde_json::Map<String, Value>> {
+    let answer = decisions.iter().find(|d| is_answer(d))?;
+    let Produced::Output { payload, .. } = answer else {
+        return None;
+    };
+    serde_json::from_slice(payload).ok()
+}
+
+fn format_json_field(value: Option<&Value>) -> String {
+    match value {
+        None => "nothing".to_owned(),
+        Some(Value::String(s)) => s.clone(),
+        Some(other) => other.to_string(),
     }
 }
 
@@ -203,6 +371,16 @@ pub fn gather(
         }
     }
     let gaps = Gaps::of(report, keys, &owners, &found.calls);
+    let first_gap = gaps.own.first().copied().map(|first_unanswered_input| {
+        let call = owners
+            .get(&first_unanswered_input)
+            .and_then(|&idx| found.calls.get(idx));
+        (
+            first_unanswered_input,
+            call.map(|c| c.id.clone()),
+            call.and_then(|c| c.key.clone()),
+        )
+    });
     for call in &mut found.calls {
         call.verdict = if gaps.reach(call) {
             Verdict::CantTell
@@ -216,6 +394,14 @@ pub fn gather(
         .retain(|call| call.inputs.first() >= Some(&from));
     let left = all.saturating_sub(found.calls.len());
     found.earlier = u64::try_from(left).unwrap_or(u64::MAX);
+    let affected_calls = found.count(Verdict::CantTell);
+    found.divergence = first_gap.map(|(first_unanswered_input, call_id, key)| Divergence {
+        first_unanswered_input,
+        call_id,
+        key,
+        keys_apart: keys == Keys::Apart,
+        affected_calls,
+    });
     found
 }
 

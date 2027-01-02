@@ -940,6 +940,8 @@ kbd{
   gap:var(--space-2);
   font-size:var(--text-sm);
 }
+.nav-count{margin-left:auto;height:18px;padding:0 6px}
+.nav-count::after{content:attr(data-count)}
 .explorer-head{
   flex:none;
   padding-top:var(--space-2);

@@ -26,10 +26,22 @@ pub(crate) trait NameRequests {
     ) -> Result<Published, WriteError>;
 }
 
-/// [`NameRequests`] on Felix, as the user.
+/// The write of `fx say`, and nothing else: publishes one `getfelix:approvals/say@1`
+/// call record to an approvals workload's input stream.
+pub(crate) trait ApprovalAnswers {
+    async fn publish_approval_say(
+        &self,
+        stream: &str,
+        payload: Vec<u8>,
+        expected: u64,
+    ) -> Result<Published, WriteError>;
+}
+
+/// [`NameRequests`] and [`ApprovalAnswers`] on Felix, as the user.
 pub(crate) struct Submitter {
     client: Arc<Client>,
     tenant: String,
+    namespace: String,
     system: String,
     timeout: Duration,
 }
@@ -40,6 +52,7 @@ impl Submitter {
         Submitter {
             client,
             tenant: conn.tenant.clone(),
+            namespace: conn.namespace.clone(),
             system: format!("{}.sys", conn.namespace),
             timeout: conn.timeout,
         }
@@ -64,6 +77,25 @@ impl NameRequests for Submitter {
     }
 }
 
+impl ApprovalAnswers for Submitter {
+    async fn publish_approval_say(
+        &self,
+        stream: &str,
+        payload: Vec<u8>,
+        expected: u64,
+    ) -> Result<Published, WriteError> {
+        let publish = self.client.publish_if(
+            &self.tenant,
+            &self.namespace,
+            stream,
+            None,
+            vec![payload],
+            expected,
+        );
+        within(self.timeout, publish).await.map(Published::from)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     /// The code of a source file, without its tests.
@@ -78,7 +110,7 @@ mod tests {
     }
 
     #[test]
-    fn i13_fx_itself_writes_only_a_names_request() {
+    fn i13_fx_itself_writes_only_a_names_request_or_approval_answer() {
         let code = code(include_str!("intake.rs"));
         let calls: Vec<&str> = code
             .match_indices("self.client.")
@@ -87,9 +119,10 @@ mod tests {
                 &rest[..rest.find('(').unwrap()]
             })
             .collect();
-        assert_eq!(calls, ["publish_if"]);
+        assert_eq!(calls, ["publish_if", "publish_if"]);
         assert_eq!(code.matches("client.").count(), calls.len());
         assert!(code.contains("&self.system,REQUESTS,None,vec![payload],expected,"));
+        assert!(code.contains("&self.namespace,stream,None,vec![payload],expected,"));
         assert_eq!(nl_names::REQUESTS, "sys.names.in");
         // A conditional publish of one record, never an append.
         for other in [
@@ -120,12 +153,14 @@ mod tests {
     }
 
     #[test]
-    fn i13_only_run_stop_library_start_bind_and_typed_requests_reach_the_writes() {
+    fn i13_only_run_stop_library_start_bind_say_and_typed_requests_reach_the_writes() {
         // What names a way to write, and the one file here that may.
         let names = [
             ("felix_client", "intake.rs"),
             ("NameRequests", "bind.rs"),
             ("publish_name_request", "bind.rs"),
+            ("ApprovalAnswers", "approvals.rs"),
+            ("publish_approval_say", "approvals.rs"),
             ("Submitter", "main.rs"),
             ("felix::client(", "main.rs"),
             ("ninelives_start::connect(", "main.rs"),
@@ -154,6 +189,7 @@ mod tests {
             }
             // Nor another part of that crate that asks.
             let asks = [
+                "approvals.rs",
                 "ask.rs",
                 "backup.rs",
                 "bind.rs",
@@ -177,12 +213,14 @@ mod tests {
         }
         // main.rs makes a writer for these commands alone: fx run, fx stop,
         // fx expect, fx library start, fx node drain, the typed requests,
-        // fx image, fx credential, fx app, fx vm import, fx backup restore, and fx undo.
+        // fx image, fx credential, fx app, fx vm import, fx backup restore,
+        // fx undo, fx bind, and fx say. Note `fx try` and `fx waiting` are
+        // strictly read-only (U1).
         let main = code(include_str!("main.rs"));
         assert_eq!(main.matches("ninelives_start").count(), 13);
         assert_eq!(main.matches("ninelives_start::connect(").count(), 12);
-        assert_eq!(main.matches("Submitter::over").count(), 1);
-        assert_eq!(main.matches("felix::client(").count(), 1);
+        assert_eq!(main.matches("Submitter::over").count(), 2);
+        assert_eq!(main.matches("felix::client(").count(), 2);
         let part = |start: &str, end: &str| {
             let rest = &main[main.find(start).unwrap() + start.len()..];
             rest[..rest.find(end).unwrap_or(rest.len())].to_owned()
@@ -197,6 +235,8 @@ mod tests {
         assert_eq!(main.matches("expect_command(").count(), 2);
         let bind = part("Command::Bind{", "Command::");
         assert!(bind.contains("Submitter::over") && bind.contains("felix::client("));
+        let say = part("Command::Say(", "Command::");
+        assert!(say.contains("Submitter::over") && say.contains("felix::client("));
         assert!(part("fnlibrary_start(", "///").contains("ninelives_start::connect("));
         // And for fx node drain, which issues typed vm/migrate requests.
         assert!(part("fnnode_drain(", "///").contains("ninelives_start::connect("));

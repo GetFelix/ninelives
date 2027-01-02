@@ -99,6 +99,10 @@ fn icon(which: Item) -> Element {
             rect { x: "3", y: "14", width: "7", height: "7", rx: "2" }
             rect { x: "14", y: "14", width: "7", height: "7", rx: "2" }
         },
+        Item::Waiting => rsx! {
+            circle { cx: "12", cy: "12", r: "9" }
+            path { d: "M9 12l2 2 4-4" }
+        },
         Item::Programs => rsx! {
             path { d: "M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01" }
         },
@@ -172,6 +176,13 @@ fn build_palette(
 ) -> Vec<PaletteItem> {
     let q = raw_query.trim().to_lowercase();
     let actions = vec![
+        PaletteItem {
+            group: "Quick actions",
+            kind: "Action",
+            label: "Waiting for you (Approvals)".to_string(),
+            sub: "Review and answer pending human-in-the-loop questions".to_string(),
+            target: PaletteTarget::Go(Route::Waiting {}),
+        },
         PaletteItem {
             group: "Quick actions",
             kind: "Action",
@@ -793,6 +804,9 @@ pub(crate) fn Shell() -> Element {
     });
 
     let feed = use_context::<Feed>();
+    let pending_approvals = use_context::<Signal<crate::approvals::ApprovalDesk>>()
+        .read()
+        .pending_count();
     let read = feed.machines.read();
     let machines = read.value().cloned().unwrap_or_default();
     let machines_known = read.value().is_some();
@@ -1879,7 +1893,14 @@ pub(crate) fn Shell() -> Element {
                                 class: if item.holds(&route) { "on" },
                                 onclick: move |_| tree_open.set(false),
                                 {icon(item)}
-                                {item.name()}
+                                span { "{item.name()}" }
+                                if item == Item::Waiting && pending_approvals > 0 {
+                                    span {
+                                        class: "chip new nav-count",
+                                        "data-count": "{pending_approvals}",
+                                        "aria-hidden": "true",
+                                    }
+                                }
                             }
                         }
                         // The resource types the plugins declare sit under Infrastructure right after Machines.
@@ -2684,9 +2705,14 @@ mod tests {
         let vols = vec!["pgdata".to_string()];
         let nets = vec!["lab".to_string()];
 
-        // Empty query shows all 6 Quick Actions including Theme toggle.
+        // Empty query shows all 7 Quick Actions including Approvals and Theme toggle.
         let empty = build_palette("", &workloads, &hosts, &vms, &vols, &nets, false);
-        assert_eq!(empty.len(), 6);
+        assert_eq!(empty.len(), 7);
+        assert!(
+            empty
+                .iter()
+                .any(|i| i.label == "Waiting for you (Approvals)")
+        );
         assert!(empty.iter().any(|i| i.label == "Create VM"));
         assert!(empty.iter().any(|i| i.target == PaletteTarget::ToggleTheme));
 

@@ -968,7 +968,7 @@ fn carry_streams(
 
 /// `--set` or `--in`, given as `<program>.<key>` or, for an entry of one
 /// program, `<key>`, by program. What names no program is said in `wrong`.
-fn by_program(
+pub(crate) fn by_program(
     entry: &Entry,
     flag: &str,
     given: &[(String, String)],
@@ -1029,7 +1029,7 @@ fn said(problem: &Problem, app: &str, several: bool) -> String {
 
 /// The version an update goes to: from `--entry`, from this fx with
 /// `--built-in`, or from the cluster's library.
-async fn updated_entry<L: Log>(
+pub(crate) async fn updated_entry<L: Log>(
     control: &L,
     id: &str,
     version: &str,
@@ -1074,7 +1074,7 @@ pub(crate) struct Current {
 }
 
 /// The app `name`, and the decision that set it, read in `control`.
-async fn current<L: Log>(control: &L, name: &str) -> Result<Current, NotSent> {
+pub(crate) async fn current<L: Log>(control: &L, name: &str) -> Result<Current, NotSent> {
     let read = apps::read(control).await.map_err(|e| read_failed(&e))?;
     let app = found(name, &read).map_err(|why| NotSent::Form(vec![why]))?;
     if let Some(at) = app.stopped_at {

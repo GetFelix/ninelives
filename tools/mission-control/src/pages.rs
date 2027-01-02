@@ -3,6 +3,7 @@
 
 mod access;
 mod activity;
+mod approvals;
 mod apps;
 mod audit;
 mod capacity;
@@ -27,6 +28,7 @@ mod why;
 
 pub(crate) use access::Access;
 pub(crate) use activity::Activity;
+pub(crate) use approvals::Waiting;
 pub(crate) use apps::{AppDetail, Apps};
 pub(crate) use audit::Audit;
 pub(crate) use capacity::Capacity;
@@ -57,6 +59,7 @@ use crate::ui::Panel;
 pub(crate) fn waits(route: &Route) -> Option<(&'static str, &'static str)> {
     Some(match route {
         Route::Overview {}
+        | Route::Waiting {}
         | Route::Cluster {}
         | Route::Capacity {}
         | Route::Stats {}

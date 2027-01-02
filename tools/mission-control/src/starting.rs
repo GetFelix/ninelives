@@ -771,6 +771,59 @@ pub(crate) async fn vm_action(
                 }
             }
         }
+        VmAsk::NodeReplace {
+            id,
+            role,
+            reason,
+            mode,
+            force_compromised,
+            keep_evidence,
+            retire,
+            total_cores,
+            healthy_cores,
+            sole_replica_volumes,
+            healthy_storage_peers,
+        } => {
+            let label = format!("replace machine {id}");
+            let quorum = match (total_cores, healthy_cores) {
+                (Some(total_cores), Some(healthy_cores)) => {
+                    Some(ninelives_start::vm::NodeReplaceQuorum {
+                        total_cores,
+                        healthy_cores,
+                    })
+                }
+                _ => None,
+            };
+            let storage = if role == "storage" || !sole_replica_volumes.is_empty() {
+                Some(ninelives_start::vm::NodeReplaceStorage {
+                    sole_replica_volumes,
+                    healthy_storage_peers,
+                })
+            } else {
+                None
+            };
+            let spec = ninelives_start::vm::NodeReplaceSpec {
+                id,
+                role,
+                reason,
+                mode,
+                force_compromised,
+                keep_evidence,
+                retire,
+                quorum,
+                storage,
+            };
+            match ninelives_start::vm::node_replace_request(&spec) {
+                Ok(r) => (label, r),
+                Err(why) => {
+                    return VmOutcome::Refused {
+                        title: format!("Cannot {label}."),
+                        detail: sentence(&why),
+                        decision: None,
+                    };
+                }
+            }
+        }
     };
     send_typed_request(&conn, &label, &req).await
 }
@@ -978,46 +1031,54 @@ async fn settle_typed_request(
     req: &ninelives_start::typed::Request,
 ) -> crate::vm_ops::VmOutcome {
     use crate::vm_ops::VmOutcome;
-    let controller = ninelives_start::typed::controller(&req.kind).unwrap_or("admission");
-    match ninelives_start::typed::send(control, intake, req, WAIT).await {
-        Ok(sent) => match sent.settled {
-            ninelives_start::typed::Settled::Granted { decision, answer } => {
-                let dec = Some(format!("/proc/admission@{decision}"));
-                match answer {
-                    Some(ans) if ans.outcome == "refused" => {
-                        let why = ans
-                            .reason
-                            .as_deref()
-                            .or(ans.word.as_deref())
-                            .unwrap_or("controller refused the request");
-                        VmOutcome::Refused {
-                            title: format!("{controller} refused to {label}."),
-                            detail: sentence(why),
-                            decision: dec,
-                        }
+    let ctrl = ninelives_start::typed::controller(&req.kind);
+    let controller = ctrl.unwrap_or("admission");
+    let settled = if ctrl.is_some() {
+        ninelives_start::typed::send(control, intake, req, WAIT)
+            .await
+            .map(|sent| sent.settled)
+    } else {
+        ninelives_start::typed::decide(control, intake, req, WAIT)
+            .await
+            .map(|(_, s)| s)
+    };
+    match settled {
+        Ok(ninelives_start::typed::Settled::Granted { decision, answer }) => {
+            let dec = Some(format!("/proc/admission@{decision}"));
+            match answer {
+                Some(ans) if ans.outcome == "refused" => {
+                    let why = ans
+                        .reason
+                        .as_deref()
+                        .or(ans.word.as_deref())
+                        .unwrap_or("controller refused the request");
+                    VmOutcome::Refused {
+                        title: format!("{controller} refused to {label}."),
+                        detail: sentence(why),
+                        decision: dec,
                     }
-                    Some(ans) => VmOutcome::Done {
-                        title: format!("Request accepted ({}).", ans.outcome),
-                        detail: format!("{controller} settled {label} at offset {}.", ans.at),
-                        decision: dec,
-                    },
-                    None => VmOutcome::Done {
-                        title: format!("Admission granted {label}."),
-                        detail: "The cluster will apply the decision shortly.".to_string(),
-                        decision: dec,
-                    },
                 }
+                Some(ans) => VmOutcome::Done {
+                    title: format!("Request accepted ({}).", ans.outcome),
+                    detail: format!("{controller} settled {label} at offset {}.", ans.at),
+                    decision: dec,
+                },
+                None => VmOutcome::Done {
+                    title: format!("Admission granted {label}."),
+                    detail: "The cluster recorded and admitted the decision.".to_string(),
+                    decision: dec,
+                },
             }
-            ninelives_start::typed::Settled::Refused {
-                decision,
-                reason,
-                detail,
-                ..
-            } => VmOutcome::Refused {
-                title: format!("Admission refused to {label}: {}.", cut(&reason, MOST)),
-                detail: sentence(&detail),
-                decision: Some(format!("/proc/admission@{decision}")),
-            },
+        }
+        Ok(ninelives_start::typed::Settled::Refused {
+            decision,
+            reason,
+            detail,
+            ..
+        }) => VmOutcome::Refused {
+            title: format!("Admission refused to {label}: {}.", cut(&reason, MOST)),
+            detail: sentence(&detail),
+            decision: Some(format!("/proc/admission@{decision}")),
         },
         Err(stopped) => {
             let detail = match stopped {

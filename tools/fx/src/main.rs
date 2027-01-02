@@ -574,8 +574,14 @@ fn run(command: Command) -> ExitCode {
                         .map(|cp| -> (&str, &mut dyn controlplane::ControlPlane) {
                             (with.conn.name.as_str(), cp)
                         });
-                let report =
-                    replace::run::run(&ask, with.cut_off, &mut link, control_plane, &mut wait);
+                let report = replace::run::run_with_hook(
+                    &ask,
+                    with.cut_off,
+                    &mut link,
+                    control_plane,
+                    &mut wait,
+                    None,
+                );
                 let text = if ask.json {
                     replace::run::json(&ask, &report)
                 } else {

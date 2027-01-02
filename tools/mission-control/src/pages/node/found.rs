@@ -145,6 +145,7 @@ enum NodeAction {
     Reboot,
     Poweroff,
     Forget,
+    Replace,
 }
 
 impl NodeAction {
@@ -156,6 +157,7 @@ impl NodeAction {
             NodeAction::Reboot => "Reboot",
             NodeAction::Poweroff => "Power off",
             NodeAction::Forget => "Forget",
+            NodeAction::Replace => "Replace node (compromised / failed)",
         }
     }
 
@@ -167,6 +169,7 @@ impl NodeAction {
             NodeAction::Reboot => "Confirm reboot",
             NodeAction::Poweroff => "Confirm power off",
             NodeAction::Forget => "Confirm forget",
+            NodeAction::Replace => "Confirm replace node",
         }
     }
 }
@@ -255,7 +258,11 @@ fn live_preview(
                 )
             }
         }
-        NodeAction::Drain | NodeAction::DrainReturn | NodeAction::Reboot | NodeAction::Poweroff => {
+        NodeAction::Drain
+        | NodeAction::DrainReturn
+        | NodeAction::Reboot
+        | NodeAction::Poweroff
+        | NodeAction::Replace => {
             if is_core && total_cores > 0 && cores_active_after < majority {
                 (
                     QuorumTone::Danger,
@@ -411,6 +418,22 @@ fn live_preview(
                 "Removes a permanently gone machine from vm-placement so its resources can be reclaimed.".to_string(),
             )
         }
+        NodeAction::Replace => {
+            let p = super::replace::preview(
+                host,
+                all_hosts,
+                &[],
+                &super::replace::ReplaceForm::default(),
+            );
+            blocked = p.blocked;
+            (
+                p.command,
+                p.target,
+                p.request_body,
+                p.carrier,
+                p.wipe_instructions,
+            )
+        }
     };
 
     LivePreview {
@@ -437,6 +460,7 @@ pub(crate) fn Node(id: String) -> Element {
     let asking = actor.asking();
     let last = actor.last.read().clone();
     let mut confirm = use_signal(|| None::<(String, NodeAction)>);
+    let mut replace_form = use_signal(|| (String::new(), super::replace::ReplaceForm::default()));
 
     // The rows asked for, and for which machine: the page is reused for the next.
     let mut more = use_signal(|| (String::new(), rows::PAGE));
@@ -485,6 +509,10 @@ pub(crate) fn Node(id: String) -> Element {
     let vms_notice = read.notice("virtual machines").filter(|_| !read.current());
     let vms = read.value().map(|all| vms_on(&m.id, all));
     drop(read);
+    let read = feed.volumes.read();
+    let volume_entries: Vec<crate::volumes::kept::Entry> =
+        read.value().map(|k| k.volumes.clone()).unwrap_or_default();
+    drop(read);
     let asked = match &*more.read() {
         (of, asked) if *of == m.id => *asked,
         _ => rows::PAGE,
@@ -514,7 +542,27 @@ pub(crate) fn Node(id: String) -> Element {
     let active_action = confirm()
         .filter(|(target_id, _)| *target_id == m.id)
         .map(|(_, act)| act);
-    let preview = active_action.map(|act| live_preview(act, &m, &all_hosts, all_held, vm_count));
+    let current_replace_form = {
+        let (of, form) = replace_form.read().clone();
+        if of == m.id {
+            form
+        } else {
+            super::replace::ReplaceForm::default()
+        }
+    };
+    let replace_preview = if active_action == Some(NodeAction::Replace) {
+        Some(super::replace::preview(
+            &m,
+            &all_hosts,
+            &volume_entries,
+            &current_replace_form,
+        ))
+    } else {
+        None
+    };
+    let preview = active_action
+        .filter(|act| *act != NodeAction::Replace)
+        .map(|act| live_preview(act, &m, &all_hosts, all_held, vm_count));
 
     let available_actions: Vec<NodeAction> = {
         let mut acts = Vec::new();
@@ -533,6 +581,7 @@ pub(crate) fn Node(id: String) -> Element {
         if m.lost {
             acts.push(NodeAction::Forget);
         }
+        acts.push(NodeAction::Replace);
         acts
     };
 
@@ -622,6 +671,188 @@ pub(crate) fn Node(id: String) -> Element {
                     }
                 }
             }
+            if let Some(rp) = replace_preview {
+                div {
+                    class: "tile",
+                    role: "region",
+                    "aria-label": format!("Replace node {} safety preview", m.id),
+                    style: "margin-top:var(--space-3)",
+                    div { class: "actions", style: "margin-bottom:var(--space-3);align-items:center",
+                        for mode in [super::replace::ReplaceMode::Compromised, super::replace::ReplaceMode::Failed] {
+                            button {
+                                key: "{mode.as_str()}",
+                                class: if current_replace_form.mode == mode { "btn on" } else { "btn" },
+                                onclick: {
+                                    let node_id = m.id.clone();
+                                    let mut next = current_replace_form.clone();
+                                    move |_| {
+                                        next.mode = mode;
+                                        if mode == super::replace::ReplaceMode::Failed {
+                                            next.force_compromised = false;
+                                        }
+                                        replace_form.set((node_id.clone(), next.clone()));
+                                    }
+                                },
+                                "{mode.label()}"
+                            }
+                        }
+                    }
+                    div { style: "margin-bottom:var(--space-3)",
+                        label { class: "xs strong", "Reason (recorded in admission provenance)" }
+                        input {
+                            r#type: "text",
+                            class: "input",
+                            style: "width:100%;margin-top:var(--space-1)",
+                            placeholder: "e.g. Suspected host compromise (S25) or failed NVMe",
+                            value: "{current_replace_form.reason}",
+                            oninput: {
+                                let node_id = m.id.clone();
+                                let base = current_replace_form.clone();
+                                move |ev| {
+                                    let mut next = base.clone();
+                                    next.reason = ev.value();
+                                    replace_form.set((node_id.clone(), next));
+                                }
+                            },
+                        }
+                    }
+                    div { class: "actions", style: "margin-bottom:var(--space-3);flex-wrap:wrap;gap:var(--space-3)",
+                        label { class: "xs",
+                            input {
+                                r#type: "checkbox",
+                                checked: current_replace_form.keep_evidence,
+                                onchange: {
+                                    let node_id = m.id.clone();
+                                    let base = current_replace_form.clone();
+                                    move |ev| {
+                                        let mut next = base.clone();
+                                        next.keep_evidence = ev.checked();
+                                        replace_form.set((node_id.clone(), next));
+                                    }
+                                },
+                            }
+                            " Keep forensic disk snapshot (--keep-evidence)"
+                        }
+                        label { class: "xs",
+                            input {
+                                r#type: "checkbox",
+                                checked: current_replace_form.retire,
+                                onchange: {
+                                    let node_id = m.id.clone();
+                                    let base = current_replace_form.clone();
+                                    move |ev| {
+                                        let mut next = base.clone();
+                                        next.retire = ev.checked();
+                                        replace_form.set((node_id.clone(), next));
+                                    }
+                                },
+                            }
+                            " Retire permanently (--retire, no rejoin token)"
+                        }
+                        if current_replace_form.mode == super::replace::ReplaceMode::Compromised && rp.needs_force_compromised {
+                            label { class: "xs",
+                                input {
+                                    r#type: "checkbox",
+                                    checked: current_replace_form.force_compromised,
+                                    onchange: {
+                                        let node_id = m.id.clone();
+                                        let base = current_replace_form.clone();
+                                        move |ev| {
+                                            let mut next = base.clone();
+                                            next.force_compromised = ev.checked();
+                                            replace_form.set((node_id.clone(), next));
+                                        }
+                                    },
+                                }
+                                " Acknowledge degraded quorum (--force-compromised)"
+                            }
+                        }
+                    }
+                    dl { class: "kv",
+                        dt { "Quorum safety" }
+                        dd {
+                            span { class: "{rp.quorum_tone.chip_class()}", "{rp.quorum_tone.quorum_word()}" }
+                            span { class: "xs muted", " {rp.quorum_detail}" }
+                        }
+                        dt { "Storage replicas" }
+                        dd {
+                            span { class: "{rp.storage_tone.chip_class()}", "{rp.storage_tone.storage_word()}" }
+                            span { class: "xs muted", " {rp.storage_detail}" }
+                        }
+                        dt { "Same as" }
+                        dd { class: "mono xs", style: "overflow-wrap:anywhere", "{rp.command}" }
+                        dt { "Target" }
+                        dd { class: "mono xs", "{rp.target}" }
+                        dt { "Request" }
+                        dd {
+                            pre { class: "code", "{rp.request_body}" }
+                        }
+                        dt { "S25 steps" }
+                        dd {
+                            ul { style: "margin:0;padding-left:var(--space-4)",
+                                for (step_label, step_desc) in &rp.steps {
+                                    li { key: "{step_label}-{step_desc}", class: "xs",
+                                        span { class: "mono strong", "[{step_label}] " }
+                                        "{step_desc}"
+                                    }
+                                }
+                            }
+                        }
+                        dt { "Wipe & rejoin" }
+                        dd { class: "xs", "{rp.wipe_instructions}" }
+                        dt { "Carried out by" }
+                        dd { class: "xs", "{rp.carrier}" }
+                    }
+                    if let Some(why) = &rp.blocked {
+                        p { class: "xs bad", style: "margin:var(--space-2) 0 0", "{why}" }
+                    }
+                    div { class: "actions", style: "margin-top:var(--space-3)",
+                        {
+                            let send_ok = can_send && !asking && rp.blocked.is_none();
+                            let node_id = m.id.clone();
+                            let role_str = rp.role.to_string();
+                            let reason_str = current_replace_form.reason.trim().to_string();
+                            let mode_str = current_replace_form.mode.as_str().to_string();
+                            let force_compromised = current_replace_form.force_compromised
+                                && current_replace_form.mode == super::replace::ReplaceMode::Compromised;
+                            let keep_evidence = current_replace_form.keep_evidence;
+                            let retire = current_replace_form.retire;
+                            let total_cores = (rp.role == "core").then(|| u32::try_from(rp.total_cores).unwrap_or(u32::MAX));
+                            let healthy_cores = (rp.role == "core").then(|| u32::try_from(rp.healthy_cores_after).unwrap_or(u32::MAX));
+                            let sole_replica_volumes = rp.sole_replica_volumes.clone();
+                            let healthy_storage_peers = (rp.role == "storage" || !sole_replica_volumes.is_empty())
+                                .then(|| u32::try_from(rp.healthy_storage_peers).unwrap_or(u32::MAX));
+                            rsx! {
+                                button {
+                                    class: if send_ok { "btn primary" } else { "btn off" },
+                                    disabled: !send_ok,
+                                    onclick: move |_| {
+                                        actor.send.call(VmAsk::NodeReplace {
+                                            id: node_id.clone(),
+                                            role: role_str.clone(),
+                                            reason: reason_str.clone(),
+                                            mode: mode_str.clone(),
+                                            force_compromised,
+                                            keep_evidence,
+                                            retire,
+                                            total_cores,
+                                            healthy_cores,
+                                            sole_replica_volumes: sole_replica_volumes.clone(),
+                                            healthy_storage_peers,
+                                        });
+                                        confirm.set(None);
+                                    },
+                                    "{NodeAction::Replace.confirm_label()}"
+                                }
+                            }
+                        }
+                        button { class: "btn", onclick: move |_| confirm.set(None), "Cancel" }
+                        if !can_send {
+                            span { class: "xs muted", "Connect to a cluster in the desktop app to send." }
+                        }
+                    }
+                }
+            }
             if let Some(p) = preview {
                 div {
                     class: "tile",
@@ -683,6 +914,7 @@ pub(crate) fn Node(id: String) -> Element {
                                             NodeAction::Forget => actor.send.call(VmAsk::NodeForget {
                                                 id: node_id.clone(),
                                             }),
+                                            NodeAction::Replace => {}
                                         }
                                         confirm.set(None);
                                     },

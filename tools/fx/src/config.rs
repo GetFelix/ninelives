@@ -346,8 +346,8 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx revoke <principal|role:name> <grant> <name-pattern> [--yes] [--json]
              control plane settings
        fx node replace <id> --role <core|storage|worker> --reason <text>
-             [--keep-evidence] [--retire] [--json]
-             [--yes [--cut-off] issuer settings [control plane settings]]
+             [--force-compromised] [--keep-evidence] [--retire] [--json]
+             [--yes [--cut-off] [--wipe-hook <path>] issuer settings [control plane settings]]
        fx node forget <machine> --machine-off [--wait-secs <n>] [--json] [settings]
        fx vm import <backup|export> [--dry-run] [--name <name>]
              or --conf <id>.conf [--disk <drive>=<file>]... in place of the file

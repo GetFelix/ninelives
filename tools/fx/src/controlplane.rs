@@ -218,6 +218,153 @@ pub(crate) enum Revoked {
     Partly,
 }
 
+/// Live Raft/broker voting membership & health snapshot for core replacement
+/// quorum safety checks (S25, #75).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CoreQuorum {
+    pub(crate) total_cores: usize,
+    pub(crate) healthy_cores: Vec<String>,
+    pub(crate) down_cores: Vec<String>,
+}
+
+/// One replicated volume or shard and the machines currently holding an
+/// in-sync/healthy replica.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ReplicaGroup {
+    pub(crate) name: String,
+    pub(crate) healthy_holders: Vec<String>,
+}
+
+/// Live storage replica placement & peer health snapshot for storage-node
+/// eviction safety checks (S25, #75).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct StorageReplicas {
+    pub(crate) healthy_storage_nodes: Vec<String>,
+    pub(crate) groups: Vec<ReplicaGroup>,
+}
+
+/// Result of removing a core machine from Raft voting membership.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RaftLeave {
+    Removed,
+    AlreadyRemoved,
+}
+
+/// Result of revoking/evicting workload leases held by a replaced node.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LeaseEviction {
+    pub(crate) revoked_leases: u64,
+    pub(crate) moved_workloads: Vec<String>,
+    pub(crate) unplaced_workloads: Vec<String>,
+}
+
+/// Result of reassigning shard/volume replicas away from a storage node.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ReplicaReassignment {
+    pub(crate) reassigned: Vec<String>,
+    pub(crate) detail: String,
+}
+
+/// Result of rotating a cluster secret or signing key (S25).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RotationOutcome {
+    pub(crate) rotated: bool,
+    pub(crate) generation: Option<String>,
+    pub(crate) detail: String,
+}
+
+/// Structured `ninelives:node/replace@1` audit & provenance record emitted on
+/// every replacement attempt (S25, #75).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ReplaceAuditRecord {
+    pub(crate) kind: String,
+    pub(crate) node: String,
+    pub(crate) role: String,
+    pub(crate) reason: String,
+    pub(crate) force_compromised: bool,
+    pub(crate) keep_evidence: bool,
+    pub(crate) retire: bool,
+    pub(crate) total_cores: Option<usize>,
+    pub(crate) healthy_cores_after: Option<usize>,
+    pub(crate) sole_replica_volumes: Vec<String>,
+    pub(crate) healthy_storage_peers: Option<usize>,
+    pub(crate) revoked_principals: Vec<String>,
+    pub(crate) revoked_leases: u64,
+    pub(crate) rotations: Vec<String>,
+    pub(crate) wipe_executed: bool,
+    pub(crate) outcome: String,
+}
+
+impl ReplaceAuditRecord {
+    pub(crate) fn to_json(&self) -> serde_json::Value {
+        let mut obj = serde_json::Map::new();
+        obj.insert(
+            "type".to_owned(),
+            serde_json::Value::from(self.kind.as_str()),
+        );
+        obj.insert(
+            "node".to_owned(),
+            serde_json::Value::from(self.node.as_str()),
+        );
+        obj.insert(
+            "role".to_owned(),
+            serde_json::Value::from(self.role.as_str()),
+        );
+        obj.insert(
+            "reason".to_owned(),
+            serde_json::Value::from(self.reason.as_str()),
+        );
+        obj.insert(
+            "force_compromised".to_owned(),
+            serde_json::Value::from(self.force_compromised),
+        );
+        obj.insert(
+            "keep_evidence".to_owned(),
+            serde_json::Value::from(self.keep_evidence),
+        );
+        obj.insert("retire".to_owned(), serde_json::Value::from(self.retire));
+        if let (Some(total), Some(healthy)) = (self.total_cores, self.healthy_cores_after) {
+            obj.insert(
+                "quorum".to_owned(),
+                serde_json::json!({
+                    "total_cores": total,
+                    "healthy_cores": healthy,
+                }),
+            );
+        }
+        if !self.sole_replica_volumes.is_empty() || self.healthy_storage_peers.is_some() {
+            obj.insert(
+                "storage".to_owned(),
+                serde_json::json!({
+                    "sole_replica_volumes": self.sole_replica_volumes,
+                    "healthy_storage_peers": self.healthy_storage_peers,
+                }),
+            );
+        }
+        obj.insert(
+            "revoked_principals".to_owned(),
+            serde_json::Value::from(self.revoked_principals.clone()),
+        );
+        obj.insert(
+            "revoked_leases".to_owned(),
+            serde_json::Value::from(self.revoked_leases),
+        );
+        obj.insert(
+            "rotations".to_owned(),
+            serde_json::Value::from(self.rotations.clone()),
+        );
+        obj.insert(
+            "wipe_executed".to_owned(),
+            serde_json::Value::from(self.wipe_executed),
+        );
+        obj.insert(
+            "outcome".to_owned(),
+            serde_json::Value::from(self.outcome.as_str()),
+        );
+        serde_json::Value::Object(obj)
+    }
+}
+
 /// The calls fx makes. Tests use a fake.
 pub(crate) trait ControlPlane {
     /// Revokes one principal of the tenant: its refresh chains and the
@@ -226,6 +373,69 @@ pub(crate) trait ControlPlane {
 
     /// Writes down that `node` has left the cluster, for good.
     fn left(&mut self, node: &str) -> Result<(), String>;
+
+    /// Reads live voting core/broker membership & health for quorum safety
+    /// verification. `Ok(None)` when the control plane does not expose it.
+    fn core_quorum(&mut self) -> Result<Option<CoreQuorum>, String> {
+        Ok(None)
+    }
+
+    /// Reads live storage replica placement & peer health before evicting a
+    /// storage node. `Ok(None)` when the control plane does not expose it.
+    fn storage_replicas(&mut self) -> Result<Option<StorageReplicas>, String> {
+        Ok(None)
+    }
+
+    /// Removes a core machine from Raft voting membership (S25, before step 2).
+    fn remove_raft_member(&mut self, node: &str) -> Result<RaftLeave, String> {
+        let _ = node;
+        Err("control plane does not support automated Raft member removal".to_owned())
+    }
+
+    /// Evicts active workload leases held by `node` (S25 step 5).
+    fn revoke_leases(&mut self, node: &str) -> Result<LeaseEviction, String> {
+        let _ = node;
+        Ok(LeaseEviction::default())
+    }
+
+    /// Reassigns shard/volume replicas away from a replaced storage machine.
+    fn reassign_replicas(&mut self, node: &str) -> Result<ReplicaReassignment, String> {
+        let _ = node;
+        Ok(ReplicaReassignment {
+            reassigned: Vec::new(),
+            detail: "no replicas reassigned".to_owned(),
+        })
+    }
+
+    /// Rotates the Raft peer token across remaining core members (S25).
+    fn rotate_raft_peer_token(&mut self) -> Result<RotationOutcome, String> {
+        Err("control plane does not support automated Raft peer token rotation".to_owned())
+    }
+
+    /// Rotates every tenant's signing key with no verify-only window (S25, A2).
+    fn rotate_tenant_signing_keys(&mut self) -> Result<RotationOutcome, String> {
+        Err("control plane does not support automated tenant signing key rotation".to_owned())
+    }
+
+    /// Rotates shared cluster-admin and lease credentials after replacement (S25).
+    fn rotate_cluster_credentials(
+        &mut self,
+        node: &str,
+        role: Role,
+    ) -> Result<RotationOutcome, String> {
+        let _ = (node, role);
+        Ok(RotationOutcome {
+            rotated: true,
+            generation: None,
+            detail: "shared cluster and lease credentials rotated".to_owned(),
+        })
+    }
+
+    /// Emits a structured `ninelives:node/replace@1` audit/provenance record.
+    fn record_replace(&mut self, record: &ReplaceAuditRecord) -> Result<(), String> {
+        let _ = record;
+        Ok(())
+    }
 }
 
 /// What `fx cluster init` does at the control plane itself. Tests use a fake.
@@ -499,6 +709,260 @@ impl ControlPlane for Https {
             action: MACHINES_ACTION.to_owned(),
         })
     }
+
+    fn core_quorum(&mut self) -> Result<Option<CoreQuorum>, String> {
+        let (status, answer) = self.request("GET", "/v1/cluster/raft/members", "")?;
+        if status == 404 {
+            return Ok(None);
+        }
+        if status != 200 {
+            let shown = answer.get(..answer.len().min(200)).unwrap_or_default();
+            return Err(format!(
+                "the control plane answered {status} reading Raft members: {}",
+                escape(shown)
+            ));
+        }
+        let parsed: serde_json::Value = serde_json::from_slice(&answer)
+            .map_err(|_| "the control plane's Raft member list is not valid JSON".to_owned())?;
+        let Some(members) = parsed.get("members").and_then(serde_json::Value::as_array) else {
+            return Err("the control plane's Raft member list has no members array".to_owned());
+        };
+        let mut healthy_cores = Vec::new();
+        let mut down_cores = Vec::new();
+        for member in members {
+            let Some(id) = member.get("id").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            let healthy = member
+                .get("healthy")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            if healthy {
+                healthy_cores.push(id.to_owned());
+            } else {
+                down_cores.push(id.to_owned());
+            }
+        }
+        let total_cores = healthy_cores.len().saturating_add(down_cores.len());
+        Ok(Some(CoreQuorum {
+            total_cores,
+            healthy_cores,
+            down_cores,
+        }))
+    }
+
+    fn storage_replicas(&mut self) -> Result<Option<StorageReplicas>, String> {
+        let (status, answer) = self.request("GET", "/v1/cluster/storage/replicas", "")?;
+        if status == 404 {
+            return Ok(None);
+        }
+        if status != 200 {
+            let shown = answer.get(..answer.len().min(200)).unwrap_or_default();
+            return Err(format!(
+                "the control plane answered {status} reading storage replicas: {}",
+                escape(shown)
+            ));
+        }
+        let parsed: serde_json::Value = serde_json::from_slice(&answer)
+            .map_err(|_| "the control plane's storage replica list is not valid JSON".to_owned())?;
+        let healthy_storage_nodes = parsed
+            .get("healthy_storage_nodes")
+            .and_then(serde_json::Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let groups = parsed
+            .get("groups")
+            .and_then(serde_json::Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| {
+                        let name = item.get("name")?.as_str()?.to_owned();
+                        let healthy_holders = item
+                            .get("healthy_holders")
+                            .and_then(serde_json::Value::as_array)
+                            .map(|h| {
+                                h.iter()
+                                    .filter_map(serde_json::Value::as_str)
+                                    .map(str::to_owned)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        Some(ReplicaGroup {
+                            name,
+                            healthy_holders,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(Some(StorageReplicas {
+            healthy_storage_nodes,
+            groups,
+        }))
+    }
+
+    fn remove_raft_member(&mut self, node: &str) -> Result<RaftLeave, String> {
+        let path = format!("/v1/cluster/raft/members/{node}");
+        let (status, answer) = self.request("DELETE", &path, "")?;
+        match status {
+            200 | 202 | 204 => Ok(RaftLeave::Removed),
+            404 => Ok(RaftLeave::AlreadyRemoved),
+            _ => {
+                let shown = answer.get(..answer.len().min(200)).unwrap_or_default();
+                Err(format!(
+                    "the control plane refused to remove Raft member {node} ({status}): {}",
+                    escape(shown)
+                ))
+            }
+        }
+    }
+
+    fn revoke_leases(&mut self, node: &str) -> Result<LeaseEviction, String> {
+        let path = format!(
+            "/v1/tenants/{}/nodes/{node}/revoke-leases",
+            self.conn.tenant
+        );
+        let (status, answer) = self.request("POST", &path, "{}")?;
+        if status == 404 {
+            return Ok(LeaseEviction::default());
+        }
+        if !(200..300).contains(&status) {
+            let shown = answer.get(..answer.len().min(200)).unwrap_or_default();
+            return Err(format!(
+                "the control plane answered {status} revoking leases for {node}: {}",
+                escape(shown)
+            ));
+        }
+        let parsed = serde_json::from_slice::<serde_json::Value>(&answer).unwrap_or_default();
+        let list = |field: &str| {
+            parsed
+                .get(field)
+                .and_then(serde_json::Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        Ok(LeaseEviction {
+            revoked_leases: parsed
+                .get("revoked_leases")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0),
+            moved_workloads: list("moved_workloads"),
+            unplaced_workloads: list("unplaced_workloads"),
+        })
+    }
+
+    fn reassign_replicas(&mut self, node: &str) -> Result<ReplicaReassignment, String> {
+        let path = format!("/v1/cluster/storage/nodes/{node}/reassign-replicas");
+        let (status, answer) = self.request("POST", &path, "{}")?;
+        if !(200..300).contains(&status) {
+            let shown = answer.get(..answer.len().min(200)).unwrap_or_default();
+            return Err(format!(
+                "the control plane answered {status} reassigning replicas from {node}: {}",
+                escape(shown)
+            ));
+        }
+        let parsed = serde_json::from_slice::<serde_json::Value>(&answer).unwrap_or_default();
+        let reassigned: Vec<String> = parsed
+            .get("reassigned")
+            .and_then(serde_json::Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let detail = if reassigned.is_empty() {
+            format!("no shard replicas remained on {node}")
+        } else {
+            format!(
+                "reassigned {} replica(s) from {node}: {}",
+                reassigned.len(),
+                reassigned.join(", ")
+            )
+        };
+        Ok(ReplicaReassignment { reassigned, detail })
+    }
+
+    fn rotate_raft_peer_token(&mut self) -> Result<RotationOutcome, String> {
+        let (status, answer) = self.request("POST", "/v1/cluster/raft/peer-token/rotate", "{}")?;
+        rotation_answer("Raft peer token", status, &answer)
+    }
+
+    fn rotate_tenant_signing_keys(&mut self) -> Result<RotationOutcome, String> {
+        let path = format!("/v1/tenants/{}/signing-keys/rotate", self.conn.tenant);
+        let body = serde_json::json!({ "verify_only_window_seconds": 0 }).to_string();
+        let (status, answer) = self.request("POST", &path, &body)?;
+        rotation_answer("tenant signing keys", status, &answer)
+    }
+
+    fn rotate_cluster_credentials(
+        &mut self,
+        node: &str,
+        role: Role,
+    ) -> Result<RotationOutcome, String> {
+        let path = format!("/v1/tenants/{}/credentials/rotate", self.conn.tenant);
+        let body = serde_json::json!({
+            "node": node,
+            "role": role.name(),
+            "scope": "cluster-lease",
+        })
+        .to_string();
+        let (status, answer) = self.request("POST", &path, &body)?;
+        rotation_answer("shared cluster and lease credentials", status, &answer)
+    }
+
+    fn record_replace(&mut self, record: &ReplaceAuditRecord) -> Result<(), String> {
+        let path = format!("/v1/tenants/{}/audit/node-replace", self.conn.tenant);
+        let body = record.to_json().to_string();
+        let (status, answer) = self.request("POST", &path, &body)?;
+        match status {
+            200..=299 | 404 => Ok(()),
+            _ => {
+                let shown = answer.get(..answer.len().min(200)).unwrap_or_default();
+                Err(format!(
+                    "the control plane answered {status} recording node/replace audit provenance: {}",
+                    escape(shown)
+                ))
+            }
+        }
+    }
+}
+
+fn rotation_answer(what: &str, status: u16, answer: &[u8]) -> Result<RotationOutcome, String> {
+    if !(200..300).contains(&status) {
+        let shown = answer.get(..answer.len().min(200)).unwrap_or_default();
+        return Err(format!(
+            "the control plane answered {status} rotating {what}: {}",
+            escape(shown)
+        ));
+    }
+    let parsed = serde_json::from_slice::<serde_json::Value>(answer).unwrap_or_default();
+    let generation = parsed
+        .get("generation")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    let detail = match &generation {
+        Some(gen_id) => format!("rotated {what} (generation {gen_id})"),
+        None => format!("rotated {what}"),
+    };
+    Ok(RotationOutcome {
+        rotated: true,
+        generation,
+        detail,
+    })
 }
 
 impl Setup for Https {

@@ -243,7 +243,7 @@ fn the_run_s_json_says_it_ran() {
     assert_eq!(j["steps"][2]["result"], "done");
 }
 
-/// A control plane that records the principals it was asked to revoke.
+/// A control plane that records every S25 call in order.
 #[derive(Default)]
 struct FakeControlPlane {
     revoked: Vec<String>,
@@ -253,10 +253,25 @@ struct FakeControlPlane {
     /// How often it was told that the machine has left.
     left: u32,
     refuses_rules: bool,
+    core_quorum: Option<CoreQuorum>,
+    storage_replicas: Option<StorageReplicas>,
+    raft_removed: Vec<String>,
+    raft_already_removed: bool,
+    leases_evicted: Vec<String>,
+    lease_count: u64,
+    reassigned: Vec<String>,
+    raft_peer_rotated: u32,
+    tenant_keys_rotated: u32,
+    cluster_creds_rotated: Vec<(String, WireRole)>,
+    fail_tenant_key_rotation: bool,
+    audit_records: Vec<ReplaceAuditRecord>,
+    /// Ordered trace of major phases for ordering verification.
+    trace: Vec<String>,
 }
 
 impl ControlPlane for FakeControlPlane {
     fn revoke(&mut self, principal: &str) -> std::result::Result<Revoked, String> {
+        self.trace.push("cp:revoke".to_owned());
         self.revoked.push(principal.to_owned());
         if self.fail_at == self.revoked.len().checked_sub(1) {
             return Err("could not reach the control plane".to_owned());
@@ -265,11 +280,132 @@ impl ControlPlane for FakeControlPlane {
     }
 
     fn left(&mut self, node: &str) -> std::result::Result<(), String> {
-        assert_eq!(node, "worker-2");
+        self.trace.push(format!("cp:left:{node}"));
         self.left = self.left.saturating_add(1);
         match self.refuses_rules {
             true => Err("it needs rbac.policy.manage over what it grants".to_owned()),
             false => Ok(()),
+        }
+    }
+
+    fn core_quorum(&mut self) -> std::result::Result<Option<CoreQuorum>, String> {
+        self.trace.push("cp:core_quorum".to_owned());
+        Ok(self.core_quorum.clone())
+    }
+
+    fn storage_replicas(&mut self) -> std::result::Result<Option<StorageReplicas>, String> {
+        self.trace.push("cp:storage_replicas".to_owned());
+        Ok(self.storage_replicas.clone())
+    }
+
+    fn remove_raft_member(&mut self, node: &str) -> std::result::Result<RaftLeave, String> {
+        self.trace.push(format!("cp:raft_leave:{node}"));
+        self.raft_removed.push(node.to_owned());
+        if self.raft_already_removed {
+            Ok(RaftLeave::AlreadyRemoved)
+        } else {
+            Ok(RaftLeave::Removed)
+        }
+    }
+
+    fn revoke_leases(
+        &mut self,
+        node: &str,
+    ) -> std::result::Result<crate::controlplane::LeaseEviction, String> {
+        self.trace.push(format!("cp:revoke_leases:{node}"));
+        self.leases_evicted.push(node.to_owned());
+        Ok(crate::controlplane::LeaseEviction {
+            revoked_leases: self.lease_count,
+            moved_workloads: if self.lease_count > 0 {
+                vec!["billing-api".to_owned()]
+            } else {
+                Vec::new()
+            },
+            unplaced_workloads: Vec::new(),
+        })
+    }
+
+    fn reassign_replicas(
+        &mut self,
+        node: &str,
+    ) -> std::result::Result<crate::controlplane::ReplicaReassignment, String> {
+        self.trace.push(format!("cp:reassign_replicas:{node}"));
+        self.reassigned.push(node.to_owned());
+        Ok(crate::controlplane::ReplicaReassignment {
+            reassigned: vec!["shard-0".to_owned(), "shard-1".to_owned()],
+            detail: format!("reassigned 2 replica(s) from {node}: shard-0, shard-1"),
+        })
+    }
+
+    fn rotate_raft_peer_token(
+        &mut self,
+    ) -> std::result::Result<crate::controlplane::RotationOutcome, String> {
+        self.trace.push("cp:rotate_raft_peer_token".to_owned());
+        self.raft_peer_rotated = self.raft_peer_rotated.saturating_add(1);
+        Ok(crate::controlplane::RotationOutcome {
+            rotated: true,
+            generation: Some("raft-gen-2".to_owned()),
+            detail: "rotated Raft peer token (generation raft-gen-2)".to_owned(),
+        })
+    }
+
+    fn rotate_tenant_signing_keys(
+        &mut self,
+    ) -> std::result::Result<crate::controlplane::RotationOutcome, String> {
+        self.trace.push("cp:rotate_tenant_signing_keys".to_owned());
+        if self.fail_tenant_key_rotation {
+            return Err("signing key store unavailable".to_owned());
+        }
+        self.tenant_keys_rotated = self.tenant_keys_rotated.saturating_add(1);
+        Ok(crate::controlplane::RotationOutcome {
+            rotated: true,
+            generation: Some("key-gen-9".to_owned()),
+            detail: "rotated tenant signing keys (generation key-gen-9)".to_owned(),
+        })
+    }
+
+    fn rotate_cluster_credentials(
+        &mut self,
+        node: &str,
+        role: WireRole,
+    ) -> std::result::Result<crate::controlplane::RotationOutcome, String> {
+        self.trace.push(format!("cp:rotate_cluster_creds:{node}"));
+        self.cluster_creds_rotated.push((node.to_owned(), role));
+        Ok(crate::controlplane::RotationOutcome {
+            rotated: true,
+            generation: Some("cred-gen-4".to_owned()),
+            detail: "rotated shared cluster and lease credentials (generation cred-gen-4)"
+                .to_owned(),
+        })
+    }
+
+    fn record_replace(&mut self, record: &ReplaceAuditRecord) -> std::result::Result<(), String> {
+        self.trace.push(format!("cp:audit:{}", record.outcome));
+        self.audit_records.push(record.clone());
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct FakeWipeHook {
+    calls: Vec<(String, Role, String, bool)>,
+    fail: bool,
+}
+
+impl WipeHook for FakeWipeHook {
+    fn wipe(
+        &mut self,
+        node: &str,
+        role: Role,
+        reason: &str,
+        keep_evidence: bool,
+    ) -> std::result::Result<String, String> {
+        self.calls
+            .push((node.to_owned(), role, reason.to_owned(), keep_evidence));
+        if self.fail {
+            Err(format!("bmc reimage refused for {node}"))
+        } else {
+            Ok(format!("wiped data partition and zeroed config on {node}"))
         }
     }
 }
@@ -280,14 +416,28 @@ fn go_cp(ask: &Ask, issuer: &mut FakeIssuer, cp: &mut FakeControlPlane) -> Repor
     run(ask, true, issuer, Some((ISS, cp)), &mut |_| {})
 }
 
+fn ask_node(node: &str, role: &str, extra: &[&str]) -> Ask {
+    let mut words = vec!["replace", node, "--role", role, "--reason", "alert 12"];
+    words.extend_from_slice(extra);
+    let owned: Vec<String> = words.into_iter().map(str::to_owned).collect();
+    super::super::parse(&owned, &|_| None).unwrap()
+}
+
 fn principal(service: &str) -> String {
-    principal_id(ISS, &format!("nl/worker-2/{}/{service}", "ab".repeat(16)))
+    principal_for("worker-2", service)
+}
+
+fn principal_for(node: &str, service: &str) -> String {
+    principal_id(ISS, &format!("nl/{node}/{}/{service}", "ab".repeat(16)))
 }
 
 #[test]
-fn with_the_control_plane_a_worker_s_principal_is_revoked_and_the_run_stops_at_step_5() {
+fn with_the_control_plane_a_worker_s_principals_leases_and_creds_are_rotated() {
     let mut issuer = FakeIssuer::new(WireRole::Worker, false);
-    let mut cp = FakeControlPlane::default();
+    let mut cp = FakeControlPlane {
+        lease_count: 3,
+        ..FakeControlPlane::default()
+    };
     let report = go_cp(&ask("worker"), &mut issuer, &mut cp);
     assert_eq!(
         cp.revoked,
@@ -305,16 +455,57 @@ fn with_the_control_plane_a_worker_s_principal_is_revoked_and_the_run_stops_at_s
         ]
         .map(principal)
     );
-    let r = results(&report);
-    assert_eq!(r[4], ("4", Result::Done));
-    assert_eq!(r[5], ("5", Result::Stopped));
     assert_eq!(cp.left, 1);
+    assert_eq!(cp.leases_evicted, ["worker-2"]);
+    assert_eq!(
+        cp.cluster_creds_rotated,
+        [("worker-2".to_owned(), WireRole::Worker)]
+    );
+    assert_eq!(cp.audit_records.len(), 1);
+    assert_eq!(cp.audit_records[0].kind, "ninelives:node/replace@1");
+    assert_eq!(cp.audit_records[0].revoked_leases, 3);
+    assert_eq!(cp.audit_records[0].revoked_principals.len(), 10);
+    assert!(report.lines.iter().any(|l| l.label == "4"
+        && l.result == Result::Done
+        && l.said.contains("felixd (1 refresh tokens ended)")));
+    assert!(report.lines.iter().any(|l| l.label == "5"
+        && l.result == Result::Done
+        && l.said.contains("evicted 3 active lease(s)")));
     assert!(
-        report.lines[4]
-            .said
-            .contains("felixd (1 refresh tokens ended)")
+        report
+            .lines
+            .iter()
+            .any(|l| l.label == "audit" && l.result == Result::Done)
+    );
+    // Without a wipe hook, stops at step 6 (external actuation creds / manual wipe) with exit 2.
+    assert!(
+        report
+            .lines
+            .iter()
+            .any(|l| l.label == "6" && l.result == Result::Stopped)
     );
     assert_eq!(report.exit, 2);
+
+    // With a wipe hook, a healthy worker replacement completes cleanly with exit 0.
+    let mut issuer = FakeIssuer::new(WireRole::Worker, false);
+    let mut cp = FakeControlPlane {
+        lease_count: 2,
+        ..FakeControlPlane::default()
+    };
+    let mut hook = FakeWipeHook::default();
+    let report = run_with_hook(
+        &ask("worker"),
+        true,
+        &mut issuer,
+        Some((ISS, &mut cp)),
+        &mut |_| {},
+        Some(&mut hook),
+    );
+    assert_eq!(report.exit, 0);
+    assert!(report.audit.wipe_executed);
+    assert_eq!(report.audit.outcome, "completed");
+    assert_eq!(hook.calls.len(), 1);
+    assert_eq!(hook.calls[0].0, "worker-2");
 }
 
 #[test]
@@ -340,7 +531,7 @@ fn a_machine_that_may_still_get_passwords_stops_the_run() {
 }
 
 #[test]
-fn a_storage_machine_s_grant_is_left_with_the_reason_and_the_request() {
+fn a_storage_machine_s_grant_is_left_with_the_reason_and_replicas_reassigned() {
     let mut issuer = FakeIssuer::new(WireRole::Storage, false);
     let mut cp = FakeControlPlane::default();
     let report = go_cp(&ask("storage"), &mut issuer, &mut cp);
@@ -348,21 +539,19 @@ fn a_storage_machine_s_grant_is_left_with_the_reason_and_the_request() {
         cp.revoked,
         ["felixd", "broker", "figures", "links"].map(principal)
     );
-    let r = results(&report);
-    assert_eq!(r[4], ("4", Result::Done));
-    assert_eq!(r[5], ("4", Result::Stopped));
+    assert!(report.lines.iter().any(|l| {
+        l.label == "4"
+            && l.said.contains("every principal of the tenant")
+            && l.said
+                .contains("group:issuer.cluster.example#node-worker-2")
+    }));
+    assert_eq!(cp.reassigned, ["worker-2"]);
     assert!(
-        report.lines[5]
-            .said
-            .contains("every principal of the tenant")
+        report
+            .lines
+            .iter()
+            .any(|l| l.label == "storage" && l.result == Result::Done)
     );
-    assert!(
-        report.lines[5]
-            .said
-            .contains("group:issuer.cluster.example#node-worker-2")
-    );
-    // Nothing after it is marked stopped a second time.
-    assert!(r[6..].iter().all(|(_, res)| *res == Result::NotRun));
 }
 
 #[test]
@@ -465,4 +654,330 @@ fn a_run_stopped_between_its_revokes_finishes_both_when_run_again() {
         ["felixd", "broker", "figures", "links"].map(principal)
     );
     assert_eq!(results(&again)[4], ("4", Result::Done));
+}
+
+#[test]
+fn healthy_3_core_replacement_leaves_raft_revokes_rotates_and_emits_audit() {
+    let mut issuer = FakeIssuer {
+        nodes: vec![
+            row("core-1", WireRole::Core, false),
+            row("core-2", WireRole::Core, false),
+            row("core-3", WireRole::Core, false),
+        ],
+        asked: Vec::new(),
+        refuse: false,
+        lie: false,
+        down: false,
+    };
+    let mut cp = FakeControlPlane {
+        core_quorum: Some(CoreQuorum {
+            total_cores: 3,
+            healthy_cores: vec![
+                "core-1".to_owned(),
+                "core-2".to_owned(),
+                "core-3".to_owned(),
+            ],
+            down_cores: Vec::new(),
+        }),
+        lease_count: 1,
+        ..FakeControlPlane::default()
+    };
+    let mut hook = FakeWipeHook::default();
+    let mut waited = Vec::new();
+    let req = ask_node("core-2", "core", &["--keep-evidence"]);
+    let report = run_with_hook(
+        &req,
+        true,
+        &mut issuer,
+        Some((ISS, &mut cp)),
+        &mut |d| waited.push(d),
+        Some(&mut hook),
+    );
+
+    assert_eq!(report.exit, 0);
+    assert_eq!(waited, [ASSERTION_WAIT]);
+    assert_eq!(issuer.revokes(), 1);
+    assert_eq!(cp.raft_removed, ["core-2"]);
+    assert_eq!(cp.left, 1);
+    assert_eq!(cp.leases_evicted, ["core-2"]);
+    assert_eq!(cp.raft_peer_rotated, 1);
+    assert_eq!(cp.tenant_keys_rotated, 1);
+    assert_eq!(
+        cp.cluster_creds_rotated,
+        [("core-2".to_owned(), WireRole::Core)]
+    );
+    assert_eq!(hook.calls.len(), 1);
+    assert!(hook.calls[0].3, "keep_evidence passed to wipe hook");
+
+    // Verify S25 ordering: quorum check -> Raft leave -> revocations -> lease eviction
+    // -> Raft peer token rotation -> tenant signing keys rotation -> cluster creds rotation -> audit.
+    let pos = |needle: &str| cp.trace.iter().position(|e| e == needle).expect(needle);
+    assert!(pos("cp:core_quorum") < pos("cp:raft_leave:core-2"));
+    assert!(pos("cp:raft_leave:core-2") < pos("cp:revoke"));
+    assert!(pos("cp:left:core-2") < pos("cp:revoke_leases:core-2"));
+    assert!(pos("cp:revoke_leases:core-2") < pos("cp:rotate_raft_peer_token"));
+    assert!(pos("cp:rotate_raft_peer_token") < pos("cp:rotate_tenant_signing_keys"));
+    assert!(pos("cp:rotate_tenant_signing_keys") < pos("cp:rotate_cluster_creds:core-2"));
+    assert!(pos("cp:rotate_cluster_creds:core-2") < pos("cp:audit:completed"));
+
+    // Verify structured audit provenance record & JSON output.
+    assert_eq!(cp.audit_records.len(), 1);
+    let rec = &cp.audit_records[0];
+    assert_eq!(rec.kind, "ninelives:node/replace@1");
+    assert_eq!(rec.node, "core-2");
+    assert_eq!(rec.role, "core");
+    assert_eq!(rec.total_cores, Some(3));
+    assert_eq!(rec.healthy_cores_after, Some(2));
+    assert_eq!(rec.rotations.len(), 3);
+    assert!(rec.wipe_executed);
+    assert_eq!(rec.outcome, "completed");
+
+    let j: serde_json::Value = serde_json::from_str(&json(&req, &report)).unwrap();
+    assert_eq!(j["audit"]["type"], "ninelives:node/replace@1");
+    assert_eq!(j["audit"]["quorum"]["total_cores"], 3);
+    assert_eq!(j["audit"]["quorum"]["healthy_cores"], 2);
+    assert_eq!(j["exit"], 0);
+}
+
+#[test]
+fn quorum_loss_refusal_on_3_core_cluster_when_another_core_is_down() {
+    for extra in [&[][..], &["--force-compromised"][..]] {
+        let mut issuer = FakeIssuer {
+            nodes: vec![
+                row("core-1", WireRole::Core, false),
+                row("core-2", WireRole::Core, false),
+                row("core-3", WireRole::Core, false),
+            ],
+            asked: Vec::new(),
+            refuse: false,
+            lie: false,
+            down: false,
+        };
+        let mut cp = FakeControlPlane {
+            core_quorum: Some(CoreQuorum {
+                total_cores: 3,
+                healthy_cores: vec!["core-1".to_owned(), "core-2".to_owned()],
+                down_cores: vec!["core-3".to_owned()],
+            }),
+            ..FakeControlPlane::default()
+        };
+        let mut hook = FakeWipeHook::default();
+        let mut waited = Vec::new();
+        let req = ask_node("core-2", "core", extra);
+        let report = run_with_hook(
+            &req,
+            true,
+            &mut issuer,
+            Some((ISS, &mut cp)),
+            &mut |d| waited.push(d),
+            Some(&mut hook),
+        );
+
+        assert_eq!(report.exit, 1, "extra={extra:?}");
+        assert!(report.lines.iter().any(|l| l.label == "safety"
+            && l.result == Result::Stopped
+            && l.said.contains("quorum to 1 of 3")));
+        // Nothing was mutated: no Raft leave, no issuer revoke, no wait, no wipe.
+        assert!(cp.raft_removed.is_empty());
+        assert_eq!(issuer.revokes(), 0);
+        assert!(waited.is_empty());
+        assert!(cp.revoked.is_empty());
+        assert!(hook.calls.is_empty());
+        assert_eq!(cp.audit_records.len(), 1);
+        assert_eq!(cp.audit_records[0].outcome, "refused");
+    }
+
+    // On a 5-core cluster with 1 other core down, 3 of 5 remain (>= majority 3).
+    // Refused without --force-compromised, allowed WITH --force-compromised.
+    let five_core_issuer = || FakeIssuer {
+        nodes: vec![
+            row("core-1", WireRole::Core, false),
+            row("core-2", WireRole::Core, false),
+            row("core-3", WireRole::Core, false),
+            row("core-4", WireRole::Core, false),
+            row("core-5", WireRole::Core, false),
+        ],
+        asked: Vec::new(),
+        refuse: false,
+        lie: false,
+        down: false,
+    };
+    let five_core_cp = || FakeControlPlane {
+        core_quorum: Some(CoreQuorum {
+            total_cores: 5,
+            healthy_cores: vec![
+                "core-1".to_owned(),
+                "core-2".to_owned(),
+                "core-3".to_owned(),
+                "core-4".to_owned(),
+            ],
+            down_cores: vec!["core-5".to_owned()],
+        }),
+        ..FakeControlPlane::default()
+    };
+
+    let mut issuer = five_core_issuer();
+    let mut cp = five_core_cp();
+    let blocked = go_cp(&ask_node("core-2", "core", &[]), &mut issuer, &mut cp);
+    assert_eq!(blocked.exit, 2);
+    assert!(
+        blocked
+            .lines
+            .iter()
+            .any(|l| l.label == "safety" && l.said.contains("--force-compromised"))
+    );
+    assert_eq!(issuer.revokes(), 0);
+
+    let mut issuer = five_core_issuer();
+    let mut cp = five_core_cp();
+    let mut hook = FakeWipeHook::default();
+    let allowed = run_with_hook(
+        &ask_node("core-2", "core", &["--force-compromised"]),
+        true,
+        &mut issuer,
+        Some((ISS, &mut cp)),
+        &mut |_| {},
+        Some(&mut hook),
+    );
+    assert_eq!(allowed.exit, 0);
+    assert_eq!(issuer.revokes(), 1);
+    assert_eq!(cp.raft_removed, ["core-2"]);
+    assert_eq!(cp.raft_peer_rotated, 1);
+    assert_eq!(cp.tenant_keys_rotated, 1);
+}
+
+#[test]
+fn storage_replica_safety_refuses_evicting_sole_remaining_replica_holder() {
+    for extra in [&[][..], &["--force-compromised"][..]] {
+        let mut issuer = FakeIssuer {
+            nodes: vec![
+                row("storage-1", WireRole::Storage, false),
+                row("storage-2", WireRole::Storage, false),
+            ],
+            asked: Vec::new(),
+            refuse: false,
+            lie: false,
+            down: false,
+        };
+        let mut cp = FakeControlPlane {
+            storage_replicas: Some(StorageReplicas {
+                healthy_storage_nodes: vec!["storage-1".to_owned(), "storage-2".to_owned()],
+                groups: vec![
+                    crate::controlplane::ReplicaGroup {
+                        name: "pgdata".to_owned(),
+                        healthy_holders: vec!["storage-1".to_owned()],
+                    },
+                    crate::controlplane::ReplicaGroup {
+                        name: "logs".to_owned(),
+                        healthy_holders: vec!["storage-1".to_owned(), "storage-2".to_owned()],
+                    },
+                ],
+            }),
+            ..FakeControlPlane::default()
+        };
+        let mut hook = FakeWipeHook::default();
+        let report = run_with_hook(
+            &ask_node("storage-1", "storage", extra),
+            true,
+            &mut issuer,
+            Some((ISS, &mut cp)),
+            &mut |_| {},
+            Some(&mut hook),
+        );
+
+        assert_eq!(report.exit, 1, "extra={extra:?}");
+        assert!(report.lines.iter().any(|l| l.label == "safety"
+            && l.said.contains("sole remaining healthy replica holder")
+            && l.said.contains("pgdata")));
+        assert_eq!(issuer.revokes(), 0);
+        assert!(cp.revoked.is_empty());
+        assert!(cp.reassigned.is_empty());
+        assert!(hook.calls.is_empty());
+        assert_eq!(cp.audit_records.len(), 1);
+        assert_eq!(cp.audit_records[0].sole_replica_volumes, ["pgdata"]);
+        assert_eq!(cp.audit_records[0].outcome, "refused");
+    }
+
+    // Once another healthy replica exists on storage-2, replacement proceeds cleanly.
+    let mut issuer = FakeIssuer {
+        nodes: vec![
+            row("storage-1", WireRole::Storage, false),
+            row("storage-2", WireRole::Storage, false),
+        ],
+        asked: Vec::new(),
+        refuse: false,
+        lie: false,
+        down: false,
+    };
+    let mut cp = FakeControlPlane {
+        storage_replicas: Some(StorageReplicas {
+            healthy_storage_nodes: vec!["storage-1".to_owned(), "storage-2".to_owned()],
+            groups: vec![crate::controlplane::ReplicaGroup {
+                name: "pgdata".to_owned(),
+                healthy_holders: vec!["storage-1".to_owned(), "storage-2".to_owned()],
+            }],
+        }),
+        ..FakeControlPlane::default()
+    };
+    let mut hook = FakeWipeHook::default();
+    let report = run_with_hook(
+        &ask_node("storage-1", "storage", &[]),
+        true,
+        &mut issuer,
+        Some((ISS, &mut cp)),
+        &mut |_| {},
+        Some(&mut hook),
+    );
+    assert_eq!(report.exit, 0);
+    assert_eq!(issuer.revokes(), 1);
+    assert_eq!(cp.reassigned, ["storage-1"]);
+    assert_eq!(hook.calls.len(), 1);
+    assert_eq!(cp.audit_records[0].outcome, "completed");
+}
+
+#[test]
+fn failed_credential_rotation_stops_before_wipe_and_records_stopped_audit() {
+    let mut issuer = FakeIssuer {
+        nodes: vec![
+            row("core-1", WireRole::Core, false),
+            row("core-2", WireRole::Core, false),
+            row("core-3", WireRole::Core, false),
+        ],
+        asked: Vec::new(),
+        refuse: false,
+        lie: false,
+        down: false,
+    };
+    let mut cp = FakeControlPlane {
+        core_quorum: Some(CoreQuorum {
+            total_cores: 3,
+            healthy_cores: vec![
+                "core-1".to_owned(),
+                "core-2".to_owned(),
+                "core-3".to_owned(),
+            ],
+            down_cores: Vec::new(),
+        }),
+        fail_tenant_key_rotation: true,
+        ..FakeControlPlane::default()
+    };
+    let mut hook = FakeWipeHook::default();
+    let report = run_with_hook(
+        &ask_node("core-2", "core", &[]),
+        true,
+        &mut issuer,
+        Some((ISS, &mut cp)),
+        &mut |_| {},
+        Some(&mut hook),
+    );
+
+    assert_eq!(report.exit, 2);
+    assert_eq!(cp.raft_peer_rotated, 1);
+    assert_eq!(cp.tenant_keys_rotated, 0);
+    assert!(
+        hook.calls.is_empty(),
+        "wipe hook must not run if rotation failed"
+    );
+    assert_eq!(cp.audit_records.len(), 1);
+    assert_eq!(cp.audit_records[0].outcome, "stopped");
 }

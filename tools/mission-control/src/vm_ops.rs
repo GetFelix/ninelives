@@ -190,6 +190,19 @@ pub(crate) enum VmAsk {
     NodeForget {
         id: String,
     },
+    NodeReplace {
+        id: String,
+        role: String,
+        reason: String,
+        mode: String,
+        force_compromised: bool,
+        keep_evidence: bool,
+        retire: bool,
+        total_cores: Option<u32>,
+        healthy_cores: Option<u32>,
+        sole_replica_volumes: Vec<String>,
+        healthy_storage_peers: Option<u32>,
+    },
 }
 
 impl VmAsk {
@@ -217,7 +230,8 @@ impl VmAsk {
             | VmAsk::NodeUndrain { id }
             | VmAsk::NodeReboot { id, .. }
             | VmAsk::NodePoweroff { id, .. }
-            | VmAsk::NodeForget { id } => id,
+            | VmAsk::NodeForget { id }
+            | VmAsk::NodeReplace { id, .. } => id,
         }
     }
 }

@@ -455,3 +455,78 @@ fn import_request_builds_valid_create_with_provenance() {
     assert_eq!(body["from"], req.body["from"]);
     assert_eq!(body["firmware"], "bios");
 }
+
+#[test]
+fn node_replace_request_validates_roles_quorum_and_storage() {
+    let core_req = node_replace_request(&NodeReplaceSpec {
+        id: "core-1".to_owned(),
+        role: "core".to_owned(),
+        reason: "compromised ssh key".to_owned(),
+        mode: "compromised".to_owned(),
+        force_compromised: false,
+        keep_evidence: true,
+        retire: false,
+        quorum: Some(NodeReplaceQuorum {
+            total_cores: 3,
+            healthy_cores: 2,
+        }),
+        storage: None,
+    })
+    .unwrap();
+    assert_eq!(core_req.kind, NODE_REPLACE);
+    assert_eq!(core_req.key, "core-1");
+    assert_eq!(core_req.body["role"], "core");
+    assert_eq!(core_req.body["keep_evidence"], true);
+    assert_eq!(core_req.body["quorum"]["total_cores"], 3);
+    assert_eq!(core_req.body["quorum"]["healthy_cores"], 2);
+
+    let storage_req = node_replace_request(&NodeReplaceSpec {
+        id: "storage-2".to_owned(),
+        role: "storage".to_owned(),
+        reason: "nvme fault".to_owned(),
+        mode: "failed".to_owned(),
+        force_compromised: false,
+        keep_evidence: false,
+        retire: true,
+        quorum: None,
+        storage: Some(NodeReplaceStorage {
+            sole_replica_volumes: Vec::new(),
+            healthy_storage_peers: Some(2),
+        }),
+    })
+    .unwrap();
+    assert_eq!(storage_req.body["retire"], true);
+    assert_eq!(storage_req.body["storage"]["healthy_storage_peers"], 2);
+
+    // Core without quorum is rejected.
+    assert!(
+        node_replace_request(&NodeReplaceSpec {
+            id: "core-1".to_owned(),
+            role: "core".to_owned(),
+            reason: "alert".to_owned(),
+            mode: "compromised".to_owned(),
+            force_compromised: false,
+            keep_evidence: false,
+            retire: false,
+            quorum: None,
+            storage: None,
+        })
+        .is_err()
+    );
+
+    // Failed mode cannot combine with force_compromised.
+    assert!(
+        node_replace_request(&NodeReplaceSpec {
+            id: "worker-1".to_owned(),
+            role: "worker".to_owned(),
+            reason: "disk failed".to_owned(),
+            mode: "failed".to_owned(),
+            force_compromised: true,
+            keep_evidence: false,
+            retire: false,
+            quorum: None,
+            storage: None,
+        })
+        .is_err()
+    );
+}

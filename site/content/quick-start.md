@@ -15,7 +15,7 @@ You need a Mac with **Apple silicon**, **16 GB** of memory, 10 GB of free disk a
 
 ```sh
 brew install qemu
-git clone -b v0.1.0-preview.4 https://github.com/GetFelix/ninelives
+git clone -b v0.1.0-preview.5 https://github.com/GetFelix/ninelives
 cd ninelives
 ```
 
@@ -200,8 +200,8 @@ Open Ubuntu and run this in place of step 1, then close the window and open it a
 ```sh
 sudo apt update && sudo apt install -y qemu-system-x86 ovmf git curl python3
 sudo usermod -aG kvm $USER
-git clone -b v0.1.0-preview.4 https://github.com/GetFelix/ninelives
-curl -LO https://github.com/GetFelix/ninelives/releases/download/v0.1.0-preview.4/mission-control-v0.1.0-preview.4-amd64.deb
+git clone -b v0.1.0-preview.5 https://github.com/GetFelix/ninelives
+curl -LO https://github.com/GetFelix/ninelives/releases/download/v0.1.0-preview.5/mission-control-v0.1.0-preview.5-amd64.deb
 sudo apt install -y ./mission-control-*.deb
 ```
 

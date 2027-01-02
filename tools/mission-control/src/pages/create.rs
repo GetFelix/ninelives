@@ -421,16 +421,16 @@ pub(crate) const OS_VM_TEMPLATES: [OsVmTemplate; 3] = [
         summary: "Ubuntu 24.04 LTS Server cloud VM with cloud-init SSH, systemd, and persistent XFS boot disk.",
     },
     OsVmTemplate {
-        id: "fedora-41",
-        name: "Fedora 41 Cloud",
+        id: "fedora-45",
+        name: "Fedora 45 Cloud",
         badge: "FE",
-        image: "default/fedora-41",
+        image: "default/fedora-45",
         default_name: "fedora-vm",
         user: "fedora",
         vcpus: "2",
         memory_mib: "1024",
         size_gib: "10",
-        summary: "Fedora 41 Cloud Base VM with SELinux enforcing, cloud-init SSH, and persistent XFS boot disk.",
+        summary: "Fedora 45 Cloud Base VM with SELinux enforcing, cloud-init SSH, and persistent XFS boot disk.",
     },
 ];
 

@@ -353,11 +353,11 @@ by the cluster's CA), and the `app-net` VLAN 120 network:
   every advertised Library container app (**OpenBao**, **Forgejo**,
   **PostgreSQL**, **Caddy**), and **`default/debian-13`** (cached across resets
   in `~/.ninelives-dev/os-images`).
-- **Additional OS cloud images:** seed Ubuntu 24.04 or Fedora 41 at any time with:
+- **Additional OS cloud images:** seed Ubuntu 24.04 or Fedora 45 at any time with:
 
   ```sh
   tools/cluster.sh seed-os ubuntu-24.04
-  tools/cluster.sh seed-os fedora-41
+  tools/cluster.sh seed-os fedora-45
   ```
 
 - **Port forwarding into VLAN guests:** reach any container app UI, database, or

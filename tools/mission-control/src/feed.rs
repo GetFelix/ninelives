@@ -131,7 +131,7 @@ fn sample_images() -> Vec<ClusterImage> {
     [
         ("default/debian-13", 2_147_483_648),
         ("default/ubuntu-24.04", 2_361_393_152),
-        ("default/fedora-41", 5_368_709_120),
+        ("default/fedora-45", 5_368_709_120),
         ("system/nl-runner", 268_435_456),
         ("system/app-openbao", 134_217_728),
     ]

@@ -249,7 +249,7 @@ fn BrokerCard(b: BrokerSnapshot) -> Element {
                 dt { "Tail + Replay cache" }
                 dd { class: "mono num", "{fmt_bytes(cache_bytes)}" }
                 dt { "Credential TTL" }
-                dd { class: if b.credential_s.is_some_and(|s| s < 86_400) { "mono num not-in-record" } else { "mono num" },
+                dd { class: if b.credential_s.is_some_and(|s| s < 240) { "mono num not-in-record" } else { "mono num" },
                     "{cred}"
                 }
             }
@@ -353,7 +353,7 @@ fn FelixdCard(title: String, f: FelixdSnapshot) -> Element {
                     "{opt_num(f.failures)} / {opt_num(f.divergences)} / {opt_num(f.needs_operator)}"
                 }
                 dt { "Token TTL" }
-                dd { class: if f.token_s.is_some_and(|s| s < 86_400) { "mono num not-in-record" } else { "mono num" },
+                dd { class: if f.token_s.is_some_and(|s| s < 240) { "mono num not-in-record" } else { "mono num" },
                     "{ttl}"
                 }
             }

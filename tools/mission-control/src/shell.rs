@@ -1444,14 +1444,33 @@ pub(crate) fn Shell() -> Element {
                             }
                         }
                     } else {
-                        button {
-                            r#type: "button",
-                            class: "gcp-user-btn",
-                            title: "Cluster connection settings",
-                            onclick: move |_| connect::again(),
-                            span { class: "avatar", "C" }
-                            span { class: "who-text",
-                                span { class: "who-name", "Connection" }
+                        {
+                            let live_label = s
+                                .live
+                                .as_ref()
+                                .filter(|l| {
+                                    l.email.is_some()
+                                        || l.display_name.is_some()
+                                        || l.principal_id.is_some()
+                                })
+                                .map(|_| s.display_who())
+                                .unwrap_or_else(|| "Connection".to_string());
+                            let live_initial = live_label
+                                .chars()
+                                .next()
+                                .unwrap_or('C')
+                                .to_ascii_uppercase();
+                            rsx! {
+                                button {
+                                    r#type: "button",
+                                    class: "gcp-user-btn",
+                                    title: "Cluster connection & OIDC sign-in",
+                                    onclick: move |_| connect::again(),
+                                    span { class: "avatar", "{live_initial}" }
+                                    span { class: "who-text",
+                                        span { class: "who-name", "{live_label}" }
+                                    }
+                                }
                             }
                         }
                     }

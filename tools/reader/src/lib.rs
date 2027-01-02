@@ -40,6 +40,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod access;
 pub mod app_runtime;
 pub mod apps;
 pub mod backups;
@@ -55,10 +56,12 @@ pub mod felix;
 pub mod figures;
 pub mod follow;
 pub mod formats;
+mod http;
 pub mod labels;
 pub mod library;
 pub mod names;
 pub mod networks;
+pub mod oidc;
 mod once;
 pub mod path;
 pub mod placed;

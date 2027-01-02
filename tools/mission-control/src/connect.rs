@@ -200,6 +200,51 @@ impl Form {
 /// Whether this build can connect to a cluster.
 pub(crate) const CONNECTS: bool = cfg!(all(feature = "desktop", unix));
 
+/// Fields for the OIDC PKCE (S256) sign-in option on the Connect screen.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct OidcDraft {
+    pub(crate) issuer_url: String,
+    pub(crate) client_id: String,
+    pub(crate) control_plane: String,
+    pub(crate) tenant: String,
+    pub(crate) groups_claim: String,
+}
+
+impl Default for OidcDraft {
+    fn default() -> Self {
+        Self {
+            issuer_url: String::new(),
+            client_id: String::new(),
+            control_plane: String::new(),
+            tenant: String::new(),
+            groups_claim: "groups".to_string(),
+        }
+    }
+}
+
+/// Progress of an in-flight OIDC PKCE sign-in flow.
+#[cfg_attr(not(all(feature = "desktop", unix)), allow(dead_code))]
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum OidcStatus {
+    Idle,
+    Discovering,
+    WaitingForBrowser { authorize_url: String },
+    Failed(String),
+}
+
+#[cfg(all(feature = "desktop", unix))]
+fn oidc_defaults(form: &Form) -> OidcDraft {
+    crate::live::oidc_defaults(form)
+}
+
+#[cfg(not(all(feature = "desktop", unix)))]
+fn oidc_defaults(form: &Form) -> OidcDraft {
+    OidcDraft {
+        tenant: form.get("FX_TENANT").unwrap_or_default(),
+        ..OidcDraft::default()
+    }
+}
+
 /// The first screen, while it is open, and as it was left.
 #[derive(Clone, Copy)]
 pub(crate) struct First {
@@ -207,6 +252,8 @@ pub(crate) struct First {
     pub(crate) last: Signal<Option<Form>>,
     /// The cluster the console is open on, `None` for the sample.
     pub(crate) cluster: Signal<Option<Form>>,
+    /// Live OIDC session carried into the console after PKCE sign-in.
+    pub(crate) oidc_session: Signal<Option<crate::teams::LiveSession>>,
 }
 
 /// On to the console, on the cluster the form names or on the sample.
@@ -215,12 +262,16 @@ pub(crate) fn leave(mut form: Form, on_sample: bool) {
         mut open,
         mut last,
         mut cluster,
+        mut oidc_session,
     } = consume_context();
     // The check ends with the screen.
     if form.check == Check::Running {
         form.check = Check::Ready;
     }
     form.begin = false;
+    if on_sample {
+        oidc_session.set(None);
+    }
     cluster.set((!on_sample).then(|| form.clone()));
     last.set(Some(form));
     open.set(None);
@@ -299,12 +350,30 @@ pub(crate) fn Connect(form: Form) -> Element {
     let discovered = use_hook(discover);
     let has_discovered = !discovered.is_empty();
     let initial_manual_open = !has_discovered || matches!(form.check, Check::Failed(_));
+    let initial_oidc = oidc_defaults(&form);
+    let initial_oidc_open = !initial_oidc.issuer_url.is_empty() && !form.sample;
     let mut form = use_signal(|| form);
     let mut form_rev = use_signal(|| 0u32);
     let mut manual_open = use_signal(|| initial_manual_open);
+    let mut oidc_open = use_signal(|| initial_oidc_open);
+    let mut oidc = use_signal(|| initial_oidc);
+    let mut oidc_status = use_signal(|| OidcStatus::Idle);
     let mut task = use_signal(|| None::<Task>);
+    let mut oidc_task = use_signal(|| None::<Task>);
+    #[cfg(all(feature = "desktop", unix))]
+    let mut oidc_cancel = use_signal(|| None::<std::sync::Arc<std::sync::atomic::AtomicBool>>);
+    let mut first_ctx = use_context::<First>();
     let mut stop = move || {
         if let Some(t) = task.write().take() {
+            t.cancel();
+        }
+    };
+    let mut stop_oidc = move || {
+        #[cfg(all(feature = "desktop", unix))]
+        if let Some(flag) = oidc_cancel.write().take() {
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        if let Some(t) = oidc_task.write().take() {
             t.cancel();
         }
     };
@@ -327,6 +396,50 @@ pub(crate) fn Connect(form: Form) -> Element {
         });
         task.set(Some(running));
     };
+    let mut start_oidc = move || {
+        stop();
+        stop_oidc();
+        #[cfg(not(all(feature = "desktop", unix)))]
+        {
+            oidc_status.set(OidcStatus::Failed(
+                "OIDC sign-in runs in the desktop app only (I2: the web build has no network client)."
+                    .to_string(),
+            ));
+        }
+        #[cfg(all(feature = "desktop", unix))]
+        {
+            let draft = oidc.peek().clone();
+            let base = form.peek().clone();
+            let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            oidc_cancel.set(Some(std::sync::Arc::clone(&cancel)));
+            oidc_status.set(OidcStatus::Discovering);
+            let running = spawn(async move {
+                let pending = match crate::accessing::prepare_oidc_sign_in(draft, base).await {
+                    Ok(p) => p,
+                    Err(why) => {
+                        oidc_status.set(OidcStatus::Failed(why));
+                        return;
+                    }
+                };
+                oidc_status.set(OidcStatus::WaitingForBrowser {
+                    authorize_url: pending.authorize_url.clone(),
+                });
+                match crate::accessing::complete_oidc_sign_in(pending, cancel).await {
+                    Ok((updated, live_session)) => {
+                        first_ctx.oidc_session.set(Some(live_session));
+                        form.set(updated);
+                        form_rev.set(form_rev().wrapping_add(1));
+                        oidc_status.set(OidcStatus::Idle);
+                        begin();
+                    }
+                    Err(why) => {
+                        oidc_status.set(OidcStatus::Failed(why));
+                    }
+                }
+            });
+            oidc_task.set(Some(running));
+        }
+    };
     use_hook(|| {
         crate::page::name("Connect to a cluster");
         let now = form.peek().begin;
@@ -336,6 +449,10 @@ pub(crate) fn Connect(form: Form) -> Element {
     });
     let f = form.read();
     let running = f.check == Check::Running;
+    let oidc_busy = matches!(
+        &*oidc_status.read(),
+        OidcStatus::Discovering | OidcStatus::WaitingForBrowser { .. }
+    );
     let rev = form_rev();
     rsx! {
         main { class: "connect",
@@ -346,7 +463,7 @@ pub(crate) fn Connect(form: Form) -> Element {
                 p { span { class: "chip new", "Sample data" } }
             }
             p {
-                "Mission control reads the cluster as you, with your own Felix token. These are the settings fx uses. The app keeps the paths, and never what is in the token or key file."
+                "Mission control reads the cluster as you, with your own Felix token or through your organization's OIDC identity provider. The app keeps paths, never secrets or refresh tokens."
             }
             if has_discovered {
                 div { class: "connect-discovered-list",
@@ -371,9 +488,11 @@ pub(crate) fn Connect(form: Form) -> Element {
                                         button {
                                             r#type: "button",
                                             class: "btn primary",
-                                            disabled: running,
+                                            disabled: running || oidc_busy,
                                             onclick: move |_| {
                                                 stop();
+                                                stop_oidc();
+                                                first_ctx.oidc_session.set(None);
                                                 form.set(target_form.clone());
                                                 form_rev.set(form_rev().wrapping_add(1));
                                                 begin();
@@ -384,6 +503,8 @@ pub(crate) fn Connect(form: Form) -> Element {
                                             r#type: "button",
                                             class: "btn",
                                             onclick: move |_| {
+                                                stop();
+                                                stop_oidc();
                                                 let now = form.peek().clone();
                                                 leave(now, true);
                                             },
@@ -392,6 +513,139 @@ pub(crate) fn Connect(form: Form) -> Element {
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+            details {
+                class: "connect-manual",
+                style: "margin-bottom:var(--space-4)",
+                open: oidc_open(),
+                ontoggle: move |_| oidc_open.toggle(),
+                summary { "Sign in with OIDC (PKCE S256)" }
+                p { class: "xs muted", style: "margin-top:0",
+                    "Public client authorization code flow with PKCE (S256) and a loopback callback on 127.0.0.1. Exchanges your IdP token at the Felix control plane for group-scoped broker and RBAC tokens."
+                }
+                form {
+                    onsubmit: move |e| {
+                        e.prevent_default();
+                        start_oidc();
+                    },
+                    div { class: "setting",
+                        label { r#for: "oidc-issuer", "OIDC issuer URL" }
+                        input {
+                            class: "input",
+                            id: "oidc-issuer",
+                            initial_value: "{oidc.read().issuer_url}",
+                            placeholder: "https://login.getfelix.dev",
+                            spellcheck: "false",
+                            autocomplete: "off",
+                            oninput: move |e| oidc.write().issuer_url = e.value(),
+                        }
+                        span { class: "hint", "HTTPS issuer trusted by the Felix tenant (loopback HTTP allowed for local dev)." }
+                    }
+                    div { class: "setting",
+                        label { r#for: "oidc-client-id", "Client ID" }
+                        input {
+                            class: "input",
+                            id: "oidc-client-id",
+                            initial_value: "{oidc.read().client_id}",
+                            placeholder: "ninelives-mission-control",
+                            spellcheck: "false",
+                            autocomplete: "off",
+                            oninput: move |e| oidc.write().client_id = e.value(),
+                        }
+                        span { class: "hint", "Public OIDC client ID registered at the IdP (no client secret)." }
+                    }
+                    div { class: "setting",
+                        label { r#for: "oidc-control-plane", "Felix control plane" }
+                        input {
+                            class: "input",
+                            id: "oidc-control-plane",
+                            initial_value: "{oidc.read().control_plane}",
+                            placeholder: "10.77.0.11:8443",
+                            spellcheck: "false",
+                            autocomplete: "off",
+                            oninput: move |e| oidc.write().control_plane = e.value(),
+                        }
+                        span { class: "hint", "Control plane host:port for /v1/tenants/<tenant>/token/exchange and live RBAC." }
+                    }
+                    div { class: "setting",
+                        label { r#for: "oidc-tenant", "Tenant" }
+                        input {
+                            class: "input",
+                            id: "oidc-tenant",
+                            initial_value: "{oidc.read().tenant}",
+                            placeholder: "getfelix",
+                            spellcheck: "false",
+                            autocomplete: "off",
+                            oninput: move |e| oidc.write().tenant = e.value(),
+                        }
+                        span { class: "hint", "Felix tenant to exchange tokens into. Broker, server name and CA settings come from the form below." }
+                    }
+                    div { class: "setting",
+                        label { r#for: "oidc-groups-claim",
+                            "Groups claim"
+                            span { class: "muted", " (optional)" }
+                        }
+                        input {
+                            class: "input",
+                            id: "oidc-groups-claim",
+                            initial_value: "{oidc.read().groups_claim}",
+                            placeholder: "groups",
+                            spellcheck: "false",
+                            autocomplete: "off",
+                            oninput: move |e| oidc.write().groups_claim = e.value(),
+                        }
+                        span { class: "hint", "ID token claim carrying group memberships (default: groups; use roles for Entra ID)." }
+                    }
+                    div { class: "acts",
+                        if oidc_busy {
+                            button {
+                                class: "btn",
+                                r#type: "button",
+                                onclick: move |_| {
+                                    stop_oidc();
+                                    oidc_status.set(OidcStatus::Idle);
+                                },
+                                "Cancel sign-in"
+                            }
+                        } else {
+                            button {
+                                class: if CONNECTS { "btn primary" } else { "btn off" },
+                                r#type: "submit",
+                                disabled: !CONNECTS || running,
+                                title: if CONNECTS {
+                                    "Sign in through your system browser with PKCE S256"
+                                } else {
+                                    "OIDC sign-in is available in the desktop build only"
+                                },
+                                "Sign in with OIDC"
+                            }
+                        }
+                        if !CONNECTS {
+                            span { class: "xs muted", "Available in the desktop app (I2: web build stays offline)." }
+                        }
+                    }
+                    div { role: "status",
+                        match &*oidc_status.read() {
+                            OidcStatus::Idle => rsx! {},
+                            OidcStatus::Discovering => rsx! {
+                                div { class: "callout calm", "Contacting identity provider discovery endpoint…" }
+                            },
+                            OidcStatus::WaitingForBrowser { authorize_url } => rsx! {
+                                div { class: "callout calm",
+                                    span { class: "strong", "Waiting for browser sign-in…" }
+                                    " Complete sign-in in your browser. If it did not open automatically, open: "
+                                    span { class: "mono xs", style: "overflow-wrap:anywhere", "{authorize_url}" }
+                                }
+                            },
+                            OidcStatus::Failed(why) => rsx! {
+                                div { class: "callout",
+                                    span { class: "strong", "OIDC sign-in failed. " }
+                                    "{why}"
+                                }
+                            },
                         }
                     }
                 }

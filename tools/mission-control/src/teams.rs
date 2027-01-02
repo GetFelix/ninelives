@@ -144,6 +144,77 @@ pub(crate) fn grants(tenant: &str, role: &str) -> access::Grants {
     access::Grants::new(kept)
 }
 
+/// Live authenticated session on a real cluster (populated from OIDC PKCE
+/// sign-in or the active Felix token on desktop; always `None` in web builds).
+/// Control-plane tokens live in memory only and are dropped on disconnect (I6).
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub(crate) struct LiveSession {
+    pub(crate) principal_id: Option<String>,
+    pub(crate) display_name: Option<String>,
+    pub(crate) email: Option<String>,
+    pub(crate) issuer: Option<String>,
+    pub(crate) groups: Vec<String>,
+    pub(crate) control_plane: Option<String>,
+    pub(crate) control_plane_token: Option<String>,
+    pub(crate) token_exp: Option<u64>,
+    pub(crate) grants: Vec<access::Grant>,
+}
+
+/// Sample tenant quota rows for the Access page's Quotas tab in sample mode.
+pub(crate) fn sample_quotas() -> (access::LiveQuotaRow, Vec<access::LiveQuotaRow>) {
+    let default_row = access::LiveQuotaRow {
+        principal: "everyone".to_string(),
+        custom: false,
+        vms_used: 0,
+        vms_limit: Some(6),
+        vcpus_used: 0,
+        vcpus_limit: Some(24),
+        memory_mib_used: 0,
+        memory_mib_limit: Some(32_768),
+        volumes_used: 0,
+        volumes_limit: Some(12),
+        volumes_gib_used: 0,
+        volumes_gib_limit: Some(500),
+        networks_used: 0,
+        networks_limit: Some(4),
+    };
+    let rows = vec![
+        access::LiveQuotaRow {
+            principal: "gabriel@getfelix.dev".to_string(),
+            custom: true,
+            vms_used: 3,
+            vms_limit: Some(12),
+            vcpus_used: 12,
+            vcpus_limit: Some(48),
+            memory_mib_used: 16_384,
+            memory_mib_limit: Some(65_536),
+            volumes_used: 4,
+            volumes_limit: Some(20),
+            volumes_gib_used: 180,
+            volumes_gib_limit: Some(1_000),
+            networks_used: 2,
+            networks_limit: Some(6),
+        },
+        access::LiveQuotaRow {
+            principal: "priya@getfelix.dev".to_string(),
+            custom: false,
+            vms_used: 2,
+            vms_limit: Some(6),
+            vcpus_used: 6,
+            vcpus_limit: Some(24),
+            memory_mib_used: 8_192,
+            memory_mib_limit: Some(32_768),
+            volumes_used: 2,
+            volumes_limit: Some(12),
+            volumes_gib_used: 64,
+            volumes_gib_limit: Some(500),
+            networks_used: 1,
+            networks_limit: Some(4),
+        },
+    ];
+    (default_row, rows)
+}
+
 /// One person's session: the tenant their token names, the role the sample
 /// previews, and what they have picked on the pages. Switching tenants
 /// starts over, so nothing picked in one tenant shows in another (I8).
@@ -154,6 +225,8 @@ pub(crate) struct Session {
     pub(crate) role: String,
     /// Machines ticked in the Machines table.
     pub(crate) selected: Vec<String>,
+    /// Live cluster identity & grants when connected on desktop (I2: `None` on web).
+    pub(crate) live: Option<LiveSession>,
 }
 
 impl Session {
@@ -163,7 +236,36 @@ impl Session {
             tenant: "getfelix".to_string(),
             role: DEFAULT_ROLE.to_string(),
             selected: Vec::new(),
+            live: None,
         }
+    }
+
+    /// Creates a session initialized from a live cluster / OIDC connection.
+    #[cfg_attr(not(all(feature = "desktop", unix)), allow(dead_code))]
+    pub(crate) fn from_live(tenant: String, live: LiveSession) -> Session {
+        Session {
+            who: "gabriel@getfelix.dev",
+            tenant,
+            role: "live token".to_string(),
+            selected: Vec::new(),
+            live: Some(live),
+        }
+    }
+
+    /// Best human-readable identity for display in the top bar and Access page.
+    pub(crate) fn display_who(&self) -> String {
+        if let Some(live) = &self.live {
+            if let Some(email) = &live.email {
+                return email.clone();
+            }
+            if let Some(name) = &live.display_name {
+                return name.clone();
+            }
+            if let Some(pid) = &live.principal_id {
+                return crate::feed::short_principal(pid);
+            }
+        }
+        self.who.to_string()
     }
 
     /// Exchange for another tenant: drop everything of the old one.
@@ -179,6 +281,9 @@ impl Session {
     }
 
     pub(crate) fn grants(&self) -> access::Grants {
+        if let Some(live) = &self.live {
+            return access::Grants::new(live.grants.clone());
+        }
         grants(&self.tenant, &self.role)
     }
 

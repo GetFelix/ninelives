@@ -129,6 +129,65 @@ fn kept_at() -> Option<PathBuf> {
     Some(base.join("ninelives/mission-control.env"))
 }
 
+/// Private state path (`0700` dir, `0600` file) for the short-lived Felix
+/// broker access token obtained via OIDC PKCE exchange.
+pub(crate) fn oidc_token_path(tenant: &str) -> Option<PathBuf> {
+    let set = |var: &str| {
+        std::env::var_os(var)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    let base = if cfg!(target_os = "macos") {
+        set("HOME")?.join("Library/Caches")
+    } else {
+        set("XDG_STATE_HOME").or_else(|| Some(set("HOME")?.join(".local/state")))?
+    };
+    let safe_tenant: String = tenant
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let dir_name = if safe_tenant.is_empty() || safe_tenant.starts_with('.') {
+        "default".to_string()
+    } else {
+        safe_tenant
+    };
+    Some(
+        base.join("ninelives-mission-control")
+            .join("oidc")
+            .join(dir_name)
+            .join("broker.jwt"),
+    )
+}
+
+/// Reads optional OIDC sign-in defaults from environment variables on desktop.
+pub(crate) fn oidc_defaults(form: &Form) -> crate::connect::OidcDraft {
+    let env = |var: &str| {
+        std::env::var(var)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_default()
+    };
+    let groups_claim = env("FX_OIDC_GROUPS_CLAIM");
+    crate::connect::OidcDraft {
+        issuer_url: env("FX_OIDC_ISSUER"),
+        client_id: env("FX_OIDC_CLIENT_ID"),
+        control_plane: env("FX_CONTROL_PLANE"),
+        tenant: form.get("FX_TENANT").unwrap_or_else(|| env("FX_TENANT")),
+        groups_claim: if groups_claim.is_empty() {
+            "groups".to_string()
+        } else {
+            groups_claim
+        },
+    }
+}
+
 /// One `VARIABLE=value` a line, tolerating an optional leading `export ` and
 /// surrounding single or double quotes.
 fn kept_value(kept: &str, var: &str) -> Option<String> {

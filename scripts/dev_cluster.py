@@ -5,7 +5,7 @@
   tools/cluster.sh status                 its machines, and what to do next
   tools/cluster.sh app                    open mission control on it
   tools/cluster.sh seed-apps [APP...]     upload nl-runner and advertised Library container app images
-  tools/cluster.sh seed-os [OS...]        download and upload OS VM cloud images (debian-13, ubuntu-24.04, fedora-41)
+  tools/cluster.sh seed-os [OS...]        download and upload OS VM cloud images (debian-13, ubuntu-24.04, fedora-45)
   tools/cluster.sh fx ARG...              fx, connected to it as its operator
   tools/cluster.sh logs NAME [SERVICE]    show console log, host service log, or $DATA/init/output/<service>
   tools/cluster.sh diag                   dump cluster, VM, app, S3, and driver logs for triage
@@ -1460,28 +1460,56 @@ class Cluster:
                 "url": f"https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-{deb_arch}.img",
                 "sha512": "",
             },
+            "fedora-45": {
+                "library_image": "default/fedora-45",
+                "filename": f"fedora-45-cloud-base-{machine_arch}.qcow2",
+                "url": (
+                    f"https://download.fedoraproject.org/pub/fedora/linux/releases/45/Cloud/"
+                    f"{machine_arch}/images/Fedora-Cloud-Base-Generic-45-1.4.{machine_arch}.qcow2"
+                ),
+                "sha512": "",
+                "sha256": (
+                    "1632acc8bc14d45b6c9596a0acc71b070d3748d1abdcf1a519be5c983bb0286c"
+                    if machine_arch == "aarch64"
+                    else "50bdc5e70f6a24f540932d15411c1c6ae9fcfa40fb990d876d83c5cc823b2ad0"
+                ),
+            },
             "fedora-41": {
                 "library_image": "default/fedora-41",
                 "filename": f"fedora-41-cloud-base-{machine_arch}.qcow2",
                 "url": (
-                    f"https://download.fedoraproject.org/pub/fedora/linux/releases/41/Cloud/"
+                    f"https://archives.fedoraproject.org/pub/archive/fedora/linux/releases/41/Cloud/"
                     f"{machine_arch}/images/Fedora-Cloud-Base-Generic-41-1.4.{machine_arch}.qcow2"
                 ),
                 "sha512": "",
+                "sha256": "",
             },
         }
 
     @staticmethod
-    def _sha512(path: pathlib.Path) -> str:
-        h = hashlib.sha512()
+    def _hash_file(path: pathlib.Path, algo: str) -> str:
+        h = hashlib.new(algo)
         with path.open("rb") as f:
             for chunk in iter(lambda: f.read(1 << 20), b""):
                 h.update(chunk)
         return h.hexdigest()
 
-    def _download_os_image(self, url: str, dest: pathlib.Path, expected_sha512: str = "", force: bool = False) -> pathlib.Path:
+    @staticmethod
+    def _sha512(path: pathlib.Path) -> str:
+        return Cluster._hash_file(path, "sha512")
+
+    def _download_os_image(
+        self,
+        url: str,
+        dest: pathlib.Path,
+        expected_sha512: str = "",
+        expected_sha256: str = "",
+        force: bool = False,
+    ) -> pathlib.Path:
         if dest.is_file() and not force:
-            if not expected_sha512 or self._sha512(dest) == expected_sha512:
+            sha512_ok = not expected_sha512 or self._hash_file(dest, "sha512") == expected_sha512
+            sha256_ok = not expected_sha256 or self._hash_file(dest, "sha256") == expected_sha256
+            if sha512_ok and sha256_ok:
                 return dest
         dest.parent.mkdir(mode=0o700, exist_ok=True)
         part = dest.with_suffix(dest.suffix + ".part")
@@ -1494,10 +1522,15 @@ class Cluster:
             part.unlink(missing_ok=True)
             raise Stop(f"could not download {url}")
         if expected_sha512:
-            got = self._sha512(part)
+            got = self._hash_file(part, "sha512")
             if got != expected_sha512:
                 part.unlink(missing_ok=True)
                 raise Stop(f"SHA-512 mismatch for {dest.name}: expected {expected_sha512[:16]}…, got {got[:16]}…")
+        if expected_sha256:
+            got = self._hash_file(part, "sha256")
+            if got != expected_sha256:
+                part.unlink(missing_ok=True)
+                raise Stop(f"SHA-256 mismatch for {dest.name}: expected {expected_sha256[:16]}…, got {got[:16]}…")
         part.replace(dest)
         return dest
 
@@ -1527,7 +1560,8 @@ class Cluster:
             local = self._download_os_image(
                 spec["url"],
                 self.os_images_dir / spec["filename"],
-                expected_sha512=spec["sha512"],
+                expected_sha512=spec.get("sha512", ""),
+                expected_sha256=spec.get("sha256", ""),
                 force=force,
             )
             say(f"    uploading {lib_name} (converting qcow2 & encrypting)…")
@@ -2198,8 +2232,8 @@ def main(argv: list[str] | None = None) -> int:
     seed.add_argument("--runner", type=pathlib.Path, help="override path to nl-runner disk image")
     seed.add_argument("--force", action="store_true", help="re-pull, re-flatten, and re-upload even if already present")
     seed.add_argument("--tag", action="append", metavar="NAME=TAG", help="override upstream OCI tag for an app")
-    seed_os = sub.add_parser("seed-os", help="download (cached) and upload OS VM cloud images (debian-13, ubuntu-24.04, fedora-41)")
-    seed_os.add_argument("images", nargs="*", help="OS image IDs (debian-13, ubuntu-24.04, fedora-41); defaults to debian-13")
+    seed_os = sub.add_parser("seed-os", help="download (cached) and upload OS VM cloud images (debian-13, ubuntu-24.04, fedora-45)")
+    seed_os.add_argument("images", nargs="*", help="OS image IDs (debian-13, ubuntu-24.04, fedora-45); defaults to debian-13")
     seed_os.add_argument("--force", action="store_true", help="re-download and re-upload even if already present")
     readings = sub.add_parser("readings")
     readings.add_argument("program", nargs="?", default="load-alert")

@@ -228,9 +228,9 @@ fn build_palette(
             label: if light_theme {
                 "Switch to Midnight Sky dark theme".to_string()
             } else {
-                "Switch to Cloud Light theme".to_string()
+                "Switch to Solarized Light theme".to_string()
             },
-            sub: "Toggle Midnight Sky dark / Cloud Light appearance".to_string(),
+            sub: "Toggle Midnight Sky dark / Solarized Light appearance".to_string(),
             target: PaletteTarget::ToggleTheme,
         },
     ];
@@ -1336,12 +1336,12 @@ pub(crate) fn Shell() -> Element {
                         title: if light_theme() {
                             "Switch to Midnight Sky dark theme"
                         } else {
-                            "Switch to Cloud Light theme"
+                            "Switch to Solarized Light theme"
                         },
                         "aria-label": if light_theme() {
                             "Switch to Midnight Sky dark theme"
                         } else {
-                            "Switch to Cloud Light theme"
+                            "Switch to Solarized Light theme"
                         },
                         onclick: move |_| {
                             let next = !*light_theme.peek();

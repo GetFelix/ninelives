@@ -565,11 +565,15 @@ class DevImageStoreAndSeeding(unittest.TestCase):
             self.assertIn("arm64", cat_arm["debian-13"]["url"])
             self.assertTrue(len(cat_arm["debian-13"]["sha512"]) == 128)
             self.assertEqual(cat_arm["ubuntu-24.04"]["library_image"], "default/ubuntu-24.04")
+            self.assertEqual(cat_arm["fedora-45"]["library_image"], "default/fedora-45")
+            self.assertIn("/releases/45/Cloud/aarch64/", cat_arm["fedora-45"]["url"])
+            self.assertEqual(len(cat_arm["fedora-45"]["sha256"]), 64)
             self.assertEqual(cat_arm["fedora-41"]["library_image"], "default/fedora-41")
+            self.assertIn("archives.fedoraproject.org/pub/archive/", cat_arm["fedora-41"]["url"])
 
             uploaded: list[str] = []
 
-            def fake_download(url, dest, expected_sha512="", force=False):
+            def fake_download(url, dest, expected_sha512="", expected_sha256="", force=False):
                 dest.write_bytes(b"qcow2-stub")
                 return dest
 
@@ -580,9 +584,9 @@ class DevImageStoreAndSeeding(unittest.TestCase):
                  mock.patch.object(cluster, "_uploaded_images", return_value=set()), \
                  mock.patch.object(cluster, "_download_os_image", side_effect=fake_download), \
                  mock.patch.object(cluster, "_upload_image_file", side_effect=lambda p, name, force=False: uploaded.append(name)):
-                cluster.seed_os(["debian-13", "ubuntu-24.04"])
+                cluster.seed_os(["debian-13", "ubuntu-24.04", "fedora-45"])
 
-            self.assertEqual(uploaded, ["default/debian-13", "default/ubuntu-24.04"])
+            self.assertEqual(uploaded, ["default/debian-13", "default/ubuntu-24.04", "default/fedora-45"])
 
     def test_s3_up_cleans_up_and_explains_when_store_fails_to_listen(self):
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(dc, "accelerator", return_value="tcg"):

@@ -421,16 +421,16 @@ pub(crate) const OS_VM_TEMPLATES: [OsVmTemplate; 3] = [
         summary: "Ubuntu 24.04 LTS Server cloud VM with cloud-init SSH, systemd, and persistent XFS boot disk.",
     },
     OsVmTemplate {
-        id: "fedora-41",
-        name: "Fedora 41 Cloud",
+        id: "fedora-45",
+        name: "Fedora 45 Cloud",
         badge: "FE",
-        image: "default/fedora-41",
+        image: "default/fedora-45",
         default_name: "fedora-vm",
         user: "fedora",
         vcpus: "2",
         memory_mib: "1024",
         size_gib: "10",
-        summary: "Fedora 41 Cloud Base VM with SELinux enforcing, cloud-init SSH, and persistent XFS boot disk.",
+        summary: "Fedora 45 Cloud Base VM with SELinux enforcing, cloud-init SSH, and persistent XFS boot disk.",
     },
 ];
 
@@ -504,7 +504,7 @@ fn LiveCreateVm(#[props(default)] template: Option<String>) -> Element {
             .map(|t| t.user.to_string())
             .unwrap_or_else(|| "ops".to_string())
     });
-    let mut ssh_key = use_signal(String::new);
+    let mut ssh_key = use_signal(default_desktop_ssh_key);
     let mut machine = use_signal(String::new);
     let mut priority = use_signal(|| "normal".to_string());
     let mut grace_s = use_signal(|| "60".to_string());
@@ -1011,6 +1011,29 @@ fn LiveCreateVm(#[props(default)] template: Option<String>) -> Element {
             }
         }
     }
+}
+
+/// Pre-fills the Create VM SSH public key field from the user's `~/.ssh/*.pub`
+/// on desktop (when present and valid), so newly created OS VMs accept SSH out
+/// of the box without manual copy-paste.
+fn default_desktop_ssh_key() -> String {
+    #[cfg(all(feature = "desktop", not(test)))]
+    {
+        if let Some(home) = std::env::var_os("HOME") {
+            let ssh_dir = std::path::PathBuf::from(home).join(".ssh");
+            for file in ["id_ed25519.pub", "id_ecdsa.pub", "id_rsa.pub"] {
+                if let Ok(raw) = std::fs::read_to_string(ssh_dir.join(file)) {
+                    let line = raw.lines().next().unwrap_or("").trim();
+                    if (line.starts_with("ssh-") || line.starts_with("ecdsa-"))
+                        && line.len() <= 2048
+                    {
+                        return line.to_string();
+                    }
+                }
+            }
+        }
+    }
+    String::new()
 }
 
 /// Live volume creation form submitting `ninelives:volume/create@1` through `VmActor`.

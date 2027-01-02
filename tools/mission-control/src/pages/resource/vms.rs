@@ -2156,23 +2156,23 @@ fn ShortLivedSshView(vm_name: String, is_app_runner: bool) -> Element {
     let user = principal.read().clone();
     let ttl = ttl_mins.read().clone();
     let provision_cmd = format!(
-        "# 1. Create a sealed 32-byte Ed25519 SSH CA seed scoped strictly to VM `{vm_name}`:\n\
-         fx credential make {ca} --for ssh={vm_name} --bytes 32\n\n\
-         # 2. Connect with a short-lived ({ttl}m) Ed25519 user certificate (no static authorized_keys):\n\
-         ssh -o CertificateFile=~/.ssh/{vm_name}-cert.pub -i ~/.ssh/id_ed25519 {user}@{vm_ip}"
+        "# 1. Direct SSH using the public key provisioned via cloud-init when creating `{vm_name}`:\n\
+         #    (Start the localhost forwarder in 'Connect to App' below, or run: tools/cluster.sh forward {vm_name} 22:2222)\n\
+         ssh {user}@127.0.0.1 -p 2222\n\n\
+         # 2. Optional: create a sealed 32-byte Ed25519 SSH CA seed scoped strictly to VM `{vm_name}`:\n\
+         fx credential make {ca} --for ssh={vm_name} --bytes 32\n\
+         #    After configuring TrustedUserCAKeys in the guest and signing a {ttl}m user cert:\n\
+         ssh -o CertificateFile=~/.ssh/{vm_name}-cert.pub -i ~/.ssh/id_ed25519 {user}@127.0.0.1 -p 2222"
     );
 
     rsx! {
-        if !app_endpoints(&vm_name).is_empty() {
-            AppConnectPanel { vm_name: vm_name.clone(), spec: None }
-        }
         Panel {
-            title: "Short-lived certificate SSH (zero static keys)".to_string(),
-            meta: "nl-credentials · Ed25519 OpenSSH user certificates (PROTOCOL.certkeys)".to_string(),
+            title: "SSH access & short-lived certificates".to_string(),
+            meta: "cloud-init authorized_keys · optional nl-credentials Ed25519 SSH CA".to_string(),
             p { class: "muted", style: "margin-top:0",
-                "NineLives seals an Ed25519 SSH CA seed in the core credential store scoped to "
+                "Connect directly with the SSH public key provisioned at VM creation (over the localhost forwarder below), or optionally seal an Ed25519 SSH CA seed scoped to "
                 span { class: "mono", "ssh={vm_name}" }
-                " so certificates expire automatically with no static SSH keys left on disk."
+                " for short-lived certificates."
             }
             div { class: "kpis", style: "margin-bottom:var(--space-3)",
                 div { class: "kpi",

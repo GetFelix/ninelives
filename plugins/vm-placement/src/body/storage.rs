@@ -142,7 +142,7 @@ pub enum Storage {
         address: SocketAddr,
         target: String,
         /// Optional explicit initiator IQN override for target ACLs.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        // Never skipped: the controller's snapshot is postcard.
         initiator: Option<String>,
         /// The user, and the name of the credential with the password.
         sign_in: Option<(String, String)>,

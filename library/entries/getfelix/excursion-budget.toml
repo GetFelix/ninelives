@@ -1,0 +1,181 @@
+# The module is library/modules/excursion-budget.wasm, built from library/programs/excursion-budget by
+# scripts/library_modules.sh. CI builds it again and holds this hash to what it gets.
+format = 1
+id = "getfelix/excursion-budget"
+version = "1.0.0"
+name = "Excursion budget"
+summary = "Tracks cumulative excursion duration and degree-minutes within a rolling compliance window and alerts when HACCP or SLA budgets are breached."
+licence = "MIT"
+category = "sensors"
+for = ["home", "company"]
+needs-client = 2
+
+[needs]
+level = 12
+
+[[program]]
+name = "excursion"
+kind = "stream"
+module = "sha256:01f13a6cb5bbd30f6106d46366348a9489f5876ef5776fe44e79b3fd642ec290"
+view = "out"
+one-of = [["above", "below"]]
+ordered = [["below", "above"]]
+
+[program.names]
+in = { read = "?", label = "Readings" }
+
+[[program.setting]]
+id = "value"
+type = "field"
+label = "Measurement field"
+help = "Where the monitored sensor value is in a record."
+default = "/value"
+
+[[program.setting]]
+id = "key"
+type = "field"
+label = "Name of the device"
+help = "Where a record names the coldroom, shipment, or asset."
+default = "/device"
+
+[[program.setting]]
+id = "above"
+type = "number"
+label = "Upper limit"
+help = "Readings above this accumulate excursion duration and degree-minutes."
+
+[[program.setting]]
+id = "below"
+type = "number"
+label = "Lower limit"
+help = "Readings below this accumulate excursion duration and degree-minutes."
+
+[[program.setting]]
+id = "window"
+type = "duration"
+label = "Rolling window"
+help = "Compliance lookback period over which excursion exposure is summed."
+default = "24h"
+min = "1m"
+
+[[program.setting]]
+id = "budget"
+type = "duration"
+label = "Excursion time budget"
+help = "Maximum cumulative time allowed past the limit within the window."
+default = "30m"
+min = "1s"
+
+[[program.setting]]
+id = "max-degree-minutes"
+type = "number"
+label = "Max degree-minutes"
+help = "Optional severity budget (excess magnitude times minutes) within the window."
+min = 0.000001
+
+[[program.setting]]
+id = "max-keys"
+type = "number"
+label = "Most devices tracked"
+help = "One more is rejected."
+default = "1000"
+min = 1
+max = 10000
+whole = true
+
+[example]
+say = "Freezer 2 warms past -15 C across consecutive minutes. Once cumulative exposure reaches the 2-minute budget, a compliance breach fires on alert."
+
+[example.set]
+above = "-15"
+window = "24h"
+budget = "2m"
+max-degree-minutes = "10"
+
+[[example.step]]
+in = '{"device":"freezer-2","value":-18.5,"ts":"2026-12-26T00:00:00Z"}'
+out = ['{"breach_count":0,"breached":false,"budget_pct":0.0,"budget_secs":120.0,"degree_minutes":0.0,"device":"freezer-2","excursion_secs":0.0,"in_excursion":false,"state":"ok","ts":"2026-12-26T00:00:00Z","value":-18.5}']
+
+[[example.step]]
+in = '{"device":"freezer-2","value":-12.0,"ts":"2026-12-26T00:01:00Z"}'
+out = ['{"breach_count":0,"breached":false,"budget_pct":0.0,"budget_secs":120.0,"degree_minutes":0.0,"device":"freezer-2","excursion_secs":0.0,"in_excursion":true,"state":"excursion","ts":"2026-12-26T00:01:00Z","value":-12.0}']
+
+[[example.step]]
+in = '{"device":"freezer-2","value":-10.0,"ts":"2026-12-26T00:02:00Z"}'
+out = ['{"breach_count":0,"breached":false,"budget_pct":50.0,"budget_secs":120.0,"degree_minutes":4.0,"device":"freezer-2","excursion_secs":60.0,"in_excursion":true,"state":"excursion","ts":"2026-12-26T00:02:00Z","value":-10.0}']
+
+[[example.step]]
+in = '{"device":"freezer-2","value":-10.0,"ts":"2026-12-26T00:03:00Z"}'
+out = ['{"breach_count":1,"breached":true,"budget_pct":100.0,"budget_secs":120.0,"degree_minutes":9.0,"device":"freezer-2","excursion_secs":120.0,"in_excursion":true,"state":"breach","ts":"2026-12-26T00:03:00Z","value":-10.0}', '{"budget_secs":120.0,"degree_minutes":9.0,"device":"freezer-2","excursion_secs":120.0,"reason":"freezer-2 spent 120s in excursion within 1 day, reaching the 120s budget.","state":"breach","ts":"2026-12-26T00:03:00Z","value":-10.0}']
+
+[watch]
+healthy = "behind < 100 and last-input < 5m"
+
+[[watch.figure]]
+id = "breached"
+label = "Units in breach"
+show = "count"
+of = "state"
+is = "breach"
+bad = "> 0"
+
+[[watch.figure]]
+id = "excursion"
+label = "Units in excursion"
+show = "count"
+of = "state"
+is = "excursion"
+
+[[watch.figure]]
+id = "max-excursion"
+label = "Longest excursion (s)"
+show = "max"
+of = "excursion_secs"
+
+[[watch.figure]]
+id = "max-deg-min"
+label = "Worst degree-minutes"
+show = "max"
+of = "degree_minutes"
+
+[watch.table]
+first = { field = "state", is = "breach" }
+
+[[watch.table.column]]
+field = "device"
+label = "Device"
+type = "text"
+
+[[watch.table.column]]
+field = "state"
+label = "Status"
+type = "state"
+
+[[watch.table.column]]
+field = "value"
+label = "Reading"
+type = "number"
+
+[[watch.table.column]]
+field = "excursion_secs"
+label = "Excursion (s)"
+type = "number"
+
+[[watch.table.column]]
+field = "degree_minutes"
+label = "Deg-min"
+type = "number"
+
+[[watch.table.column]]
+field = "budget_pct"
+label = "Budget %"
+type = "number"
+
+[[watch.table.column]]
+field = "ts"
+label = "Updated"
+type = "time"
+
+[[watch.alert]]
+when = "breached > 0"
+say = "{key} breached its compliance excursion budget"

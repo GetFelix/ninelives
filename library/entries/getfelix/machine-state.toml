@@ -1,0 +1,164 @@
+# The module is library/modules/machine-state.wasm, built from library/programs/machine-state by
+# scripts/library_modules.sh. CI builds it again and holds this hash to what it gets.
+format = 1
+id = "getfelix/machine-state"
+version = "1.0.0"
+name = "Machine state tracker"
+summary = "Debounced equipment state machine (off, idle, running, faulted) tracking runtime hours, cycle count, and completed run-cycle summaries."
+licence = "MIT"
+category = "sensors"
+for = ["home", "company"]
+needs-client = 2
+
+[needs]
+level = 12
+
+[[program]]
+name = "machine"
+kind = "stream"
+module = "sha256:2dd3bfd4793bf3aa05f4e68ee9ae2e3ec05a1bccc4ffd4a0b03cf53b8c8900be"
+view = "out"
+ordered = [["idle-above", "run-above"], ["run-above", "fault-above"]]
+
+[program.names]
+in = { read = "?", label = "Readings" }
+
+[[program.setting]]
+id = "value"
+type = "field"
+label = "Analog reading"
+help = "Where motor current, vibration, or RPM is in a record."
+default = "/value"
+
+[[program.setting]]
+id = "key"
+type = "field"
+label = "Name of the machine"
+help = "Where a record names the asset. Each machine keeps its own state and cycle history."
+default = "/device"
+
+[[program.setting]]
+id = "idle-above"
+type = "number"
+label = "Idle above"
+help = "Readings above this indicate idle; at or below indicate off."
+default = "0.5"
+
+[[program.setting]]
+id = "run-above"
+type = "number"
+label = "Running above"
+help = "Readings above this indicate active production running."
+default = "5"
+
+[[program.setting]]
+id = "fault-above"
+type = "number"
+label = "Faulted above"
+help = "Optional overload limit above which the machine enters faulted state."
+
+[[program.setting]]
+id = "debounce"
+type = "duration"
+label = "Transition debounce"
+help = "How long a new state must persist before committing a transition."
+default = "10s"
+min = "0s"
+
+[[program.setting]]
+id = "max-keys"
+type = "number"
+label = "Most machines tracked"
+help = "One more is rejected."
+default = "1000"
+min = 1
+max = 10000
+whole = true
+
+[example]
+say = "A CNC spindle moves from idle to running and back to idle. Transitions are emitted on out, and the finished run cycle is summarized on cycle."
+
+[example.set]
+idle-above = "0.5"
+run-above = "5"
+fault-above = "25"
+debounce = "0s"
+
+[[example.step]]
+in = '{"device":"cnc-1","value":1.8,"ts":"2026-12-26T00:00:00Z"}'
+out = ['{"cycle_count":0,"device":"cnc-1","hours":0.0,"previous_state":null,"runtime_secs":0.0,"state":"idle","state_since":"2026-12-26T00:00:00Z","ts":"2026-12-26T00:00:00Z","value":1.8}']
+
+[[example.step]]
+in = '{"device":"cnc-1","value":14.5,"ts":"2026-12-26T00:01:00Z"}'
+out = ['{"cycle_count":0,"device":"cnc-1","hours":0.0,"previous_state":"idle","runtime_secs":0.0,"state":"running","state_since":"2026-12-26T00:01:00Z","ts":"2026-12-26T00:01:00Z","value":14.5}']
+
+[[example.step]]
+in = '{"device":"cnc-1","value":1.6,"ts":"2026-12-26T00:06:00Z"}'
+out = ['{"avg_value":14.5,"cycle":1,"cycle_secs":300.0,"device":"cnc-1","ended_at":"2026-12-26T00:06:00Z","hours":0.0833,"next_state":"idle","peak_value":14.5,"runtime_secs":300.0,"started_at":"2026-12-26T00:01:00Z","total_runtime_hours":0.0833,"ts":"2026-12-26T00:06:00Z"}', '{"cycle_count":1,"device":"cnc-1","hours":0.0833,"previous_state":"running","runtime_secs":300.0,"state":"idle","state_since":"2026-12-26T00:06:00Z","ts":"2026-12-26T00:06:00Z","value":1.6}']
+
+[watch]
+healthy = "behind < 100 and last-input < 5m"
+
+[[watch.figure]]
+id = "running"
+label = "Machines running"
+show = "count"
+of = "state"
+is = "running"
+
+[[watch.figure]]
+id = "faulted"
+label = "Machines faulted"
+show = "count"
+of = "state"
+is = "faulted"
+bad = "> 0"
+
+[[watch.figure]]
+id = "cycles"
+label = "Completed cycles"
+show = "sum"
+of = "cycle_count"
+
+[[watch.figure]]
+id = "hours"
+label = "Total runtime hours"
+show = "sum"
+of = "hours"
+
+[watch.table]
+first = { field = "state", is = "faulted" }
+
+[[watch.table.column]]
+field = "device"
+label = "Machine"
+type = "text"
+
+[[watch.table.column]]
+field = "state"
+label = "State"
+type = "state"
+
+[[watch.table.column]]
+field = "value"
+label = "Reading"
+type = "number"
+
+[[watch.table.column]]
+field = "cycle_count"
+label = "Cycles"
+type = "number"
+
+[[watch.table.column]]
+field = "hours"
+label = "Runtime (h)"
+type = "number"
+
+[[watch.table.column]]
+field = "state_since"
+label = "Since"
+type = "time"
+
+[[watch.alert]]
+when = "faulted > 0"
+say = "{key} entered faulted state"

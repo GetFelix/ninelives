@@ -1,0 +1,151 @@
+# The module is library/modules/calibrate-scale.wasm, built from library/programs/calibrate-scale by
+# scripts/library_modules.sh. CI builds it again and holds this hash to what it gets.
+format = 1
+id = "getfelix/calibrate-scale"
+version = "1.0.0"
+name = "Calibrate and scale"
+summary = "Applies linear calibration, unit conversion presets, clamping and rounding to sensor readings while preserving all other fields."
+licence = "MIT"
+category = "sensors"
+for = ["home", "company"]
+needs-client = 2
+
+[needs]
+level = 12
+
+[[program]]
+name = "calibrate"
+kind = "stream"
+module = "sha256:f4fb1386560f1b69410eb8cd5cc07dedbfb1ec14bdb69005fe79ca08af7d3cb1"
+view = "out"
+ordered = [["clamp-min", "clamp-max"]]
+
+[program.names]
+in = { read = "?", label = "Readings" }
+
+[[program.setting]]
+id = "value"
+type = "field"
+label = "Number to calibrate"
+help = "Where the raw sensor reading is in a record."
+default = "/value"
+
+[[program.setting]]
+id = "key"
+type = "field"
+label = "Name of the device"
+help = "Where a record names the sensor or asset. Used to key the view."
+default = "/device"
+
+[[program.setting]]
+id = "preset"
+type = "text"
+label = "Unit conversion preset"
+help = "Built-in physical conversion applied before scale and offset."
+default = "none"
+choices = ["none", "c-to-f", "f-to-c", "bar-to-psi", "psi-to-bar", "w-to-kw"]
+
+[[program.setting]]
+id = "scale"
+type = "number"
+label = "Scale factor"
+help = "Multiplier applied after any preset conversion (y = scale * x + offset)."
+default = "1"
+
+[[program.setting]]
+id = "offset"
+type = "number"
+label = "Zero offset"
+help = "Additive offset applied after scaling."
+default = "0"
+
+[[program.setting]]
+id = "clamp-min"
+type = "number"
+label = "Minimum clamped value"
+help = "Readings below this are clamped up to this floor."
+
+[[program.setting]]
+id = "clamp-max"
+type = "number"
+label = "Maximum clamped value"
+help = "Readings above this are clamped down to this ceiling."
+
+[[program.setting]]
+id = "decimals"
+type = "number"
+label = "Decimal places"
+help = "Number of decimal places to round calibrated values to (0 to 6)."
+default = "2"
+min = 0
+max = 6
+whole = true
+
+[[program.setting]]
+id = "unit"
+type = "text"
+label = "Unit label"
+help = "Unit tag written to /unit on the output record. Defaults to the preset unit."
+
+[example]
+say = "A freezer probe reports raw Celsius values. Each reading is converted to Fahrenheit, trimmed by -0.5, and tagged with its unit while keeping raw_value."
+
+[example.set]
+preset = "c-to-f"
+offset = "-0.5"
+decimals = "1"
+
+[[example.step]]
+in = '{"device":"freezer-1","value":-20.0,"ts":"2026-12-26T00:00:00Z"}'
+out = ['{"device":"freezer-1","raw_value":-20.0,"ts":"2026-12-26T00:00:00Z","unit":"F","value":-4.5}']
+
+[[example.step]]
+in = '{"device":"freezer-1","value":-15.0,"ts":"2026-12-26T00:01:00Z"}'
+out = ['{"device":"freezer-1","raw_value":-15.0,"ts":"2026-12-26T00:01:00Z","unit":"F","value":4.5}']
+
+[watch]
+healthy = "behind < 100 and last-input < 5m"
+
+[[watch.figure]]
+id = "devices"
+label = "Devices calibrated"
+show = "count"
+
+[[watch.figure]]
+id = "highest"
+label = "Highest calibrated value"
+show = "max"
+of = "value"
+
+[[watch.figure]]
+id = "lowest"
+label = "Lowest calibrated value"
+show = "min"
+of = "value"
+
+[watch.table]
+
+[[watch.table.column]]
+field = "device"
+label = "Device"
+type = "text"
+
+[[watch.table.column]]
+field = "value"
+label = "Calibrated"
+type = "number"
+
+[[watch.table.column]]
+field = "raw_value"
+label = "Raw"
+type = "number"
+
+[[watch.table.column]]
+field = "unit"
+label = "Unit"
+type = "text"
+
+[[watch.table.column]]
+field = "ts"
+label = "Updated"
+type = "time"

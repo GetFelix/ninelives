@@ -1,0 +1,153 @@
+# The module is library/modules/counter-totalizer.wasm, built from library/programs/counter-totalizer by
+# scripts/library_modules.sh. CI builds it again and holds this hash to what it gets.
+format = 1
+id = "getfelix/counter-totalizer"
+version = "1.0.0"
+name = "Counter and totalizer"
+summary = "Crash-proof trapezoidal rate integrator (kW to kWh, L/min to L) and rollover-safe hardware pulse counter per device."
+licence = "MIT"
+category = "sensors"
+for = ["home", "company"]
+needs-client = 2
+
+[needs]
+level = 12
+
+[[program]]
+name = "totalizer"
+kind = "stream"
+module = "sha256:8a30f64e414fa8124c7c10ce8964c2502d90e541fb69d0d22afc1efd86a61e6f"
+view = "out"
+
+[program.names]
+in = { read = "?", label = "Readings" }
+
+[[program.setting]]
+id = "mode"
+type = "text"
+label = "Totalizer mode"
+help = "Integrate instantaneous rates over time or track a monotonic hardware counter with reset detection."
+default = "integrate"
+choices = ["integrate", "counter"]
+
+[[program.setting]]
+id = "value"
+type = "field"
+label = "Rate or counter field"
+help = "Where the instantaneous rate or pulse count is in a record."
+default = "/value"
+
+[[program.setting]]
+id = "key"
+type = "field"
+label = "Name of the device"
+help = "Where a record names the meter or asset. Each device keeps its own total."
+default = "/device"
+
+[[program.setting]]
+id = "rate-unit"
+type = "text"
+label = "Rate time base"
+help = "Denominator used in integrate mode (per-hour for kW to kWh, per-min for L/min to L)."
+default = "per-hour"
+choices = ["per-sec", "per-min", "per-hour"]
+
+[[program.setting]]
+id = "bucket"
+type = "duration"
+label = "Bucket period"
+help = "Period over which bucket_total accumulates before rolling over cleanly."
+default = "1h"
+min = "1s"
+
+[[program.setting]]
+id = "unit"
+type = "text"
+label = "Total unit label"
+help = "Unit tag written to /unit on the output record, such as kWh or L."
+
+[[program.setting]]
+id = "max-keys"
+type = "number"
+label = "Most devices tracked"
+help = "One more is rejected."
+default = "1000"
+min = 1
+max = 10000
+whole = true
+
+[example]
+say = "A factory pump meter reports cumulative pulses. After a hardware reset from 145 back to 12, totalizer adds 12 instead of emitting a negative spike."
+
+[example.set]
+mode = "counter"
+unit = "L"
+
+[[example.step]]
+in = '{"device":"pump-1","value":100,"ts":"2026-12-26T00:00:00Z"}'
+out = ['{"bucket_total":0.0,"delta":0.0,"device":"pump-1","mode":"counter","resets":0,"rollover":false,"samples":1,"total":0.0,"ts":"2026-12-26T00:00:00Z","unit":"L","value":100.0}']
+
+[[example.step]]
+in = '{"device":"pump-1","value":145,"ts":"2026-12-26T00:01:00Z"}'
+out = ['{"bucket_total":45.0,"delta":45.0,"device":"pump-1","mode":"counter","resets":0,"rollover":false,"samples":2,"total":45.0,"ts":"2026-12-26T00:01:00Z","unit":"L","value":145.0}']
+
+[[example.step]]
+in = '{"device":"pump-1","value":12,"ts":"2026-12-26T00:02:00Z"}'
+out = ['{"bucket_total":57.0,"delta":12.0,"device":"pump-1","mode":"counter","resets":1,"rollover":true,"samples":3,"total":57.0,"ts":"2026-12-26T00:02:00Z","unit":"L","value":12.0}']
+
+[watch]
+healthy = "behind < 100 and last-input < 5m"
+
+[[watch.figure]]
+id = "devices"
+label = "Meters tracked"
+show = "count"
+
+[[watch.figure]]
+id = "fleet-total"
+label = "Combined total"
+show = "sum"
+of = "total"
+
+[[watch.figure]]
+id = "resets"
+label = "Counter rollovers detected"
+show = "sum"
+of = "resets"
+
+[watch.table]
+
+[[watch.table.column]]
+field = "device"
+label = "Device"
+type = "text"
+
+[[watch.table.column]]
+field = "total"
+label = "Total"
+type = "number"
+
+[[watch.table.column]]
+field = "bucket_total"
+label = "Bucket"
+type = "number"
+
+[[watch.table.column]]
+field = "delta"
+label = "Last delta"
+type = "number"
+
+[[watch.table.column]]
+field = "unit"
+label = "Unit"
+type = "text"
+
+[[watch.table.column]]
+field = "resets"
+label = "Resets"
+type = "number"
+
+[[watch.table.column]]
+field = "ts"
+label = "Updated"
+type = "time"

@@ -1,15 +1,15 @@
 +++
 title = "Try it on your computer"
-description = "Start a small NineLives cluster in VMs, watch a program check a shop's orders for fraud, and turn off the machine it runs on."
+description = "Start a NineLives cluster in VMs, watch durable WebAssembly failover, launch 1-click OpenBao, Forgejo, PostgreSQL, or Debian 13 VMs, and replay history."
 template = "quick_start.html"
 
 [extra]
 kicker = "Quick start"
 +++
 
-You get five VMs that boot the same images a real machine does, and Mission Control to watch them with. Nothing is installed on your computer but qemu, and one command deletes it all again. Allow about 15 minutes, most of it downloading.
+You get a full NineLives cluster that boots the same images a real machine does, plus the **Mission Control** desktop app to operate it. Nothing is installed on your computer except QEMU, and one command deletes it all again. Allow about 10–15 minutes, most of it downloading.
 
-You need a Mac with **Apple silicon**, **16 GB** of memory, 10 GB of free disk and [Homebrew](https://brew.sh). On macOS 26 or later nothing asks for your password. Before that, step 2 asks once, to make the VMs' network. On a Windows PC, [start here](#on-windows).
+You need a Mac with **Apple silicon**, **16 GB** of memory, 15 GB of free disk and [Homebrew](https://brew.sh). On macOS 26 or later nothing asks for your password. Before that, step 2 asks once to create the VMs' private host-only network. On a Windows PC, [start here](#on-windows).
 
 ## 1. Get the tools
 
@@ -19,28 +19,35 @@ git clone -b v0.1.0-preview.5 https://github.com/GetFelix/ninelives
 cd ninelives
 ```
 
-If your Mac says it needs the command line developer tools, let it install them and run the line again.
+If your Mac says it needs the command line developer tools, let it install them and run the line again. On M3/M4 Macs running macOS 15+, QEMU 11.1 or later (`brew upgrade qemu`) enables hardware nested KVM for guest VMs.
 
 ## 2. Start the cluster
 
+Start a 7-machine cluster with two compute workers (for both WebAssembly programs and KVM / container VMs):
+
 ```sh
-tools/cluster.sh up
+tools/cluster.sh up --compute 2
 ```
 
-The first time, it fetches about 180 MB. Then it forms a cluster the way an operator would, which takes a few minutes, and ends like this:
+*(If you only want the 5-VM WebAssembly cluster without compute workers, run `tools/cluster.sh up` instead.)*
+
+The first run fetches the `v0.1.0-preview.5` release kit, boots and joins every machine the way an operator does, starts the built-in HTTPS S3 image store signed by the cluster's CA, seeds `system/nl-runner`, all four 1-click container apps (**OpenBao**, **Forgejo**, **PostgreSQL**, **Caddy**), and the **Debian 13** cloud image (`default/debian-13`), creates the `app-net` VLAN 120 network, and ends like this:
 
 ```
-machine    address       power  what it does
-issuer     10.77.0.2     on     signs the cluster's certificates
-core-1     10.77.0.11    on     runs programs: 0 now
-core-2     10.77.0.12    on     runs programs: 1 now
-core-3     10.77.0.13    on     runs programs
-storage-1  10.77.0.21    on     keeps the log
+machine    address         power  what it does
+issuer     10.77.0.2       on     signs the cluster's certificates
+core-1     10.77.0.11      on     runs programs: 0 now
+core-2     10.77.0.12      on     runs programs: 7 now
+core-3     10.77.0.13      on     runs programs: 4 now
+storage-1  10.77.0.21      on     keeps the log
+compute-1  10.77.0.41      on     runs VMs (nested KVM)
+compute-2  10.77.0.42      on     runs VMs (nested KVM)
+s3-store   10.77.0.1:9443  on     holds VM & app images (https://10.77.0.1:9443/ninelives)
 
 Next: `tools/cluster.sh app` opens mission control on it.
 ```
 
-It has also started something to watch: a program that checks a shop's orders for fraud, and a small sample shop on your computer that sends it an order a second for a minute.
+It also starts a sample workload to watch: `order-check`, a durable WebAssembly program that checks a shop's orders for fraud, and a sample shop on your computer that sends it an order a second for a minute.
 
 ## 3. Open Mission Control
 
@@ -48,19 +55,23 @@ It has also started something to watch: a program that checks a shop's orders fo
 tools/cluster.sh app
 ```
 
-It is connected already: the top right says **LIVE**. Explore **Overview → Cluster** (live machine placement and log tail), **Capacity** (live allocations and an interactive single-machine failover simulator backed by `vm-ha`), and **Stats** (live admission outcomes and program lag). Press **Programs**, then **order-check**. That is the fraud check. **Holder** is the machine it runs on, and **Last output** goes up as orders come in.
+Mission Control opens in the **Midnight Sky** Cloud Console workspace and connects automatically to your local cluster: the top right says **LIVE**.
 
-{{ <figure src="/img/quick-start/programs.webp" alt="Mission Control's Programs page. Two programs are running, order-check and admission, both on the machine core-2. Order-check is open below, with its state, its holder and its last output." caption="The fraud check runs on core-2. Yours may be on another machine." /> }}
+- Use the grouped left navigation rail (**Workloads & Apps**, **Infrastructure**, **Observability**, **Security**), toggle the collapsible **Explorer** tree, or press **`⌘K`** (`Ctrl+K` on Linux) to jump anywhere.
+- **Overview** summarizes live cluster health, Felix & `felixd` telemetry, items needing attention, and capacity.
+- Open **Workloads & Apps → Programs**, then click **`order-check`**. **Holder** names the core machine running it, and **Last output** climbs as orders arrive.
+
+{{ <figure src="/img/quick-start/programs.webp" alt="Mission Control's Programs page in the Midnight Sky theme, listing order-check and the cluster controllers with their live holder machine and state." caption="Mission Control connected live to the local cluster. Your order-check holder may be on another core machine." /> }}
 
 ## 4. Place a suspicious order
 
-In the same terminal, order two espresso machines for $1,450 on a card the shop has never seen:
+In your terminal, send an order for two espresso machines totaling $1,450 on a card the shop has never seen:
 
 ```sh
 tools/cluster.sh shop --order 1450
 ```
 
-It is held, and the program says why:
+It is held, and the program explains why:
 
 ```text
 A-413037208  held      $1450.00   2 espresso machines, Theo
@@ -75,24 +86,28 @@ Send twenty more orders:
 tools/cluster.sh shop --orders 20
 ```
 
-While they go, open a second terminal and turn off the holder that Mission Control names, here core-2:
+While they flow, open a second terminal and power off the holder machine that Mission Control names (for example `core-2`):
 
 ```sh
 cd ninelives
 tools/cluster.sh stop core-2
 ```
 
-Within seconds another machine holds the program, and the orders go on. Each of the twenty gets one decision, because the program's state is in the log and not on the machine that went away.
+Within seconds another core machine claims the lease and resumes `order-check` from its exact offset. Every order gets exactly one decision because the program's state lives in the Felix log rather than on the dead machine.
 
-{{ <figure src="/img/quick-start/moved.webp" alt="The same page after core-2 was turned off. Order-check is running on core-3 with epoch 2, and the list of machines says that one is lost." caption="The same program on core-3. Epoch 2 means that a second machine has taken it." /> }}
+{{ <figure src="/img/quick-start/moved.webp" alt="Mission Control after core-2 is powered off, showing order-check resumed on another core machine at a higher epoch while the cluster flags the stopped node." caption="After stopping its holder, order-check resumes on a surviving core machine at a higher epoch with zero dropped or duplicate decisions." /> }}
 
-`tools/cluster.sh start core-2` turns the machine on again.
+Bring the machine back anytime:
+
+```sh
+tools/cluster.sh start core-2
+```
 
 ## 6. Ask what another rule would have done
 
-Every order is still in the log, so you can run them all again under a stricter limit and see which decisions change. Nothing in the cluster does.
+Every order stays in the log, so you can replay history under a stricter policy and inspect every decision that would change — without affecting the live cluster.
 
-Open **Activity → Why → Speculative Replay & Diff (`fx what-if`)** in Mission Control to adjust rules interactively and inspect every diverged output side by side (including hybrid `nl-door` + container VM trails with zero VMs running and zero side effects), or run the same check from your terminal:
+Open **Observability → Activity → Why → Speculative Replay & Diff (`fx what-if`)** in Mission Control to adjust rules interactively and diff every diverged output side by side (including hybrid `nl-door` + container VM trails with zero VMs running and zero side effects), or run the same check from your terminal:
 
 ```sh
 tools/cluster.sh fx what-if /proc/order-check \
@@ -108,79 +123,97 @@ input 2 output 0, decision A-412982306: changed
   ...
 ```
 
-## 7. Boot and manage a replicated Debian 13 VM (optional)
+## 7. Launch a 1-click container app (OpenBao, Forgejo, PostgreSQL, or Caddy)
 
-To run KVM virtual machines alongside durable WebAssembly programs, start the cluster with two compute workers (`compute-1` and `compute-2`, prebuilt for both Apple silicon `aarch64` and Linux `x86_64`):
+Because `tools/cluster.sh up --compute 2` pre-seeds `system/nl-runner` and all four container apps into your cluster's S3 store, you can launch full container workloads inside hardware-isolated micro-VMs with zero Docker required:
+
+1. In Mission Control, open **Workloads & Apps → Library** and pick **OpenBao**, **Forgejo**, **PostgreSQL**, or **Caddy**.
+2. Review the pre-populated form (`app-net` on VLAN 120 is selected automatically, defaults fit comfortably alongside other apps on your 4 GiB compute workers), enter a hostname such as `vault.internal`, and click **Start**.
+3. Open the running app under **Workloads & Apps → Apps** (or **Open VM & Containers**) to watch live container status and rate-limited guest logs (`plg.vm.app.<vm>.{state,log}`).
+
+Reach any app's web UI or TCP port from your computer using the built-in VLAN port forwarder:
 
 ```sh
-tools/cluster.sh up --compute 2
+# OpenBao UI -> http://127.0.0.1:8200/ui/
+tools/cluster.sh forward openbao-vault 8200
+
+# Forgejo Git web UI -> http://127.0.0.1:3000/
+tools/cluster.sh forward repo-forgejo 3000
+
+# PostgreSQL -> psql postgres://postgres@127.0.0.1:5432/app
+tools/cluster.sh forward app-postgres 5432
+
+# Caddy web server -> http://127.0.0.1:8080/
+tools/cluster.sh forward web-caddy 80
 ```
 
-First, create a private VLAN network and a 2-copy replicated volume across both compute nodes:
+To package your own OCI image directory offline into a read-only EROFS disk for `nl-runner`:
 
 ```sh
-tools/cluster.sh fx network create demo-net \
-  --subnet 10.20.0.0/24 --pool 10.20.0.10-10.20.0.50 \
-  --gateway 10.20.0.1 --vlan 120
-
-# If your cluster has an image library with Debian 13 uploaded (`fx image upload ... --name debian-13`),
-# pass `--image default/debian-13` here to populate the volume automatically:
-tools/cluster.sh fx volume create demo-os --size 4 --copies 2 --image default/debian-13
+tools/cluster.sh fx image flatten ./my-app-oci ./my-app.erofs --arch arm64
 ```
 
-*(Without an object store, omit `--image default/debian-13` to allocate a blank 4 GiB replicated volume, stop the compute nodes briefly, and write the raw Debian 13 cloud image from [cloud.debian.org](https://cloud.debian.org/images/cloud/trixie/latest/) into both replicas' volume files before starting the VM.)*
+## 8. Boot, SSH into, and live-migrate a replicated Linux VM
 
-Next, create and start a high-availability VM attached to that replicated disk and VLAN network:
+`tools/cluster.sh up --compute 2` automatically seeds **`default/debian-13`** (cached across resets in `~/.ninelives-dev/os-images`). You can also seed **Ubuntu 24.04** or **Fedora 41** in one command:
 
 ```sh
+tools/cluster.sh seed-os ubuntu-24.04
+tools/cluster.sh seed-os fedora-41
+```
+
+Create a replicated Debian 13 VM either in Mission Control (**Workloads & Apps → Library → Debian 13**, which shows a live **image ready** badge, or **Infrastructure → Virtual machines → Create VM** with `default/debian-13` and `app-net` pre-selected) or from your terminal:
+
+```sh
+tools/cluster.sh fx volume create demo-os --size 10 --copies 2 --image default/debian-13
+
 tools/cluster.sh fx vm create demo-vm \
   --vcpus 2 --memory 1024 \
   --disk demo-os,boot \
-  --network demo-net \
-  --user ops --ssh-key ~/.ssh/id_ed25519.pub \
+  --network app-net \
+  --user debian --ssh-key ~/.ssh/id_ed25519.pub \
   --priority critical --grace 20
 
 tools/cluster.sh fx ls /vol
 tools/cluster.sh fx ls /vm --namespace default
 ```
 
-Open **Virtual machines → demo-vm** in Mission Control:
+Forward SSH from your computer straight into the guest on VLAN 120:
 
-- **Summary & Hardware:** Start, Stop, Restart, Force stop, **Live migrate…** (QMP RAM streaming with `pause-before-switchover` and claim-epoch fencing), and Delete directly from the UI.
-- **Metrics & Graphs:** Live CPU, memory, disk I/O, and network telemetry (`1h / 24h / 7d`).
-- **Snapshots & Clones:** Instant copy-on-write snapshots and rollback, auto-expiring staging clones (`ninelives:vm/copy@1`), and client-side encrypted off-node backups.
-- **Console & Access:** Interactive **Serial Console (UART)**, pure-Rust **Graphical Screen (VNC / RFB 3.8)** over mTLS Felix streams (zero open VNC TCP ports), and **Short-Lived Cert SSH** (`nl-credentials`).
+```sh
+tools/cluster.sh forward demo-vm 22
+# Prints: ssh debian@127.0.0.1 -p 2222
+```
 
-Now turn off the compute host running `demo-vm` (for example `compute-2`):
+Open **Infrastructure → Virtual machines → `demo-vm`** in Mission Control to explore all six tabs:
+
+- **Overview:** Start, Stop, Restart, Force stop, **Live migrate…** (real inter-node TLS 1.3 mTLS RAM streaming on port `7440` with `pause-before-switchover` and epoch-fenced handover), and Delete.
+- **Monitoring:** Live CPU, memory, disk I/O, and network telemetry (`1h / 24h / 7d`).
+- **Console & Access:** Interactive **Serial Console (UART)**, pure-Rust **Graphical Screen (VNC / RFB 3.8)** over mTLS Felix streams (zero open VNC TCP ports), **1-click SSH forward**, and **Short-Lived Cert SSH** (`nl-credentials`).
+- **Storage & Network:** Attached volumes, copy-on-write snapshots and rollback, auto-expiring staging clones (`ninelives:vm/copy@1`), client-side encrypted off-node backups, and VLAN IPAM leases.
+- **Spec:** Complete desired and observed machine configuration.
+- **Why:** Full audit log and causal provenance (`fx why /vm/demo-vm`).
+
+Try a live failover by powering off the compute worker running `demo-vm` (for example `compute-2`):
 
 ```sh
 tools/cluster.sh stop compute-2
 ```
 
-Mission Control flags the lost host and marks `demo-vm` **machine down**; after the 20-second grace period, `vm-ha` fences the dead host, promotes the up-to-date disk copy on `compute-1`, and starts `demo-vm` automatically on the surviving machine with the same IP address and disk contents. Trace the placement decision back to the Felix log at any time:
+Mission Control flags the lost worker; after the 20-second grace period, `vm-ha` fences the dead host, promotes the surviving replica on `compute-1`, and boots `demo-vm` automatically with the same IP address and disk contents. Trace the placement decision back to the Felix log at any time:
 
 ```sh
 tools/cluster.sh fx why /vm/demo-vm
 ```
 
-## 8. Launch a 1-click container app with `nl-runner` (optional)
-
-`tools/cluster.sh up --compute 2` automatically starts a built-in HTTPS S3 image store signed by your cluster's CA, uploads `system/nl-runner`, and seeds every advertised container app in the Library (**OpenBao**, **PostgreSQL**, **Forgejo**, and **Caddy**) with zero Docker required.
-
-Open **Library** in Mission Control, pick any container app (for example **OpenBao** or **PostgreSQL**), fill in its settings (such as `vault.internal`), click **Start**, and then click **Open VM & Containers** to watch live container status and rate-limited guest logs (`plg.vm.app.<vm>.{state,log}`) in the **App & Containers** tab.
-
-To flatten any local OCI image directory offline into a read-only EROFS disk for `nl-runner`:
-
-```sh
-tools/cluster.sh fx image flatten ./my-app-oci ./my-app.erofs --arch arm64
-```
+You can also inspect **Observability → Stats** (live Felix & `felixd` cluster telemetry), **Security → Access** (OIDC PKCE S256 sign-in, live grants, RBAC, and tenant quotas), and **Infrastructure → Machines → `<machine>` → Replace node** (quorum- and replica-safe compromised-node replacement).
 
 ## 9. Clean up
 
 ```sh
 tools/cluster.sh down     # turn it all off; `up` brings it back as it was
-tools/cluster.sh reset    # delete the cluster
-rm -r ~/.ninelives-dev    # and everything it downloaded
+tools/cluster.sh reset    # delete the cluster (keeps downloaded kit and OS image cache)
+rm -r ~/.ninelives-dev    # remove everything downloaded
 ```
 
 ## On Windows
@@ -216,6 +249,6 @@ sudo ip link set nldev0 up
 
 ## If it doesn't work, or you want to know more
 
-- [A cluster on your own computer](https://github.com/GetFelix/ninelives/blob/main/docs/guides/cluster-in-vms.md) says what runs where, what each step does, and what to do about the errors you might see.
+- [A cluster on your own computer](https://github.com/GetFelix/ninelives/blob/main/docs/guides/cluster-in-vms.md) explains what runs where, what each step does, how `forward` and `seed-os` work, and how to troubleshoot common errors.
 - It is for trying things out. The keys are throwaway ones, there is one copy of the log, and only your computer can reach the machines.
 - Something odd? Say so in [Discussions](https://github.com/GetFelix/ninelives/discussions).

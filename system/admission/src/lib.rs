@@ -190,6 +190,12 @@ pub const TYPES: &[TypeRule] = &[
         machines::forget,
     ),
     rule(
+        machines::REPLACE,
+        machines::REPLACE_GRANT,
+        &[],
+        machines::replace,
+    ),
+    rule(
         "ninelives:library/offer@1",
         library::OFFER,
         &[],

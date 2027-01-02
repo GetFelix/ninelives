@@ -7,6 +7,7 @@
 //! the drivers' come in a later slice.
 
 use std::fmt::Write as _;
+use std::path::PathBuf;
 
 pub(crate) mod run;
 
@@ -54,8 +55,9 @@ pub(crate) struct Ask {
     pub(crate) reason: String,
     pub(crate) keep_evidence: bool,
     pub(crate) retire: bool,
+    pub(crate) force_compromised: bool,
     pub(crate) json: bool,
-    /// With `--yes`: run the steps fx can run, at the issuer.
+    /// With `--yes`: run the steps fx can run, at the issuer and control plane.
     pub(crate) run: Option<Box<RunWith>>,
 }
 
@@ -66,8 +68,11 @@ pub(crate) struct RunWith {
     /// `--cut-off`: the person's word that the machine is powered off or
     /// unplugged, since no driver does step 1 yet.
     pub(crate) cut_off: bool,
-    /// The control plane, for step 4, when `--control-plane` is set.
+    /// The control plane, for quorum/replica checks, Raft leave, step 4,
+    /// lease eviction, and credential rotation, when `--control-plane` is set.
     pub(crate) control_plane: Option<crate::controlplane::CpConn>,
+    /// Optional wipe/reimage executable hook invoked at step 8 (`--wipe-hook`).
+    pub(crate) wipe_hook: Option<PathBuf>,
 }
 
 /// Who carries a step out.
@@ -139,9 +144,10 @@ pub(crate) fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Re
     let mut node = None;
     let mut role = None;
     let mut reason = None;
-    let mut flags = (false, false, false);
+    let mut flags = (false, false, false, false);
     let mut yes = false;
     let mut cut_off = false;
+    let mut wipe_hook: Option<PathBuf> = None;
     let mut given: Vec<(&str, String)> = Vec::new();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -166,8 +172,18 @@ pub(crate) fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Re
             "--keep-evidence" => flags.0 = true,
             "--retire" => flags.1 = true,
             "--json" => flags.2 = true,
+            "--force-compromised" => flags.3 = true,
             "--yes" => yes = true,
             "--cut-off" => cut_off = true,
+            "--wipe-hook" => {
+                let v = args.next().ok_or("--wipe-hook needs an executable path")?;
+                if v.trim().is_empty() {
+                    return Err("--wipe-hook needs a non-empty path".to_owned());
+                }
+                if wipe_hook.replace(PathBuf::from(v)).is_some() {
+                    return Err("--wipe-hook given twice".to_owned());
+                }
+            }
             flag if crate::config::ISSUER_SETTINGS
                 .iter()
                 .chain(crate::controlplane::SETTINGS.iter())
@@ -217,10 +233,12 @@ pub(crate) fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Re
             conn,
             cut_off,
             control_plane,
+            wipe_hook,
         }))
-    } else if cut_off || !given.is_empty() {
+    } else if cut_off || wipe_hook.is_some() || !given.is_empty() {
         return Err(
-            "--cut-off, the issuer settings and the control plane settings are for a run, with --yes"
+            "--cut-off, --wipe-hook, the issuer settings and the control plane settings are for a \
+             run, with --yes"
                 .to_owned(),
         );
     } else {
@@ -232,6 +250,7 @@ pub(crate) fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Re
         reason: reason.ok_or("give a reason with --reason; it is recorded")?,
         keep_evidence: flags.0,
         retire: flags.1,
+        force_compromised: flags.3,
         json: flags.2,
         run,
     })
@@ -417,6 +436,13 @@ pub(crate) fn text(ask: &Ask, steps: &[Step]) -> String {
         let _ = writeln!(out, "         by:      {}", s.owner.name());
         let _ = writeln!(out, "         grant:   {}", s.grant);
     }
+    if ask.force_compromised {
+        let _ = writeln!(
+            out,
+            "\n--force-compromised is set: proceeds under degraded non-quorum-breaking conditions, \
+             but never bypasses the core majority quorum or sole-replica-holder safety checks."
+        );
+    }
     if ask.role == Role::Core {
         let _ = writeln!(
             out,
@@ -450,6 +476,9 @@ pub(crate) fn json(ask: &Ask, steps: &[Step]) -> String {
         "node": ask.node,
         "role": ask.role.name(),
         "reason": ask.reason,
+        "force_compromised": ask.force_compromised,
+        "keep_evidence": ask.keep_evidence,
+        "retire": ask.retire,
         "preview": true,
         "steps": rows,
     });
@@ -691,5 +720,63 @@ mod tests {
         let j = json(&a, &plan(&a));
         assert!(j.contains("\"preview\":true"));
         assert!(j.contains("\"label\":\"9\""));
+    }
+
+    #[test]
+    fn force_compromised_and_wipe_hook_flags_parse_cleanly() {
+        let env = |v: &str| match v {
+            "FX_ISSUER" => Some("10.0.0.1:7443".to_owned()),
+            "FX_ISSUER_NAME" => Some("issuer.cluster.example".to_owned()),
+            "FX_ISSUER_ROOT" => Some("ab".repeat(32)),
+            "FX_OPERATOR_CERT" => Some("/op/cert.pem".to_owned()),
+            "FX_OPERATOR_KEY" => Some("/op/key.pem".to_owned()),
+            _ => None,
+        };
+        let preview = ask("core", &["--force-compromised"]);
+        assert!(preview.force_compromised);
+        assert!(text(&preview, &plan(&preview)).contains("never bypasses"));
+        assert!(json(&preview, &plan(&preview)).contains("\"force_compromised\":true"));
+
+        // --wipe-hook requires --yes.
+        assert!(
+            parse(
+                &args(&[
+                    "replace",
+                    "worker-2",
+                    "--role",
+                    "worker",
+                    "--reason",
+                    "alert",
+                    "--wipe-hook",
+                    "/usr/local/bin/wipe.sh",
+                ]),
+                &env
+            )
+            .unwrap_err()
+            .contains("with --yes")
+        );
+
+        let with_hook = parse(
+            &args(&[
+                "replace",
+                "core-2",
+                "--role",
+                "core",
+                "--reason",
+                "alert",
+                "--force-compromised",
+                "--yes",
+                "--cut-off",
+                "--wipe-hook",
+                "/usr/local/bin/wipe.sh",
+            ]),
+            &env,
+        )
+        .unwrap();
+        assert!(with_hook.force_compromised);
+        assert_eq!(
+            with_hook.run.unwrap().wipe_hook,
+            Some(PathBuf::from("/usr/local/bin/wipe.sh"))
+        );
     }
 }

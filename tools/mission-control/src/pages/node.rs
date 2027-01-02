@@ -6,6 +6,7 @@
 //! cluster's is in `found`, and has no operations.
 
 mod found;
+mod replace;
 mod telemetry;
 
 use dioxus::prelude::*;

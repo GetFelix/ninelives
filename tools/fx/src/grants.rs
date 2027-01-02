@@ -102,6 +102,7 @@ pub(crate) const ACTIONS: &[Action] = &[
     action("node.reboot", "machine", "machines"),
     action("node.poweroff", "machine", "machines"),
     action("node.forget", "machine", "machines"),
+    action("node.replace", "machine", "machines"),
     action("node.view", "machine", "machines"),
     action("credential.set", "credential", "credentials"),
     action("credential.delete", "credential", "credentials"),

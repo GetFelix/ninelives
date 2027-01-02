@@ -219,6 +219,15 @@ fn every_type_needs_its_own_grant() {
         ("node/reboot", "core-2", stop(120)),
         ("node/poweroff", "core-2", stop(120)),
         ("node/forget", "core-2", json!({})),
+        (
+            "node/replace",
+            "core-2",
+            json!({
+                "role": "core",
+                "reason": "compromised alert",
+                "quorum": {"total_cores": 3, "healthy_cores": 2}
+            }),
+        ),
         ("machine/labels", "core-2", json!({"labels": {"gpu": true}})),
         ("library/offer", "acme_importer", offer("1.0.0", 'a')),
         ("library/withdraw", "acme_importer", offer("1.0.0", 'a')),
@@ -664,6 +673,237 @@ fn a_machine_is_forgotten_by_its_name_alone() {
     admission.now = NOW + 300 + 600;
     assert_eq!(admission.ask(ANA, "node/forget", "core-1", json!({})), "ok");
     assert!(admission.owners.resources.is_empty());
+}
+
+#[test]
+fn node_replace_enforces_core_quorum_storage_replicas_and_force_compromised() {
+    // (a) Healthy 3-core replacement (2 of 3 remain healthy >= majority 2) and
+    //     healthy worker replacement succeed.
+    let mut admission = Admission::anas();
+    assert_eq!(
+        admission.ask(
+            ANA,
+            "node/replace",
+            "core-1",
+            json!({
+                "role": "core",
+                "reason": "compromised ssh key",
+                "quorum": {"total_cores": 3, "healthy_cores": 2}
+            }),
+        ),
+        "ok"
+    );
+    // Idempotent retry on the same node succeeds.
+    assert_eq!(
+        admission.ask(
+            ANA,
+            "node/replace",
+            "core-1",
+            json!({
+                "role": "core",
+                "reason": "compromised ssh key",
+                "quorum": {"total_cores": 3, "healthy_cores": 2}
+            }),
+        ),
+        "ok"
+    );
+    // A second machine cannot start replacement during the hold without force_compromised.
+    assert_eq!(
+        admission.ask(
+            ANA,
+            "node/replace",
+            "worker-2",
+            json!({"role": "worker", "reason": "compromised worker"}),
+        ),
+        "one_at_a_time"
+    );
+    // With force_compromised, a worker replacement proceeds immediately.
+    assert_eq!(
+        admission.ask(
+            ANA,
+            "node/replace",
+            "worker-2",
+            json!({
+                "role": "worker",
+                "reason": "compromised worker",
+                "force_compromised": true
+            }),
+        ),
+        "ok"
+    );
+
+    // (b) Quorum-loss refusal on a 3-core cluster when another core is down:
+    //     only 1 of 3 cores would remain healthy (< majority 2). Refused even
+    //     with force_compromised=true.
+    let mut admission = Admission::anas();
+    for force in [false, true] {
+        assert_eq!(
+            admission.ask(
+                ANA,
+                "node/replace",
+                "core-1",
+                json!({
+                    "role": "core",
+                    "reason": "compromised core",
+                    "force_compromised": force,
+                    "quorum": {"total_cores": 3, "healthy_cores": 1}
+                }),
+            ),
+            "quorum_loss",
+            "force={force}"
+        );
+    }
+    // Single-core cluster (0 of 1 remaining) is also refused.
+    assert_eq!(
+        admission.ask(
+            ANA,
+            "node/replace",
+            "core-1",
+            json!({
+                "role": "core",
+                "reason": "compromised single core",
+                "force_compromised": true,
+                "quorum": {"total_cores": 1, "healthy_cores": 0}
+            }),
+        ),
+        "quorum_loss"
+    );
+    // 5-core cluster with 1 other core down: 3 of 5 remain (>= majority 3).
+    // Requires explicit force_compromised because another core is already down.
+    assert_eq!(
+        admission.ask(
+            ANA,
+            "node/replace",
+            "core-1",
+            json!({
+                "role": "core",
+                "reason": "compromised core on 5-node cluster",
+                "quorum": {"total_cores": 5, "healthy_cores": 3}
+            }),
+        ),
+        "degraded_quorum"
+    );
+    assert_eq!(
+        admission.ask(
+            ANA,
+            "node/replace",
+            "core-1",
+            json!({
+                "role": "core",
+                "reason": "compromised core on 5-node cluster",
+                "force_compromised": true,
+                "quorum": {"total_cores": 5, "healthy_cores": 3}
+            }),
+        ),
+        "ok"
+    );
+
+    // (c) Storage-replica safety refusal when replacing the sole remaining
+    //     replica holder — refused even with force_compromised=true.
+    let mut admission = Admission::anas();
+    for force in [false, true] {
+        assert_eq!(
+            admission.ask(
+                ANA,
+                "node/replace",
+                "storage-1",
+                json!({
+                    "role": "storage",
+                    "reason": "compromised storage node",
+                    "force_compromised": force,
+                    "storage": {
+                        "sole_replica_volumes": ["pgdata", "ledger"],
+                        "healthy_storage_peers": 2
+                    }
+                }),
+            ),
+            "sole_replica_holder",
+            "force={force}"
+        );
+    }
+    // Storage node with 0 healthy peers is refused without force_compromised.
+    assert_eq!(
+        admission.ask(
+            ANA,
+            "node/replace",
+            "storage-1",
+            json!({
+                "role": "storage",
+                "reason": "disk failure",
+                "mode": "failed",
+                "storage": {
+                    "sole_replica_volumes": [],
+                    "healthy_storage_peers": 0
+                }
+            }),
+        ),
+        "no_storage_peers"
+    );
+    // Healthy storage replacement (no sole replicas, healthy peers remain) succeeds.
+    assert_eq!(
+        admission.ask(
+            ANA,
+            "node/replace",
+            "storage-1",
+            json!({
+                "role": "storage",
+                "reason": "compromised storage node",
+                "keep_evidence": true,
+                "storage": {
+                    "sole_replica_volumes": [],
+                    "healthy_storage_peers": 2
+                }
+            }),
+        ),
+        "ok"
+    );
+
+    // Schema and input validation checks.
+    let mut admission = Admission::anas();
+    for (key, body, word) in [
+        (
+            "bad.id",
+            json!({"role": "worker", "reason": "x"}),
+            "invalid_key",
+        ),
+        ("worker-1", json!({"role": "worker"}), "invalid_body"),
+        (
+            "worker-1",
+            json!({"role": "worker", "reason": "   "}),
+            "invalid_body",
+        ),
+        (
+            "core-1",
+            json!({"role": "core", "reason": "missing quorum"}),
+            "invalid_body",
+        ),
+        (
+            "storage-1",
+            json!({"role": "storage", "reason": "missing storage"}),
+            "invalid_body",
+        ),
+        (
+            "worker-1",
+            json!({
+                "role": "worker",
+                "reason": "disk failed",
+                "mode": "failed",
+                "force_compromised": true
+            }),
+            "invalid_body",
+        ),
+        (
+            "worker-1",
+            json!({"role": "worker", "reason": "x", "extra": 1}),
+            "invalid_body",
+        ),
+    ] {
+        assert_eq!(
+            admission.ask(ANA, "node/replace", key, body),
+            word,
+            "key={key}"
+        );
+    }
 }
 
 fn offer(version: &str, hash: char) -> Value {

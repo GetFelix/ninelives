@@ -1086,6 +1086,39 @@ pub fn network_delete_request(name: &str) -> Result<Request, String> {
 pub const NODE_REBOOT: &str = "ninelives:node/reboot@1";
 pub const NODE_POWEROFF: &str = "ninelives:node/poweroff@1";
 pub const NODE_FORGET: &str = "ninelives:node/forget@1";
+pub const NODE_REPLACE: &str = "ninelives:node/replace@1";
+
+/// Core/broker quorum snapshot included with a `ninelives:node/replace@1` request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NodeReplaceQuorum {
+    /// Total voting core machines before replacement.
+    pub total_cores: u32,
+    /// Healthy voting core machines remaining after evicting the target node.
+    pub healthy_cores: u32,
+}
+
+/// Storage replica health snapshot included with a `ninelives:node/replace@1` request.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NodeReplaceStorage {
+    /// Volumes or shards whose sole remaining healthy replica resides on this node.
+    pub sole_replica_volumes: Vec<String>,
+    /// Other healthy storage machines available to receive reassigned replicas.
+    pub healthy_storage_peers: Option<u32>,
+}
+
+/// Specification for a `ninelives:node/replace@1` request (S25, #75).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NodeReplaceSpec {
+    pub id: String,
+    pub role: String,
+    pub reason: String,
+    pub mode: String,
+    pub force_compromised: bool,
+    pub keep_evidence: bool,
+    pub retire: bool,
+    pub quorum: Option<NodeReplaceQuorum>,
+    pub storage: Option<NodeReplaceStorage>,
+}
 
 fn node_stop_request(
     kind: &str,
@@ -1140,6 +1173,97 @@ pub fn node_forget_request(id: &str) -> Result<Request, String> {
         key: id.to_owned(),
         seen: None,
         body: serde_json::json!({}),
+    })
+}
+
+/// Builds `ninelives:node/replace@1` to replace a compromised or failed machine (S25, #75).
+pub fn node_replace_request(spec: &NodeReplaceSpec) -> Result<Request, String> {
+    let id = spec.id.trim();
+    let bytes = id.as_bytes();
+    let valid_dns_label = (1..=63).contains(&bytes.len())
+        && bytes
+            .iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+        && bytes.first() != Some(&b'-')
+        && bytes.last() != Some(&b'-');
+    if !valid_dns_label {
+        return Err(format!("Machine id “{id}” is not a valid node id"));
+    }
+    let role = spec.role.trim();
+    if !matches!(role, "core" | "storage" | "worker") {
+        return Err("Role must be core, storage, or worker".to_owned());
+    }
+    let reason = spec.reason.trim();
+    if reason.is_empty() || reason.len() > 500 {
+        return Err("Reason must be 1 to 500 bytes".to_owned());
+    }
+    let mode = spec.mode.trim();
+    if !matches!(mode, "compromised" | "failed") {
+        return Err("Mode must be compromised or failed".to_owned());
+    }
+    if mode == "failed" && spec.force_compromised {
+        return Err("force_compromised applies only to compromised-node replacement".to_owned());
+    }
+    if role == "core" && spec.quorum.is_none() {
+        return Err("Replacing a core machine requires a quorum snapshot".to_owned());
+    }
+    if let Some(q) = spec.quorum {
+        if q.total_cores == 0 || q.total_cores > 64 {
+            return Err("quorum.total_cores must be between 1 and 64".to_owned());
+        }
+        if q.healthy_cores > q.total_cores {
+            return Err("quorum.healthy_cores cannot exceed quorum.total_cores".to_owned());
+        }
+    }
+    if role == "storage" && spec.storage.is_none() {
+        return Err("Replacing a storage machine requires a storage replica snapshot".to_owned());
+    }
+
+    let mut body = serde_json::Map::new();
+    body.insert("role".to_owned(), serde_json::Value::from(role));
+    body.insert("reason".to_owned(), serde_json::Value::from(reason));
+    body.insert("mode".to_owned(), serde_json::Value::from(mode));
+    if spec.force_compromised {
+        body.insert(
+            "force_compromised".to_owned(),
+            serde_json::Value::from(true),
+        );
+    }
+    if spec.keep_evidence {
+        body.insert("keep_evidence".to_owned(), serde_json::Value::from(true));
+    }
+    if spec.retire {
+        body.insert("retire".to_owned(), serde_json::Value::from(true));
+    }
+    if let Some(q) = spec.quorum {
+        body.insert(
+            "quorum".to_owned(),
+            serde_json::json!({
+                "total_cores": q.total_cores,
+                "healthy_cores": q.healthy_cores,
+            }),
+        );
+    }
+    if let Some(s) = &spec.storage {
+        let mut storage_obj = serde_json::Map::new();
+        storage_obj.insert(
+            "sole_replica_volumes".to_owned(),
+            serde_json::Value::from(s.sole_replica_volumes.clone()),
+        );
+        if let Some(peers) = s.healthy_storage_peers {
+            storage_obj.insert(
+                "healthy_storage_peers".to_owned(),
+                serde_json::Value::from(peers),
+            );
+        }
+        body.insert("storage".to_owned(), serde_json::Value::Object(storage_obj));
+    }
+
+    Ok(Request {
+        kind: NODE_REPLACE.to_owned(),
+        key: id.to_owned(),
+        seen: None,
+        body: serde_json::Value::Object(body),
     })
 }
 

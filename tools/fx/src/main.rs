@@ -38,6 +38,7 @@ mod replace;
 mod run;
 mod stop;
 mod storage;
+mod stream;
 mod tokens;
 mod typed;
 mod undo;
@@ -165,6 +166,7 @@ fn run(command: Command) -> ExitCode {
         }
         Command::Cluster(c) => cluster_command(&c),
         Command::Grant(g) => grant_command(&g),
+        Command::Stream(s) => stream_command(&s),
         Command::Why { record, json, conn } => {
             let (bare, offset) = record
                 .split_once('@')
@@ -2177,6 +2179,19 @@ fn grant_command(g: &grants::Grants) -> ExitCode {
     match grants::run(&mut cp, g) {
         Ok((grants::Ended::Done, text)) => out(&text, ExitCode::SUCCESS),
         Ok((grants::Ended::NotHeld, text)) => out(&text, ExitCode::from(1)),
+        Err(error) => fail(&error),
+    }
+}
+
+/// `fx stream ls`, `fx stream mount` and `fx stream unmount`: stream listing
+/// and native MQTT topic prefix mounts via the Felix control plane HTTP API.
+fn stream_command(s: &stream::Given) -> ExitCode {
+    let mut cp = match controlplane::Https::new(&s.control_plane) {
+        Ok(cp) => cp,
+        Err(error) => return fail(&error),
+    };
+    match stream::run(&mut cp, s) {
+        Ok(text) => out(&text, ExitCode::SUCCESS),
         Err(error) => fail(&error),
     }
 }

@@ -1605,5 +1605,225 @@ pub(crate) fn principal_id(iss: &str, sub: &str) -> String {
     crate::issuer::sha256_hex(&input)
 }
 
+/// One stream as reported by the Felix control plane HTTP API.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StreamInfo {
+    pub(crate) stream: String,
+    pub(crate) shards: u32,
+    pub(crate) replication_factor: u32,
+    pub(crate) durable: bool,
+    pub(crate) consistency: Option<String>,
+    pub(crate) delivery: Option<String>,
+    pub(crate) mount: Option<String>,
+}
+
+/// Stream management calls at the Felix control plane (`fx stream`).
+/// Tests use a fake.
+pub(crate) trait Streams {
+    /// Lists every stream in `namespace`.
+    fn list_streams(&mut self, namespace: &str) -> Result<Vec<StreamInfo>, String>;
+    /// Sets (`Some(prefix)`) or clears (`None`) the MQTT topic prefix mount on
+    /// `stream` in `namespace`.
+    fn set_stream_mount(
+        &mut self,
+        namespace: &str,
+        stream: &str,
+        mount: Option<&str>,
+    ) -> Result<StreamInfo, String>;
+}
+
+/// Extracts a human-readable error message from a control-plane JSON or plain
+/// text error response body, escaped for safe terminal display.
+fn error_detail(body: &[u8]) -> String {
+    if let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(body) {
+        for key in ["message", "error", "detail"] {
+            if let Some(msg) = parsed.get(key).and_then(serde_json::Value::as_str)
+                && !msg.trim().is_empty()
+            {
+                let clipped = msg.as_bytes().get(..msg.len().min(300)).unwrap_or_default();
+                return escape(clipped);
+            }
+        }
+    }
+    let shown = body.get(..body.len().min(200)).unwrap_or_default();
+    escape(shown)
+}
+
+/// Parses one stream JSON object from the Felix control plane.
+pub(crate) fn stream_info_of(item: &serde_json::Value) -> Result<StreamInfo, String> {
+    let stream = item
+        .get("stream")
+        .or_else(|| item.get("name"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| "the control plane returned a stream without a stream name".to_owned())?;
+    let u32_field = |key: &str, default: u32| -> u32 {
+        item.get(key)
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(default)
+    };
+    let str_field = |key: &str| -> Option<String> {
+        item.get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    };
+    let mount = match item.get("mount") {
+        Some(serde_json::Value::String(s)) if !s.is_empty() => Some(s.clone()),
+        _ => None,
+    };
+    Ok(StreamInfo {
+        stream,
+        shards: u32_field("shards", 1),
+        replication_factor: u32_field("replication_factor", 1),
+        durable: item
+            .get("durable")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true),
+        consistency: str_field("consistency"),
+        delivery: str_field("delivery"),
+        mount,
+    })
+}
+
+/// Parses a `GET .../streams` response body: accepts a bare JSON array as well
+/// as an object wrapping `items` or `streams`.
+pub(crate) fn streams_of(body: &[u8]) -> Result<Vec<StreamInfo>, String> {
+    let parsed: serde_json::Value = serde_json::from_slice(body)
+        .map_err(|_| "the control plane's stream list is not valid JSON".to_owned())?;
+    let items = match &parsed {
+        serde_json::Value::Array(items) => items,
+        serde_json::Value::Object(map) => map
+            .get("items")
+            .or_else(|| map.get("streams"))
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| {
+                "the control plane's stream list is not a JSON array or {items/streams} object"
+                    .to_owned()
+            })?,
+        _ => {
+            return Err("the control plane's stream list is not a JSON array".to_owned());
+        }
+    };
+    items.iter().map(stream_info_of).collect()
+}
+
+impl Streams for Https {
+    fn list_streams(&mut self, namespace: &str) -> Result<Vec<StreamInfo>, String> {
+        let path = format!(
+            "/v1/tenants/{}/namespaces/{namespace}/streams",
+            self.conn.tenant
+        );
+        let (status, answer) = self.request("GET", &path, "")?;
+        match status {
+            200 => streams_of(&answer),
+            401 => Err(
+                "the control plane refused fx's token (401) to list streams: it ran out or was \
+                 revoked; get a new one with fx cluster token --audience controlplane"
+                    .to_owned(),
+            ),
+            403 => Err(format!(
+                "the control plane refused to list streams in namespace {namespace} (403): it \
+                 needs stream.manage or namespace.view over the namespace"
+            )),
+            404 => Err(format!(
+                "the control plane found no tenant {} or namespace {namespace} (404)",
+                escape(self.conn.tenant.as_bytes())
+            )),
+            _ => Err(format!(
+                "the control plane answered {status} listing streams in namespace {namespace}: {}",
+                error_detail(&answer)
+            )),
+        }
+    }
+
+    fn set_stream_mount(
+        &mut self,
+        namespace: &str,
+        stream: &str,
+        mount: Option<&str>,
+    ) -> Result<StreamInfo, String> {
+        let path = format!(
+            "/v1/tenants/{}/namespaces/{namespace}/streams/{stream}",
+            self.conn.tenant
+        );
+        let body = match mount {
+            Some(prefix) => serde_json::json!({ "mount": prefix }).to_string(),
+            None => serde_json::json!({ "mount": serde_json::Value::Null }).to_string(),
+        };
+        let (status, answer) = self.request("PATCH", &path, &body)?;
+        match status {
+            200..=299 => {
+                if answer.is_empty() {
+                    return Ok(StreamInfo {
+                        stream: stream.to_owned(),
+                        shards: 1,
+                        replication_factor: 1,
+                        durable: true,
+                        consistency: None,
+                        delivery: None,
+                        mount: mount.map(str::to_owned),
+                    });
+                }
+                match serde_json::from_slice::<serde_json::Value>(&answer) {
+                    Ok(value) => stream_info_of(&value).or_else(|_| {
+                        Ok(StreamInfo {
+                            stream: stream.to_owned(),
+                            shards: 1,
+                            replication_factor: 1,
+                            durable: true,
+                            consistency: None,
+                            delivery: None,
+                            mount: mount.map(str::to_owned),
+                        })
+                    }),
+                    Err(_) => Err(format!(
+                        "the control plane returned invalid JSON after updating stream {stream}"
+                    )),
+                }
+            }
+            409 => {
+                let detail = error_detail(&answer);
+                if let Some(prefix) = mount {
+                    let prefix_shown = escape(prefix.as_bytes());
+                    let suffix = if detail.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {detail}")
+                    };
+                    Err(format!(
+                        "mount conflict (409): MQTT topic prefix {prefix_shown:?} overlaps an \
+                         existing stream mount in namespace {namespace}{suffix}. Run `fx stream ls \
+                         --namespace {namespace}` to inspect current mounts"
+                    ))
+                } else {
+                    Err(format!(
+                        "conflict (409) updating stream {stream} in namespace {namespace}: {detail}"
+                    ))
+                }
+            }
+            400 | 422 => Err(format!(
+                "the control plane rejected the mount for stream {stream} ({status}): {}",
+                error_detail(&answer)
+            )),
+            401 => Err(format!(
+                "the control plane refused fx's token (401) to update stream {stream}: it ran out \
+                 or was revoked; get a new one with fx cluster token --audience controlplane"
+            )),
+            403 => Err(format!(
+                "the control plane refused to update stream {stream} in namespace {namespace} \
+                 (403): it needs stream.manage over the stream"
+            )),
+            404 => Err(format!(
+                "stream {stream} was not found in namespace {namespace} (404)"
+            )),
+            _ => Err(format!(
+                "the control plane answered {status} updating stream {stream}: {}",
+                error_detail(&answer)
+            )),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;

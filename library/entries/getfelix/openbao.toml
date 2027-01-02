@@ -31,7 +31,7 @@ check = { http = 8200, path = "/v1/sys/seal-status", every_s = 10 }
 [program.container.env]
 BAO_API_ADDR = "http://${domain}:8200"
 BAO_UI = "${enable-ui}"
-BAO_LOCAL_CONFIG = '{"disable_mlock":true,"storage":{"file":{"path":"/bao/data"}},"listener":[{"tcp":{"address":"0.0.0.0:8200","tls_disable":true}}],"api_addr":"http://${domain}:8200","ui":${enable-ui}}'
+BAO_LOCAL_CONFIG = '{"storage":{"raft":{"path":"/bao/data","node_id":"openbao-1"}},"listener":[{"tcp":{"address":"0.0.0.0:8200","tls_disable":true}}],"api_addr":"http://${domain}:8200","cluster_addr":"http://127.0.0.1:8201","ui":${enable-ui}}'
 
 [program.volume.data]
 size = "10GiB"

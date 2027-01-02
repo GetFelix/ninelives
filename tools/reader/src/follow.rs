@@ -14,6 +14,7 @@ use crate::apps::{self, Apps};
 use crate::cluster::{self, Caches, Look, Memory, Unread};
 use crate::conn::{self, Conn};
 use crate::felix::Felix;
+use crate::images::{self, Images};
 use crate::names::{self, Names};
 use crate::networks::{self, Networks};
 use crate::requests::{self, Asked};
@@ -59,6 +60,8 @@ pub enum News {
     Networks(Result<Networks, ReadError>),
     /// Every deployed app folded from admission's accepted app decisions (`/app`).
     Apps(Result<Apps, ReadError>),
+    /// Every image listed in the `images` controller's `views` output.
+    Images(Result<Images, ReadError>),
     /// A look is still under way, and what was last found is getting old.
     Slow,
     /// Nothing can be read, and why. It connects again.
@@ -272,6 +275,7 @@ async fn watch_kinds<L: Caches, C: Log + Caches>(
     let volumes_control = beside(volumes::NAMESPACE);
     let networks_control = beside(networks::NAMESPACE);
     let apps_control = beside(apps::NAMESPACE);
+    let images_control = beside(images::NAMESPACE);
     let mut folded = Volumes::default();
     let mut networks = Networks::default();
     let mut folded_apps = Apps::default();
@@ -312,6 +316,10 @@ async fn watch_kinds<L: Caches, C: Log + Caches>(
                 tell(News::Apps(Err(error)));
             }
         }
+        let listed_images = images::list(&images_control);
+        let listed_images = patient(listed_images, || tell(News::Images(Err(late())))).await;
+        again |= listed_images.as_ref().is_err_and(no);
+        tell(News::Images(listed_images));
         if again && renewed() {
             return;
         }

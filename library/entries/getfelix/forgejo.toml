@@ -17,12 +17,16 @@ interfaces = ["ninelives:vm/driver@1"]
 name = "forgejo"
 kind = "container"
 vcpus = 2
-memory = "2GiB"
+memory = "1GiB"
 
 [[program.container]]
 name = "forgejo"
 image = "codeberg.org/forgejo/forgejo@sha256:6b2c66d8e1a12e8f53f0c41e193a8c8b6f3d4f0c5b6e7a8d9c0b1a2f3e4d5c6b"
-args = ["/bin/sh", "-c", "mkdir -p /data/gitea/conf /data/git && exec /usr/local/bin/forgejo web"]
+args = [
+  "/bin/sh",
+  "-c",
+  "mkdir -p /data/gitea/conf /data/gitea/log /data/git /data/git/.ssh && if [ ! -f /data/gitea/conf/internal-token ]; then /usr/local/bin/forgejo generate secret INTERNAL_TOKEN > /data/gitea/conf/internal-token && chmod 600 /data/gitea/conf/internal-token; fi && if [ ! -f /data/gitea/conf/app.ini ]; then APP_NAME='Forgejo' RUN_MODE=prod DOMAIN=localhost SSH_DOMAIN=localhost HTTP_PORT=3000 ROOT_URL= DISABLE_SSH=false SSH_PORT=2222 SSH_LISTEN_PORT=2222 LFS_START_SERVER=false DB_TYPE=sqlite3 DB_HOST= DB_NAME= DB_USER= DB_PASSWD= INSTALL_LOCK=false DISABLE_REGISTRATION=false REQUIRE_SIGNIN_VIEW=false SECRET_KEY= envsubst < /etc/templates/app.ini > /data/gitea/conf/app.ini && /usr/local/bin/environment-to-ini --config /data/gitea/conf/app.ini; fi && exec /usr/local/bin/forgejo web --config /data/gitea/conf/app.ini",
+]
 user = "1000:1000"
 dir = "/data"
 volumes = { data = "/data" }
@@ -30,7 +34,9 @@ check = { http = 3000, path = "/api/healthz", every_s = 10 }
 
 [program.container.env]
 GITEA_WORK_DIR = "/data/gitea"
+GITEA_CUSTOM = "/data/gitea"
 FORGEJO_WORK_DIR = "/data/gitea"
+FORGEJO_CUSTOM = "/data/gitea"
 HOME = "/data/git"
 USER = "git"
 FORGEJO__database__DB_TYPE = "sqlite3"
@@ -39,14 +45,17 @@ FORGEJO__server__DOMAIN = "${domain}"
 FORGEJO__server__ROOT_URL = "https://${domain}/"
 FORGEJO__server__HTTP_ADDR = "0.0.0.0"
 FORGEJO__server__HTTP_PORT = "3000"
+FORGEJO__server__START_SSH_SERVER = "true"
 FORGEJO__server__SSH_PORT = "${ssh-port}"
+FORGEJO__server__SSH_LISTEN_PORT = "${ssh-port}"
+FORGEJO__session__COOKIE_SECURE = "false"
 FORGEJO__security__INSTALL_LOCK = "true"
 FORGEJO__security__SECRET_KEY_URI = "file:/run/secrets/secret-key"
-FORGEJO__security__INTERNAL_TOKEN_URI = "file:/run/secrets/internal-token"
+FORGEJO__security__INTERNAL_TOKEN_URI = "file:/data/gitea/conf/internal-token"
 FORGEJO__service__DISABLE_REGISTRATION = "${disable-registration}"
 
 [program.volume.data]
-size = "20GiB"
+size = "10GiB"
 
 [program.generate.secret-key]
 bytes = 32
@@ -87,7 +96,7 @@ id = "disable-registration"
 type = "text"
 label = "Disable self-registration"
 help = "Set true to require an administrator to create user accounts."
-default = "true"
+default = "false"
 choices = ["true", "false"]
 
 [[program.setting]]
@@ -95,7 +104,7 @@ id = "data-gib"
 type = "number"
 label = "Repository storage (GiB)"
 help = "Size of the persistent volume for Git repositories, SQLite database, and packages."
-default = "20"
+default = "10"
 min = 5
 max = 4096
 whole = true
@@ -115,7 +124,7 @@ id = "memory-mib"
 type = "number"
 label = "Memory (MiB)"
 help = "RAM allocated to the Forgejo VM."
-default = "2048"
+default = "1024"
 min = 512
 max = 65536
 whole = true

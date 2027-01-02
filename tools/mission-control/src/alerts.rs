@@ -246,8 +246,11 @@ pub(crate) struct LiveAlert {
 }
 
 /// Warning / critical thresholds for live telemetry checks.
-const CRED_CRITICAL_S: u64 = 3_600;
-const CRED_WARN_S: u64 = 86_400;
+// NineLives `nl-renew` issues short-lived 15-minute broker & felixd tokens and
+// renews them automatically near half-life (~7m). Warn only when renewal has
+// missed its half-life window (< 4m) and escalate to critical under 90s.
+const CRED_CRITICAL_S: u64 = 90;
+const CRED_WARN_S: u64 = 240;
 const FSYNC_WARN_MS: f64 = 100.0;
 const FSYNC_CRITICAL_MS: f64 = 250.0;
 
@@ -587,12 +590,12 @@ mod tests {
                         up: true,
                         sync_ms_sum: Some(3_000),
                         sync_count: Some(10),
-                        credential_s: Some(1_800),
+                        credential_s: Some(60),
                         ..Default::default()
                     }),
                     felixd: Some(FelixdSnapshot {
                         up: true,
-                        token_s: Some(43_200),
+                        token_s: Some(180),
                         ..Default::default()
                     }),
                     ..Default::default()
@@ -642,5 +645,40 @@ mod tests {
         // Critical alerts sort before warning alerts.
         assert_eq!(found[0].severity, LiveAlertSeverity::Danger);
         assert_eq!(found.last().unwrap().severity, LiveAlertSeverity::Warn);
+    }
+
+    #[test]
+    fn healthy_short_lived_15m_tokens_produce_no_alerts() {
+        use crate::telemetry::{
+            BrokerSnapshot, ClusterTelemetryView, FelixdSnapshot, MachineTelemetryView,
+            NodeTelemetryNow, NodeTelemetrySeries,
+        };
+        use std::collections::BTreeMap;
+
+        let mut machines = BTreeMap::new();
+        machines.insert(
+            "core-1".to_string(),
+            MachineTelemetryView {
+                now: NodeTelemetryNow {
+                    broker: Some(BrokerSnapshot {
+                        up: true,
+                        credential_s: Some(900),
+                        ..Default::default()
+                    }),
+                    felixd: Some(FelixdSnapshot {
+                        up: true,
+                        token_s: Some(660),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                series: NodeTelemetrySeries::default(),
+            },
+        );
+        let cluster = ClusterTelemetryView {
+            machines,
+            ..Default::default()
+        };
+        assert!(evaluate_telemetry_alerts(&cluster, &[]).is_empty());
     }
 }

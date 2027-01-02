@@ -6,6 +6,7 @@ use nl_library::entry::Program;
 
 use super::PageHead;
 use crate::Route;
+use crate::feed::Feed;
 use crate::library;
 use crate::library::find::{Find, Section, about, category, title};
 use crate::ui::{Panel, Scroll};
@@ -13,6 +14,13 @@ use crate::ui::{Panel, Scroll};
 #[component]
 pub(crate) fn Library(find: Find) -> Element {
     let nav = use_navigator();
+    let feed = use_context::<Feed>();
+    let uploaded_images: Option<Vec<String>> = feed.images.read().value().map(|imgs| {
+        imgs.iter()
+            .filter(|i| i.uploaded() && i.is_disk())
+            .map(|i| i.name.clone())
+            .collect()
+    });
     let entries = library::sample();
     let sections = find.sections(&entries);
     let matches = |s: &Section| s.entries.len();
@@ -135,25 +143,45 @@ pub(crate) fn Library(find: Find) -> Element {
                 }
                 ul { class: "entries",
                     for t in os_templates.iter() {
-                        li { key: "{t.id}", class: "entry",
-                            div { class: "entry-head",
-                                span { class: "entry-icon mono", "{t.badge}" }
-                                div { class: "entry-title",
-                                    h3 {
-                                        Link {
-                                            to: Route::CreateVmTemplate { template: t.id.to_string() },
-                                            "{t.name}"
+                        {
+                            let ready = uploaded_images
+                                .as_ref()
+                                .map(|imgs| imgs.iter().any(|name| name == t.image));
+                            rsx! {
+                                li { key: "{t.id}", class: "entry",
+                                    div { class: "entry-head",
+                                        span { class: "entry-icon mono", "{t.badge}" }
+                                        div { class: "entry-title",
+                                            h3 {
+                                                Link {
+                                                    to: Route::CreateVmTemplate { template: t.id.to_string() },
+                                                    "{t.name}"
+                                                }
+                                            }
+                                            span { class: "xs muted",
+                                                "OS Virtual Machine"
+                                                match ready {
+                                                    Some(true) => rsx! {
+                                                        " · "
+                                                        span { class: "chip ok", "image ready" }
+                                                    },
+                                                    Some(false) => rsx! {
+                                                        " · "
+                                                        span { class: "chip", "import image" }
+                                                    },
+                                                    None => rsx! {},
+                                                }
+                                            }
                                         }
                                     }
-                                    span { class: "xs muted", "OS Virtual Machine" }
+                                    p { "{t.summary}" }
+                                    p { class: "xs muted entry-gives",
+                                        "Image: "
+                                        span { class: "mono", "{t.image}" }
+                                        " · {t.vcpus} vCPU · {t.memory_mib} MiB · {t.size_gib} GiB · user "
+                                        span { class: "mono", "{t.user}" }
+                                    }
                                 }
-                            }
-                            p { "{t.summary}" }
-                            p { class: "xs muted entry-gives",
-                                "Image: "
-                                span { class: "mono", "{t.image}" }
-                                " · {t.vcpus} vCPU · {t.memory_mib} MiB · {t.size_gib} GiB · user "
-                                span { class: "mono", "{t.user}" }
                             }
                         }
                     }

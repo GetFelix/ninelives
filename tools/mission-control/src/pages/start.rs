@@ -202,6 +202,13 @@ fn Fill(entry: Entry, from: String, like: String) -> Element {
                             newest,
                         }
                     }
+                    if let Some(stream) = mqtt_mount_hint_stream(&entry, &filled) {
+                        p { class: "note",
+                            "Feed live MQTT 3.1.1 / 5.0 sensors directly into Felix with no bridge: "
+                            span { class: "mono", "fx stream mount {stream} <prefix>/" }
+                            "."
+                        }
+                    }
                     if !entry.is_container_only() {
                         Input {
                             place: COPIES,
@@ -473,6 +480,15 @@ fn Accepted(entry: Entry, last: Last, onagain: EventHandler<()>) -> Element {
                     span { class: "mono", "stream.publish" }
                     " on that stream, which someone who manages access gives."
                 }
+                if entry.category.as_deref() == Some("sensors")
+                    && let Some(first) = reads.iter().find(|r| r.new)
+                {
+                    p { class: "note",
+                        "For live MQTT 3.1.1 / 5.0 devices, mount a topic prefix directly onto this stream with no bridge: "
+                        span { class: "mono", "fx stream mount {first.stream} <prefix>/" }
+                        "."
+                    }
+                }
                 // On a cluster Access has nothing to show yet.
                 if whole {
                     p { style: "margin-bottom:0",
@@ -482,6 +498,36 @@ fn Accepted(entry: Entry, last: Last, onagain: EventHandler<()>) -> Element {
             }
         }
     }
+}
+
+/// Returns the stream name to show in the native-MQTT mount hint when starting
+/// a `"sensors"` library entry on a stream input (not another app's output).
+fn mqtt_mount_hint_stream(entry: &Entry, filled: &Form) -> Option<String> {
+    if entry.category.as_deref() != Some("sensors") || entry.is_container_only() {
+        return None;
+    }
+    let (program, name) = entry.programs.iter().find_map(|p| {
+        p.names
+            .iter()
+            .find(|n| n.read == Source::Asked)
+            .map(|n| (p, n))
+    })?;
+    let place = form::stream(program, &name.name);
+    if let Some(chosen) = filled.streams.get(&place) {
+        let trimmed = chosen.trim();
+        if matches!(
+            nl_library::start::Stream::of(trimmed),
+            nl_library::start::Stream::Output { .. }
+        ) {
+            return None;
+        }
+        let bare = trimmed.strip_prefix("/stream/").unwrap_or(trimmed);
+        if !bare.is_empty() {
+            return Some(bare.to_string());
+        }
+    }
+    let id = nl_library::start::id(&filled.app, &program.name);
+    Some(nl_library::start::new_stream(&id))
 }
 
 /// Where each stream one program asks for comes from.
@@ -973,5 +1019,50 @@ mod tests {
         let groups = setting_groups(&settings);
         let summary: Vec<(bool, usize)> = groups.iter().map(|(g, v)| (*g, v.len())).collect();
         assert_eq!(summary, vec![(false, 1), (true, 3), (false, 1), (false, 1)]);
+    }
+
+    #[test]
+    fn mqtt_mount_hint_shows_only_for_sensor_entries_reading_a_stream() {
+        let entries = library::sample();
+        let sensor = entries
+            .iter()
+            .find(|e| e.category.as_deref() == Some("sensors"))
+            .expect("shipped sensors entry");
+        let other = entries
+            .iter()
+            .find(|e| e.category.as_deref() != Some("sensors") && !e.is_container_only())
+            .expect("non-sensor stream entry");
+
+        let form = Form::of(sensor, |_| false);
+        let expected_new = nl_library::start::new_stream(&nl_library::start::id(
+            &form.app,
+            &sensor.programs[0].name,
+        ));
+        assert_eq!(mqtt_mount_hint_stream(sensor, &form), Some(expected_new));
+
+        let place = form::stream(&sensor.programs[0], &sensor.programs[0].names[0].name);
+        let mut with_existing = form.clone();
+        with_existing
+            .streams
+            .insert(place.clone(), "sensors.raw".to_string());
+        assert_eq!(
+            mqtt_mount_hint_stream(sensor, &with_existing),
+            Some("sensors.raw".to_string())
+        );
+
+        let mut with_stream_path = form.clone();
+        with_stream_path
+            .streams
+            .insert(place, "/stream/plant.temp".to_string());
+        assert_eq!(
+            mqtt_mount_hint_stream(sensor, &with_stream_path),
+            Some("plant.temp".to_string())
+        );
+
+        let from_app = form.reading(sensor, "/proc/upstream");
+        assert_eq!(mqtt_mount_hint_stream(sensor, &from_app), None);
+
+        let other_form = Form::of(other, |_| false);
+        assert_eq!(mqtt_mount_hint_stream(other, &other_form), None);
     }
 }

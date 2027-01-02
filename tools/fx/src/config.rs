@@ -70,6 +70,9 @@ pub(crate) enum Command {
     /// `fx grant`, `fx grant list` or `fx revoke`: who may ask admission
     /// for what, as Felix rules at the control plane.
     Grant(Box<crate::grants::Grants>),
+    /// `fx stream ls|mount|unmount`: list streams and manage native MQTT topic
+    /// prefix mounts at the Felix control plane.
+    Stream(Box<crate::stream::Given>),
     /// `fx node replace`: a preview with no settings, or with `--yes` a run
     /// of the issuer's steps.
     Replace(Box<crate::replace::Ask>),
@@ -367,6 +370,11 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx grant list [<principal|role:name>] [--json] control plane settings
        fx revoke <principal|role:name> <grant> <name-pattern> [--yes] [--json]
              control plane settings
+       fx stream ls [--namespace <ns>] [--json] control plane settings
+       fx stream mount <stream> <prefix> [--namespace <ns>] [--json]
+             control plane settings
+       fx stream unmount <stream> [--namespace <ns>] [--json]
+             control plane settings
        fx node replace <id> --role <core|storage|worker> --reason <text>
              [--force-compromised] [--keep-evidence] [--retire] [--json]
              [--yes [--cut-off] [--wipe-hook <path>] issuer settings [control plane settings]]
@@ -656,6 +664,15 @@ one principal or role holds and through which role. All three take an
 operator's control plane token (fx cluster token --audience controlplane)
 and the control plane settings below.
 
+stream ls lists the streams in a namespace along with their MQTT topic prefix
+mount, shard count, copies and durability. stream mount <stream> <prefix>
+validates an MQTT topic prefix (non-empty, at most 1024 bytes, no '+', '#' or
+control characters, not starting with '$') and mounts it onto <stream> via the
+Felix control plane so MQTT 3.1.1 / 5.0 clients publishing under that prefix
+write directly into the stream with no external bridge. stream unmount <stream>
+clears the mount. All three take --namespace (FX_NAMESPACE, default \"default\")
+and the control plane settings below.
+
 node replace lists, in order, every step that replaces a machine believed
 compromised: cutting it off, revoking it at the issuer and the control plane,
 rotating what it could reach, the wipe and the rejoin under a new id, with the
@@ -784,6 +801,7 @@ pub(crate) fn parse(
         Some("expect") => return crate::expect::parse(args.as_slice(), env),
         Some("quota") => return crate::quota::parse(args.as_slice(), env),
         Some("storage") => return crate::storage::parse(args.as_slice(), env),
+        Some("stream") => return crate::stream::parse(args.as_slice(), env),
         Some("app") => return crate::app::parse(args.as_slice(), env),
         Some("waiting") => return crate::approvals::parse_waiting(args.as_slice(), env),
         Some("say") => return crate::approvals::parse_say(args.as_slice(), env),

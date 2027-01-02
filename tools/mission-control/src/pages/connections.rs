@@ -440,6 +440,13 @@ fn Given(
             dt { "If nothing comes" }
             dd { {stops} }
         }
+        if writer.is_none() {
+            p { class: "note",
+                "Feed live MQTT 3.1.1 / 5.0 devices directly into this stream with no bridge: "
+                span { class: "mono", "fx stream mount {read.stream} <prefix>/" }
+                "."
+            }
+        }
         if let (Some(id), Some(_)) = (&writer, &from) {
             div { role: "status",
                 match &peek {

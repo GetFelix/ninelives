@@ -26,6 +26,11 @@ multiple-versions = "deny"
 wildcards = "deny"
 # The report's library, by path.
 allow-wildcard-paths = true
+skip = [
+    # ring 0.17 (under rustls and HMAC webhook signing) uses getrandom 0.2;
+    # felix-client's ahash and quinn's rand use 0.4.
+    { crate = "getrandom@0.2.17", reason = "ring 0.17, beside ahash's and rand's 0.4" },
+]
 
 [sources]
 unknown-registry = "deny"

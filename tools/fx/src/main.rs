@@ -9,6 +9,7 @@
 
 #![deny(unsafe_code)]
 
+mod alert;
 mod app;
 mod approvals;
 mod at;
@@ -645,6 +646,7 @@ fn run(command: Command) -> ExitCode {
         Command::Credential(given) => credential_command(&given),
         Command::RecoveryKey(given) => recovery_key(&given),
         Command::QuotaList(ask) => quota_list(&ask),
+        Command::AlertList(ask) => alert_list(&ask),
         Command::Expect(ask) => expect_command(&ask),
         Command::VolumeSnapshots(ask) => volume_snapshots(&ask),
         Command::BackupList(list) => backup_list(&list),
@@ -1945,6 +1947,57 @@ fn quota_list(ask: &quota::List) -> ExitCode {
                 stopped("quota ls", &why, ask.json)
             }
         }
+    })
+}
+
+/// `fx alert rules|targets`: reads configured alert rules and notification
+/// targets from admission's decisions in `system`.
+fn alert_list(ask: &alert::List) -> ExitCode {
+    let command = ask.kind.command_name();
+    if let Err(error) = conn::check_files(&ask.conn) {
+        return fail(&error);
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(&format!("start: {error}")),
+    };
+    runtime.block_on(async {
+        let felix = match felix::Felix::connect(&ask.conn).await {
+            Ok(felix) => felix,
+            Err(error) => return fail(&format!("{error:#}")),
+        };
+        let control = typed::control(&felix);
+        let cfg = match ninelives_reader::alerts::read_config(&control).await {
+            Ok(cfg) => cfg,
+            Err(error) => {
+                let error = ninelives_reader::error::said(error);
+                let why = format!("read in {}: {error:#}", typed::CONTROL);
+                return stopped(command, &why, ask.json);
+            }
+        };
+        let text = match ask.kind {
+            alert::ListKind::Rules => {
+                let firing = ninelives_reader::figures::read_firing_alerts(&control)
+                    .await
+                    .unwrap_or_default();
+                if ask.json {
+                    alert::rules_json(&cfg, &firing) + "\n"
+                } else {
+                    alert::rules_text(&cfg, &firing)
+                }
+            }
+            alert::ListKind::Targets => {
+                if ask.json {
+                    alert::targets_json(&cfg) + "\n"
+                } else {
+                    alert::targets_text(&cfg)
+                }
+            }
+        };
+        out(&text, ExitCode::SUCCESS)
     })
 }
 

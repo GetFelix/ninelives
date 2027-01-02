@@ -156,6 +156,9 @@ pub struct Rule {
     /// (used for expiry countdown metrics like `broker.credential_s`).
     #[serde(default)]
     pub below: bool,
+    /// When true, boundary values equal to [`Rule::above`] also match (`>=` or `<=`).
+    #[serde(default)]
+    pub inclusive: bool,
     pub for_ms: u64,
     pub tell: String,
     pub again_ms: Option<u64>,
@@ -276,6 +279,7 @@ impl Rule {
             watch,
             above,
             below,
+            inclusive: false,
             for_ms: for_s.saturating_mul(1000),
             tell: tell.to_owned(),
             again_ms: again_s.map(|s| s.saturating_mul(1000)),
@@ -354,10 +358,11 @@ impl State {
                 other => other,
             };
         }
-        let over = if rule.below {
-            value < rule.above
-        } else {
-            value > rule.above
+        let over = match (rule.below, rule.inclusive) {
+            (false, false) => value > rule.above,
+            (false, true) => value >= rule.above,
+            (true, false) => value < rule.above,
+            (true, true) => value <= rule.above,
         };
         let long = |since: u64| ended_ms.saturating_sub(since) >= rule.for_ms;
         match (self.at, over) {

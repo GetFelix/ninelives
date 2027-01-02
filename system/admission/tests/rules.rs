@@ -255,6 +255,10 @@ fn every_type_needs_its_own_grant() {
         ("backup/now", "db", json!({})),
         ("alert/set", "busy", alert("node/*")),
         ("alert/delete", "busy", json!({})),
+        ("alert/rule-set", "vm-hot", alert_rule("vm/*")),
+        ("alert/rule-delete", "vm-hot", json!({})),
+        ("alert/target-set", "ops-hook", alert_webhook()),
+        ("alert/target-delete", "ops-hook", json!({})),
         ("quota/set", "everyone", json!({"vms": 5})),
         ("quota/delete", "everyone", json!({})),
         ("trust/set", "everyone", json!({"class": "untrusted"})),
@@ -1036,6 +1040,26 @@ fn alert(of: &str) -> Value {
     json!({"of": of, "figure": "cpu", "above": 900, "for_s": 300, "tell": "oncall"})
 }
 
+fn alert_rule(scope: &str) -> Value {
+    json!({
+        "metric": "cpu",
+        "threshold": 850,
+        "comparison": "above",
+        "duration_s": 60,
+        "scope": scope,
+        "target_id": "ops-hook",
+    })
+}
+
+fn alert_webhook() -> Value {
+    json!({
+        "kind": "webhook",
+        "url": "https://hooks.pager.example/v1/alerts",
+        "secret_ref": "pager-hmac",
+        "headers": {"X-Env": "prod"},
+    })
+}
+
 #[test]
 fn a_rule_about_machines_needs_a_view_of_them() {
     let mut admission = Admission::new(&[
@@ -1055,6 +1079,150 @@ fn a_rule_about_machines_needs_a_view_of_them() {
     assert_eq!(delete("none"), "no_such");
     assert_eq!(delete("busy"), "ok");
     assert_eq!(delete("busy"), "no_such");
+}
+
+#[test]
+fn typed_alert_rules_and_targets_validate_grants_ssrf_and_independent_lifecycle() {
+    let mut admission = Admission::new(&[
+        (
+            ANA,
+            &[
+                "alert.set=.*",
+                "alert.delete=.*",
+                "alert.target.set=.*",
+                "alert.target.delete=.*",
+            ],
+        ),
+        (BEN, &["alert.set=.*", "node.view=worker-.*"]),
+        ("p:op", &["alert.set=.*", "node.view=.*"]),
+    ]);
+
+    // Typed rule grant checks match machine vs VM scopes.
+    assert_eq!(
+        admission.ask(ANA, "alert/rule-set", "ops", alert_rule("vm/shop")),
+        "ok"
+    );
+    assert_eq!(
+        admission.ask(
+            ANA,
+            "alert/rule-set",
+            "node-hot",
+            alert_rule("node/worker-1")
+        ),
+        "no_grant"
+    );
+    assert_eq!(
+        admission.ask(
+            BEN,
+            "alert/rule-set",
+            "node-hot",
+            alert_rule("node/worker-1")
+        ),
+        "ok"
+    );
+    assert_eq!(
+        admission.ask(BEN, "alert/rule-set", "node-all", alert_rule("node/*")),
+        "no_grant"
+    );
+    assert_eq!(
+        admission.ask("p:op", "alert/rule-set", "node-all", alert_rule("node/*")),
+        "ok"
+    );
+
+    // Invalid thresholds / unknown metrics refused.
+    assert_eq!(
+        admission.ask(
+            ANA,
+            "alert/rule-set",
+            "bad-thresh",
+            json!({
+                "metric": "cpu",
+                "threshold": 1001,
+                "comparison": "above",
+                "scope": "vm/shop",
+                "target_id": "ops",
+            })
+        ),
+        "invalid_body"
+    );
+
+    // Target set with same key "ops" does not collide with rule "ops".
+    assert_eq!(
+        admission.ask(BEN, "alert/target-set", "ops", alert_webhook()),
+        "no_grant"
+    );
+    assert_eq!(
+        admission.ask(ANA, "alert/target-set", "ops", alert_webhook()),
+        "ok"
+    );
+    assert_eq!(
+        admission.ask(
+            ANA,
+            "alert/target-set",
+            "oncall-mail",
+            json!({
+                "kind": "mail",
+                "smtp_host": "smtp.mail.example",
+                "port": 587,
+                "from": "alerts@ninelives.example",
+                "to": ["oncall@ninelives.example"],
+            })
+        ),
+        "ok"
+    );
+
+    // SSRF & malformed targets rejected by admission.
+    for ssrf_url in [
+        "https://127.0.0.1/hook",
+        "https://169.254.169.254/latest/meta-data/",
+        "https://metadata.google.internal/v1",
+        "https://10.0.0.1/hook",
+        "http://hooks.pager.example/insecure",
+    ] {
+        assert_eq!(
+            admission.ask(
+                ANA,
+                "alert/target-set",
+                "ssrf",
+                json!({"kind": "webhook", "url": ssrf_url})
+            ),
+            "invalid_body",
+            "expected SSRF rejection for {ssrf_url}"
+        );
+    }
+    assert_eq!(
+        admission.ask(
+            ANA,
+            "alert/target-set",
+            "bad-mail",
+            json!({
+                "kind": "mail",
+                "smtp_host": "smtp.mail.example",
+                "port": 587,
+                "from": "bad-email",
+                "to": ["oncall@ninelives.example"],
+            })
+        ),
+        "invalid_body"
+    );
+
+    // Deleting rule "ops" leaves target "ops" intact, and vice versa.
+    assert_eq!(
+        admission.ask(ANA, "alert/rule-delete", "ops", json!({})),
+        "ok"
+    );
+    assert_eq!(
+        admission.ask(ANA, "alert/rule-delete", "ops", json!({})),
+        "no_such"
+    );
+    assert_eq!(
+        admission.ask(ANA, "alert/target-delete", "ops", json!({})),
+        "ok"
+    );
+    assert_eq!(
+        admission.ask(ANA, "alert/target-delete", "ops", json!({})),
+        "no_such"
+    );
 }
 
 #[test]

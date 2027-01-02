@@ -618,7 +618,13 @@ dependencies = [
  "felix-client",
  "nl-figures",
  "nl-machine-felix",
+ "ring",
  "rustix",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "sha2",
  "tokio",
 ]
 
@@ -850,6 +856,7 @@ dependencies = [
  "aws-lc-rs",
  "log",
  "once_cell",
+ "ring",
  "rustls-pki-types",
  "rustls-webpki",
  "subtle",

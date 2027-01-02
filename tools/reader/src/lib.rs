@@ -41,6 +41,7 @@
 #![deny(unsafe_code)]
 
 pub mod access;
+pub mod alerts;
 pub mod app_runtime;
 pub mod approvals;
 pub mod apps;
@@ -48,6 +49,7 @@ pub mod backups;
 pub mod by_call;
 pub mod check;
 pub mod cluster;
+pub mod collector;
 pub mod conn;
 pub mod copies;
 pub mod credentials;

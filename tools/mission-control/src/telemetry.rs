@@ -205,10 +205,42 @@ pub(crate) struct FelixdTotalsView {
     pub(crate) effect_queue: u64,
 }
 
-/// Cluster-wide telemetry bundle returned from `figures/out`.
+/// Latest reading and rolled-up history for one VM in `/stats` (#339).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct VmTelemetryView {
+    pub(crate) name: String,
+    pub(crate) owner: String,
+    pub(crate) made: u64,
+    pub(crate) now: crate::vm_ops::VmNow,
+    pub(crate) series: crate::vm_ops::VmSeries,
+}
+
+/// Configured alert rule folded from admission's decisions (`wl.admission.out`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ConfiguredRuleView {
+    pub(crate) name: String,
+    pub(crate) scope: String,
+    pub(crate) condition: String,
+    pub(crate) duration_s: u64,
+    pub(crate) target_id: String,
+}
+
+/// Configured webhook or mail notification target folded from `wl.admission.out`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ConfiguredTargetView {
+    pub(crate) name: String,
+    pub(crate) kind: String,
+    pub(crate) destination: String,
+    pub(crate) secret_ref: Option<String>,
+}
+
+/// Cluster-wide telemetry bundle returned from `figures/out` and `wl.admission.out`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct ClusterTelemetryView {
     pub(crate) machines: BTreeMap<String, MachineTelemetryView>,
+    pub(crate) vms: Vec<VmTelemetryView>,
+    pub(crate) rules: Vec<ConfiguredRuleView>,
+    pub(crate) targets: Vec<ConfiguredTargetView>,
     pub(crate) shards: ShardTotalsView,
     pub(crate) felixd: FelixdTotalsView,
 }
@@ -604,7 +636,9 @@ mod live_read {
             Err(why) => return ClusterTelemetryState::Unavailable(format!("{why:#}")),
         };
         let control = reader.beside(ninelives_reader::resources::SYSTEM);
-        let raw = match figures::read_cluster_telemetry(&control, to_range(range), now_ms()).await {
+        let ts = now_ms();
+        let r = to_range(range);
+        let raw = match figures::read_cluster_telemetry(&control, r, ts).await {
             Ok(c) => c,
             Err(why) => return ClusterTelemetryState::Unavailable(format!("{why:?}")),
         };
@@ -613,6 +647,79 @@ mod live_read {
             .unwrap_or_default()
             .into_iter()
             .map(map_firing)
+            .collect();
+
+        let pct = |v: &[Option<u64>]| -> Vec<Option<f64>> {
+            v.iter().map(|x| x.map(|n| n as f64 / 10.0)).collect()
+        };
+        let kibs = |v: &[Option<u64>]| -> Vec<Option<f64>> {
+            v.iter().map(|x| x.map(|n| n as f64 / 1024.0)).collect()
+        };
+        let vms = figures::read_all_vm_telemetry(&control, r, ts)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|vm| VmTelemetryView {
+                name: vm.name,
+                owner: vm.owner,
+                made: vm.made,
+                now: crate::vm_ops::VmNow {
+                    at_ms: vm.now.at_ms,
+                    cpu_pct: vm.now.cpu_permille as f64 / 10.0,
+                    mem_pct: vm.now.mem_permille as f64 / 10.0,
+                    mem_kib: vm.now.mem_kib,
+                    rd_bps: vm.now.rd_bps,
+                    wr_bps: vm.now.wr_bps,
+                    rx_bps: vm.now.rx_bps,
+                    tx_bps: vm.now.tx_bps,
+                },
+                series: crate::vm_ops::VmSeries {
+                    cpu_pct: pct(&vm.series.cpu_avg),
+                    mem_pct: pct(&vm.series.mem_avg),
+                    rd_kibs: kibs(&vm.series.rd_avg),
+                    wr_kibs: kibs(&vm.series.wr_avg),
+                    rx_kibs: kibs(&vm.series.rx_avg),
+                    tx_kibs: kibs(&vm.series.tx_avg),
+                },
+            })
+            .collect();
+
+        let alert_cfg = ninelives_reader::alerts::read_config(&control)
+            .await
+            .unwrap_or_default();
+        let rules = alert_cfg
+            .rules
+            .into_values()
+            .map(|stored| ConfiguredRuleView {
+                name: stored.name,
+                scope: stored.rule.scope.as_of(),
+                condition: format!(
+                    "{} {} {}",
+                    stored.rule.metric,
+                    stored.rule.comparison.name(),
+                    stored.rule.threshold
+                ),
+                duration_s: stored.rule.duration_s,
+                target_id: stored.rule.target_id,
+            })
+            .collect();
+        let targets = alert_cfg
+            .targets
+            .into_values()
+            .map(|stored| {
+                let secret_ref = stored
+                    .target
+                    .to_body()
+                    .get("secret_ref")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned);
+                ConfiguredTargetView {
+                    name: stored.name,
+                    kind: stored.target.kind_name().to_owned(),
+                    destination: stored.target.destination_summary(),
+                    secret_ref,
+                }
+            })
             .collect();
 
         let machines = raw
@@ -631,6 +738,9 @@ mod live_read {
 
         let cluster = ClusterTelemetryView {
             machines,
+            vms,
+            rules,
+            targets,
             shards: ShardTotalsView {
                 brokers_reporting: raw.shards.brokers_reporting,
                 brokers_ready: raw.shards.brokers_ready,
@@ -801,6 +911,8 @@ pub(crate) fn ClusterTelemetrySection(compact: bool) -> Element {
     let mut range = use_signal(|| MetricRange::Hour);
     let mut tick = use_signal(|| 0u32);
     let mut state = use_signal(|| ClusterTelemetryState::Loading);
+    let mut picked_machine = use_signal(|| None::<String>);
+    let mut picked_vm = use_signal(|| None::<String>);
 
     use_effect(move || {
         let on = first.cluster.read().clone();
@@ -849,7 +961,12 @@ pub(crate) fn ClusterTelemetrySection(compact: bool) -> Element {
                 ClusterTelemetryState::Unavailable(why) => rsx! {
                     p { class: "note", style: "margin:0", "{why}" }
                 },
-                ClusterTelemetryState::Ready { cluster, firing } if cluster.machines.is_empty() && firing.is_empty() => rsx! {
+                ClusterTelemetryState::Ready { cluster, firing }
+                    if cluster.machines.is_empty()
+                        && cluster.vms.is_empty()
+                        && firing.is_empty()
+                        && cluster.rules.is_empty()
+                        && cluster.targets.is_empty() => rsx! {
                     div { class: "callout calm",
                         span { class: "strong", "No telemetry reports in figures/out yet. " }
                         "Ensure `nl-figures` is running on cluster machines and the `figures` & `alerts` system workloads are started (`fx cluster init --namespace system --programs ...`)."
@@ -1127,11 +1244,296 @@ pub(crate) fn ClusterTelemetrySection(compact: bool) -> Element {
                                     }
                                 }
                             }
+                            {
+                                let machine_ids: Vec<String> = cluster.machines.keys().cloned().collect();
+                                let active_machine = picked_machine()
+                                    .filter(|id| cluster.machines.contains_key(id))
+                                    .or_else(|| machine_ids.first().cloned());
+                                if let Some(mid) = active_machine
+                                    && let Some(m) = cluster.machines.get(&mid)
+                                {
+                                    rsx! {
+                                        div { style: "margin-top:var(--space-4)",
+                                            div { class: "label", style: "margin-bottom:var(--space-2)",
+                                                "Per-machine CPU, memory, disk & network ({mid})"
+                                            }
+                                            div { class: "seg", role: "group", "aria-label": "Select machine graphs", style: "flex-wrap:wrap;margin-bottom:var(--space-3)",
+                                                for id in machine_ids.iter() {
+                                                    button {
+                                                        key: "mgraph-{id}",
+                                                        class: if *id == mid { "btn on" } else { "btn" },
+                                                        onclick: {
+                                                            let id = id.clone();
+                                                            move |_| picked_machine.set(Some(id.clone()))
+                                                        },
+                                                        "{id}"
+                                                    }
+                                                }
+                                            }
+                                            div { class: "vm-chart-grid",
+                                                TelemetryChartCard {
+                                                    title: format!("{mid} · CPU %"),
+                                                    unit: "%".to_string(),
+                                                    values: m.series.cpu_pct.clone(),
+                                                    fixed_max: Some(100.0),
+                                                    stroke: "var(--accent)",
+                                                }
+                                                TelemetryChartCard {
+                                                    title: format!("{mid} · Memory %"),
+                                                    unit: "%".to_string(),
+                                                    values: m.series.mem_pct.clone(),
+                                                    fixed_max: Some(100.0),
+                                                    stroke: "var(--ok)",
+                                                }
+                                                TelemetryChartCard {
+                                                    title: format!("{mid} · Disk read (KiB/s)"),
+                                                    unit: "KiB/s".to_string(),
+                                                    values: m.series.rd_kibs.clone(),
+                                                    fixed_max: None,
+                                                    stroke: "var(--accent)",
+                                                }
+                                                TelemetryChartCard {
+                                                    title: format!("{mid} · Disk write (KiB/s)"),
+                                                    unit: "KiB/s".to_string(),
+                                                    values: m.series.wr_kibs.clone(),
+                                                    fixed_max: None,
+                                                    stroke: "var(--warn)",
+                                                }
+                                                TelemetryChartCard {
+                                                    title: format!("{mid} · Network RX (KiB/s)"),
+                                                    unit: "KiB/s".to_string(),
+                                                    values: m.series.rx_kibs.clone(),
+                                                    fixed_max: None,
+                                                    stroke: "var(--ok)",
+                                                }
+                                                TelemetryChartCard {
+                                                    title: format!("{mid} · Network TX (KiB/s)"),
+                                                    unit: "KiB/s".to_string(),
+                                                    values: m.series.tx_kibs.clone(),
+                                                    fixed_max: None,
+                                                    stroke: "var(--accent)",
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    rsx! {}
+                                }
+                            }
                         } else if compact {
                             p { class: "note",
-                                "Inspect per-machine CPU/memory/disk rollups and full alert rules on "
+                                "Inspect per-machine & per-VM CPU/memory/disk/network graphs and alert rules on "
                                 Link { to: Route::Stats {}, "Stats" }
                                 ", or open any machine for per-service Prometheus cards."
+                            }
+                        }
+
+                        if !compact {
+                            div { style: "margin-top:var(--space-4)",
+                                div { class: "label", style: "margin-bottom:var(--space-2)",
+                                    "Per-VM CPU, memory, disk & network ({cluster.vms.len()} reporting)"
+                                }
+                                if cluster.vms.is_empty() {
+                                    p { class: "note", style: "margin:0",
+                                        "No per-VM figures in figures/out yet. Running VMs report CPU, memory, disk, and network samples every 10s."
+                                    }
+                                } else {
+                                    {
+                                        let vm_names: Vec<String> = cluster.vms.iter().map(|v| v.name.clone()).collect();
+                                        let active_vm = picked_vm()
+                                            .and_then(|n| cluster.vms.iter().find(|v| v.name == n))
+                                            .or_else(|| cluster.vms.first());
+                                        if let Some(vm) = active_vm {
+                                            rsx! {
+                                                div { class: "actions", style: "margin-bottom:var(--space-3);justify-content:space-between;align-items:center",
+                                                    div { class: "seg", role: "group", "aria-label": "Select VM graphs", style: "flex-wrap:wrap",
+                                                        for vn in vm_names.iter() {
+                                                            button {
+                                                                key: "vmgraph-{vn}",
+                                                                class: if *vn == vm.name { "btn on" } else { "btn" },
+                                                                onclick: {
+                                                                    let vn = vn.clone();
+                                                                    move |_| picked_vm.set(Some(vn.clone()))
+                                                                },
+                                                                "{vn}"
+                                                            }
+                                                        }
+                                                    }
+                                                    Link {
+                                                        class: "btn",
+                                                        to: Route::Resource {
+                                                            noun: "vms".to_string(),
+                                                            name: vm.name.clone(),
+                                                        },
+                                                        "Open VM Monitoring →"
+                                                    }
+                                                }
+                                                div { class: "kpis", style: "margin-bottom:var(--space-3)",
+                                                    Kpi {
+                                                        label: "VM CPU".to_string(),
+                                                        value: format!("{:.1}%", vm.now.cpu_pct),
+                                                    }
+                                                    Kpi {
+                                                        label: "VM Memory".to_string(),
+                                                        value: format!("{:.1}%", vm.now.mem_pct),
+                                                    }
+                                                    Kpi {
+                                                        label: "VM Disk R / W".to_string(),
+                                                        value: format!("{} / {}", fmt_rate(vm.now.rd_bps), fmt_rate(vm.now.wr_bps)),
+                                                    }
+                                                    Kpi {
+                                                        label: "VM Net RX / TX".to_string(),
+                                                        value: format!("{} / {}", fmt_rate(vm.now.rx_bps), fmt_rate(vm.now.tx_bps)),
+                                                    }
+                                                }
+                                                div { class: "vm-chart-grid",
+                                                    TelemetryChartCard {
+                                                        title: format!("{} · CPU %", vm.name),
+                                                        unit: "%".to_string(),
+                                                        values: vm.series.cpu_pct.clone(),
+                                                        fixed_max: Some(100.0),
+                                                        stroke: "var(--accent)",
+                                                    }
+                                                    TelemetryChartCard {
+                                                        title: format!("{} · Memory %", vm.name),
+                                                        unit: "%".to_string(),
+                                                        values: vm.series.mem_pct.clone(),
+                                                        fixed_max: Some(100.0),
+                                                        stroke: "var(--ok)",
+                                                    }
+                                                    TelemetryChartCard {
+                                                        title: format!("{} · Disk read (KiB/s)", vm.name),
+                                                        unit: "KiB/s".to_string(),
+                                                        values: vm.series.rd_kibs.clone(),
+                                                        fixed_max: None,
+                                                        stroke: "var(--accent)",
+                                                    }
+                                                    TelemetryChartCard {
+                                                        title: format!("{} · Disk write (KiB/s)", vm.name),
+                                                        unit: "KiB/s".to_string(),
+                                                        values: vm.series.wr_kibs.clone(),
+                                                        fixed_max: None,
+                                                        stroke: "var(--warn)",
+                                                    }
+                                                    TelemetryChartCard {
+                                                        title: format!("{} · Network RX (KiB/s)", vm.name),
+                                                        unit: "KiB/s".to_string(),
+                                                        values: vm.series.rx_kibs.clone(),
+                                                        fixed_max: None,
+                                                        stroke: "var(--ok)",
+                                                    }
+                                                    TelemetryChartCard {
+                                                        title: format!("{} · Network TX (KiB/s)", vm.name),
+                                                        unit: "KiB/s".to_string(),
+                                                        values: vm.series.tx_kibs.clone(),
+                                                        fixed_max: None,
+                                                        stroke: "var(--accent)",
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            rsx! {}
+                                        }
+                                    }
+                                }
+                            }
+
+                            div { class: "cols", style: "margin-top:var(--space-4)",
+                                div {
+                                    div { class: "label", style: "margin-bottom:var(--space-2)",
+                                        "Configured alert rules ({cluster.rules.len()})"
+                                    }
+                                    if cluster.rules.is_empty() {
+                                        p { class: "note", style: "margin:0",
+                                            "No alert rules recorded yet. Add one with `fx alert rule-set <name> --of vm/<vm> --metric cpu --above 850 --target <target>`."
+                                        }
+                                    } else {
+                                        Scroll { label: "Configured alert rules",
+                                            table { class: "table dense",
+                                                thead {
+                                                    tr {
+                                                        th { "Rule" }
+                                                        th { "Scope" }
+                                                        th { "Condition" }
+                                                        th { "Target" }
+                                                        th { "Status" }
+                                                    }
+                                                }
+                                                tbody {
+                                                    for rule in cluster.rules.iter() {
+                                                        {
+                                                            let active_for: Vec<&str> = firing
+                                                                .iter()
+                                                                .filter(|f| f.rule == rule.name)
+                                                                .map(|f| f.of.as_str())
+                                                                .collect();
+                                                            rsx! {
+                                                                tr { key: "cfg-rule-{rule.name}",
+                                                                    td { class: "mono strong", "{rule.name}" }
+                                                                    td { class: "mono xs", "{rule.scope}" }
+                                                                    td { class: "mono xs",
+                                                                        if rule.duration_s > 0 {
+                                                                            "{rule.condition} for {rule.duration_s}s"
+                                                                        } else {
+                                                                            "{rule.condition}"
+                                                                        }
+                                                                    }
+                                                                    td { class: "mono xs", "{rule.target_id}" }
+                                                                    td {
+                                                                        if active_for.is_empty() {
+                                                                            span { class: "chip ok", "quiet" }
+                                                                        } else {
+                                                                            span { class: "chip danger", "firing" }
+                                                                            span { class: "xs muted", " {active_for.join(\", \")}" }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                div {
+                                    div { class: "label", style: "margin-bottom:var(--space-2)",
+                                        "Notification targets ({cluster.targets.len()})"
+                                    }
+                                    if cluster.targets.is_empty() {
+                                        p { class: "note", style: "margin:0",
+                                            "No notification targets recorded yet. Add one with `fx alert target-set <name> --webhook https://...` or `--mail-host ...`."
+                                        }
+                                    } else {
+                                        Scroll { label: "Notification targets",
+                                            table { class: "table dense",
+                                                thead {
+                                                    tr {
+                                                        th { "Target" }
+                                                        th { "Kind" }
+                                                        th { "Destination" }
+                                                        th { "Secret" }
+                                                    }
+                                                }
+                                                tbody {
+                                                    for target in cluster.targets.iter() {
+                                                        tr { key: "cfg-target-{target.name}",
+                                                            td { class: "mono strong", "{target.name}" }
+                                                            td {
+                                                                span { class: "chip", "{target.kind}" }
+                                                            }
+                                                            td { class: "mono xs", "{target.destination}" }
+                                                            td { class: "mono xs muted",
+                                                                {target.secret_ref.as_deref().unwrap_or("–")}
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

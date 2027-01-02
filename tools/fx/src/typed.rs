@@ -226,6 +226,24 @@ pub(crate) enum Ask {
         name: String,
         labels: BTreeMap<String, Option<bool>>,
     },
+    /// `ninelives:alert/rule-set@1`: typed alert rule stored via admission (#339).
+    AlertRuleSet {
+        name: String,
+        rule: nl_figures::notify::AlertRule,
+    },
+    /// `ninelives:alert/rule-delete@1`: delete alert rule via admission (#339).
+    AlertRuleDelete {
+        name: String,
+    },
+    /// `ninelives:alert/target-set@1`: webhook or mail target stored via admission (#339).
+    AlertTargetSet {
+        name: String,
+        target: nl_figures::notify::NotificationTarget,
+    },
+    /// `ninelives:alert/target-delete@1`: delete notification target via admission (#339).
+    AlertTargetDelete {
+        name: String,
+    },
 }
 
 /// What happens to a deleted VM's volumes.
@@ -317,6 +335,10 @@ impl Ask {
             Ask::BackupNow { .. } => "backup now",
             Ask::BackupSchedule { .. } => "backup schedule",
             Ask::MachineLabels { .. } => "machine label",
+            Ask::AlertRuleSet { .. } => "alert rule-set",
+            Ask::AlertRuleDelete { .. } => "alert rule-delete",
+            Ask::AlertTargetSet { .. } => "alert target-set",
+            Ask::AlertTargetDelete { .. } => "alert target-delete",
         }
     }
 
@@ -444,6 +466,12 @@ impl Ask {
             Ask::MachineLabels { name, labels } => {
                 request("machine/labels", name, json!({ "labels": labels }))
             }
+            Ask::AlertRuleSet { name, rule } => request("alert/rule-set", name, rule.to_body()),
+            Ask::AlertRuleDelete { name } => request("alert/rule-delete", name, json!({})),
+            Ask::AlertTargetSet { name, target } => {
+                request("alert/target-set", name, target.to_body())
+            }
+            Ask::AlertTargetDelete { name } => request("alert/target-delete", name, json!({})),
             Ask::Vm { .. }
             | Ask::VmWhole { .. }
             | Ask::VmFirewall { .. }
@@ -468,14 +496,16 @@ pub(crate) struct Done {
 }
 
 impl Done {
-    /// 0 when the controller did it, 1 when admission or the controller
-    /// refused it, or the controller said nothing within the wait.
+    /// 0 when the controller did it (or admission granted an admission-only
+    /// request), 1 when admission or the controller refused it, or the
+    /// controller said nothing within the wait.
     pub(crate) fn code(&self) -> u8 {
         match &self.sent.settled {
             Settled::Granted {
                 answer: Some(answer),
                 ..
             } if answer.outcome != "refused" => 0,
+            Settled::Granted { answer: None, .. } if self.sent.controller == "admission" => 0,
             _ => 1,
         }
     }
@@ -510,14 +540,23 @@ pub(crate) async fn send<L: Log, R: Requests>(
             .map_err(unsent)?,
         (_, None) => return Err(Stopped::Unasked(anyhow!("nothing to send"))),
     };
-    let late = Instant::now().checked_add(HEARS);
-    let sent = loop {
-        let sent = sent::send(control, intake, &request, wait).await?;
-        let again = late.is_some_and(|late| Instant::now() < late);
-        if !(again && unheard_image(control, &request, &sent).await) {
-            break sent;
+    let sent = if sent::controller(&request.kind).is_none() {
+        let (req_offset, settled) = sent::decide(control, intake, &request, wait).await?;
+        Sent {
+            request: req_offset,
+            controller: "admission",
+            settled,
         }
-        tokio::time::sleep(LOOK).await;
+    } else {
+        let late = Instant::now().checked_add(HEARS);
+        loop {
+            let sent = sent::send(control, intake, &request, wait).await?;
+            let again = late.is_some_and(|late| Instant::now() < late);
+            if !(again && unheard_image(control, &request, &sent).await) {
+                break sent;
+            }
+            tokio::time::sleep(LOOK).await;
+        }
     };
     Ok(Done {
         command: ask.command(),
@@ -822,11 +861,13 @@ pub(crate) fn text(done: &Done) -> String {
             answer: None,
         } => {
             let _ = writeln!(out, "granted by wl.admission.out:{decision}");
-            let _ = writeln!(
-                out,
-                "{controller} has not answered on {stream} within {} seconds: is it running?",
-                done.wait.as_secs()
-            );
+            if controller != "admission" {
+                let _ = writeln!(
+                    out,
+                    "{controller} has not answered on {stream} within {} seconds: is it running?",
+                    done.wait.as_secs()
+                );
+            }
         }
         Settled::Granted {
             decision,

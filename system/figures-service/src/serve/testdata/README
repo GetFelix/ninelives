@@ -1,0 +1,5 @@
+Test-only certificates for the collector mTLS read-path tests in ../tests.rs:
+a CA, a server certificate for localhost / 127.0.0.1, and three client
+certificates (operator CN=p:operator, tenant-alice CN=p:alice, ungranted
+CN=p:nobody), valid for 100 years, made with openssl. The CA key was not kept.
+These keys are for these unit tests and nothing else.

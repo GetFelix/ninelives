@@ -2,6 +2,7 @@
 
 mod fold;
 mod history;
+mod notify;
 mod read;
 mod report;
 mod rules;

@@ -18,9 +18,17 @@ felix-client = "0.8.1"
 nl-machine-felix = { path = "../machine-felix" }
 # The report, and what the kernel's files and the ports' text say.
 nl-figures = { path = "../figures" }
+# HMAC-SHA256 webhook signing (already in Cargo.lock via rustls).
+ring = { version = "0.17.14", default-features = false }
+# Mutual TLS collector read server and HTTPS webhook delivery (already in Cargo.lock).
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = { version = "1.16.0", default-features = false, features = ["std"] }
 # statvfs, for the size of the data partition.
 rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"] }
-tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+serde = { version = "1.0.230", default-features = false, features = ["std", "derive"] }
+serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
+sha2 = { version = "0.11.3", default-features = false }
+tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["test-util"] }

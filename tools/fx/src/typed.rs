@@ -863,6 +863,13 @@ fn meaning(done: &Done, answer: &Value) -> String {
                     ". NFS has no sign-in: whoever reaches the share can read and change what is \
                      on it, so let only the machines reach it"
                 }
+                Some("ceph")
+                    if done.request.body.get("encryption").and_then(Value::as_str)
+                        == Some("crc") =>
+                {
+                    ". Ceph encryption is set to crc (cleartext on the wire): keep monitors and \
+                     OSDs on a dedicated storage network"
+                }
                 _ => "",
             };
             format!(", for volumes made with --storage {key}{open}")

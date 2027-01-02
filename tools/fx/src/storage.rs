@@ -4,7 +4,7 @@
 //! `add` and `remove` each send one typed request, as `fx volume` does
 //! ([`crate::typed`]). `list` reads what `vm-placement` keeps.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use nl_vm_placement::body;
@@ -18,6 +18,9 @@ use crate::config::{Command, WAIT_SECS, conn};
 use crate::render::{escape, escaped};
 use crate::typed::{Ask, CONTROL, Given};
 
+/// Ceph msgr2 default monitor port (ADR 0040 / storage-ceph.md).
+const CEPH_MSGR2_PORT: u16 = 3300;
+
 /// `fx storage list`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct List {
@@ -26,8 +29,9 @@ pub(crate) struct List {
 }
 
 const USAGE: &str = "give fx storage add <name> --nfs <address>:<path>, fx storage add <name> \
-                     --iscsi <address> --target <target>, fx storage remove <name> or fx storage \
-                     list";
+                     --iscsi <address> --target <target>, fx storage add <name> --ceph \
+                     <mon[:3300],...> --osd-cidr <cidr> --pool <pool> --user <user> --credential \
+                     <name>, fx storage remove <name> or fx storage list";
 
 /// The words and flags after `fx storage`.
 pub(crate) fn parse(
@@ -38,6 +42,7 @@ pub(crate) fn parse(
     let mut words: Vec<&str> = Vec::new();
     let mut json = false;
     let mut once: Map<String, Value> = Map::new();
+    let mut osd_cidrs: Vec<String> = Vec::new();
     let mut given: Vec<(&str, String)> = Vec::new();
     while let Some(arg) = args.next() {
         let mut value = || {
@@ -48,8 +53,15 @@ pub(crate) fn parse(
         match arg.as_str() {
             "-h" | "--help" => return Ok(Command::Help),
             "--json" => json = true,
-            flag @ ("--nfs" | "--iscsi" | "--target" | "--user" | "--group" | "--credential"
-            | "--wait-secs") => {
+            "--osd-cidr" => {
+                let raw = value()?;
+                for part in raw.split(',') {
+                    osd_cidrs.push(part.to_owned());
+                }
+            }
+            flag @ ("--nfs" | "--iscsi" | "--ceph" | "--target" | "--pool"
+            | "--rados-namespace" | "--osd-ports" | "--encryption" | "--user"
+            | "--group" | "--credential" | "--wait-secs") => {
                 if once.insert(flag.to_owned(), value()?.into()).is_some() {
                     return Err(format!("{flag} given twice"));
                 }
@@ -84,17 +96,29 @@ pub(crate) fn parse(
     let ask = match words.as_slice() {
         ["add", name] => Some(Ask::StorageAdd {
             name: named(name)?,
-            body: added(&mut take)?,
+            body: added(&mut take, &mut osd_cidrs)?,
         }),
         ["remove", name] => Some(Ask::StorageRemove { name: named(name)? }),
         ["list"] => None,
         _ => return Err(USAGE.to_owned()),
     };
+    if !osd_cidrs.is_empty() {
+        let of = match &ask {
+            Some(Ask::StorageAdd { .. }) => "a Ceph backend with --ceph",
+            _ => "fx storage add",
+        };
+        return Err(format!("--osd-cidr is for {of}"));
+    }
     if let Some(flag) = once.keys().next() {
         let of = match (&ask, flag.as_str()) {
-            (Some(Ask::StorageAdd { .. }), "--target" | "--credential") => {
-                "a box with --iscsi".to_owned()
+            (Some(Ask::StorageAdd { .. }), "--target") => "a box with --iscsi".to_owned(),
+            (Some(Ask::StorageAdd { .. }), "--credential") => {
+                "a box with --iscsi or --ceph".to_owned()
             }
+            (
+                Some(Ask::StorageAdd { .. }),
+                "--pool" | "--rados-namespace" | "--osd-ports" | "--encryption",
+            ) => "a Ceph backend with --ceph".to_owned(),
             (Some(Ask::StorageAdd { .. }), _) => "a box with --nfs".to_owned(),
             _ => "fx storage add".to_owned(),
         };
@@ -125,11 +149,14 @@ fn named(name: &str) -> Result<String, String> {
 
 /// The body of `storage/add@1`, checked as admission and the controller read
 /// it.
-fn added(take: &mut dyn FnMut(&str) -> Option<String>) -> Result<Value, String> {
+fn added(
+    take: &mut dyn FnMut(&str) -> Option<String>,
+    osd_cidrs: &mut Vec<String>,
+) -> Result<Value, String> {
     let mut body = Map::new();
     let mut set = |field: &str, value: Value| body.insert(field.to_owned(), value);
-    match (take("--nfs"), take("--iscsi")) {
-        (Some(share), None) => {
+    match (take("--nfs"), take("--iscsi"), take("--ceph")) {
+        (Some(share), None, None) => {
             let (address, path) = share_of(&share)?;
             set("kind", "nfs".into());
             set("address", address.to_string().into());
@@ -143,7 +170,7 @@ fn added(take: &mut dyn FnMut(&str) -> Option<String>) -> Result<Value, String> 
                 }
             }
         }
-        (None, Some(at)) => {
+        (None, Some(at), None) => {
             let (address, port) = portal(&at)?;
             set("kind", "iscsi".into());
             set("address", address.to_string().into());
@@ -168,7 +195,44 @@ fn added(take: &mut dyn FnMut(&str) -> Option<String>) -> Result<Value, String> 
                 }
             }
         }
-        _ => return Err("say where the box is, with --nfs or --iscsi".to_owned()),
+        (None, None, Some(mons_raw)) => {
+            let monitors = ceph_monitors(&mons_raw)?;
+            if osd_cidrs.is_empty() {
+                return Err(
+                    "declare the Ceph OSD subnet(s) with --osd-cidr <cidr> (ADR 0040)".to_owned(),
+                );
+            }
+            let cidrs = std::mem::take(osd_cidrs);
+            let pool = take("--pool").ok_or("name the RBD pool with --pool <pool>")?;
+            let user = take("--user")
+                .ok_or("name the CephX client id with --user <user> (without client. prefix)")?;
+            let credential = take("--credential").ok_or(
+                "name the stored CephX credential with --credential <name> (fx credential set)",
+            )?;
+            set("kind", "ceph".into());
+            set(
+                "monitors",
+                monitors
+                    .into_iter()
+                    .map(|m| Value::String(m.to_string()))
+                    .collect(),
+            );
+            set("osd_cidrs", cidrs.into_iter().map(Value::String).collect());
+            if let Some(ports_raw) = take("--osd-ports") {
+                let (min, max) = osd_ports_of(&ports_raw)?;
+                set("osd_ports", json!({"min": min, "max": max}));
+            }
+            set("pool", pool.into());
+            if let Some(ns) = take("--rados-namespace") {
+                set("rados_namespace", ns.into());
+            }
+            set("user", user.into());
+            set("credential", credential.into());
+            if let Some(enc) = take("--encryption") {
+                set("encryption", enc.into());
+            }
+        }
+        _ => return Err("say where the box is, with --nfs, --iscsi or --ceph".to_owned()),
     }
     let body = Value::Object(body);
     body::storage(&body).map_err(|e| e.to_string())?;
@@ -192,10 +256,39 @@ fn portal(at: &str) -> Result<(IpAddr, Option<u16>), String> {
     if let Ok(address) = address_of(at) {
         return Ok((address, None));
     }
-    let with_port = at.parse::<std::net::SocketAddr>();
+    let with_port = at.parse::<SocketAddr>();
     let with_port =
         with_port.map_err(|_| format!("--iscsi {}: {NUMBERS}", escape(at.as_bytes())))?;
     Ok((with_port.ip(), Some(with_port.port())))
+}
+
+/// Comma-separated Ceph monitor endpoints; port defaults to `3300` (msgr2) when omitted.
+fn ceph_monitors(raw: &str) -> Result<Vec<SocketAddr>, String> {
+    let mut out = Vec::new();
+    for part in raw.split(',') {
+        let addr = if let Ok(ip) = address_of(part) {
+            SocketAddr::new(ip, CEPH_MSGR2_PORT)
+        } else {
+            part.parse::<SocketAddr>()
+                .map_err(|_| format!("--ceph {}: {NUMBERS}", escape(part.as_bytes())))?
+        };
+        out.push(addr);
+    }
+    Ok(out)
+}
+
+/// `6800-7300` -> `(6800, 7300)`.
+fn osd_ports_of(raw: &str) -> Result<(u16, u16), String> {
+    let (min_s, max_s) = raw
+        .split_once('-')
+        .ok_or("--osd-ports is <min>-<max>, such as 6800-7300")?;
+    let min = min_s
+        .parse::<u16>()
+        .map_err(|_| "--osd-ports min is not a port number".to_owned())?;
+    let max = max_s
+        .parse::<u16>()
+        .map_err(|_| "--osd-ports max is not a port number".to_owned())?;
+    Ok((min, max))
 }
 
 fn address_of(text: &str) -> Result<IpAddr, String> {
@@ -216,6 +309,17 @@ pub(crate) fn text(found: &Boxes) -> String {
             Some(v) => escape(v.to_string().as_bytes()),
             None => "?".to_owned(),
         };
+        let list = |field: &str| match of.get(field).and_then(Value::as_array) {
+            Some(items) => items
+                .iter()
+                .map(|v| match v {
+                    Value::String(s) => escape(s.as_bytes()),
+                    other => escape(other.to_string().as_bytes()),
+                })
+                .collect::<Vec<_>>()
+                .join(","),
+            None => "?".to_owned(),
+        };
         let at = match of.get("kind").and_then(Value::as_str) {
             Some("nfs") => format!(
                 "NFS {}:{} as user {}, group {}",
@@ -234,6 +338,31 @@ pub(crate) fn text(found: &Boxes) -> String {
                     get("address"),
                     get("port"),
                     get("target")
+                )
+            }
+            Some("ceph") => {
+                let ns = match of.get("rados_namespace") {
+                    Some(_) => format!(" (namespace {})", get("rados_namespace")),
+                    None => String::new(),
+                };
+                let ports = match of.get("osd_ports").and_then(Value::as_object) {
+                    Some(p) => format!(
+                        ":{}..={}",
+                        p.get("min")
+                            .map_or_else(|| "?".to_owned(), Value::to_string),
+                        p.get("max")
+                            .map_or_else(|| "?".to_owned(), Value::to_string)
+                    ),
+                    None => String::new(),
+                };
+                format!(
+                    "Ceph {}, pool {}{ns}, osds {}{ports}, as {} with {} ({})",
+                    list("monitors"),
+                    get("pool"),
+                    list("osd_cidrs"),
+                    get("user"),
+                    get("credential"),
+                    get("encryption")
                 )
             }
             _ => format!("a kind that this fx doesn't know: {}", get("kind")),

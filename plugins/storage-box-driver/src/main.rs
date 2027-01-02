@@ -64,10 +64,7 @@ fn main() -> ExitCode {
         }
         Err(why) => return usage(&why),
     };
-    let boxes = Arc::new(Network {
-        host: node.host.clone(),
-        passwords,
-    });
+    let boxes = Arc::new(Network::new(node.host.clone(), passwords));
     let book = Arc::new(Book::default());
     let disks = Arc::new(Disks::new(
         node.host.clone(),

@@ -11,6 +11,7 @@
 use std::net::{IpAddr, SocketAddr};
 
 use anyhow::{Context as _, Result, bail};
+use nl_storage_box::ceph::{self, Cidr, Cluster, Encryption, OsdPorts};
 use nl_storage_box::rpc::User;
 use serde::Deserialize;
 
@@ -65,6 +66,32 @@ pub fn host_volumes(bytes: &[u8]) -> Result<Vec<String>> {
     Ok(list.volumes)
 }
 
+/// Wire form of Ceph OSD port bounds (`6800..=7568`, default `6800..=7300`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OsdPortsWire {
+    pub min: u16,
+    pub max: u16,
+}
+
+impl Default for OsdPortsWire {
+    fn default() -> Self {
+        Self {
+            min: ceph::OSD_PORT_MIN,
+            max: ceph::OSD_PORT_DEFAULT_MAX,
+        }
+    }
+}
+
+/// Wire form of Ceph msgr2 on-wire encryption mode (`secure` default, or `crc`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EncryptionWire {
+    #[default]
+    Secure,
+    Crc,
+}
+
 /// Where a volume is.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
@@ -87,6 +114,20 @@ pub enum Where {
         #[serde(default)]
         sign_in: Option<By>,
     },
+    /// An RBD v2 image on an external Ceph cluster (ADR 0040).
+    Ceph {
+        monitors: Vec<SocketAddr>,
+        osd_cidrs: Vec<String>,
+        #[serde(default)]
+        osd_ports: OsdPortsWire,
+        pool: String,
+        #[serde(default)]
+        rados_namespace: Option<String>,
+        image: String,
+        sign_in: By,
+        #[serde(default)]
+        encryption: EncryptionWire,
+    },
 }
 
 /// Who signs in: a user, and the name of the credential with the password.
@@ -107,8 +148,47 @@ impl Where {
                 uid: *user,
                 gid: *group,
             },
-            Self::Iscsi { .. } => User::default(),
+            Self::Iscsi { .. } | Self::Ceph { .. } => User::default(),
         }
+    }
+
+    /// Builds a validated [`Cluster`] when `self` is [`Where::Ceph`].
+    pub fn ceph_cluster(&self) -> Result<Option<Cluster>> {
+        let Self::Ceph {
+            monitors,
+            osd_cidrs,
+            osd_ports,
+            pool,
+            rados_namespace,
+            image,
+            sign_in,
+            encryption,
+        } = self
+        else {
+            return Ok(None);
+        };
+        let mut parsed_cidrs = Vec::with_capacity(osd_cidrs.len());
+        for raw in osd_cidrs {
+            parsed_cidrs.push(Cidr::parse_osd(raw).map_err(|e| anyhow::anyhow!("{e}"))?);
+        }
+        let cluster = Cluster {
+            monitors: monitors.clone(),
+            osd_cidrs: parsed_cidrs,
+            osd_ports: OsdPorts {
+                min: osd_ports.min,
+                max: osd_ports.max,
+            },
+            pool: pool.clone(),
+            rados_namespace: rados_namespace.clone(),
+            image: image.clone(),
+            user: sign_in.user.clone(),
+            encryption: match encryption {
+                EncryptionWire::Secure => Encryption::Secure,
+                EncryptionWire::Crc => Encryption::Crc,
+            },
+        };
+        cluster.validate().map_err(|e| anyhow::anyhow!("{e}"))?;
+        Ok(Some(cluster))
     }
 
     fn check(&self) -> Result<()> {
@@ -146,6 +226,12 @@ impl Where {
                     text("a user", &by.user)?;
                     text("a credential", &by.credential)?;
                 }
+            }
+            Self::Ceph { sign_in, .. } => {
+                if !id_ok(&sign_in.credential) {
+                    bail!("a Ceph credential {:?}", sign_in.credential);
+                }
+                let _ = self.ceph_cluster()?;
             }
         }
         Ok(())
@@ -196,11 +282,14 @@ pub fn wanted(volume: &str, bytes: &[u8]) -> Result<Wanted> {
     if e.length == 0 || !e.length.is_multiple_of(512) {
         bail!("a volume of {} bytes", e.length);
     }
-    if let Where::Iscsi {
-        sign_in: Some(by), ..
-    } = &mut e.at
-    {
-        volume.clone_into(&mut by.volume);
+    match &mut e.at {
+        Where::Iscsi {
+            sign_in: Some(by), ..
+        }
+        | Where::Ceph { sign_in: by, .. } => {
+            volume.clone_into(&mut by.volume);
+        }
+        _ => {}
     }
     Ok(Wanted {
         host: e.host,

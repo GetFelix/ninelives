@@ -172,9 +172,12 @@ impl Placement {
             ));
         }
         match (&at.at, on.lun) {
-            (Storage::Nfs { .. }, None) => {}
+            (Storage::Nfs { .. }, None) | (Storage::Ceph { .. }, None) => {}
             (Storage::Nfs { .. }, Some(_)) => {
                 return Err(Refusal::Lun("a share has files and no numbered disks"));
+            }
+            (Storage::Ceph { .. }, Some(_)) => {
+                return Err(Refusal::Lun("a Ceph pool has images and no numbered disks"));
             }
             (Storage::Iscsi { .. }, None) => {
                 return Err(Refusal::Lun(
@@ -197,7 +200,7 @@ impl Placement {
             Storage::Iscsi {
                 address, target, ..
             } => Some((*address, target.clone())),
-            Storage::Nfs { .. } => None,
+            Storage::Nfs { .. } | Storage::Ceph { .. } => None,
         };
         let is = |b: &Boxed| {
             b.lun == Some(lun)
@@ -348,6 +351,35 @@ impl Placement {
                 if let (Some((user, credential)), Some(map)) = (sign_in, at.as_object_mut()) {
                     let sign_in = json!({"user": user, "credential": credential});
                     map.insert("sign_in".to_owned(), sign_in);
+                }
+                at
+            }
+            Storage::Ceph {
+                monitors,
+                osd_cidrs,
+                osd_ports,
+                pool,
+                rados_namespace,
+                user,
+                credential,
+                encryption,
+            } => {
+                let mons: Vec<String> = monitors
+                    .iter()
+                    .map(std::net::SocketAddr::to_string)
+                    .collect();
+                let mut at = json!({
+                    "kind": "ceph",
+                    "monitors": mons,
+                    "osd_cidrs": osd_cidrs,
+                    "osd_ports": {"min": osd_ports.min, "max": osd_ports.max},
+                    "pool": pool,
+                    "image": format!("nl-{}-{}", on.files, v.id),
+                    "sign_in": {"user": user, "credential": credential},
+                    "encryption": encryption.as_str(),
+                });
+                if let (Some(ns), Some(map)) = (rados_namespace, at.as_object_mut()) {
+                    map.insert("rados_namespace".to_owned(), ns.as_str().into());
                 }
                 at
             }

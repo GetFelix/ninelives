@@ -1497,6 +1497,77 @@ fn a_storage_box_needs_a_grant_for_its_password_and_for_each_volume() {
 }
 
 #[test]
+fn ceph_storage_add_enforces_credential_grant_and_adr_0040_validation() {
+    let ceph = json!({
+        "kind": "ceph",
+        "monitors": ["10.10.0.11:3300", "10.10.0.12:3300"],
+        "osd_cidrs": ["10.10.0.0/24"],
+        "pool": "vms",
+        "rados_namespace": "prod",
+        "user": "nl-vms",
+        "credential": "ceph-vms",
+        "encryption": "secure"
+    });
+    let mut admission = Admission::new(&[
+        (
+            ANA,
+            &[
+                "storage.add=.*",
+                "credential.use=ceph-.*",
+                "storage.use=ceph-prod",
+                "vm.create=.*",
+                "volume.create=.*",
+            ],
+        ),
+        (BEN, &["storage.add=.*", "vm.create=.*", "volume.create=.*"]),
+    ]);
+
+    // BEN lacks `credential.use` on `ceph-vms` -> refused so secrets cannot be
+    // redirected to an attacker's Ceph monitors.
+    let bens = admission.all(BEN, "storage/add", "ceph-prod", ceph.clone());
+    assert_eq!(word(&bens[0]), "no_grant");
+    assert!(detail(&bens[0]).contains("credential.use on ceph-vms"));
+
+    // ANA holds both `storage.add` and `credential.use` -> accepted.
+    assert_eq!(
+        admission.ask(ANA, "storage/add", "ceph-prod", ceph.clone()),
+        "ok"
+    );
+
+    // Creating a volume or VM on `ceph-prod` requires `storage.use`.
+    let vol = json!({"size_gib": 20, "storage": {"name": "ceph-prod"}});
+    assert_eq!(admission.ask(ANA, "volume/create", "db", vol.clone()), "ok");
+    assert_eq!(admission.ask(BEN, "volume/create", "db-b", vol), "no_grant");
+
+    // Plaintext keys/secrets in the request body and invalid Ceph fields are
+    // refused by admission.
+    let with_field = |k: &str, v: Value| {
+        let mut body = ceph.clone();
+        body[k] = v;
+        body
+    };
+    for bad in [
+        with_field("key", json!("AQAB...==")),
+        with_field("secret", json!("supersecret")),
+        with_field("keyring", json!("[client.nl-vms]\nkey = AQAB==")),
+        with_field("monitors", json!(["10.10.0.11:6789"])),
+        with_field("monitors", json!(["mon1.lan:3300"])),
+        with_field("monitors", json!(["127.0.0.1:3300"])),
+        with_field("osd_cidrs", json!(["0.0.0.0/0"])),
+        with_field("osd_cidrs", json!(["127.0.0.0/8"])),
+        with_field("osd_ports", json!({"min": 80, "max": 7300})),
+        with_field("user", json!("client.nl-vms")),
+        with_field("pool", json!("-bad")),
+    ] {
+        assert_eq!(
+            admission.ask(ANA, "storage/add", "bad-ceph", bad.clone()),
+            "invalid_body",
+            "{bad}"
+        );
+    }
+}
+
+#[test]
 fn using_a_copy_needs_the_force_grant_and_the_operators_word() {
     let mut admission = Admission::new(&[(ANA, &["volume.force=pg.*"])]);
     let off = json!({"machine": "core-2", "confirmed_off": true});

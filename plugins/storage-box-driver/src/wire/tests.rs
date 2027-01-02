@@ -33,6 +33,36 @@ fn a_volumes_entry() {
     let w = read(&iscsi).unwrap();
     assert!(w.deleting && w.vm.is_none() && w.start == 8);
     assert!(matches!(w.at, Where::Iscsi { lun: 3, .. }));
+
+    let ceph = ceph(4096);
+    let w = read(&ceph).unwrap();
+    assert_eq!((w.host.as_str(), w.length, w.start), ("a", 4096, 9));
+    assert!(matches!(
+        &w.at,
+        Where::Ceph { pool, sign_in, .. } if pool == "vms" && sign_in.volume == "v12"
+    ));
+    assert!(w.at.ceph_cluster().unwrap().is_some());
+}
+
+pub(crate) fn ceph(length: u64) -> Value {
+    json!({
+        "format": 1,
+        "host": "a",
+        "length": length,
+        "at": {
+            "kind": "ceph",
+            "monitors": ["10.10.0.11:3300", "10.10.0.12:3300"],
+            "osd_cidrs": ["10.10.0.0/24"],
+            "osd_ports": {"min": 6800, "max": 7300},
+            "pool": "vms",
+            "rados_namespace": "prod",
+            "image": "nl-0a1b2c3d-v12",
+            "sign_in": {"user": "nl-vms", "credential": "ceph-vms"},
+            "encryption": "secure"
+        },
+        "vm": "pg",
+        "start": 9
+    })
 }
 
 #[test]
@@ -42,15 +72,22 @@ fn entries_that_are_left_alone() {
         *e.pointer_mut(at).unwrap() = v;
         e
     };
+    let with_ceph = |at: &str, v: Value| {
+        let mut e = ceph(4096);
+        *e.pointer_mut(at).unwrap() = v;
+        e
+    };
     let mut more = nfs(4096);
     more["at"]["password"] = json!("x");
+    let mut ceph_secret = ceph(4096);
+    ceph_secret["at"]["key"] = json!("AQAB==");
     for bad in [
         with("/format", json!(2)),
         with("/length", json!(0)),
         with("/length", json!(1000)),
         // A box by name, which whoever answers for the name could move.
         with("/at/address", json!("nas.lan")),
-        with("/at/kind", json!("ceph")),
+        with("/at/kind", json!("gluster")),
         with("/at/path", json!("vms")),
         // Out of the share's folder.
         with("/at/file", json!("../x")),
@@ -59,6 +96,14 @@ fn entries_that_are_left_alone() {
         with("/at/file", json!("")),
         with("/at/path", json!("/a\nb")),
         more,
+        // Invalid Ceph entries.
+        with_ceph("/at/monitors", json!(["10.10.0.11:6789"])),
+        with_ceph("/at/monitors", json!(["127.0.0.1:3300"])),
+        with_ceph("/at/osd_cidrs", json!(["0.0.0.0/0"])),
+        with_ceph("/at/osd_ports", json!({"min": 80, "max": 7300})),
+        with_ceph("/at/sign_in/user", json!("client.nl-vms")),
+        with_ceph("/at/sign_in/credential", json!("BAD_CRED")),
+        ceph_secret,
     ] {
         assert!(read(&bad).is_err(), "{bad}");
     }

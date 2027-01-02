@@ -6,6 +6,7 @@
 
 pub mod book;
 pub mod boxes;
+pub mod ceph;
 pub mod disks;
 pub mod host;
 pub mod plugin;

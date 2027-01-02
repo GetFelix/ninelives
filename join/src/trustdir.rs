@@ -159,6 +159,49 @@ fn prune(data: &impl Data, keep: &[u64]) -> io::Result<()> {
     Ok(())
 }
 
+/// Summary of the currently installed trust set in `$DATA/trust/current`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Status {
+    /// The installed generation number.
+    pub generation: u64,
+    /// The parsed installed trust set.
+    pub set: TrustSet,
+    /// SHA-256 fingerprint of the installed set's signed bytes.
+    pub fingerprint: [u8; 32],
+}
+
+/// Inspects the currently installed trust set without modifying `$DATA`.
+///
+/// # Errors
+///
+/// Same as [`current`].
+pub fn status(data: &impl Data) -> Result<Status, Error> {
+    let (generation, bytes) = current(data)?;
+    let set = trustset::parse(&bytes).map_err(|_| Error::Layout("its set does not read"))?;
+    let fingerprint = trustset::fingerprint(set.signed_bytes(&bytes));
+    Ok(Status {
+        generation,
+        set,
+        fingerprint,
+    })
+}
+
+/// Dry-run verification of `candidate` against the currently installed set
+/// without writing anything to `$DATA`.
+///
+/// # Errors
+///
+/// [`Error::Refused`] if `candidate` fails any check, or the errors of
+/// [`current`].
+pub fn verify(
+    data: &impl Data,
+    candidate: &[u8],
+    now: Duration,
+) -> Result<(Outcome, TrustSet), Error> {
+    let (_installed, installed_bytes) = current(data)?;
+    trustset::check(&installed_bytes, candidate, now).map_err(Error::Refused)
+}
+
 /// Checks `candidate` against the installed set and, when it is the next
 /// generation, installs it: its directory is written and synced, then
 /// `current` is switched to it, then generations older than the one it

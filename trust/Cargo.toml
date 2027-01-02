@@ -1,0 +1,70 @@
+[package]
+name = "nl-trust"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+description = "nl-trust: signed, single-purpose trust root updater (docs/components/trust-updater.md, #107)"
+publish = false
+
+[lib]
+name = "nl_trust"
+path = "src/lib.rs"
+
+[[bin]]
+name = "nl-trust"
+path = "src/main.rs"
+
+[dependencies]
+# Shared trust-set parser/verifier, generation directory machinery, PEM/DER
+# parsers, and safe $DATA filesystem helpers.
+ninelives-join = { path = "../join" }
+# Ed25519 and P-256 signatures: the same crypto crate the join already ships.
+ring = { version = "0.17.14", default-features = false }
+# Structured bundle manifests and CLI status JSON.
+serde = { version = "1.0.230", default-features = false, features = ["derive", "std"] }
+serde_json = "1.0.157"
+# SHA-256 fingerprints of trust sets and CA roots.
+sha2 = { version = "0.11.3", default-features = false }
+# Signing keys are zeroed when dropped.
+zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { version = "0.2.191", default-features = false }
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "time"] }
+getrandom = { version = "0.2.17", default-features = false, features = ["linux_disable_fallback"] }
+
+[lints]
+workspace = true
+
+[workspace]
+members = ["."]
+resolver = "3"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unreachable_pub = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+exit = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+mod_module_files = "deny"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+overflow-checks = true

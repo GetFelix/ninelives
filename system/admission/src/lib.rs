@@ -30,6 +30,7 @@ mod storage;
 pub mod trust;
 mod vms;
 mod volumes;
+mod web;
 
 use felixd_core::admission::{
     Allowed, Asked, Change, Decision, Outcome, Owners, Policy, Refusal, Request, TypeRule,
@@ -300,6 +301,8 @@ pub const TYPES: &[TypeRule] = &[
         &[],
         credentials::any,
     ),
+    rule(web::OPEN_KIND, web::OPEN_GRANT, web::ALSO, web::open),
+    rule(web::CLOSE_KIND, web::CLOSE_GRANT, web::ALSO, web::close),
 ];
 
 /// The streams any workload may read though they are another's: the decisions

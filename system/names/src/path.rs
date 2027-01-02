@@ -8,11 +8,11 @@ pub(crate) const MAX_SEGMENTS: usize = 16;
 pub(crate) const MAX_SEGMENT: usize = 64;
 
 /// Top-level segments no one can bind, in any view. `proc`, `stream` and
-/// `sys` are fx's computed paths; `vm`, `vol`, `net`, `node`, `app` and `lib`
-/// are the computed paths #505 adds, reserved before the first name is
-/// stored so none is ever shadowed (N1).
-pub const BUILT_IN: [&str; 9] = [
-    "proc", "stream", "sys", "vm", "vol", "net", "node", "app", "lib",
+/// `sys` are fx's computed paths; `vm`, `vol`, `net`, `node`, `app`, `lib`
+/// and `web` are the computed paths #505/#548 add, reserved before the first
+/// name is stored so none is ever shadowed (N1).
+pub const BUILT_IN: [&str; 10] = [
+    "proc", "stream", "sys", "vm", "vol", "net", "node", "app", "lib", "web",
 ];
 
 /// The top-level segment of principals' own subtrees, `/u/<principal>/...`.

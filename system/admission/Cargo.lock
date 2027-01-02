@@ -673,6 +673,7 @@ dependencies = [
  "nl-vm-backup",
  "nl-vm-images",
  "nl-vm-placement",
+ "nl-web-routes",
  "serde_json",
  "wit-bindgen",
  "wit-component 0.262.0",
@@ -761,6 +762,13 @@ name = "nl-vm-qemu"
 version = "0.1.0"
 dependencies = [
  "rustix",
+ "serde_json",
+]
+
+[[package]]
+name = "nl-web-routes"
+version = "0.1.0"
+dependencies = [
  "serde_json",
 ]
 

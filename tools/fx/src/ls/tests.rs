@@ -230,7 +230,7 @@ fn json_at_the_root_with_no_name_service_says_it_is_not_running() {
     let value: Value = serde_json::from_str(&json(&listing)).unwrap();
     assert_eq!(value["names"], json!({"running": false}));
     let entries = value["entries"].as_array().unwrap();
-    assert_eq!(entries.len(), 9);
+    assert_eq!(entries.len(), 10);
     assert_eq!(
         entries[0],
         json!({"name": "app", "path": "/app/", "kind": "computed", "built": true})
@@ -239,6 +239,8 @@ fn json_at_the_root_with_no_name_service_says_it_is_not_running() {
     assert_eq!(net["built"], true);
     let vm = entries.iter().find(|e| e["name"] == "vm").unwrap();
     assert_eq!(vm["built"], true);
+    let web = entries.iter().find(|e| e["name"] == "web").unwrap();
+    assert_eq!(web["built"], true);
 }
 
 #[test]

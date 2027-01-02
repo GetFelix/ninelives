@@ -56,7 +56,7 @@ fn the_root_has_what_is_bound_and_every_kept_directory() {
         names(&root),
         [
             "app/", "lib/", "net/", "node/", "plant/", "proc/", "stream/", "svc/", "sys/", "vm/",
-            "vol/"
+            "vol/", "web/",
         ]
     );
     assert_eq!(root.note, None);

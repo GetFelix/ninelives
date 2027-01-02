@@ -31,6 +31,8 @@ CRATES = [
     "network",
     "library",
     "web",
+    "web_routes",
+    "web_gateway",
     "vm_qemu",
     "security_relay",
     "vm_driver",
@@ -122,8 +124,13 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "system/library/src/lib.rs"), {"library_workload"})
         self.assertEqual(ran("pull_request", "examples/order-shop/src/main.rs"), {"examples"})
         self.assertEqual(ran("pull_request", "system/models/src/ledger.rs"), {"models"})
-        self.assertEqual(ran("pull_request", "web/src/site.rs"), {"web"})
+        self.assertEqual(ran("pull_request", "web/src/site.rs"), {"web", "web_gateway"})
         self.assertEqual(ran("pull_request", "scripts/web_certs_test.sh"), {"web"})
+        self.assertEqual(
+            ran("pull_request", "system/web/src/spec.rs"),
+            {"web_routes", "web_gateway", "admission", "fx", "mission_control", "apps_service", "fx_cluster"},
+        )
+        self.assertEqual(ran("pull_request", "system/web-gateway/src/gateway.rs"), {"web_gateway"})
         # The network service is in every image: its own job and the image's.
         self.assertEqual(ran("pull_request", "network/src/client.rs"), {"network", "run"})
         # The responder links net-bridge's taps socket messages, and the VM
@@ -169,7 +176,7 @@ class Outputs(unittest.TestCase):
         self.assertIn("run", ran("pull_request", "issuer/src/lib.rs"))
         # The issuer, trust updater, and the fuzz targets build from the join,
         # and every image holds its programs (#5), so the x86_64 image jobs run too.
-        self.assertEqual(ran("pull_request", "join/src/lib.rs") - {"run"}, {"join", "fuzz", "trust", "issuer", "fx", "security_relay", "web"})
+        self.assertEqual(ran("pull_request", "join/src/lib.rs") - {"run"}, {"join", "fuzz", "trust", "issuer", "fx", "security_relay", "web", "web_gateway"})
         self.assertIn("run", ran("pull_request", "join/src/lib.rs"))
         self.assertEqual(ran("pull_request", "trust/src/bundle.rs"), {"trust"})
         self.assertEqual(ran("pull_request", "update/src/manifest.rs"), {"update"})

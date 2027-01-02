@@ -782,6 +782,7 @@ dependencies = [
  "nl-names",
  "nl-quota",
  "nl-security-relay",
+ "nl-web-routes",
  "ring",
  "rustix",
  "rustls",
@@ -886,6 +887,13 @@ dependencies = [
  "ninelives-join",
  "ring",
  "sha2 0.11.3",
+]
+
+[[package]]
+name = "nl-web-routes"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

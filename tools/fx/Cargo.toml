@@ -53,6 +53,8 @@ nl-approvals = { path = "../../system/approvals" }
 nl-quota = { path = "../../plugins/quota" }
 # Alert rules and notification targets for `fx alert` (#339).
 nl-figures = { path = "../../system/figures" }
+# Web address specs and /web/<host> bindings (#548).
+nl-web-routes = { path = "../../system/web" }
 # `fx vm import` (docs/components/vm-import.md): the backup's reader and its
 # report. vzdump compresses with zstd or gzip, so both are read, in Rust with
 # no C library.

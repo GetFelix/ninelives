@@ -109,7 +109,7 @@ fn no_two_principals_share_a_segment() {
 #[test]
 fn the_built_ins_include_505s() {
     for segment in [
-        "proc", "stream", "sys", "vm", "vol", "net", "node", "app", "lib",
+        "proc", "stream", "sys", "vm", "vol", "net", "node", "app", "lib", "web",
     ] {
         assert!(BUILT_IN.contains(&segment), "{segment}");
     }

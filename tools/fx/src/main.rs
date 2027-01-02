@@ -46,6 +46,7 @@ mod try_update;
 mod typed;
 mod undo;
 mod vm;
+mod web;
 mod whatif;
 
 use std::io::Write;
@@ -643,6 +644,7 @@ fn run(command: Command) -> ExitCode {
         Command::VmFirewallList(ask) => vm_firewall_list(&ask),
         Command::VmHa(ask) => vm_ha(&ask),
         Command::App(given) => app_command(&given),
+        Command::Web(given) => web_command(&given),
         Command::Credential(given) => credential_command(&given),
         Command::RecoveryKey(given) => recovery_key(&given),
         Command::QuotaList(ask) => quota_list(&ask),
@@ -1909,6 +1911,29 @@ fn storage_list(ask: &storage::List) -> ExitCode {
                 let error = ninelives_reader::error::said(error);
                 let why = format!("read in {}: {error:#}", typed::CONTROL);
                 stopped("storage list", &why, ask.json)
+            }
+        }
+    })
+}
+
+/// `fx web ls`: list open `/web/<host>` addresses (read-only; `open` and `close`
+/// go through `typed_request` per I13).
+fn web_command(given: &web::List) -> ExitCode {
+    connected(&given.conn, |felix| async move {
+        let control = typed::control(&felix);
+        match ninelives_reader::web::read(&control).await {
+            Ok(found) => {
+                let text = if given.json {
+                    web::list_json(&found) + "\n"
+                } else {
+                    web::list_text(&found)
+                };
+                out(&text, ExitCode::SUCCESS)
+            }
+            Err(error) => {
+                let error = ninelives_reader::error::said(error);
+                let why = format!("read in {}: {error:#}", typed::CONTROL);
+                stopped("web ls", &why, given.json)
             }
         }
     })

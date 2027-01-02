@@ -755,3 +755,143 @@ fn vm_snapshot_command_and_undo_field_are_parsed_and_checked() {
     body["undo"] = json!({});
     assert!(check(&body).is_err());
 }
+
+#[test]
+fn vm_firewall_commands_parse_validate_and_render() {
+    use crate::typed::{FirewallOp, FirewallRuleSpec, NicSelector};
+
+    // `fx vm firewall list web-1 --nic 0 --json`
+    let Command::VmFirewallList(list) =
+        parsed(&["firewall", "list", "web-1", "--nic", "0", "--json"]).unwrap()
+    else {
+        panic!("expected VmFirewallList");
+    };
+    assert_eq!(list.name, "web-1");
+    assert_eq!(list.nic, Some(NicSelector::Index(0)));
+    assert!(list.json);
+
+    // `fx vm firewall deny web-1 --direction ingress --proto tcp --port 22 --cidr 10.0.0.0/8 --comment "block ssh" --if 42`
+    let g = given(&[
+        "firewall",
+        "deny",
+        "web-1",
+        "--nic",
+        "office",
+        "--direction",
+        "ingress",
+        "--proto",
+        "tcp",
+        "--port",
+        "22",
+        "--cidr",
+        "10.0.0.0/8",
+        "--comment",
+        "block ssh",
+        "--if",
+        "42",
+    ])
+    .unwrap();
+    assert_eq!(
+        g.ask,
+        Ask::VmFirewall {
+            vm: "web-1".to_owned(),
+            nic: NicSelector::Network("office".to_owned()),
+            op: FirewallOp::AddRule(FirewallRuleSpec {
+                direction: "ingress".to_owned(),
+                action: "drop".to_owned(),
+                protocol: "tcp".to_owned(),
+                ports: Some("22".to_owned()),
+                cidr: Some("10.0.0.0/8".to_owned()),
+                comment: Some("block ssh".to_owned()),
+            }),
+            seen: Some(42),
+        }
+    );
+
+    // `fx vm firewall allow web-1 --port 443` defaults to ingress + tcp.
+    let g = given(&["firewall", "allow", "web-1", "--port", "443"]).unwrap();
+    assert_eq!(
+        g.ask,
+        Ask::VmFirewall {
+            vm: "web-1".to_owned(),
+            nic: NicSelector::Index(0),
+            op: FirewallOp::AddRule(FirewallRuleSpec {
+                direction: "ingress".to_owned(),
+                action: "allow".to_owned(),
+                protocol: "tcp".to_owned(),
+                ports: Some("443".to_owned()),
+                cidr: None,
+                comment: None,
+            }),
+            seen: None,
+        }
+    );
+
+    // `fx vm firewall clear web-1 --all --if 7`
+    let g = given(&["firewall", "clear", "web-1", "--all", "--if", "7"]).unwrap();
+    assert_eq!(
+        g.ask,
+        Ask::VmFirewall {
+            vm: "web-1".to_owned(),
+            nic: NicSelector::Index(0),
+            op: FirewallOp::Clear { all_nics: true },
+            seen: Some(7),
+        }
+    );
+
+    // `fx vm firewall group web-1 --add web`
+    let g = given(&["firewall", "group", "web-1", "--add", "web"]).unwrap();
+    assert_eq!(
+        g.ask,
+        Ask::VmFirewall {
+            vm: "web-1".to_owned(),
+            nic: NicSelector::Index(0),
+            op: FirewallOp::AddGroup("web".to_owned()),
+            seen: None,
+        }
+    );
+
+    // Invalid invocations are rejected before sending.
+    for bad in [
+        &["firewall", "allow", "web-1", "--cidr", "10.0.0.5/24"][..],
+        &[
+            "firewall", "allow", "web-1", "--proto", "icmp", "--port", "80",
+        ],
+        &["firewall", "deny", "web-1", "--port", "9000-8000"],
+        &["firewall", "clear", "web-1", "--nic", "0", "--all"],
+        &["firewall", "group", "web-1", "--add", "Bad_Group"],
+        &["firewall", "group", "web-1"],
+    ] {
+        assert!(parsed(bad).is_err(), "expected error for {bad:?}");
+    }
+
+    // `check()` accepts valid per-NIC firewall rules & security groups in JSON files.
+    let mut body = placements();
+    body["nics"] = json!([{
+        "network": "prod",
+        "security_groups": ["web"],
+        "firewall": [{
+            "direction": "ingress",
+            "action": "drop",
+            "protocol": "tcp",
+            "ports": "22",
+            "cidr": "10.0.0.0/8",
+            "comment": "block ssh"
+        }]
+    }]);
+    assert!(check(&body).is_ok());
+
+    // Rendering lists NIC security groups, rules, and `fx why` provenance.
+    let text = firewall_listed("web-1", &body, 55, 54, None, false);
+    assert!(text.contains("fx why /proc/admission@55"));
+    assert!(text.contains("security groups: web"));
+    assert!(text.contains("ingress"));
+    assert!(text.contains("drop"));
+    assert!(text.contains("ports=22"));
+
+    let js: Value =
+        serde_json::from_str(&firewall_listed("web-1", &body, 55, 54, None, true)).unwrap();
+    assert_eq!(js["why"], json!("/proc/admission@55"));
+    assert_eq!(js["nics"][0]["security_groups"], json!(["web"]));
+    assert_eq!(js["nics"][0]["firewall"][0]["ports"], json!("22"));
+}

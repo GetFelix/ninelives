@@ -20,6 +20,7 @@
 pub mod cli;
 #[cfg(target_os = "linux")]
 pub mod devices;
+pub mod firewall;
 pub mod names;
 pub mod rtnl;
 #[cfg(target_os = "linux")]

@@ -20,8 +20,11 @@ use rustix::net::{
 };
 
 use super::wire::{LayoutError, MAX_MACHINES, MAX_MACHINES_MESSAGE, Reason, Reply, Request, VmId};
-use super::{Epochs, Peer, Service, answer, listen};
+use super::{Epochs, Peer, Service, answer, answer_with_firewall, listen};
 use crate::devices::{MAX_LEARNED, Netlink};
+use crate::firewall::{
+    Action, CidrV4, Direction, FirewallRule, NicFirewall, PortRange, Protocol, RecordingEnforcer,
+};
 use crate::wg::{Key, Machine};
 
 struct TempDir(PathBuf);
@@ -60,6 +63,7 @@ fn tap(vm_id: &str, vlan: u16, last: u8, epoch: u64) -> Request {
         vlan,
         mac: [0x52, 0x54, 0, 0, 0, last],
         epoch,
+        firewall: NicFirewall::default(),
     }
 }
 
@@ -122,11 +126,41 @@ fn messages_round_trip_and_hold_their_layout() {
             nic: 3,
             vlan: 120,
             mac: [0x52, 0x54, 0, 0, 0, 9],
-            epoch: 5
+            epoch: 5,
+            firewall: NicFirewall::default(),
         }
         .encode(),
         want
     );
+    let fw_tap = Request::Tap {
+        vm: vm("web-1"),
+        nic: 0,
+        vlan: 120,
+        mac: [0x02, 0x4e, 0, 0, 0, 1],
+        epoch: 9,
+        firewall: NicFirewall {
+            security_groups: vec!["web".to_owned(), "ssh".to_owned()],
+            rules: vec![
+                FirewallRule {
+                    direction: Direction::Ingress,
+                    action: Action::Drop,
+                    protocol: Protocol::Tcp,
+                    ports: Some(PortRange::new(8000, 8080).unwrap()),
+                    cidr: Some(CidrV4::new([10, 20, 0, 0].into(), 16).unwrap()),
+                    comment: Some("block range".to_owned()),
+                },
+                FirewallRule {
+                    direction: Direction::Egress,
+                    action: Action::Allow,
+                    protocol: Protocol::Icmp,
+                    ports: None,
+                    cidr: None,
+                    comment: None,
+                },
+            ],
+        },
+    };
+    assert_eq!(Request::decode(&fw_tap.encode()), Ok(fw_tap));
     assert_eq!(Reply::Refused(Reason::NotYours).encode(), [4, 6]);
     for bad in [
         &[][..],
@@ -270,6 +304,7 @@ fn the_driver_gets_taps_and_the_fence_holds() {
             vlan: 0,
             mac: [0x02, 0x4e, 0, 0, 0, 2],
             epoch: 1,
+            firewall: NicFirewall::default(),
         };
         assert_eq!(ask(&on_the_lan).0, Reply::Refused(Reason::NoLan));
         let multicast = Request::Tap {
@@ -278,6 +313,7 @@ fn the_driver_gets_taps_and_the_fence_holds() {
             vlan: 120,
             mac: [1, 0, 0x5e, 0, 0, 1],
             epoch: 1,
+            firewall: NicFirewall::default(),
         };
         assert_eq!(ask(&multicast).0, Reply::Refused(Reason::Mac));
         // The VM moved: its new holder closes it here at 7; the old one is
@@ -417,5 +453,76 @@ fn another_uid_is_dropped() {
             .unwrap();
         assert_eq!(service.connections(), 0);
         assert!(client.recv().is_none());
+    });
+}
+
+#[test]
+fn firewall_applied_on_tap_and_cleaned_up_on_close() {
+    in_netns(|| {
+        let dir = TempDir::new();
+        let mut nl = Netlink::standalone(MAX_LEARNED).unwrap();
+        let mut epochs = Epochs::open(&dir.0.join("epochs")).unwrap();
+        let mut enforcer = RecordingEnforcer::default();
+        let mut filtered = std::collections::BTreeMap::new();
+
+        let req = Request::Tap {
+            vm: vm("web-fw"),
+            nic: 0,
+            vlan: 120,
+            mac: [0x02, 0x4e, 0, 0, 0, 9],
+            epoch: 1,
+            firewall: NicFirewall {
+                security_groups: vec!["web".to_owned()],
+                rules: vec![FirewallRule {
+                    direction: Direction::Ingress,
+                    action: Action::Drop,
+                    protocol: Protocol::Tcp,
+                    ports: Some(PortRange::new(22, 22).unwrap()),
+                    cidr: None,
+                    comment: Some("no ssh".to_owned()),
+                }],
+            },
+        };
+        let (reply, tap_fd) = answer_with_firewall(
+            &mut nl,
+            &mut epochs,
+            &mut enforcer,
+            &mut filtered,
+            Peer::Driver,
+            &req,
+        );
+        let Reply::Opened { name } = reply else {
+            panic!("expected Opened, got {reply:?}");
+        };
+        assert!(tap_fd.is_some());
+        assert_eq!(enforcer.applied.len(), 1);
+        assert_eq!(enforcer.applied[0].0, name);
+        assert!(
+            enforcer.applied[0]
+                .1
+                .contains("tcp dport 22 drop comment \"no ssh\"")
+        );
+        assert!(enforcer.applied[0].1.contains("sg:web https"));
+
+        // Closing the VM cleans up the tap's firewall chains atomically.
+        let (reply, _) = answer_with_firewall(
+            &mut nl,
+            &mut epochs,
+            &mut enforcer,
+            &mut filtered,
+            Peer::Driver,
+            &Request::Close {
+                vm: vm("web-fw"),
+                epoch: 2,
+            },
+        );
+        assert_eq!(reply, Reply::Closed);
+        assert_eq!(enforcer.removed.len(), 1);
+        assert_eq!(enforcer.removed[0].0, name);
+        assert!(
+            enforcer.removed[0]
+                .1
+                .contains(&format!("delete chain bridge nl_vm_fw in_{name}"))
+        );
     });
 }

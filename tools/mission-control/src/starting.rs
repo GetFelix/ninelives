@@ -716,6 +716,88 @@ pub(crate) async fn vm_action(
             let change = ninelives_start::vm::Change::DetachNetwork(network);
             return vm_reconfigure_action(&conn, &vm, &label, change).await;
         }
+        VmAsk::VmFirewallAdd {
+            vm,
+            nic_index,
+            direction,
+            action,
+            protocol,
+            ports,
+            cidr,
+            comment,
+        } => {
+            let label = format!("add {direction} {action} firewall rule on {vm} NIC {nic_index}");
+            let change = ninelives_start::vm::Change::Firewall {
+                nic: ninelives_start::vm::NicSelector::Index(nic_index),
+                op: ninelives_start::vm::FirewallOp::AddRule(
+                    ninelives_start::vm::FirewallRuleSpec {
+                        direction,
+                        action,
+                        protocol,
+                        ports: ports
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty()),
+                        cidr: cidr.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+                        comment: comment
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty()),
+                    },
+                ),
+            };
+            return vm_reconfigure_action(&conn, &vm, &label, change).await;
+        }
+        VmAsk::VmFirewallRemove {
+            vm,
+            nic_index,
+            rule_index,
+        } => {
+            let label = format!("remove firewall rule #{rule_index} on {vm} NIC {nic_index}");
+            let change = ninelives_start::vm::Change::Firewall {
+                nic: ninelives_start::vm::NicSelector::Index(nic_index),
+                op: ninelives_start::vm::FirewallOp::RemoveRule(rule_index),
+            };
+            return vm_reconfigure_action(&conn, &vm, &label, change).await;
+        }
+        VmAsk::VmFirewallAddGroup {
+            vm,
+            nic_index,
+            group,
+        } => {
+            let label = format!("attach security group {group} to {vm} NIC {nic_index}");
+            let change = ninelives_start::vm::Change::Firewall {
+                nic: ninelives_start::vm::NicSelector::Index(nic_index),
+                op: ninelives_start::vm::FirewallOp::AddGroup(group.trim().to_string()),
+            };
+            return vm_reconfigure_action(&conn, &vm, &label, change).await;
+        }
+        VmAsk::VmFirewallRemoveGroup {
+            vm,
+            nic_index,
+            group,
+        } => {
+            let label = format!("remove security group {group} from {vm} NIC {nic_index}");
+            let change = ninelives_start::vm::Change::Firewall {
+                nic: ninelives_start::vm::NicSelector::Index(nic_index),
+                op: ninelives_start::vm::FirewallOp::RemoveGroup(group),
+            };
+            return vm_reconfigure_action(&conn, &vm, &label, change).await;
+        }
+        VmAsk::VmFirewallClear {
+            vm,
+            nic_index,
+            all_nics,
+        } => {
+            let label = if all_nics {
+                format!("clear all firewall rules on {vm}")
+            } else {
+                format!("clear firewall rules on {vm} NIC {nic_index}")
+            };
+            let change = ninelives_start::vm::Change::Firewall {
+                nic: ninelives_start::vm::NicSelector::Index(nic_index),
+                op: ninelives_start::vm::FirewallOp::Clear { all_nics },
+            };
+            return vm_reconfigure_action(&conn, &vm, &label, change).await;
+        }
         VmAsk::NodeDrain { id, returning } => {
             return node_drain_action(&conn, &id, Some(returning)).await;
         }
@@ -1469,6 +1551,101 @@ pub(crate) async fn vm_backups(on: connect::Form, name: String) -> crate::vm_ops
     }
 }
 
+fn build_vm_spec_view(d: &ninelives_reader::vms::Described) -> crate::vm_ops::VmSpecView {
+    let parsed = ninelives_reader::vms::spec(d);
+    crate::vm_ops::VmSpecView {
+        decision: parsed.decision,
+        seen: parsed.seen,
+        vcpus: parsed.vcpus,
+        memory_mib: parsed.memory_mib,
+        disks: parsed
+            .disks
+            .into_iter()
+            .map(|disk| crate::vm_ops::VmSpecDiskView {
+                serial: disk.serial,
+                source: disk.source,
+                is_image: disk.is_image,
+                boot: disk.boot,
+                read_only: disk.read_only,
+            })
+            .collect(),
+        nics: parsed.nics,
+        nic_details: parsed
+            .nic_details
+            .into_iter()
+            .map(|nic| crate::vm_ops::VmSpecNicView {
+                network: nic.network,
+                address: nic.address,
+                mac: nic.mac,
+                security_groups: nic.security_groups,
+                firewall: nic
+                    .firewall
+                    .into_iter()
+                    .map(|r| crate::vm_ops::VmSpecFirewallRuleView {
+                        direction: r.direction,
+                        action: r.action,
+                        protocol: r.protocol,
+                        ports: r.ports,
+                        cidr: r.cidr,
+                        comment: r.comment,
+                    })
+                    .collect(),
+            })
+            .collect(),
+        containers: parsed
+            .containers
+            .into_iter()
+            .map(|c| crate::vm_ops::AppContainerSpecView {
+                name: c.name,
+                disk: c.disk,
+                args: c.args,
+                dir: c.dir,
+                user: c.user,
+                check_kind: c.check_kind,
+                check_port: c.check_port,
+                check_path: c.check_path,
+                check_every_s: c.check_every_s,
+                volumes: c.volumes,
+                env: c.env,
+            })
+            .collect(),
+        pretty_json: parsed.pretty_json,
+    }
+}
+
+/// Reads a VM's latest granted specification (including per-NIC firewall rules
+/// and security groups) from `wl.admission.out`.
+pub(crate) async fn vm_spec(on: connect::Form, name: String) -> crate::vm_ops::VmSpecState {
+    use crate::vm_ops::VmSpecState;
+
+    let Ok(conn) = crate::live::conn(&on) else {
+        return VmSpecState::Unavailable("Connection settings are not complete.".to_string());
+    };
+    let reader = match Felix::connect(&conn).await {
+        Ok(r) => r,
+        Err(why) => return VmSpecState::Unavailable(sentence(&format!("{why:#}"))),
+    };
+    let control = reader.beside(ninelives_reader::resources::SYSTEM);
+    match ninelives_reader::vms::described(&control, &name).await {
+        Ok(ninelives_reader::vms::Found::There(d)) => {
+            VmSpecState::Ready(Box::new(build_vm_spec_view(&d)))
+        }
+        Ok(ninelives_reader::vms::Found::Deleted { decision }) => VmSpecState::Unavailable(
+            format!("VM {name} was deleted at admission offset {decision}."),
+        ),
+        Ok(ninelives_reader::vms::Found::Never) => VmSpecState::Unavailable(format!(
+            "No granted admission specification was found for VM {name}."
+        )),
+        Ok(ninelives_reader::vms::Found::Unread { from }) => VmSpecState::Unavailable(format!(
+            "No specification for VM {name} was found after offset {from}."
+        )),
+        Err(why) => VmSpecState::Unavailable(sentence(&format!(
+            "{:#}",
+            ninelives_reader::error::said(why)
+        ))),
+    }
+}
+
 /// Reads live `nl-runner` channel health, container states, in-guest figures,
 /// and recent logs for one app VM from `plg.vm.app.<vm>.{state,log}`.
 pub(crate) async fn vm_app_runtime(
@@ -1490,45 +1667,7 @@ pub(crate) async fn vm_app_runtime(
     };
     let control = reader.beside(ninelives_reader::resources::SYSTEM);
     let spec = match ninelives_reader::vms::described(&control, &name).await {
-        Ok(ninelives_reader::vms::Found::There(d)) => {
-            let parsed = ninelives_reader::vms::spec(&d);
-            Some(Box::new(crate::vm_ops::VmSpecView {
-                decision: parsed.decision,
-                seen: parsed.seen,
-                vcpus: parsed.vcpus,
-                memory_mib: parsed.memory_mib,
-                disks: parsed
-                    .disks
-                    .into_iter()
-                    .map(|disk| crate::vm_ops::VmSpecDiskView {
-                        serial: disk.serial,
-                        source: disk.source,
-                        is_image: disk.is_image,
-                        boot: disk.boot,
-                        read_only: disk.read_only,
-                    })
-                    .collect(),
-                nics: parsed.nics,
-                containers: parsed
-                    .containers
-                    .into_iter()
-                    .map(|c| crate::vm_ops::AppContainerSpecView {
-                        name: c.name,
-                        disk: c.disk,
-                        args: c.args,
-                        dir: c.dir,
-                        user: c.user,
-                        check_kind: c.check_kind,
-                        check_port: c.check_port,
-                        check_path: c.check_path,
-                        check_every_s: c.check_every_s,
-                        volumes: c.volumes,
-                        env: c.env,
-                    })
-                    .collect(),
-                pretty_json: parsed.pretty_json,
-            }))
-        }
+        Ok(ninelives_reader::vms::Found::There(d)) => Some(Box::new(build_vm_spec_view(&d))),
         _ => None,
     };
     match ninelives_reader::app_runtime::read(&control, &name).await {

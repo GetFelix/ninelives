@@ -21,10 +21,18 @@
 use std::fmt;
 use std::net::Ipv4Addr;
 
+use crate::firewall::{
+    Action, CidrV4, Direction, FirewallRule, MAX_RULES, MAX_SECURITY_GROUPS, NicFirewall,
+    PortRange, Protocol,
+};
 use crate::wg::{Key, Machine};
 
-/// The largest datagram either side sends or accepts.
+/// The largest datagram either side sends or accepts for standard replies and
+/// non-firewall requests.
 pub const MAX_MESSAGE: usize = 256;
+/// The largest driver request datagram, accommodating per-NIC firewall rules
+/// and security groups (#340).
+pub const MAX_TAP_MESSAGE: usize = 16 * 1024;
 
 /// The most machines a list names.
 pub const MAX_MACHINES: usize = 1024;
@@ -44,7 +52,7 @@ const REACHED: u8 = 10;
 
 /// A VM's id, as the VM driver's: 1 to 64 of `a-z`, `0-9` and `-`, not
 /// starting with `-`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct VmId(String);
 
 impl VmId {
@@ -62,13 +70,15 @@ impl VmId {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
     /// A guest port for one NIC of the VM. Number and MAC are as sent; the
-    /// helper checks them.
+    /// helper checks them. Optional per-NIC firewall rules and security groups
+    /// are enforced atomically alongside bridge anti-spoofing (#340).
     Tap {
         vm: VmId,
         nic: u8,
         vlan: u16,
         mac: [u8; 6],
         epoch: u64,
+        firewall: NicFirewall,
     },
     /// No more taps for the VM below `epoch`.
     Close { vm: VmId, epoch: u64 },
@@ -186,6 +196,7 @@ impl Request {
                 vlan,
                 mac,
                 epoch,
+                firewall,
             } => {
                 out.push(TAP);
                 put_str(&mut out, vm.as_str());
@@ -193,6 +204,9 @@ impl Request {
                 out.extend_from_slice(&vlan.to_le_bytes());
                 out.extend_from_slice(mac);
                 out.extend_from_slice(&epoch.to_le_bytes());
+                if !firewall.is_empty() {
+                    encode_firewall(&mut out, firewall);
+                }
             }
             Request::Close { vm, epoch } => {
                 out.push(CLOSE);
@@ -218,13 +232,26 @@ impl Request {
     pub fn decode(bytes: &[u8]) -> Result<Request, LayoutError> {
         let mut r = Reader(bytes);
         let request = match r.u8()? {
-            TAP => Request::Tap {
-                vm: r.vm()?,
-                nic: r.u8()?,
-                vlan: r.u16()?,
-                mac: r.take(6)?.try_into().map_err(|_| LayoutError("short"))?,
-                epoch: r.u64()?,
-            },
+            TAP => {
+                let vm = r.vm()?;
+                let nic = r.u8()?;
+                let vlan = r.u16()?;
+                let mac = r.take(6)?.try_into().map_err(|_| LayoutError("short"))?;
+                let epoch = r.u64()?;
+                let firewall = if r.0.is_empty() {
+                    NicFirewall::default()
+                } else {
+                    decode_firewall(&mut r)?
+                };
+                Request::Tap {
+                    vm,
+                    nic,
+                    vlan,
+                    mac,
+                    epoch,
+                    firewall,
+                }
+            }
             CLOSE => Request::Close {
                 vm: r.vm()?,
                 epoch: r.u64()?,
@@ -249,6 +276,127 @@ impl Request {
         r.end()?;
         Ok(request)
     }
+}
+
+fn encode_firewall(out: &mut Vec<u8>, fw: &NicFirewall) {
+    out.push(u8::try_from(fw.security_groups.len()).unwrap_or(0));
+    for sg in &fw.security_groups {
+        put_str(out, sg);
+    }
+    out.push(u8::try_from(fw.rules.len()).unwrap_or(0));
+    for rule in &fw.rules {
+        let mut flags: u8 = 0;
+        if rule.direction == Direction::Egress {
+            flags |= 1 << 0;
+        }
+        if rule.action == Action::Drop {
+            flags |= 1 << 1;
+        }
+        let proto_bits: u8 = match rule.protocol {
+            Protocol::Any => 0,
+            Protocol::Tcp => 1,
+            Protocol::Udp => 2,
+            Protocol::Icmp => 3,
+        };
+        flags |= proto_bits << 2;
+        if rule.ports.is_some() {
+            flags |= 1 << 4;
+        }
+        if rule.cidr.is_some() {
+            flags |= 1 << 5;
+        }
+        if rule.comment.is_some() {
+            flags |= 1 << 6;
+        }
+        out.push(flags);
+        if let Some(ports) = rule.ports {
+            out.extend_from_slice(&ports.start.to_le_bytes());
+            out.extend_from_slice(&ports.end.to_le_bytes());
+        }
+        if let Some(cidr) = rule.cidr {
+            out.extend_from_slice(&cidr.addr.octets());
+            out.push(cidr.prefix);
+        }
+        if let Some(comment) = &rule.comment {
+            put_str(out, comment);
+        }
+    }
+}
+
+fn decode_firewall(r: &mut Reader<'_>) -> Result<NicFirewall, LayoutError> {
+    let sg_count = usize::from(r.u8()?);
+    if sg_count > MAX_SECURITY_GROUPS {
+        return Err(LayoutError("too many security groups"));
+    }
+    let mut security_groups = Vec::with_capacity(sg_count);
+    for _ in 0..sg_count {
+        let len = usize::from(r.u8()?);
+        let s = std::str::from_utf8(r.take(len)?).map_err(|_| LayoutError("security group"))?;
+        security_groups.push(s.to_owned());
+    }
+    let rule_count = usize::from(r.u8()?);
+    if rule_count > MAX_RULES {
+        return Err(LayoutError("too many firewall rules"));
+    }
+    let mut rules = Vec::with_capacity(rule_count);
+    for _ in 0..rule_count {
+        let flags = r.u8()?;
+        if flags & 0x80 != 0 {
+            return Err(LayoutError("reserved firewall flag"));
+        }
+        let direction = if flags & (1 << 0) != 0 {
+            Direction::Egress
+        } else {
+            Direction::Ingress
+        };
+        let action = if flags & (1 << 1) != 0 {
+            Action::Drop
+        } else {
+            Action::Allow
+        };
+        let protocol = match (flags >> 2) & 0x03 {
+            0 => Protocol::Any,
+            1 => Protocol::Tcp,
+            2 => Protocol::Udp,
+            _ => Protocol::Icmp,
+        };
+        let ports = if flags & (1 << 4) != 0 {
+            let start = r.u16()?;
+            let end = r.u16()?;
+            Some(PortRange::new(start, end).map_err(|_| LayoutError("firewall ports"))?)
+        } else {
+            None
+        };
+        let cidr = if flags & (1 << 5) != 0 {
+            let addr = r.address()?;
+            let prefix = r.u8()?;
+            Some(CidrV4::new(addr, prefix).map_err(|_| LayoutError("firewall cidr"))?)
+        } else {
+            None
+        };
+        let comment = if flags & (1 << 6) != 0 {
+            let len = usize::from(r.u8()?);
+            let s =
+                std::str::from_utf8(r.take(len)?).map_err(|_| LayoutError("firewall comment"))?;
+            Some(s.to_owned())
+        } else {
+            None
+        };
+        rules.push(FirewallRule {
+            direction,
+            action,
+            protocol,
+            ports,
+            cidr,
+            comment,
+        });
+    }
+    let fw = NicFirewall {
+        security_groups,
+        rules,
+    };
+    fw.check().map_err(|_| LayoutError("invalid firewall"))?;
+    Ok(fw)
 }
 
 impl Reply {

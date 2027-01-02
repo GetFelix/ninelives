@@ -41,7 +41,7 @@ use ninelives_reader::walk::Log;
 pub(crate) use ninelives_start::typed::CONTROL;
 use ninelives_start::typed::{self as sent, Request, Sent, Settled};
 use ninelives_start::vm;
-pub(crate) use ninelives_start::vm::Change;
+pub(crate) use ninelives_start::vm::{Change, FirewallOp, FirewallRuleSpec, NicSelector};
 use ninelives_start::writes::Requests;
 use nl_vm_placement::body::{MAX_BACKUP_DISKS, backup_id_ok, vm_name_ok};
 
@@ -159,6 +159,15 @@ pub(crate) enum Ask {
     VmWhole {
         vm: String,
         body: Value,
+        seen: Option<u64>,
+    },
+    /// Per-NIC firewall rule or security group change (`fx vm firewall`),
+    /// emitted as `ninelives:vm/reconfigure@1` with `--if` / optimistic
+    /// concurrency (#340).
+    VmFirewall {
+        vm: String,
+        nic: vm::NicSelector,
+        op: vm::FirewallOp,
         seen: Option<u64>,
     },
     VmStart {
@@ -289,10 +298,14 @@ impl Ask {
                 Change::DetachVolume(_) => "volume detach",
                 Change::AttachNetwork { .. } => "network attach",
                 Change::DetachNetwork(_) => "network detach",
-                Change::Size { .. } | Change::Place { .. } | Change::Ha { .. } => "vm reconfigure",
+                Change::Size { .. }
+                | Change::Place { .. }
+                | Change::Ha { .. }
+                | Change::Firewall { .. } => "vm reconfigure",
             },
             Ask::VmCreate { .. } => "vm create",
             Ask::VmWhole { .. } => "vm reconfigure",
+            Ask::VmFirewall { .. } => "vm firewall",
             Ask::VmStart { .. } => "vm start",
             Ask::VmStop { .. } => "vm stop",
             Ask::VmRestart { .. } => "vm restart",
@@ -431,7 +444,10 @@ impl Ask {
             Ask::MachineLabels { name, labels } => {
                 request("machine/labels", name, json!({ "labels": labels }))
             }
-            Ask::Vm { .. } | Ask::VmWhole { .. } | Ask::NetworkChange { .. } => return None,
+            Ask::Vm { .. }
+            | Ask::VmWhole { .. }
+            | Ask::VmFirewall { .. }
+            | Ask::NetworkChange { .. } => return None,
         })
     }
 }
@@ -476,9 +492,18 @@ pub(crate) async fn send<L: Log, R: Requests>(
     let unsent = |why| Stopped::Unasked(anyhow!("{why}; nothing was sent"));
     let request = match (ask, ask.request()) {
         (_, Some(request)) => request,
-        (Ask::Vm { vm, change }, None) => changed(control, vm, change).await.map_err(unsent)?,
+        (Ask::Vm { vm, change }, None) => {
+            changed(control, vm, change, None).await.map_err(unsent)?
+        }
         (Ask::VmWhole { vm, body, seen }, None) => {
             whole(control, vm, body, *seen).await.map_err(unsent)?
+        }
+        (Ask::VmFirewall { vm, nic, op, seen }, None) => {
+            let change = Change::Firewall {
+                nic: nic.clone(),
+                op: op.clone(),
+            };
+            changed(control, vm, &change, *seen).await.map_err(unsent)?
         }
         (Ask::NetworkChange { name, change }, None) => network_changed(control, name, change)
             .await
@@ -528,11 +553,16 @@ async fn unheard_image<L: Log>(control: &L, request: &Request, sent: &sent::Sent
 }
 
 /// The `reconfigure` of VM `vm` that makes `change`.
-async fn changed<L: Log>(control: &L, vm: &str, change: &Change) -> Result<Request, String> {
+async fn changed<L: Log>(
+    control: &L,
+    vm: &str,
+    change: &Change,
+    seen: Option<u64>,
+) -> Result<Request, String> {
     let described = description(control, vm).await?;
     let volumes = Volumes::read(control).await.map_err(read)?;
     let disks = vms::disks(&described, &volumes)?;
-    vm::reconfigure(vm, &described, &disks, change)
+    vm::reconfigure_with_if(vm, &described, &disks, change, seen)
 }
 
 /// What a read in [`CONTROL`] that failed says.

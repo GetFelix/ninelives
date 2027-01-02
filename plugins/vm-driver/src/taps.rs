@@ -66,6 +66,51 @@ fn refused(what: &str, reason: Reason) -> anyhow::Error {
     }
 }
 
+fn wire_firewall(nic: &nl_vm_qemu::Nic) -> Result<nl_net_bridge::firewall::NicFirewall> {
+    use nl_net_bridge::firewall as nb;
+    let rules = nic
+        .firewall
+        .iter()
+        .map(|r| {
+            let ports = r
+                .ports
+                .map(|p| nb::PortRange::new(p.start, p.end))
+                .transpose()
+                .map_err(|e| anyhow!("firewall ports: {e}"))?;
+            let cidr = r
+                .cidr
+                .map(|c| nb::CidrV4::new(c.addr, c.prefix))
+                .transpose()
+                .map_err(|e| anyhow!("firewall cidr: {e}"))?;
+            Ok(nb::FirewallRule {
+                direction: match r.direction {
+                    nl_vm_qemu::FirewallDirection::Ingress => nb::Direction::Ingress,
+                    nl_vm_qemu::FirewallDirection::Egress => nb::Direction::Egress,
+                },
+                action: match r.action {
+                    nl_vm_qemu::FirewallAction::Allow => nb::Action::Allow,
+                    nl_vm_qemu::FirewallAction::Drop => nb::Action::Drop,
+                },
+                protocol: match r.protocol {
+                    nl_vm_qemu::FirewallProtocol::Any => nb::Protocol::Any,
+                    nl_vm_qemu::FirewallProtocol::Tcp => nb::Protocol::Tcp,
+                    nl_vm_qemu::FirewallProtocol::Udp => nb::Protocol::Udp,
+                    nl_vm_qemu::FirewallProtocol::Icmp => nb::Protocol::Icmp,
+                },
+                ports,
+                cidr,
+                comment: r.comment.clone(),
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let fw = nb::NicFirewall {
+        security_groups: nic.security_groups.clone(),
+        rules,
+    };
+    fw.check().map_err(|e| anyhow!("firewall: {e}"))?;
+    Ok(fw)
+}
+
 impl Taps for NetBridge {
     /// One tap per NIC, in order. A NIC refused part way drops the taps
     /// already made, which takes their ports away with them.
@@ -82,6 +127,7 @@ impl Taps for NetBridge {
                 vlan,
                 mac: nic.mac.bytes(),
                 epoch,
+                firewall: wire_firewall(nic)?,
             };
             match self.ask(request).await? {
                 (Reply::Opened { .. }, Some(tap)) => taps.push(tap),

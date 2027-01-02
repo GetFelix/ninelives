@@ -3,6 +3,7 @@
 
 use std::fmt;
 
+use crate::firewall::{FirewallError, FirewallRule, check_nic_firewall};
 use crate::seed::{CloudInit, SeedError};
 
 /// Most disks a VM may have.
@@ -55,6 +56,8 @@ pub enum SpecError {
     Image,
     /// BIOS or a SATA disk, on an Arm machine.
     NeedsPc,
+    /// A NIC's firewall rules or security groups are invalid (#340).
+    Firewall(FirewallError),
 }
 
 impl fmt::Display for SpecError {
@@ -82,6 +85,7 @@ impl fmt::Display for SpecError {
             }
             Self::Image => "an image disk is not read-only, its id is not 64 lower-case hex digits, or its namespace is not an id; or a CD drive holds a volume",
             Self::NeedsPc => "an Arm machine starts VMs with UEFI alone and has no SATA disks",
+            Self::Firewall(e) => return write!(f, "firewall: {e}"),
         })
     }
 }
@@ -225,6 +229,10 @@ pub struct Nic {
     /// even a tap. An app's copy has such a card where the app has one on a
     /// network of others (copies-and-undo.md, "Cut off").
     pub vlan: Option<u16>,
+    /// Named security groups attached to this NIC (#340).
+    pub security_groups: Vec<String>,
+    /// Explicit per-NIC firewall rules evaluated in order (#340).
+    pub firewall: Vec<FirewallRule>,
 }
 
 /// The largest IPv4 packet that fits a tunnel, which the guest hears from its
@@ -422,6 +430,7 @@ impl VmSpec {
             {
                 return Err(SpecError::Nics);
             }
+            check_nic_firewall(&n.security_groups, &n.firewall).map_err(SpecError::Firewall)?;
         }
         if let Some(c) = &self.cloud_init {
             c.check(&self.nics).map_err(SpecError::Seed)?;

@@ -19,6 +19,8 @@ fn good() -> VmSpec {
         nics: vec![Nic {
             mac: Mac::new([0x00, 0x50, 0x56, 1, 2, 3]).unwrap(),
             vlan: Some(120),
+            security_groups: Vec::new(),
+            firewall: Vec::new(),
         }],
         firmware: crate::Firmware::Uefi {
             vars: "vm-vars".into(),

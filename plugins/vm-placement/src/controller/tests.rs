@@ -1041,3 +1041,97 @@ fn live_migration_wires_migrate_addr_and_observed_events_through_controller() {
     assert_eq!(where_out["host"], "a");
     assert!(where_out.get("migrating_from").is_none());
 }
+
+#[test]
+fn firewall_rules_flow_through_reconfigure_into_desired_entry() {
+    let mut run = cluster();
+    let mut body = json!({
+        "vcpus": 1,
+        "memory_mib": 1024,
+        "disks": [{"size_gib": 1, "boot": true}],
+        "nics": [{
+            "network": "prod",
+            "security_groups": ["web"],
+            "firewall": [{
+                "direction": "ingress",
+                "action": "drop",
+                "protocol": "tcp",
+                "ports": "22",
+                "cidr": "10.0.0.0/8",
+                "comment": "block ssh"
+            }]
+        }]
+    });
+    let out = run.asked("vm/create", "web", body.clone());
+    let host = on(&out, To::Out)
+        .into_iter()
+        .find(|(k, _)| *k == "vm/web")
+        .unwrap()
+        .1["host"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let made = run.offset;
+    let d0 = format!("storage-local.volume.v{made:x}-d0");
+    run.said(
+        VOLUMES,
+        &host,
+        &d0,
+        json!({"state": "present", "length": 1u64 << 30, "owner": "web"}),
+    );
+    let vars = format!("storage-local.volume.v{made:x}-vars");
+    let out = run.said(
+        VOLUMES,
+        &host,
+        &vars,
+        json!({"state": "present", "length": crate::VARS_BYTES, "owner": "web"}),
+    );
+    let desired = on(&out, To::Desired)
+        .into_iter()
+        .find(|(k, _)| *k == "vm-qemu.vm.web")
+        .unwrap()
+        .1
+        .clone();
+    let mac = desired["spec"]["nics"][0]["mac"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        desired["spec"]["nics"][0]["security_groups"],
+        json!(["web"])
+    );
+    assert_eq!(
+        desired["spec"]["nics"][0]["firewall"][0]["ports"],
+        json!("22")
+    );
+    assert_eq!(
+        desired["spec"]["nics"][0]["firewall"][0]["action"],
+        json!("drop")
+    );
+
+    // Reconfigure firewall rules: MAC stays unchanged, desired entry updates.
+    body["disks"] = json!([{"volume": "web-disk0", "boot": true}]);
+    body["nics"][0]["firewall"] = json!([{
+        "direction": "ingress",
+        "action": "allow",
+        "protocol": "tcp",
+        "ports": "443",
+        "cidr": "0.0.0.0/0"
+    }]);
+    let out = run.asked("vm/reconfigure", "web", body);
+    assert_eq!(on(&out, To::Answers)[0].1["outcome"], "changed");
+    let updated = on(&out, To::Desired)
+        .into_iter()
+        .find(|(k, _)| *k == "vm-qemu.vm.web")
+        .unwrap()
+        .1;
+    assert_eq!(updated["spec"]["nics"][0]["mac"], json!(mac));
+    assert_eq!(
+        updated["spec"]["nics"][0]["firewall"][0]["ports"],
+        json!("443")
+    );
+    assert_eq!(
+        updated["spec"]["nics"][0]["firewall"][0]["action"],
+        json!("allow")
+    );
+}

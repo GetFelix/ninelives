@@ -10,6 +10,7 @@ pub mod wire;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
 use std::io::{self, Write as _};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -26,8 +27,9 @@ use rustix::net::{
 };
 
 use crate::devices::{Error, Netlink};
+use crate::firewall::{FirewallEnforcer, NoopEnforcer};
 use crate::names::{Mac, Network};
-use wire::{MAX_MACHINES_MESSAGE, MAX_MESSAGE, Reason, Reply, Request, VmId};
+use wire::{MAX_MACHINES_MESSAGE, MAX_MESSAGE, MAX_TAP_MESSAGE, Reason, Reply, Request, VmId};
 
 /// The most connections held at once.
 pub const MAX_CONNECTIONS: usize = 8;
@@ -138,6 +140,8 @@ pub struct Service {
     responder: u32,
     tunnel: Option<u32>,
     conns: Vec<(OwnedFd, Peer)>,
+    enforcer: Box<dyn FirewallEnforcer>,
+    filtered_taps: BTreeMap<VmId, Vec<String>>,
 }
 
 impl Service {
@@ -149,6 +153,8 @@ impl Service {
             responder,
             tunnel: None,
             conns: Vec::new(),
+            enforcer: Box::new(NoopEnforcer),
+            filtered_taps: BTreeMap::new(),
         }
     }
 
@@ -156,6 +162,13 @@ impl Service {
     #[must_use]
     pub fn with_tunnel(mut self, uid: u32) -> Self {
         self.tunnel = Some(uid);
+        self
+    }
+
+    /// Uses `enforcer` to apply and clean up per-VM NIC firewall rules (#340).
+    #[must_use]
+    pub fn with_firewall(mut self, enforcer: Box<dyn FirewallEnforcer>) -> Self {
+        self.enforcer = enforcer;
         self
     }
 
@@ -199,7 +212,17 @@ impl Service {
         let listener = ready.next().unwrap_or(false);
         let mut keep = Vec::with_capacity(self.conns.len());
         for ((conn, peer), ready) in self.conns.iter().zip(ready) {
-            keep.push(!ready || serve(nl, epochs, conn.as_fd(), *peer));
+            keep.push(
+                !ready
+                    || serve(
+                        nl,
+                        epochs,
+                        self.enforcer.as_mut(),
+                        &mut self.filtered_taps,
+                        conn.as_fd(),
+                        *peer,
+                    ),
+            );
         }
         let mut keep = keep.into_iter();
         self.conns.retain(|_| keep.next().unwrap_or(true));
@@ -232,10 +255,18 @@ impl Service {
     }
 }
 
-fn serve(nl: &mut Netlink, epochs: &mut Epochs, conn: BorrowedFd<'_>, peer: Peer) -> bool {
+fn serve(
+    nl: &mut Netlink,
+    epochs: &mut Epochs,
+    enforcer: &mut dyn FirewallEnforcer,
+    filtered_taps: &mut BTreeMap<VmId, Vec<String>>,
+    conn: BorrowedFd<'_>,
+    peer: Peer,
+) -> bool {
     let mut buf = match peer {
         Peer::Tunnel => vec![0u8; MAX_MACHINES_MESSAGE],
-        Peer::Driver | Peer::Responder => vec![0u8; MAX_MESSAGE],
+        Peer::Driver => vec![0u8; MAX_TAP_MESSAGE],
+        Peer::Responder => vec![0u8; MAX_MESSAGE],
     };
     let room = buf.len();
     let mut control = RecvAncillaryBuffer::new(&mut []);
@@ -256,7 +287,9 @@ fn serve(nl: &mut Netlink, epochs: &mut Epochs, conn: BorrowedFd<'_>, peer: Peer
         || msg.flags.contains(ReturnFlags::CTRUNC)
         || msg.bytes > room;
     let (reply, tap) = match buf.get(..msg.bytes).map(Request::decode) {
-        Some(Ok(request)) if !malformed => answer(nl, epochs, peer, &request),
+        Some(Ok(request)) if !malformed => {
+            answer_with_firewall(nl, epochs, enforcer, filtered_taps, peer, &request)
+        }
         _ => (Reply::Refused(Reason::Layout), None),
     };
     send(conn, &reply, tap.as_ref().map(AsFd::as_fd)).is_ok()
@@ -290,6 +323,21 @@ pub fn answer(
     peer: Peer,
     request: &Request,
 ) -> (Reply, Option<OwnedFd>) {
+    let mut noop = NoopEnforcer;
+    let mut taps = BTreeMap::new();
+    answer_with_firewall(nl, epochs, &mut noop, &mut taps, peer, request)
+}
+
+/// The reply to one request from `peer`, applying and cleaning up per-NIC
+/// firewall rules through `enforcer` (#340).
+pub fn answer_with_firewall(
+    nl: &mut Netlink,
+    epochs: &mut Epochs,
+    enforcer: &mut dyn FirewallEnforcer,
+    filtered_taps: &mut BTreeMap<VmId, Vec<String>>,
+    peer: Peer,
+    request: &Request,
+) -> (Reply, Option<OwnedFd>) {
     let refused = |r| (Reply::Refused(r), None);
     match (peer, request) {
         (
@@ -299,6 +347,7 @@ pub fn answer(
                 vlan,
                 mac,
                 epoch,
+                firewall,
                 ..
             },
         ) => {
@@ -308,6 +357,9 @@ pub fn answer(
             let Some(mac) = Mac::new(*mac) else {
                 return refused(Reason::Mac);
             };
+            if firewall.check().is_err() {
+                return refused(Reason::Layout);
+            }
             // The fence goes up before anything is made, so a newer holder
             // fences older ones even when its own tap is then refused.
             match epochs.raise(vm, *epoch) {
@@ -316,12 +368,40 @@ pub fn answer(
                 Err(_) => return refused(Reason::Failed),
             }
             match nl.guest_port(vlan, mac) {
-                Ok((name, tap)) => (Reply::Opened { name }, Some(tap)),
+                Ok((name, tap)) => {
+                    if !firewall.is_empty() {
+                        if let Err(e) = enforcer.apply(&name, mac, firewall) {
+                            let _ = writeln!(
+                                io::stderr(),
+                                "nl-net-bridge: refused: firewall apply on {name}: {e}"
+                            );
+                            drop(tap);
+                            return refused(Reason::Failed);
+                        }
+                        filtered_taps
+                            .entry(vm.clone())
+                            .or_default()
+                            .push(name.clone());
+                    }
+                    (Reply::Opened { name }, Some(tap))
+                }
                 Err(e) => refused(reason(&e)),
             }
         }
         (Peer::Driver, Request::Close { vm, epoch }) => match epochs.raise(vm, *epoch) {
-            Ok(Ok(())) => (Reply::Closed, None),
+            Ok(Ok(())) => {
+                if let Some(taps) = filtered_taps.remove(vm) {
+                    for tap in taps {
+                        if let Err(e) = enforcer.remove(&tap) {
+                            let _ = writeln!(
+                                io::stderr(),
+                                "nl-net-bridge: firewall cleanup on {tap}: {e}"
+                            );
+                        }
+                    }
+                }
+                (Reply::Closed, None)
+            }
             Ok(Err(_)) => refused(Reason::Fenced),
             Err(_) => refused(Reason::Failed),
         },

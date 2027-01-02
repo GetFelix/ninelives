@@ -96,7 +96,8 @@ fn main() -> ExitCode {
             return fail("taps socket", &e);
         }
     }
-    let mut service = Service::new(listener, args.driver, args.responder);
+    let mut service = Service::new(listener, args.driver, args.responder)
+        .with_firewall(Box::new(nl_net_bridge::firewall::NftEnforcer::system()));
     if let Some(uid) = args.tunnel {
         service = service.with_tunnel(uid);
     }

@@ -275,6 +275,28 @@ pub struct VmSpecDisk {
     pub read_only: bool,
 }
 
+/// One ordered firewall rule from a granted VM NIC's `firewall` list (#340).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VmSpecFirewallRule {
+    pub direction: String,
+    pub action: String,
+    pub protocol: String,
+    pub ports: Option<String>,
+    pub cidr: Option<String>,
+    pub comment: Option<String>,
+}
+
+/// One NIC entry from a granted VM's `nics` list, including per-NIC security
+/// groups and firewall rules (#340).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VmSpecNic {
+    pub network: String,
+    pub address: Option<String>,
+    pub mac: Option<String>,
+    pub security_groups: Vec<String>,
+    pub firewall: Vec<VmSpecFirewallRule>,
+}
+
 /// Structured view of a granted VM description (matching `fx vm describe`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VmSpec {
@@ -284,6 +306,7 @@ pub struct VmSpec {
     pub memory_mib: Option<u64>,
     pub disks: Vec<VmSpecDisk>,
     pub nics: Vec<String>,
+    pub nic_details: Vec<VmSpecNic>,
     pub containers: Vec<AppContainerSpec>,
     pub pretty_json: String,
 }
@@ -324,15 +347,74 @@ pub fn spec(described: &Described) -> VmSpec {
                 .collect()
         })
         .unwrap_or_default();
-    let nics = body
+    let nic_details: Vec<VmSpecNic> = body
         .get("nics")
         .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
-                .filter_map(|n| n.get("network").and_then(Value::as_str).map(str::to_owned))
+                .filter_map(|n| {
+                    let obj = n.as_object()?;
+                    let network = obj.get("network")?.as_str()?.to_owned();
+                    let address = obj
+                        .get("address")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    let mac = obj.get("mac").and_then(Value::as_str).map(str::to_owned);
+                    let security_groups = obj
+                        .get("security_groups")
+                        .and_then(Value::as_array)
+                        .map(|sgs| {
+                            sgs.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let firewall = obj
+                        .get("firewall")
+                        .and_then(Value::as_array)
+                        .map(|rules| {
+                            rules
+                                .iter()
+                                .filter_map(|r| {
+                                    let robj = r.as_object()?;
+                                    Some(VmSpecFirewallRule {
+                                        direction: robj.get("direction")?.as_str()?.to_owned(),
+                                        action: robj.get("action")?.as_str()?.to_owned(),
+                                        protocol: robj
+                                            .get("protocol")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("any")
+                                            .to_owned(),
+                                        ports: robj
+                                            .get("ports")
+                                            .and_then(Value::as_str)
+                                            .map(str::to_owned),
+                                        cidr: robj
+                                            .get("cidr")
+                                            .and_then(Value::as_str)
+                                            .map(str::to_owned),
+                                        comment: robj
+                                            .get("comment")
+                                            .and_then(Value::as_str)
+                                            .map(str::to_owned),
+                                    })
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    Some(VmSpecNic {
+                        network,
+                        address,
+                        mac,
+                        security_groups,
+                        firewall,
+                    })
+                })
                 .collect()
         })
         .unwrap_or_default();
+    let nics = nic_details.iter().map(|n| n.network.clone()).collect();
     let containers = body
         .get("app")
         .and_then(|a| a.get("containers"))
@@ -421,6 +503,7 @@ pub fn spec(described: &Described) -> VmSpec {
         memory_mib,
         disks,
         nics,
+        nic_details,
         containers,
         pretty_json,
     }

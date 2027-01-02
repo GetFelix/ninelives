@@ -68,7 +68,7 @@ fn helper(
     let thread = std::thread::spawn(move || {
         for _ in 0..requests {
             let conn = accept(&fd).unwrap();
-            let mut buf = [0u8; 256];
+            let mut buf = vec![0u8; nl_net_bridge::taps::wire::MAX_TAP_MESSAGE];
             let mut none: [MaybeUninit<u8>; 0] = [];
             let msg = recvmsg(
                 &conn,
@@ -110,6 +110,8 @@ fn spec(nics: u8) -> VmSpec {
             .map(|i| Nic {
                 mac: Mac::new([0x52, 0x54, 0, 0, 0, i + 1]).unwrap(),
                 vlan: Some(120 + u16::from(i)),
+                security_groups: Vec::new(),
+                firewall: Vec::new(),
             })
             .collect(),
         firmware: nl_vm_qemu::Firmware::Uefi {
@@ -141,6 +143,7 @@ async fn a_tap_per_nic_in_order_at_the_claims_epoch() {
         mac,
         epoch,
         vm,
+        firewall,
     } = &seen[1]
     else {
         panic!("{:?}", seen[1])
@@ -149,7 +152,41 @@ async fn a_tap_per_nic_in_order_at_the_claims_epoch() {
         (vm.as_str(), *nic, *vlan, *mac, *epoch),
         ("web-1", 1, 121, [0x52, 0x54, 0, 0, 0, 2], 7)
     );
+    assert!(firewall.is_empty());
     assert!(matches!(seen[2], Request::Close { epoch: 7, .. }));
+}
+
+#[tokio::test]
+async fn nic_firewall_rules_are_forwarded_to_net_bridge() {
+    let dir = TempDir::new();
+    let (nb, seen, t) = helper(&dir, 1, |_| opened());
+    let mut vm_spec = spec(1);
+    vm_spec.nics[0].security_groups = vec!["web".to_owned()];
+    vm_spec.nics[0].firewall = vec![nl_vm_qemu::FirewallRule {
+        direction: nl_vm_qemu::FirewallDirection::Ingress,
+        action: nl_vm_qemu::FirewallAction::Drop,
+        protocol: nl_vm_qemu::FirewallProtocol::Tcp,
+        ports: Some(nl_vm_qemu::PortRange::single(22).unwrap()),
+        cidr: Some(nl_vm_qemu::CidrV4::parse("10.0.0.0/8").unwrap()),
+        comment: Some("block ssh".to_owned()),
+    }];
+    let taps = nb.open(&vm_spec, 4).await.unwrap();
+    assert_eq!(taps.len(), 1);
+    t.join().unwrap();
+    let seen = seen.lock().unwrap();
+    let Request::Tap { firewall, .. } = &seen[0] else {
+        panic!("{:?}", seen[0]);
+    };
+    assert_eq!(firewall.security_groups, vec!["web"]);
+    assert_eq!(firewall.rules.len(), 1);
+    assert_eq!(
+        firewall.rules[0].action,
+        nl_net_bridge::firewall::Action::Drop
+    );
+    assert_eq!(
+        firewall.rules[0].ports,
+        Some(nl_net_bridge::firewall::PortRange { start: 22, end: 22 })
+    );
 }
 
 #[tokio::test]
@@ -195,6 +232,8 @@ fn both_sides_say_the_same_of_a_tunnel() {
     let nic = |vlan| nl_vm_qemu::Nic {
         mac: nl_vm_qemu::Mac::new([2, 0x4e, 0, 0, 0, 1]).unwrap(),
         vlan: Some(vlan),
+        security_groups: Vec::new(),
+        firewall: Vec::new(),
     };
     for number in [0, 1, 4094, 4096, u16::MAX] {
         let network = nl_net_bridge::names::Network::new(number).unwrap();

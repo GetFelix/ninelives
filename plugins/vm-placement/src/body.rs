@@ -11,8 +11,13 @@ use std::net::Ipv4Addr;
 
 use serde::{Deserialize, Serialize};
 
+mod firewall;
 mod storage;
 
+pub use firewall::{
+    FirewallActionAsk, FirewallDirectionAsk, FirewallProtocolAsk, FirewallRuleAsk,
+    check_nic_firewall_ask,
+};
 pub use storage::{CephEncryption, OnStorage, OsdPorts, Storage, storage};
 
 /// Largest disk, in GiB.
@@ -191,6 +196,14 @@ pub struct NicAsk {
     // Always written: a snapshot has no names, only places.
     #[serde(default)]
     pub mac: Option<String>,
+    /// Named security groups attached to this NIC (#340).
+    // Always written: a snapshot has no names, only places.
+    #[serde(default)]
+    pub security_groups: Vec<String>,
+    /// Explicit per-NIC firewall rules evaluated in order (#340).
+    // Always written: a snapshot has no names, only places.
+    #[serde(default)]
+    pub firewall: Vec<FirewallRuleAsk>,
 }
 
 /// Source format of an imported VM (vm-import.md, "The request"; #341).
@@ -1077,6 +1090,16 @@ impl VmAsk {
                     disk.retain(|k, v| k != "bus" || v != "virtio");
                 }
             }
+            if let Some(serde_json::Value::Array(nics)) = fields.get_mut("nics") {
+                for nic in nics.iter_mut().filter_map(serde_json::Value::as_object_mut) {
+                    nic.retain(|k, v| match k.as_str() {
+                        "security_groups" | "firewall" => {
+                            v.as_array().is_some_and(|a| !a.is_empty())
+                        }
+                        _ => true,
+                    });
+                }
+            }
             if let Some(serde_json::Value::Object(from)) = fields.get_mut("from") {
                 from.retain(|k, v| match k.as_str() {
                     "differs" | "stays" => v.as_array().is_some_and(|a| !a.is_empty()),
@@ -1203,6 +1226,7 @@ impl VmAsk {
                     return Err(BodyError::Limit("two NICs ask for one MAC"));
                 }
             }
+            check_nic_firewall_ask(&n.security_groups, &n.firewall)?;
         }
         if self.on.len() > MAX_LABELS || self.on.iter().any(|l| !label_ok(l)) {
             return Err(BodyError::Limit("more than 16 labels, or one not a name"));

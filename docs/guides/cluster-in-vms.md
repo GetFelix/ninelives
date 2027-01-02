@@ -221,18 +221,21 @@ stand still, and they are behind when it wakes. `status` then says so, and
 
 ## Mission control
 
-`tools/cluster.sh app` opens it, from the kit or from `/Applications`, connected
-to this cluster.
+`tools/cluster.sh app` opens Mission Control, from the kit or from
+`/Applications`, connected directly to this cluster. Launching the desktop app
+directly also auto-discovers a running `~/.ninelives-dev` cluster when one is
+present.
 
-Machines lists the ones that run programs, so the three core machines, and not
-`storage-1` or the issuer. `tools/cluster.sh status` has all five.
+`tools/cluster.sh status` lists every machine (`issuer`, `core-1..3`,
+`storage-1`, plus `compute-1..N` and `s3-store` when started with
+`--compute`).
 
-It starts from the terminal and not from the Finder for two reasons: the app
-takes the settings from its environment, and macOS lets a program that a
-terminal started use the local network. An app opened from the Finder is asked
-first, "allow to find devices on local networks", and has to be allowed.
-The app isn't signed by a known developer yet, which macOS holds against
-apps that a browser downloaded, and not against this one.
+Starting from Terminal via `tools/cluster.sh app` passes the cluster settings
+through the environment and inherits Terminal's local-network permission. An
+app opened from the Finder is asked once, "allow to find devices on local
+networks", and has to be allowed. The app isn't signed by a known developer
+yet, which macOS holds against apps that a browser downloaded, and not against
+this one.
 
 A process beside the machines renews the operator's token, which mission
 control reads again when it changes.
@@ -338,11 +341,35 @@ sudo ip link set nldev0 up
 
 ## VMs on the cluster (nested virtualization)
 
-`tools/cluster.sh up --vms` (or `--compute N`, up to 8) adds compute worker
-machines (`compute-1` at `10.77.0.41`, etc.) booted from the kit's
-`images/compute.raw` with 4 vCPUs, 3 GiB of memory, a 32 GiB sparse disk and
-the system VM, volume and network controllers started by `fx cluster init
---programs`:
+`tools/cluster.sh up --compute 2` (or `--vms`, up to 8 compute workers) adds
+compute worker machines (`compute-1` at `10.77.0.41`, `compute-2` at
+`10.77.0.42`, etc.) booted from the kit's `images/compute.raw` with 4 vCPUs,
+**4 GiB of memory**, a **64 GiB thin-provisioned disk**, the system VM, volume,
+and network controllers started by `fx cluster init --programs`, a built-in
+HTTPS S3 image store (`s3-store` at `https://10.77.0.1:9443/ninelives`, signed
+by the cluster's CA), and the `app-net` VLAN 120 network:
+
+- **Automatic seeding:** `up --compute 2` automatically uploads `system/nl-runner`,
+  every advertised Library container app (**OpenBao**, **Forgejo**,
+  **PostgreSQL**, **Caddy**), and **`default/debian-13`** (cached across resets
+  in `~/.ninelives-dev/os-images`).
+- **Additional OS cloud images:** seed Ubuntu 24.04 or Fedora 41 at any time with:
+
+  ```sh
+  tools/cluster.sh seed-os ubuntu-24.04
+  tools/cluster.sh seed-os fedora-41
+  ```
+
+- **Port forwarding into VLAN guests:** reach any container app UI, database, or
+  OS VM SSH server on `127.0.0.1` without configuring host routes:
+
+  ```sh
+  tools/cluster.sh forward openbao-vault 8200   # http://127.0.0.1:8200/ui/
+  tools/cluster.sh forward repo-forgejo 3000    # http://127.0.0.1:3000/
+  tools/cluster.sh forward app-postgres 5432    # 127.0.0.1:5432
+  tools/cluster.sh forward web-caddy 80         # http://127.0.0.1:8080/
+  tools/cluster.sh forward demo-vm 22           # ssh debian@127.0.0.1 -p 2222
+  ```
 
 - **Apple silicon M3/M4 (including M4 Max) on macOS 15+:** requires QEMU 11.1
   or later (`brew upgrade qemu`). `dev_cluster.py` checks
@@ -359,7 +386,7 @@ To bundle a compute image and the system controllers into a local kit:
 ```sh
 scripts/dev_kit.sh --image production.raw --issuer issuer.raw --compute compute.raw --out my-kit
 tools/cluster.sh reset
-tools/cluster.sh up --kit my-kit --vms
+tools/cluster.sh up --kit my-kit --compute 2
 ```
 
 ## What isn't there

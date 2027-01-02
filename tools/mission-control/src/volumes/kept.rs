@@ -12,11 +12,28 @@ pub(crate) const NAMESPACE: &str = "system";
 /// What a person needs to read them.
 pub(crate) const GRANT: &str = "stream.subscribe on wl.vm-placement.out in the namespace system";
 
+/// One configured external storage box (NFS, iSCSI, or Ceph RBD).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct StorageBox {
+    pub(crate) name: String,
+    /// Backend kind label (`"NFS"`, `"iSCSI"`, `"Ceph"`, or raw unknown kind).
+    pub(crate) kind: String,
+    /// Whether creating a volume on this box requires an iSCSI LUN number.
+    pub(crate) needs_lun: bool,
+    /// Primary target / export / pool endpoint summary.
+    pub(crate) endpoint: String,
+    /// Access or authentication summary (e.g. `uid 0, gid 0` or `CHAP via san-login`).
+    pub(crate) access: String,
+    pub(crate) owner: String,
+}
+
 /// Every volume the records tell of, and how much of them was read.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub(crate) struct Kept {
     /// By name.
     pub(crate) volumes: Vec<Entry>,
+    /// External storage boxes configured on the cluster (`storage/<name>`).
+    pub(crate) boxes: Vec<StorageBox>,
     /// Older records were not read, and reading began at this one.
     pub(crate) from: Option<u64>,
     /// How many were left out because no path can have their names.
@@ -59,7 +76,7 @@ pub(crate) struct Record {
 /// it is not empty.
 impl Hollow for Kept {
     fn hollow(&self) -> bool {
-        self.volumes.is_empty() && self.left_out().is_empty()
+        self.volumes.is_empty() && self.boxes.is_empty() && self.left_out().is_empty()
     }
 }
 
@@ -176,8 +193,35 @@ pub(crate) fn sample() -> Kept {
             },
         ),
     ];
+    let boxes = vec![
+        StorageBox {
+            name: "ceph-pool".to_string(),
+            kind: "Ceph".to_string(),
+            needs_lun: false,
+            endpoint: "10.10.0.11:3300 · pool vms".to_string(),
+            access: "user nl-vms · cred ceph-vms (secure)".to_string(),
+            owner: "sam@getfelix.dev".to_string(),
+        },
+        StorageBox {
+            name: "nas".to_string(),
+            kind: "NFS".to_string(),
+            needs_lun: false,
+            endpoint: "10.0.0.5:/volume1/vms".to_string(),
+            access: "NFSv3 · uid 0, gid 0".to_string(),
+            owner: "sam@getfelix.dev".to_string(),
+        },
+        StorageBox {
+            name: "san".to_string(),
+            kind: "iSCSI".to_string(),
+            needs_lun: true,
+            endpoint: "10.0.0.6:3260 · iqn.2026-12.org.example:vms".to_string(),
+            access: "CHAP nl · cred san-login".to_string(),
+            owner: "sam@getfelix.dev".to_string(),
+        },
+    ];
     Kept {
         volumes,
+        boxes,
         from: None,
         unnamed: 0,
     }

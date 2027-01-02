@@ -134,6 +134,7 @@ impl<P: Passwords, C> Network<P, C> {
                 address,
                 target,
                 lun,
+                initiator: custom_initiator,
                 sign_in,
             } => {
                 let who = match sign_in {
@@ -151,7 +152,9 @@ impl<P: Passwords, C> Network<P, C> {
                     address: *address,
                     name: target.clone(),
                     lun: *lun,
-                    initiator: initiator(&self.host),
+                    initiator: custom_initiator
+                        .clone()
+                        .unwrap_or_else(|| initiator(&self.host)),
                     session: writes.then(|| Target::session_of(target, *lun)),
                 };
                 Ok(Place::Disk(Box::new(Disk::open(&target, who.as_ref())?)))
@@ -420,9 +423,10 @@ pub(crate) mod tests {
     fn a_password_nobody_gives() {
         let network = Network::new("a".to_owned(), NoPasswords);
         let at = Where::Iscsi {
-            address: ([127, 0, 0, 1], 1).into(),
-            target: "iqn.x:y".to_owned(),
+            address: ([127, 0, 0, 1], 3260).into(),
+            target: "iqn.2026-12.org.example:vms".to_owned(),
             lun: 0,
+            initiator: None,
             sign_in: Some(By {
                 user: "nl".to_owned(),
                 credential: "san-login".to_owned(),

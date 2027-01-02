@@ -344,13 +344,19 @@ impl Placement {
             Storage::Iscsi {
                 address,
                 target,
+                initiator,
                 sign_in,
             } => {
                 let mut at = json!({"kind": "iscsi", "address": address, "target": target,
                     "lun": b.lun});
-                if let (Some((user, credential)), Some(map)) = (sign_in, at.as_object_mut()) {
-                    let sign_in = json!({"user": user, "credential": credential});
-                    map.insert("sign_in".to_owned(), sign_in);
+                if let Some(map) = at.as_object_mut() {
+                    if let Some(init) = initiator {
+                        map.insert("initiator".to_owned(), init.as_str().into());
+                    }
+                    if let Some((user, credential)) = sign_in {
+                        let sign_in = json!({"user": user, "credential": credential});
+                        map.insert("sign_in".to_owned(), sign_in);
+                    }
                 }
                 at
             }

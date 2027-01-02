@@ -254,11 +254,17 @@ usage: fx why <path>@<offset> [--json] [settings]
              [--seen <sha256:...>] [--wait-secs <n>] [--json] [settings]
        fx storage add <name> --nfs <address>:<path> [--user <n>] [--group <n>]
              [--wait-secs <n>] [--json] [settings]
-       fx storage add <name> --iscsi <address>[:<port>] --target <target>
-             [--user <name> --credential <name>] [--wait-secs <n>] [--json]
+       fx storage add <name> --iscsi <address>[:<port>] --target <iqn>
+             [--initiator <iqn>] [--user <name> --credential <name>]
+             [--wait-secs <n>] [--json] [settings]
+       fx storage add <name> --kind iscsi --portal <address>[:<port>]
+             --target-iqn <iqn> [--initiator-iqn <iqn>]
+             [--user <name> --chap-secret <name>] [--wait-secs <n>] [--json]
              [settings]
+       fx storage add <name> --kind nfs --server <address> --export </path>
+             [--user <n>] [--group <n>] [--wait-secs <n>] [--json] [settings]
        fx storage remove <name> [--wait-secs <n>] [--json] [settings]
-       fx storage list [--json] [settings]
+       fx storage list|ls [--json] [settings]
        fx volume create <name> --size <GiB> [--copies 1|2]
              [--image <namespace>/<name>|--from <volume>/<snapshot>
               |--from-backup <vm>/<backup>[/<disk>]]

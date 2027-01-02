@@ -451,3 +451,34 @@ fn nfs_epoch_fencing_blocks_stale_writer() {
     host_b_again.read(0, &mut buf).unwrap();
     assert_eq!(&buf, b"host-b-v2");
 }
+
+#[test]
+fn export_path_validation() {
+    for ok in [
+        "/",
+        "/vms",
+        "/volume1/vms",
+        "/export/prod_2026/a-b.c",
+        "/a:/b",
+    ] {
+        assert!(validate_export_path(ok).is_ok(), "should accept {ok}");
+    }
+    for bad in [
+        "",
+        "vms",
+        "volume1/vms",
+        "/../etc",
+        "/volume1/../secret",
+        "/volume1/..",
+        "/volume1/./vms",
+        "/.",
+        "//volume1/vms",
+        "/volume1//vms",
+        "/volume1/my vms",
+        "/volume1/\tvms",
+        "/volume1/\nvms",
+        &format!("/{}", "a".repeat(MAX_EXPORT_PATH_LEN)),
+    ] {
+        assert!(validate_export_path(bad).is_err(), "should reject {bad:?}");
+    }
+}

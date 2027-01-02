@@ -1,8 +1,9 @@
 //! What a cluster's records say of its volumes, as the pages take it.
 
+use ninelives_reader::storage::{StorageBox as ReaderBox, StorageKind};
 use ninelives_reader::volumes::{Volume, Volumes};
 
-use super::kept::{Entry, Kept, Record};
+use super::kept::{Entry, Kept, Record, StorageBox};
 use crate::follow::clean;
 
 /// The volumes found, by name.
@@ -14,10 +15,85 @@ pub(crate) fn kept(found: &Volumes) -> Kept {
             Err(why) => Err(clean(why)),
         },
     });
+    let boxes = found.storage_boxes().iter().map(storage_box).collect();
     Kept {
         volumes: volumes.collect(),
+        boxes,
         from: (!found.whole).then_some(found.from),
         unnamed: found.unnamed(),
+    }
+}
+
+fn storage_box(b: &ReaderBox) -> StorageBox {
+    let (kind, needs_lun, endpoint, access) = match &b.kind {
+        StorageKind::Nfs {
+            address,
+            path,
+            user,
+            group,
+        } => (
+            "NFS".to_string(),
+            false,
+            format!("{}:{}", clean(address), clean(path)),
+            format!("NFSv3 · uid {user}, gid {group}"),
+        ),
+        StorageKind::Iscsi {
+            address,
+            port,
+            target,
+            initiator,
+            user,
+            credential,
+        } => {
+            let mut ep = format!("{}:{port} · {}", clean(address), clean(target));
+            if let Some(init) = initiator {
+                ep.push_str(&format!(" (init {})", clean(init)));
+            }
+            let auth = match (user, credential) {
+                (Some(u), Some(c)) => format!("CHAP {} · cred {}", clean(u), clean(c)),
+                _ => "No CHAP".to_string(),
+            };
+            ("iSCSI".to_string(), true, ep, auth)
+        }
+        StorageKind::Ceph {
+            monitors,
+            pool,
+            rados_namespace,
+            user,
+            credential,
+            encryption,
+            ..
+        } => {
+            let mons = monitors
+                .iter()
+                .map(|m| clean(m))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let ns = match rados_namespace {
+                Some(ns) => format!("/{}", clean(ns)),
+                None => String::new(),
+            };
+            (
+                "Ceph".to_string(),
+                false,
+                format!("{mons} · pool {}{ns}", clean(pool)),
+                format!(
+                    "user {} · cred {} ({})",
+                    clean(user),
+                    clean(credential),
+                    clean(encryption)
+                ),
+            )
+        }
+        StorageKind::Other(other) => (clean(other), false, "–".to_string(), "–".to_string()),
+    };
+    StorageBox {
+        name: clean(&b.name),
+        kind,
+        needs_lun,
+        endpoint,
+        access,
+        owner: clean(&b.owner),
     }
 }
 
@@ -104,6 +180,67 @@ mod tests {
         )]));
         let scans = kept.volumes[0].record.clone().unwrap();
         assert_eq!(scans.storage.as_deref(), Some("nas"));
+    }
+
+    #[test]
+    fn storage_boxes_read_nfs_iscsi_and_ceph_cleanly() {
+        let nfs = super::storage_box(&ReaderBox {
+            name: "nas".to_string(),
+            kind: StorageKind::Nfs {
+                address: "10.0.0.5".to_string(),
+                path: "/volume1/vms".to_string(),
+                user: 1000,
+                group: 100,
+            },
+            owner: "ann".to_string(),
+            made: Some(10),
+        });
+        assert_eq!(nfs.name, "nas");
+        assert_eq!(nfs.kind, "NFS");
+        assert!(!nfs.needs_lun);
+        assert_eq!(nfs.endpoint, "10.0.0.5:/volume1/vms");
+        assert_eq!(nfs.access, "NFSv3 · uid 1000, gid 100");
+
+        let iscsi = super::storage_box(&ReaderBox {
+            name: "san".to_string(),
+            kind: StorageKind::Iscsi {
+                address: "10.0.0.6".to_string(),
+                port: 3261,
+                target: "iqn.2026-12.org.example:vms".to_string(),
+                initiator: Some("iqn.2026-12.io.github.getfelix:lab".to_string()),
+                user: Some("nl".to_string()),
+                credential: Some("san-login".to_string()),
+            },
+            owner: "ben".to_string(),
+            made: Some(12),
+        });
+        assert_eq!(iscsi.name, "san");
+        assert_eq!(iscsi.kind, "iSCSI");
+        assert!(iscsi.needs_lun);
+        assert!(iscsi.endpoint.contains("10.0.0.6:3261"));
+        assert!(iscsi.endpoint.contains("iqn.2026-12.org.example:vms"));
+        assert!(iscsi.access.contains("san-login"));
+
+        let ceph = super::storage_box(&ReaderBox {
+            name: "ceph-prod".to_string(),
+            kind: StorageKind::Ceph {
+                monitors: vec!["10.10.0.11:3300".to_string()],
+                osd_cidrs: vec!["10.10.0.0/24".to_string()],
+                osd_ports: Some((6800, 7300)),
+                pool: "vms".to_string(),
+                rados_namespace: Some("prod".to_string()),
+                user: "nl-vms".to_string(),
+                credential: "ceph-vms".to_string(),
+                encryption: "secure".to_string(),
+            },
+            owner: "ann".to_string(),
+            made: Some(14),
+        });
+        assert_eq!(ceph.name, "ceph-prod");
+        assert_eq!(ceph.kind, "Ceph");
+        assert!(!ceph.needs_lun);
+        assert!(ceph.endpoint.contains("pool vms/prod"));
+        assert!(ceph.access.contains("ceph-vms"));
     }
 
     #[test]

@@ -319,6 +319,8 @@ fn app_volume_and_network_requests_match_admission_schemas() {
         image: Some("system/postgres".to_owned()),
         from: None,
         machine: Some("compute-1".to_owned()),
+        storage: None,
+        lun: None,
     })
     .unwrap();
     assert_eq!(vol.kind, VOLUME_CREATE);
@@ -332,6 +334,24 @@ fn app_volume_and_network_requests_match_admission_schemas() {
             "on": {"machine": "compute-1"}
         })
     );
+    let boxed = volume_create_request(&CreateVolume {
+        name: "san-db".to_owned(),
+        size_gib: 100,
+        copies: 1,
+        image: None,
+        from: None,
+        machine: None,
+        storage: Some("san-prod".to_owned()),
+        lun: Some(3),
+    })
+    .unwrap();
+    assert_eq!(
+        boxed.body,
+        json!({
+            "size_gib": 100,
+            "storage": {"name": "san-prod", "lun": 3}
+        })
+    );
     assert!(
         volume_create_request(&CreateVolume {
             name: "bad".to_owned(),
@@ -340,6 +360,34 @@ fn app_volume_and_network_requests_match_admission_schemas() {
             image: Some("system/a".to_owned()),
             from: Some("vol/snap".to_owned()),
             machine: None,
+            storage: None,
+            lun: None,
+        })
+        .is_err()
+    );
+    assert!(
+        volume_create_request(&CreateVolume {
+            name: "bad-lun".to_owned(),
+            size_gib: 10,
+            copies: 1,
+            image: None,
+            from: None,
+            machine: None,
+            storage: None,
+            lun: Some(1),
+        })
+        .is_err()
+    );
+    assert!(
+        volume_create_request(&CreateVolume {
+            name: "bad-combo".to_owned(),
+            size_gib: 10,
+            copies: 1,
+            image: None,
+            from: None,
+            machine: Some("worker-1".to_owned()),
+            storage: Some("nas".to_owned()),
+            lun: None,
         })
         .is_err()
     );

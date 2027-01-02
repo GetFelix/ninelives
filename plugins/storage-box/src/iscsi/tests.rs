@@ -382,3 +382,56 @@ fn iscsi_pr_fencing_preempts_and_blocks_stale_initiator() {
     // Disk contents remain Host B's data.
     assert_eq!(&state.lock().unwrap().blocks[..512], &[0xbb; 512]);
 }
+
+#[test]
+fn iqn_and_target_name_validation() {
+    for ok in [
+        "iqn.2005-10.org.freenas.ctl:vms",
+        "iqn.2026-12.io.github.getfelix:nl-worker-1",
+        "iqn.1993-08.org.debian:01:abcdef",
+        "iqn.2026-01.com.example",
+        "eui.02004567A425678D",
+        "naa.5001405a1b2c3d4e",
+        "naa.6001405a1b2c3d4e5f60718293a4b5c6",
+    ] {
+        assert!(validate_target_name(ok).is_ok(), "should accept {ok}");
+    }
+    for bad in [
+        "",
+        "not-an-iqn",
+        "iqn.x:y",
+        "iqn.2026-00.org.example:vms",
+        "iqn.2026-13.org.example:vms",
+        "iqn.2026-1.org.example:vms",
+        "iqn.2026-12.:vms",
+        "iqn.2026-12.org.EXAMPLE:vms",
+        "iqn.2026-12.-bad.org:vms",
+        "iqn.2026-12.bad-.org:vms",
+        "iqn.2026-12.org..example:vms",
+        "iqn.2026-12.org.example:",
+        "iqn.2026-12.org.example:BAD",
+        "iqn.2026-12.org.example:has space",
+        "iqn.2026-12.org.example:has\nnewline",
+        "eui.1234",
+        "eui.02004567A425678G",
+        "naa.12345678",
+        &format!("iqn.2026-12.org.example:{}", "a".repeat(220)),
+    ] {
+        assert!(validate_target_name(bad).is_err(), "should reject {bad:?}");
+    }
+    assert!(validate_iqn("iqn.2026-12.io.github.getfelix:nl-host1").is_ok());
+    assert!(validate_iqn("eui.02004567A425678D").is_err());
+    assert!(validate_portal_port(3260).is_ok());
+    assert!(validate_portal_port(0).is_err());
+}
+
+#[test]
+fn sign_in_debug_never_leaks_password() {
+    let s = SignIn {
+        user: "nl-chap".to_owned(),
+        password: b"super-secret-chap-password".to_vec(),
+    };
+    let dbg = format!("{s:?}");
+    assert!(dbg.contains("nl-chap"), "{dbg}");
+    assert!(!dbg.contains("super-secret"), "{dbg}");
+}

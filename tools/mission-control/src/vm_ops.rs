@@ -72,6 +72,8 @@ pub(crate) struct CreateVolumeForm {
     pub(crate) image: Option<String>,
     pub(crate) from: Option<String>,
     pub(crate) machine: Option<String>,
+    pub(crate) storage: Option<String>,
+    pub(crate) lun: Option<u16>,
 }
 
 /// Form values for creating a network (`ninelives:network/create@1`).

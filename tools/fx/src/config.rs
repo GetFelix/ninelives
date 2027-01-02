@@ -154,6 +154,8 @@ pub(crate) enum Command {
     Say(Box<crate::approvals::Say>),
     /// `fx try <app>@<version>`: compare an update over past calls (#553).
     Try(Box<crate::try_update::Ask>),
+    /// `fx web ls`: list open `/web/<host>` bindings (writes go through `Command::Typed`).
+    Web(Box<crate::web::List>),
     Run {
         /// The component file's path, as given.
         module: String,
@@ -252,6 +254,13 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx waiting [--app <app>] [--json] [settings]
        fx say /app/<app>/approvals/<n> <choice> [--text <reason>]
              [--seen <sha256:...>] [--wait-secs <n>] [--json] [settings]
+       fx web open <host> --app <app> [--site <sha256:...>]
+             [--call <path>=<program>:<what>]... [--live <path>=<program>:<view>]...
+             [--vm <vm>:<port>] (--anyone | --people | --groups <g1,g2>)
+             [--tls acme-http01|acme-dns01|cert-file] [--cert-file <path>]
+             [--per-person-s <n>] [--body-kib <n>] [--wait-secs <n>] [--json] [settings]
+       fx web close <host> [--reason <text>] [--wait-secs <n>] [--json] [settings]
+       fx web ls [--json] [settings]
        fx storage add <name> --nfs <address>:<path> [--user <n>] [--group <n>]
              [--wait-secs <n>] [--json] [settings]
        fx storage add <name> --iscsi <address>[:<port>] --target <target>
@@ -809,6 +818,7 @@ pub(crate) fn parse(
         Some("waiting") => return crate::approvals::parse_waiting(args.as_slice(), env),
         Some("say") => return crate::approvals::parse_say(args.as_slice(), env),
         Some("try") => return crate::try_update::parse(args.as_slice(), env),
+        Some("web") => return crate::web::parse(args.as_slice(), env),
         Some(of @ ("volume" | "network")) => return crate::typed::parse(of, args.as_slice(), env),
         Some("backup") => return crate::backup::parse(args.as_slice(), env),
         Some("machine") => return crate::machine::parse(args.as_slice(), env),

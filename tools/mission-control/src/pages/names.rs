@@ -48,7 +48,7 @@ pub(crate) fn Names(path: Vec<String>) -> Element {
         Some("node") => machines.notice("machines"),
         Some("vm") => vms.notice("virtual machines"),
         Some("proc") => workloads.notice("programs"),
-        Some("app" | "lib" | "net" | "stream" | "sys" | "vol") => None,
+        Some("app" | "lib" | "net" | "stream" | "sys" | "vol" | "web") => None,
         _ => names_notice(&bound),
     };
     let found = names::show(&parts, &known);

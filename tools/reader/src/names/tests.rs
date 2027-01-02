@@ -401,10 +401,11 @@ fn the_root_directory_has_the_built_ins_and_the_tops_of_both_views() {
             "u/",
             "vm/ computed",
             "vol/ computed",
+            "web/ computed",
         ]
     );
     // No tree at all: the built-ins alone.
-    assert_eq!(list(&Tree::default(), None, "/").len(), 9);
+    assert_eq!(list(&Tree::default(), None, "/").len(), 10);
 }
 
 #[test]
@@ -437,7 +438,7 @@ fn a_nested_directory_lists_names_and_directories_one_level_down() {
 fn a_name_under_a_built_in_is_never_listed_at_the_root() {
     // The program refuses such a bind (N1); fx does not list one either.
     let tree = tree_of(&[("root:/proc/x", "x"), ("root:/vm/y", "y")]);
-    assert_eq!(list(&tree, None, "/").len(), 9);
+    assert_eq!(list(&tree, None, "/").len(), 10);
 }
 
 #[test]

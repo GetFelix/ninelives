@@ -70,6 +70,7 @@ pub(crate) mod apps;
 pub(crate) mod library;
 pub(crate) mod networks;
 pub(crate) mod volumes;
+pub(crate) mod web;
 
 /// A path under any built computed directory.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,6 +85,8 @@ pub(crate) enum Asked {
     Lib(library::Path),
     /// Under `/app`.
     App(apps::Path),
+    /// Under `/web`.
+    Web(web::Path),
 }
 
 impl Asked {
@@ -96,6 +99,7 @@ impl Asked {
             Asked::Net(_) => Some(ninelives_reader::networks::NAMESPACE),
             Asked::Lib(_) => Some(ninelives_reader::library::NAMESPACE),
             Asked::App(_) => Some(ninelives_reader::apps::NAMESPACE),
+            Asked::Web(_) => Some(ninelives_reader::web::NAMESPACE),
         }
     }
 
@@ -107,6 +111,7 @@ impl Asked {
             Asked::Net(path) => &path.text,
             Asked::Lib(path) => &path.text,
             Asked::App(path) => &path.text,
+            Asked::Web(path) => &path.text,
         }
     }
 
@@ -118,6 +123,7 @@ impl Asked {
             Asked::Net(_) => networks::TOP,
             Asked::Lib(_) => library::TOP,
             Asked::App(_) => apps::TOP,
+            Asked::Web(_) => web::TOP,
         }
     }
 }
@@ -137,7 +143,10 @@ pub(crate) fn asked(text: &str) -> Option<Result<Asked, String>> {
     if let Some(path) = library::parse(text) {
         return Some(path.map(Asked::Lib));
     }
-    apps::parse(text).map(|path| path.map(Asked::App))
+    if let Some(path) = apps::parse(text) {
+        return Some(path.map(Asked::App));
+    }
+    web::parse(text).map(|path| path.map(Asked::Web))
 }
 
 /// `fx ls` on any computed path but an app's program, which is read in its
@@ -154,6 +163,7 @@ pub(crate) async fn ls_any<L: Log + Caches, C: Log + Caches>(
         Asked::Net(path) => networks::ls(control, path).await,
         Asked::Lib(path) => library::ls(control, path).await,
         Asked::App(path) => apps::ls(control, path).await,
+        Asked::Web(path) => web::ls(control, path).await,
     }
 }
 
@@ -170,6 +180,7 @@ pub(crate) async fn cat_any<L: Log, C: Log>(
         Asked::Net(path) => networks::cat(control, path).await,
         Asked::Lib(path) => library::cat(control, path).await,
         Asked::App(path) => apps::cat(control, path).await,
+        Asked::Web(path) => web::cat(control, path).await,
     }
 }
 
@@ -186,6 +197,7 @@ pub(crate) async fn at_any<L: Log, C: Log>(
         Asked::Net(path) => networks::at(path),
         Asked::Lib(path) => library::at(control, path, target).await,
         Asked::App(path) => apps::at(control, path, target).await,
+        Asked::Web(path) => web::at(control, path, target).await,
     }
 }
 
@@ -202,6 +214,7 @@ pub(crate) async fn why_any<L: Log, C: Log>(
         Asked::Net(path) => networks::why_from(control, path).await,
         Asked::Lib(path) => library::why_from(control, path).await,
         Asked::App(path) => apps::why_from(control, path).await,
+        Asked::Web(path) => web::why_from(control, path).await,
     }
 }
 
@@ -246,6 +259,7 @@ pub(crate) fn built(top: &str) -> bool {
         || top == networks::TOP
         || top == library::TOP
         || top == apps::TOP
+        || top == web::TOP
         || resources::kind_in(top).is_some()
 }
 

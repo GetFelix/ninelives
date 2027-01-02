@@ -80,7 +80,7 @@ pub(crate) struct Known<'a> {
 
 /// The directories at `/` that no name can take, in order, and what each
 /// holds. `None` is not built yet.
-const TOPS: [(&str, Option<&str>); 9] = [
+const TOPS: [(&str, Option<&str>); 10] = [
     ("app", None),
     ("lib", None),
     ("net", None),
@@ -90,6 +90,7 @@ const TOPS: [(&str, Option<&str>); 9] = [
     ("sys", Some("felixd's own streams")),
     ("vm", Some("virtual machines")),
     ("vol", None),
+    ("web", None),
 ];
 
 /// Where a line of a directory leads.

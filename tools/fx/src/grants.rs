@@ -117,6 +117,8 @@ pub(crate) const ACTIONS: &[Action] = &[
     action("alert.delete", "alert rule", "alert rules"),
     action("quota.set", "quota", "quotas"),
     action("trust.set", "trust class", "trust classes"),
+    action("web.open", "web address", "web addresses"),
+    action("web.close", "web address", "web addresses"),
     in_namespace("workload.run", "program", "programs", '_'),
 ];
 

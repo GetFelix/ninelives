@@ -244,6 +244,16 @@ pub(crate) enum Ask {
     AlertTargetDelete {
         name: String,
     },
+    /// `ninelives:web/open@1`: open `/web/<host>` through admission.
+    WebOpen {
+        host: String,
+        body: Value,
+    },
+    /// `ninelives:web/close@1`: close `/web/<host>` through admission.
+    WebClose {
+        host: String,
+        body: Value,
+    },
 }
 
 /// What happens to a deleted VM's volumes.
@@ -339,6 +349,8 @@ impl Ask {
             Ask::AlertRuleDelete { .. } => "alert rule-delete",
             Ask::AlertTargetSet { .. } => "alert target-set",
             Ask::AlertTargetDelete { .. } => "alert target-delete",
+            Ask::WebOpen { .. } => "web open",
+            Ask::WebClose { .. } => "web close",
         }
     }
 
@@ -472,6 +484,8 @@ impl Ask {
                 request("alert/target-set", name, target.to_body())
             }
             Ask::AlertTargetDelete { name } => request("alert/target-delete", name, json!({})),
+            Ask::WebOpen { host, body } => request("web/open", host, body.clone()),
+            Ask::WebClose { host, body } => request("web/close", host, body.clone()),
             Ask::Vm { .. }
             | Ask::VmWhole { .. }
             | Ask::VmFirewall { .. }
@@ -859,15 +873,25 @@ pub(crate) fn text(done: &Done) -> String {
         Settled::Granted {
             decision,
             answer: None,
-        } => {
+        } if controller == "admission" => {
             let _ = writeln!(out, "granted by wl.admission.out:{decision}");
-            if controller != "admission" {
+            if r.body.get("recorded").and_then(Value::as_bool) == Some(false) {
                 let _ = writeln!(
                     out,
-                    "{controller} has not answered on {stream} within {} seconds: is it running?",
-                    done.wait.as_secs()
+                    "note: requests to this VM pass-through address are not recorded on the log (ADR 0030)"
                 );
             }
+        }
+        Settled::Granted {
+            decision,
+            answer: None,
+        } => {
+            let _ = writeln!(out, "granted by wl.admission.out:{decision}");
+            let _ = writeln!(
+                out,
+                "{controller} has not answered on {stream} within {} seconds: is it running?",
+                done.wait.as_secs()
+            );
         }
         Settled::Granted {
             decision,

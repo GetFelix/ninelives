@@ -271,6 +271,16 @@ fn every_type_needs_its_own_grant() {
         ),
         ("credential/end", "nas-login", signed()),
         ("credential/delete", "nas-login", signed()),
+        (
+            "web/open",
+            "shop.example.org",
+            json!({
+                "app": "shop",
+                "calls": [{"path": "/api/", "to": "desk", "what": "shop:desk/web@1"}],
+                "who": "anyone"
+            }),
+        ),
+        ("web/close", "shop.example.org", json!({})),
     ];
     // Those about an app's copy are in tests of their own.
     let copies = |t: &&TypeRule| t.grant == "app.copy";
@@ -2782,4 +2792,185 @@ fn vm_firewall_rules_and_security_groups_flow_through_admission() {
             "expected invalid_body for {bad_nics}"
         );
     }
+}
+
+#[test]
+fn web_open_and_close_enforce_grants_host_collision_and_adr_0030() {
+    let site_hash = format!("sha256:{}", "a".repeat(64));
+    let valid_app = json!({
+        "app": "receipts",
+        "site": site_hash,
+        "calls": [{"path": "/api/", "to": "desk", "what": "receipts:desk/web@1"}],
+        "live": [{"path": "/live/totals", "program": "desk", "view": "totals"}],
+        "who": {"groups": ["accounting"]},
+        "auth": "oidc",
+        "tls": "acme-http01",
+        "limits": {"per_person_s": 20, "body_kib": 1024}
+    });
+
+    // Grants: both web.open on host and app.update on app are required.
+    let mut grants_only = Admission::new(&[
+        (ANA, &["web.open=receipts.example.org"]),
+        (BEN, &["web.open=.*example.org", "app.update=receipts"]),
+    ]);
+    assert_eq!(
+        grants_only.ask(ANA, "web/open", "receipts.example.org", valid_app.clone()),
+        "no_grant"
+    );
+    assert_eq!(
+        grants_only.ask(BEN, "web/open", "receipts.example.org", valid_app.clone()),
+        "ok"
+    );
+    // BEN lacks web.close on the host -> refused.
+    assert_eq!(
+        grants_only.ask(BEN, "web/close", "receipts.example.org", json!({})),
+        "no_grant"
+    );
+
+    let mut admission = Admission::anas();
+
+    // Invalid RFC 1123 host names are rejected (charset/case errors by felixd as invalid_id,
+    // malformed FQDNs by our rule as invalid_body).
+    for bad_host in ["localhost", "10.0.0.1", "-bad.example.org"] {
+        assert_eq!(
+            admission.ask(ANA, "web/open", bad_host, valid_app.clone()),
+            "invalid_body",
+            "host {bad_host}"
+        );
+    }
+    for bad_key in ["Upper.Example.Org", "*.example.org", "a/b.org"] {
+        assert_eq!(
+            admission.ask(ANA, "web/open", bad_key, valid_app.clone()),
+            "invalid_id",
+            "host {bad_key}"
+        );
+    }
+
+    // W7: missing `who` is refused.
+    assert_eq!(
+        admission.ask(
+            ANA,
+            "web/open",
+            "receipts.example.org",
+            json!({"app": "receipts", "site": site_hash})
+        ),
+        "invalid_body"
+    );
+
+    // Open receipts.example.org for app `receipts`.
+    assert_eq!(
+        admission.ask(ANA, "web/open", "receipts.example.org", valid_app.clone()),
+        "ok"
+    );
+
+    // Another app trying to claim the same host is refused as `exists`.
+    assert_eq!(
+        admission.ask(
+            ANA,
+            "web/open",
+            "receipts.example.org",
+            json!({
+                "app": "other",
+                "site": site_hash,
+                "who": "anyone",
+                "auth": "public",
+                "tls": "acme-dns01"
+            })
+        ),
+        "exists"
+    );
+
+    // Same app updating its own open address with cert-file TLS succeeds.
+    assert_eq!(
+        admission.ask(
+            ANA,
+            "web/open",
+            "receipts.example.org",
+            json!({
+                "app": "receipts",
+                "site": site_hash,
+                "who": "anyone",
+                "auth": "public",
+                "tls": "cert-file",
+                "cert_file": "/etc/nl-web/receipts.example.org.pem"
+            })
+        ),
+        "ok"
+    );
+
+    // Closing releases the host so another app may open it; closing again returns no_such.
+    assert_eq!(
+        admission.ask(ANA, "web/close", "receipts.example.org", json!({})),
+        "ok"
+    );
+    assert_eq!(
+        admission.ask(ANA, "web/close", "receipts.example.org", json!({})),
+        "no_such"
+    );
+    assert_eq!(
+        admission.ask(
+            ANA,
+            "web/open",
+            "receipts.example.org",
+            json!({
+                "app": "other",
+                "site": site_hash,
+                "who": "anyone"
+            })
+        ),
+        "ok"
+    );
+
+    // ADR 0030: VM pass-through requires explicit `recorded: false` and refuses workloads with `not_a_vm`.
+    let wl_payload = workload("cloud-worker", "running")["workload"]
+        .to_string()
+        .into_bytes();
+    assert_eq!(word(&admission.step(ANA, &wl_payload)[0]), "ok");
+
+    // Missing recorded: false -> invalid_body.
+    assert_eq!(
+        admission.ask(
+            ANA,
+            "web/open",
+            "cloud.example.org",
+            json!({
+                "app": "cloud",
+                "pages": {"to": "nextcloud", "port": 80},
+                "who": {"people": true}
+            })
+        ),
+        "invalid_body"
+    );
+
+    // Targeting a Wasm workload via `pages` -> not_a_vm.
+    assert_eq!(
+        admission.ask(
+            ANA,
+            "web/open",
+            "cloud.example.org",
+            json!({
+                "app": "cloud",
+                "pages": {"to": "worker", "port": 80},
+                "who": {"people": true},
+                "recorded": false
+            })
+        ),
+        "not_a_vm"
+    );
+
+    // Valid VM pass-through with `recorded: false` -> ok.
+    assert_eq!(
+        admission.ask(
+            ANA,
+            "web/open",
+            "cloud.example.org",
+            json!({
+                "app": "cloud",
+                "pages": {"to": "nextcloud", "port": 80},
+                "who": {"people": true},
+                "recorded": false
+            })
+        ),
+        "ok"
+    );
 }

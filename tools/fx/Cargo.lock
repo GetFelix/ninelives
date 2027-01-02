@@ -1099,6 +1099,7 @@ dependencies = [
  "nl-vm-images",
  "nl-vm-import",
  "nl-vm-placement",
+ "nl-web-routes",
  "postcard",
  "ring",
  "rustix",
@@ -1156,6 +1157,7 @@ dependencies = [
  "nl-names",
  "nl-quota",
  "nl-security-relay",
+ "nl-web-routes",
  "ring",
  "rustix",
  "rustls",
@@ -1377,6 +1379,13 @@ name = "nl-vm-qemu"
 version = "0.1.0"
 dependencies = [
  "rustix",
+ "serde_json",
+]
+
+[[package]]
+name = "nl-web-routes"
+version = "0.1.0"
+dependencies = [
  "serde_json",
 ]
 

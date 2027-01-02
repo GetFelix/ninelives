@@ -84,6 +84,7 @@ pub mod volumes;
 pub mod waits;
 pub mod walk;
 pub mod walk_back;
+pub mod web;
 
 /// felixd's own types in what [`cluster`] returns.
 pub mod status {

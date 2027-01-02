@@ -846,6 +846,7 @@ fn every_kind_is_in_a_reserved_directory() {
     assert!(nl_names::BUILT_IN.contains(&volumes::TOP));
     assert!(nl_names::BUILT_IN.contains(&library::TOP));
     assert!(nl_names::BUILT_IN.contains(&apps::TOP));
+    assert!(nl_names::BUILT_IN.contains(&web::TOP));
 }
 
 #[test]

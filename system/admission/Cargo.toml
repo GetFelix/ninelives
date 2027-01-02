@@ -26,6 +26,7 @@ nl-quota = { path = "../../plugins/quota" }
 nl-vm-backup = { path = "../../plugins/vm-backup", default-features = false }
 nl-vm-images = { path = "../../plugins/vm-images", default-features = false, features = ["library"] }
 nl-vm-placement = { path = "../../plugins/vm-placement" }
+nl-web-routes = { path = "../web" }
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 
 # The bindings for felixd's workload contract 0.5, at the version felixd's own

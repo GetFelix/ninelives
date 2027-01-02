@@ -87,9 +87,9 @@ CRATES_COMMON = re.compile(r"^(\.github/workflows/ci\.yml|scripts/check_unsafe\.
 # files outside them its tests read.
 CRATES = {
     "init": re.compile(r"^(init/|images/|docs/components/init\.md$)"),
-    "fx": re.compile(r"^(tools/(fx|reader|start)/|join/|library/|system/admission/src/|system/(names|credentials|credentials-service|links|views|machine-felix)/|system/controllers/README\.md$|plugins/(vm-import|vm-images|vm-backup|vm-placement|ipam|quota|vm-qemu)/|images/components\.toml$)"),
+    "fx": re.compile(r"^(tools/(fx|reader|start)/|join/|library/|system/admission/src/|system/(names|credentials|credentials-service|links|views|machine-felix|web)/|system/controllers/README\.md$|plugins/(vm-import|vm-images|vm-backup|vm-placement|ipam|quota|vm-qemu)/|images/components\.toml$)"),
     "mission_control": re.compile(
-        r"^(tools/(mission-control|reader|start)/|system/(names|credentials)/|library/|plugins/quota/|tools/fx/Cargo\.toml$|scripts/mission_control_(pages|live|policy)\.py$|images/(components|tools)\.toml$|\.github/workflows/mission-control\.yml$)"),
+        r"^(tools/(mission-control|reader|start)/|system/(names|credentials|web)/|library/|plugins/quota/|tools/fx/Cargo\.toml$|scripts/mission_control_(pages|live|policy)\.py$|images/(components|tools)\.toml$|\.github/workflows/mission-control\.yml$)"),
     "storage_local": re.compile(r"^plugins/(storage-local|vm-images)/"),
     "ops": re.compile(r"^ops/"),
     "vm_backup": re.compile(r"^plugins/(vm-backup|vm-images|storage-box|storage-replicated)/"),
@@ -108,6 +108,8 @@ CRATES = {
     "library": re.compile(r"^library/"),
     # The job also gets certificates from a test authority.
     "web": re.compile(r"^(web/|join/|scripts/web_certs_test\.sh$)"),
+    "web_routes": re.compile(r"^system/web/"),
+    "web_gateway": re.compile(r"^(system/(web|web-gateway)|web|join)/"),
     "vm_qemu": re.compile(r"^plugins/vm-qemu/"),
     "security_relay": re.compile(r"^(security-relay/|issuer/|join/)"),
     "vm_driver": re.compile(r"^(plugins/(vm-driver|vm-qemu|vm-placement|quota|storage-local|storage-local-driver|vm-images|vm-backup|net-bridge|driver-host|vm-console)|system/views)/"),
@@ -124,7 +126,7 @@ CRATES = {
     "vm_placement": re.compile(r"^plugins/(vm-placement|quota|vm-qemu)/"),
     # NineLives' admission checks each request with the crate that acts on it.
     "admission": re.compile(
-        r"^(system/(admission|credentials|figures)|plugins/(ipam|quota|vm-backup|vm-images|vm-placement|vm-qemu)|library|ops)/"
+        r"^(system/(admission|credentials|figures|web)|plugins/(ipam|quota|vm-backup|vm-images|vm-placement|vm-qemu)|library|ops)/"
     ),
     "names": re.compile(r"^system/names/"),
     # The library's own programs, and the modules kept of them.
@@ -137,7 +139,7 @@ CRATES = {
     "figures_service": re.compile(r"^system/(figures|figures-service|machine-felix)/"),
     "links": re.compile(r"^(system/(credentials|links|views|machine-felix)|plugins/(vm-images|vm-backup))/"),
     # It reads the log as fx does, and publishes a request as fx does.
-    "apps_service": re.compile(r"^(system/(apps-service|names)|tools/(reader|start)|library)/"),
+    "apps_service": re.compile(r"^(system/(apps-service|names|web)|tools/(reader|start)|library)/"),
     "figures_workloads": re.compile(r"^system/(figures|figures-workloads)/"),
     "controllers": re.compile(r"^(system/controllers|system/tunnel/list|library|plugins/(ipam|quota|vm-backup|vm-ha|vm-images|vm-placement|vm-qemu|volume-copies))/"),
     "tunnel": re.compile(r"^(system/(credentials|tunnel|machine-felix)|plugins/net-bridge)/"),
@@ -162,7 +164,7 @@ GUEST_BOOT = re.compile(
 # What the fx cluster test runs: fx, the controllers' workloads and the crates
 # they decide with, NineLives' admission, its script, and the pins it fetches.
 FX_CLUSTER = re.compile(
-    r"^(tools/(fx|reader|start)/|system/(controllers|admission|tunnel/list)/|"
+    r"^(tools/(fx|reader|start)/|system/(controllers|admission|tunnel/list|web)/|"
     r"plugins/(ipam|quota|vm-ha|vm-images|vm-placement|vm-qemu|volume-copies)/|"
     r"scripts/fx_e2e\.py$|images/(components|tools)\.toml$)")
 

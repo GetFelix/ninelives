@@ -1,0 +1,69 @@
+[package]
+name = "nl-update"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+description = "nl-update: A/B root partition updates with rollback and S22 authenticated, fresh, quorum-safe updates (#8, #66)"
+publish = false
+
+[lib]
+name = "nl_update"
+path = "src/lib.rs"
+
+[[bin]]
+name = "nl-update"
+path = "src/main.rs"
+
+[dependencies]
+# Ed25519 M-of-N release signing and verification (same crypto crate as join/ and trust/).
+ring = { version = "0.17.14", default-features = false }
+# Structured update manifests, boot slot state, rollout plans, and CLI JSON output.
+serde = { version = "1.0.230", default-features = false, features = ["derive", "std"] }
+serde_json = "1.0.157"
+# SHA-256 verification of rootfs, kernel, initrd, dm-verity hash trees, and boot state integrity.
+sha2 = { version = "0.11.3", default-features = false }
+# Signing keys are zeroed when dropped.
+zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
+
+[target.'cfg(unix)'.dependencies]
+# Only used for safe platform constants such as O_NOFOLLOW (zero unsafe code).
+libc = { version = "0.2.191", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+getrandom = { version = "0.2.17", default-features = false, features = ["linux_disable_fallback"] }
+
+[lints]
+workspace = true
+
+[workspace]
+members = ["."]
+resolver = "3"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unreachable_pub = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+exit = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+mod_module_files = "deny"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+overflow-checks = true

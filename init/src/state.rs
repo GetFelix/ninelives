@@ -88,6 +88,16 @@ impl Snapshot {
         self.dirty = true;
     }
 
+    /// Whether the current snapshot satisfies the A/B boot-confirmation health
+    /// gate (`machine == Up` and no service failed/crash-looping/stuck, #8).
+    #[allow(dead_code)]
+    pub(crate) fn is_healthy_for_boot_confirm(&self) -> bool {
+        matches!(
+            crate::boot_slot::evaluate_health(self.machine, &self.services),
+            crate::boot_slot::HealthVerdict::Healthy
+        )
+    }
+
     fn encode(
         &self,
         out: &mut impl Out,

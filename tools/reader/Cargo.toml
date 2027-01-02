@@ -30,15 +30,21 @@ nl-quota = { path = "../../plugins/quota" }
 ninelives-issuer = { path = "../../issuer" }
 ninelives-join = { path = "../../join" }
 nl-security-relay = { path = "../../security-relay", default-features = false }
+# PKCE S256, CSPRNG state/nonce, and constant-time validation. Already in lockfiles.
+ring = { version = "0.17.14", default-features = false }
+# HTTPS client for OIDC IdP discovery/token exchange and Felix control-plane RBAC reads.
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8.5"
+rustls-pki-types = { version = "1.16.0", default-features = false, features = ["std"] }
 # A token's claims. Already under nl-names.
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 tokio = { version = "1.54.2", default-features = false, features = ["rt", "sync", "time"] }
+zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1.6", default-features = false, features = ["std", "process"] }
 
 [dev-dependencies]
-ring = { version = "0.17.14", default-features = false }
 tokio = { version = "1.54.2", default-features = false, features = ["test-util"] }
 
 [features]

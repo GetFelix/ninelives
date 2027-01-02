@@ -5,6 +5,8 @@
 #![deny(unsafe_code)]
 
 mod access;
+#[cfg(all(feature = "desktop", unix))]
+mod accessing;
 mod alerts;
 mod audit;
 #[cfg(all(feature = "desktop", unix))]
@@ -289,10 +291,12 @@ fn App() -> Element {
     let first = use_signal(connect::first);
     let last = use_signal(|| None);
     let cluster = use_signal(|| None);
+    let oidc_session = use_signal(|| None);
     use_context_provider(|| connect::First {
         open: first,
         last,
         cluster,
+        oidc_session,
     });
     // Here and not in the console, which goes when the person goes back to the
     // first screen: a request that was sent still gets its answer.
@@ -333,11 +337,28 @@ fn Console(#[props(!optional)] on: Option<connect::Form>) -> Element {
     let at = use_signal(|| data::SPAN_S);
     let workload = use_signal(|| place.sample().then(|| "temp-alerts".to_string()));
     use_context_provider(|| Moment { at, workload });
+    let initial_session = {
+        #[cfg(all(feature = "desktop", unix))]
+        {
+            if let Some(ref form) = on {
+                let oidc = use_context::<connect::First>().oidc_session.peek().clone();
+                let live = accessing::initial_live_session(form, oidc);
+                let tenant = form.get("FX_TENANT").unwrap_or_default();
+                teams::Session::from_live(tenant, live)
+            } else {
+                teams::Session::new()
+            }
+        }
+        #[cfg(not(all(feature = "desktop", unix)))]
+        {
+            teams::Session::new()
+        }
+    };
     use_context_provider(|| match on {
         Some(form) => connect::follow(form),
         None => feed::Feed::sample(page::asked_state().and_then(|s| feed::State::named(&s))),
     });
-    let session = use_signal(teams::Session::new);
+    let session = use_signal(|| initial_session);
     use_context_provider(|| session);
     rsx! {
         Router::<Route> {}

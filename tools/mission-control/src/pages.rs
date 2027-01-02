@@ -74,6 +74,7 @@ pub(crate) fn waits(route: &Route) -> Option<(&'static str, &'static str)> {
         | Route::Names { .. }
         | Route::Machines { .. }
         | Route::Node { .. }
+        | Route::Access {}
         | Route::Audit {} => {
             return None;
         }
@@ -91,10 +92,6 @@ pub(crate) fn waits(route: &Route) -> Option<(&'static str, &'static str)> {
         Route::Resources { .. } | Route::Resource { .. } => (
             "Resources",
             "A cluster keeps virtual machines, volumes and networks, and nothing by this name.",
-        ),
-        Route::Access {} => (
-            "Access",
-            "It needs Felix's access API, which mission control does not call yet.",
         ),
     })
 }

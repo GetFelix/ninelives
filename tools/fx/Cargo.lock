@@ -1154,8 +1154,12 @@ dependencies = [
  "nl-security-relay",
  "ring",
  "rustix",
+ "rustls",
+ "rustls-native-certs",
+ "rustls-pki-types",
  "serde_json",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]

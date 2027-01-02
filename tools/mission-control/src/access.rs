@@ -476,6 +476,130 @@ pub(crate) fn templates(scope: &Scope) -> Vec<Template> {
     ]
 }
 
+/// Parses raw `action:object` grant strings from a live Felix token's `perms`
+/// claim through [`Grant::parse`], dropping any malformed or unknown grant
+/// (ADR 0016 rule 2).
+#[cfg_attr(not(any(test, all(feature = "desktop", unix))), allow(dead_code))]
+pub(crate) fn parse_live_grants(perms: &[String]) -> Vec<Grant> {
+    perms
+        .iter()
+        .filter_map(|p| Grant::parse(Source::Felix, p).ok())
+        .collect()
+}
+
+/// Whether a policy touches cluster scope or tenant/RBAC administration
+/// (`docs/components/sign-in.md`: marked wide on the Access page).
+pub(crate) fn is_wide_grant(action: &str, object: &str) -> bool {
+    object == CLUSTER || action == "tenant.manage" || action.starts_with("rbac.")
+}
+
+impl Template {
+    /// Whether this role template carries any wide grant (`cluster:*`,
+    /// `tenant.manage`, or `rbac.*`).
+    pub(crate) fn is_wide(&self) -> bool {
+        self.grants
+            .iter()
+            .any(|g| is_wide_grant(&g.action, &g.object))
+    }
+}
+
+/// One live Felix RBAC role grouped from control-plane policies and assignments.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct LiveRole {
+    pub(crate) role: String,
+    pub(crate) short_name: String,
+    pub(crate) holders: Vec<String>,
+    pub(crate) policy_lines: Vec<String>,
+    pub(crate) wide: bool,
+}
+
+/// One live IdP group -> Felix role mapping (`group:<issuer>#<group>`).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct LiveGroupMapping {
+    pub(crate) issuer: String,
+    pub(crate) group: String,
+    pub(crate) raw_holder: String,
+    pub(crate) role: String,
+    pub(crate) grouping_line: String,
+    pub(crate) wide: bool,
+}
+
+/// One live direct principal -> Felix role assignment.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct LivePrincipalAssignment {
+    pub(crate) principal: String,
+    pub(crate) role: String,
+    pub(crate) grouping_line: String,
+    pub(crate) wide: bool,
+}
+
+/// Result of reading live Felix RBAC from the control plane.
+#[cfg_attr(not(all(feature = "desktop", unix)), allow(dead_code))]
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum LiveRbacState {
+    /// Control-plane address was not configured for this connection.
+    NotConfigured,
+    /// Control plane rejected the token (e.g. missing `rbac.view`).
+    Refused(String),
+    /// Network, TLS, or response error.
+    Failed(String),
+    /// Live RBAC policies and groupings loaded from the control plane.
+    Ready {
+        roles: Vec<LiveRole>,
+        group_mappings: Vec<LiveGroupMapping>,
+        principal_assignments: Vec<LivePrincipalAssignment>,
+        issuers: Vec<String>,
+    },
+}
+
+/// One principal's (or `everyone`'s) quota limits and current resource usage.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct LiveQuotaRow {
+    pub(crate) principal: String,
+    pub(crate) custom: bool,
+    pub(crate) vms_used: u64,
+    pub(crate) vms_limit: Option<u64>,
+    pub(crate) vcpus_used: u64,
+    pub(crate) vcpus_limit: Option<u64>,
+    pub(crate) memory_mib_used: u64,
+    pub(crate) memory_mib_limit: Option<u64>,
+    pub(crate) volumes_used: u64,
+    pub(crate) volumes_limit: Option<u64>,
+    pub(crate) volumes_gib_used: u64,
+    pub(crate) volumes_gib_limit: Option<u64>,
+    pub(crate) networks_used: u64,
+    pub(crate) networks_limit: Option<u64>,
+}
+
+/// Result of reading live tenant quotas and usage from `system` (`vm-placement` + `ipam`).
+#[cfg_attr(not(all(feature = "desktop", unix)), allow(dead_code))]
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum LiveQuotasState {
+    Refused(String),
+    Failed(String),
+    Ready {
+        default_row: Option<LiveQuotaRow>,
+        rows: Vec<LiveQuotaRow>,
+        whole: bool,
+    },
+}
+
+/// Complete live Access page snapshot for a connected desktop cluster.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct LiveAccessData {
+    pub(crate) tenant: String,
+    pub(crate) principal_id: Option<String>,
+    pub(crate) display_name: Option<String>,
+    pub(crate) email: Option<String>,
+    pub(crate) issuer: Option<String>,
+    pub(crate) groups: Vec<String>,
+    pub(crate) control_plane: Option<String>,
+    pub(crate) token_exp: Option<u64>,
+    pub(crate) grants: Vec<Grant>,
+    pub(crate) rbac: LiveRbacState,
+    pub(crate) quotas: LiveQuotasState,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -720,5 +844,20 @@ mod tests {
                 assert_eq!(&Grant::parse(g.source, &g.to_string()).unwrap(), g);
             }
         }
+    }
+
+    #[test]
+    fn live_grants_filter_unknown_and_wide_marks_sensitive_scopes() {
+        let parsed = parse_live_grants(&[
+            "stream.subscribe:stream:getfelix/*/*".to_string(),
+            "not-a-grant".to_string(),
+            "unknown.action:stream:getfelix/*/*".to_string(),
+            "rbac.view:tenant:getfelix".to_string(),
+        ]);
+        assert_eq!(parsed.len(), 2);
+        assert!(is_wide_grant("node.view", CLUSTER));
+        assert!(is_wide_grant("tenant.manage", "tenant:getfelix"));
+        assert!(is_wide_grant("rbac.policy.manage", "tenant:getfelix"));
+        assert!(!is_wide_grant("stream.subscribe", "stream:getfelix/*/*"));
     }
 }

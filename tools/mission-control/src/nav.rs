@@ -434,10 +434,7 @@ mod tests {
         assert_eq!(crate::pages::waits(&Route::Capacity {}), None);
         assert_eq!(crate::pages::waits(&Route::Stats {}), None);
         assert_eq!(crate::pages::waits(&node()), None);
-        assert_eq!(
-            crate::pages::waits(&Route::Access {}).map(|(t, _)| t),
-            Some("Access")
-        );
+        assert_eq!(crate::pages::waits(&Route::Access {}), None);
     }
 
     #[test]

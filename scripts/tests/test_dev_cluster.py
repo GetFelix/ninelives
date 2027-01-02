@@ -293,6 +293,10 @@ class Kits(unittest.TestCase):
             with self.assertRaises(dc.Stop):
                 kit.check()
             (kit.root / dc.Kit.SHOP).unlink()
+            (kit.root / dc.Kit.WEB).write_text("unlisted nl-web")
+            with self.assertRaises(dc.Stop):
+                kit.check()
+            (kit.root / dc.Kit.WEB).unlink()
             (kit.root / dc.Kit.NAMES).write_text("unlisted names module")
             with self.assertRaises(dc.Stop):
                 kit.check()
@@ -745,6 +749,77 @@ class LogsAndDiag(unittest.TestCase):
             self.assertIn("s3 line 2", joined)
             self.assertIn("crash-looping", joined)
             self.assertIn("qemu-system-aarch64: test crash reason", joined)
+
+
+class DevWebGatewayClusterTests(unittest.TestCase):
+    def test_web_gateway_cmd_status_logs_and_cleanup(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(dc, "accelerator", return_value="tcg"):
+            root = pathlib.Path(tmp)
+            cluster = dc.Cluster(root)
+            cluster.folders()
+            cluster.save(formed=True, cores=1, workers=0, compute=1, web_port=8080, web_bind="127.0.0.1")
+
+            # Without kit/bin/nl-web, command omits --nl-web; with it, passes --nl-web.
+            cmd_without = cluster._web_gateway_cmd("127.0.0.1", 8080, "auto")
+            self.assertNotIn("--nl-web", cmd_without)
+            nl_web = cluster.kit.root / dc.Kit.WEB
+            nl_web.parent.mkdir(parents=True, exist_ok=True)
+            nl_web.write_bytes(b"stub")
+            cmd_with = cluster._web_gateway_cmd("127.0.0.1", 8080, "auto")
+            self.assertIn("--nl-web", cmd_with)
+            self.assertIn(str(nl_web), cmd_with)
+
+            # logs web reads logs/web.log.
+            (cluster.logs / "web.log").write_text("nl-web ready\n")
+            out: list[str] = []
+            with mock.patch.object(dc, "say", side_effect=out.append):
+                cluster.show_logs("web")
+            self.assertEqual(out, ["nl-web ready"])
+
+            # status() shows web-gw row and active *.localhost URLs when running.
+            sample_route = dc.dev_web_gateway.WebRoute(
+                host="openbao.localhost",
+                vm="openbao-vault",
+                port=8200,
+                endpoint=None,
+                source="auto",
+                default_path="/ui/",
+                primary=True,
+            )
+            out.clear()
+            with mock.patch.object(dc, "say", side_effect=out.append), \
+                 mock.patch.object(cluster, "on", return_value=True), \
+                 mock.patch.object(cluster, "nodes", return_value={"core-1": "holds 1"}), \
+                 mock.patch.object(cluster.programs, "pid", side_effect=lambda name: 999 if name in ("switch", "web", "s3") else None), \
+                 mock.patch.object(cluster, "web_routes", return_value=[sample_route]):
+                cluster.status()
+            joined = "\n".join(out)
+            self.assertIn("web-gw", joined)
+            self.assertIn("127.0.0.1:8080", joined)
+            self.assertIn("http://openbao.localhost:8080/ui/", joined)
+
+            # down() terminates the web daemon alongside keeper/app/shop.
+            ended: list[str] = []
+            with mock.patch.object(cluster.programs, "end", side_effect=lambda name, **_: ended.append(name)), \
+                 mock.patch.object(cluster, "power_off"), \
+                 mock.patch.object(dc, "say"):
+                cluster.down()
+            self.assertIn("web", ended)
+
+            # web_up(required=False) warns without raising if startup fails; required=True raises Stop.
+            warned: list[str] = []
+            with mock.patch.object(cluster.programs, "pid", return_value=None), \
+                 mock.patch.object(cluster.programs, "start"), \
+                 mock.patch.object(cluster.programs, "end") as mock_end, \
+                 mock.patch.object(cluster.programs, "last_words", return_value="address in use"), \
+                 mock.patch.object(cluster, "token"), \
+                 mock.patch.object(dc, "within", return_value=False), \
+                 mock.patch.object(dc, "say", side_effect=warned.append):
+                self.assertFalse(cluster.web_up(port=8080, required=False))
+                self.assertTrue(any("address in use" in ln for ln in warned))
+                with self.assertRaisesRegex(dc.Stop, "web gateway didn't start"):
+                    cluster.web_up(port=8080, required=True)
+            self.assertGreaterEqual(mock_end.call_count, 2)
 
 
 if __name__ == "__main__":

@@ -12,6 +12,7 @@
   tools/cluster.sh shop [--order 1450]    the sample shop's orders to its fraud check, or one of yours
   tools/cluster.sh readings [PROGRAM]     send this computer's load to a program, once a second
   tools/cluster.sh forward VM [PORT...]   forward localhost TCP port(s) to a guest VM over dev_switch
+  tools/cluster.sh web [--port 8080]      route *.localhost web apps to guest VMs over dev_switch (nl-web)
   tools/cluster.sh stop NAME, start NAME  power one machine off or on
   tools/cluster.sh down                   power everything off; the disks stay
   tools/cluster.sh reset                  power everything off and delete the cluster
@@ -64,6 +65,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import dev_apps  # noqa: E402
 import dev_forward  # noqa: E402
 import dev_switch  # noqa: E402
+import dev_web_gateway  # noqa: E402
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent
 REPO = SCRIPTS.parent
@@ -74,6 +76,7 @@ NIC_MAC_PREFIX = "52:54:00:4e:4c:"
 ISSUER_NAME = "issuer.dev-cluster.internal"
 CLUSTER = "dev-cluster"
 ISSUER_PORT, PEOPLE_PORT, CLIENT_PORT, API_PORT, S3_PORT = 7443, 7444, 5000, 8443, 9443
+WEB_PORT = dev_web_gateway.DEFAULT_PORT
 S3_BUCKET, S3_REGION = "ninelives", "us-east-1"
 S3_ACCESS_KEY, S3_SECRET_KEY = "ninelives-dev", "ninelives-dev-secret"
 S3_URL = f"https://{HERE}:{S3_PORT}/{S3_BUCKET}"
@@ -521,6 +524,8 @@ class Kit:
     # The sample shop, which kits from before 2026-12-28 lack. A cluster is
     # whole without it, so nobody fetches a kit again for it.
     SHOP = "bin/order-shop"
+    # Optional nl-web HTTP/HTTPS gateway binary for local *.localhost routing.
+    WEB = "bin/nl-web"
     # The name service (names.md), which kits from before 2026-12-31 lack.
     NAMES = "wasm/names.wasm"
     # Optional compute image for nested VMs (`up --vms` / `up --compute N`).
@@ -545,6 +550,9 @@ class Kit:
     def shop(self) -> pathlib.Path | None:
         return self.root / self.SHOP if (self.root / self.SHOP).is_file() else None
 
+    def web(self) -> pathlib.Path | None:
+        return self.root / self.WEB if (self.root / self.WEB).is_file() else None
+
     def names(self) -> pathlib.Path | None:
         return self.root / self.NAMES if (self.root / self.NAMES).is_file() else None
 
@@ -566,6 +574,7 @@ class Kit:
         files = [
             *self.FILES.values(),
             *([self.SHOP] if self.shop() else []),
+            *([self.WEB] if self.web() else []),
             *([self.NAMES] if self.names() else []),
             *([self.COMPUTE] if self.compute() else []),
             *([self.RUNNER] if self.runner() else []),
@@ -1716,6 +1725,8 @@ class Cluster:
             self.form()
         self.programs.start("keeper", [sys.executable, str(SCRIPTS / "dev_cluster.py"), "keep"]) \
             if self.programs.pid("keeper") is None else None
+        if self.switch.exists():
+            self.web_up(required=False)
         say()
         self.status()
 
@@ -1826,6 +1837,22 @@ class Cluster:
             s3_on = self.programs.pid("s3") is not None
             say(f"{'s3-store':<11}{f'{HERE}:{S3_PORT}':<16}{'on' if s3_on else 'off':<7}"
                 f"{f'holds VM & app images ({S3_URL})' if s3_on else ''}".rstrip())
+        web_on = self.programs.pid("web") is not None
+        web_port = int(state.get("web_port", int(os.environ.get("NL_WEB_PORT", str(WEB_PORT)))))
+        web_bind = str(state.get("web_bind", dev_web_gateway.DEFAULT_BIND))
+        if web_on or any(m.compute for m in ms):
+            web_what = (
+                "routes *.localhost web apps (nl-web)"
+                if web_on
+                else "start with `tools/cluster.sh web`"
+            )
+            say(f"{'web-gw':<11}{f'{web_bind}:{web_port}':<16}{'on' if web_on else 'off':<7}{web_what}")
+        if web_on and seen:
+            routes = self.web_routes()
+            if routes:
+                say("\nWeb apps (*.localhost):")
+                for route in routes:
+                    say(f"  {route.url(web_port):<38} -> {route.vm}:{route.port} ({route.source})")
         if why:
             say(f"\nThe storage machine didn't answer: {why}")
         slept = self.root / "slept"
@@ -1990,11 +2017,144 @@ class Cluster:
         finally:
             fwd.close()
 
+    def web_routes(self) -> list[dev_web_gateway.WebRoute]:
+        """Best-effort list of primary active `*.localhost` web routes."""
+        try:
+            fetcher = dev_web_gateway.make_fx_fetcher(self.kit.path("fx"), self.fx_env())
+            endpoints, specs = fetcher()
+            routes = dev_web_gateway.build_routes(endpoints, specs)
+            return sorted((r for r in routes.values() if r.primary), key=lambda r: r.host)
+        except Exception:
+            return []
+
+    def _web_gateway_cmd(self, bind: str, port: int, engine: str) -> list[str]:
+        cmd = [
+            sys.executable,
+            str(SCRIPTS / "dev_web_gateway.py"),
+            "--switch", str(self.switch),
+            "--fx", str(self.kit.path("fx")),
+            "--bind", bind,
+            "--port", str(port),
+            "--engine", engine,
+            "--routes-out", str(self.run / "web-routes.json"),
+        ]
+        nl_web = self.kit.web()
+        if nl_web is not None:
+            cmd += ["--nl-web", str(nl_web)]
+        return cmd
+
+    def web_up(
+        self,
+        *,
+        port: int | None = None,
+        bind: str = dev_web_gateway.DEFAULT_BIND,
+        engine: str = "auto",
+        required: bool = False,
+    ) -> bool:
+        """Start the local *.localhost web gateway daemon on 127.0.0.1:<port>."""
+        state = self.state()
+        target_port = (
+            port
+            if port is not None
+            else int(os.environ.get("NL_WEB_PORT", str(state.get("web_port", WEB_PORT))))
+        )
+        if not (1 <= target_port <= 65535):
+            if required:
+                raise Stop(f"invalid web gateway port: {target_port}")
+            return False
+        if (
+            self.programs.pid("web") is not None
+            and state.get("web_port") == target_port
+            and state.get("web_bind", dev_web_gateway.DEFAULT_BIND) == bind
+        ):
+            return True
+        self.programs.end("web")
+        with contextlib.suppress(Stop, subprocess.TimeoutExpired):
+            self.token("broker")
+        cmd = self._web_gateway_cmd(bind, target_port, engine)
+        self.programs.start("web", cmd, env=self.fx_env())
+
+        def listening() -> bool:
+            if self.programs.pid("web") is None:
+                return True
+            try:
+                with socket.create_connection((bind, target_port), timeout=0.3):
+                    return True
+            except OSError:
+                return False
+
+        if not within(10, listening, 0.1) or self.programs.pid("web") is None:
+            words = self.programs.last_words("web")
+            still_alive = self.programs.pid("web") is not None
+            self.programs.end("web", wait=3)
+            detail = words or (
+                f"still starting after 10 s (check {self.logs / 'web.log'})"
+                if still_alive
+                else f"exited before listening (check {self.logs / 'web.log'})"
+            )
+            if required:
+                raise Stop(f"the web gateway didn't start on {bind}:{target_port}:\n{detail}")
+            say(f"note: web gateway didn't start on {bind}:{target_port} ({detail.splitlines()[0]}); "
+                f"run `tools/cluster.sh web --port {target_port + 1}` to choose another port.")
+            return False
+
+        self.save(web_port=target_port, web_bind=bind)
+        return True
+
+    def web(
+        self,
+        *,
+        port: int | None = None,
+        bind: str = dev_web_gateway.DEFAULT_BIND,
+        foreground: bool = False,
+        stop: bool = False,
+        engine: str = "auto",
+    ) -> None:
+        """Start, inspect, or stop the local *.localhost HTTP web gateway."""
+        if stop:
+            self.programs.end("web")
+            say("Web gateway stopped.")
+            return
+        self.ready()
+        if not self.switch.exists():
+            raise Stop(f"cluster switch socket not found at {self.switch}: is the cluster running?")
+        target_port = (
+            port
+            if port is not None
+            else int(os.environ.get("NL_WEB_PORT", str(self.state().get("web_port", WEB_PORT))))
+        )
+        if foreground:
+            self.programs.end("web")
+            self.token("broker")
+            routes = self.web_routes()
+            say(f"Web gateway listening on http://{bind}:{target_port} (*.localhost)")
+            for route in routes:
+                say(f"  {route.url(target_port):<38} -> {route.vm}:{route.port} ({route.source})")
+            if not routes:
+                say("  (no web apps running yet; openbao.localhost / forgejo.localhost / caddy.localhost and `fx web open` routes appear automatically)")
+            say("Press Ctrl-C to stop.")
+            cmd = self._web_gateway_cmd(bind, target_port, engine)
+            with contextlib.suppress(KeyboardInterrupt):
+                done = subprocess.run(cmd, env=self.fx_env())
+                if done.returncode not in (0, -signal.SIGINT, 130):
+                    raise Stop(f"web gateway exited with status {done.returncode}")
+            return
+
+        self.web_up(port=target_port, bind=bind, engine=engine, required=True)
+        routes = self.web_routes()
+        say(f"Web gateway listening on http://{bind}:{target_port} (*.localhost)")
+        for route in routes:
+            say(f"  {route.url(target_port):<38} -> {route.vm}:{route.port} ({route.source})")
+        if not routes:
+            say("  No web apps running yet. Start OpenBao, Forgejo, or Caddy in Mission Control,")
+            say("  or open a route with `tools/cluster.sh fx web open <name>.localhost ...`.")
+        say(f"  Index: http://localhost:{target_port}/  (logs: `tools/cluster.sh logs web`, stop: `tools/cluster.sh web --stop`)")
+
     def down(self) -> None:
         if not self.state():
             say("There is no cluster here.")
             return
-        for name in ("keeper", "app", "shop"):
+        for name in ("web", "keeper", "app", "shop"):
             self.programs.end(name)
         # Workers first and storage last, so that each still has where to write
         # what it says as it goes.
@@ -2010,7 +2170,7 @@ class Cluster:
         """Everything of the cluster but the kit and cached flattened app images."""
         for m in every_machine():
             self.programs.end(m.name, wait=3)
-        for name in ("keeper", "app", "shop", "s3", "switch", "link"):
+        for name in ("web", "keeper", "app", "shop", "s3", "switch", "link"):
             self.programs.end(name)
         for folder in (self.disks, self.logs, self.run, self.operator, self.ceremony_dir, self.s3_dir):
             shutil.rmtree(folder, ignore_errors=True)
@@ -2054,7 +2214,7 @@ class Cluster:
     def show_logs(self, target: str, service: str | None = None, *, lines: int = 120, list_services: bool = False) -> None:
         """Show a host-side helper log, a machine console log, or a service's
         output file from $DATA/init/output/<service> inside the machine disk."""
-        host_logs = {"s3", "switch", "link", "keeper", "app", "shop"}
+        host_logs = {"s3", "switch", "link", "keeper", "app", "shop", "web"}
         if target in host_logs and not service and not list_services:
             path = self.logs / f"{target}.log"
             if not path.is_file():
@@ -2184,7 +2344,7 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("stop", "start"):
         sub.add_parser(name).add_argument("machine")
     logs = sub.add_parser("logs", help="show console log, host service log, or $DATA/init/output/<service> from a machine disk")
-    logs.add_argument("target", help="machine name (e.g. compute-1, storage-1) or host helper (s3, switch, link, keeper, app)")
+    logs.add_argument("target", help="machine name (e.g. compute-1, storage-1) or host helper (s3, switch, link, keeper, app, web)")
     logs.add_argument("service", nargs="?", help="service name inside $DATA/init/output (e.g. vm-qemu, felixd, storage-local)")
     logs.add_argument("-n", "--lines", type=int, default=120, help="lines to print from the end (0 for all; default: 120)")
     logs.add_argument("--list", action="store_true", dest="list_services", help="list available service logs in $DATA/init/output")
@@ -2212,6 +2372,12 @@ def main(argv: list[str] | None = None) -> int:
     fwd.add_argument("--vlan", type=int, help="override 802.1Q VLAN ID")
     fwd.add_argument("--mac", help="override guest MAC address")
     fwd.add_argument("--gateway", help="override proxy source IPv4 address on the guest subnet")
+    web = sub.add_parser("web", help="route *.localhost HTTP web apps to guest VMs over the dev switch (nl-web)")
+    web.add_argument("--port", type=int, default=None, help=f"local HTTP port (default: $NL_WEB_PORT or {WEB_PORT})")
+    web.add_argument("--bind", default=dev_web_gateway.DEFAULT_BIND, help=f"local bind address (default: {dev_web_gateway.DEFAULT_BIND})")
+    web.add_argument("--foreground", action="store_true", help="run in the foreground until Ctrl-C instead of as a background daemon")
+    web.add_argument("--stop", action="store_true", help="stop the background web gateway daemon")
+    web.add_argument("--engine", choices=("auto", "nl-web", "python"), default="auto", help="gateway engine (default: auto)")
     for name in ("fx", "shop"):
         sub.add_parser(name)
     # What follows these two is theirs, options too, which argparse would take.
@@ -2267,6 +2433,14 @@ def main(argv: list[str] | None = None) -> int:
                 vlan=args.vlan,
                 mac=args.mac,
                 gateway=args.gateway,
+            )
+        elif args.command == "web":
+            cluster.web(
+                port=args.port,
+                bind=args.bind,
+                foreground=args.foreground,
+                stop=args.stop,
+                engine=args.engine,
             )
         else:
             getattr(cluster, args.command)()

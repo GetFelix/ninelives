@@ -53,6 +53,10 @@ mod tests {
             "a.b",
             "xn--caf-dma.example",
             "1.2.3.example",
+            "openbao.localhost",
+            "forgejo.localhost",
+            "caddy.localhost",
+            "sub.myapp.localhost",
             &format!("{label63}.org"),
         ] {
             assert!(valid_host(good), "expected valid: {good}");
@@ -86,9 +90,18 @@ mod tests {
             Some("receipts.example.org")
         );
         assert_eq!(
+            asked_host("OpenBao.Localhost:8080").as_deref(),
+            Some("openbao.localhost")
+        );
+        assert_eq!(
+            asked_host("forgejo.localhost:8080").as_deref(),
+            Some("forgejo.localhost")
+        );
+        assert_eq!(
             asked_host("receipts.example.org.").as_deref(),
             Some("receipts.example.org")
         );
+        assert_eq!(asked_host("localhost:8080"), None);
         assert_eq!(asked_host("10.0.0.1:443"), None);
         assert_eq!(asked_host("bad:port"), None);
     }

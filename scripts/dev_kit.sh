@@ -75,6 +75,8 @@ done
 
 (cd "$repo/tools/fx" && rustup toolchain install && cargo build --locked --release --bin fx)
 install -m 755 "$repo/tools/fx/target/release/fx" "$out/bin/fx"
+(cd "$repo/system/web-gateway" && rustup toolchain install && cargo build --locked --release --bin nl-web)
+install -m 755 "$repo/system/web-gateway/target/release/nl-web" "$out/bin/nl-web"
 (cd "$repo/examples/order-shop" && rustup toolchain install && cargo build --locked --release --bin order-shop)
 install -m 755 "$repo/examples/order-shop/target/release/order-shop" "$out/bin/order-shop"
 (cd "$repo/issuer" && rustup toolchain install && cargo build --locked --release --features test-ceremony --bin nl-test-ceremony)

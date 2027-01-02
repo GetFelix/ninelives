@@ -47,6 +47,15 @@ const STRIPPED_REQ_HEADERS: &[&str] = &[
     "x-forwarded-host",
 ];
 
+/// Options controlling protocol-specific proxy behavior.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProxyOptions {
+    /// When `true` (local `--dev-http` mode), preserve the incoming `:port` on
+    /// `Host` / `X-Forwarded-Host`, emit `x-forwarded-proto: http`, and omit
+    /// `Strict-Transport-Security`.
+    pub dev_http: bool,
+}
+
 /// Rewrites `req` into a clean HTTP/1.1 request, forwards it to `upstream`,
 /// and returns the sanitized response with `x-ninelives-recorded: false` and
 /// `strict-transport-security`.
@@ -56,10 +65,29 @@ pub fn forward_to_vm(
     client_ip: IpAddr,
     req: &HttpRequest,
 ) -> Result<HttpResponse, String> {
+    forward_to_vm_with_options(upstream, open_host, client_ip, req, ProxyOptions::default())
+}
+
+/// Like [`forward_to_vm`], with explicit [`ProxyOptions`] for production HTTPS
+/// vs. local plain-HTTP dev mode.
+pub fn forward_to_vm_with_options(
+    upstream: SocketAddr,
+    open_host: &str,
+    client_ip: IpAddr,
+    req: &HttpRequest,
+    options: ProxyOptions,
+) -> Result<HttpResponse, String> {
     let mut stream = TcpStream::connect_timeout(&upstream, Duration::from_secs(10))
         .map_err(|e| format!("connect VM upstream {upstream}: {e}"))?;
     let _ = stream.set_read_timeout(Some(UPSTREAM_TIMEOUT));
     let _ = stream.set_write_timeout(Some(UPSTREAM_TIMEOUT));
+
+    let forwarded_host = if options.dev_http {
+        effective_host_with_port(open_host, req.header("host"))
+    } else {
+        open_host.to_owned()
+    };
+    let forwarded_proto = if options.dev_http { "http" } else { "https" };
 
     // Rewrite HTTP/1.1 request anew (T133).
     let mut out = format!("{} {} HTTP/1.1\r\n", req.method, req.target);
@@ -86,7 +114,7 @@ pub fn forward_to_vm(
         }
         if lower == "host" {
             has_host = true;
-            let _ = write!(out, "host: {open_host}\r\n");
+            let _ = write!(out, "host: {forwarded_host}\r\n");
             continue;
         }
         if is_valid_header_name(&lower) && is_valid_header_value(value) {
@@ -94,14 +122,14 @@ pub fn forward_to_vm(
         }
     }
     if !has_host {
-        let _ = write!(out, "host: {open_host}\r\n");
+        let _ = write!(out, "host: {forwarded_host}\r\n");
     }
     if !kept_cookies.is_empty() {
         let _ = write!(out, "cookie: {}\r\n", kept_cookies.join("; "));
     }
     let _ = write!(out, "x-forwarded-for: {client_ip}\r\n");
-    out.push_str("x-forwarded-proto: https\r\n");
-    let _ = write!(out, "x-forwarded-host: {open_host}\r\n");
+    let _ = write!(out, "x-forwarded-proto: {forwarded_proto}\r\n");
+    let _ = write!(out, "x-forwarded-host: {forwarded_host}\r\n");
     let _ = write!(out, "content-length: {}\r\n", req.body.len());
     out.push_str("connection: close\r\n\r\n");
 
@@ -117,10 +145,25 @@ pub fn forward_to_vm(
         .flush()
         .map_err(|e| format!("flush VM request: {e}"))?;
 
-    read_upstream_response(&mut stream)
+    read_upstream_response(&mut stream, options)
 }
 
-fn read_upstream_response(stream: &mut TcpStream) -> Result<HttpResponse, String> {
+fn effective_host_with_port(open_host: &str, raw_host_header: Option<&str>) -> String {
+    if let Some(raw) = raw_host_header
+        && let Some((_, port)) = raw.rsplit_once(':')
+        && !port.is_empty()
+        && port.len() <= 5
+        && port.bytes().all(|b| b.is_ascii_digit())
+    {
+        return format!("{open_host}:{port}");
+    }
+    open_host.to_owned()
+}
+
+fn read_upstream_response(
+    stream: &mut TcpStream,
+    options: ProxyOptions,
+) -> Result<HttpResponse, String> {
     let mut buf = Vec::with_capacity(2048);
     let mut chunk = [0u8; 4096];
     let head_end = loop {
@@ -158,6 +201,7 @@ fn read_upstream_response(stream: &mut TcpStream) -> Result<HttpResponse, String
 
     let mut headers = Vec::new();
     let mut content_length: Option<usize> = None;
+    let mut is_chunked = false;
     let mut saw_hsts = false;
 
     for line in lines {
@@ -172,7 +216,16 @@ fn read_upstream_response(stream: &mut TcpStream) -> Result<HttpResponse, String
         if !is_valid_header_name(&name) || !is_valid_header_value(val) {
             continue;
         }
-        if name == "connection" || name == "transfer-encoding" || name == "x-ninelives-recorded" {
+        if name == "connection" || name == "x-ninelives-recorded" {
+            continue;
+        }
+        if name == "transfer-encoding" {
+            if val
+                .split(',')
+                .any(|tok| tok.trim().eq_ignore_ascii_case("chunked"))
+            {
+                is_chunked = true;
+            }
             continue;
         }
         if name == "content-length" {
@@ -187,6 +240,9 @@ fn read_upstream_response(stream: &mut TcpStream) -> Result<HttpResponse, String
             }
         }
         if name == "strict-transport-security" {
+            if options.dev_http {
+                continue;
+            }
             saw_hsts = true;
             headers.push((name, "max-age=31536000".to_owned()));
             continue;
@@ -194,7 +250,7 @@ fn read_upstream_response(stream: &mut TcpStream) -> Result<HttpResponse, String
         headers.push((name, val.to_owned()));
     }
 
-    if !saw_hsts {
+    if !options.dev_http && !saw_hsts {
         headers.push((
             "strict-transport-security".to_owned(),
             "max-age=31536000".to_owned(),
@@ -207,35 +263,132 @@ fn read_upstream_response(stream: &mut TcpStream) -> Result<HttpResponse, String
 
     let body_start = head_end.saturating_add(4);
     let already = buf.get(body_start..).unwrap_or_default();
-    let mut body = Vec::new();
-    if let Some(expected) = content_length {
+    let mut raw_body = Vec::new();
+    if !is_chunked && let Some(expected) = content_length {
         if expected > MAX_UPSTREAM_BODY {
             return Err("VM response body exceeded buffer cap".to_owned());
         }
         if already.len() >= expected {
             if let Some(slice) = already.get(..expected) {
-                body.extend_from_slice(slice);
+                raw_body.extend_from_slice(slice);
             }
         } else {
-            body.extend_from_slice(already);
-            let remaining = expected.saturating_sub(body.len());
+            raw_body.extend_from_slice(already);
+            let remaining = expected.saturating_sub(raw_body.len());
             let mut limited = stream.take(u64::try_from(remaining).unwrap_or(u64::MAX));
             limited
-                .read_to_end(&mut body)
+                .read_to_end(&mut raw_body)
                 .map_err(|e| format!("read VM response body: {e}"))?;
         }
     } else {
-        body.extend_from_slice(already);
-        let remaining = MAX_UPSTREAM_BODY.saturating_sub(body.len());
+        raw_body.extend_from_slice(already);
+        let remaining = MAX_UPSTREAM_BODY.saturating_sub(raw_body.len());
         let mut limited = stream.take(u64::try_from(remaining).unwrap_or(u64::MAX));
         limited
-            .read_to_end(&mut body)
+            .read_to_end(&mut raw_body)
             .map_err(|e| format!("read VM response body: {e}"))?;
     }
+
+    let body = if is_chunked {
+        decode_chunked(&raw_body, MAX_UPSTREAM_BODY)?
+    } else {
+        raw_body
+    };
 
     Ok(HttpResponse {
         status,
         headers,
         body,
     })
+}
+
+fn decode_chunked(raw: &[u8], max_bytes: usize) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    let mut cursor = 0usize;
+    loop {
+        let rest = raw
+            .get(cursor..)
+            .ok_or("VM chunked response ended unexpectedly")?;
+        let line_len = rest
+            .windows(2)
+            .position(|w| w == b"\r\n")
+            .ok_or("VM chunked response missing chunk size CRLF")?;
+        let size_line = rest
+            .get(..line_len)
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .ok_or("VM chunked response had non-UTF-8 size line")?;
+        let hex_part = size_line
+            .split_once(';')
+            .map_or(size_line, |(h, _)| h)
+            .trim();
+        if hex_part.is_empty() || !hex_part.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("VM chunked response had invalid chunk size".to_owned());
+        }
+        let chunk_len = usize::from_str_radix(hex_part, 16)
+            .map_err(|_| "VM chunked response chunk size overflow".to_owned())?;
+        cursor = cursor
+            .checked_add(line_len)
+            .and_then(|n| n.checked_add(2))
+            .ok_or("VM chunked response offset overflow")?;
+        if chunk_len == 0 {
+            return Ok(out);
+        }
+        let next_total = out
+            .len()
+            .checked_add(chunk_len)
+            .ok_or("VM chunked response size overflow")?;
+        if next_total > max_bytes {
+            return Err("VM chunked response body exceeded buffer cap".to_owned());
+        }
+        let end = cursor
+            .checked_add(chunk_len)
+            .ok_or("VM chunked response offset overflow")?;
+        let data = raw
+            .get(cursor..end)
+            .ok_or("VM chunked response truncated mid-chunk")?;
+        out.extend_from_slice(data);
+        let trailer = raw
+            .get(end..end.saturating_add(2))
+            .ok_or("VM chunked response missing chunk trailing CRLF")?;
+        if trailer != b"\r\n" {
+            return Err("VM chunked response missing chunk trailing CRLF".to_owned());
+        }
+        cursor = end
+            .checked_add(2)
+            .ok_or("VM chunked response offset overflow")?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_chunked_bodies_and_rejects_malformed_chunks() {
+        let raw = b"5\r\nhello\r\n6;ext=1\r\n world\r\n0\r\n\r\n";
+        assert_eq!(
+            decode_chunked(raw, 1024).as_deref(),
+            Ok(&b"hello world"[..])
+        );
+        assert_eq!(decode_chunked(b"0\r\n\r\n", 1024).as_deref(), Ok(&b""[..]));
+        assert!(decode_chunked(b"zz\r\nhello\r\n0\r\n\r\n", 1024).is_err());
+        assert!(decode_chunked(b"5\r\nhi\r\n0\r\n\r\n", 1024).is_err());
+        assert!(decode_chunked(b"5\r\nhello\r\n0\r\n\r\n", 4).is_err());
+    }
+
+    #[test]
+    fn preserves_numeric_port_in_dev_host() {
+        assert_eq!(
+            effective_host_with_port("openbao.localhost", Some("OpenBao.Localhost:8080")),
+            "openbao.localhost:8080"
+        );
+        assert_eq!(
+            effective_host_with_port("openbao.localhost", Some("openbao.localhost")),
+            "openbao.localhost"
+        );
+        assert_eq!(
+            effective_host_with_port("openbao.localhost", Some("openbao.localhost:abc")),
+            "openbao.localhost"
+        );
+    }
 }

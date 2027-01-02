@@ -21,10 +21,12 @@ pub mod calls;
 pub mod gateway;
 pub mod http;
 pub mod proxy;
+pub mod routes_file;
 pub mod session;
 pub mod tls;
 
 pub use calls::{CallAnswer, CallLog, CallOutcome, CallRecord, InMemoryCallLog};
 pub use gateway::{Gateway, GatewayConfig, GatewayHandle, HostStats};
+pub use routes_file::{RoutesSnapshot, RoutesWatcher};
 pub use session::{Caller, JwkPublicKey, JwksVerifier, SessionClaims, SessionError, SessionKey};
 pub use tls::{CertManager, CertPublicReport, CertStore};

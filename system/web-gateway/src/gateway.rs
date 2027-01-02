@@ -88,6 +88,7 @@ pub struct Gateway {
     jwks: Option<JwksVerifier>,
     sign_in_host: Option<String>,
     allow_http_origin: bool,
+    dev_mode: AtomicBool,
     clock: Option<Arc<dyn Fn() -> u64 + Send + Sync>>,
     sites: RwLock<BTreeMap<String, Arc<Site>>>,
     views: RwLock<ViewMap>,
@@ -108,6 +109,7 @@ impl Gateway {
             jwks: config.jwks,
             sign_in_host: config.sign_in_host,
             allow_http_origin: config.allow_http_origin,
+            dev_mode: AtomicBool::new(false),
             clock: config.clock,
             sites: RwLock::new(BTreeMap::new()),
             views: RwLock::new(BTreeMap::new()),
@@ -118,9 +120,46 @@ impl Gateway {
         })
     }
 
+    /// Enables or disables local plain-HTTP dev mode (`*.localhost`).
+    ///
+    /// In dev mode the gateway forwards `x-forwarded-proto: http` and preserves
+    /// the `:port` on `Host`/`X-Forwarded-Host`, omits `Strict-Transport-Security`,
+    /// and includes active hosts in 404 responses for local developer ergonomics.
+    pub fn set_dev_mode(&self, enabled: bool) {
+        self.dev_mode.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Returns whether local plain-HTTP dev mode is enabled.
+    pub fn is_dev_mode(&self) -> bool {
+        self.dev_mode.load(Ordering::Relaxed)
+    }
+
     /// Returns the shared route/binding state.
     pub fn state(&self) -> &Arc<RwLock<WebState>> {
         &self.state
+    }
+
+    /// Atomically replaces the active `/web/<host>` bindings in [`WebState`],
+    /// preserving any existing certificate metadata for hosts that remain open.
+    pub fn replace_state(&self, mut next: WebState) {
+        if let Ok(mut guard) = self.state.write() {
+            let prev_certs: Vec<(String, _)> = guard
+                .list()
+                .map(|b| (b.host.clone(), b.cert.clone()))
+                .collect();
+            for (host, cert) in prev_certs {
+                next.set_cert_status(&host, cert);
+            }
+            *guard = next;
+        }
+    }
+
+    /// Returns a sorted list of currently open host names.
+    pub fn open_hosts(&self) -> Vec<String> {
+        self.state
+            .read()
+            .map(|g| g.list().map(|b| b.host.clone()).collect())
+            .unwrap_or_default()
     }
 
     /// Returns the SNI certificate store.
@@ -152,6 +191,19 @@ impl Gateway {
         if let Ok(mut guard) = self.vm_leases.write() {
             guard.insert((vm_name.into(), port), addr);
         }
+    }
+
+    /// Atomically replaces the entire VM lease table (used during live route
+    /// file reloads).
+    pub fn replace_vm_leases(&self, leases: BTreeMap<(String, u16), SocketAddr>) {
+        if let Ok(mut guard) = self.vm_leases.write() {
+            *guard = leases;
+        }
+    }
+
+    /// Returns a snapshot of the current VM lease table.
+    pub fn vm_leases_snapshot(&self) -> BTreeMap<(String, u16), SocketAddr> {
+        self.vm_leases.read().map(|g| g.clone()).unwrap_or_default()
     }
 
     /// Returns aggregate stats recorded for `host`.
@@ -370,6 +422,7 @@ impl Gateway {
 
     /// Dispatches one parsed HTTP/1.1 request against the open `/web/<host>` bindings.
     pub fn dispatch(&self, req: &HttpRequest, client_ip: IpAddr) -> HttpResponse {
+        let dev_mode = self.is_dev_mode();
         let Some(host_name) = req.header("host").and_then(host::asked) else {
             return HttpResponse::plain(400, b"Missing or invalid Host header.\n");
         };
@@ -380,6 +433,20 @@ impl Gateway {
                 Err(_) => return HttpResponse::plain(503, b"Gateway state unavailable.\n"),
             };
             let Some(binding) = state.get(&host_name).cloned() else {
+                if dev_mode {
+                    let hosts: Vec<String> = state.list().map(|b| b.host.clone()).collect();
+                    let body = if hosts.is_empty() {
+                        format!("No open address for {host_name}.\nNo routes are currently open.\n")
+                    } else {
+                        let list = hosts
+                            .iter()
+                            .map(|h| format!("  - http://{h}"))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        format!("No open address for {host_name}.\n\nActive routes:\n{list}\n")
+                    };
+                    return HttpResponse::plain(404, body);
+                }
                 return HttpResponse::plain(404, b"No open address for this host.\n");
             };
             let state_clone = state.clone();
@@ -475,15 +542,37 @@ impl Gateway {
             MatchedRoute::Pages(pages) => {
                 let full_vm = format!("{}-{}", binding.spec.app, pages.to);
                 let upstream = self.vm_leases.read().ok().and_then(|g| {
-                    g.get(&(full_vm, pages.port))
+                    g.get(&(full_vm.clone(), pages.port))
                         .or_else(|| g.get(&(pages.to.clone(), pages.port)))
                         .copied()
                 });
                 match upstream {
-                    Some(addr) => match proxy::forward_to_vm(addr, &host_name, client_ip, req) {
+                    Some(addr) => match proxy::forward_to_vm_with_options(
+                        addr,
+                        &host_name,
+                        client_ip,
+                        req,
+                        proxy::ProxyOptions { dev_http: dev_mode },
+                    ) {
                         Ok(resp) => resp,
+                        Err(_) if dev_mode => HttpResponse::plain(
+                            502,
+                            format!(
+                                "VM backend {full_vm}:{} is unreachable (the app inside the VM may still be starting).\n",
+                                pages.port
+                            ),
+                        )
+                        .with_header("retry-after", "2"),
                         Err(_) => HttpResponse::plain(502, b"VM backend unreachable.\n"),
                     },
+                    None if dev_mode => HttpResponse::plain(
+                        503,
+                        format!(
+                            "VM backend {full_vm}:{} has no leased address yet (the VM may still be booting).\n",
+                            pages.port
+                        ),
+                    )
+                    .with_header("retry-after", "2"),
                     None => HttpResponse::plain(503, b"VM backend address not leased yet.\n"),
                 }
             }

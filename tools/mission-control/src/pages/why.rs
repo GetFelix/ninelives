@@ -35,6 +35,7 @@ fn indent(depth: u8) -> String {
 enum WhyTab {
     Provenance,
     Replay,
+    TryUpdate,
 }
 
 #[component]
@@ -61,11 +62,264 @@ pub(crate) fn Why(from: String) -> Element {
                 },
                 "Speculative Replay & Diff (fx what-if)"
             }
+            a {
+                href: "#",
+                class: if tab() == WhyTab::TryUpdate { "on" } else { "" },
+                onclick: move |e| {
+                    e.prevent_default();
+                    tab.set(WhyTab::TryUpdate);
+                },
+                "Try Update by Call (fx try)"
+            }
         }
         match tab() {
             WhyTab::Provenance if whole => rsx! { Sample { from } },
             WhyTab::Provenance => rsx! { OnCluster { from } },
             WhyTab::Replay => rsx! { ReplayInspector {} },
+            WhyTab::TryUpdate => rsx! { TryUpdateInspector {} },
+        }
+    }
+}
+
+/// Call-level update comparison (`fx try <app>@<version>`, #553 Piece 3):
+/// shows the four call counts (with "Can't tell" equally prominent), grouped
+/// field differences, exact divergence point, and side-by-side call comparison.
+#[component]
+fn TryUpdateInspector() -> Element {
+    let mut above_text = use_signal(|| "500".to_owned());
+    let mut prompt_changed = use_signal(|| false);
+    let mut keys_apart = use_signal(|| true);
+    let mut picked_call = use_signal(|| 1usize);
+
+    let above_usd = above_text.read().trim().parse::<u64>().unwrap_or(500);
+    let report = replay::try_receipts_update(above_usd, prompt_changed(), keys_apart());
+    let selected = report
+        .calls
+        .get(picked_call())
+        .or_else(|| report.calls.first())
+        .cloned();
+
+    rsx! {
+        PageHead {
+            title: format!("Try update · {}@{}", report.app, report.to_version),
+            lede: "Compare a new app version against recorded calls before switching. Every call is grouped across its inputs, model calls, and person approvals; nothing is sent and nothing is written (U1–U3).",
+            actions: rsx! {
+                button {
+                    class: "btn",
+                    onclick: move |_| {
+                        above_text.set("500".to_owned());
+                        prompt_changed.set(false);
+                        keys_apart.set(true);
+                    },
+                    "Reset to receipts@1.5.0"
+                }
+            },
+        }
+        Panel {
+            title: format!(
+                "Update settings · {} ({} -> {})",
+                report.program, report.from_version, report.to_version
+            ),
+            meta: "Baseline desk.above = $1000".to_owned(),
+            div { class: "actions", style: "align-items:center;flex-wrap:wrap;gap:var(--space-3)",
+                label { style: "display:inline-flex;align-items:center;gap:8px",
+                    span { class: "strong", "Approval ceiling (desk.above USD):" }
+                    input {
+                        class: "input mono",
+                        style: "max-width:110px",
+                        value: "{above_text}",
+                        oninput: move |e| above_text.set(e.value()),
+                    }
+                }
+                label { style: "display:inline-flex;align-items:center;gap:6px",
+                    input {
+                        r#type: "checkbox",
+                        checked: prompt_changed(),
+                        onchange: move |e| prompt_changed.set(e.checked()),
+                    }
+                    "Change model prompt (creates unanswered question -> Can't tell)"
+                }
+                label { style: "display:inline-flex;align-items:center;gap:6px",
+                    input {
+                        r#type: "checkbox",
+                        checked: keys_apart(),
+                        onchange: move |e| keys_apart.set(e.checked()),
+                    }
+                    "Module keeps keys apart (SDK key isolation)"
+                }
+            }
+        }
+        // Four counts at equal prominence: "Can't tell" is never folded into another count (U2).
+        div { class: "kpis", style: "margin-bottom:var(--space-3)",
+            Kpi {
+                label: "Decided the same",
+                value: report.counts.same.to_string(),
+                if report.counts.same_another_way > 0 {
+                    "includes {report.counts.same_another_way} in another order"
+                } else {
+                    "byte-for-byte identical"
+                }
+            }
+            Kpi {
+                label: "Decided differently",
+                value: report.counts.changed.to_string(),
+                "every answer it rests on was recorded"
+            }
+            Kpi {
+                label: "Can't tell",
+                value: report.counts.cant_tell.to_string(),
+                if let Some(div) = &report.divergence {
+                    "stops being exact at input @{div.first_unanswered_input} (call {div.call_id})"
+                } else {
+                    "every call rests on recorded answers"
+                }
+            }
+            Kpi {
+                label: "Failed",
+                value: report.counts.failed.to_string(),
+                "new version refused an input"
+            }
+        }
+        if let Some(div) = &report.divergence {
+            div { class: "callout", role: "status", style: "margin-bottom:var(--space-3)",
+                span { class: "strong", "Where comparison stops being exact: " }
+                "Input @{div.first_unanswered_input} in call "
+                span { class: "mono", "{div.call_id}" }
+                " (key "
+                span { class: "mono", "{div.key}" }
+                ") asked a question that nobody answered in the recorded log. "
+                if div.keys_apart {
+                    "{div.affected_calls} calls for key \"{div.key}\" are marked Can't tell; other keys remain exact."
+                } else {
+                    "All {div.affected_calls} calls from @{div.first_unanswered_input} onward are marked Can't tell."
+                }
+            }
+        }
+        if !report.grouped_diffs.is_empty() {
+            Panel {
+                title: "Grouped differences".to_string(),
+                meta: "calls where the same field changed the same way".to_owned(),
+                div { style: "display:flex;flex-wrap:wrap;gap:var(--space-2)",
+                    for g in report.grouped_diffs.iter() {
+                        span { class: "chip ok", key: "{g.field}-{g.before}-{g.after}",
+                            span { class: "mono", "{g.field}: {g.before} -> {g.after}" }
+                            span { style: "margin-left:6px", "({g.call_ids.len()} calls)" }
+                        }
+                    }
+                }
+            }
+        }
+        Panel {
+            title: format!("Calls compared ({})", report.calls.len()),
+            meta: "select any call to inspect recorded vs candidate side by side".to_owned(),
+            Scroll { label: "Calls compared",
+                table { class: "table dense", style: "width:100%;table-layout:auto",
+                    thead {
+                        tr {
+                            th { "Call" }
+                            th { "Key" }
+                            th { "Summary" }
+                            th { "Inputs" }
+                            th { "Verdict" }
+                        }
+                    }
+                    tbody {
+                        for (idx, call) in report.calls.iter().enumerate() {
+                            tr {
+                                key: "{call.id}",
+                                class: if picked_call() == idx { "sel" } else { "" },
+                                style: "cursor:pointer",
+                                onclick: move |_| picked_call.set(idx),
+                                td { class: "mono xs strong", "{call.id}" }
+                                td { class: "mono xs", "{call.key}" }
+                                td { class: "xs", "{call.summary}" }
+                                td { class: "mono xs muted",
+                                    {
+                                        call.inputs
+                                            .iter()
+                                            .map(|i| format!("@{i}"))
+                                            .collect::<Vec<_>>()
+                                            .join(", ")
+                                    }
+                                }
+                                td {
+                                    span { class: "{call.verdict.chip_class()}", "{call.verdict.label()}" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(call) = selected {
+            Panel {
+                title: format!("Side-by-side call comparison · {} ({})", call.id, call.summary),
+                meta: format!("{} · key {}", call.caller, call.key),
+                div { style: "display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:var(--space-3)",
+                    div {
+                        style: "padding:var(--space-3);border-radius:var(--radius-md);background:var(--inset);border:1px solid var(--card-line)",
+                        div { class: "strong xs", style: "margin-bottom:var(--space-2)",
+                            "Recorded ({report.from_version})"
+                        }
+                        div { class: "xs muted", "Answer" }
+                        pre { class: "code xs", style: "margin:4px 0 var(--space-2) 0;white-space:pre-wrap", "{call.recorded.answer}" }
+                        div { class: "xs muted", "Records written" }
+                        if call.recorded.records.is_empty() {
+                            p { class: "xs muted", style: "margin:4px 0 var(--space-2) 0", "none" }
+                        } else {
+                            for r in call.recorded.records.iter() {
+                                div { class: "mono xs", key: "rec-{r}", "{r}" }
+                            }
+                        }
+                        div { class: "xs muted", style: "margin-top:var(--space-2)", "Questions & answers" }
+                        if call.recorded.questions.is_empty() {
+                            p { class: "xs muted", style: "margin:4px 0 0 0", "none" }
+                        } else {
+                            for (q, a) in call.recorded.questions.iter() {
+                                div { style: "margin-top:4px", key: "rq-{q}",
+                                    div { class: "mono xs", "Q: {q}" }
+                                    div { class: "mono xs muted", "A: {a.as_deref().unwrap_or(\"(unanswered)\")}" }
+                                }
+                            }
+                        }
+                    }
+                    div {
+                        style: "padding:var(--space-3);border-radius:var(--radius-md);background:var(--inset);border:1px solid var(--card-line)",
+                        div { class: "strong xs", style: "margin-bottom:var(--space-2)",
+                            "Candidate ({report.to_version}) "
+                            span { class: "{call.verdict.chip_class()}", style: "margin-left:6px", "{call.verdict.label()}" }
+                        }
+                        div { class: "xs muted", "Answer" }
+                        pre { class: "code xs", style: "margin:4px 0 var(--space-2) 0;white-space:pre-wrap", "{call.candidate.answer}" }
+                        div { class: "xs muted", "Records written" }
+                        if call.candidate.records.is_empty() {
+                            p { class: "xs muted", style: "margin:4px 0 var(--space-2) 0", "none" }
+                        } else {
+                            for r in call.candidate.records.iter() {
+                                div { class: "mono xs", key: "cand-{r}", "{r}" }
+                            }
+                        }
+                        div { class: "xs muted", style: "margin-top:var(--space-2)", "Questions & answers" }
+                        if call.candidate.questions.is_empty() {
+                            p { class: "xs muted", style: "margin:4px 0 0 0", "none" }
+                        } else {
+                            for (q, a) in call.candidate.questions.iter() {
+                                div { style: "margin-top:4px", key: "cq-{q}",
+                                    div { class: "mono xs", "Q: {q}" }
+                                    div {
+                                        class: if a.is_none() { "mono xs strong" } else { "mono xs muted" },
+                                        "A: {a.as_deref().unwrap_or(\"(unanswered — no recorded answer)\")}"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Panel {
+            title: "Run identically from CLI".to_string(),
+            pre { class: "code", "{report.cli}" }
         }
     }
 }

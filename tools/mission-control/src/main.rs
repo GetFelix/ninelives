@@ -8,6 +8,7 @@ mod access;
 #[cfg(all(feature = "desktop", unix))]
 mod accessing;
 mod alerts;
+mod approvals;
 mod audit;
 #[cfg(all(feature = "desktop", unix))]
 mod auditing;
@@ -68,7 +69,7 @@ use library::find::Find;
 use pages::{
     Access, Activity, AppDetail, Apps, Audit, Capacity, Cluster, Connections, Create,
     CreateVmTemplate, Entry, Library, Machines, Names, Node, Overview, Program, Programs, Resource,
-    Resources, Run, Start, Stats, Why,
+    Resources, Run, Start, Stats, Waiting, Why,
 };
 use shell::Shell;
 use view::View;
@@ -95,6 +96,8 @@ mod route {
         #[layout(Shell)]
             #[route("/")]
             Overview {},
+            #[route("/waiting")]
+            Waiting {},
             #[route("/cluster")]
             Cluster {},
             #[route("/capacity")]
@@ -360,6 +363,8 @@ fn Console(#[props(!optional)] on: Option<connect::Form>) -> Element {
     });
     let session = use_signal(|| initial_session);
     use_context_provider(|| session);
+    let approvals_desk = use_signal(approvals::ApprovalDesk::sample);
+    use_context_provider(|| approvals_desk);
     rsx! {
         Router::<Route> {}
     }

@@ -346,3 +346,57 @@ fn calls_from_before_the_comparison_are_left_out() {
         (1, 1, 0)
     );
 }
+
+#[test]
+fn counts_divergence_and_field_diff_grouping_work_over_multi_call_traces() {
+    let mut story = Story::default();
+    let ans = |decision: &str, amount: u64| {
+        [answer(
+            "k",
+            &format!(r#"{{"decision":"{decision}","amount":{amount}}}"#),
+        )]
+    };
+    // 2 calls decided the same
+    story.sent("r1", "ana", &ans("file", 120), &ans("file", 120));
+    story.sent("r2", "bo", &ans("file", 200), &ans("file", 200));
+    // 3 calls changed the same way: decision "file" -> "ask_person"
+    story.sent("r3", "ana", &ans("file", 600), &ans("ask_person", 600));
+    story.sent("r4", "bo", &ans("file", 750), &ans("ask_person", 750));
+    story.sent("r5", "cy", &ans("file", 900), &ans("ask_person", 900));
+    // 1 call asks a new model question -> divergence point!
+    let gap_at = story.sent("r6", "dan", &[model("v1")], &[model("v2")]);
+    story.answered((gap_at, 0), &ans("file", 400), &ans("file", 400));
+    // 1 call after gap for another key -> exact when Keys::Apart, CantTell when Together
+    story.sent("r7", "eve", &ans("file", 100), &[refusal()]);
+
+    let apart = story.told(Keys::Apart);
+    let counts = apart.counts();
+    assert_eq!(
+        counts,
+        Counts {
+            total: 7,
+            same: 2,
+            same_another_way: 0,
+            changed: 3,
+            cant_tell: 1,
+            failed: 1,
+        }
+    );
+    let div = apart.divergence.as_ref().expect("divergence recorded");
+    assert_eq!(div.first_unanswered_input, gap_at);
+    assert_eq!(div.call_id.as_deref(), Some("r6"));
+    assert_eq!(div.key.as_deref(), Some("dan"));
+    assert!(div.keys_apart);
+    assert_eq!(div.affected_calls, 1);
+
+    let groups = apart.grouped_diffs();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].field, "decision");
+    assert_eq!(groups[0].before, "file");
+    assert_eq!(groups[0].after, "ask_person");
+    assert_eq!(groups[0].call_ids, ["r3", "r4", "r5"]);
+
+    let parts = apart.calls[5].recorded_parts();
+    assert_eq!(parts.requests.len(), 1);
+    assert_eq!(parts.answers.len(), 1);
+}

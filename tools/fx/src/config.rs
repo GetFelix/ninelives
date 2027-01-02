@@ -143,6 +143,12 @@ pub(crate) enum Command {
     Undo(Box<crate::undo::Given>),
     /// `fx app ...`: an app started, updated, stopped or described.
     App(Box<crate::app::Given>),
+    /// `fx waiting`: list pending approval questions waiting for a person (#552).
+    Waiting(Box<crate::approvals::Waiting>),
+    /// `fx say <target> <choice>`: answer a pending approval question (#552).
+    Say(Box<crate::approvals::Say>),
+    /// `fx try <app>@<version>`: compare an update over past calls (#553).
+    Try(Box<crate::try_update::Ask>),
     Run {
         /// The component file's path, as given.
         module: String,
@@ -235,6 +241,12 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx app keep <copy> [--wait-secs <n>] [--json] [settings]
        fx app end <copy> [--wait-secs <n>] [--json] [settings]
        fx app describe <app> [--json] [settings]
+       fx try <app>@<version> [--since <7d|24h|time>] [--program <name>]
+             [--set [<program>.]<id>=<value>]... [--entry <file>|--built-in]
+             [--max-inputs <n>] [--timeout-secs <n>] [--json] [settings]
+       fx waiting [--app <app>] [--json] [settings]
+       fx say /app/<app>/approvals/<n> <choice> [--text <reason>]
+             [--seen <sha256:...>] [--wait-secs <n>] [--json] [settings]
        fx storage add <name> --nfs <address>:<path> [--user <n>] [--group <n>]
              [--wait-secs <n>] [--json] [settings]
        fx storage add <name> --iscsi <address>[:<port>] --target <target>
@@ -773,6 +785,9 @@ pub(crate) fn parse(
         Some("quota") => return crate::quota::parse(args.as_slice(), env),
         Some("storage") => return crate::storage::parse(args.as_slice(), env),
         Some("app") => return crate::app::parse(args.as_slice(), env),
+        Some("waiting") => return crate::approvals::parse_waiting(args.as_slice(), env),
+        Some("say") => return crate::approvals::parse_say(args.as_slice(), env),
+        Some("try") => return crate::try_update::parse(args.as_slice(), env),
         Some(of @ ("volume" | "network")) => return crate::typed::parse(of, args.as_slice(), env),
         Some("backup") => return crate::backup::parse(args.as_slice(), env),
         Some("machine") => return crate::machine::parse(args.as_slice(), env),

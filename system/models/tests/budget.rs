@@ -35,13 +35,19 @@ fn the_setting_is_read_and_a_wrong_one_is_explained() {
     assert_eq!(all.len(), 3);
     let again: Vec<String> = all.iter().map(Limit::to_string).collect();
     assert_eq!(read(&again.join("; ")), all);
+    let money =
+        read("20 USD a month; desk $5.25 a day; 500000 tokens a day; mail 1500000 microusd a week");
+    assert_eq!(money.len(), 4);
+    let money_again: Vec<String> = money.iter().map(Limit::to_string).collect();
+    assert_eq!(read(&money_again.join("; ")), money);
     for (text, why) in [
         ("", "isn't a limit"),
         ("2000000", "isn't a limit"),
         ("2000000 tokens a day;", "isn't a limit"),
         ("2,000,000 tokens a day", "isn't a limit"),
         ("-5 tokens a day", "isn't a limit"),
-        ("20 USD a month", "isn't a limit"),
+        ("20 EUR a month", "isn't a limit"),
+        ("20.1234567 USD a month", "isn't a limit"),
         ("5 tokens a year", "isn't a limit"),
         ("5 tokens per day", "isn't a limit"),
         ("Desk 5 tokens a day", "isn't a limit"),
@@ -49,6 +55,7 @@ fn the_setting_is_read_and_a_wrong_one_is_explained() {
         ("99999999999999999999 tokens a day", "isn't a limit"),
         ("desk 5 tokens a day", "all programs together"),
         ("5 tokens a day; 6 tokens a day", "same period"),
+        ("5 USD a day; $6 a day", "same period"),
         (
             "9 tokens a day; a 5 tokens a week; a 6 tokens a week",
             "same period",
@@ -161,12 +168,7 @@ fn what_is_set_aside_comes_back_or_counts() {
     assert_eq!(take(&mut ledger, "a", 1), Err(No::Twice));
     // It would fit once the first is answered, so it waits and isn't refused.
     assert_eq!(take(&mut ledger, "b", 40), Err(No::Busy));
-    let used = |tokens_in, tokens_out| {
-        Some(Reported {
-            tokens_in,
-            tokens_out,
-        })
-    };
+    let used = |tokens_in, tokens_out| Some(Reported::new(tokens_in, tokens_out));
     assert!(ledger.settle("a", used(10, 5)));
     assert!(!ledger.settle("a", used(10, 5)), "once");
     assert_eq!(take(&mut ledger, "b", 40), Ok(()));
@@ -301,7 +303,7 @@ fn a_state_that_is_not_one_is_refused() {
         change(&mut bad);
         assert_eq!(Ledger::restore(&bad), None, "{bad}");
     };
-    change(&|s| s["format"] = json!(2));
+    change(&|s| s["format"] = json!(3));
     change(&|s| s["held"] = Value::Null);
     change(&|s| s["held"][0][3] = json!(-1));
     change(&|s| s["days"][0][2] = json!("1"));
@@ -368,7 +370,7 @@ fn any_order_of_calls_answers_losses_and_restarts_keeps_to_the_limits() {
                 let fits = all
                     .iter()
                     .filter(|l| l.asker.as_deref().is_none_or(|name| name == asker))
-                    .all(|l| simple.sum(l, day) + tokens <= l.tokens);
+                    .all(|l| simple.sum(l, day) + tokens <= l.amount());
                 let result = ledger.take(&all, zone, &id, asker, tokens, now);
                 assert_eq!(result.is_ok(), fits, "{step}: {result:?}");
                 if fits {
@@ -393,10 +395,7 @@ fn any_order_of_calls_answers_losses_and_restarts_keeps_to_the_limits() {
                         let used = any(call.3 + 1);
                         let tokens_in = any(used + 1);
                         let tokens_out = used - tokens_in;
-                        let what = Reported {
-                            tokens_in,
-                            tokens_out,
-                        };
+                        let what = Reported::new(tokens_in, tokens_out);
                         assert!(ledger.settle(&call.0, Some(what)));
                         call.4 = Some(used);
                         *reported.entry(call.1.clone()).or_default() += used;
@@ -408,7 +407,7 @@ fn any_order_of_calls_answers_losses_and_restarts_keeps_to_the_limits() {
             for limit in &all {
                 let (spent, held, _) = ledger.stands(limit, zone, now);
                 assert_eq!(spent + held, simple.sum(limit, day), "{limit}");
-                assert!(spent + held <= limit.tokens, "M1: {limit}");
+                assert!(spent + held <= limit.amount(), "M1: {limit}");
             }
         }
         // M2, over the days that are kept: all of them would be more.

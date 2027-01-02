@@ -20,6 +20,8 @@ dioxus = { version = "0.7.10", features = ["router"] }
 nl-library = { path = "../../library" }
 # Deterministic VM failover simulation for Capacity's "If one machine is lost" panel.
 nl-vm-ha = { path = "../../plugins/vm-ha" }
+# Human-in-the-loop approvals engine for "Waiting for you" (models-and-people.md, #552).
+nl-approvals = { path = "../../system/approvals" }
 # The audit export's digest (decision 0015). Already in the tree through Dioxus.
 sha2 = "0.10.9"
 # The browser's own interfaces, for the web build (src/page.rs). All three are

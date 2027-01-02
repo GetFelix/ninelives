@@ -42,6 +42,7 @@
 
 pub mod access;
 pub mod app_runtime;
+pub mod approvals;
 pub mod apps;
 pub mod backups;
 pub mod by_call;

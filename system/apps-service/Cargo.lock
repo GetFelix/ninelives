@@ -756,6 +756,7 @@ dependencies = [
  "futures-util",
  "ninelives-issuer",
  "ninelives-join",
+ "nl-approvals",
  "nl-names",
  "nl-quota",
  "nl-security-relay",
@@ -782,6 +783,14 @@ dependencies = [
  "serde_json",
  "tokio",
  "wasmparser",
+]
+
+[[package]]
+name = "nl-approvals"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]

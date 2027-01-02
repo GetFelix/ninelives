@@ -27,6 +27,7 @@ mod machines;
 mod networks;
 mod quotas;
 mod storage;
+pub mod system_tenant;
 pub mod trust;
 mod vms;
 mod volumes;
@@ -448,9 +449,10 @@ pub fn policy() -> Policy {
 }
 
 /// [`policy`] for one record of `sys.intake`. A request for one of
-/// [`PROGRAMS`] may name what that program reads and asks for. A copier writes
-/// no request but the rules and the revocations.
-fn policy_for(payload: &[u8], copied: bool) -> Policy {
+/// [`PROGRAMS`] may name what that program reads and asks for only when the
+/// requester passed [`system_tenant::check_workload_request`] (`system_authorized`).
+/// A copier writes no request but the rules and the revocations.
+fn policy_for(payload: &[u8], copied: bool, system_authorized: bool) -> Policy {
     if copied {
         return Policy {
             shared_inputs: READ_BY_PROGRAMS,
@@ -471,6 +473,9 @@ fn policy_for(payload: &[u8], copied: bool) -> Policy {
             seeders: apps::COPY_SEEDERS,
             ..policy()
         };
+    }
+    if !system_authorized {
+        return policy();
     }
     let Ok(request) = Request::decode(payload) else {
         return policy();
@@ -545,40 +550,61 @@ pub fn step_with(
     let copied = publisher.is_some_and(|publisher| {
         felixd_core::admission::is_copier(copiers, owners.rules.as_ref(), publisher)
     });
+    let mut system_authorized = false;
     if !copied
         && let Some(requester) = publisher.filter(|p| !p.is_empty())
         && let Ok(request) = Request::decode(payload)
-        && request.spec.state == WorkloadState::Running
-        && felixd_core::names::validate_id(&request.id).is_ok()
-        && felixd_core::labels::validate_all(&request.spec.on).is_ok()
     {
-        let target_ns = request
-            .namespace
-            .as_deref()
-            .or(home)
-            .or_else(|| owners.rules.as_ref().map(|r| r.namespace.as_str()));
-        if let Err(refusal) = trust::check_workload(
-            &owners.resources,
-            trust_policy,
-            requester,
-            target_ns,
-            &request.spec.on,
-        ) {
-            return vec![Decision {
-                format: 1,
-                request: offset,
-                id: request.id,
-                requester: Some(requester.to_owned()),
-                reads: Some(felixd_core::node::READS),
-                owned_inputs: Vec::new(),
-                namespace: None,
-                outcome: Outcome::from(refusal),
-            }];
+        match system_tenant::check_workload_request(owners.rules.as_ref(), requester, &request) {
+            Ok(is_sys) => {
+                system_authorized = is_sys;
+            }
+            Err(refusal) => {
+                return vec![Decision {
+                    format: 1,
+                    request: offset,
+                    id: request.id,
+                    requester: Some(requester.to_owned()),
+                    reads: Some(felixd_core::node::READS),
+                    owned_inputs: Vec::new(),
+                    namespace: None,
+                    outcome: Outcome::from(refusal),
+                }];
+            }
+        }
+        if !system_authorized
+            && request.spec.state == WorkloadState::Running
+            && felixd_core::names::validate_id(&request.id).is_ok()
+            && felixd_core::labels::validate_all(&request.spec.on).is_ok()
+        {
+            let target_ns = request
+                .namespace
+                .as_deref()
+                .or(home)
+                .or_else(|| owners.rules.as_ref().map(|r| r.namespace.as_str()));
+            if let Err(refusal) = trust::check_workload(
+                &owners.resources,
+                trust_policy,
+                requester,
+                target_ns,
+                &request.spec.on,
+            ) {
+                return vec![Decision {
+                    format: 1,
+                    request: offset,
+                    id: request.id,
+                    requester: Some(requester.to_owned()),
+                    reads: Some(felixd_core::node::READS),
+                    owned_inputs: Vec::new(),
+                    namespace: None,
+                    outcome: Outcome::from(refusal),
+                }];
+            }
         }
     }
     trust::with_policy(trust_policy, || {
         decide_at(
-            &policy_for(payload, copied),
+            &policy_for(payload, copied, system_authorized),
             owners,
             offset,
             timestamp_micros,

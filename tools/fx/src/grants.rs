@@ -234,11 +234,28 @@ pub(crate) fn line(who: &str, grant: &str, pattern: &str) -> Result<Line, String
     let who = subject(who)?;
     let action = action_named(grant)?;
     let pattern = name_pattern(action, pattern)?;
+    if is_worker_role(&who)
+        && action.name == "workload.run"
+        && (pattern == ".*" || pattern.starts_with("system_"))
+    {
+        return Err(format!(
+            "worker role {who} may not be granted {} on {pattern:?}: system programs run on core control machines only (#273)",
+            action.name
+        ));
+    }
     Ok(Line {
         who,
         action,
         pattern,
     })
+}
+
+/// Whether `who` names a tenant worker or worker-driver role that must never
+/// receive system-namespace execution grants (#273).
+fn is_worker_role(who: &str) -> bool {
+    who == "role:felixd.default.node"
+        || who.starts_with("role:felixd.default.driver-")
+        || who == "role:felixd.default.submitter"
 }
 
 /// Who a grant is for: a person's principal, as `fx login` prints it (the
@@ -278,7 +295,15 @@ pub(crate) fn subject(who: &str) -> Result<String, String> {
 }
 
 /// The grant called `name`, if admission's rules ask for it.
+/// System-only grants (`crate::cluster::policy::SYSTEM_ONLY_GRANTS`) are
+/// refused unconditionally so tenants and workers can never be granted them.
 pub(crate) fn action_named(name: &str) -> Result<Action, String> {
+    if crate::cluster::policy::SYSTEM_ONLY_GRANTS.contains(&name) {
+        return Err(format!(
+            "{name:?} is a system-only grant reserved for control-plane principals and cannot be \
+             granted to tenants or workers (#273)"
+        ));
+    }
     ACTIONS
         .iter()
         .find(|a| a.name == name)

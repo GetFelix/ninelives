@@ -1429,11 +1429,13 @@ fn a_program_reads_no_stream_but_its_own() {
     }
 }
 
-/// What `who` hears that asks for a workload `id` that reads `inputs`.
+/// What `who` hears that asks for a system workload `id` on `role=core` that
+/// reads `inputs`.
 fn reads(admission: &mut Admission, who: &str, id: &str, inputs: &[&str]) -> Outcome {
     let asked = workload(id, "running")["workload"].take();
     let mut asked: Request = serde_json::from_value(asked).unwrap();
     asked.spec.inputs = inputs.iter().map(|i| (*i).to_owned()).collect();
+    asked.spec.on.insert("role".to_owned(), "core".to_owned());
     admission.step(who, &asked.encode())[0].outcome.clone()
 }
 
@@ -1449,7 +1451,8 @@ fn an_operator_starts_the_clusters_own_programs_in_any_order() {
         PROGRAMS.iter().collect::<Vec<_>>(),
         PROGRAMS.iter().rev().collect(),
     ] {
-        let mut admission = Admission::new(&[]);
+        let mut admission =
+            Admission::new(&[(ANA, &["system.lease=.*"]), (BEN, &["system.lease=.*"])]);
         for program in &programs {
             let outcome = reads(&mut admission, ANA, program.id, program.reads);
             assert!(
@@ -1472,7 +1475,7 @@ fn a_program_of_the_clusters_reads_its_own_list_and_no_more() {
         for other in PROGRAMS {
             let more = other.reads.iter().filter(|s| !program.reads.contains(s));
             for stream in more.filter(|s| !s.starts_with(&own)) {
-                let mut admission = Admission::new(&[]);
+                let mut admission = Admission::new(&[(ANA, &["system.lease=.*"])]);
                 let outcome = reads(&mut admission, ANA, program.id, &[stream]);
                 assert!(
                     refused(&outcome, Reason::NotReader),
@@ -1496,9 +1499,12 @@ fn an_effect_is_for_the_program_that_lists_it() {
         ("apps", ASK, true),
         ("alerts", ASK, false),
     ] {
-        let mut admission = Admission::new(&[]);
+        let mut admission = Admission::new(&[(ANA, &["system.lease=.*"])]);
         let asked = workload(id, "running")["workload"].take();
         let mut asked: Request = serde_json::from_value(asked).unwrap();
+        if nl_admission::system_tenant::is_system_program(id) {
+            asked.spec.on.insert("role".to_owned(), "core".to_owned());
+        }
         asked.spec.effects.kinds.insert(kind.to_owned());
         let outcome = admission.step(ANA, &asked.encode())[0].outcome.clone();
         let accepted = matches!(outcome, Outcome::Accepted { .. });
@@ -1513,7 +1519,7 @@ fn an_effect_is_for_the_program_that_lists_it() {
 /// what else that operator ran and may read no more stops.
 #[test]
 fn an_operator_who_goes_leaves_the_clusters_programs_running() {
-    let mut admission = Admission::new(&[]);
+    let mut admission = Admission::new(&[(ANA, &["system.lease=.*"])]);
     for program in PROGRAMS {
         let outcome = reads(&mut admission, ANA, program.id, program.reads);
         assert!(matches!(outcome, Outcome::Accepted { .. }), "{outcome:?}");
@@ -3068,5 +3074,242 @@ fn web_open_and_close_enforce_grants_host_collision_and_adr_0030() {
             })
         ),
         "ok"
+    );
+}
+
+#[test]
+fn system_tenant_rejects_tenant_impersonation_of_system_programs() {
+    use nl_admission::system_tenant::{REFUSED, SYSTEM_PROGRAM_IDS};
+
+    // Even a tenant holding every user grant (without `system.lease`) cannot
+    // create, update, or stop any system program or `sys-*`/`sys.*` workload.
+    let mut admission = Admission::anas();
+    for id in SYSTEM_PROGRAM_IDS
+        .iter()
+        .copied()
+        .chain(["sys-controller", "sys.rogue"])
+    {
+        for state in ["running", "stopped"] {
+            let mut asked = workload(id, state)["workload"].take();
+            asked["spec"]["on"] = json!({"role": "core"});
+            let decided = admission.step(ANA, &serde_json::to_vec(&asked).unwrap());
+            assert_eq!(word(&decided[0]), REFUSED, "{id} ({state}): {decided:?}");
+        }
+    }
+
+    // Even an IdP group grant for `system.lease` is ignored (fail-closed).
+    let mut group_only = Admission::new(&[("group:https://idp.example#ops", &["system.lease=.*"])]);
+    let mut asked = workload("vm-placement", "running")["workload"].take();
+    asked["spec"]["on"] = json!({"role": "core"});
+    let decided = group_only.step(ANA, &serde_json::to_vec(&asked).unwrap());
+    assert_eq!(word(&decided[0]), REFUSED, "{decided:?}");
+}
+
+#[test]
+fn system_tenant_rejects_sys_streams_system_grants_and_system_namespace() {
+    use nl_admission::system_tenant::{REFUSED, SYSTEM_ONLY_GRANTS};
+
+    let mut admission = Admission::anas();
+
+    // Tenant workload attaching to any `sys.*` input stream -> rejected.
+    for stream in [
+        "sys.intake",
+        "sys.specs",
+        "sys.facts",
+        "sys.grants",
+        "sys.revocations",
+        "sys.names.in",
+        "sys.custom",
+    ] {
+        let mut asked = workload("tenant-nosy", "running")["workload"].take();
+        asked["spec"]["input"] = json!(stream);
+        let decided = admission.step(ANA, &serde_json::to_vec(&asked).unwrap());
+        assert_eq!(word(&decided[0]), REFUSED, "input {stream}: {decided:?}");
+    }
+
+    // Tenant workload writing to a `sys.*` output stream -> rejected.
+    let mut bad_out = workload("tenant-out", "running")["workload"].take();
+    bad_out["spec"]["output"] = json!("sys.specs");
+    let decided = admission.step(ANA, &serde_json::to_vec(&bad_out).unwrap());
+    assert_eq!(word(&decided[0]), REFUSED, "{decided:?}");
+
+    // Tenant workload claiming any system-only grant as an effect kind or credential -> rejected.
+    for grant in SYSTEM_ONLY_GRANTS {
+        let mut bad_kind = workload("tenant-grant-k", "running")["workload"].take();
+        bad_kind["spec"]["effects"] = json!({"kinds": [grant]});
+        let decided = admission.step(ANA, &serde_json::to_vec(&bad_kind).unwrap());
+        assert_eq!(word(&decided[0]), REFUSED, "kind {grant}: {decided:?}");
+
+        let mut bad_cred = workload("tenant-grant-c", "running")["workload"].take();
+        bad_cred["spec"]["effects"] = json!({"credentials": [grant]});
+        let decided = admission.step(ANA, &serde_json::to_vec(&bad_cred).unwrap());
+        assert_eq!(word(&decided[0]), REFUSED, "cred {grant}: {decided:?}");
+    }
+
+    // Tenant workload targeting system or *.sys namespace -> rejected.
+    for ns in ["system", "system.sys", "default.sys"] {
+        let mut bad_ns = workload("tenant-ns", "running")["workload"].take();
+        bad_ns["namespace"] = json!(ns);
+        let decided = admission.step(ANA, &serde_json::to_vec(&bad_ns).unwrap());
+        assert_eq!(word(&decided[0]), REFUSED, "ns {ns}: {decided:?}");
+    }
+
+    // Tenant workload claiming control-machine placement -> rejected.
+    for on in [json!({"role": "core"}), json!({"control-plane": "true"})] {
+        let mut bad_on = workload("tenant-core", "running")["workload"].take();
+        bad_on["spec"]["on"] = on.clone();
+        let decided = admission.step(ANA, &serde_json::to_vec(&bad_on).unwrap());
+        assert_eq!(word(&decided[0]), REFUSED, "on {on}: {decided:?}");
+    }
+
+    // Tenant app (`app/start`) smuggling a system program ID (`sys-evil`), `sys.*` input, or `role=core` -> rejected.
+    assert_eq!(
+        admission.ask(
+            ANA,
+            "app/start",
+            "sys",
+            app(&[workload("sys-evil", "running")])
+        ),
+        REFUSED
+    );
+    let mut sneaky_sys_in = workload("shop-sneak", "running");
+    sneaky_sys_in["workload"]["spec"]["input"] = json!("sys.specs");
+    assert_eq!(
+        admission.ask(ANA, "app/start", "shop", app(&[sneaky_sys_in])),
+        REFUSED
+    );
+    let mut sneaky_core = workload("shop-core", "running");
+    sneaky_core["workload"]["spec"]["on"] = json!({"role": "core"});
+    assert_eq!(
+        admission.ask(ANA, "app/start", "shop", app(&[sneaky_core])),
+        REFUSED
+    );
+}
+
+#[test]
+fn system_tenant_enforces_control_machine_only_placement_and_accepts_authorized_core() {
+    use felixd_core::revocations::Assignment;
+    use nl_admission::system_tenant::REFUSED;
+    use nl_admission::{TrustPolicy, step_with};
+
+    // Authorized control-plane principal via role assignment holding `system.lease`.
+    let role = "role:ninelives.system-scheduler";
+    let mut owners = Owners::default();
+    let rules = Rules::of(
+        "cluster",
+        "system",
+        &[Grant {
+            subject: role.to_owned(),
+            object: "stream:cluster/system.sys/ask.system.lease=.*".to_owned(),
+            action: "stream.publish".to_owned(),
+        }],
+        &[Assignment {
+            user: ANA.to_owned(),
+            role: role.to_owned(),
+        }],
+    );
+    let copiers = [COPIER.to_owned()];
+    assert!(
+        step_with(
+            &mut owners,
+            1,
+            NOW * 1_000_000,
+            Some(COPIER),
+            &rules.encode(),
+            &copiers,
+            Some("system"),
+            &TrustPolicy::default(),
+        )
+        .is_empty()
+    );
+
+    let mut offset = 1u64;
+    let mut submit =
+        |who: &str, mut asked: Value, inputs: &[&str], trust: &TrustPolicy| -> Decision {
+            offset += 1;
+            if inputs.len() == 1 {
+                asked["spec"]["input"] = json!(inputs[0]);
+                asked["spec"].as_object_mut().unwrap().remove("inputs");
+            } else {
+                asked["spec"]["inputs"] = json!(inputs);
+                asked["spec"].as_object_mut().unwrap().remove("input");
+            }
+            step_with(
+                &mut owners,
+                offset,
+                (NOW + offset) * 1_000_000,
+                Some(who),
+                &serde_json::to_vec(&asked).unwrap(),
+                &copiers,
+                Some("system"),
+                trust,
+            )[0]
+            .clone()
+        };
+
+    let empty_trust = TrustPolicy::default();
+    let placement_in = ["wl.admission.out", "wl.ipam.out", "obs.vm-qemu"];
+
+    // Missing control-machine placement -> REJECTED.
+    let no_on = workload("vm-placement", "running")["workload"].take();
+    assert_eq!(
+        word(&submit(ANA, no_on, &placement_in, &empty_trust)),
+        REFUSED
+    );
+
+    // Worker, compute, storage, edge, control-plane=false, or untrusted labels -> REJECTED.
+    for bad_on in [
+        json!({"role": "worker"}),
+        json!({"role": "compute"}),
+        json!({"role": "storage"}),
+        json!({"role": "edge"}),
+        json!({"control-plane": "false"}),
+        json!({"role": "core", "control-plane": "false"}),
+        json!({"role": "worker", "control-plane": "true"}),
+        json!({"role": "core", "trust": "untrusted"}),
+        json!({"role": "core", "tenant": "acme"}),
+        json!({"role": "core", "dedicated": "gpu"}),
+    ] {
+        let mut asked = workload("vm-placement", "running")["workload"].take();
+        asked["spec"]["on"] = bad_on.clone();
+        assert_eq!(
+            word(&submit(ANA, asked, &placement_in, &empty_trust)),
+            REFUSED,
+            "bad on {bad_on}"
+        );
+    }
+
+    // System program placed into non-system namespace -> REJECTED.
+    let mut wrong_ns = workload("vm-placement", "running")["workload"].take();
+    wrong_ns["namespace"] = json!("default");
+    wrong_ns["spec"]["on"] = json!({"role": "core"});
+    assert_eq!(
+        word(&submit(ANA, wrong_ns, &placement_in, &empty_trust)),
+        REFUSED
+    );
+
+    // Authorized control-plane principal with `role=core` -> ACCEPTED, even when
+    // an `everyone` tenant trust-class policy is active.
+    let strict_tenant_trust = TrustPolicy::new()
+        .with_class("everyone", "untrusted")
+        .unwrap();
+    let mut good_core = workload("vm-placement", "running")["workload"].take();
+    good_core["namespace"] = json!("system");
+    good_core["spec"]["on"] = json!({"role": "core"});
+    let accepted = submit(ANA, good_core, &placement_in, &strict_tenant_trust);
+    assert_eq!(word(&accepted), "ok", "{accepted:?}");
+
+    // Authorized control-plane principal with `control-plane=true` -> ACCEPTED.
+    let mut good_cp = workload("ipam", "running")["workload"].take();
+    good_cp["spec"]["on"] = json!({"control-plane": "true"});
+    let accepted_cp = submit(ANA, good_cp, &["wl.admission.out"], &strict_tenant_trust);
+    assert_eq!(word(&accepted_cp), "ok", "{accepted_cp:?}");
+
+    // Unauthorized tenant principal attempting to update/stop running system program -> REJECTED.
+    let mut hijacked = workload("vm-placement", "stopped")["workload"].take();
+    hijacked["spec"]["on"] = json!({"role": "core"});
+    assert_eq!(
+        word(&submit(BEN, hijacked, &placement_in, &empty_trust)),
+        REFUSED
     );
 }

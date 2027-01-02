@@ -268,15 +268,33 @@ fn every_grant_is_named_as_admission_asks_for_it() {
             word.split_once('.')
                 .is_some_and(|(what, does)| letters(what) && letters(does))
         })
-        // Streams, felixd's own entry, and what the program `apps` alone holds.
+        // Streams, felixd's own entry, system-only grants (#273), and what the
+        // program `apps` alone holds (none of which `fx grant` may grant to users).
         .filter(|word| !word.starts_with("inputs."))
-        .filter(|word| !["felixd.snapshot", "app.step"].contains(&word.as_str()))
+        .filter(|word| !word.starts_with("sys."))
+        .filter(|word| {
+            ![
+                "felixd.snapshot",
+                "app.step",
+                "system.sys",
+                "stream.publish",
+            ]
+            .contains(&word.as_str())
+        })
+        .filter(|word| !crate::cluster::policy::SYSTEM_ONLY_GRANTS.contains(&word.as_str()))
         .collect();
     asked_for.sort_unstable();
     asked_for.dedup();
     let mut names: Vec<&str> = ACTIONS.iter().map(|a| a.name).collect();
     names.sort_unstable();
     assert_eq!(names, asked_for);
+    // #273: no system-only grant is ever exposed in user-grantable ACTIONS.
+    for sys_grant in crate::cluster::policy::SYSTEM_ONLY_GRANTS {
+        assert!(
+            !names.contains(sys_grant),
+            "system-only grant {sys_grant} must not be in fx grant ACTIONS"
+        );
+    }
     // A7: no grant's rule on every key reaches another grant's.
     for a in ACTIONS {
         for b in ACTIONS.iter().filter(|b| b.name != a.name) {
@@ -288,6 +306,35 @@ fn every_grant_is_named_as_admission_asks_for_it() {
                 b.name
             );
         }
+    }
+}
+
+#[test]
+fn system_only_grants_and_worker_system_escalation_are_refused() {
+    for grant in crate::cluster::policy::SYSTEM_ONLY_GRANTS {
+        let err = action_named(grant).unwrap_err();
+        assert!(
+            err.contains("system-only grant"),
+            "expected system-only refusal for {grant}: {err}"
+        );
+        assert!(line(ANA, grant, ".*").is_err(), "{grant}");
+        assert!(line("role:team-web", grant, ".*").is_err(), "{grant}");
+    }
+    // Worker/driver roles may never be granted `workload.run` in `system`.
+    for worker_role in [
+        "role:felixd.default.node",
+        "role:felixd.default.submitter",
+        "role:felixd.default.driver-vm-qemu",
+    ] {
+        for pattern in ["system_.*", "system_vm-placement", ".*"] {
+            let err = line(worker_role, "workload.run", pattern).unwrap_err();
+            assert!(
+                err.contains("core control machines only"),
+                "{worker_role} {pattern}: {err}"
+            );
+        }
+        // Tenant-namespace `workload.run` for a worker role is still distinct from `system_`.
+        assert!(line(worker_role, "workload.run", "default_app-.*").is_ok());
     }
 }
 

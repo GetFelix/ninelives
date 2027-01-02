@@ -326,6 +326,7 @@ mod tests {
                     }),
                 },
             ],
+            boxes: Vec::new(),
             from: None,
             unnamed: 0,
         };

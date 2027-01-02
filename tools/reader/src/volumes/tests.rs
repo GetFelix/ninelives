@@ -334,3 +334,55 @@ fn what_is_wanted_of_a_file_is_in_vm_placements_view() {
         None
     );
 }
+
+#[test]
+fn storage_boxes_are_folded_alongside_volumes() {
+    use felixd_core::output::{Addressed, OutputHeader, encode_addressed};
+    let out = |key: &str, payload: &[u8]| {
+        encode_addressed(
+            OutputHeader {
+                input_offset: 1,
+                index: 0,
+            },
+            2,
+            Addressed {
+                name: OUTPUT,
+                key: Some(key.as_bytes()),
+                payload,
+            },
+        )
+        .unwrap()
+    };
+    let mut log = MemLog::default();
+    log.put(
+        &stream(),
+        0,
+        out(
+            "storage/nas",
+            br#"{"format":1,"kind":"nfs","address":"10.0.0.5","path":"/volume1/vms","user":0,"group":0,"owner":"ann"}"#,
+        ),
+    );
+    log.put(
+        &stream(),
+        1,
+        out(
+            "storage/san",
+            br#"{"format":1,"kind":"iscsi","address":"10.0.0.6","port":3260,"target":"iqn.2026-12.org.example:vms","user":"nl","credential":"san-login","owner":"ann"}"#,
+        ),
+    );
+    log.put(
+        &stream(),
+        2,
+        out(
+            "storage/old",
+            br#"{"format":1,"kind":"nfs","address":"10.0.0.9","path":"/old","user":0,"group":0,"owner":"ann"}"#,
+        ),
+    );
+    log.put(&stream(), 3, out("storage/old", b""));
+
+    let found = run(Volumes::read(&log)).unwrap();
+    let boxes = found.storage_boxes();
+    assert_eq!(boxes.len(), 2);
+    assert_eq!(boxes[0].name, "nas");
+    assert_eq!(boxes[1].name, "san");
+}

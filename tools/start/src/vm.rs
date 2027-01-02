@@ -1048,6 +1048,8 @@ pub struct CreateVolume {
     pub image: Option<String>,
     pub from: Option<String>,
     pub machine: Option<String>,
+    pub storage: Option<String>,
+    pub lun: Option<u16>,
 }
 
 /// Builds `ninelives:volume/create@1` with client-side validation matching
@@ -1073,8 +1075,34 @@ pub fn volume_create_request(spec: &CreateVolume) -> Result<Request, String> {
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    let machine = spec
+        .machine
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let storage = spec
+        .storage
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     if image.is_some() && from.is_some() {
         return Err("Choose either an image or a source snapshot, not both".to_owned());
+    }
+    if let Some(storage_name) = storage {
+        if !ninelives_reader::path::valid_id(storage_name) {
+            return Err(format!("Storage box name “{storage_name}” is not valid"));
+        }
+        if machine.is_some() || image.is_some() || from.is_some() || spec.copies != 1 {
+            return Err(
+                "A volume on a storage box takes no placement host, image, snapshot, or copies > 1"
+                    .to_owned(),
+            );
+        }
+        if spec.lun.is_some_and(|l| l >= 1 << 14) {
+            return Err("iSCSI LUN must be between 0 and 16383".to_owned());
+        }
+    } else if spec.lun.is_some() {
+        return Err("LUN requires selecting an iSCSI storage box".to_owned());
     }
     if let Some(img) = image {
         let valid_img = img
@@ -1105,16 +1133,18 @@ pub fn volume_create_request(spec: &CreateVolume) -> Result<Request, String> {
     if let Some(snap) = from {
         body.insert("from".to_owned(), snap.into());
     }
-    if let Some(machine) = spec
-        .machine
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(machine) = machine {
         if !ninelives_reader::path::valid_id(machine) {
             return Err(format!("Machine name “{machine}” is not valid"));
         }
         body.insert("on".to_owned(), serde_json::json!({ "machine": machine }));
+    }
+    if let Some(storage_name) = storage {
+        let mut on = serde_json::json!({ "name": storage_name });
+        if let (Some(lun), Some(map)) = (spec.lun, on.as_object_mut()) {
+            map.insert("lun".to_owned(), lun.into());
+        }
+        body.insert("storage".to_owned(), on);
     }
     Ok(Request {
         kind: VOLUME_CREATE.to_owned(),

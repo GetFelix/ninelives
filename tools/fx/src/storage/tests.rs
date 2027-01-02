@@ -56,19 +56,79 @@ fn a_box_as_admission_reads_it() {
             "--iscsi",
             "10.0.0.6:3261",
             "--target",
-            "iqn.x:vms",
+            "iqn.2026-12.org.example:vms",
             "--user",
             "nl",
             "--credential",
             "san-login"
         ]),
         json!([add, "san", {"kind": "iscsi", "address": "10.0.0.6", "port": 3261,
-            "target": "iqn.x:vms", "user": "nl", "credential": "san-login"}])
+            "target": "iqn.2026-12.org.example:vms", "user": "nl", "credential": "san-login"}])
+    );
+    assert_eq!(
+        sent(&[
+            "add",
+            "san-kind",
+            "--kind",
+            "iscsi",
+            "--portal",
+            "10.0.0.8:3260",
+            "--target-iqn",
+            "iqn.2026-12.com.storage:prod-luns",
+            "--initiator-iqn",
+            "iqn.2026-12.io.github.getfelix:cluster-a",
+            "--user",
+            "nl-san",
+            "--chap-secret",
+            "san-chap"
+        ]),
+        json!([add, "san-kind", {
+            "kind": "iscsi",
+            "address": "10.0.0.8",
+            "port": 3260,
+            "target": "iqn.2026-12.com.storage:prod-luns",
+            "initiator": "iqn.2026-12.io.github.getfelix:cluster-a",
+            "user": "nl-san",
+            "credential": "san-chap"
+        }])
+    );
+    assert_eq!(
+        sent(&[
+            "add",
+            "nas-kind",
+            "--kind",
+            "nfs",
+            "--server",
+            "10.0.0.9",
+            "--export",
+            "/export/vms",
+            "--nfs-version",
+            "3",
+            "--user",
+            "1000",
+            "--group",
+            "100"
+        ]),
+        json!([add, "nas-kind", {
+            "kind": "nfs",
+            "address": "10.0.0.9",
+            "path": "/export/vms",
+            "user": 1000,
+            "group": 100
+        }])
     );
     for v6 in ["fd00::6", "[fd00::6]"] {
         assert_eq!(
-            sent(&["add", "san", "--iscsi", v6, "--target", "iqn.x:vms"]),
-            json!([add, "san", {"kind": "iscsi", "address": "fd00::6", "target": "iqn.x:vms"}])
+            sent(&[
+                "add",
+                "san",
+                "--iscsi",
+                v6,
+                "--target",
+                "iqn.2026-12.org.example:vms"
+            ]),
+            json!([add, "san", {"kind": "iscsi", "address": "fd00::6",
+                "target": "iqn.2026-12.org.example:vms"}])
         );
     }
     assert_eq!(
@@ -138,6 +198,7 @@ fn a_box_as_admission_reads_it() {
         }])
     );
     assert!(matches!(parsed(&["list", "--json"]), Ok(Command::StorageList(l)) if l.json));
+    assert!(matches!(parsed(&["ls", "--json"]), Ok(Command::StorageList(l)) if l.json));
 }
 
 #[test]
@@ -152,13 +213,43 @@ fn what_is_said_before_anything_is_sent() {
             &["add", "nas", "--nfs", "127.0.0.1:/vms"],
             "not one that a box can have",
         ),
+        (
+            &["add", "nas", "--nfs", "10.0.0.5:/volume1/../etc"],
+            "no ..",
+        ),
+        (
+            &[
+                "add",
+                "nas",
+                "--kind",
+                "nfs",
+                "--server",
+                "10.0.0.5",
+                "--export",
+                "/v",
+                "--nfs-version",
+                "4",
+            ],
+            "NFS version 3",
+        ),
+        (
+            &["add", "nas", "--kind", "nfs", "--server", "10.0.0.5"],
+            "--export",
+        ),
         (&["add", "nas", "--nfs", "10.0.0.5"], "<address>:<path>"),
         (
             &["add", "nas", "--nfs", "10.0.0.5:/v", "--user", "me"],
             "a number",
         ),
         (
-            &["add", "nas", "--nfs", "10.0.0.5:/v", "--target", "x"],
+            &[
+                "add",
+                "nas",
+                "--nfs",
+                "10.0.0.5:/v",
+                "--target",
+                "iqn.2026-12.org.example:vms",
+            ],
             "a box with --iscsi",
         ),
         (
@@ -177,21 +268,92 @@ fn what_is_said_before_anything_is_sent() {
             "--osd-cidr is for a Ceph backend with --ceph",
         ),
         (
-            &["add", "san", "--iscsi", "san.lan", "--target", "x"],
+            &[
+                "add",
+                "san",
+                "--iscsi",
+                "san.lan",
+                "--target",
+                "iqn.2026-12.org.example:vms",
+            ],
             "an address is numbers",
         ),
         (&["add", "san", "--iscsi", "10.0.0.6"], "--target"),
         (
             &[
-                "add", "san", "--iscsi", "10.0.0.6", "--target", "x", "--user", "nl",
+                "add",
+                "san",
+                "--iscsi",
+                "10.0.0.6",
+                "--target",
+                "not-an-iqn",
+            ],
+            "valid iSCSI IQN",
+        ),
+        (
+            &[
+                "add",
+                "san",
+                "--iscsi",
+                "10.0.0.6:0",
+                "--target",
+                "iqn.2026-12.org.example:vms",
+            ],
+            "port must be 1 to 65535",
+        ),
+        (
+            &[
+                "add",
+                "san",
+                "--kind",
+                "iscsi",
+                "--portal",
+                "10.0.0.6:3260",
+                "--target-iqn",
+                "iqn.2026-12.org.example:vms",
+                "--lun",
+                "2",
+            ],
+            "fx volume create",
+        ),
+        (
+            &[
+                "add",
+                "san",
+                "--iscsi",
+                "10.0.0.6",
+                "--target",
+                "iqn.2026-12.org.example:vms",
+                "--user",
+                "nl",
             ],
             "--credential",
         ),
         (
             &[
-                "add", "san", "--iscsi", "10.0.0.6", "--target", "x", "--group", "1",
+                "add",
+                "san",
+                "--iscsi",
+                "10.0.0.6",
+                "--target",
+                "iqn.2026-12.org.example:vms",
+                "--group",
+                "1",
             ],
             "with --nfs",
+        ),
+        (
+            &[
+                "add",
+                "san",
+                "--kind",
+                "iscsi",
+                "--iscsi",
+                "10.0.0.6",
+                "--target",
+                "iqn.2026-12.org.example:vms",
+            ],
+            "not both",
         ),
         (
             &[
@@ -267,6 +429,7 @@ fn what_is_said_before_anything_is_sent() {
         ),
         (&["remove", "nas", "--nfs", "10.0.0.5:/v"], "fx storage add"),
         (&["list", "--wait-secs", "3"], "sends nothing"),
+        (&["ls", "--wait-secs", "3"], "sends nothing"),
         (&["drop", "nas"], "give fx storage add"),
         (&["list", "--password", "x"], "unknown flag"),
     ] {
@@ -285,7 +448,8 @@ fn the_list() {
     let nas = json!({"format": 1, "kind": "nfs", "address": "10.0.0.5", "path": "/v\u{1b}[31m",
         "user": 0, "group": 0, "owner": "ann", "made": 7});
     let san = json!({"format": 1, "kind": "iscsi", "address": "10.0.0.6", "port": 3260,
-        "target": "iqn.x:vms", "user": "nl", "credential": "san-login", "owner": "ann"});
+        "target": "iqn.2026-12.org.example:vms", "initiator": "iqn.2026-12.io.github.getfelix:lab",
+        "user": "nl", "credential": "san-login", "owner": "ann"});
     let ceph = json!({
         "format": 1,
         "kind": "ceph",
@@ -306,7 +470,7 @@ fn the_list() {
         text(&found),
         "ceph-prod  Ceph 10.10.0.11:3300,10.10.0.12:3300, pool vms (namespace prod), osds 10.10.0.0/24:6800..=7300, as nl-vms with ceph-vms (secure); added by ann\n\
          nas  NFS 10.0.0.5:/v\\x1b[31m as user 0, group 0; added by ann\n\
-         san  iSCSI 10.0.0.6 port 3260, target iqn.x:vms, as nl with san-login; added by ann\n"
+         san  iSCSI 10.0.0.6 port 3260, target iqn.2026-12.org.example:vms, initiator iqn.2026-12.io.github.getfelix:lab, as nl with san-login; added by ann\n"
     );
     found.whole = false;
     assert!(text(&found).contains("a box may be missing"));

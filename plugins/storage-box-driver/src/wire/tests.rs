@@ -29,10 +29,19 @@ fn a_volumes_entry() {
     assert_eq!((w.vm.as_deref(), w.start), (Some("web"), 7));
     let iscsi = json!({"format": 1, "host": "a", "length": 512, "deleting": true, "start": 8,
         "at": {"kind": "iscsi", "address": "[fd00::5]:3260", "target": "iqn.2005-10.org.x:vms",
-            "lun": 3, "sign_in": {"user": "nl", "credential": "san-login"}}});
+            "lun": 3, "initiator": "iqn.2026-12.io.github.getfelix:custom-init",
+            "sign_in": {"user": "nl", "credential": "san-login"}}});
     let w = read(&iscsi).unwrap();
     assert!(w.deleting && w.vm.is_none() && w.start == 8);
-    assert!(matches!(w.at, Where::Iscsi { lun: 3, .. }));
+    assert!(matches!(
+        &w.at,
+        Where::Iscsi {
+            lun: 3,
+            initiator: Some(init),
+            sign_in: Some(by),
+            ..
+        } if init == "iqn.2026-12.io.github.getfelix:custom-init" && by.volume == "v12"
+    ));
 
     let ceph = ceph(4096);
     let w = read(&ceph).unwrap();
@@ -65,10 +74,32 @@ pub(crate) fn ceph(length: u64) -> Value {
     })
 }
 
+pub(crate) fn iscsi(length: u64) -> Value {
+    json!({
+        "format": 1,
+        "host": "a",
+        "length": length,
+        "at": {
+            "kind": "iscsi",
+            "address": "10.0.0.6:3260",
+            "target": "iqn.2026-12.org.example:vms",
+            "lun": 3,
+            "sign_in": {"user": "nl", "credential": "san-login"}
+        },
+        "vm": "db",
+        "start": 8
+    })
+}
+
 #[test]
 fn entries_that_are_left_alone() {
     let with = |at: &str, v: Value| {
         let mut e = nfs(4096);
+        *e.pointer_mut(at).unwrap() = v;
+        e
+    };
+    let with_iscsi = |at: &str, v: Value| {
+        let mut e = iscsi(4096);
         *e.pointer_mut(at).unwrap() = v;
         e
     };
@@ -79,6 +110,8 @@ fn entries_that_are_left_alone() {
     };
     let mut more = nfs(4096);
     more["at"]["password"] = json!("x");
+    let mut iscsi_secret = iscsi(4096);
+    iscsi_secret["at"]["password"] = json!("plaintext-chap");
     let mut ceph_secret = ceph(4096);
     ceph_secret["at"]["key"] = json!("AQAB==");
     for bad in [
@@ -89,6 +122,11 @@ fn entries_that_are_left_alone() {
         with("/at/address", json!("nas.lan")),
         with("/at/kind", json!("gluster")),
         with("/at/path", json!("vms")),
+        // Path traversal / whitespace / double slash on NFS share.
+        with("/at/path", json!("/volume1/../etc")),
+        with("/at/path", json!("/volume1/./vms")),
+        with("/at/path", json!("/volume1//vms")),
+        with("/at/path", json!("/volume1/my vms")),
         // Out of the share's folder.
         with("/at/file", json!("../x")),
         with("/at/file", json!("..")),
@@ -96,6 +134,18 @@ fn entries_that_are_left_alone() {
         with("/at/file", json!("")),
         with("/at/path", json!("/a\nb")),
         more,
+        // Invalid iSCSI entries.
+        with_iscsi("/at/address", json!("10.0.0.6:0")),
+        with_iscsi("/at/target", json!("not-an-iqn")),
+        with_iscsi("/at/target", json!("iqn.2026-13.org.example:vms")),
+        with_iscsi("/at/lun", json!(16384)),
+        with_iscsi("/at/sign_in/credential", json!("BAD_CRED")),
+        {
+            let mut e = iscsi(4096);
+            e["at"]["initiator"] = json!("not-an-iqn");
+            e
+        },
+        iscsi_secret,
         // Invalid Ceph entries.
         with_ceph("/at/monitors", json!(["10.10.0.11:6789"])),
         with_ceph("/at/monitors", json!(["127.0.0.1:3300"])),

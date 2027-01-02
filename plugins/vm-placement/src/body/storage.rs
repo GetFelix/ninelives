@@ -107,6 +107,8 @@ enum Wire {
         port: Option<u16>,
         target: String,
         #[serde(default)]
+        initiator: Option<String>,
+        #[serde(default)]
         user: Option<String>,
         #[serde(default)]
         credential: Option<String>,
@@ -139,6 +141,9 @@ pub enum Storage {
     Iscsi {
         address: SocketAddr,
         target: String,
+        /// Optional explicit initiator IQN override for target ACLs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        initiator: Option<String>,
         /// The user, and the name of the credential with the password.
         sign_in: Option<(String, String)>,
     },
@@ -185,13 +190,19 @@ impl Storage {
             Self::Iscsi {
                 address,
                 target,
+                initiator,
                 sign_in,
             } => {
                 let mut shown = json!({"kind": "iscsi", "address": address.ip(),
                     "port": address.port(), "target": target});
-                if let (Some((user, credential)), Some(map)) = (sign_in, shown.as_object_mut()) {
-                    map.insert("user".to_owned(), user.as_str().into());
-                    map.insert("credential".to_owned(), credential.as_str().into());
+                if let Some(map) = shown.as_object_mut() {
+                    if let Some(init) = initiator {
+                        map.insert("initiator".to_owned(), init.as_str().into());
+                    }
+                    if let Some((user, credential)) = sign_in {
+                        map.insert("user".to_owned(), user.as_str().into());
+                        map.insert("credential".to_owned(), credential.as_str().into());
+                    }
                 }
                 shown
             }
@@ -232,7 +243,7 @@ fn is_link_local(ip: IpAddr) -> bool {
     }
 }
 
-fn ip_disallowed_for_ceph(ip: IpAddr) -> bool {
+fn ip_disallowed_for_box(ip: IpAddr) -> bool {
     let ip = ip.to_canonical();
     ip.is_loopback()
         || ip.is_unspecified()
@@ -350,6 +361,93 @@ fn ceph_ident_ok(s: &str) -> bool {
     !s.is_empty() && s.len() <= MAX_CEPH_IDENT && !s.starts_with('-') && s.bytes().all(ok)
 }
 
+/// Maximum byte length of an iSCSI IQN / target name (RFC 3720 §3.2.6.1).
+const MAX_IQN_LEN: usize = 223;
+
+/// Strict RFC 3720 IQN (`iqn.YYYY-MM.<reverse-domain>[:<id>]`).
+pub fn iqn_ok(name: &str) -> bool {
+    if name.is_empty()
+        || name.len() > MAX_IQN_LEN
+        || !name.is_ascii()
+        || name.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return false;
+    }
+    let Some(rest) = name.strip_prefix("iqn.") else {
+        return false;
+    };
+    let bytes = rest.as_bytes();
+    if bytes.len() < 9
+        || !bytes
+            .get(0..4)
+            .is_some_and(|y| y.iter().all(u8::is_ascii_digit))
+        || bytes.get(4) != Some(&b'-')
+        || !bytes
+            .get(5..7)
+            .is_some_and(|m| m.iter().all(u8::is_ascii_digit))
+        || bytes.get(7) != Some(&b'.')
+    {
+        return false;
+    }
+    let month: u8 = rest.get(5..7).and_then(|m| m.parse().ok()).unwrap_or(0);
+    if !(1..=12).contains(&month) {
+        return false;
+    }
+    let after_date = rest.get(8..).unwrap_or_default();
+    let (domain, suffix) = match after_date.split_once(':') {
+        Some((d, s)) => (d, Some(s)),
+        None => (after_date, None),
+    };
+    if domain.is_empty() {
+        return false;
+    }
+    for label in domain.split('.') {
+        let valid_label = !label.is_empty()
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        if !valid_label {
+            return false;
+        }
+    }
+    if let Some(id) = suffix {
+        let valid_id = !id.is_empty()
+            && id.bytes().all(|b| {
+                b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-' | b':')
+            });
+        if !valid_id {
+            return false;
+        }
+    }
+    true
+}
+
+/// Validates an iSCSI target name: strict IQN, EUI-64 (`eui.<16hex>`), or NAA (`naa.<16|32hex>`).
+pub fn iscsi_target_ok(name: &str) -> bool {
+    if name.starts_with("iqn.") {
+        return iqn_ok(name);
+    }
+    if let Some(hex) = name.strip_prefix("eui.") {
+        return hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit());
+    }
+    if let Some(hex) = name.strip_prefix("naa.") {
+        return (hex.len() == 16 || hex.len() == 32) && hex.bytes().all(|b| b.is_ascii_hexdigit());
+    }
+    false
+}
+
+/// Strict NFS export path: absolute `/...`, no whitespace/control chars, no `//`, no `.` or `..`.
+pub fn nfs_path_ok(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= MAX_TEXT
+        && path.starts_with('/')
+        && !path.chars().any(|c| c.is_control() || c.is_whitespace())
+        && !path.contains("//")
+        && path.split('/').all(|seg| seg != "." && seg != "..")
+}
+
 /// A `storage/add@1` body, checked.
 pub fn storage(value: &Value) -> Result<Storage, BodyError> {
     let text = |s: &str| !s.is_empty() && s.len() <= MAX_TEXT && !s.chars().any(char::is_control);
@@ -360,9 +458,9 @@ pub fn storage(value: &Value) -> Result<Storage, BodyError> {
             user,
             group,
         } => {
-            if !text(&path) || !path.starts_with('/') {
+            if !nfs_path_ok(&path) {
                 return Err(BodyError::Limit(
-                    "path is not a share's, which begins with /",
+                    "path must be an absolute share path starting with / with no .., //, whitespace, or control characters",
                 ));
             }
             let nfs = Storage::Nfs {
@@ -377,11 +475,24 @@ pub fn storage(value: &Value) -> Result<Storage, BodyError> {
             address,
             port,
             target,
+            initiator,
             user,
             credential,
         } => {
-            if !text(&target) {
-                return Err(BodyError::Limit("target is not a target's name"));
+            if port == Some(0) {
+                return Err(BodyError::Limit("port must be 1 to 65535"));
+            }
+            if !iscsi_target_ok(&target) {
+                return Err(BodyError::Limit(
+                    "target must be a valid iSCSI IQN (iqn.YYYY-MM.<domain>[:<id>]), EUI, or NAA name",
+                ));
+            }
+            if let Some(init) = &initiator
+                && !iqn_ok(init)
+            {
+                return Err(BodyError::Limit(
+                    "initiator must be a valid iSCSI IQN (iqn.YYYY-MM.<domain>[:<id>])",
+                ));
             }
             let sign_in = match (user, credential) {
                 (None, None) => None,
@@ -395,6 +506,7 @@ pub fn storage(value: &Value) -> Result<Storage, BodyError> {
             let iscsi = Storage::Iscsi {
                 address: SocketAddr::new(address, port.unwrap_or(ISCSI)),
                 target,
+                initiator,
                 sign_in,
             };
             (iscsi, address)
@@ -423,7 +535,7 @@ pub fn storage(value: &Value) -> Result<Storage, BodyError> {
                     ));
                 }
                 let ip = m.ip().to_canonical();
-                if ip_disallowed_for_ceph(ip) {
+                if ip_disallowed_for_box(ip) {
                     return Err(BodyError::Limit(
                         "Ceph monitor address must not be loopback, unspecified, link-local, or multicast",
                     ));
@@ -493,9 +605,8 @@ pub fn storage(value: &Value) -> Result<Storage, BodyError> {
             });
         }
     };
-    // It would be another box on each machine: the machine itself.
-    let address = address.to_canonical();
-    if address.is_loopback() || address.is_unspecified() || address.is_multicast() {
+    // It would be another box on each machine: the machine itself or link-local/multicast.
+    if ip_disallowed_for_box(address) {
         return Err(BodyError::Limit("address is not one that a box can have"));
     }
     Ok(storage)
@@ -524,12 +635,32 @@ mod tests {
         let read = storage(&nas).unwrap();
         assert_eq!(read.credential(), None);
         assert_eq!(read.shown()["user"], 0);
-        let san = json!({"kind": "iscsi", "address": "fd00::6", "target": "iqn.2005-10.org.x:vms",
-            "user": "nl", "credential": "san-login"});
+        let san = json!({
+            "kind": "iscsi",
+            "address": "fd00::6",
+            "target": "iqn.2005-10.org.freenas.ctl:vms",
+            "initiator": "iqn.2026-12.io.github.getfelix:cluster-a",
+            "user": "nl",
+            "credential": "san-login"
+        });
         let read = storage(&san).unwrap();
         assert_eq!(read.credential(), Some("san-login"));
         assert_eq!(read.shown()["port"], 3260);
         assert_eq!(read.shown()["address"], "fd00::6");
+        assert_eq!(
+            read.shown()["initiator"],
+            "iqn.2026-12.io.github.getfelix:cluster-a"
+        );
+
+        let eui_san = json!({
+            "kind": "iscsi",
+            "address": "10.0.0.7",
+            "port": 3261,
+            "target": "eui.02004567A425678D"
+        });
+        let read = storage(&eui_san).unwrap();
+        assert_eq!(read.shown()["port"], 3261);
+        assert!(read.shown().get("initiator").is_none());
 
         let ceph = valid_ceph();
         let read = storage(&ceph).unwrap();
@@ -574,7 +705,11 @@ mod tests {
             b
         };
         let iscsi = |k: &str, v: Value| {
-            let mut b = json!({"kind": "iscsi", "address": "10.0.0.6", "target": "iqn.x:y"});
+            let mut b = json!({
+                "kind": "iscsi",
+                "address": "10.0.0.6",
+                "target": "iqn.2026-12.org.example:vms"
+            });
             b[k] = v;
             b
         };
@@ -584,15 +719,37 @@ mod tests {
             b
         };
         for bad in [
+            // NFS validation.
             nfs("address", json!("nas.lan")),
             nfs("address", json!("127.0.0.1")),
+            nfs("address", json!("169.254.169.254")),
+            nfs("address", json!("fe80::1")),
             nfs("address", json!("::")),
             nfs("path", json!("vms")),
             nfs("path", json!("/v\nms")),
+            nfs("path", json!("/volume1/../etc")),
+            nfs("path", json!("/volume1/./vms")),
+            nfs("path", json!("/volume1//vms")),
+            nfs("path", json!("/volume1/my vms")),
             nfs("password", json!("x")),
+            nfs("secret", json!("x")),
+            // iSCSI validation.
+            iscsi("address", json!("127.0.0.1")),
+            iscsi("address", json!("169.254.1.1")),
+            iscsi("address", json!("fe80::1")),
+            iscsi("port", json!(0)),
             iscsi("user", json!("nl")),
             iscsi("credential", json!("san-login")),
             iscsi("target", json!("")),
+            iscsi("target", json!("not-an-iqn")),
+            iscsi("target", json!("iqn.2026-13.org.example:vms")),
+            iscsi("target", json!("iqn.2026-12.ORG.EXAMPLE:vms")),
+            iscsi("target", json!("iqn.2026-12.org.example:has space")),
+            iscsi("initiator", json!("not-an-iqn")),
+            iscsi("initiator", json!("eui.02004567A425678D")),
+            iscsi("password", json!("plaintext")),
+            iscsi("chap_password", json!("plaintext")),
+            iscsi("secret", json!("plaintext")),
             iscsi("kind", json!("gluster")),
             // Ceph monitors validation.
             ceph("monitors", json!([])),

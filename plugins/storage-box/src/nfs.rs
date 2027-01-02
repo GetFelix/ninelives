@@ -51,6 +51,34 @@ const EXISTS: u32 = 17;
 mod folders;
 pub use folders::{Found, MAX_ENTRIES};
 
+/// Maximum length of an NFS export path.
+pub const MAX_EXPORT_PATH_LEN: usize = 1024;
+
+/// Validates an NFS export path: strict absolute path starting with `/`,
+/// no control characters, no whitespace, no `//`, and no `.` or `..` segments.
+pub fn validate_export_path(path: &str) -> Result<(), String> {
+    if path.is_empty() || path.len() > MAX_EXPORT_PATH_LEN {
+        return Err(format!(
+            "NFS export path must be 1 to {MAX_EXPORT_PATH_LEN} bytes and begin with /"
+        ));
+    }
+    if !path.starts_with('/') {
+        return Err("NFS export path must be an absolute path starting with /".to_owned());
+    }
+    if path.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("NFS export path must not contain whitespace or control characters".to_owned());
+    }
+    if path.contains("//") {
+        return Err("NFS export path must not contain empty path segments (//)".to_owned());
+    }
+    for segment in path.split('/') {
+        if segment == "." || segment == ".." {
+            return Err("NFS export path must not contain . or .. traversal segments".to_owned());
+        }
+    }
+    Ok(())
+}
+
 /// What the box calls a file or a directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Handle(Vec<u8>);

@@ -18,7 +18,9 @@ pub use firewall::{
     FirewallActionAsk, FirewallDirectionAsk, FirewallProtocolAsk, FirewallRuleAsk,
     check_nic_firewall_ask,
 };
-pub use storage::{CephEncryption, OnStorage, OsdPorts, Storage, storage};
+pub use storage::{
+    CephEncryption, OnStorage, OsdPorts, Storage, iqn_ok, iscsi_target_ok, nfs_path_ok, storage,
+};
 
 /// Largest disk, in GiB.
 pub const MAX_DISK_GIB: u32 = 65_536;

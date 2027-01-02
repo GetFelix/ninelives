@@ -597,6 +597,8 @@ pub(crate) async fn vm_action(
                 image: form.image,
                 from: form.from,
                 machine: form.machine,
+                storage: form.storage,
+                lun: form.lun,
             };
             match ninelives_start::vm::volume_create_request(&spec) {
                 Ok(r) => (label, r),

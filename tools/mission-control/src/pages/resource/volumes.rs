@@ -216,6 +216,34 @@ pub(super) fn Volumes() -> Element {
                 }
             }
         }
+        if !kept.boxes.is_empty() {
+            Panel { title: "Storage boxes".to_string(),
+                Scroll { label: "Storage boxes",
+                    table { class: "table fitted",
+                        thead {
+                            tr {
+                                th { "Box" }
+                                th { "Kind" }
+                                th { "Target / Export" }
+                                th { class: "opt", "Access" }
+                                th { class: "opt", "Owner" }
+                            }
+                        }
+                        tbody {
+                            for b in kept.boxes.iter() {
+                                tr { key: "{b.name}",
+                                    td { class: "mono strong", "{b.name}" }
+                                    td { "{b.kind}" }
+                                    td { class: "mono", "{b.endpoint}" }
+                                    td { class: "opt mono", "{b.access}" }
+                                    td { class: "opt", "{b.owner}" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         Notes {
             left_out: kept.left_out(),
             machines_read: all.is_empty() || machines.read,
@@ -431,6 +459,14 @@ pub(super) fn Volume(name: String) -> Element {
                         dd { class: "mono", "{size(r.length)}" }
                         dt { "Machine" }
                         dd { OnMachine { host: r.host.clone(), twice: r.twice, storage: r.storage.clone(), unlisted: machines.unlisted(r.host.as_deref()) } }
+                        if let Some(storage_name) = &r.storage {
+                            dt { "Storage box" }
+                            if let Some(sb) = kept.boxes.iter().find(|b| b.name == *storage_name) {
+                                dd { class: "mono", "{sb.name} ({sb.kind} · {sb.endpoint})" }
+                            } else {
+                                dd { class: "mono", "{storage_name}" }
+                            }
+                        }
                         dt { "Attached to" }
                         dd {
                             if let Some(name) = &r.vm {

@@ -361,7 +361,7 @@ fn the_module_writes_what_the_controller_gives_and_goes_on_from_any_snapshot() {
         "storage/add",
         "san",
         json!({"kind": "iscsi",
-        "address": "fd00::6", "target": "iqn.x:y", "user": "nl", "credential": "san"}),
+        "address": "fd00::6", "target": "iqn.2026-12.org.example:vms", "user": "nl", "credential": "san"}),
     ));
     let mut boxed = 0;
     let (mut answers, mut running, mut rejected) = (0, 0, 0);

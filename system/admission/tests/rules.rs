@@ -1690,7 +1690,7 @@ fn a_backup_needs_its_vms_grant_and_a_schedule_that_can_run() {
 /// password; and each volume on a box one on the box.
 #[test]
 fn a_storage_box_needs_a_grant_for_its_password_and_for_each_volume() {
-    let san = json!({"kind": "iscsi", "address": "10.0.0.6", "target": "iqn.x:vms",
+    let san = json!({"kind": "iscsi", "address": "10.0.0.6", "target": "iqn.2026-12.org.example:vms",
         "user": "nl", "credential": "san-login"});
     let mut admission = Admission::new(&[
         (
@@ -1734,6 +1734,102 @@ fn a_storage_box_needs_a_grant_for_its_password_and_for_each_volume() {
         admission.ask(ANA, "storage/add", "x", by_name),
         "invalid_body"
     );
+}
+
+#[test]
+fn iscsi_and_nfs_storage_add_remove_and_volume_validation() {
+    let mut admission = Admission::new(&[
+        (
+            ANA,
+            &[
+                "storage.add=.*",
+                "storage.remove=.*",
+                "storage.use=.*",
+                "credential.use=san-.*",
+                "volume.create=.*",
+            ],
+        ),
+        (BEN, &["storage.add=.*", "volume.create=.*"]),
+    ]);
+
+    // Valid NFS and iSCSI (with custom initiator + CHAP credential ref).
+    let nfs_ok = json!({
+        "kind": "nfs",
+        "address": "10.20.0.5",
+        "path": "/export/vms",
+        "user": 1000,
+        "group": 1000
+    });
+    assert_eq!(admission.ask(ANA, "storage/add", "nas-prod", nfs_ok), "ok");
+
+    let iscsi_ok = json!({
+        "kind": "iscsi",
+        "address": "10.20.0.6",
+        "port": 3261,
+        "target": "iqn.2026-12.com.storage:prod-luns",
+        "initiator": "iqn.2026-12.io.github.getfelix:cluster-prod",
+        "user": "nl-san",
+        "credential": "san-chap"
+    });
+    assert_eq!(
+        admission.ask(ANA, "storage/add", "san-prod", iscsi_ok),
+        "ok"
+    );
+
+    // Volume create with LUN on iSCSI box succeeds; LUN > 16383 fails.
+    assert_eq!(
+        admission.ask(
+            ANA,
+            "volume/create",
+            "db-lun",
+            json!({"size_gib": 50, "storage": {"name": "san-prod", "lun": 3}})
+        ),
+        "ok"
+    );
+    assert_eq!(
+        admission.ask(
+            ANA,
+            "volume/create",
+            "bad-lun",
+            json!({"size_gib": 50, "storage": {"name": "san-prod", "lun": 16384}})
+        ),
+        "invalid_body"
+    );
+
+    // Storage removal requires storage.remove grant and empty body.
+    assert_eq!(
+        admission.ask(BEN, "storage/remove", "nas-prod", json!({})),
+        "no_grant"
+    );
+    assert_eq!(
+        admission.ask(ANA, "storage/remove", "nas-prod", json!({"force": true})),
+        "invalid_body"
+    );
+    assert_eq!(
+        admission.ask(ANA, "storage/remove", "nas-prod", json!({})),
+        "ok"
+    );
+
+    // Invalid NFS and iSCSI bodies (traversal, whitespace, bad IQNs, port 0, link-local, plaintext secrets).
+    for bad in [
+        json!({"kind": "nfs", "address": "10.20.0.5", "path": "/export/../etc"}),
+        json!({"kind": "nfs", "address": "10.20.0.5", "path": "/export/my vms"}),
+        json!({"kind": "nfs", "address": "10.20.0.5", "path": "/export//vms"}),
+        json!({"kind": "nfs", "address": "169.254.169.254", "path": "/export/vms"}),
+        json!({"kind": "nfs", "address": "10.20.0.5", "path": "/export/vms", "password": "plain"}),
+        json!({"kind": "iscsi", "address": "10.20.0.6", "target": "not-an-iqn"}),
+        json!({"kind": "iscsi", "address": "10.20.0.6", "port": 0, "target": "iqn.2026-12.com.storage:luns"}),
+        json!({"kind": "iscsi", "address": "10.20.0.6", "target": "iqn.2026-12.com.storage:luns", "initiator": "bad"}),
+        json!({"kind": "iscsi", "address": "169.254.1.1", "target": "iqn.2026-12.com.storage:luns"}),
+        json!({"kind": "iscsi", "address": "10.20.0.6", "target": "iqn.2026-12.com.storage:luns", "password": "plain"}),
+        json!({"kind": "iscsi", "address": "10.20.0.6", "target": "iqn.2026-12.com.storage:luns", "chap_password": "plain"}),
+    ] {
+        assert_eq!(
+            admission.ask(ANA, "storage/add", "bad-box", bad.clone()),
+            "invalid_body",
+            "{bad}"
+        );
+    }
 }
 
 #[test]

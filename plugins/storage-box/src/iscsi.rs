@@ -79,11 +79,120 @@ impl Target {
     }
 }
 
-/// A user and a password. It is never written anywhere.
+/// Maximum byte length of an iSCSI IQN / target name (RFC 3720 §3.2.6.1).
+pub const MAX_IQN_LEN: usize = 223;
+
+/// Validates an iSCSI Qualified Name (`iqn.YYYY-MM.<reverse-domain>[:<id>]`)
+/// per RFC 3720 §3.2.6.3.1.
+pub fn validate_iqn(name: &str) -> Result<(), String> {
+    if name.is_empty() || name.len() > MAX_IQN_LEN {
+        return Err(format!(
+            "IQN must be 1 to {MAX_IQN_LEN} ASCII characters (iqn.YYYY-MM.<domain>[:<id>])"
+        ));
+    }
+    if !name.is_ascii() || name.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("IQN must contain only printable non-whitespace ASCII characters".to_owned());
+    }
+    let Some(rest) = name.strip_prefix("iqn.") else {
+        return Err("IQN must start with iqn.YYYY-MM.<domain>".to_owned());
+    };
+    let bytes = rest.as_bytes();
+    if bytes.len() < 9
+        || !bytes
+            .get(0..4)
+            .is_some_and(|y| y.iter().all(u8::is_ascii_digit))
+        || bytes.get(4) != Some(&b'-')
+        || !bytes
+            .get(5..7)
+            .is_some_and(|m| m.iter().all(u8::is_ascii_digit))
+        || bytes.get(7) != Some(&b'.')
+    {
+        return Err("IQN must have date prefix iqn.YYYY-MM.<domain>".to_owned());
+    }
+    let month: u8 = rest.get(5..7).and_then(|m| m.parse().ok()).unwrap_or(0);
+    if !(1..=12).contains(&month) {
+        return Err("IQN month must be 01..=12".to_owned());
+    }
+    let after_date = rest.get(8..).unwrap_or_default();
+    let (domain, suffix) = match after_date.split_once(':') {
+        Some((d, s)) => (d, Some(s)),
+        None => (after_date, None),
+    };
+    if domain.is_empty() {
+        return Err("IQN must include a reverse-domain name after iqn.YYYY-MM.".to_owned());
+    }
+    for label in domain.split('.') {
+        let valid_label = !label.is_empty()
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        if !valid_label {
+            return Err(
+                "IQN domain labels must be lowercase [a-z0-9-] without leading or trailing hyphens"
+                    .to_owned(),
+            );
+        }
+    }
+    if let Some(id) = suffix {
+        let valid_id = !id.is_empty()
+            && id.bytes().all(|b| {
+                b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-' | b':')
+            });
+        if !valid_id {
+            return Err(
+                "IQN identifier after ':' must be non-empty lowercase [a-z0-9.:-]".to_owned(),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Validates an iSCSI target name: strict IQN (`iqn.YYYY-MM.<domain>[:<id>]`),
+/// EUI-64 (`eui.<16-hex>`), or NAA (`naa.<16|32-hex>`).
+pub fn validate_target_name(name: &str) -> Result<(), String> {
+    if name.starts_with("iqn.") {
+        return validate_iqn(name);
+    }
+    if let Some(hex) = name.strip_prefix("eui.") {
+        if hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Ok(());
+        }
+        return Err("EUI target name must be eui.<16-hex-digits>".to_owned());
+    }
+    if let Some(hex) = name.strip_prefix("naa.") {
+        if (hex.len() == 16 || hex.len() == 32) && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Ok(());
+        }
+        return Err("NAA target name must be naa.<16-or-32-hex-digits>".to_owned());
+    }
+    Err(
+        "target must be a valid iSCSI IQN (iqn.YYYY-MM.<domain>[:<id>]), EUI, or NAA name"
+            .to_owned(),
+    )
+}
+
+/// Validates an iSCSI TCP portal port (must be non-zero).
+pub fn validate_portal_port(port: u16) -> Result<(), String> {
+    if port == 0 {
+        return Err("iSCSI portal port must be 1..=65535".to_owned());
+    }
+    Ok(())
+}
+
+/// A user and a password. It is never written anywhere and is zeroized on drop.
 #[derive(Clone)]
 pub struct SignIn {
     pub user: String,
     pub password: Vec<u8>,
+}
+
+impl Drop for SignIn {
+    fn drop(&mut self) {
+        self.password.fill(0);
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 impl std::fmt::Debug for SignIn {

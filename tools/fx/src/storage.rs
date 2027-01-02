@@ -29,9 +29,10 @@ pub(crate) struct List {
 }
 
 const USAGE: &str = "give fx storage add <name> --nfs <address>:<path>, fx storage add <name> \
-                     --iscsi <address> --target <target>, fx storage add <name> --ceph \
-                     <mon[:3300],...> --osd-cidr <cidr> --pool <pool> --user <user> --credential \
-                     <name>, fx storage remove <name> or fx storage list";
+                     --iscsi <address>[:<port>] --target <iqn>, fx storage add <name> --kind \
+                     iscsi|nfs ..., fx storage add <name> --ceph <mon[:3300],...> --osd-cidr \
+                     <cidr> --pool <pool> --user <user> --credential <name>, fx storage remove \
+                     <name> or fx storage list|ls";
 
 /// The words and flags after `fx storage`.
 pub(crate) fn parse(
@@ -59,7 +60,9 @@ pub(crate) fn parse(
                     osd_cidrs.push(part.to_owned());
                 }
             }
-            flag @ ("--nfs" | "--iscsi" | "--ceph" | "--target" | "--pool"
+            flag @ ("--nfs" | "--iscsi" | "--ceph" | "--kind" | "--portal" | "--server"
+            | "--export" | "--nfs-version" | "--target" | "--target-iqn"
+            | "--initiator" | "--initiator-iqn" | "--chap-secret" | "--lun" | "--pool"
             | "--rados-namespace" | "--osd-ports" | "--encryption" | "--user"
             | "--group" | "--credential" | "--wait-secs") => {
                 if once.insert(flag.to_owned(), value()?.into()).is_some() {
@@ -86,7 +89,7 @@ pub(crate) fn parse(
     };
     let wait = match take("--wait-secs") {
         None => WAIT_SECS,
-        Some(_) if words.first() == Some(&"list") => {
+        Some(_) if matches!(words.first(), Some(&"list" | &"ls")) => {
             return Err("--wait-secs is not for fx storage list, which sends nothing".to_owned());
         }
         Some(v) => (v.parse::<u64>().ok())
@@ -99,7 +102,7 @@ pub(crate) fn parse(
             body: added(&mut take, &mut osd_cidrs)?,
         }),
         ["remove", name] => Some(Ask::StorageRemove { name: named(name)? }),
-        ["list"] => None,
+        ["list" | "ls"] => None,
         _ => return Err(USAGE.to_owned()),
     };
     if !osd_cidrs.is_empty() {
@@ -111,7 +114,15 @@ pub(crate) fn parse(
     }
     if let Some(flag) = once.keys().next() {
         let of = match (&ask, flag.as_str()) {
-            (Some(Ask::StorageAdd { .. }), "--target") => "a box with --iscsi".to_owned(),
+            (
+                Some(Ask::StorageAdd { .. }),
+                "--target" | "--target-iqn" | "--portal" | "--initiator" | "--initiator-iqn"
+                | "--chap-secret",
+            ) => "a box with --iscsi".to_owned(),
+            (Some(Ask::StorageAdd { .. }), "--lun") => {
+                "fx volume create --storage <box> --lun <n> (LUNs are per volume, not per box)"
+                    .to_owned()
+            }
             (Some(Ask::StorageAdd { .. }), "--credential") => {
                 "a box with --iscsi or --ceph".to_owned()
             }
@@ -147,17 +158,84 @@ fn named(name: &str) -> Result<String, String> {
     }
 }
 
+/// Takes either of two synonymous flags, rejecting if both are given.
+fn take_either(
+    take: &mut dyn FnMut(&str) -> Option<String>,
+    primary: &str,
+    alias: &str,
+) -> Result<Option<String>, String> {
+    match (take(primary), take(alias)) {
+        (Some(_), Some(_)) => Err(format!("give either {primary} or {alias}, not both")),
+        (Some(v), None) | (None, Some(v)) => Ok(Some(v)),
+        (None, None) => Ok(None),
+    }
+}
+
 /// The body of `storage/add@1`, checked as admission and the controller read
 /// it.
 fn added(
     take: &mut dyn FnMut(&str) -> Option<String>,
     osd_cidrs: &mut Vec<String>,
 ) -> Result<Value, String> {
+    if take("--lun").is_some() {
+        return Err(
+            "--lun belongs on fx volume create <vol> --size <GiB> --storage <box> --lun <n>, \
+             not fx storage add"
+                .to_owned(),
+        );
+    }
     let mut body = Map::new();
     let mut set = |field: &str, value: Value| body.insert(field.to_owned(), value);
-    match (take("--nfs"), take("--iscsi"), take("--ceph")) {
-        (Some(share), None, None) => {
+    let kind = take("--kind");
+    let nfs_short = take("--nfs");
+    let iscsi_short = take("--iscsi");
+    let ceph_short = take("--ceph");
+    let chosen = match (kind.as_deref(), nfs_short, iscsi_short, ceph_short) {
+        (None, Some(share), None, None) => {
             let (address, path) = share_of(&share)?;
+            ("nfs", Some((address, None, Some(path.to_owned()))), None)
+        }
+        (Some("nfs"), None, None, None) => {
+            let server =
+                take("--server").ok_or("name the NFS server IP with --server <address>")?;
+            let export =
+                take("--export").ok_or("name the NFS export path with --export </path>")?;
+            let address = address_of(&server)?;
+            ("nfs", Some((address, None, Some(export))), None)
+        }
+        (None, None, Some(at), None) => {
+            let (address, port) = portal(&at)?;
+            ("iscsi", Some((address, port, None)), None)
+        }
+        (Some("iscsi"), None, None, None) => {
+            let at =
+                take("--portal").ok_or("name the iSCSI portal with --portal <address>[:<port>]")?;
+            let (address, port) = portal(&at)?;
+            ("iscsi", Some((address, port, None)), None)
+        }
+        (None, None, None, Some(mons_raw)) => ("ceph", None, Some(mons_raw)),
+        (Some(other), None, None, None) => {
+            return Err(format!(
+                "unknown --kind {:?}; use --kind nfs, --kind iscsi, or --ceph",
+                escape(other.as_bytes())
+            ));
+        }
+        (Some(_), ..) => {
+            return Err("give either --kind or one of --nfs, --iscsi, --ceph, not both".to_owned());
+        }
+        _ => return Err("say where the box is, with --nfs, --iscsi or --ceph".to_owned()),
+    };
+
+    match chosen {
+        ("nfs", Some((address, None, Some(path))), None) => {
+            if let Some(ver) = take("--nfs-version")
+                && ver != "3"
+            {
+                return Err(format!(
+                    "--nfs-version {}: NineLives speaks NFS version 3 over TCP without kernel mounts",
+                    escape(ver.as_bytes())
+                ));
+            }
             set("kind", "nfs".into());
             set("address", address.to_string().into());
             set("path", path.into());
@@ -170,17 +248,20 @@ fn added(
                 }
             }
         }
-        (None, Some(at), None) => {
-            let (address, port) = portal(&at)?;
+        ("iscsi", Some((address, port, None)), None) => {
             set("kind", "iscsi".into());
             set("address", address.to_string().into());
             if let Some(port) = port {
                 set("port", port.into());
             }
-            let target = take("--target");
-            let target = target.ok_or("name the target with --target, as the box shows it")?;
+            let target = take_either(take, "--target", "--target-iqn")?
+                .ok_or("name the target with --target <iqn> (or --target-iqn <iqn>)")?;
             set("target", target.into());
-            match (take("--user"), take("--credential")) {
+            if let Some(init) = take_either(take, "--initiator", "--initiator-iqn")? {
+                set("initiator", init.into());
+            }
+            let credential = take_either(take, "--credential", "--chap-secret")?;
+            match (take("--user"), credential) {
                 (None, None) => {}
                 (Some(user), Some(credential)) => {
                     set("user", user.into());
@@ -188,14 +269,14 @@ fn added(
                 }
                 _ => {
                     return Err(
-                        "a target's sign-in is --user <name> with --credential <name>, the \
-                         stored password's name (fx credential set)"
+                        "a target's sign-in is --user <name> with --credential <name> \
+                         (or --chap-secret <name>), the stored password's name (fx credential set)"
                             .to_owned(),
                     );
                 }
             }
         }
-        (None, None, Some(mons_raw)) => {
+        ("ceph", None, Some(mons_raw)) => {
             let monitors = ceph_monitors(&mons_raw)?;
             if osd_cidrs.is_empty() {
                 return Err(
@@ -329,12 +410,16 @@ pub(crate) fn text(found: &Boxes) -> String {
                 get("group")
             ),
             Some("iscsi") => {
+                let init = match of.get("initiator") {
+                    Some(_) => format!(", initiator {}", get("initiator")),
+                    None => String::new(),
+                };
                 let signs_in = match of.get("credential") {
                     Some(_) => format!(", as {} with {}", get("user"), get("credential")),
                     None => String::new(),
                 };
                 format!(
-                    "iSCSI {} port {}, target {}{signs_in}",
+                    "iSCSI {} port {}, target {}{init}{signs_in}",
                     get("address"),
                     get("port"),
                     get("target")

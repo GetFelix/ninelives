@@ -367,6 +367,20 @@ fn vm_said(record: &Rec) -> Option<(String, Vec<u8>)> {
     Some((name.to_owned(), addressed.payload.to_vec()))
 }
 
+/// The storage box an output record speaks of, if it is a `storage/<name>` record:
+/// its name and its value, empty when it is removed.
+fn storage_said(record: &Rec) -> Option<(String, Vec<u8>)> {
+    let output::Record::Output(_, addressed) = output::decode(&record.payload).ok()? else {
+        return None;
+    };
+    if addressed.name != OUTPUT {
+        return None;
+    }
+    let name = std::str::from_utf8(addressed.key?).ok()?;
+    let name = name.strip_prefix("storage/").filter(|n| valid_id(n))?;
+    Some((name.to_owned(), addressed.payload.to_vec()))
+}
+
 /// Every volume a read found, and how much of the stream it read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Volumes {
@@ -374,6 +388,8 @@ pub struct Volumes {
     pub volumes: BTreeMap<String, Found>,
     /// What the same records say of each VM, by name.
     pub vms: BTreeMap<String, crate::networks::Found<Placed>>,
+    /// What the same stream says of each storage box (`storage/<name>`).
+    pub boxes: BTreeMap<String, Value>,
     /// The keys of volumes whose names are no path segment, left out.
     unnamed: BTreeSet<Vec<u8>>,
     /// The offsets folded, `from..next`.
@@ -388,6 +404,14 @@ pub struct Volumes {
 }
 
 impl Volumes {
+    /// Every decoded storage box folded from `wl.vm-placement.out`, by name.
+    pub fn storage_boxes(&self) -> Vec<crate::storage::StorageBox> {
+        self.boxes
+            .iter()
+            .filter_map(|(name, value)| crate::storage::decode_value(name, value).ok())
+            .collect()
+    }
+
     /// Every volume, folded from the stream's last [`SCAN`] records, read in
     /// `control`, `vm-placement`'s namespace.
     pub async fn read<C: Log>(control: &C) -> Result<Volumes, ReadError> {
@@ -474,7 +498,10 @@ impl Volumes {
             Some(Said::Unnamed(key, false)) => {
                 self.unnamed.insert(key);
             }
-            None => self.fold_vm(record),
+            None => {
+                self.fold_vm(record);
+                self.fold_storage(record);
+            }
         }
     }
 
@@ -491,6 +518,20 @@ impl Volumes {
             value: crate::vms::placed(&value),
         };
         self.vms.insert(name, found);
+    }
+
+    fn fold_storage(&mut self, record: &Rec) {
+        let Some((name, value)) = storage_said(record) else {
+            return;
+        };
+        match serde_json::from_slice::<Value>(&value) {
+            Ok(parsed) if parsed.get("format") == Some(&1.into()) => {
+                self.boxes.insert(name, parsed);
+            }
+            _ => {
+                self.boxes.remove(&name);
+            }
+        }
     }
 
     /// How many volumes were left out because their names are no path

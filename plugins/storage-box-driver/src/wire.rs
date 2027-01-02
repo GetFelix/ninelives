@@ -112,6 +112,8 @@ pub enum Where {
         target: String,
         lun: u16,
         #[serde(default)]
+        initiator: Option<String>,
+        #[serde(default)]
         sign_in: Option<By>,
     },
     /// An RBD v2 image on an external Ceph cluster (ADR 0040).
@@ -200,11 +202,11 @@ impl Where {
         };
         match self {
             Self::Nfs { path, file, .. } => {
-                text("a share", path)?;
+                nl_storage_box::nfs::validate_export_path(path)
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
                 // One name in the share's folder, never a way out of it.
                 let ok = |b: u8| b.is_ascii_alphanumeric() || b"-_.".contains(&b);
-                if !path.starts_with('/')
-                    || file.is_empty()
+                if file.is_empty()
                     || file.len() > 200
                     || file.starts_with('.')
                     || !file.bytes().all(ok)
@@ -213,18 +215,28 @@ impl Where {
                 }
             }
             Self::Iscsi {
+                address,
                 target,
                 lun,
+                initiator,
                 sign_in,
-                ..
             } => {
-                text("a target", target)?;
+                nl_storage_box::iscsi::validate_portal_port(address.port())
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+                nl_storage_box::iscsi::validate_target_name(target)
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+                if let Some(init) = initiator {
+                    nl_storage_box::iscsi::validate_iqn(init)
+                        .map_err(|e| anyhow::anyhow!("{e}"))?;
+                }
                 if *lun >= 1 << 14 {
                     bail!("a disk numbered {lun}");
                 }
                 if let Some(by) = sign_in {
                     text("a user", &by.user)?;
-                    text("a credential", &by.credential)?;
+                    if !id_ok(&by.credential) {
+                        bail!("an iSCSI credential {:?}", by.credential);
+                    }
                 }
             }
             Self::Ceph { sign_in, .. } => {

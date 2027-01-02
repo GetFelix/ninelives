@@ -1029,6 +1029,8 @@ fn LiveCreateVolume() -> Element {
     let mut image = use_signal(String::new);
     let mut from_snap = use_signal(String::new);
     let mut machine = use_signal(String::new);
+    let mut storage = use_signal(String::new);
+    let mut lun = use_signal(String::new);
     let mut form_err = use_signal(|| None::<String>);
 
     let machines: Vec<String> = feed
@@ -1037,6 +1039,18 @@ fn LiveCreateVolume() -> Element {
         .value()
         .map(|h| h.iter().map(|m| m.id.clone()).collect())
         .unwrap_or_default();
+    let storage_boxes: Vec<crate::volumes::kept::StorageBox> = feed
+        .volumes
+        .read()
+        .value()
+        .map(|k| k.boxes.clone())
+        .unwrap_or_default();
+    let selected_box = {
+        let sel = storage.read().trim().to_string();
+        storage_boxes.iter().find(|b| b.name == sel).cloned()
+    };
+    let on_storage = selected_box.is_some() || !storage.read().trim().is_empty();
+    let needs_lun = selected_box.as_ref().is_some_and(|b| b.needs_lun);
 
     let last = actor.last.read().clone();
     let vol_name_trimmed = name.read().trim().to_string();
@@ -1052,16 +1066,23 @@ fn LiveCreateVolume() -> Element {
             },
             size_gib.read().trim()
         );
-        if copies.read().trim() == "2" {
-            cmd.push_str(" --copies 2");
-        }
-        if *source_mode.read() == "image" && !image.read().trim().is_empty() {
-            cmd.push_str(&format!(" --image {}", image.read().trim()));
-        } else if *source_mode.read() == "snapshot" && !from_snap.read().trim().is_empty() {
-            cmd.push_str(&format!(" --from {}", from_snap.read().trim()));
-        }
-        if !machine.read().trim().is_empty() {
-            cmd.push_str(&format!(" --machine {}", machine.read().trim()));
+        if on_storage {
+            cmd.push_str(&format!(" --storage {}", storage.read().trim()));
+            if needs_lun && !lun.read().trim().is_empty() {
+                cmd.push_str(&format!(" --lun {}", lun.read().trim()));
+            }
+        } else {
+            if copies.read().trim() == "2" {
+                cmd.push_str(" --copies 2");
+            }
+            if *source_mode.read() == "image" && !image.read().trim().is_empty() {
+                cmd.push_str(&format!(" --image {}", image.read().trim()));
+            } else if *source_mode.read() == "snapshot" && !from_snap.read().trim().is_empty() {
+                cmd.push_str(&format!(" --from {}", from_snap.read().trim()));
+            }
+            if !machine.read().trim().is_empty() {
+                cmd.push_str(&format!(" --machine {}", machine.read().trim()));
+            }
         }
         cmd
     };
@@ -1073,11 +1094,33 @@ fn LiveCreateVolume() -> Element {
             ));
             return;
         };
-        let Ok(parsed_copies) = copies.read().trim().parse::<u8>() else {
-            form_err.set(Some("Copies must be 1 or 2.".to_string()));
-            return;
+        let storage_val = storage.read().trim().to_string();
+        let storage_opt = (!storage_val.is_empty()).then_some(storage_val);
+        let parsed_lun = if storage_opt.is_some() && needs_lun {
+            match lun.read().trim().parse::<u16>() {
+                Ok(n) if n < (1 << 14) => Some(n),
+                _ => {
+                    form_err.set(Some(
+                        "iSCSI volumes require a LUN number between 0 and 16383.".to_string(),
+                    ));
+                    return;
+                }
+            }
+        } else {
+            None
         };
-        let img = if *source_mode.read() == "image" {
+        let parsed_copies = if storage_opt.is_some() {
+            1
+        } else {
+            match copies.read().trim().parse::<u8>() {
+                Ok(c) => c,
+                Err(_) => {
+                    form_err.set(Some("Copies must be 1 or 2.".to_string()));
+                    return;
+                }
+            }
+        };
+        let img = if storage_opt.is_none() && *source_mode.read() == "image" {
             let v = image.read().trim().to_string();
             if v.is_empty() {
                 form_err.set(Some(
@@ -1089,7 +1132,7 @@ fn LiveCreateVolume() -> Element {
         } else {
             None
         };
-        let snap = if *source_mode.read() == "snapshot" {
+        let snap = if storage_opt.is_none() && *source_mode.read() == "snapshot" {
             let v = from_snap.read().trim().to_string();
             if v.is_empty() {
                 form_err.set(Some(
@@ -1101,6 +1144,11 @@ fn LiveCreateVolume() -> Element {
         } else {
             None
         };
+        let machine_opt = if storage_opt.is_none() && !machine.read().trim().is_empty() {
+            Some(machine.read().trim().to_string())
+        } else {
+            None
+        };
         form_err.set(None);
         actor.send.call(VmAsk::VolumeCreate(CreateVolumeForm {
             name: name.read().trim().to_string(),
@@ -1108,7 +1156,9 @@ fn LiveCreateVolume() -> Element {
             copies: parsed_copies,
             image: img,
             from: snap,
-            machine: (!machine.read().trim().is_empty()).then(|| machine.read().trim().to_string()),
+            machine: machine_opt,
+            storage: storage_opt,
+            lun: parsed_lun,
         }));
     };
 
@@ -1190,51 +1240,83 @@ fn LiveCreateVolume() -> Element {
                         value: "{size_gib}",
                         oninput: move |e| size_gib.set(e.value()),
                     }
-                    label { r#for: "vol-copies", class: "muted", "Durability" }
-                    select {
-                        id: "vol-copies",
-                        class: "input",
-                        onchange: move |e| copies.set(e.value()),
-                        option { value: "1", selected: *copies.read() == "1", "1 copy (local NVMe/disk)" }
-                        option { value: "2", selected: *copies.read() == "2", "2 copies (replicated across two hosts)" }
-                    }
-                    label { r#for: "vol-source", class: "muted", "Initial contents" }
-                    select {
-                        id: "vol-source",
-                        class: "input",
-                        onchange: move |e| source_mode.set(e.value()),
-                        option { value: "blank", selected: *source_mode.read() == "blank", "Blank volume" }
-                        option { value: "image", selected: *source_mode.read() == "image", "Copy from cluster image" }
-                        option { value: "snapshot", selected: *source_mode.read() == "snapshot", "Clone from volume snapshot" }
-                    }
-                    if *source_mode.read() == "image" {
-                        label { r#for: "vol-image", class: "muted", "Image" }
-                        input {
-                            id: "vol-image",
+                    if !storage_boxes.is_empty() {
+                        label { r#for: "vol-storage", class: "muted", "Storage backend" }
+                        select {
+                            id: "vol-storage",
                             class: "input mono",
-                            value: "{image}",
-                            placeholder: "system/ubuntu-24.04",
-                            oninput: move |e| image.set(e.value()),
+                            onchange: move |e| storage.set(e.value()),
+                            option { value: "", selected: storage.read().is_empty(), "Cluster machine (local or replicated)" }
+                            for b in storage_boxes.iter() {
+                                option {
+                                    key: "{b.name}",
+                                    value: "{b.name}",
+                                    selected: *storage.read() == b.name,
+                                    "{b.name} ({b.kind})"
+                                }
+                            }
                         }
                     }
-                    if *source_mode.read() == "snapshot" {
-                        label { r#for: "vol-snap", class: "muted", "Source snapshot" }
+                    if needs_lun {
+                        label { r#for: "vol-lun", class: "muted", "iSCSI LUN" }
                         input {
-                            id: "vol-snap",
+                            id: "vol-lun",
                             class: "input mono",
-                            value: "{from_snap}",
-                            placeholder: "pgdata/before-upgrade",
-                            oninput: move |e| from_snap.set(e.value()),
+                            r#type: "number",
+                            min: "0",
+                            max: "16383",
+                            placeholder: "0",
+                            value: "{lun}",
+                            oninput: move |e| lun.set(e.value()),
                         }
                     }
-                    label { r#for: "vol-machine", class: "muted", "Placement host" }
-                    select {
-                        id: "vol-machine",
-                        class: "input mono",
-                        onchange: move |e| machine.set(e.value()),
-                        option { value: "", selected: machine.read().is_empty(), "Automatic (scheduler picks host)" }
-                        for m in machines.iter() {
-                            option { key: "{m}", value: "{m}", selected: *machine.read() == *m, "{m}" }
+                    if !on_storage {
+                        label { r#for: "vol-copies", class: "muted", "Durability" }
+                        select {
+                            id: "vol-copies",
+                            class: "input",
+                            onchange: move |e| copies.set(e.value()),
+                            option { value: "1", selected: *copies.read() == "1", "1 copy (local NVMe/disk)" }
+                            option { value: "2", selected: *copies.read() == "2", "2 copies (replicated across two hosts)" }
+                        }
+                        label { r#for: "vol-source", class: "muted", "Initial contents" }
+                        select {
+                            id: "vol-source",
+                            class: "input",
+                            onchange: move |e| source_mode.set(e.value()),
+                            option { value: "blank", selected: *source_mode.read() == "blank", "Blank volume" }
+                            option { value: "image", selected: *source_mode.read() == "image", "Copy from cluster image" }
+                            option { value: "snapshot", selected: *source_mode.read() == "snapshot", "Clone from volume snapshot" }
+                        }
+                        if *source_mode.read() == "image" {
+                            label { r#for: "vol-image", class: "muted", "Image" }
+                            input {
+                                id: "vol-image",
+                                class: "input mono",
+                                value: "{image}",
+                                placeholder: "system/ubuntu-24.04",
+                                oninput: move |e| image.set(e.value()),
+                            }
+                        }
+                        if *source_mode.read() == "snapshot" {
+                            label { r#for: "vol-snap", class: "muted", "Source snapshot" }
+                            input {
+                                id: "vol-snap",
+                                class: "input mono",
+                                value: "{from_snap}",
+                                placeholder: "pgdata/before-upgrade",
+                                oninput: move |e| from_snap.set(e.value()),
+                            }
+                        }
+                        label { r#for: "vol-machine", class: "muted", "Placement host" }
+                        select {
+                            id: "vol-machine",
+                            class: "input mono",
+                            onchange: move |e| machine.set(e.value()),
+                            option { value: "", selected: machine.read().is_empty(), "Automatic (scheduler picks host)" }
+                            for m in machines.iter() {
+                                option { key: "{m}", value: "{m}", selected: *machine.read() == *m, "{m}" }
+                            }
                         }
                     }
                 }

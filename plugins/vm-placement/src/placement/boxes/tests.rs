@@ -47,8 +47,8 @@ fn san(offset: u64, name: &str) -> Input {
     add(
         offset,
         name,
-        json!({"kind": "iscsi", "address": "10.0.0.6", "target": "iqn.x:vms", "user": "nl",
-            "credential": "san-login"}),
+        json!({"kind": "iscsi", "address": "10.0.0.6", "target": "iqn.2026-12.org.example:vms",
+            "user": "nl", "credential": "san-login"}),
     )
 }
 
@@ -259,8 +259,8 @@ fn what_a_box_doesnt_take() {
     let e = entry(&out, "storage-box.volume.v8").unwrap();
     assert_eq!(
         e["at"],
-        json!({"kind": "iscsi", "address": "10.0.0.6:3260", "target": "iqn.x:vms", "lun": 3,
-            "sign_in": {"user": "nl", "credential": "san-login"}})
+        json!({"kind": "iscsi", "address": "10.0.0.6:3260", "target": "iqn.2026-12.org.example:vms",
+            "lun": 3, "sign_in": {"user": "nl", "credential": "san-login"}})
     );
     // One that no machine ever saw to is gone at once.
     p.step(volume(13, "y", json!({"name": "nas"})));
@@ -791,6 +791,70 @@ fn ceph_rbd_backend_placement_and_failover_epoch_bump() {
         machine: "b".to_owned(),
     });
     let e = entry(&out, "storage-box.volume.v3-d0").unwrap();
+    let start_b = e["start"].as_u64().unwrap();
+    assert_eq!(e["host"], "b");
+    assert!(start_b > start_a);
+}
+
+#[test]
+fn iscsi_backend_custom_initiator_removal_guard_and_failover_epoch_bump() {
+    let mut p = cluster();
+    let iscsi_box = add(
+        1,
+        "san-prod",
+        json!({
+            "kind": "iscsi",
+            "address": "10.20.0.6",
+            "port": 3261,
+            "target": "iqn.2026-12.com.storage:prod-luns",
+            "initiator": "iqn.2026-12.io.github.getfelix:cluster-prod",
+            "user": "nl-san",
+            "credential": "san-chap"
+        }),
+    );
+    assert_eq!(outcome(&mut p, iscsi_box), Outcome::Made { host: None });
+
+    let out = p.step(vm(
+        2,
+        "db",
+        CREATE,
+        json!([{"size_gib": 20, "boot": true, "storage": {"name": "san-prod", "lun": 7}}]),
+    ));
+    let e = entry(&out, "storage-box.volume.v2-d0").unwrap();
+    let start_a = e["start"].as_u64().unwrap();
+    assert_eq!(
+        e["at"],
+        json!({
+            "kind": "iscsi",
+            "address": "10.20.0.6:3261",
+            "target": "iqn.2026-12.com.storage:prod-luns",
+            "lun": 7,
+            "initiator": "iqn.2026-12.io.github.getfelix:cluster-prod",
+            "sign_in": {"user": "nl-san", "credential": "san-chap"}
+        })
+    );
+
+    // Removing the iSCSI box while a volume exists on it is refused.
+    assert_eq!(
+        why(
+            &mut p,
+            decision(3, "san-prod", "ninelives:storage/remove@1", json!({}))
+        ),
+        "storage_in_use"
+    );
+
+    // Bring VM online on `a`, then fail over to `b` via vm-ha with strictly bumped epoch.
+    local(&mut p, &out);
+    let out = p.step(said("a", "v2-d0", start_a, true, Some(20 * GIB)));
+    assert!(entry(&out, "vm-qemu.vm.db").is_some());
+
+    let vm_start = p.vms["db"].start;
+    let out = p.step(Input::Moved {
+        vm: "db".to_owned(),
+        number: vm_start + 1,
+        machine: "b".to_owned(),
+    });
+    let e = entry(&out, "storage-box.volume.v2-d0").unwrap();
     let start_b = e["start"].as_u64().unwrap();
     assert_eq!(e["host"], "b");
     assert!(start_b > start_a);

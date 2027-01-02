@@ -58,6 +58,7 @@ CRATES = [
     "storage_box_driver",
     "join",
     "fuzz",
+    "trust",
     "issuer",
 ]
 # Crate jobs that run on an arm runner, with their crate's own output.
@@ -165,10 +166,11 @@ class Outputs(unittest.TestCase):
         # nl-issuer is in the issuer image, which the formation test boots.
         self.assertEqual(ran("pull_request", "issuer/src/lib.rs") - {"run"}, {"issuer", "security_relay"})
         self.assertIn("run", ran("pull_request", "issuer/src/lib.rs"))
-        # The issuer and the fuzz targets build from the join, and every
-        # image holds its programs (#5), so the x86_64 image jobs run too.
-        self.assertEqual(ran("pull_request", "join/src/lib.rs") - {"run"}, {"join", "fuzz", "issuer", "fx", "security_relay", "web"})
+        # The issuer, trust updater, and the fuzz targets build from the join,
+        # and every image holds its programs (#5), so the x86_64 image jobs run too.
+        self.assertEqual(ran("pull_request", "join/src/lib.rs") - {"run"}, {"join", "fuzz", "trust", "issuer", "fx", "security_relay", "web"})
         self.assertIn("run", ran("pull_request", "join/src/lib.rs"))
+        self.assertEqual(ran("pull_request", "trust/src/bundle.rs"), {"trust"})
 
     def test_files_a_crates_tests_read_run_it(self):
         self.assertIn("init", ran("pull_request", "docs/components/init.md"))

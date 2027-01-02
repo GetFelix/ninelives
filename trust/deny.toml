@@ -1,0 +1,29 @@
+# cargo deny for nl-trust, matching join/deny.toml and web/deny.toml (decision 0005).
+# ring, untrusted and rustls-webpki are ISC, and subtle is BSD-3-Clause, as in
+# join/. Each exception is scoped to those crates only.
+[graph]
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+
+[advisories]
+yanked = "deny"
+
+[licenses]
+allow = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception"]
+confidence-threshold = 0.93
+exceptions = [
+    { name = "ring", allow = ["ISC"] },
+    { name = "untrusted", allow = ["ISC"] },
+    { name = "rustls-webpki", allow = ["ISC"] },
+    { name = "subtle", allow = ["BSD-3-Clause"] },
+    { name = "unicode-ident", allow = ["Unicode-3.0"] },
+]
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+# The join crate, by path. Both are publish = false.
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

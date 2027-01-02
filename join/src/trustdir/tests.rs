@@ -444,3 +444,83 @@ fn generation_names_are_exact() {
     }
     assert_eq!(generation_dir(12), "g12");
 }
+
+#[test]
+fn verify_and_status_are_read_only_and_rotate_signers() {
+    let t = Tree::new();
+    let data = t.data();
+    let c = cluster();
+    install_first(&data, &c.first).unwrap();
+
+    let st = status(&data).unwrap();
+    assert_eq!(st.generation, 1);
+    assert_eq!(st.set.next_signer, c.issuer.spki);
+    assert_eq!(st.fingerprint, trustset::fingerprint(&c.first));
+
+    // Generation 2 rotates the issuer root and names the new key as next_signer.
+    let next_issuer = crate::trustset::tests::Root::new("issuer-root-2");
+    let gen2 = c.issuer.sign(
+        encode(&Unsigned {
+            issuer_name: b"issuer.lab",
+            generation: 2,
+            roots: [
+                &[c.issuer.cert.clone(), next_issuer.cert.clone()],
+                std::slice::from_ref(&c.cluster),
+                std::slice::from_ref(&c.internal),
+                std::slice::from_ref(&c.raft),
+                std::slice::from_ref(&c.storage),
+                std::slice::from_ref(&c.credentials),
+            ],
+            next_signer: &next_issuer.spki,
+        })
+        .unwrap(),
+    );
+
+    // Dry-run verify accepts gen2 without modifying disk.
+    let (outcome, parsed) = verify(&data, &gen2, now()).unwrap();
+    assert_eq!(outcome, Outcome::Install);
+    assert_eq!(parsed.generation, 2);
+    assert_eq!(t.current(), "g1");
+    assert_eq!(t.generations(), ["g1"]);
+
+    // Install gen2.
+    assert_eq!(install(&data, &gen2, now()).unwrap(), Installed::New(2));
+    assert_eq!(t.current(), "g2");
+    let st2 = status(&data).unwrap();
+    assert_eq!(st2.generation, 2);
+    assert_eq!(st2.set.next_signer, next_issuer.spki);
+
+    // Generation 3 drops old issuer root; must be signed by next_issuer, not old issuer.
+    let gen3_unsigned = encode(&Unsigned {
+        issuer_name: b"issuer.lab",
+        generation: 3,
+        roots: [
+            std::slice::from_ref(&next_issuer.cert),
+            std::slice::from_ref(&c.cluster),
+            std::slice::from_ref(&c.internal),
+            std::slice::from_ref(&c.raft),
+            std::slice::from_ref(&c.storage),
+            std::slice::from_ref(&c.credentials),
+        ],
+        next_signer: &next_issuer.spki,
+    })
+    .unwrap();
+    let gen3_old_signer = c.issuer.sign(gen3_unsigned.clone());
+    assert!(matches!(
+        verify(&data, &gen3_old_signer, now()),
+        Err(Error::Refused(Refused::Signature))
+    ));
+    assert!(matches!(
+        install(&data, &gen3_old_signer, now()),
+        Err(Error::Refused(Refused::Signature))
+    ));
+    assert_eq!(t.current(), "g2");
+
+    let gen3_new_signer = next_issuer.sign(gen3_unsigned);
+    assert_eq!(
+        install(&data, &gen3_new_signer, now()).unwrap(),
+        Installed::New(3)
+    );
+    assert_eq!(t.current(), "g3");
+    assert_eq!(t.generations(), ["g2", "g3"]);
+}

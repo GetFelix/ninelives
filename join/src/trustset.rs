@@ -142,6 +142,13 @@ impl TrustSet {
     pub fn signature(&self) -> Option<&[u8; SIGNATURE_LEN]> {
         self.signature.as_ref()
     }
+
+    /// The leading bytes of `raw` covered by the signature (or all of `raw`
+    /// for an unsigned generation-1 set).
+    #[must_use]
+    pub fn signed_bytes<'a>(&self, raw: &'a [u8]) -> &'a [u8] {
+        signed_part(self, raw)
+    }
 }
 
 /// Why a candidate is refused. The installed set stays current for every
@@ -433,6 +440,60 @@ pub fn with_signature(
 ) -> Result<Vec<u8>, records::RecordError> {
     records::push(&mut unsigned, TAG_SIGNATURE, signature)?;
     Ok(unsigned)
+}
+
+/// SHA-256 fingerprint of a trust set's encoded bytes (or signed prefix).
+#[must_use]
+pub fn fingerprint(bytes: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).into()
+}
+
+/// Builds the join's unsigned generation-1 set from the pinned `issuer_root`
+/// and the other five roots carried in the issuer's [`Issued`] answer
+/// (trust-updater.md, "The signed set"). The pinned issuer root's public key
+/// is named as the signer of generation 2.
+///
+/// # Errors
+///
+/// [`Refused::Root`] if `issuer_root` does not parse as a self-signed P-256 CA
+/// with a valid SPKI, or [`Refused::Shape`] / [`Refused::Size`] if the
+/// resulting set does not satisfy [`parse`].
+pub fn from_issued(
+    issuer_name: &[u8],
+    issuer_root: &[u8],
+    issued: &crate::wire::Issued,
+) -> Result<Vec<u8>, Refused> {
+    let cert = der::parse(issuer_root).map_err(|_| Refused::Root(Ca::Issuer))?;
+    if !self_signed_p256_ca(&cert) {
+        return Err(Refused::Root(Ca::Issuer));
+    }
+    let next_signer: [u8; SPKI_LEN] = cert
+        .spki
+        .try_into()
+        .map_err(|_| Refused::Root(Ca::Issuer))?;
+    let issuer_roots = [issuer_root.to_vec()];
+    let cluster_roots = [issued.cluster_root.clone()];
+    let internal_roots = [issued.internal_root.clone()];
+    let raft_roots = [issued.raft_root.clone()];
+    let storage_roots = [issued.storage_root.clone()];
+    let credentials_roots = [issued.credentials_root.clone()];
+    let bytes = encode(&Unsigned {
+        issuer_name,
+        generation: 1,
+        roots: [
+            &issuer_roots,
+            &cluster_roots,
+            &internal_roots,
+            &raft_roots,
+            &storage_roots,
+            &credentials_roots,
+        ],
+        next_signer: &next_signer,
+    })
+    .map_err(|_| Refused::Shape("a field is too long"))?;
+    let _ = parse(&bytes)?;
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -874,5 +935,38 @@ pub(crate) mod tests {
         // Installed in either form, the other form is the same set.
         assert_eq!(check(&other, &two, now()).unwrap().0, Outcome::Same);
         assert_eq!(check(&two, &other, now()).unwrap().0, Outcome::Same);
+    }
+
+    #[test]
+    fn from_issued_builds_generation_1_ready_for_rotation() {
+        let c = cluster();
+        let issued = crate::wire::Issued {
+            node_id: "node-1".to_owned(),
+            role: crate::state::Role::Worker,
+            incarnation: [7; 16],
+            time: now(),
+            cluster_root: c.cluster.clone(),
+            internal_root: c.internal.clone(),
+            raft_root: c.raft.clone(),
+            storage_root: c.storage.clone(),
+            credentials_root: c.credentials.clone(),
+            certs: Vec::new(),
+            env: Vec::new(),
+            seed: None,
+            people_root: None,
+            lease_keys: None,
+        };
+        let gen1 = from_issued(b"issuer.lab", &c.issuer.cert, &issued).unwrap();
+        assert_eq!(gen1, c.first);
+        let parsed = parse(&gen1).unwrap();
+        assert_eq!(
+            fingerprint(parsed.signed_bytes(&gen1)),
+            fingerprint(&c.first)
+        );
+        // Invalid issuer root is refused.
+        assert_eq!(
+            from_issued(b"issuer.lab", b"not-a-cert", &issued).unwrap_err(),
+            Refused::Root(Ca::Issuer)
+        );
     }
 }

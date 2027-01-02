@@ -5,6 +5,7 @@
   tools/cluster.sh status                 its machines, and what to do next
   tools/cluster.sh app                    open mission control on it
   tools/cluster.sh seed-apps [APP...]     upload nl-runner and advertised Library container app images
+  tools/cluster.sh seed-os [OS...]        download and upload OS VM cloud images (debian-13, ubuntu-24.04, fedora-41)
   tools/cluster.sh fx ARG...              fx, connected to it as its operator
   tools/cluster.sh logs NAME [SERVICE]    show console log, host service log, or $DATA/init/output/<service>
   tools/cluster.sh diag                   dump cluster, VM, app, S3, and driver logs for triage
@@ -76,7 +77,7 @@ ISSUER_PORT, PEOPLE_PORT, CLIENT_PORT, API_PORT, S3_PORT = 7443, 7444, 5000, 844
 S3_BUCKET, S3_REGION = "ninelives", "us-east-1"
 S3_ACCESS_KEY, S3_SECRET_KEY = "ninelives-dev", "ninelives-dev-secret"
 S3_URL = f"https://{HERE}:{S3_PORT}/{S3_BUCKET}"
-MEMORY_MIB = {"issuer": 768, "core": 1536, "storage": 1536, "worker": 1024, "compute": 3072}
+MEMORY_MIB = {"issuer": 768, "core": 1536, "storage": 1536, "worker": 1024, "compute": 4096}
 VCPU = {"issuer": 2, "core": 2, "storage": 2, "worker": 2, "compute": 4}
 # The namespace whose programs run on this cluster: `system`, on the core
 # machines, since it is the one with admission until 0036 is built. `default`,
@@ -85,7 +86,7 @@ NAMESPACE = "system"
 CORES = (1, 3, 5)
 # How big each machine's disk may grow. The file is sparse, so a new one takes
 # what the image takes. Compute workers keep a volumes partition for nested VMs.
-DISK_GIB = {"issuer": 4, "core": 12, "storage": 24, "worker": 12, "compute": 32}
+DISK_GIB = {"issuer": 4, "core": 12, "storage": 24, "worker": 12, "compute": 64}
 PARTITION = 1 << 20
 CONFIG_PARTITION, PEOPLE_PARTITION = "ninelives-config", "ninelives-people"
 # The disk whose serial says that the RTC is this computer's own clock
@@ -822,6 +823,7 @@ class Cluster:
         self.disks, self.logs, self.run = root / "disks", root / "logs", root / "run"
         self.operator, self.ceremony_dir = root / "operator", root / "ceremony"
         self.s3_dir, self.app_images_dir = root / "s3", root / "app-images"
+        self.os_images_dir = root / "os-images"
         self.state_file = root / "cluster.json"
         self.kit = Kit(root / "kit")
         self.programs = Programs(self.run, self.logs)
@@ -861,7 +863,15 @@ class Cluster:
     def folders(self) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
         os.chmod(self.root, 0o700)
-        for folder in (self.disks, self.logs, self.run, self.operator, self.s3_dir, self.app_images_dir):
+        for folder in (
+            self.disks,
+            self.logs,
+            self.run,
+            self.operator,
+            self.s3_dir,
+            self.app_images_dir,
+            self.os_images_dir,
+        ):
             folder.mkdir(mode=0o700, exist_ok=True)
         (self.root / "README").write_text(
             f"{MARKER}: a NineLives cluster on this computer, made by tools/cluster.sh.\n"
@@ -1218,6 +1228,11 @@ class Cluster:
                 self.seed_apps()
             except (Stop, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
                 say(f"    app image seeding skipped ({e}); run `tools/cluster.sh seed-apps` when online")
+            say("    seeding default OS VM image (default/debian-13)")
+            try:
+                self.seed_os(["debian-13"])
+            except (Stop, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+                say(f"    OS image seeding skipped ({e}); run `tools/cluster.sh seed-os debian-13` when online")
         say("7/7 a sample shop sends its orders to a fraud check, one a second for a minute")
         self.open_shop()
 
@@ -1405,6 +1420,119 @@ class Cluster:
             say(f"    uploading {app.library_image}…")
             self._upload_image_file(erofs, app.library_image, force=force)
             say(f"  [{step}/{total}] {app.library_image} ready")
+
+    @staticmethod
+    def _os_image_catalog(machine_arch: str) -> dict[str, dict[str, str]]:
+        """Known regular OS cloud images matching Mission Control's Library templates."""
+        deb_arch = "arm64" if machine_arch == "aarch64" else "amd64"
+        debian_url = ""
+        debian_sha512 = ""
+        guest_toml = REPO / "plugins" / "vm-qemu" / "guest-images.toml"
+        if guest_toml.is_file():
+            section = "debian.aarch64" if machine_arch == "aarch64" else "debian"
+            cur = ""
+            for raw in guest_toml.read_text(encoding="utf-8").splitlines():
+                line = raw.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if line.startswith("[") and line.endswith("]"):
+                    cur = line[1:-1].strip()
+                    continue
+                if cur == section and "=" in line:
+                    k, v = [p.strip() for p in line.split("=", 1)]
+                    v = v.strip('"').strip("'")
+                    if k == "url":
+                        debian_url = v
+                    elif k == "sha512":
+                        debian_sha512 = v
+        if not debian_url:
+            debian_url = f"https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-{deb_arch}.qcow2"
+        return {
+            "debian-13": {
+                "library_image": "default/debian-13",
+                "filename": f"debian-13-genericcloud-{deb_arch}.qcow2",
+                "url": debian_url,
+                "sha512": debian_sha512,
+            },
+            "ubuntu-24.04": {
+                "library_image": "default/ubuntu-24.04",
+                "filename": f"ubuntu-24.04-server-cloudimg-{deb_arch}.qcow2",
+                "url": f"https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-{deb_arch}.img",
+                "sha512": "",
+            },
+            "fedora-41": {
+                "library_image": "default/fedora-41",
+                "filename": f"fedora-41-cloud-base-{machine_arch}.qcow2",
+                "url": (
+                    f"https://download.fedoraproject.org/pub/fedora/linux/releases/41/Cloud/"
+                    f"{machine_arch}/images/Fedora-Cloud-Base-Generic-41-1.4.{machine_arch}.qcow2"
+                ),
+                "sha512": "",
+            },
+        }
+
+    @staticmethod
+    def _sha512(path: pathlib.Path) -> str:
+        h = hashlib.sha512()
+        with path.open("rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        return h.hexdigest()
+
+    def _download_os_image(self, url: str, dest: pathlib.Path, expected_sha512: str = "", force: bool = False) -> pathlib.Path:
+        if dest.is_file() and not force:
+            if not expected_sha512 or self._sha512(dest) == expected_sha512:
+                return dest
+        dest.parent.mkdir(mode=0o700, exist_ok=True)
+        part = dest.with_suffix(dest.suffix + ".part")
+        part.unlink(missing_ok=True)
+        say(f"    downloading {url}…")
+        done = subprocess.run(
+            ["curl", "--fail", "--location", "--retry", "3", "-#", "--output", str(part), url],
+        )
+        if done.returncode != 0:
+            part.unlink(missing_ok=True)
+            raise Stop(f"could not download {url}")
+        if expected_sha512:
+            got = self._sha512(part)
+            if got != expected_sha512:
+                part.unlink(missing_ok=True)
+                raise Stop(f"SHA-512 mismatch for {dest.name}: expected {expected_sha512[:16]}…, got {got[:16]}…")
+        part.replace(dest)
+        return dest
+
+    def seed_os(self, names: list[str] | None = None, force: bool = False) -> None:
+        """Download (cached across resets) and upload regular OS VM cloud images."""
+        self.ready()
+        if not any(m.compute for m in self.machines):
+            raise Stop("this cluster has no compute machines: start one with `tools/cluster.sh up --compute 2`")
+        self.grant_operator_dev_rights()
+        self.s3_up()
+        self.setup_dev_bucket()
+
+        catalog = self._os_image_catalog(arch())
+        wanted = [n.strip().lower() for n in (names or ["debian-13"]) if n.strip()]
+        unknown = sorted(set(wanted) - set(catalog))
+        if unknown:
+            raise Stop(f"unknown OS image(s): {', '.join(unknown)} (available: {', '.join(sorted(catalog))})")
+
+        already = set() if force else self._uploaded_images()
+        total = len(wanted)
+        for idx, os_id in enumerate(wanted, 1):
+            spec = catalog[os_id]
+            lib_name = spec["library_image"]
+            if lib_name in already:
+                say(f"  [{idx}/{total}] {lib_name} (already uploaded)")
+                continue
+            local = self._download_os_image(
+                spec["url"],
+                self.os_images_dir / spec["filename"],
+                expected_sha512=spec["sha512"],
+                force=force,
+            )
+            say(f"    uploading {lib_name} (converting qcow2 & encrypting)…")
+            self._upload_image_file(local, lib_name, force=force)
+            say(f"  [{idx}/{total}] {lib_name} ready")
 
     def until(self, seconds: float, what: str, ask, every: float):
         """What `ask` came to, once it raises nothing and isn't false."""
@@ -2070,6 +2198,9 @@ def main(argv: list[str] | None = None) -> int:
     seed.add_argument("--runner", type=pathlib.Path, help="override path to nl-runner disk image")
     seed.add_argument("--force", action="store_true", help="re-pull, re-flatten, and re-upload even if already present")
     seed.add_argument("--tag", action="append", metavar="NAME=TAG", help="override upstream OCI tag for an app")
+    seed_os = sub.add_parser("seed-os", help="download (cached) and upload OS VM cloud images (debian-13, ubuntu-24.04, fedora-41)")
+    seed_os.add_argument("images", nargs="*", help="OS image IDs (debian-13, ubuntu-24.04, fedora-41); defaults to debian-13")
+    seed_os.add_argument("--force", action="store_true", help="re-download and re-upload even if already present")
     readings = sub.add_parser("readings")
     readings.add_argument("program", nargs="?", default="load-alert")
     readings.add_argument("--seconds", type=float, help="stop after this long")
@@ -2100,6 +2231,11 @@ def main(argv: list[str] | None = None) -> int:
                 runner_path=args.runner,
                 force=args.force,
                 tag_overrides=_parse_tag_overrides(args.tag),
+            )
+        elif args.command == "seed-os":
+            cluster.seed_os(
+                names=args.images or None,
+                force=args.force,
             )
         elif args.command == "logs":
             cluster.show_logs(args.target, args.service, lines=args.lines, list_services=args.list_services)

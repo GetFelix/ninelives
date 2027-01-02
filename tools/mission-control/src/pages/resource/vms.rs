@@ -745,14 +745,18 @@ pub(super) fn One(name: String) -> Element {
             None if look.vms.is_none() => rsx! {},
             None => rsx! {
                 Panel { title: "No such virtual machine".to_string(),
-                    p { style: "margin:0",
+                    p { style: "margin:0 0 var(--space-3)",
                         if look.stale {
                             "“{name}” was not in the list when it was last read."
                         } else if look.current && look.left_out.is_empty() {
-                            "There is no virtual machine called “{name}”. One that was deleted leaves the list."
+                            "There is no virtual machine called “{name}”. If you just started it from the Library, vm-placement may still be scheduling it — or may have refused it (for example, insufficient free memory or disk on compute nodes). Deleted VMs also leave the list."
                         } else {
                             "“{name}” is not among the virtual machines that were read."
                         }
+                    }
+                    div { class: "actions",
+                        Link { class: "btn", to: Route::Activity {}, "Check Activity & requests" }
+                        Link { class: "btn", to: Route::Cluster {}, "Check compute capacity" }
                     }
                 }
             },

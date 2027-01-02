@@ -65,6 +65,7 @@ fn vm_create_preview(
     hosts: &[Host],
     existing_vms: &[String],
     attached_volumes: &[(String, String)],
+    uploaded_images: Option<&[String]>,
 ) -> VmCreatePreview {
     let mut blockers = Vec::new();
     let mut warnings = Vec::new();
@@ -127,6 +128,21 @@ fn vm_create_preview(
             );
         }
         let img = d.image.trim();
+        if !img.is_empty()
+            && let Some(known) = uploaded_images
+            && !known.iter().any(|k| k == img)
+        {
+            if let Some(tpl) = OS_VM_TEMPLATES.iter().find(|t| t.image == img) {
+                blockers.push(format!(
+                    "Image “{img}” is not uploaded to this cluster yet. Run `tools/cluster.sh seed-os {}` or select an uploaded image.",
+                    tpl.id
+                ));
+            } else {
+                blockers.push(format!(
+                    "Image “{img}” is not uploaded to this cluster yet. Upload it with `fx image upload <file.qcow2> --name {img} --kind disk` or clear the image for a blank disk."
+                ));
+            }
+        }
         gib.map(|size_gib| CreateDiskSpec::New {
             size_gib,
             image: (!img.is_empty()).then(|| img.to_string()),
@@ -388,8 +404,8 @@ pub(crate) const OS_VM_TEMPLATES: [OsVmTemplate; 3] = [
         default_name: "debian-vm",
         user: "debian",
         vcpus: "2",
-        memory_mib: "2048",
-        size_gib: "20",
+        memory_mib: "1024",
+        size_gib: "10",
         summary: "Minimal Debian 13 cloud server VM with virtio-net, cloud-init SSH, and persistent XFS boot disk.",
     },
     OsVmTemplate {
@@ -400,8 +416,8 @@ pub(crate) const OS_VM_TEMPLATES: [OsVmTemplate; 3] = [
         default_name: "ubuntu-vm",
         user: "ubuntu",
         vcpus: "2",
-        memory_mib: "2048",
-        size_gib: "20",
+        memory_mib: "1024",
+        size_gib: "10",
         summary: "Ubuntu 24.04 LTS Server cloud VM with cloud-init SSH, systemd, and persistent XFS boot disk.",
     },
     OsVmTemplate {
@@ -412,8 +428,8 @@ pub(crate) const OS_VM_TEMPLATES: [OsVmTemplate; 3] = [
         default_name: "fedora-vm",
         user: "fedora",
         vcpus: "2",
-        memory_mib: "2048",
-        size_gib: "20",
+        memory_mib: "1024",
+        size_gib: "10",
         summary: "Fedora 41 Cloud Base VM with SELinux enforcing, cloud-init SSH, and persistent XFS boot disk.",
     },
 ];
@@ -481,6 +497,7 @@ fn LiveCreateVm(#[props(default)] template: Option<String>) -> Element {
     let mut vol_name = use_signal(String::new);
     let mut existing_vol = use_signal(String::new);
     let mut network = use_signal(String::new);
+    let mut network_touched = use_signal(|| false);
     let mut address = use_signal(String::new);
     let mut user = use_signal(|| {
         preset
@@ -519,6 +536,26 @@ fn LiveCreateVm(#[props(default)] template: Option<String>) -> Element {
         .value()
         .map(|k| k.networks.iter().map(|n| n.name.clone()).collect())
         .unwrap_or_default();
+    let uploaded_images: Option<Vec<String>> = feed.images.read().value().map(|imgs| {
+        imgs.iter()
+            .filter(|i| i.uploaded() && i.is_disk())
+            .map(|i| i.name.clone())
+            .collect()
+    });
+    let os_disk_images: Vec<String> = uploaded_images
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .filter(|name| !name.starts_with("system/app-") && name.as_str() != "system/nl-runner")
+        .cloned()
+        .collect();
+    let effective_network = if *network_touched.read() {
+        network.read().clone()
+    } else if network.read().is_empty() {
+        networks.first().cloned().unwrap_or_default()
+    } else {
+        network.read().clone()
+    };
     let hosts: Vec<Host> = feed.machines.read().value().cloned().unwrap_or_default();
     let machines: Vec<String> = hosts.iter().map(|m| m.id.clone()).collect();
     let existing_vms: Vec<String> = {
@@ -540,7 +577,7 @@ fn LiveCreateVm(#[props(default)] template: Option<String>) -> Element {
             image: &image.read(),
             vol_name: &vol_name.read(),
             existing_vol: &existing_vol.read(),
-            network: &network.read(),
+            network: &effective_network,
             address: &address.read(),
             user: &user.read(),
             ssh_key: &ssh_key.read(),
@@ -552,7 +589,24 @@ fn LiveCreateVm(#[props(default)] template: Option<String>) -> Element {
         &hosts,
         &existing_vms,
         &attached_volumes,
+        uploaded_images.as_deref(),
     );
+
+    let img_trimmed = image.read().trim().to_string();
+    let missing_image_cmd: Option<(String, String)> = if *disk_mode.read() == "new"
+        && !img_trimmed.is_empty()
+        && uploaded_images
+            .as_deref()
+            .is_some_and(|known| !known.iter().any(|k| k == &img_trimmed))
+    {
+        let cmd = match OS_VM_TEMPLATES.iter().find(|t| t.image == img_trimmed) {
+            Some(tpl) => format!("tools/cluster.sh seed-os {}", tpl.id),
+            None => format!("fx image upload <file.qcow2> --name {img_trimmed} --kind disk"),
+        };
+        Some((img_trimmed.clone(), cmd))
+    } else {
+        None
+    };
 
     let last = actor.last.read().clone();
     let vm_name_trimmed = name.read().trim().to_string();
@@ -577,6 +631,29 @@ fn LiveCreateVm(#[props(default)] template: Option<String>) -> Element {
             actions: rsx! {
                 Link { class: "btn", to: Route::Resources { noun: "vm".to_string() }, "All virtual machines" }
             },
+        }
+        if let Some((missing_name, seed_cmd)) = missing_image_cmd {
+            div { class: "callout", role: "status", style: "margin-bottom:var(--space-3)",
+                div { style: "display:flex;flex-direction:column;gap:var(--space-2)",
+                    div {
+                        span { class: "strong", "Image {missing_name} is not uploaded to this cluster yet. " }
+                        "Import it once in your terminal — this page updates automatically as soon as the upload finishes:"
+                    }
+                    div { class: "fx-inline",
+                        code { class: "mono xs", "{seed_cmd}" }
+                        crate::copy::CopyButton {
+                            text: seed_cmd,
+                            compact: true,
+                            aria_label: Some("Copy image import command".to_string()),
+                        }
+                        button {
+                            class: "btn",
+                            onclick: move |_| image.set(String::new()),
+                            "Use blank disk instead"
+                        }
+                    }
+                }
+            }
         }
         if let Some(err) = form_err() {
             div { class: "callout", role: "status", style: "margin-bottom:var(--space-3)",
@@ -676,12 +753,24 @@ fn LiveCreateVm(#[props(default)] template: Option<String>) -> Element {
                             value: "{size_gib}",
                             oninput: move |e| size_gib.set(e.value()),
                         }
+                        if !os_disk_images.is_empty() {
+                            label { r#for: "vm-image-pick", class: "muted", "Uploaded images" }
+                            select {
+                                id: "vm-image-pick",
+                                class: "input mono",
+                                onchange: move |e| image.set(e.value()),
+                                option { value: "", selected: image.read().trim().is_empty(), "Blank boot disk (no image)" }
+                                for img_name in os_disk_images.iter() {
+                                    option { key: "{img_name}", value: "{img_name}", selected: image.read().trim() == img_name.as_str(), "{img_name}" }
+                                }
+                            }
+                        }
                         label { r#for: "vm-image", class: "muted", "Image (optional)" }
                         input {
                             id: "vm-image",
                             class: "input mono",
                             value: "{image}",
-                            placeholder: "default/debian-13",
+                            placeholder: "default/debian-13 (or blank for empty disk)",
                             oninput: move |e| image.set(e.value()),
                         }
                         label { r#for: "vm-volname", class: "muted", "Volume name (optional)" }
@@ -723,18 +812,24 @@ fn LiveCreateVm(#[props(default)] template: Option<String>) -> Element {
                         input {
                             id: "vm-net",
                             class: "input mono",
-                            value: "{network}",
-                            placeholder: "optional (e.g. demo-net)",
-                            oninput: move |e| network.set(e.value()),
+                            value: "{effective_network}",
+                            placeholder: "optional (e.g. app-net)",
+                            oninput: move |e| {
+                                network_touched.set(true);
+                                network.set(e.value());
+                            },
                         }
                     } else {
                         select {
                             id: "vm-net",
                             class: "input mono",
-                            onchange: move |e| network.set(e.value()),
-                            option { value: "", "No network card" }
+                            onchange: move |e| {
+                                network_touched.set(true);
+                                network.set(e.value());
+                            },
+                            option { value: "", selected: effective_network.is_empty(), "No network card" }
                             for n in networks.iter() {
-                                option { key: "{n}", value: "{n}", selected: *network.read() == *n, "{n}" }
+                                option { key: "{n}", value: "{n}", selected: effective_network == *n, "{n}" }
                             }
                         }
                     }
@@ -1694,7 +1789,13 @@ mod tests {
 
     #[test]
     fn valid_vm_create_preview_renders_json_and_cli() {
-        let p = vm_create_preview(&draft(), &data::hosts(), &[], &[]);
+        let p = vm_create_preview(
+            &draft(),
+            &data::hosts(),
+            &[],
+            &[],
+            Some(&["default/debian-13".to_string()]),
+        );
         assert!(p.blockers.is_empty(), "{:?}", p.blockers);
         assert!(p.warnings.is_empty(), "{:?}", p.warnings);
         assert!(p.form.is_some());
@@ -1714,6 +1815,19 @@ mod tests {
     }
 
     #[test]
+    fn missing_os_image_blocks_with_seed_os_hint() {
+        let p = vm_create_preview(&draft(), &data::hosts(), &[], &[], Some(&[]));
+        assert!(p.form.is_none());
+        assert!(
+            p.blockers
+                .iter()
+                .any(|b| b.contains("default/debian-13") && b.contains("seed-os debian-13")),
+            "{:?}",
+            p.blockers
+        );
+    }
+
+    #[test]
     fn duplicate_name_and_attached_volume_are_blockers() {
         let mut d = draft();
         d.disk_mode = "existing";
@@ -1723,6 +1837,7 @@ mod tests {
             &data::hosts(),
             &["web-1".to_string()],
             &[("pgdata".to_string(), "pg-replica".to_string())],
+            None,
         );
         assert!(p.form.is_none());
         assert!(p.blockers.iter().any(|b| b.contains("already exists")));
@@ -1736,7 +1851,7 @@ mod tests {
         d.memory_mib = "1025"; // odd MiB
         d.network = "";
         d.address = "10.20.0.10";
-        let p = vm_create_preview(&d, &data::hosts(), &[], &[]);
+        let p = vm_create_preview(&d, &data::hosts(), &[], &[], None);
         assert!(p.form.is_none());
         assert!(p.blockers.iter().any(|b| b.contains("stopped reporting")));
         assert!(p.blockers.iter().any(|b| b.contains("even number")));

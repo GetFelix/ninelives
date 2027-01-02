@@ -142,6 +142,18 @@ fn say(news: News) -> (&'static str, String) {
             };
             ("app", format!("[{line}]"))
         }
+        News::Images(found) => {
+            let line = match found {
+                Ok(all) => all
+                    .images
+                    .into_iter()
+                    .map(|i| i.name)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                Err(why) => format!("unread {why:?}"),
+            };
+            ("img", format!("[{line}]"))
+        }
         News::Slow => ("cluster", "slow".to_owned()),
         News::Lost(why) => ("cluster", format!("lost {why}")),
     }

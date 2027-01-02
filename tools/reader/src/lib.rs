@@ -57,6 +57,7 @@ pub mod figures;
 pub mod follow;
 pub mod formats;
 mod http;
+pub mod images;
 pub mod labels;
 pub mod library;
 pub mod names;

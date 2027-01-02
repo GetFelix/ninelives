@@ -147,7 +147,7 @@ class Machines(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("-machine") + 1], "virt,accel=hvf,gic-version=3,virtualization=on,highmem=on")
         self.assertEqual(cmd[cmd.index("-cpu") + 1], "host")
         self.assertEqual(cmd[cmd.index("-smp") + 1], "4")
-        self.assertEqual(cmd[cmd.index("-m") + 1], "3072")
+        self.assertEqual(cmd[cmd.index("-m") + 1], "4096")
 
         # Apple silicon without HVF EL2 opt-in: compute worker runs under TCG EL2 so UEFI boots with /dev/kvm.
         with mock.patch.object(dc, "arch", return_value="aarch64"):
@@ -163,7 +163,7 @@ class Machines(unittest.TestCase):
         self.assertEqual(cmd_x86[cmd_x86.index("-machine") + 1], "q35,accel=kvm")
         self.assertEqual(cmd_x86[cmd_x86.index("-cpu") + 1], "host")
         self.assertEqual(cmd_x86[cmd_x86.index("-smp") + 1], "4")
-        self.assertEqual(cmd_x86[cmd_x86.index("-m") + 1], "3072")
+        self.assertEqual(cmd_x86[cmd_x86.index("-m") + 1], "4096")
 
     def test_nested_virtualization_detection_and_qemu_version_gate(self):
         with mock.patch.object(dc, "arch", return_value="aarch64"), \
@@ -431,6 +431,7 @@ class FormationOrder(unittest.TestCase):
                  mock.patch.object(cluster, "s3_up", side_effect=lambda: events.append("s3_up")), \
                  mock.patch.object(cluster, "setup_dev_bucket", side_effect=lambda: events.append("bucket")), \
                  mock.patch.object(cluster, "seed_apps", side_effect=lambda: events.append("seed_apps")), \
+                 mock.patch.object(cluster, "seed_os", side_effect=lambda names=None: events.append(f"seed_os:{','.join(names or [])}")), \
                  mock.patch.object(cluster, "open_shop"):
                 cluster.form()
 
@@ -449,6 +450,7 @@ class FormationOrder(unittest.TestCase):
                     "s3_up",
                     "bucket",
                     "seed_apps",
+                    "seed_os:debian-13",
                 ],
             )
 
@@ -551,6 +553,36 @@ class DevImageStoreAndSeeding(unittest.TestCase):
                     "system/app-postgres",
                 ],
             )
+
+    def test_seed_os_uses_pinned_debian_catalog_and_uploads(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(dc, "accelerator", return_value="tcg"):
+            cluster = dc.Cluster(pathlib.Path(folder))
+            cluster.folders()
+            cluster.save(cores=1, workers=0, compute=2, formed=True)
+
+            cat_arm = dc.Cluster._os_image_catalog("aarch64")
+            self.assertIn("debian-13", cat_arm)
+            self.assertIn("arm64", cat_arm["debian-13"]["url"])
+            self.assertTrue(len(cat_arm["debian-13"]["sha512"]) == 128)
+            self.assertEqual(cat_arm["ubuntu-24.04"]["library_image"], "default/ubuntu-24.04")
+            self.assertEqual(cat_arm["fedora-41"]["library_image"], "default/fedora-41")
+
+            uploaded: list[str] = []
+
+            def fake_download(url, dest, expected_sha512="", force=False):
+                dest.write_bytes(b"qcow2-stub")
+                return dest
+
+            with mock.patch.object(cluster, "ready"), \
+                 mock.patch.object(cluster, "grant_operator_dev_rights"), \
+                 mock.patch.object(cluster, "s3_up"), \
+                 mock.patch.object(cluster, "setup_dev_bucket"), \
+                 mock.patch.object(cluster, "_uploaded_images", return_value=set()), \
+                 mock.patch.object(cluster, "_download_os_image", side_effect=fake_download), \
+                 mock.patch.object(cluster, "_upload_image_file", side_effect=lambda p, name, force=False: uploaded.append(name)):
+                cluster.seed_os(["debian-13", "ubuntu-24.04"])
+
+            self.assertEqual(uploaded, ["default/debian-13", "default/ubuntu-24.04"])
 
     def test_s3_up_cleans_up_and_explains_when_store_fails_to_listen(self):
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(dc, "accelerator", return_value="tcg"):

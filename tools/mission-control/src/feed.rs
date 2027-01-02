@@ -108,6 +108,43 @@ fn sample_apps() -> Vec<DeployedApp> {
     ]
 }
 
+/// One image entry from the cluster's `images/out` view.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct ClusterImage {
+    pub(crate) name: String,
+    pub(crate) kind: String,
+    pub(crate) length: u64,
+    pub(crate) state: String,
+}
+
+impl ClusterImage {
+    pub(crate) fn uploaded(&self) -> bool {
+        self.state == "uploaded"
+    }
+
+    pub(crate) fn is_disk(&self) -> bool {
+        self.kind == "disk"
+    }
+}
+
+fn sample_images() -> Vec<ClusterImage> {
+    [
+        ("default/debian-13", 2_147_483_648),
+        ("default/ubuntu-24.04", 2_361_393_152),
+        ("default/fedora-41", 5_368_709_120),
+        ("system/nl-runner", 268_435_456),
+        ("system/app-openbao", 134_217_728),
+    ]
+    .into_iter()
+    .map(|(name, length)| ClusterImage {
+        name: name.to_string(),
+        kind: "disk".to_string(),
+        length,
+        state: "uploaded".to_string(),
+    })
+    .collect()
+}
+
 /// What the pages read, one signal each. Whoever feeds it writes the signals,
 /// and every page that read one follows.
 #[derive(Clone, Copy)]
@@ -133,6 +170,8 @@ pub(crate) struct Feed {
     pub(crate) volumes: Signal<Read<Kept>>,
     /// Deployed apps from `/app` (admission's accepted `app/start@1` decisions).
     pub(crate) apps: Signal<Read<Vec<DeployedApp>>>,
+    /// Disk & ISO images in the cluster image library (`images/out/image/*`).
+    pub(crate) images: Signal<Read<Vec<ClusterImage>>>,
 }
 
 impl Feed {
@@ -166,6 +205,7 @@ impl Feed {
             networks: Signal::new(s.of(networks::sample(), networks::GRANT)),
             volumes: Signal::new(s.of(kept::sample(), kept::GRANT)),
             apps: Signal::new(s.of(sample_apps(), "stream.subscribe on wl.admission.out")),
+            images: Signal::new(s.of(sample_images(), "cache.read on views in system")),
         }
     }
 }
@@ -186,6 +226,7 @@ impl Feed {
             networks: Signal::new(Read::Loading),
             volumes: Signal::new(Read::Loading),
             apps: Signal::new(Read::Loading),
+            images: Signal::new(Read::Loading),
         }
     }
 

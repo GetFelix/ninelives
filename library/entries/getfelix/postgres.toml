@@ -17,12 +17,12 @@ interfaces = ["ninelives:vm/driver@1"]
 name = "db"
 kind = "container"
 vcpus = 2
-memory = "2GiB"
+memory = "1GiB"
 
 [[program.container]]
 name = "postgres"
 image = "docker.io/library/postgres@sha256:1b4f0b7c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a"
-args = ["docker-entrypoint.sh", "postgres"]
+args = ["docker-entrypoint.sh", "postgres", "-k", "/tmp", "-h", "*"]
 user = "999:999"
 dir = "/var/lib/postgresql/data"
 volumes = { data = "/var/lib/postgresql/data" }
@@ -35,7 +35,7 @@ POSTGRES_PASSWORD_FILE = "/run/secrets/superuser-password"
 PGDATA = "/var/lib/postgresql/data/pgdata"
 
 [program.volume.data]
-size = "20GiB"
+size = "10GiB"
 
 [program.generate.superuser-password]
 bytes = 32
@@ -69,7 +69,7 @@ id = "data-gib"
 type = "number"
 label = "Storage (GiB)"
 help = "Size of the persistent PostgreSQL data volume."
-default = "20"
+default = "10"
 min = 5
 max = 16384
 whole = true
@@ -89,7 +89,7 @@ id = "memory-mib"
 type = "number"
 label = "Memory (MiB)"
 help = "RAM allocated to the database VM."
-default = "2048"
+default = "1024"
 min = 512
 max = 131072
 whole = true

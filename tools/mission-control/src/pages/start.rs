@@ -337,8 +337,19 @@ fn Accepted(entry: Entry, last: Last, onagain: EventHandler<()>) -> Element {
         return rsx! {};
     };
     let waits = reads.iter().any(|r| r.new);
-    let whole = use_context::<Feed>().whole;
+    let feed = use_context::<Feed>();
+    let whole = feed.whole;
     let is_container = entry.is_container_only();
+    let placed_host: Option<String> = if is_container {
+        feed.placed.read().value().and_then(|p| {
+            p.vms
+                .iter()
+                .find(|(n, _)| n == &id)
+                .and_then(|(_, rec)| rec.as_ref().ok().map(|r| r.host.clone()))
+        })
+    } else {
+        None
+    };
     rsx! {
         PageHead {
             title: format!("{} is started", last.app),
@@ -374,8 +385,14 @@ fn Accepted(entry: Entry, last: Last, onagain: EventHandler<()>) -> Element {
             onmounted: move |e| async move {
                 let _ = e.set_focus(true).await;
             },
-            span { class: "strong", "Started." }
-            " Admission accepted {last.app}."
+            span { class: "strong", "Accepted by admission." }
+            if let Some(host) = &placed_host {
+                " {id} is scheduled on {host}."
+            } else if is_container {
+                " Waiting for vm-placement to schedule {id} (if it does not appear, check capacity on compute nodes or open Admission's answer below)."
+            } else {
+                " Admission accepted {last.app}."
+            }
         }
         Panel { title: "What it has",
             dl { class: "kv",
@@ -386,6 +403,14 @@ fn Accepted(entry: Entry, last: Last, onagain: EventHandler<()>) -> Element {
                             class: "mono strong",
                             to: Route::Resource { noun: "vm".to_string(), name: id.clone() },
                             {id.clone()}
+                        }
+                    }
+                    dt { "Placement" }
+                    dd {
+                        if let Some(host) = &placed_host {
+                            span { class: "chip ok", "scheduled on {host}" }
+                        } else {
+                            span { class: "chip warn", "scheduling…" }
                         }
                     }
                     dt { "App" }

@@ -60,6 +60,7 @@ fn tell(feed: Feed, seen: &mut Seen, news: News, at: Millis) {
         again(feed.volumes, failed(why), at);
         again(feed.networks, failed(why), at);
         again(feed.apps, failed(why), at);
+        again(feed.images, failed(why), at);
     };
     match news {
         News::Cluster(Ok(Look { workloads, nodes })) => {
@@ -155,6 +156,23 @@ fn tell(feed: Feed, seen: &mut Seen, news: News, at: Millis) {
                         .collect()
                 })
                 .map_err(|e| problem(e, "stream.subscribe on wl.admission.out")),
+            at,
+        ),
+        News::Images(found) => again(
+            feed.images,
+            found
+                .map(|all| {
+                    all.images
+                        .into_iter()
+                        .map(|img| crate::feed::ClusterImage {
+                            name: clean(&img.name),
+                            kind: clean(&img.kind),
+                            length: img.length,
+                            state: clean(&img.state),
+                        })
+                        .collect()
+                })
+                .map_err(|e| problem(e, "cache.read on views in system")),
             at,
         ),
         News::Slow => all("The cluster is slow to answer."),

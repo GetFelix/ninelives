@@ -893,7 +893,7 @@ pub(crate) fn ClusterTelemetrySection(compact: bool) -> Element {
                     } else if cluster.felixd.draining_nodes > 0 {
                         ("chip warn", format!("{} draining", cluster.felixd.draining_nodes))
                     } else if cluster.felixd.nodes_reporting > 0 || cluster.felixd.system_nodes_reporting > 0 {
-                        ("chip ok", format!("{}/{} nodes healthy", cluster.felixd.nodes_reporting, cluster.felixd.system_nodes_reporting))
+                        ("chip ok", felixd_health_label(cluster.felixd.nodes_reporting, cluster.felixd.system_nodes_reporting))
                     } else {
                         ("chip", "no felixd scrape".to_string())
                     };
@@ -1161,6 +1161,17 @@ pub(crate) fn TelemetryKpiRow(
     }
 }
 
+/// Formats the healthy `felixd` (app) and `felixd-system` (core) node counts
+/// without a misleading `app/sys` fraction such as `6/3 nodes healthy`.
+pub(crate) fn felixd_health_label(nodes_reporting: u64, system_nodes_reporting: u64) -> String {
+    match (nodes_reporting, system_nodes_reporting) {
+        (a, s) if a > 0 && s > 0 => format!("{a} app · {s} sys healthy"),
+        (a, 0) if a > 0 => format!("{a} app healthy"),
+        (0, s) if s > 0 => format!("{s} sys healthy"),
+        _ => "no felixd scrape".to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1251,5 +1262,13 @@ mod tests {
             cluster_raft_summary(&machines),
             (Some("core-1".to_string()), Some(9), true)
         );
+    }
+
+    #[test]
+    fn felixd_health_label_never_formats_app_over_system_fraction() {
+        assert_eq!(felixd_health_label(6, 3), "6 app · 3 sys healthy");
+        assert_eq!(felixd_health_label(4, 0), "4 app healthy");
+        assert_eq!(felixd_health_label(0, 3), "3 sys healthy");
+        assert_eq!(felixd_health_label(0, 0), "no felixd scrape");
     }
 }

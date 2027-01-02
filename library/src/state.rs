@@ -183,8 +183,12 @@ impl State {
         self.shipped = Some(all.to_owned());
         let mut lines = Vec::new();
         for (text, hash) in manifests.iter().zip(hashes) {
-            let Ok(entry) = manifest::read(text.as_bytes()) else {
-                continue;
+            let entry = match crate::shipped::prebuilt_for(text) {
+                Some((entry, _)) => entry,
+                None => match manifest::read(text.as_bytes()) {
+                    Ok(entry) => entry,
+                    Err(_) => continue,
+                },
             };
             let hash = (*hash).to_owned();
             let line = Line {
@@ -817,14 +821,20 @@ impl State {
         for chunk in manifests {
             let chunk = std::str::from_utf8(chunk).map_err(|e| e.to_string())?;
             let (seen, text) = chunk.split_once('\n').ok_or("a manifest")?;
-            let entry = manifest::read(text.as_bytes())
-                .map_err(|p| p.first().map_or(String::new(), ToString::to_string))?;
+            let (entry, hash) = match crate::shipped::prebuilt_for(text) {
+                Some((entry, hash)) => (entry, hash.to_owned()),
+                None => {
+                    let entry = manifest::read(text.as_bytes())
+                        .map_err(|p| p.first().map_or(String::new(), ToString::to_string))?;
+                    let hash = hex(&Sha256::digest(text.as_bytes()));
+                    (entry, hash)
+                }
+            };
             let kept = Kept {
                 text: text.to_owned(),
                 entry,
                 seen: seen.parse().map_err(|_| "seen")?,
             };
-            let hash = hex(&Sha256::digest(text.as_bytes()));
             state.manifests.insert(hash, kept);
         }
         Ok(state)

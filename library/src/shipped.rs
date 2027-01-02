@@ -30,15 +30,15 @@ pub const SHIPPED: [&str; 19] = [
 /// `library/tests/entries.rs` checks every hash against [`SHIPPED`].
 pub const SHIPPED_HASHES: [&str; 19] = [
     "00be2ea32a6eeb0f3726c38890d4e29c943c4647f0498476fd6f22b26caeb5d5",
-    "5707a2aa144ae7dda17f92c78ab79b08894efe26ad4d3f1ebc32af637c73d4b2",
+    "d5d96cd89de94aed91c6a0014ada4485d20cae21d490c22f03c0f577836f73a1",
     "f0b31f0ce77abb50bc969500ea129088d57d42f932e71547140f3540c4f7df45",
-    "7a218916b386d7881a9d1c414ca7ae9d8cf2690af2ac131295f01f55fd0cde55",
-    "1bca9a85f9ae5b9153e884fb2b736147ff4e03867fb25983727a240b0f76409a",
+    "d3b770f9a6fe6379824a16592aeae8b55672cf01a1918491ab3a52a997c503bd",
+    "9d2164e157c756fae0691ffee7e1762b9bea4108c48feb8eb20dacd419c5aa92",
     "b37f6567606410400d24dc0fa46b0f720fb03c911988f8e69b806ef179913226",
     "d12048807b99e2a84faefc7f001fe7a1f3e17337759a7f444ff04e52112d1f40",
     "b9ccad4e1d72bb53b65ee624b6ae058b8e7a90e0148934828b1ef6896ac246d9",
     "4cd8fc6fd94331a6ff0473e88a4c0c7986a521080147ebbd5b3d24923da0e212",
-    "44c3fdfa9f04f188e6c96d60ef96b81da23cf9ba71e01e6134168d12ddd5e07c",
+    "243eae5948f1a588546e6e4e12611b0b86faa138dd8d2a1ac638bfbda30f5e4c",
     "41dbf41147752ab97d9a39d211bbab099fbf9eb8aeaf13870e43d48eaf3256e2",
     "37bf17a3d5cf329486ca6717d8a95a6e2342fb918bf4f56aa2fb05a29dbda202",
     "57b61636fdf6928ad7c253d8f854219a60ffaec06b60136e7db9e6e4b6ef7f1c",
@@ -46,18 +46,18 @@ pub const SHIPPED_HASHES: [&str; 19] = [
     "fb869231ee65606fe0ea7b3eb11d576814c439d73640cf4fe7c519e8ff406172",
     "c6732a9bd5ba1f1fa5dd0395a7fa7622636327803893f66af519460788c7993f",
     "6cb5971363a8c005814fdccbc7d37b5891e3839080e79735ed62fee5c2524c83",
-    "dae856f17eb8ed1b5db986498842e0b6d2eb134c5c140340de50b008999d0873",
+    "9eda54d6729d4999b1aaaec2ea91c4c54c9243180919af11196176bd29970742",
     "ed0d4333a7c35092cb7b669e2f2354f231c9b323d89bb0434051b58182bee5e3",
 ];
 
 /// The combined SHA-256 hex digest of [`SHIPPED`] (SHA-256 of the raw digest
 /// bytes in order), checked by `library/tests/entries.rs`.
-pub const SHIPPED_ALL: &str = "d03a9c81697b5966d72f578de16afb59e4bbc2bc17149584f405c6a07ac72c89";
+pub const SHIPPED_ALL: &str = "48115b06a74ab1a6049fee8e79e23b21f0843afed9135d36011648298be259b4";
 
 /// The modules that are built from this repository (`library/programs/`,
 /// `scripts/library_modules.sh`), each with its sha256. The others come from
 /// felixd's releases.
-const MODULES: [(&str, &[u8]); 6] = [
+pub const MODULES: [(&str, &[u8]); 6] = [
     (
         "f4fb1386560f1b69410eb8cd5cc07dedbfb1ec14bdb69005fe79ca08af7d3cb1",
         include_bytes!("../modules/calibrate-scale.wasm"),
@@ -90,4 +90,18 @@ const MODULES: [(&str, &[u8]); 6] = [
 pub fn module(hash: &str) -> Option<&'static [u8]> {
     let found = MODULES.iter().find(|(of, _)| *of == hash);
     found.map(|(_, bytes)| *bytes)
+}
+
+include!(concat!(env!("OUT_DIR"), "/shipped_entries.rs"));
+
+/// Returns the pre-parsed [`Entry`](crate::entry::Entry) and precomputed
+/// SHA-256 hex digest if `text` is one of [`SHIPPED`], avoiding runtime TOML
+/// parsing inside the Wasm `library` workload.
+pub(crate) fn prebuilt_for(text: &str) -> Option<(crate::entry::Entry, &'static str)> {
+    let idx = SHIPPED
+        .iter()
+        .position(|shipped| std::ptr::eq(*shipped, text) || *shipped == text)?;
+    let entry = prebuilt(idx)?;
+    let hash = *SHIPPED_HASHES.get(idx)?;
+    Some((entry, hash))
 }

@@ -40,7 +40,10 @@ fn every_entry_in_the_library_can_be_filled_in() {
                 ("upstream", "10.42.0.10:3000"),
             ],
         ),
+        ("calibrate-scale", &[("preset", "c-to-f")]),
         ("check-records", &[("schema", r#"{"type":"object"}"#)]),
+        ("counter-totalizer", &[("mode", "integrate")]),
+        ("excursion-budget", &[("above", "-15")]),
         (
             "filter-and-route",
             &[("field", "/level"), ("routes", "a=b")],
@@ -48,6 +51,7 @@ fn every_entry_in_the_library_can_be_filled_in() {
         ("forgejo", &[("domain", "git.example.com")]),
         ("join-streams", &[("key", "/id")]),
         ("latest-value", &[("key", "/id")]),
+        ("machine-state", &[]),
         ("mask-fields", &[("remove", "/email")]),
         ("only-changes", &[]),
         ("openbao", &[("domain", "vault.internal")]),
@@ -55,6 +59,7 @@ fn every_entry_in_the_library_can_be_filled_in() {
         ("postgres", &[]),
         ("remove-duplicates", &[]),
         ("rolling-summary", &[]),
+        ("sensor-correlate", &[]),
         ("threshold-alert", &[("above", " 80 ")]),
     ];
     assert_eq!(needed.len(), sample().len());

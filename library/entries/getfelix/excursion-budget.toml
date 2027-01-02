@@ -93,20 +93,20 @@ budget = "2m"
 max-degree-minutes = "10"
 
 [[example.step]]
-in = '{"device":"freezer-2","value":-18.5,"ts":"2026-12-26T00:00:00Z"}'
-out = ['{"breach_count":0,"breached":false,"budget_pct":0.0,"budget_secs":120.0,"degree_minutes":0.0,"device":"freezer-2","excursion_secs":0.0,"in_excursion":false,"state":"ok","ts":"2026-12-26T00:00:00Z","value":-18.5}']
+in = '{"device":"freezer-2","value":-18.5,"ts":"2026-12-25T00:00:00Z"}'
+out = ['{"breach_count":0,"breached":false,"budget_pct":0.0,"budget_secs":120.0,"degree_minutes":0.0,"device":"freezer-2","excursion_secs":0.0,"in_excursion":false,"state":"ok","ts":"2026-12-25T00:00:00Z","value":-18.5}']
 
 [[example.step]]
-in = '{"device":"freezer-2","value":-12.0,"ts":"2026-12-26T00:01:00Z"}'
-out = ['{"breach_count":0,"breached":false,"budget_pct":0.0,"budget_secs":120.0,"degree_minutes":0.0,"device":"freezer-2","excursion_secs":0.0,"in_excursion":true,"state":"excursion","ts":"2026-12-26T00:01:00Z","value":-12.0}']
+in = '{"device":"freezer-2","value":-12.0,"ts":"2026-12-25T00:01:00Z"}'
+out = ['{"breach_count":0,"breached":false,"budget_pct":0.0,"budget_secs":120.0,"degree_minutes":0.0,"device":"freezer-2","excursion_secs":0.0,"in_excursion":true,"state":"excursion","ts":"2026-12-25T00:01:00Z","value":-12.0}']
 
 [[example.step]]
-in = '{"device":"freezer-2","value":-10.0,"ts":"2026-12-26T00:02:00Z"}'
-out = ['{"breach_count":0,"breached":false,"budget_pct":50.0,"budget_secs":120.0,"degree_minutes":4.0,"device":"freezer-2","excursion_secs":60.0,"in_excursion":true,"state":"excursion","ts":"2026-12-26T00:02:00Z","value":-10.0}']
+in = '{"device":"freezer-2","value":-10.0,"ts":"2026-12-25T00:02:00Z"}'
+out = ['{"breach_count":0,"breached":false,"budget_pct":50.0,"budget_secs":120.0,"degree_minutes":4.0,"device":"freezer-2","excursion_secs":60.0,"in_excursion":true,"state":"excursion","ts":"2026-12-25T00:02:00Z","value":-10.0}']
 
 [[example.step]]
-in = '{"device":"freezer-2","value":-10.0,"ts":"2026-12-26T00:03:00Z"}'
-out = ['{"breach_count":1,"breached":true,"budget_pct":100.0,"budget_secs":120.0,"degree_minutes":9.0,"device":"freezer-2","excursion_secs":120.0,"in_excursion":true,"state":"breach","ts":"2026-12-26T00:03:00Z","value":-10.0}', '{"budget_secs":120.0,"degree_minutes":9.0,"device":"freezer-2","excursion_secs":120.0,"reason":"freezer-2 spent 120s in excursion within 1 day, reaching the 120s budget.","state":"breach","ts":"2026-12-26T00:03:00Z","value":-10.0}']
+in = '{"device":"freezer-2","value":-10.0,"ts":"2026-12-25T00:03:00Z"}'
+out = ['{"breach_count":1,"breached":true,"budget_pct":100.0,"budget_secs":120.0,"degree_minutes":9.0,"device":"freezer-2","excursion_secs":120.0,"in_excursion":true,"state":"breach","ts":"2026-12-25T00:03:00Z","value":-10.0}', '{"budget_secs":120.0,"degree_minutes":9.0,"device":"freezer-2","excursion_secs":120.0,"reason":"freezer-2 spent 120s in excursion within 1 day, reaching the 120s budget.","state":"breach","ts":"2026-12-25T00:03:00Z","value":-10.0}']
 
 [watch]
 healthy = "behind < 100 and last-input < 5m"

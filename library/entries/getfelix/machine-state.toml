@@ -85,16 +85,16 @@ fault-above = "25"
 debounce = "0s"
 
 [[example.step]]
-in = '{"device":"cnc-1","value":1.8,"ts":"2026-12-26T00:00:00Z"}'
-out = ['{"cycle_count":0,"device":"cnc-1","hours":0.0,"previous_state":null,"runtime_secs":0.0,"state":"idle","state_since":"2026-12-26T00:00:00Z","ts":"2026-12-26T00:00:00Z","value":1.8}']
+in = '{"device":"cnc-1","value":1.8,"ts":"2026-12-25T00:00:00Z"}'
+out = ['{"cycle_count":0,"device":"cnc-1","hours":0.0,"previous_state":null,"runtime_secs":0.0,"state":"idle","state_since":"2026-12-25T00:00:00Z","ts":"2026-12-25T00:00:00Z","value":1.8}']
 
 [[example.step]]
-in = '{"device":"cnc-1","value":14.5,"ts":"2026-12-26T00:01:00Z"}'
-out = ['{"cycle_count":0,"device":"cnc-1","hours":0.0,"previous_state":"idle","runtime_secs":0.0,"state":"running","state_since":"2026-12-26T00:01:00Z","ts":"2026-12-26T00:01:00Z","value":14.5}']
+in = '{"device":"cnc-1","value":14.5,"ts":"2026-12-25T00:01:00Z"}'
+out = ['{"cycle_count":0,"device":"cnc-1","hours":0.0,"previous_state":"idle","runtime_secs":0.0,"state":"running","state_since":"2026-12-25T00:01:00Z","ts":"2026-12-25T00:01:00Z","value":14.5}']
 
 [[example.step]]
-in = '{"device":"cnc-1","value":1.6,"ts":"2026-12-26T00:06:00Z"}'
-out = ['{"avg_value":14.5,"cycle":1,"cycle_secs":300.0,"device":"cnc-1","ended_at":"2026-12-26T00:06:00Z","hours":0.0833,"next_state":"idle","peak_value":14.5,"runtime_secs":300.0,"started_at":"2026-12-26T00:01:00Z","total_runtime_hours":0.0833,"ts":"2026-12-26T00:06:00Z"}', '{"cycle_count":1,"device":"cnc-1","hours":0.0833,"previous_state":"running","runtime_secs":300.0,"state":"idle","state_since":"2026-12-26T00:06:00Z","ts":"2026-12-26T00:06:00Z","value":1.6}']
+in = '{"device":"cnc-1","value":1.6,"ts":"2026-12-25T00:02:00Z"}'
+out = ['{"avg_value":14.5,"cycle":1,"cycle_secs":60.0,"device":"cnc-1","ended_at":"2026-12-25T00:02:00Z","hours":0.0167,"next_state":"idle","peak_value":14.5,"runtime_secs":60.0,"started_at":"2026-12-25T00:01:00Z","total_runtime_hours":0.0167,"ts":"2026-12-25T00:02:00Z"}', '{"cycle_count":1,"device":"cnc-1","hours":0.0167,"previous_state":"running","runtime_secs":60.0,"state":"idle","state_since":"2026-12-25T00:02:00Z","ts":"2026-12-25T00:02:00Z","value":1.6}']
 
 [watch]
 healthy = "behind < 100 and last-input < 5m"

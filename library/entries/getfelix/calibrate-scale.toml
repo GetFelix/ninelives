@@ -96,12 +96,12 @@ offset = "-0.5"
 decimals = "1"
 
 [[example.step]]
-in = '{"device":"freezer-1","value":-20.0,"ts":"2026-12-26T00:00:00Z"}'
-out = ['{"device":"freezer-1","raw_value":-20.0,"ts":"2026-12-26T00:00:00Z","unit":"F","value":-4.5}']
+in = '{"device":"freezer-1","value":-20.0,"ts":"2026-12-25T00:00:00Z"}'
+out = ['{"device":"freezer-1","raw_value":-20.0,"ts":"2026-12-25T00:00:00Z","unit":"F","value":-4.5}']
 
 [[example.step]]
-in = '{"device":"freezer-1","value":-15.0,"ts":"2026-12-26T00:01:00Z"}'
-out = ['{"device":"freezer-1","raw_value":-15.0,"ts":"2026-12-26T00:01:00Z","unit":"F","value":4.5}']
+in = '{"device":"freezer-1","value":-15.0,"ts":"2026-12-25T00:01:00Z"}'
+out = ['{"device":"freezer-1","raw_value":-15.0,"ts":"2026-12-25T00:01:00Z","unit":"F","value":4.5}']
 
 [watch]
 healthy = "behind < 100 and last-input < 5m"

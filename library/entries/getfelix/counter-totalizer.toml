@@ -84,16 +84,16 @@ mode = "counter"
 unit = "L"
 
 [[example.step]]
-in = '{"device":"pump-1","value":100,"ts":"2026-12-26T00:00:00Z"}'
-out = ['{"bucket_total":0.0,"delta":0.0,"device":"pump-1","mode":"counter","resets":0,"rollover":false,"samples":1,"total":0.0,"ts":"2026-12-26T00:00:00Z","unit":"L","value":100.0}']
+in = '{"device":"pump-1","value":100,"ts":"2026-12-25T00:00:00Z"}'
+out = ['{"bucket_total":0.0,"delta":0.0,"device":"pump-1","mode":"counter","resets":0,"rollover":false,"samples":1,"total":0.0,"ts":"2026-12-25T00:00:00Z","unit":"L","value":100.0}']
 
 [[example.step]]
-in = '{"device":"pump-1","value":145,"ts":"2026-12-26T00:01:00Z"}'
-out = ['{"bucket_total":45.0,"delta":45.0,"device":"pump-1","mode":"counter","resets":0,"rollover":false,"samples":2,"total":45.0,"ts":"2026-12-26T00:01:00Z","unit":"L","value":145.0}']
+in = '{"device":"pump-1","value":145,"ts":"2026-12-25T00:01:00Z"}'
+out = ['{"bucket_total":45.0,"delta":45.0,"device":"pump-1","mode":"counter","resets":0,"rollover":false,"samples":2,"total":45.0,"ts":"2026-12-25T00:01:00Z","unit":"L","value":145.0}']
 
 [[example.step]]
-in = '{"device":"pump-1","value":12,"ts":"2026-12-26T00:02:00Z"}'
-out = ['{"bucket_total":57.0,"delta":12.0,"device":"pump-1","mode":"counter","resets":1,"rollover":true,"samples":3,"total":57.0,"ts":"2026-12-26T00:02:00Z","unit":"L","value":12.0}']
+in = '{"device":"pump-1","value":12,"ts":"2026-12-25T00:02:00Z"}'
+out = ['{"bucket_total":57.0,"delta":12.0,"device":"pump-1","mode":"counter","resets":1,"rollover":true,"samples":3,"total":57.0,"ts":"2026-12-25T00:02:00Z","unit":"L","value":12.0}']
 
 [watch]
 healthy = "behind < 100 and last-input < 5m"

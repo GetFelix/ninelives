@@ -1088,6 +1088,7 @@ dependencies = [
  "nl-approvals",
  "nl-credentials",
  "nl-credentials-service",
+ "nl-figures",
  "nl-ipam",
  "nl-library",
  "nl-links",
@@ -1151,6 +1152,7 @@ dependencies = [
  "ninelives-issuer",
  "ninelives-join",
  "nl-approvals",
+ "nl-figures",
  "nl-names",
  "nl-quota",
  "nl-security-relay",
@@ -1220,6 +1222,16 @@ dependencies = [
  "serde_json",
  "tokio",
  "zeroize",
+]
+
+[[package]]
+name = "nl-figures"
+version = "0.1.0"
+dependencies = [
+ "postcard",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
 ]
 
 [[package]]

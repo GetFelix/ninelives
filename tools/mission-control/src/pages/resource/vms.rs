@@ -1283,7 +1283,11 @@ fn MetricsPanel(vm: Vm) -> Element {
                     }
                     if !series.has_data() {
                         p { class: "note", style: "margin:0",
-                            "No rolled-up samples for this {range().label()} window yet. Ensure the cluster's figures workload and nl-figures collector are running."
+                            if now.is_some() {
+                                "Live 10s snapshot received above; rolled-up {range().label()} time-series buckets appear after the first completed minute."
+                            } else {
+                                "No rolled-up samples for this {range().label()} window yet. Ensure the cluster's figures workload and nl-figures collector are running."
+                            }
                         }
                     } else {
                         div { class: "vm-chart-grid",
@@ -1330,6 +1334,11 @@ fn MetricsPanel(vm: Vm) -> Element {
                                 stroke: "var(--accent)",
                             }
                         }
+                    }
+                    p { class: "note", style: "margin-top:var(--space-3)",
+                        "Inspect cluster-wide machine & VM graphs, alert rules, and webhook/mail targets on "
+                        Link { to: Route::Stats {}, "Stats" }
+                        "."
                     }
                 },
             }

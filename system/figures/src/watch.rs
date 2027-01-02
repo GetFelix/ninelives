@@ -11,6 +11,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::history::Reporters;
+use crate::notify::{
+    AlertRule, MAX_TARGETS, NotificationTarget, RULE_DELETE, RULE_SET, TARGET_DELETE, TARGET_SET,
+    TargetPolicy,
+};
 use crate::place::{self, Changed, Unreadable, Vm, Vms, segment};
 use crate::report::{MAX_AGO_MS, Refused};
 use crate::rules::{Event, Kind, Rule, State, Together, Watch};
@@ -56,6 +60,7 @@ struct Set {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Alerts {
     rules: BTreeMap<String, Set>,
+    targets: BTreeMap<String, NotificationTarget>,
     vms: Vms,
     reporters: Reporters,
     /// The end of the last span that a machine or a VM reported, or since when
@@ -91,8 +96,19 @@ impl Alerts {
     }
 
     /// A decision of admission's, appended at `at_ms`. Only an accepted request
-    /// about an alert changes anything.
+    /// about an alert rule or notification target changes anything.
     pub fn decided(&mut self, raw: &[u8], at_ms: u64) -> Result<Vec<Out>, Unreadable> {
+        self.decided_with_policy(raw, at_ms, TargetPolicy::strict())
+    }
+
+    /// As [`Alerts::decided`], with an explicit [`TargetPolicy`] (used by tests
+    /// targeting ephemeral loopback servers).
+    pub fn decided_with_policy(
+        &mut self,
+        raw: &[u8],
+        at_ms: u64,
+        policy: TargetPolicy,
+    ) -> Result<Vec<Out>, Unreadable> {
         let value: Value = serde_json::from_slice(raw).map_err(|_| Unreadable)?;
         let text = |key: &str| value.get(key).and_then(Value::as_str);
         if value.get("format").and_then(Value::as_u64) != Some(1) {
@@ -109,24 +125,76 @@ impl Alerts {
                 let body = value.get("body").unwrap_or(&Value::Null);
                 self.set(name, owner, body, at_ms, &mut out);
             }
-            Some("ninelives:alert/delete@1") => {
+            Some(RULE_SET) => {
+                let name = text("key").ok_or(Unreadable)?;
+                let owner = text("requester").ok_or(Unreadable)?;
+                let body = value.get("body").unwrap_or(&Value::Null);
+                self.set_typed_rule(name, owner, body, at_ms, &mut out);
+            }
+            Some("ninelives:alert/delete@1") | Some(RULE_DELETE) => {
                 let name = text("key").ok_or(Unreadable)?;
                 if let Some(set) = self.rules.remove(name) {
                     self.end(name, set, at_ms, &mut out);
                 }
+            }
+            Some(TARGET_SET) => {
+                let name = text("key").ok_or(Unreadable)?;
+                let owner = text("requester").ok_or(Unreadable)?;
+                let body = value.get("body").unwrap_or(&Value::Null);
+                self.set_target(name, owner, body, policy, &mut out);
+            }
+            Some(TARGET_DELETE) => {
+                let name = text("key").ok_or(Unreadable)?;
+                self.targets.remove(name);
             }
             _ => return Ok(Vec::new()),
         }
         Ok(self.set_alarm(out))
     }
 
+    /// Looks up a configured notification target by name.
+    pub fn target(&self, id: &str) -> Option<&NotificationTarget> {
+        self.targets.get(id)
+    }
+
+    /// All configured notification targets by name.
+    pub fn targets(&self) -> &BTreeMap<String, NotificationTarget> {
+        &self.targets
+    }
+
     fn set(&mut self, name: &str, owner: &str, body: &Value, at_ms: u64, out: &mut Vec<Out>) {
+        let parsed = Rule::read(body).map_err(|no| no.word());
+        self.install_rule(name, owner, parsed, at_ms, out);
+    }
+
+    fn set_typed_rule(
+        &mut self,
+        name: &str,
+        owner: &str,
+        body: &Value,
+        at_ms: u64,
+        out: &mut Vec<Out>,
+    ) {
+        let parsed = AlertRule::read(body)
+            .and_then(|r| r.to_rule())
+            .map_err(|no| no.word());
+        self.install_rule(name, owner, parsed, at_ms, out);
+    }
+
+    fn install_rule(
+        &mut self,
+        name: &str,
+        owner: &str,
+        parsed: Result<Rule, &'static str>,
+        at_ms: u64,
+        out: &mut Vec<Out>,
+    ) {
         let known = self.rules.contains_key(name);
-        let rule = match Rule::read(body) {
+        let rule = match parsed {
             Ok(_) if !is_name(name) => Err("bad_name"),
             Ok(_) if !known && self.rules.len() >= MAX_RULES => Err("too_many"),
             Ok(rule) => Ok(rule),
-            Err(no) => Err(no.word()),
+            Err(no) => Err(no),
         };
         let rule = match rule {
             Ok(rule) => rule,
@@ -166,6 +234,39 @@ impl Alerts {
             }
         }
         self.rules.insert(name.to_owned(), set);
+    }
+
+    fn set_target(
+        &mut self,
+        name: &str,
+        owner: &str,
+        body: &Value,
+        policy: TargetPolicy,
+        out: &mut Vec<Out>,
+    ) {
+        let known = self.targets.contains_key(name);
+        let parsed = match NotificationTarget::read(body, policy) {
+            Ok(_) if !is_name(name) => Err("bad_name"),
+            Ok(_) if !known && self.targets.len() >= MAX_TARGETS => Err("too_many"),
+            Ok(target) => Ok(target),
+            Err(no) => Err(no.word()),
+        };
+        match parsed {
+            Ok(target) => {
+                self.targets.insert(name.to_owned(), target);
+            }
+            Err(no) => {
+                let mut said = Map::new();
+                said.insert("format".to_owned(), 1.into());
+                said.insert("event".to_owned(), "refused".into());
+                said.insert("target".to_owned(), name.into());
+                said.insert("reason".to_owned(), no.into());
+                out.push(Out::Alert {
+                    key: format!("{}/target/{name}", segment(owner)),
+                    value: Value::from(said).to_string(),
+                });
+            }
+        }
     }
 
     /// A record of `inputs.figures` that `publisher` appended at `at_ms`, where
@@ -215,7 +316,18 @@ impl Alerts {
             (name.clone(), rule)
         });
         let rules: Map<String, Value> = rules.collect();
-        json!({"format": 1, "rules": rules, "heard": self.heard, "alarm": self.alarm})
+        let targets: Map<String, Value> = self
+            .targets
+            .iter()
+            .map(|(name, target)| (name.clone(), target.to_body()))
+            .collect();
+        json!({
+            "format": 1,
+            "rules": rules,
+            "targets": targets,
+            "heard": self.heard,
+            "alarm": self.alarm,
+        })
     }
 
     /// The alarm went off at `now_ms`.

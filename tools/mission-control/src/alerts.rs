@@ -616,6 +616,7 @@ mod tests {
                 failures: 2,
                 ..Default::default()
             },
+            ..Default::default()
         };
         let firing = vec![FiringAlertView {
             rule: "custom-rule".to_string(),

@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 pub mod fold;
 pub mod history;
 pub mod kept;
+pub mod notify;
 pub mod place;
 pub mod read;
 pub mod report;

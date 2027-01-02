@@ -13,9 +13,11 @@
 #![deny(unsafe_code)]
 
 pub mod config;
+pub mod dispatch;
 pub mod felix;
 pub mod machine;
 pub mod port;
 pub mod reader;
+pub mod serve;
 pub mod services;
 pub mod waiting;

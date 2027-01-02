@@ -554,6 +554,111 @@ pub async fn read_cluster_telemetry<C: Log + Caches>(
     })
 }
 
+/// Latest reading and rolled-up history for one VM discovered from `figures/out`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VmTelemetry {
+    pub owner: String,
+    pub name: String,
+    pub made: u64,
+    pub now: Now,
+    pub series: Series,
+}
+
+/// Reads live telemetry (`vm/<owner>/<name>/<made>/now`) and rolled-up series
+/// for `range` ending at `now_ms` across every VM visible in `figures/out` in
+/// `control` (`system`).
+pub async fn read_all_vm_telemetry<C: Log + Caches>(
+    control: &C,
+    range: Range,
+    now_ms: u64,
+) -> Result<Vec<VmTelemetry>, ReadError> {
+    let entries = control.entries(names::VIEWS).await?;
+    let vm_key_prefix = views::entry_key(WORKLOAD, OUTPUT, "vm/");
+
+    let mut discovered: Vec<(String, String, u64, String, Vec<u8>)> = Vec::new();
+    for (cache_key, raw) in &entries {
+        let Some(rest) = cache_key.strip_prefix(&vm_key_prefix) else {
+            continue;
+        };
+        let Some(stem) = rest.strip_suffix("/now") else {
+            continue;
+        };
+        let mut parts = stem.split('/');
+        let (Some(owner), Some(name), Some(made_str), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let Ok(made) = made_str.parse::<u64>() else {
+            continue;
+        };
+        if owner.is_empty() || name.is_empty() {
+            continue;
+        }
+        discovered.push((
+            owner.to_owned(),
+            name.to_owned(),
+            made,
+            format!("vm/{owner}/{name}/{made}/now"),
+            raw.clone(),
+        ));
+    }
+
+    let mut out = Vec::new();
+    for (owner, name, made, view_key, raw) in discovered {
+        let Some(payload) = decode_view_entry(control, &view_key, &raw).await? else {
+            continue;
+        };
+        let Some(now) = decode_now(&payload) else {
+            continue;
+        };
+        let prefix = format!("vm/{owner}/{name}/{made}");
+        let (step_ms, slots, keys) = bucket_plan(&prefix, range, now_ms);
+        let end_slot = now_ms.checked_div(step_ms).unwrap_or(0);
+        let start_slot =
+            end_slot.saturating_sub(u64::try_from(slots.saturating_sub(1)).unwrap_or(0));
+        let start_ms = start_slot.saturating_mul(step_ms);
+        let mut series = Series {
+            start_ms,
+            step_ms,
+            cpu_avg: vec![None; slots],
+            cpu_high: vec![None; slots],
+            mem_avg: vec![None; slots],
+            mem_high: vec![None; slots],
+            mem_kib_avg: vec![None; slots],
+            rd_avg: vec![None; slots],
+            wr_avg: vec![None; slots],
+            rx_avg: vec![None; slots],
+            tx_avg: vec![None; slots],
+        };
+        for key in keys {
+            let bucket_cache_key = views::entry_key(WORKLOAD, OUTPUT, &key);
+            let Some(raw_bucket) = entries.get(&bucket_cache_key) else {
+                continue;
+            };
+            let Some(bytes) = decode_view_entry(control, &key, raw_bucket).await? else {
+                continue;
+            };
+            let Some(bucket) = decode_bucket(&bytes) else {
+                continue;
+            };
+            if bucket.step_ms != step_ms {
+                continue;
+            }
+            merge_bucket(&mut series, &bucket);
+        }
+        out.push(VmTelemetry {
+            owner,
+            name,
+            made,
+            now,
+            series,
+        });
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| b.made.cmp(&a.made)));
+    Ok(out)
+}
+
 /// Reads all currently firing alerts from the `alerts` workload's `firing` view
 /// in `control` (`system`). Returns an empty list if `alerts` has not written
 /// any firing entries yet.

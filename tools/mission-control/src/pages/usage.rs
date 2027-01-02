@@ -32,10 +32,29 @@ fn readings(m: &Machine, salt: u32, level: Option<u32>) -> Vec<f64> {
         .collect()
 }
 
+/// Sample VM figure baselines (name, cpu %, mem %, disk KiB/s, net KiB/s).
+const SAMPLE_VMS: [(&str, f64, f64, f64, f64); 3] = [
+    ("pg-replica", 38.0, 66.0, 420.0, 185.0),
+    ("api-edge", 24.0, 48.0, 95.0, 610.0),
+    ("worker-batch", 72.0, 58.0, 310.0, 140.0),
+];
+
+fn vm_readings(name: &str, salt: u32, base: f64, max: f64) -> Vec<f64> {
+    let seed = name
+        .bytes()
+        .fold(salt, |a, b| a.wrapping_mul(31).wrapping_add(u32::from(b)));
+    let mut rng = Lcg::new(seed);
+    let swing = (base * 0.25).max(4.0);
+    (0..SLOTS)
+        .map(|_| (base + (rng.sample() - 0.5) * swing).clamp(0.0, max))
+        .collect()
+}
+
 #[component]
 pub(crate) fn Usage() -> Element {
     let machines = data::machines();
     let mut pick = use_signal(|| "worker-1".to_string());
+    let mut pick_vm = use_signal(|| "pg-replica".to_string());
     let m = machines
         .iter()
         .find(|m| m.id == *pick.read())
@@ -44,10 +63,25 @@ pub(crate) fn Usage() -> Element {
     let Some(m) = m else {
         return rsx! {};
     };
+    let net_total = m.net_in.zip(m.net_out).map(|(i, o)| i + o);
+    let net_vals = if m.lost() {
+        vm_readings(m.id, 4, 24.0, 200.0)
+            .into_iter()
+            .take(LOST_AFTER)
+            .collect()
+    } else {
+        vm_readings(m.id, 4, net_total.unwrap_or(0.0), 500.0)
+    };
     let net = m.net_in.zip(m.net_out).map_or_else(
         || "not reporting".to_string(),
         |(i, o)| format!("in {i} MB/s · out {o} MB/s"),
     );
+    let (vm_name, vm_cpu, vm_mem, vm_disk, vm_net) = SAMPLE_VMS
+        .iter()
+        .copied()
+        .find(|(n, ..)| *n == *pick_vm.read())
+        .or_else(|| SAMPLE_VMS.first().copied())
+        .unwrap_or(("pg-replica", 38.0, 66.0, 420.0, 185.0));
     rsx! {
         Panel {
             title: "Machines".to_string(),
@@ -81,12 +115,44 @@ pub(crate) fn Usage() -> Element {
                     AreaChart { values: readings(&m, 3, m.disk_pct), lo: 0.0, hi: 100.0, x_labels: HOUR_LABELS.to_vec(), slots: SLOTS, id: "u-disk", color: "var(--series-3)", peak_unit: "%" }
                 }
                 div {
-                    p { class: "label", "Network" }
-                    p { class: "mono", "{net}" }
+                    p { class: "label", "Network ({net})" }
+                    AreaChart { values: net_vals, lo: 0.0, hi: 200.0, x_labels: HOUR_LABELS.to_vec(), slots: SLOTS, id: "u-net", color: "var(--accent)", peak_unit: " MB/s" }
+                }
+            }
+        }
+        Panel {
+            title: "Virtual machines".to_string(),
+            meta: "last hour · per-VM collector reports (sample)".to_string(),
+            div { class: "seg", role: "group", "aria-label": "Virtual machine", style: "flex-wrap:wrap;margin-bottom:var(--space-3)",
+                for (name , ..) in SAMPLE_VMS {
+                    button {
+                        key: "{name}",
+                        class: if name == vm_name { "btn on" } else { "btn" },
+                        onclick: move |_| pick_vm.set(name.to_string()),
+                        "{name}"
+                    }
+                }
+            }
+            div { class: "cols-even",
+                div {
+                    p { class: "label", "VM CPU %" }
+                    AreaChart { values: vm_readings(vm_name, 11, vm_cpu, 100.0), lo: 0.0, hi: 100.0, x_labels: HOUR_LABELS.to_vec(), slots: SLOTS, id: "u-vm-cpu", peak_unit: "%" }
+                }
+                div {
+                    p { class: "label", "VM Memory %" }
+                    AreaChart { values: vm_readings(vm_name, 12, vm_mem, 100.0), lo: 0.0, hi: 100.0, x_labels: HOUR_LABELS.to_vec(), slots: SLOTS, id: "u-vm-mem", color: "var(--series-2)", peak_unit: "%" }
+                }
+                div {
+                    p { class: "label", "VM Disk I/O (KiB/s)" }
+                    AreaChart { values: vm_readings(vm_name, 13, vm_disk, 1000.0), lo: 0.0, hi: 1000.0, x_labels: HOUR_LABELS.to_vec(), slots: SLOTS, id: "u-vm-disk", color: "var(--series-3)", peak_unit: " KiB/s" }
+                }
+                div {
+                    p { class: "label", "VM Network (KiB/s)" }
+                    AreaChart { values: vm_readings(vm_name, 14, vm_net, 1000.0), lo: 0.0, hi: 1000.0, x_labels: HOUR_LABELS.to_vec(), slots: SLOTS, id: "u-vm-net", color: "var(--accent)", peak_unit: " KiB/s" }
                 }
             }
             p { class: "note",
-                "Per-VM graphs join these once the VM plugin's resources are in mission control; the plugin declares the series its charts use."
+                "Connect to a live cluster to stream real 10s per-VM figures from figures/out and trigger alert webhooks."
             }
         }
         Alerts {}

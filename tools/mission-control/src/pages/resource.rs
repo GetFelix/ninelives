@@ -968,6 +968,28 @@ fn SampleVmDetail(plugin: Plugin, kind: Kind, o: Object, offered: Vec<Verb>) -> 
                             peak_unit: "%",
                         }
                     }
+                    Panel { title: "Disk I/O (KiB/s)".to_string(), meta: "sample · 1h".to_string(),
+                        crate::ui::AreaChart {
+                            values: vec![110.0, 145.0, 130.0, 190.0, 260.0, 310.0, 220.0, 180.0, 165.0, 195.0, 175.0, 150.0],
+                            lo: 0.0,
+                            hi: 400.0,
+                            x_labels: vec!["13:05", "13:35", "14:05"],
+                            id: "svm-disk",
+                            color: "var(--series-3)",
+                            peak_unit: " KiB/s",
+                        }
+                    }
+                    Panel { title: "Network RX / TX (KiB/s)".to_string(), meta: "sample · 1h".to_string(),
+                        crate::ui::AreaChart {
+                            values: vec![85.0, 96.0, 120.0, 140.0, 175.0, 210.0, 190.0, 160.0, 145.0, 155.0, 138.0, 128.0],
+                            lo: 0.0,
+                            hi: 300.0,
+                            x_labels: vec!["13:05", "13:35", "14:05"],
+                            id: "svm-net",
+                            color: "var(--accent)",
+                            peak_unit: " KiB/s",
+                        }
+                    }
                 }
             },
             SampleVmTab::ConsoleAccess => rsx! {

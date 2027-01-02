@@ -129,6 +129,8 @@ pub(crate) enum Command {
     RecoveryKey(Box<crate::credential::RecoveryKey>),
     /// `fx quota ls`: what each person has and may have. It reads only.
     QuotaList(Box<crate::quota::List>),
+    /// `fx alert rules|targets`: alert rules and notification targets (#339). Reads only.
+    AlertList(Box<crate::alert::List>),
     /// `fx expect`: how often data should reach a workload's inputs.
     Expect(Box<crate::expect::Given>),
     /// `fx volume snapshots <volume>`: a volume's snapshots, read.
@@ -800,6 +802,7 @@ pub(crate) fn parse(
         Some("image") => return crate::image::parse(args.as_slice(), env),
         Some("expect") => return crate::expect::parse(args.as_slice(), env),
         Some("quota") => return crate::quota::parse(args.as_slice(), env),
+        Some("alert") => return crate::alert::parse(args.as_slice(), env),
         Some("storage") => return crate::storage::parse(args.as_slice(), env),
         Some("stream") => return crate::stream::parse(args.as_slice(), env),
         Some("app") => return crate::app::parse(args.as_slice(), env),

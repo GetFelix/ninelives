@@ -148,6 +148,7 @@ CRATES = {
     "join": re.compile(r"^join/"),
     "fuzz": re.compile(r"^join/"),
     "trust": re.compile(r"^(trust/|join/)"),
+    "update": re.compile(r"^update/"),
     # The job also joins a machine to the issuer (scripts/join_test.py).
     "issuer": re.compile(r"^(issuer/|join/|scripts/(join_test|check_image)\.py$)"),
 }

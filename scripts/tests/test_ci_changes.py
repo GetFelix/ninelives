@@ -59,6 +59,7 @@ CRATES = [
     "join",
     "fuzz",
     "trust",
+    "update",
     "issuer",
 ]
 # Crate jobs that run on an arm runner, with their crate's own output.
@@ -171,6 +172,7 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "join/src/lib.rs") - {"run"}, {"join", "fuzz", "trust", "issuer", "fx", "security_relay", "web"})
         self.assertIn("run", ran("pull_request", "join/src/lib.rs"))
         self.assertEqual(ran("pull_request", "trust/src/bundle.rs"), {"trust"})
+        self.assertEqual(ran("pull_request", "update/src/manifest.rs"), {"update"})
 
     def test_files_a_crates_tests_read_run_it(self):
         self.assertIn("init", ran("pull_request", "docs/components/init.md"))

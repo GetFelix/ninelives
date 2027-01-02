@@ -2476,6 +2476,45 @@ jobs:
       - name: cargo deny
         run: cargo deny --locked check
 
+  update:
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.update == 'true'
+    runs-on: ubuntu-26.04
+    defaults:
+      run:
+        working-directory: update
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: unsafe only in mod sys (0005)
+        working-directory: .
+        run: python3 scripts/check_unsafe.py update
+      - name: Toolchain
+        # Installs the version rust-toolchain.toml pins.
+        run: rustup toolchain install
+      - name: rustfmt
+        run: cargo fmt --check
+      - name: clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: test
+        run: cargo test --locked
+      - name: Install cargo-deny
+        # Pinned by hash so a changed release asset fails the job instead of running (S21).
+        env:
+          CARGO_DENY_VERSION: 0.20.2
+          CARGO_DENY_SHA256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
+        run: |
+          name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          curl --retry 5 --retry-all-errors -fsSLo "$RUNNER_TEMP/$name.tar.gz" "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/$name.tar.gz"
+          echo "$CARGO_DENY_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP" "$name/cargo-deny"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+      - name: cargo deny
+        run: cargo deny --locked check
+
   # The join's parsers under cargo-fuzz (#271), one job per target: a minute
   # on a pull request or a push, twenty on the daily run or one by hand. A
   # failure prints what broke, and the input in base64 if it is 256 bytes or
@@ -2660,6 +2699,7 @@ jobs:
       join: ${{ steps.diff.outputs.join }}
       fuzz: ${{ steps.diff.outputs.fuzz }}
       trust: ${{ steps.diff.outputs.trust }}
+      update: ${{ steps.diff.outputs.update }}
       issuer: ${{ steps.diff.outputs.issuer }}
       sources: ${{ steps.diff.outputs.sources }}
       guest_boot: ${{ steps.diff.outputs.guest_boot }}
@@ -6189,6 +6229,7 @@ jobs:
       - join
       - fuzz
       - trust
+      - update
       - issuer
       - kernel-changes
       - kernel

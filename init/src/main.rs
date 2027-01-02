@@ -15,6 +15,7 @@ mod approval;
 mod backlog;
 mod banner;
 mod boot_plan;
+mod boot_slot;
 mod brokers;
 mod cgroups;
 mod cli;

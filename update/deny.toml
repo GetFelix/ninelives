@@ -1,0 +1,24 @@
+# cargo deny for nl-update, matching trust/deny.toml and join/deny.toml (decision 0005).
+# ring and untrusted are ISC, unicode-ident is Unicode-3.0.
+[graph]
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+
+[advisories]
+yanked = "deny"
+
+[licenses]
+allow = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception"]
+confidence-threshold = 0.93
+exceptions = [
+    { name = "ring", allow = ["ISC"] },
+    { name = "untrusted", allow = ["ISC"] },
+    { name = "unicode-ident", allow = ["Unicode-3.0"] },
+]
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

@@ -15,6 +15,7 @@ use std::fs::File;
 use std::io::{Read, Write};
 
 use crate::accounts;
+use crate::boot_slot;
 use crate::config::{self, Config, Role};
 use crate::filters;
 use crate::firewall::{self, Scope};
@@ -24,6 +25,8 @@ and its users against the image's; \
 `init filters <init.toml> <dir>` compiles the filters the image loads into dir; \
 `init firewall print <init.toml> <scope>` prints a config's packet filter for a scope; \
 `init host-clock` marks the clock synchronized and keeps it so; \
+`init boot-slot begin <state-file>` decrements trial boot attempts; \
+`init boot-slot confirm <state-file> <init-state.json>` confirms a healthy trial boot; \
 `init firewall load <dir> <scope>` loads the one `init filters` wrote \
 (scope: first-boot|core|storage|worker|issuer)";
 
@@ -49,6 +52,12 @@ pub(crate) fn run(args: impl IntoIterator<Item = OsString>) -> i32 {
         [cmd, path, passwd, group] if cmd == "check" => check_accounts(path, passwd, group),
         [cmd, path, dir] if cmd == "filters" => write_filters(path, dir),
         [cmd] if cmd == "host-clock" => host_clock(),
+        [cmd, action, state_file] if cmd == "boot-slot" && action == "begin" => {
+            boot_slot_begin(state_file)
+        }
+        [cmd, action, state_file, init_state] if cmd == "boot-slot" && action == "confirm" => {
+            boot_slot_confirm(state_file, init_state)
+        }
         [cmd, action, path, scope] if cmd == "firewall" => {
             let Some(scope) = parse_scope(scope) else {
                 eprintln!("{USAGE}");
@@ -75,6 +84,106 @@ pub(crate) fn run(args: impl IntoIterator<Item = OsString>) -> i32 {
             2
         }
     }
+}
+
+/// `init boot-slot begin <state-file>`: decrements trial boot attempts and
+/// handles automatic fallback before services start (#8).
+#[allow(clippy::print_stdout, clippy::print_stderr)]
+fn boot_slot_begin(state_file: &OsString) -> i32 {
+    let path = std::path::Path::new(state_file);
+    let mut state = match boot_slot::read_state_file(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("init boot-slot: {e}");
+            return 2;
+        }
+    };
+    let decision = match boot_slot::begin_boot_trial(&mut state) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("init boot-slot: {e}");
+            return 1;
+        }
+    };
+    if let Err(e) = boot_slot::write_state_file_atomic(path, &state) {
+        eprintln!("init boot-slot: {e}");
+        return 2;
+    }
+    match decision {
+        boot_slot::BootTrialDecision::Normal { booted } => {
+            println!("init boot-slot: normal booted={}", booted.as_str());
+            0
+        }
+        boot_slot::BootTrialDecision::Trial {
+            booted,
+            remaining_attempts,
+            next_boot,
+        } => {
+            println!(
+                "init boot-slot: trial booted={} remaining={} next={}",
+                booted.as_str(),
+                remaining_attempts,
+                next_boot.as_str()
+            );
+            0
+        }
+        boot_slot::BootTrialDecision::AutoRolledBack { failed, active } => {
+            println!(
+                "init boot-slot: auto-rolled-back failed={} active={}",
+                failed.as_str(),
+                active.as_str()
+            );
+            0
+        }
+        boot_slot::BootTrialDecision::FallbackRequired { failed, fallback } => {
+            println!(
+                "init boot-slot: fallback-required failed={} fallback={}",
+                failed.as_str(),
+                fallback.as_str()
+            );
+            1
+        }
+    }
+}
+
+/// `init boot-slot confirm <state-file> <init-state.json>`: verifies init's
+/// state snapshot reports healthy (`up` with no failed services), marks the
+/// trial slot `Good`, and advances the persisted S13 minimum security epoch.
+#[allow(clippy::print_stdout, clippy::print_stderr)]
+fn boot_slot_confirm(state_file: &OsString, init_state: &OsString) -> i32 {
+    let bytes = match read_capped(init_state, boot_slot::MAX_INIT_STATE_BYTES) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("init boot-slot: {}: {e}", init_state.to_string_lossy());
+            return 2;
+        }
+    };
+    let health = boot_slot::parse_init_state_health(&bytes);
+    let path = std::path::Path::new(state_file);
+    let mut state = match boot_slot::read_state_file(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("init boot-slot: {e}");
+            return 2;
+        }
+    };
+    let confirmed = match boot_slot::confirm_boot_trial(&mut state, health) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("init boot-slot: {e}");
+            return 1;
+        }
+    };
+    if let Err(e) = boot_slot::write_state_file_atomic(path, &state) {
+        eprintln!("init boot-slot: {e}");
+        return 2;
+    }
+    println!(
+        "init boot-slot: confirmed slot={} min_epoch={}",
+        confirmed.confirmed_slot.as_str(),
+        confirmed.new_min_epoch
+    );
+    0
 }
 
 /// `init host-clock` (`ptp`): it ends only when the kernel refuses.

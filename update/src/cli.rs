@@ -4,7 +4,7 @@
 //! - `nl-update init       --state-dir <dir> --version <ver> --epoch <u64> [--data-format <u32>] [--min-data-format <u32>] [--max-data-format <u32>] [--now <unix>]`
 //! - `nl-update keygen     --signer-id <id> --out <key>`
 //! - `nl-update sign       --manifest <path> --key <key> [--key <key>...] [--out <path>]`
-//! - `nl-update verify     --bundle <path> --policy <path> [--artifacts-dir <dir>] [--state-dir <dir>] [--min-epoch <u64>] [--data-format <u32>] [--now <unix>]`
+//! - `nl-update verify     --bundle <path> --policy <path> [--artifacts-dir <dir>] [--state-dir <dir>] [--min-epoch <u64>] [--data-format <u32>] [--now <unix>] [--secure-boot] [--dbx <path>] [--require-cmdline-hardening]`
 //! - `nl-update stage      --bundle <path> --policy <path> --artifacts-dir <dir> --state-dir <dir> --slots-dir <dir> [--now <unix>]`
 //! - `nl-update boot-begin --state-dir <dir>`
 //! - `nl-update confirm    --state-dir <dir> [--init-state <path>] [--now <unix>] [--raise-floor <epoch>]`
@@ -32,6 +32,7 @@ use crate::rollout::{
     DEFAULT_COMPUTE_WAVE_PERCENT, MAX_CLUSTER_SNAPSHOT_BYTES, RolloutPolicy, RolloutStatus,
     parse_cluster_snapshot, plan_rollout,
 };
+use crate::secure_boot::{DbxRevocationList, SecureBootPolicy, verify_manifest_uki};
 use crate::slots::{
     BootState, BootStateStore, InitHealthSnapshot, MAX_INIT_STATE_BYTES, Slot, SlotState,
     begin_boot, confirm_boot, rollback, stage_update,
@@ -95,6 +96,12 @@ pub enum Command {
         data_format: Option<u32>,
         /// Optional Unix timestamp override.
         now: Option<u64>,
+        /// Enable Secure Boot PE/COFF UKI & dm-verity binding verification (#9).
+        secure_boot: bool,
+        /// Optional `dbx` revocation list path (JSON, UEFI `.esl`, or `.auth`).
+        dbx: Option<PathBuf>,
+        /// Enforce `ro`, `lockdown=confidentiality`, and `module.sig_enforce=1` on UKI `.cmdline`.
+        require_cmdline_hardening: bool,
     },
     /// Verify and stage an update strictly into the inactive A/B slot.
     Stage {
@@ -284,6 +291,9 @@ fn execute(cmd: Command) -> Result<ExitCode, String> {
             min_epoch,
             data_format,
             now,
+            secure_boot,
+            dbx,
+            require_cmdline_hardening,
         } => {
             let now = resolve_now(now)?;
             let bundle_bytes = read_capped(&bundle, MAX_SIGNED_UPDATE_BYTES)?;
@@ -303,9 +313,29 @@ fn execute(cmd: Command) -> Result<ExitCode, String> {
 
             let mut verified = verify_update(&signed, &trust_policy, now, floor, local_fmt)
                 .map_err(|e| e.to_string())?;
+            let want_sb = secure_boot || dbx.is_some() || require_cmdline_hardening;
+            if want_sb && artifacts_dir.is_none() {
+                return Err(
+                    "`--secure-boot`, `--dbx`, and `--require-cmdline-hardening` require `--artifacts-dir`"
+                        .to_owned(),
+                );
+            }
             if let Some(adir) = artifacts_dir {
                 verify_artifacts_dir(&signed.manifest, &adir).map_err(|e| e.to_string())?;
                 verified.artifacts_verified = true;
+                if want_sb {
+                    let dbx_list = match dbx {
+                        Some(path) => {
+                            DbxRevocationList::load_file(&path).map_err(|e| e.to_string())?
+                        }
+                        None => DbxRevocationList::new(),
+                    };
+                    let mut sb_policy = SecureBootPolicy::with_dbx(dbx_list);
+                    sb_policy.require_cmdline_hardening = require_cmdline_hardening;
+                    let sb = verify_manifest_uki(&signed.manifest, &adir, &sb_policy)
+                        .map_err(|e| e.to_string())?;
+                    verified.secure_boot = Some(sb);
+                }
             }
             emit_json(&verified)?;
             Ok(ExitCode::SUCCESS)
@@ -521,6 +551,9 @@ fn parse_verify(mut args: impl Iterator<Item = String>) -> Result<Command, Strin
     let mut min_epoch = None;
     let mut data_format = None;
     let mut now = None;
+    let mut secure_boot = false;
+    let mut dbx = None;
+    let mut require_cmdline_hardening = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--bundle" => bundle = Some(PathBuf::from(next_val(&mut args, "--bundle")?)),
@@ -542,6 +575,9 @@ fn parse_verify(mut args: impl Iterator<Item = String>) -> Result<Command, Strin
                 )?);
             }
             "--now" => now = Some(parse_u64(&next_val(&mut args, "--now")?, "--now")?),
+            "--secure-boot" => secure_boot = true,
+            "--dbx" => dbx = Some(PathBuf::from(next_val(&mut args, "--dbx")?)),
+            "--require-cmdline-hardening" => require_cmdline_hardening = true,
             other => return Err(format!("unknown flag `{other}` for `verify`")),
         }
     }
@@ -553,6 +589,9 @@ fn parse_verify(mut args: impl Iterator<Item = String>) -> Result<Command, Strin
         min_epoch,
         data_format,
         now,
+        secure_boot,
+        dbx,
+        require_cmdline_hardening,
     })
 }
 

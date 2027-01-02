@@ -754,3 +754,197 @@ fn cli_quorum_safe_rollout_planner_gates() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+fn build_test_pe32_plus_uki(sections: &[(&str, &[u8])], cert_payload: Option<&[u8]>) -> Vec<u8> {
+    let pe_off: usize = 0x80;
+    let opt_size: usize = 240;
+    let sec_table_off = pe_off + 24 + opt_size;
+    let sec_table_end = sec_table_off + sections.len() * 40;
+    let size_of_headers = (sec_table_end + 511) & !511;
+
+    let mut img = vec![0u8; size_of_headers];
+    img[0..2].copy_from_slice(b"MZ");
+    img[0x3c..0x40].copy_from_slice(&(pe_off as u32).to_le_bytes());
+    img[pe_off..pe_off + 4].copy_from_slice(b"PE\0\0");
+    img[pe_off + 4..pe_off + 6].copy_from_slice(&0x8664u16.to_le_bytes());
+    img[pe_off + 6..pe_off + 8].copy_from_slice(&(sections.len() as u16).to_le_bytes());
+    img[pe_off + 20..pe_off + 22].copy_from_slice(&(opt_size as u16).to_le_bytes());
+
+    let opt_off = pe_off + 24;
+    img[opt_off..opt_off + 2]
+        .copy_from_slice(&nl_update::secure_boot::PE32_PLUS_MAGIC.to_le_bytes());
+    img[opt_off + 60..opt_off + 64].copy_from_slice(&(size_of_headers as u32).to_le_bytes());
+    img[opt_off + 108..opt_off + 112].copy_from_slice(&16u32.to_le_bytes());
+
+    let mut rva: u32 = 0x1000;
+    for (idx, (name, body)) in sections.iter().enumerate() {
+        let raw_ptr = img.len();
+        let raw_size = ((body.len() + 511) & !511).max(512);
+        img.extend_from_slice(body);
+        img.resize(raw_ptr + raw_size, 0);
+
+        let sh = sec_table_off + idx * 40;
+        let mut name_buf = [0u8; 8];
+        let nb = name.as_bytes();
+        name_buf[..nb.len().min(8)].copy_from_slice(&nb[..nb.len().min(8)]);
+        img[sh..sh + 8].copy_from_slice(&name_buf);
+        img[sh + 8..sh + 12].copy_from_slice(&(body.len() as u32).to_le_bytes());
+        img[sh + 12..sh + 16].copy_from_slice(&rva.to_le_bytes());
+        img[sh + 16..sh + 20].copy_from_slice(&(raw_size as u32).to_le_bytes());
+        img[sh + 20..sh + 24].copy_from_slice(&(raw_ptr as u32).to_le_bytes());
+        rva += ((raw_size as u32) + 0xfff) & !0xfff;
+    }
+
+    if let Some(pkcs7) = cert_payload {
+        let pad = (8 - (img.len() % 8)) % 8;
+        img.resize(img.len() + pad, 0);
+        let cert_off = img.len();
+        let dw_len = (8 + pkcs7.len()) as u32;
+        img.extend_from_slice(&dw_len.to_le_bytes());
+        img.extend_from_slice(&nl_update::secure_boot::WIN_CERT_REVISION_2_0.to_le_bytes());
+        img.extend_from_slice(
+            &nl_update::secure_boot::WIN_CERT_TYPE_PKCS_SIGNED_DATA.to_le_bytes(),
+        );
+        img.extend_from_slice(pkcs7);
+        let cpad = (8 - ((img.len() - cert_off) % 8)) % 8;
+        img.resize(img.len() + cpad, 0);
+        let cert_size = (img.len() - cert_off) as u32;
+        let cert_dir = opt_off + 112 + 4 * 8;
+        img[cert_dir..cert_dir + 4].copy_from_slice(&(cert_off as u32).to_le_bytes());
+        img[cert_dir + 4..cert_dir + 8].copy_from_slice(&cert_size.to_le_bytes());
+    }
+
+    img
+}
+
+#[test]
+fn cli_secure_boot_uki_and_dbx_verification() {
+    let root = temp_dir("secure-boot");
+    let adir = root.join("artifacts");
+    fs::create_dir_all(&adir).unwrap();
+
+    let roothash = sha256_hex(b"ninelives-root-verity-sb");
+    let salt_hex = hex_encode(&[0x55; 16]);
+    let cmdline = format!(
+        "init=/usr/lib/ninelives/init ro lockdown=confidentiality module.sig_enforce=1 \
+         dm-mod.create=\"root,,,ro,0 4096 verity 1 /dev/vda2 /dev/vda3 4096 4096 512 0 sha256 {roothash} {salt_hex} 1 panic_on_corruption\""
+    );
+    let uki_bytes = build_test_pe32_plus_uki(
+        &[
+            (".linux", b"ninelives-kernel-vmlinuz"),
+            (".cmdline", cmdline.as_bytes()),
+        ],
+        Some(b"signed-authenticode-pkcs7-payload"),
+    );
+    let rootfs_bytes = b"erofs-rootfs-image-sb".to_vec();
+    let verity_bytes = b"dm-verity-hash-tree-sb".to_vec();
+    fs::write(adir.join("ninelives.efi"), &uki_bytes).unwrap();
+    fs::write(adir.join("rootfs.erofs"), &rootfs_bytes).unwrap();
+    fs::write(adir.join("verity.img"), &verity_bytes).unwrap();
+
+    let artifacts = UpdateArtifacts {
+        rootfs_format: RootfsFormat::Erofs,
+        rootfs: ArtifactDigest {
+            filename: "rootfs.erofs".to_owned(),
+            sha256_hex: sha256_hex(&rootfs_bytes),
+            size_bytes: rootfs_bytes.len() as u64,
+            min_size_bytes: 1,
+            max_size_bytes: 65_536,
+        },
+        kernel: ArtifactDigest {
+            filename: "ninelives.efi".to_owned(),
+            sha256_hex: sha256_hex(&uki_bytes),
+            size_bytes: uki_bytes.len() as u64,
+            min_size_bytes: 1,
+            max_size_bytes: 65_536,
+        },
+        initrd: None,
+        verity_hash_tree: ArtifactDigest {
+            filename: "verity.img".to_owned(),
+            sha256_hex: sha256_hex(&verity_bytes),
+            size_bytes: verity_bytes.len() as u64,
+            min_size_bytes: 1,
+            max_size_bytes: 65_536,
+        },
+        verity_root_hash_hex: roothash.clone(),
+        verity_salt_hex: salt_hex,
+    };
+
+    let s1 = Ed25519Signer::generate("sb-rel-1").unwrap();
+    let s2 = Ed25519Signer::generate("sb-rel-2").unwrap();
+    let policy = TrustPolicy {
+        threshold: 2,
+        signers: vec![s1.release_signer(), s2.release_signer()],
+        max_manifest_age_secs: DEFAULT_MAX_MANIFEST_AGE_SECS,
+        allow_dev_images: false,
+        expected_arch: Arch::X86_64,
+        expected_profile: RoleProfile::Core,
+    };
+    let manifest = make_manifest(
+        artifacts,
+        "0.5.0",
+        5,
+        1_800_000_000,
+        1_800_000_000 + 86_400,
+        Arch::X86_64,
+        RoleProfile::Core,
+        ImageVariant::Production,
+    );
+    let signed = sign_update(manifest, &[&s1, &s2]).unwrap();
+    let bundle_path = root.join("bundle.json");
+    let policy_path = root.join("policy.json");
+    fs::write(&bundle_path, serde_json::to_vec_pretty(&signed).unwrap()).unwrap();
+    fs::write(&policy_path, serde_json::to_vec_pretty(&policy).unwrap()).unwrap();
+
+    // 1. Valid signed UKI passes --secure-boot --require-cmdline-hardening.
+    let (ok, stdout, stderr) = run_cli(&[
+        "verify",
+        "--bundle",
+        bundle_path.to_str().unwrap(),
+        "--policy",
+        policy_path.to_str().unwrap(),
+        "--artifacts-dir",
+        adir.to_str().unwrap(),
+        "--now",
+        "1800001000",
+        "--secure-boot",
+        "--require-cmdline-hardening",
+    ]);
+    assert!(ok, "secure-boot verify failed: {stderr}");
+    let verified: nl_update::manifest::VerifiedUpdate = serde_json::from_str(&stdout).unwrap();
+    let sb = verified.secure_boot.expect("secure_boot summary present");
+    assert!(sb.has_authenticode_signature);
+    assert_eq!(sb.verity_root_hash_hex.as_deref(), Some(roothash.as_str()));
+    assert!(sb.cmdline_hardening_checked);
+
+    // 2. Revoking the UKI's Authenticode digest in dbx causes verify --dbx to reject it.
+    let dbx_path = root.join("dbx.json");
+    fs::write(
+        &dbx_path,
+        format!(
+            r#"{{"revoked_sha256": ["{}"]}}"#,
+            sb.authenticode_sha256_hex
+        ),
+    )
+    .unwrap();
+    let (ok, _, stderr) = run_cli(&[
+        "verify",
+        "--bundle",
+        bundle_path.to_str().unwrap(),
+        "--policy",
+        policy_path.to_str().unwrap(),
+        "--artifacts-dir",
+        adir.to_str().unwrap(),
+        "--now",
+        "1800001000",
+        "--dbx",
+        dbx_path.to_str().unwrap(),
+    ]);
+    assert!(!ok, "revoked UKI must be rejected");
+    assert!(
+        stderr.contains("revoked by dbx"),
+        "unexpected stderr: {stderr}"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
